@@ -1,0 +1,643 @@
+---
+title: Services and jobs
+description: Commands that deploy and scale workloads, run groups of jobs, keep pools, and inject faults.
+---
+
+Use these commands to deploy a [manifest](/docs/reference/manifest) as a service or a job, and to change what runs.
+
+## capsid deploy
+
+Create or update the workload of a manifest, or run its job, and wait for the result.
+
+```txt
+capsid deploy [OPTIONS] <FILE>
+```
+
+| Option                          | Meaning                                                                                 |
+| ------------------------------- | --------------------------------------------------------------------------------------- |
+| `--egress-policy EGRESS_POLICY` | The egress policy to use instead of the manifest's, by name or ID:REVISION              |
+| `-d`, `--detach`                | Return without waiting for the result                                                   |
+| `--timeout TIMEOUT`             | How long to wait, such as 10m                                                           |
+| `--plan`                        | Show what the deploy would change, and where each replica would go, without deploying   |
+| `--expect EXPECT`               | `new`, or the generation a plan printed: the deploy fails if the workload changed since |
+| `--request-id REQUEST_ID`       | Give the request this ID, which a retry repeats to have it done once                    |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout` or `--plan`.
+- `--plan` can't be used with `--expect`.
+
+## capsid workload
+
+Services and jobs from manifests.
+
+### capsid workload autoscale
+
+Autoscaling of a service.
+
+#### capsid workload autoscale pause
+
+Keep the number of replicas as it is.
+
+```txt
+capsid workload autoscale pause [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+#### capsid workload autoscale resume
+
+Let autoscaling change the number of replicas again.
+
+```txt
+capsid workload autoscale resume [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+#### capsid workload autoscale queue
+
+The queue that a workload scales by.
+
+##### capsid workload autoscale queue inspect
+
+Show the queue's reporter and its last report.
+
+```txt
+capsid workload autoscale queue inspect [OPTIONS] <TARGET>
+```
+
+##### capsid workload autoscale queue report
+
+Send a report from a JSON file, or standard input with -.
+
+```txt
+capsid workload autoscale queue report [OPTIONS] <TARGET> <FILE>
+```
+
+##### capsid workload autoscale queue control
+
+Change who reports, from a JSON file or standard input with -.
+
+```txt
+capsid workload autoscale queue control [OPTIONS] <TARGET> <FILE>
+```
+
+### capsid workload runs
+
+List the runs of a job.
+
+```txt
+capsid workload runs [OPTIONS] <TARGET>
+```
+
+### capsid workload wait
+
+Wait for a run of a job, the last one by default, and exit as it did.
+
+```txt
+capsid workload wait [OPTIONS] <TARGET>
+```
+
+| Option              | Meaning                                      |
+| ------------------- | -------------------------------------------- |
+| `--run RUN`         | The run to wait for; the last one by default |
+| `--timeout TIMEOUT` | How long to wait, such as 10m                |
+
+### capsid workload retry
+
+Run a failed job again.
+
+```txt
+capsid workload retry [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--allow-unknown`         | Run the job again even if the lost worker may still be running it    |
+| `-d`, `--detach`          | Return without waiting for the result                                |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
+### capsid workload ls
+
+List the workloads.
+
+```txt
+capsid workload ls [OPTIONS]
+```
+
+### capsid workload inspect
+
+Show a workload.
+
+```txt
+capsid workload inspect [OPTIONS] <TARGET>
+```
+
+### capsid workload revisions
+
+List a workload's revisions.
+
+```txt
+capsid workload revisions [OPTIONS] <TARGET>
+```
+
+### capsid workload move
+
+Move a single-replica service with volumes to another worker: the replica stops, its volumes move, and a revision that names them starts the service there.
+
+```txt
+capsid workload move [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                                                 |
+| ------------------------- | --------------------------------------------------------------------------------------- |
+| `--node NODE`             | The worker to move to; Capsid picks one without it                                      |
+| `--force`                 | Move a replica even when its workload's disruption budget does not allow taking it down |
+| `-d`, `--detach`          | Return without waiting for the result                                                   |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                                           |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once                    |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
+### capsid workload rollback
+
+Deploy an earlier revision again.
+
+```txt
+capsid workload rollback [OPTIONS] <TARGET> <REVISION>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `-d`, `--detach`          | Return without waiting for the result                                |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
+### capsid workload promote
+
+Continue an update that paused after its canaries.
+
+```txt
+capsid workload promote [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `-d`, `--detach`          | Return without waiting for the result                                |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
+### capsid workload traffic
+
+Set the percentage of traffic the canaries take while the update waits for promotion.
+
+```txt
+capsid workload traffic [OPTIONS] <TARGET> <PERCENT>
+```
+
+### capsid workload action
+
+Run one of the actions the workload's manifest declares.
+
+```txt
+capsid workload action [OPTIONS] <TARGET> <ACTION>
+```
+
+| Option                    | Meaning                                                                             |
+| ------------------------- | ----------------------------------------------------------------------------------- |
+| `--replica REPLICA`       | The replica to run in; the lowest ready one when neither is given                   |
+| `--all`                   | Run in every replica with an instance, one after another, each with its own request |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once                |
+
+**Rules**
+
+- `--replica` can't be used with `--all`.
+- `--all` can't be used with `--request-id`.
+
+### capsid workload rm
+
+Remove a workload with its instances; its volumes stay unless `--volumes`.
+
+```txt
+capsid workload rm [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                                         |
+| ------------------------- | ------------------------------------------------------------------------------- |
+| `--volumes`               | Also remove the volumes a stateful workload's replicas own, which needs `--yes` |
+| `--yes`                   | Confirm what can't be undone                                                    |
+| `-d`, `--detach`          | Return without waiting for the result                                           |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                                   |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once            |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
+## capsid scale
+
+Change how many replicas a service has.
+
+```txt
+capsid scale [OPTIONS] --replicas <REPLICAS> <TARGET>
+```
+
+| Option                    | Default  | Values   | Meaning                                                              |
+| ------------------------- | -------- | -------- | -------------------------------------------------------------------- |
+| `--replicas REPLICAS`     | required | 0 to 256 |                                                                      |
+| `-d`, `--detach`          | none     |          | Return without waiting for the result                                |
+| `--timeout TIMEOUT`       | none     |          | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | none     |          | Give the request this ID, which a retry repeats to have it done once |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
+## capsid job-group
+
+Groups of jobs, of which a limited number run at once.
+
+### capsid job-group create
+
+Create a group that runs a limited number of its jobs at once.
+
+```txt
+capsid job-group create [OPTIONS] --concurrency <CONCURRENCY> <NAME>
+```
+
+| Option                      | Default  | Values    | Meaning                                                              |
+| --------------------------- | -------- | --------- | -------------------------------------------------------------------- |
+| `--concurrency CONCURRENCY` | required | 1 or more | How many jobs run at once                                            |
+| `--request-id REQUEST_ID`   | none     |           | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid job-group submit
+
+Add the job of a manifest to a group.
+
+```txt
+capsid job-group submit [OPTIONS] <TARGET> <FILE>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid job-group ls
+
+List the groups.
+
+```txt
+capsid job-group ls [OPTIONS]
+```
+
+### capsid job-group inspect
+
+Show a group with its jobs.
+
+```txt
+capsid job-group inspect [OPTIONS] <TARGET>
+```
+
+### capsid job-group wait
+
+Wait until every job of a group ended.
+
+```txt
+capsid job-group wait [OPTIONS] <TARGET>
+```
+
+| Option              | Default | Meaning                                                 |
+| ------------------- | ------- | ------------------------------------------------------- |
+| `--timeout TIMEOUT` | `300s`  | How long to wait for the group to finish, from 1s to 1d |
+
+### capsid job-group cancel
+
+Cancel the jobs of a group that have not ended.
+
+```txt
+capsid job-group cancel [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid job-group rm
+
+Remove a group.
+
+```txt
+capsid job-group rm [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+## capsid pool
+
+Pools of sandboxes that wait, started, for a claim.
+
+### capsid pool deploy
+
+Create a pool, or change the one with the file's name.
+
+```txt
+capsid pool deploy [OPTIONS] <FILE>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--recreate`              | Replace all waiting members at once, rather than one at a time       |
+| `--node NODE`             | The worker it runs on, from `capsid cluster nodes`                   |
+| `--label KEY=VALUE`       | Only a worker with this label; repeat for several                    |
+| `--tolerate KEY=VALUE`    | A worker taint that the instance tolerates; repeat for several       |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid pool ls
+
+List the pools.
+
+```txt
+capsid pool ls [OPTIONS]
+```
+
+### capsid pool inspect
+
+Show a pool with its members.
+
+```txt
+capsid pool inspect [OPTIONS] <TARGET>
+```
+
+### capsid pool pause
+
+Start no new sandboxes in a pool.
+
+```txt
+capsid pool pause [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid pool resume
+
+Fill a paused pool again.
+
+```txt
+capsid pool resume [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid pool resize
+
+Change how many sandboxes wait in a pool and how many it may have.
+
+```txt
+capsid pool resize [OPTIONS] --ready <READY> --max-total <MAX_TOTAL> <TARGET>
+```
+
+| Option                    | Default  | Meaning                                                              |
+| ------------------------- | -------- | -------------------------------------------------------------------- |
+| `--ready READY`           | required | How many sandboxes wait for a claim                                  |
+| `--max-total MAX_TOTAL`   | required | How many sandboxes the pool may have, claimed ones included          |
+| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid pool rm
+
+Remove a pool once its claims ended, or at once with `--force`.
+
+```txt
+capsid pool rm [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--force`                 | Stop the claimed sandboxes too                                       |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid pool claim
+
+Take a sandbox from a pool under a lease, and print its instance.
+
+```txt
+capsid pool claim [OPTIONS] <TARGET>
+```
+
+| Option                                 | Meaning                                                                             |
+| -------------------------------------- | ----------------------------------------------------------------------------------- |
+| `--lease LEASE`                        | How long the claim holds its member, such as 10m; the pool's default without one    |
+| `--wait WAIT`                          | How long the claim waits for a ready member, such as 30s; a minute without one      |
+| `-e`, `--env NAME=VALUE`               | A variable for the commands that start in the sandbox                               |
+| `--secret-env ENV=SECRET[@REVISION]`   | A variable whose value is a secret of the project                                   |
+| `--secret-file FILE=SECRET[@REVISION]` | A secret as a file under /run/capsid/secrets                                        |
+| `--credential NAME=ISSUER`             | A database user the issuer creates for the claim, in /run/capsid/credentials/NAME   |
+| `--identity-token NAME=AUDIENCE`       | A token for AUDIENCE in /run/capsid/identity/NAME.jwt, which the guest agent renews |
+| `--identity-certificate`               | An X.509 certificate naming the sandbox's SPIFFE ID, under /run/capsid/identity     |
+| `--file GUEST_PATH=FILE`               | A small text file to write in the sandbox; copy larger ones with `capsid cp`        |
+| `--label KEY=VALUE`                    | Say what the claim is for, in `capsid pool inspect`                                 |
+| `--no-egress`                          | Take the sandbox off the network that the pool allows                               |
+| `--request-id REQUEST_ID`              | Give the request this ID, which a retry repeats to have it done once                |
+
+### capsid pool renew
+
+Start a claim's lease anew.
+
+```txt
+capsid pool renew [OPTIONS] <LEASE>
+```
+
+| Option             | Meaning                                                                          |
+| ------------------ | -------------------------------------------------------------------------------- |
+| `--lease DURATION` | How long the lease lasts from now on, such as 10m; as long as before without one |
+
+### capsid pool lease
+
+Show a claim.
+
+```txt
+capsid pool lease [OPTIONS] <LEASE>
+```
+
+### capsid pool release
+
+End a claim, which removes its sandbox.
+
+```txt
+capsid pool release [OPTIONS] <LEASE>
+```
+
+| Option                                | Meaning                                                  |
+| ------------------------------------- | -------------------------------------------------------- |
+| `--expected-attempt EXPECTED_ATTEMPT` | Release only while the claim's sandbox runs this attempt |
+
+### capsid pool cancel
+
+Cancel a claim, whether or not it has its sandbox yet.
+
+```txt
+capsid pool cancel [OPTIONS] <LEASE>
+```
+
+## capsid fault
+
+Faults injected into a project's instances, calls, and ledgers, to test it.
+
+### capsid fault partition
+
+Refuse private calls between two sets of instances, and cut open ones.
+
+```txt
+capsid fault partition [OPTIONS] --between <BETWEEN>... --and <AND>...
+```
+
+| Option                    | Default  | Meaning                                                                     |
+| ------------------------- | -------- | --------------------------------------------------------------------------- |
+| `--between BETWEEN`       | required | Instances on one side: an instance, workload/NAME, or workload/NAME/ORDINAL |
+| `--and AND`               | required | Instances on the other side                                                 |
+| `--for DURATION`          | `1m`     | How long the fault lasts, at most 1h                                        |
+| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once        |
+
+### capsid fault delay
+
+Hold each piece of the private calls between two sets of instances.
+
+```txt
+capsid fault delay [OPTIONS] --between <BETWEEN>... --and <AND>... --by <BY>
+```
+
+| Option                    | Default  | Meaning                                                                     |
+| ------------------------- | -------- | --------------------------------------------------------------------------- |
+| `--between BETWEEN`       | required | Instances on one side: an instance, workload/NAME, or workload/NAME/ORDINAL |
+| `--and AND`               | required | Instances on the other side                                                 |
+| `--by BY`                 | required | How long each piece waits, such as 200ms                                    |
+| `--for DURATION`          | `1m`     | How long the fault lasts, at most 1h                                        |
+| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once        |
+
+### capsid fault pause
+
+Pause a Firecracker instance's VM.
+
+```txt
+capsid fault pause [OPTIONS] <INSTANCE>
+```
+
+| Argument   | Default  | Meaning                                              |
+| ---------- | -------- | ---------------------------------------------------- |
+| `INSTANCE` | required | An instance, or one replica as workload/NAME/ORDINAL |
+
+| Option                    | Default | Meaning                                                              |
+| ------------------------- | ------- | -------------------------------------------------------------------- |
+| `--for DURATION`          | `1m`    | How long the fault lasts, at most 1h                                 |
+| `--request-id REQUEST_ID` | none    | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid fault kill
+
+Kill an instance's attempt without its pre-stop hook; it restarts by its policy.
+
+```txt
+capsid fault kill [OPTIONS] <INSTANCE>
+```
+
+| Argument   | Default  | Meaning                                              |
+| ---------- | -------- | ---------------------------------------------------- |
+| `INSTANCE` | required | An instance, or one replica as workload/NAME/ORDINAL |
+
+| Option                    | Default | Meaning                                                              |
+| ------------------------- | ------- | -------------------------------------------------------------------- |
+| `--for DURATION`          | `1m`    | How long the fault lasts, at most 1h                                 |
+| `--request-id REQUEST_ID` | none    | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid fault clock
+
+Step a Firecracker instance's clock, and back when the fault ends.
+
+```txt
+capsid fault clock [OPTIONS] --by <BY> <INSTANCE>
+```
+
+| Argument   | Default  | Meaning                                              |
+| ---------- | -------- | ---------------------------------------------------- |
+| `INSTANCE` | required | An instance, or one replica as workload/NAME/ORDINAL |
+
+| Option                    | Default  | Meaning                                                              |
+| ------------------------- | -------- | -------------------------------------------------------------------- |
+| `--by BY`                 | required | How far to step it, such as 90s or -1h                               |
+| `--for DURATION`          | `1m`     | How long the fault lasts, at most 1h                                 |
+| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid fault ledger-move
+
+Give a ledger a new generation with another of its replicas sequencing.
+
+```txt
+capsid fault ledger-move [OPTIONS] <LEDGER>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid fault ledger-replica
+
+Stop a ledger's sequencer sending to the replica on a worker, or delay it.
+
+```txt
+capsid fault ledger-replica [OPTIONS] --node <NODE> <LEDGER>
+```
+
+| Option                    | Default  | Meaning                                                              |
+| ------------------------- | -------- | -------------------------------------------------------------------- |
+| `--node NODE`             | required | The worker of the replica, from `capsid ledger inspect`              |
+| `--by BY`                 | none     | Delay each send by this much instead                                 |
+| `--for DURATION`          | `1m`     | How long the fault lasts, at most 1h                                 |
+| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid fault ls
+
+List the faults.
+
+```txt
+capsid fault ls [OPTIONS]
+```
+
+### capsid fault inspect
+
+Show a fault.
+
+```txt
+capsid fault inspect [OPTIONS] <ID>
+```
+
+### capsid fault rm
+
+End a fault before its time.
+
+```txt
+capsid fault rm [OPTIONS] <ID>
+```

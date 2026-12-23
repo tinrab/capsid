@@ -1,0 +1,479 @@
+---
+title: Storage
+description: Commands for volumes, datasets, buckets, and shared workspaces.
+---
+
+Use these commands to manage data that outlives a sandbox, or that several sandboxes share.
+
+## capsid volume
+
+Named disks that outlive the instances that mount them.
+
+### capsid volume create
+
+Create a volume, empty or from a backup.
+
+```txt
+capsid volume create [OPTIONS] <NAME>
+```
+
+| Option                              | Default       | Values                                    | Meaning                                                                                               |
+| ----------------------------------- | ------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `--node NODE`                       | none          |                                           | The worker to keep the volume on; Capsid picks one without it                                         |
+| `--size SIZE`                       | none          |                                           | The volume's size, such as 10GiB; a volume filled from a backup takes its size, owner, and filesystem |
+| `--from-backup FROM_BACKUP`         | none          |                                           | Fill the volume from this backup                                                                      |
+| `--backup-schedule BACKUP_SCHEDULE` | none          |                                           | A cron pattern to back the volume up by                                                               |
+| `--backup-keep BACKUP_KEEP`         | none          |                                           | How many of the schedule's backups to keep                                                            |
+| `--uid UID`                         | `0`           |                                           | The user that owns the volume's root directory                                                        |
+| `--gid GID`                         | `0`           |                                           | The group that owns the volume's root directory                                                       |
+| `--filesystem FILESYSTEM`           | `ext4`        | `ext4`, `ext4_quota`                      | How the volume is formatted                                                                           |
+| `--runtime RUNTIME`                 | `firecracker` | `firecracker`, `gvisor`, `docker`, `host` | The runtime of the instances that mount it                                                            |
+| `-d`, `--detach`                    | none          |                                           | Return without waiting for the result                                                                 |
+| `--timeout TIMEOUT`                 | none          |                                           | How long to wait, such as 10m                                                                         |
+| `--request-id REQUEST_ID`           | none          |                                           | Give the request this ID, which a retry repeats to have it done once                                  |
+
+**Rules**
+
+- `--size` can't be used with `--from-backup`.
+- `--detach` can't be used with `--timeout`.
+
+### capsid volume ls
+
+List the volumes.
+
+```txt
+capsid volume ls [OPTIONS]
+```
+
+### capsid volume inspect
+
+Show a volume with its backups and what uses it.
+
+```txt
+capsid volume inspect [OPTIONS] <TARGET>
+```
+
+### capsid volume rm
+
+Remove a volume with its data, which needs `--yes`; its backups stay.
+
+```txt
+capsid volume rm [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--yes`                   | Confirm what can't be undone                                         |
+| `-d`, `--detach`          | Return without waiting for the result                                |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
+### capsid volume move
+
+Move a volume that nothing references to another worker.
+
+```txt
+capsid volume move [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--node NODE`             | The worker to move to; Capsid picks one without it                   |
+| `-d`, `--detach`          | Return without waiting for the result                                |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
+### capsid volume restore
+
+Replace a volume's data with a backup's; instances that mount it must be stopped.
+
+```txt
+capsid volume restore [OPTIONS] --backup <BACKUP> <TARGET>
+```
+
+| Option                    | Default  | Meaning                                                              |
+| ------------------------- | -------- | -------------------------------------------------------------------- |
+| `--backup BACKUP`         | required | The backup whose data to take                                        |
+| `--node NODE`             | none     | The worker to keep the volume on; Capsid picks one without it        |
+| `-d`, `--detach`          | none     | Return without waiting for the result                                |
+| `--timeout TIMEOUT`       | none     | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
+### capsid volume backup
+
+Backups of volumes.
+
+#### capsid volume backup create
+
+Back a volume up.
+
+```txt
+capsid volume backup create [OPTIONS] <VOLUME>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--name NAME`             | A name to call the backup by                                         |
+| `-d`, `--detach`          | Return without waiting for the result                                |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
+#### capsid volume backup ls
+
+List the backups, of every volume or of one.
+
+```txt
+capsid volume backup ls [OPTIONS] [VOLUME]
+```
+
+#### capsid volume backup inspect
+
+Show a backup.
+
+```txt
+capsid volume backup inspect [OPTIONS] <TARGET>
+```
+
+#### capsid volume backup rm
+
+Remove a backup.
+
+```txt
+capsid volume backup rm [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+#### capsid volume backup schedule
+
+Set or clear the volume's backup schedule.
+
+```txt
+capsid volume backup schedule [OPTIONS] <VOLUME>
+```
+
+| Option                | Meaning                                    |
+| --------------------- | ------------------------------------------ |
+| `--schedule SCHEDULE` | A cron pattern to back the volume up by    |
+| `--keep KEEP`         | How many of the schedule's backups to keep |
+| `--off`               | Stop the scheduled backups                 |
+
+**Rules**
+
+- `--schedule` can't be used with `--off`.
+
+## capsid dataset
+
+Versioned files, such as model weights, that many sandboxes read.
+
+### capsid dataset create
+
+Create a dataset without any version.
+
+```txt
+capsid dataset create [OPTIONS] <NAME>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid dataset put
+
+Publish a directory as the next version; a broken upload goes on.
+
+```txt
+capsid dataset put [OPTIONS] <TARGET> <DIRECTORY>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid dataset get
+
+Download a version into a directory, skipping files it holds already.
+
+```txt
+capsid dataset get [OPTIONS] <TARGET> <DIRECTORY>
+```
+
+| Option     | Meaning                                                  |
+| ---------- | -------------------------------------------------------- |
+| `--delete` | Remove what the directory holds that the version doesn't |
+
+### capsid dataset ls
+
+List the datasets.
+
+```txt
+capsid dataset ls [OPTIONS]
+```
+
+### capsid dataset inspect
+
+Show a dataset with its versions.
+
+```txt
+capsid dataset inspect [OPTIONS] <TARGET>
+```
+
+### capsid dataset share
+
+Let the projects below read a dataset, or no longer.
+
+```txt
+capsid dataset share [OPTIONS] --with <WITH> <TARGET>
+```
+
+| Option        | Default  | Values            | Meaning                                         |
+| ------------- | -------- | ----------------- | ----------------------------------------------- |
+| `--with WITH` | required | `subtree`, `none` | Who may read the dataset beside its own project |
+
+### capsid dataset rm
+
+Remove a dataset, or one version of it, which needs `--yes`.
+
+```txt
+capsid dataset rm [OPTIONS] <TARGET>
+```
+
+| Option  | Meaning                      |
+| ------- | ---------------------------- |
+| `--yes` | Confirm what can't be undone |
+
+## capsid bucket
+
+Named objects that sandboxes, scripts, and the CLI put and get.
+
+### capsid bucket create
+
+Create a bucket for objects.
+
+```txt
+capsid bucket create [OPTIONS] <NAME>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid bucket ls
+
+List the buckets.
+
+```txt
+capsid bucket ls [OPTIONS]
+```
+
+### capsid bucket inspect
+
+Show a bucket with how many objects it holds.
+
+```txt
+capsid bucket inspect [OPTIONS] <TARGET>
+```
+
+### capsid bucket rm
+
+Remove a bucket and every object in it, which needs `--yes`.
+
+```txt
+capsid bucket rm [OPTIONS] <TARGET>
+```
+
+| Option  | Meaning                      |
+| ------- | ---------------------------- |
+| `--yes` | Confirm what can't be undone |
+
+### capsid bucket object
+
+Work with the objects of a bucket.
+
+#### capsid bucket object put
+
+Write a file, or standard input with -, as an object.
+
+```txt
+capsid bucket object put [OPTIONS] <BUCKET> <KEY> [FILE]
+```
+
+| Option                        | Meaning                                                              |
+| ----------------------------- | -------------------------------------------------------------------- |
+| `--content-type CONTENT_TYPE` | The object's media type                                              |
+| `--meta NAME=VALUE`           | User metadata; repeat for several                                    |
+| `--if-match IF_MATCH`         | Only replace the object with this ETag                               |
+| `--if-absent`                 | Only write a key that has no object                                  |
+| `--request-id REQUEST_ID`     | Give the request this ID, which a retry repeats to have it done once |
+
+**Rules**
+
+- `--if-match` can't be used with `--if-absent`.
+
+#### capsid bucket object get
+
+Read an object into a file, or standard output with -.
+
+```txt
+capsid bucket object get [OPTIONS] <BUCKET> <KEY> [FILE]
+```
+
+| Option                | Meaning                                                      |
+| --------------------- | ------------------------------------------------------------ |
+| `--range RANGE`       | Bytes to read, as bytes=START-END, bytes=START-, or bytes=-N |
+| `--if-match IF_MATCH` | Only read the object with this ETag                          |
+
+#### capsid bucket object inspect
+
+Show an object without its bytes.
+
+```txt
+capsid bucket object inspect [OPTIONS] <BUCKET> <KEY>
+```
+
+#### capsid bucket object cp
+
+Write an object again under another key; no bytes move.
+
+```txt
+capsid bucket object cp [OPTIONS] <BUCKET> <SOURCE> <KEY>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--from FROM`             | The bucket of the source, when it is another one                     |
+| `--if-match IF_MATCH`     | Only replace the object with this ETag                               |
+| `--if-absent`             | Only write a key that has no object                                  |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+**Rules**
+
+- `--if-match` can't be used with `--if-absent`.
+
+#### capsid bucket object rm
+
+Remove an object.
+
+```txt
+capsid bucket object rm [OPTIONS] <BUCKET> <KEY>
+```
+
+| Option                | Meaning                               |
+| --------------------- | ------------------------------------- |
+| `--if-match IF_MATCH` | Only remove the object with this ETag |
+
+#### capsid bucket object ls
+
+List the objects of a bucket.
+
+```txt
+capsid bucket object ls [OPTIONS] <BUCKET>
+```
+
+| Option                  | Meaning                                                |
+| ----------------------- | ------------------------------------------------------ |
+| `--prefix PREFIX`       | Only the keys that start with this                     |
+| `--delimiter DELIMITER` | Group keys up to this text after the prefix, such as / |
+| `--limit LIMIT`         | List at most this many entries                         |
+
+## capsid workspace
+
+Directories that several instances share, each attached to a path in the guest.
+
+### capsid workspace create
+
+Create a workspace in an instance that stores workspaces.
+
+```txt
+capsid workspace create [OPTIONS] --storage <STORAGE> <NAME>
+```
+
+| Option                    | Default  | Meaning                                                              |
+| ------------------------- | -------- | -------------------------------------------------------------------- |
+| `--storage STORAGE`       | required | The instance that stores the workspace                               |
+| `--size-mib SIZE_MIB`     | `4`      | The most the workspace may hold                                      |
+| `--inodes INODES`         | `1024`   | The most files the workspace may hold                                |
+| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid workspace ls
+
+List the workspaces.
+
+```txt
+capsid workspace ls [OPTIONS]
+```
+
+### capsid workspace inspect
+
+Show a workspace with its attachments.
+
+```txt
+capsid workspace inspect [OPTIONS] <TARGET>
+```
+
+### capsid workspace attach
+
+Attach a workspace to an instance's attempt at a path.
+
+```txt
+capsid workspace attach [OPTIONS] --instance <INSTANCE> --attempt <ATTEMPT> --target <TARGET> <WORKSPACE>
+```
+
+| Option                    | Default  | Meaning                                                              |
+| ------------------------- | -------- | -------------------------------------------------------------------- |
+| `--instance INSTANCE`     | required | The instance to attach it to                                         |
+| `--attempt ATTEMPT`       | required | The attempt to attach it to                                          |
+| `--target TARGET`         | required | Where the guest sees it, as an absolute path                         |
+| `--write`                 | none     | Let the instance write to it                                         |
+| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid workspace attachment
+
+Show an attachment.
+
+```txt
+capsid workspace attachment [OPTIONS] <ID>
+```
+
+### capsid workspace detach
+
+Detach a workspace once nothing uses it, or at once with `--revoke`.
+
+```txt
+capsid workspace detach [OPTIONS] <ID>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--revoke`                | Detach at once, also while the instance uses the workspace           |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid workspace rm
+
+Remove a workspace.
+
+```txt
+capsid workspace rm [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |

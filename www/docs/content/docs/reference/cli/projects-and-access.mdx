@@ -1,0 +1,721 @@
+---
+title: Projects and access
+description: Commands for projects, profiles, usage, sign-in, tokens, and roles.
+---
+
+Use these commands to divide a cluster into projects, to limit and watch what they use, and to say who may do what.
+
+## capsid project
+
+Projects, which hold everything else and may hold projects.
+
+### capsid project create
+
+Create a project, or with a path such as `x/acme` one below another: paths start at the caller's own project.
+
+```txt
+capsid project create [OPTIONS] <PATH>
+```
+
+| Option                    | Meaning                                                                                                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--kind KIND`             | What the project stands for in the platform that makes it, such as `customer` or `team`; Capsid only stores it                                                           |
+| `--profile PROFILE`       | A profile of the parent whose quota, policy, and ceilings apply. A top-level project gets `default` without one; a project below another lives within its parent's terms |
+| `--label LABELS`          | A label the provider keeps on the project, such as `customer=acme`                                                                                                       |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once                                                                                                     |
+
+### capsid project ls
+
+List the projects the caller sees as a tree, from its own project down.
+
+```txt
+capsid project ls [OPTIONS]
+```
+
+| Option                | Meaning                                                           |
+| --------------------- | ----------------------------------------------------------------- |
+| `--selector SELECTOR` | List only projects with these labels, as `KEY=VALUE[,KEY=VALUE]`  |
+| `--depth DEPTH`       | Levels to show below the top of the listing; 1 shows only the top |
+
+### capsid project inspect
+
+Show a project with its terms.
+
+```txt
+capsid project inspect [OPTIONS] [TARGET]
+```
+
+### capsid project usage
+
+Show what a project holds of each limit.
+
+```txt
+capsid project usage [OPTIONS] [TARGET]
+```
+
+### capsid project set
+
+Change a project's profile, kind, or domains.
+
+```txt
+capsid project set [OPTIONS] <TARGET>
+```
+
+| Option                            | Meaning                                                                                       |
+| --------------------------------- | --------------------------------------------------------------------------------------------- |
+| `--profile PROFILE`               | The profile whose terms apply to the project                                                  |
+| `--no-profile`                    | Drop the project's own profile, so only its parent's terms apply                              |
+| `--kind KIND`                     | What the project stands for in the platform that makes it, such as `customer` or `team`       |
+| `--no-kind`                       | Drop the project's kind                                                                       |
+| `--domain DOMAINS`                | Let the project's routes have this host name and those below it; check first that it's theirs |
+| `--remove-domain REMOVED_DOMAINS` | Take a domain away, and remove the routes that need it                                        |
+| `--label KEY=VALUE`               | Set a label; repeat for several                                                               |
+| `--unlabel KEY`                   | Remove a label by its key; repeat for several                                                 |
+
+**Rules**
+
+- `--profile` can't be used with `--no-profile`.
+- `--kind` can't be used with `--no-kind`.
+
+### capsid project restrict
+
+Lower what the selected project's profile allows: quota limits, budgets, rates, and ceilings. A value above the profile's changes nothing.
+
+```txt
+capsid project restrict [OPTIONS]
+```
+
+| Option                                                  | Meaning                                                                                                                       |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `--vcpus VCPUS`                                         |                                                                                                                               |
+| `--memory MEMORY`                                       |                                                                                                                               |
+| `--gpus COUNT\|KIND=COUNT`                              | GPUs in all, or of one kind, such as `h100-80gb=4`; repeat for several, and `none` as the count clears one                    |
+| `--instances INSTANCES`                                 |                                                                                                                               |
+| `--disk DISK`                                           |                                                                                                                               |
+| `--snapshots SNAPSHOTS`                                 |                                                                                                                               |
+| `--sessions SESSIONS`                                   |                                                                                                                               |
+| `--networks NETWORKS`                                   |                                                                                                                               |
+| `--ledgers LEDGERS`                                     |                                                                                                                               |
+| `--buckets BUCKETS`                                     |                                                                                                                               |
+| `--bucket-size SIZE`                                    | What buckets hold together, such as 500GiB                                                                                    |
+| `--secrets SECRETS`                                     |                                                                                                                               |
+| `--datasets DATASETS`                                   |                                                                                                                               |
+| `--dataset-size SIZE`                                   | What datasets hold together, such as 2TiB                                                                                     |
+| `--routes ROUTES`                                       |                                                                                                                               |
+| `--api-keys API_KEYS`                                   |                                                                                                                               |
+| `--logs SIZE`                                           | What the logs of ended instances hold together, such as 64MiB; the oldest go first                                            |
+| `--pools POOLS`                                         |                                                                                                                               |
+| `--functions FUNCTIONS`                                 |                                                                                                                               |
+| `--durable-classes DURABLE_CLASSES`                     |                                                                                                                               |
+| `--durable-size SIZE`                                   | What the durables of its classes store together, such as 100GiB                                                               |
+| `--ledger-size SIZE`                                    | What its ledgers store together, snapshots included, such as 10GiB                                                            |
+| `--scripts SCRIPTS`                                     |                                                                                                                               |
+| `--workloads WORKLOADS`                                 |                                                                                                                               |
+| `--job-groups JOB_GROUPS`                               |                                                                                                                               |
+| `--workspaces WORKSPACES`                               |                                                                                                                               |
+| `--tokens TOKENS`                                       |                                                                                                                               |
+| `--projects PROJECTS`                                   | Projects below, counted through every level                                                                                   |
+| `--unset UNSET`                                         | Clear a limit, such as `vcpus` or `memory_mib`; a cleared count limit, such as `networks`, returns to its default share       |
+| `--budget BUDGETS`                                      | A budget such as `vcpu_seconds=36000/day` or `instance_seconds=86400/month:stop`; the budgets given replace those already set |
+| `--clear-budgets`                                       | Remove every budget                                                                                                           |
+| `--requests-per-minute REQUESTS_PER_MINUTE`             | API requests a minute each daemon serves the project, or `none`                                                               |
+| `--token-requests-per-minute TOKEN_REQUESTS_PER_MINUTE` | API requests a minute each daemon serves each of the project's tokens, or `none`                                              |
+| `--ceiling CEILINGS`                                    | The largest single object, as `CEILING=VALUE`, such as `script_cpu_ms=50`; `CEILING` alone clears it                          |
+
+**Rules**
+
+- `--budget` can't be used with `--clear-budgets`.
+- `--unset` takes these names: `vcpus`, `memory_mib`, `gpus`, `instances`, `disk_mib`, `snapshot_mib`, `sessions`, `networks`, `routes`, `api_keys`, `ledgers`, `buckets`, `bucket_mib`, `secrets`, `datasets`, `dataset_mib`, `log_mib`, `pools`, `functions`, `durable_classes`, `durable_mib`, `ledger_mib`, `scripts`, `workloads`, `job_groups`, `workspaces`, `tokens`, `projects`.
+- `--ceiling` takes these names: `instance_vcpus`, `instance_memory_mib`, `instance_writable_mib`, `instance_gpus`, `instance_priority`, `image_mib`, `dataset_mib`, `object_mib`, `workload_replicas`, `function_sandboxes`, `function_value_mib`, `function_warm`, `function_timeout_ms`, `function_setup_timeout_ms`, `function_idle_ms`, `function_steps`, `function_sleep_ms`, `job_timeout_ms`, `job_attempts`, `script_cpu_ms`, `script_memory_mib`, `script_wall_ms`, `script_subrequests`, `script_stream_ms`, `script_wait_until_ms`, `durable_shards`, `durable_storage_mib`, `durable_waiting`, `durable_alarm_ms`, `durable_sockets`, `ledger_storage_mib`, `ledger_batch_kib`, `ledger_append_rate`, `ledger_snapshot_mib`.
+
+### capsid project suspend
+
+Refuse new instances, runs, deploys, and claims in the project and stop what runs; reads still work.
+
+```txt
+capsid project suspend [OPTIONS] <TARGET>
+```
+
+### capsid project resume
+
+Start again what suspension stopped.
+
+```txt
+capsid project resume [OPTIONS] <TARGET>
+```
+
+### capsid project rotate-key
+
+Give the project a new data key and reseal its secret values under it in the background.
+
+```txt
+capsid project rotate-key [OPTIONS] <TARGET>
+```
+
+### capsid project rm
+
+Remove an empty project. With `--purge`, remove everything in it first, which needs `--yes`: the controller stops and removes its instances and its other records, then the project.
+
+```txt
+capsid project rm [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--purge`                 | Remove everything in the project first                               |
+| `--yes`                   | Confirm what can't be undone                                         |
+| `-d`, `--detach`          | Return without waiting for the result                                |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
+## capsid profile
+
+What a provider sells: quota, policy, and ceilings that projects take; the profiles belong to a project, whose children take them, or to the cluster, whose top-level projects do.
+
+These options work with each of its subcommands.
+
+| Option          | Meaning                                                                                                                             |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `--owner OWNER` | The project that owns the profiles, by path from the caller's own; the caller's own project, or the cluster for root, when left out |
+
+### capsid profile ls
+
+List the profiles and how many child projects use each.
+
+```txt
+capsid profile ls [OPTIONS]
+```
+
+### capsid profile inspect
+
+Show a profile.
+
+```txt
+capsid profile inspect [OPTIONS] <NAME>
+```
+
+### capsid profile put
+
+Create a profile from `default` as Capsid ships it, or change one; every project that uses it gets the change at once.
+
+```txt
+capsid profile put [OPTIONS] <NAME>
+```
+
+| Option                                                  | Values                                    | Meaning                                                                                                                                                    |
+| ------------------------------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--vcpus VCPUS`                                         |                                           |                                                                                                                                                            |
+| `--memory MEMORY`                                       |                                           |                                                                                                                                                            |
+| `--gpus COUNT\|KIND=COUNT`                              |                                           | GPUs in all, or of one kind, such as `h100-80gb=4`; repeat for several, and `none` as the count clears one                                                 |
+| `--instances INSTANCES`                                 |                                           |                                                                                                                                                            |
+| `--disk DISK`                                           |                                           |                                                                                                                                                            |
+| `--snapshots SNAPSHOTS`                                 |                                           |                                                                                                                                                            |
+| `--sessions SESSIONS`                                   |                                           |                                                                                                                                                            |
+| `--networks NETWORKS`                                   |                                           |                                                                                                                                                            |
+| `--ledgers LEDGERS`                                     |                                           |                                                                                                                                                            |
+| `--buckets BUCKETS`                                     |                                           |                                                                                                                                                            |
+| `--bucket-size SIZE`                                    |                                           | What buckets hold together, such as 500GiB                                                                                                                 |
+| `--secrets SECRETS`                                     |                                           |                                                                                                                                                            |
+| `--datasets DATASETS`                                   |                                           |                                                                                                                                                            |
+| `--dataset-size SIZE`                                   |                                           | What datasets hold together, such as 2TiB                                                                                                                  |
+| `--routes ROUTES`                                       |                                           |                                                                                                                                                            |
+| `--api-keys API_KEYS`                                   |                                           |                                                                                                                                                            |
+| `--logs SIZE`                                           |                                           | What the logs of ended instances hold together, such as 64MiB; the oldest go first                                                                         |
+| `--pools POOLS`                                         |                                           |                                                                                                                                                            |
+| `--functions FUNCTIONS`                                 |                                           |                                                                                                                                                            |
+| `--durable-classes DURABLE_CLASSES`                     |                                           |                                                                                                                                                            |
+| `--durable-size SIZE`                                   |                                           | What the durables of its classes store together, such as 100GiB                                                                                            |
+| `--ledger-size SIZE`                                    |                                           | What its ledgers store together, snapshots included, such as 10GiB                                                                                         |
+| `--scripts SCRIPTS`                                     |                                           |                                                                                                                                                            |
+| `--workloads WORKLOADS`                                 |                                           |                                                                                                                                                            |
+| `--job-groups JOB_GROUPS`                               |                                           |                                                                                                                                                            |
+| `--workspaces WORKSPACES`                               |                                           |                                                                                                                                                            |
+| `--tokens TOKENS`                                       |                                           |                                                                                                                                                            |
+| `--projects PROJECTS`                                   |                                           | Projects below, counted through every level                                                                                                                |
+| `--unset UNSET`                                         |                                           | Clear a limit, such as `vcpus` or `memory_mib`; a cleared count limit, such as `networks`, returns to its default share                                    |
+| `--budget BUDGETS`                                      |                                           | A budget such as `vcpu_seconds=36000/day` or `instance_seconds=86400/month:stop`; the budgets given replace those already set                              |
+| `--clear-budgets`                                       |                                           | Remove every budget                                                                                                                                        |
+| `--requests-per-minute REQUESTS_PER_MINUTE`             |                                           | API requests a minute each daemon serves the project, or `none`                                                                                            |
+| `--token-requests-per-minute TOKEN_REQUESTS_PER_MINUTE` |                                           | API requests a minute each daemon serves each of the project's tokens, or `none`                                                                           |
+| `--ceiling CEILINGS`                                    |                                           | The largest single object, as `CEILING=VALUE`, such as `script_cpu_ms=50`; `CEILING` alone clears it                                                       |
+| `--runtimes RUNTIMES`                                   | `firecracker`, `gvisor`, `docker`, `host` | Allowed runtimes, such as `firecracker` or `gvisor`                                                                                                        |
+| `--gpu-kinds GPU_KINDS`                                 |                                           | The kinds of GPU that instances may ask for: `all`, `none`, or kinds with commas, such as `h100-80gb,l4-24gb`                                              |
+| `--gpu-runtimes GPU_RUNTIMES`                           | `firecracker`, `gvisor`, `docker`, `host` | The runtimes in which an instance may have a GPU; `docker` shares the host's kernel with it                                                                |
+| `--host-ports HOST_PORTS`                               |                                           | An inclusive range such as 20000-20999, or `none`                                                                                                          |
+| `--public-bind PUBLIC_BIND`                             | `true`, `false`                           | Whether instances may publish on addresses other than loopback                                                                                             |
+| `--hosts HOSTS`                                         |                                           | The host names of a project's routes: `any`, `none`, or a domain such as apps.example, with the names below it                                             |
+| `--public-routes PUBLIC_ROUTES`                         | `true`, `false`                           | Whether a route may be open to callers without a key                                                                                                       |
+| `--egress EGRESS`                                       | `none`, `policies`, `public`              | The most egress that instances may have                                                                                                                    |
+| `--network-speed NETWORK_SPEED`                         |                                           | How much an instance may send, and how much receive, in a second, such as `64MiB`                                                                          |
+| `--standby STANDBY`                                     | `none`, `asleep`, `always`                | The most standby a sandbox may ask for: `none`, `asleep`, or `always`                                                                                      |
+| `--standby-every STANDBY_EVERY`                         |                                           | The shortest time between two saves of a sandbox with `--standby always`, such as 10m                                                                      |
+| `--placement PLACEMENT`                                 |                                           | Labels every placement in a project must match                                                                                                             |
+| `--clear-placement`                                     |                                           | Remove the placement rules                                                                                                                                 |
+| `--tolerations TOLERATIONS`                             |                                           | The worker taints a project's instances may tolerate: `any`, `none`, or KEY=VALUE pairs separated by commas, which every instance then tolerates           |
+| `--destination DESTINATIONS`                            |                                           | Where Capsid may connect for the project, for database issuers and log sinks: `any`, `public`, or HOST:PORT; repeat for several. Replaces the current list |
+| `--clear-destinations`                                  |                                           | Remove every destination                                                                                                                                   |
+| `--default DEFAULTS`                                    |                                           | What an object that leaves a value out gets, as `CEILING=VALUE`, such as `script_cpu_ms=10`; `CEILING` alone clears it                                     |
+
+**Rules**
+
+- `--budget` can't be used with `--clear-budgets`.
+- `--destination` can't be used with `--clear-destinations`.
+- `--unset` takes these names: `vcpus`, `memory_mib`, `gpus`, `instances`, `disk_mib`, `snapshot_mib`, `sessions`, `networks`, `routes`, `api_keys`, `ledgers`, `buckets`, `bucket_mib`, `secrets`, `datasets`, `dataset_mib`, `log_mib`, `pools`, `functions`, `durable_classes`, `durable_mib`, `ledger_mib`, `scripts`, `workloads`, `job_groups`, `workspaces`, `tokens`, `projects`.
+- `--ceiling` takes these names: `instance_vcpus`, `instance_memory_mib`, `instance_writable_mib`, `instance_gpus`, `instance_priority`, `image_mib`, `dataset_mib`, `object_mib`, `workload_replicas`, `function_sandboxes`, `function_value_mib`, `function_warm`, `function_timeout_ms`, `function_setup_timeout_ms`, `function_idle_ms`, `function_steps`, `function_sleep_ms`, `job_timeout_ms`, `job_attempts`, `script_cpu_ms`, `script_memory_mib`, `script_wall_ms`, `script_subrequests`, `script_stream_ms`, `script_wait_until_ms`, `durable_shards`, `durable_storage_mib`, `durable_waiting`, `durable_alarm_ms`, `durable_sockets`, `ledger_storage_mib`, `ledger_batch_kib`, `ledger_append_rate`, `ledger_snapshot_mib`.
+- `--default` takes these names: `instance_vcpus`, `instance_memory_mib`, `instance_writable_mib`, `instance_gpus`, `instance_priority`, `image_mib`, `dataset_mib`, `object_mib`, `workload_replicas`, `function_sandboxes`, `function_value_mib`, `function_warm`, `function_timeout_ms`, `function_setup_timeout_ms`, `function_idle_ms`, `function_steps`, `function_sleep_ms`, `job_timeout_ms`, `job_attempts`, `script_cpu_ms`, `script_memory_mib`, `script_wall_ms`, `script_subrequests`, `script_stream_ms`, `script_wait_until_ms`, `durable_shards`, `durable_storage_mib`, `durable_waiting`, `durable_alarm_ms`, `durable_sockets`, `ledger_storage_mib`, `ledger_batch_kib`, `ledger_append_rate`, `ledger_snapshot_mib`.
+
+### capsid profile rm
+
+Remove a profile that no project uses.
+
+```txt
+capsid profile rm [OPTIONS] <NAME>
+```
+
+## capsid usage
+
+Show what the selected project used, or every project with `--all-projects`.
+
+```txt
+capsid usage [OPTIONS] [COMMAND]
+```
+
+These options work with each of its subcommands.
+
+| Option          | Default | Values                                                      | Meaning                                                                     |
+| --------------- | ------- | ----------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `--since SINCE` | none    |                                                             | How far back to read, such as 2h or 7d; usage is kept for 35 days           |
+| `--by BY`       | `meter` | `meter`, `owner`, `function`, `gpu`, `tag`, `hour`, `child` | What to add amounts up by: meter, owner, function, gpu, tag, hour, or child |
+| `--tag KEY`     | none    |                                                             | The tag whose values `--by` tag adds up                                     |
+| `--cost`        | none    |                                                             | Also show what it costs at the prices that apply to the project             |
+
+### capsid usage export
+
+Print the closed hours of the project and those below it after a cursor, for a billing system; pass the reply's `next` as `--after` to read on.
+
+```txt
+capsid usage export [OPTIONS]
+```
+
+| Option          | Meaning                    |
+| --------------- | -------------------------- |
+| `--after AFTER` | The cursor to read on from |
+
+## capsid price
+
+What projects pay for what they use, in a currency of your own.
+
+### capsid price set
+
+Set prices, such as gpu_seconds.h100-80gb=0.0011, from the current hour or a later one; ITEM=inherit takes the price above again.
+
+```txt
+capsid price set [OPTIONS] <ITEM=PRICE>...
+```
+
+| Option          | Meaning                                                                               |
+| --------------- | ------------------------------------------------------------------------------------- |
+| `--for PROJECT` | The project that pays them, with the projects below it; the whole cluster without one |
+| `--from TIME`   | The hour they apply from, such as 2027-01-01T00:00:00Z                                |
+
+### capsid price ls
+
+List the prices that apply to a project: its own first, then those above it, then the cluster's.
+
+```txt
+capsid price ls [OPTIONS]
+```
+
+| Option          | Meaning                          |
+| --------------- | -------------------------------- |
+| `--for PROJECT` | The project whose prices to list |
+
+## capsid limits
+
+Show the limits of this daemon's cluster.
+
+```txt
+capsid limits [OPTIONS]
+```
+
+## capsid activity
+
+List the mutating API requests in the selected project, or with `--all-projects` in every project: who sent them, to which route, and how they ended.
+
+```txt
+capsid activity [OPTIONS]
+```
+
+| Option          | Meaning                                |
+| --------------- | -------------------------------------- |
+| `--token TOKEN` | Only the requests of this token        |
+| `--since SINCE` | How far back to read, such as 2h or 7d |
+| `--limit LIMIT` | The most requests to list              |
+
+## capsid events
+
+List the changes to the records of the selected project, in commit order; `--follow` keeps printing them as they happen.
+
+```txt
+capsid events [OPTIONS]
+```
+
+| Option           | Meaning                                                                 |
+| ---------------- | ----------------------------------------------------------------------- |
+| `--kind KINDS`   | Only events of this kind; repeat for several                            |
+| `--name NAME`    | Only events of records with this name                                   |
+| `--after AFTER`  | Start after this sequence, such as the last one a previous read printed |
+| `-f`, `--follow` | Keep printing events as they happen                                     |
+
+**Rules**
+
+- `--kind` takes these names: `instance`, `workload`, `job_run`, `run`, `volume`, `checkpoint`, `backup`, `workspace`, `durable`, `durable_shard`, `ledger`, `job_group`, `function`, `script_version`, `pool`, `route`, `gpu`, `budget`, `admission`, `object`, `fault`.
+
+## capsid log-sink
+
+Where the logs of a project are sent, as OTLP over HTTP.
+
+### capsid log-sink put
+
+Send the logs of the project, and of those below that have no sink, to an address.
+
+```txt
+capsid log-sink put [OPTIONS] <URL>
+```
+
+| Argument | Default  | Meaning                                                                              |
+| -------- | -------- | ------------------------------------------------------------------------------------ |
+| `URL`    | required | An address that takes OTLP over HTTP with JSON, such as https://otel.example/v1/logs |
+
+| Option                 | Meaning                                                             |
+| ---------------------- | ------------------------------------------------------------------- |
+| `--header NAME=SECRET` | A header whose value is a secret of the project; repeat for several |
+
+### capsid log-sink inspect
+
+Show the project's sink.
+
+```txt
+capsid log-sink inspect [OPTIONS]
+```
+
+### capsid log-sink rm
+
+Remove the project's sink.
+
+```txt
+capsid log-sink rm [OPTIONS]
+```
+
+## capsid login
+
+Sign in through a cluster's or project's OpenID Connect provider, with the code it shows at your provider.
+
+```txt
+capsid login [OPTIONS] [FILE]
+```
+
+| Argument | Meaning                                                                                                                                                                       |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FILE`   | A sign-in file from `capsid oidc sign-in-file`; the context it makes is named by `--context`, or after the provider. Without one, signs in again through the selected context |
+
+| Option                                | Meaning                                                                                                                                    |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--url URL`                           | The URL of the cluster's route to the API, such as https://capsid.example, in place of a sign-in file; the person signs in in a browser    |
+| `--provider PROVIDER`                 | A provider to sign in through with a device code, in place of a browser                                                                    |
+| `--provider-project PROVIDER_PROJECT` | The project whose provider it is, when it isn't the cluster's; in a browser, the project whose providers are offered besides the cluster's |
+
+## capsid logout
+
+End the selected context's session and forget its bearer.
+
+```txt
+capsid logout [OPTIONS]
+```
+
+## capsid whoami
+
+Show who the daemon takes you for and what you may do.
+
+```txt
+capsid whoami [OPTIONS]
+```
+
+## capsid session
+
+The sessions of people who signed in.
+
+### capsid session ls
+
+List your own sessions, or everyone's in the selected project where you hold session.read.
+
+```txt
+capsid session ls [OPTIONS]
+```
+
+### capsid session revoke
+
+End a session, which stops its bearer at once.
+
+```txt
+capsid session revoke [OPTIONS] <ID>
+```
+
+## capsid token
+
+API tokens.
+
+### capsid token create
+
+Create a token that holds a role on an object: the selected project by default, or `cluster`, `project/NAME`, or `KIND/NAME`.
+
+```txt
+capsid token create [OPTIONS] <NAME>
+```
+
+| Option                      | Default  | Meaning                                                                                                                      |
+| --------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `--role ROLE`               | `member` | The role the token holds                                                                                                     |
+| `--on ON`                   |          | What the role is on; the selected project by default                                                                         |
+| `--ttl TTL`                 | none     | Lifetime with a unit, such as 30d, 12h, or 90m                                                                               |
+| `--credentials CREDENTIALS` | none     | Write a credentials file for `capsid context add --credentials` or CAPSID_CREDENTIALS instead of printing the token          |
+| `--server SERVERS`          |          | A controller's network API as NODE=HOST:PORT; by default the credentials name the controller that answers                    |
+| `--url URL`                 | none     | The URL of the cluster's route to the API, such as https://capsid.example, which the credentials name instead of controllers |
+| `--request-id REQUEST_ID`   | none     | Give the request this ID, which a retry repeats to have it done once                                                         |
+
+**Rules**
+
+- `--server` can't be used with `--url`.
+- `--on` takes these names: `cluster`, `project`, `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `hook`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `route`, `api_key`, `ledger`, `bucket`, `dataset`, `workspace`, `secret`, `kms`, `ca`, `egress`, `fault`, `token`, `oidc`, `session`, `access`, `role`, `activity`, `usage`, `metrics`, `profile`, `restriction`.
+
+### capsid token ls
+
+List the tokens.
+
+```txt
+capsid token ls [OPTIONS]
+```
+
+### capsid token inspect
+
+Show a token.
+
+```txt
+capsid token inspect [OPTIONS] <TARGET>
+```
+
+### capsid token revoke
+
+Revoke a token.
+
+```txt
+capsid token revoke [OPTIONS] <TARGET>
+```
+
+## capsid access
+
+Grant and revoke roles on objects, and list who holds them.
+
+### capsid access grant
+
+Grant a role on an object: `cluster`, `project`, `project/NAME`, or `KIND/NAME`, such as `instance/web`.
+
+```txt
+capsid access grant [OPTIONS] --to <TO> <ROLE>
+```
+
+| Option                    | Default   | Meaning                                                                   |
+| ------------------------- | --------- | ------------------------------------------------------------------------- |
+| `--on ON`                 | `project` | What the role is on: `cluster`, `project`, `project/NAME`, or `KIND/NAME` |
+| `--to TO`                 | required  | The subject, such as `token/ci` or `ssh/ops/alice`                        |
+| `--ttl TTL`               | none      | Lifetime with a unit, such as 30d, 12h, or 90m                            |
+| `--request-id REQUEST_ID` | none      | Give the request this ID, which a retry repeats to have it done once      |
+
+**Rules**
+
+- `--on` takes these names: `cluster`, `project`, `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `hook`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `route`, `api_key`, `ledger`, `bucket`, `dataset`, `workspace`, `secret`, `kms`, `ca`, `egress`, `fault`, `token`, `oidc`, `session`, `access`, `role`, `activity`, `usage`, `metrics`, `profile`, `restriction`.
+
+### capsid access revoke
+
+Take a role on an object from a subject.
+
+```txt
+capsid access revoke [OPTIONS] --from <FROM> <ROLE>
+```
+
+| Option        | Default   | Meaning                                                                   |
+| ------------- | --------- | ------------------------------------------------------------------------- |
+| `--on ON`     | `project` | What the role is on: `cluster`, `project`, `project/NAME`, or `KIND/NAME` |
+| `--from FROM` | required  | Who loses the role                                                        |
+
+**Rules**
+
+- `--on` takes these names: `cluster`, `project`, `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `hook`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `route`, `api_key`, `ledger`, `bucket`, `dataset`, `workspace`, `secret`, `kms`, `ca`, `egress`, `fault`, `token`, `oidc`, `session`, `access`, `role`, `activity`, `usage`, `metrics`, `profile`, `restriction`.
+
+### capsid access ls
+
+List the relationships on one object, held by one subject, or else in the selected project.
+
+```txt
+capsid access ls [OPTIONS]
+```
+
+| Option              | Meaning                                                                   |
+| ------------------- | ------------------------------------------------------------------------- |
+| `--on ON`           | What the role is on: `cluster`, `project`, `project/NAME`, or `KIND/NAME` |
+| `--subject SUBJECT` | Only the relationships this subject holds                                 |
+
+**Rules**
+
+- `--on` can't be used with `--subject`.
+- `--on` takes these names: `cluster`, `project`, `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `hook`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `route`, `api_key`, `ledger`, `bucket`, `dataset`, `workspace`, `secret`, `kms`, `ca`, `egress`, `fault`, `token`, `oidc`, `session`, `access`, `role`, `activity`, `usage`, `metrics`, `profile`, `restriction`.
+
+## capsid role
+
+The roles of one owner: a project, whose subtree grants them, or the cluster.
+
+These options work with each of its subcommands.
+
+| Option          | Meaning                                                                                                                          |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `--owner OWNER` | The project that owns the roles, by path from the caller's own; the caller's own project, or the cluster for root, when left out |
+
+### capsid role put
+
+Create or replace a custom role from action patterns such as `instance.read`, `volume.*`, or `*.output`.
+
+```txt
+capsid role put [OPTIONS] --action <PATTERN> <NAME>
+```
+
+| Option             | Default  | Meaning                                                                |
+| ------------------ | -------- | ---------------------------------------------------------------------- |
+| `--action PATTERN` | required | An action the role allows, such as `instance.read`; repeat for several |
+
+### capsid role ls
+
+List the owner's roles.
+
+```txt
+capsid role ls [OPTIONS]
+```
+
+### capsid role inspect
+
+Show a role with its actions.
+
+```txt
+capsid role inspect [OPTIONS] <NAME>
+```
+
+### capsid role rm
+
+Remove a custom role.
+
+```txt
+capsid role rm [OPTIONS] <NAME>
+```
+
+## capsid oidc
+
+OpenID Connect providers that people sign in through.
+
+These options work with each of its subcommands.
+
+| Option      | Meaning                                                                                                                  |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `--cluster` | A provider of the cluster, whose people may reach every project they hold a role in, rather than of the selected project |
+
+### capsid oidc create
+
+Add an OpenID Connect provider that people sign in through with `capsid login`; it must offer the device authorization grant, or with `--browser` an authorization endpoint.
+
+```txt
+capsid oidc create [OPTIONS] --issuer <ISSUER> --client-id <CLIENT_ID> <NAME>
+```
+
+| Option                                    | Default  | Meaning                                                                                                                                   |
+| ----------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `--issuer ISSUER`                         | required | The issuer URL, exactly as the provider names itself                                                                                      |
+| `--client-id CLIENT_ID`                   | required | The client's ID at the provider                                                                                                           |
+| `--client-secret-file CLIENT_SECRET_FILE` | none     | A file holding the client secret, for a confidential client; it is sealed and never shown again                                           |
+| `--browser`                               | none     | People also sign in through it in a browser, at the route to the API; its application lists https://HOST/oauth/callback as a redirect URI |
+| `--scope SCOPES`                          | none     | A scope to ask for beside openid, email, and profile, such as groups; repeat for several                                                  |
+| `--name-claim NAME_CLAIM`                 |          | The claim that names a person; email by default, which the provider must have verified                                                    |
+| `--groups-claim GROUPS_CLAIM`             | none     | The claim that lists a person's groups                                                                                                    |
+| `--domain DOMAINS`                        | none     | An email domain a person's name must end in, such as acme.example; repeat for several                                                     |
+| `--ca-file CA_FILE`                       | none     | PEM roots for a provider whose certificate a private CA signed                                                                            |
+| `--session-ttl SESSION_TTL`               |          | How long a session lasts, from 5m to 7d; 12h by default                                                                                   |
+
+### capsid oidc set
+
+Change a provider; a list given replaces the old one, and an empty `--groups-claim` removes it.
+
+```txt
+capsid oidc set [OPTIONS] <TARGET>
+```
+
+| Option                                    | Meaning                                                                                  |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `--client-id CLIENT_ID`                   | The client's ID at the provider                                                          |
+| `--client-secret-file CLIENT_SECRET_FILE` | A file with the client's secret                                                          |
+| `--no-ca-file`                            | Trust only the platform's roots                                                          |
+| `--browser`                               | People also sign in through it in a browser                                              |
+| `--no-browser`                            | People sign in through it only with a device code                                        |
+| `--scope SCOPES`                          | A scope to ask for beside openid, email, and profile, such as groups; repeat for several |
+| `--name-claim NAME_CLAIM`                 | The claim that names a person; email by default, which the provider must have verified   |
+| `--groups-claim GROUPS_CLAIM`             | The claim that lists a person's groups                                                   |
+| `--domain DOMAINS`                        | An email domain a person's name must end in, such as acme.example; repeat for several    |
+| `--ca-file CA_FILE`                       | PEM roots for a provider whose certificate a private CA signed                           |
+| `--session-ttl SESSION_TTL`               | How long a session lasts, from 5m to 7d; 12h by default                                  |
+
+**Rules**
+
+- `--no-ca-file` can't be used with `--ca-file`.
+- `--browser` can't be used with `--no-browser`.
+
+### capsid oidc ls
+
+List the providers.
+
+```txt
+capsid oidc ls [OPTIONS]
+```
+
+### capsid oidc inspect
+
+Show a provider.
+
+```txt
+capsid oidc inspect [OPTIONS] <TARGET>
+```
+
+### capsid oidc rm
+
+Remove a provider, its sessions, and the grants to its people and groups.
+
+```txt
+capsid oidc rm [OPTIONS] <TARGET>
+```
+
+### capsid oidc sign-in-file
+
+Write what a person needs for `capsid login FILE`: the URL of the cluster's API or its CA and controllers, and the provider; it holds no secret.
+
+```txt
+capsid oidc sign-in-file [OPTIONS] <TARGET>
+```
+
+| Option             | Meaning                                                                                                                           |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `--output OUTPUT`  | Where to write the file; standard output by default                                                                               |
+| `--server SERVERS` | A controller's network API as NODE=HOST:PORT; by default the controllers that answer                                              |
+| `--url URL`        | The URL of the cluster's route to the API, such as https://capsid.example, which the file names instead of the CA and controllers |
+
+**Rules**
+
+- `--server` can't be used with `--url`.

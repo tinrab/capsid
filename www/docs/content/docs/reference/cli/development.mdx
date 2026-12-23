@@ -1,0 +1,251 @@
+---
+title: Development
+description: Commands that run a repository's code from capsid.toml, and serve Capsid to SDKs and agents.
+---
+
+Use these commands to run a repository from its [`capsid.toml`](/docs/reference/dev-file), and to connect SDKs and agents.
+
+## capsid dev
+
+Run a repository's code from its capsid.toml: environments, snapshots, runs, and instances.
+
+### capsid dev lock
+
+Pin the base image and the closure of the packages in capsid.lock; runs Nix in a sandbox to name the store paths.
+
+```txt
+capsid dev lock [OPTIONS]
+```
+
+| Option                      | Meaning                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `-i`, `--instance INSTANCE` | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default |
+
+### capsid dev build
+
+Build the environment's image if the instance's project and those above it lack it, and print its name.
+
+```txt
+capsid dev build [OPTIONS]
+```
+
+| Option                      | Meaning                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `-i`, `--instance INSTANCE` | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default |
+
+### capsid dev run
+
+Run a command on a snapshot of the working tree, once or once per input.
+
+```txt
+capsid dev run [OPTIONS] [COMMAND]...
+```
+
+| Option                        | Default                | Values    | Meaning                                                                                                             |
+| ----------------------------- | ---------------------- | --------- | ------------------------------------------------------------------------------------------------------------------- |
+| `-i`, `--instance INSTANCE`   |                        |           | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default             |
+| `--each EACH`                 | none                   |           | Run once per file of the snapshot that this glob matches; \{\} is the path, \{stem\} its name without the extension |
+| `--count COUNT`               | none                   |           | Run N times; \{index\} and CAPSID_INDEX number the runs from 0                                                      |
+| `--gpu GPU`                   | none                   |           | GPUs, such as any or h100-80gb:1; the run takes gVisor unless the file names a runtime                              |
+| `--out OUT`                   | none                   |           | A directory of the tree that the runs write; what they wrote is downloaded into it                                  |
+| `--local`                     | none                   |           | Run on this machine, through the daemon that `run --local` uses                                                     |
+| `--guest-assets GUEST_ASSETS` | `$CAPSID_GUEST_ASSETS` |           | The guest asset bundle a `--local` run starts                                                                       |
+| `--concurrency CONCURRENCY`   |                        | 1 or more | How many runs at once; the most a group allows by default                                                           |
+| `--retries RETRIES`           | `0`                    |           | How many times a failed run is tried again                                                                          |
+| `--egress EGRESS`             | `public`               |           | What the runs may reach; the profile still bounds it                                                                |
+| `--attach ATTACH`             | none                   |           | Follow a fanned-out run that an earlier Ctrl-C left running, by its group's name                                    |
+
+**Rules**
+
+- `--instance` can't be used with `--local`.
+- `--each` can't be used with `--count`, `--local`, or `--attach`.
+- `--count` can't be used with `--local` or `--attach`.
+- `--local` can't be used with `--attach`.
+
+### capsid dev up
+
+Start an instance of the environment: a child project with the file's services and a box with /work.
+
+```txt
+capsid dev up [OPTIONS] [NAME]
+```
+
+| Argument | Meaning                                    |
+| -------- | ------------------------------------------ |
+| `NAME`   | The instance's name; dev-PERSON by default |
+
+| Option      | Meaning                                      |
+| ----------- | -------------------------------------------- |
+| `--gpu GPU` | GPUs for the box, such as any or h100-80gb:1 |
+
+### capsid dev fork
+
+Copy a running instance into projects below it, each starting where it is.
+
+```txt
+capsid dev fork [OPTIONS] [NAMES]...
+```
+
+| Argument   | Meaning                                                                     |
+| ---------- | --------------------------------------------------------------------------- |
+| `NAMES...` | The copies' names, projects below the instance; fork-1 to fork-N by default |
+
+| Option          | Values    | Meaning                                                        |
+| --------------- | --------- | -------------------------------------------------------------- |
+| `--count COUNT` | 1 or more | How many copies to make                                        |
+| `--from FROM`   |           | The instance to copy; dev-PERSON by default                    |
+| `--keep`        |           | Keep the checkpoints the copies started from, for later copies |
+
+### capsid dev prebuild
+
+Save a box after its first start and the \[dev\] prebuild commands, for new boxes below to start from.
+
+```txt
+capsid dev prebuild [OPTIONS]
+```
+
+| Option | Meaning                                    |
+| ------ | ------------------------------------------ |
+| `--rm` | Remove the environment's prebuilds instead |
+
+### capsid dev down
+
+Stop an instance's box and services; `--purge` removes its project.
+
+```txt
+capsid dev down [OPTIONS]
+```
+
+| Option                      | Meaning                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `-i`, `--instance INSTANCE` | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default |
+| `--purge`                   | Remove the instance's project, with its volumes, which needs `--yes`                                    |
+| `--yes`                     | Confirm what can't be undone                                                                            |
+| `-d`, `--detach`            | Return without waiting for the result                                                                   |
+| `--timeout TIMEOUT`         | How long to wait, such as 10m                                                                           |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
+### capsid dev ls
+
+List the instances below the current project.
+
+```txt
+capsid dev ls [OPTIONS]
+```
+
+### capsid dev exec
+
+Push the working tree to an instance's box, then run a command there.
+
+```txt
+capsid dev exec [OPTIONS] <COMMAND>...
+```
+
+| Option                      | Meaning                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `-i`, `--instance INSTANCE` | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default |
+
+### capsid dev shell
+
+Open a shell in an instance's box, after a push.
+
+```txt
+capsid dev shell [OPTIONS]
+```
+
+| Option                      | Meaning                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `-i`, `--instance INSTANCE` | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default |
+
+### capsid dev sync
+
+Push the working tree to an instance's box; `--watch` keeps pushing.
+
+```txt
+capsid dev sync [OPTIONS]
+```
+
+| Option                      | Meaning                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `-i`, `--instance INSTANCE` | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default |
+| `--watch`                   | Keep pushing each change until Ctrl-C                                                                   |
+
+### capsid dev pull
+
+Copy a path from an instance's box into the working tree.
+
+```txt
+capsid dev pull [OPTIONS] <PATH>
+```
+
+| Argument | Default  | Meaning                                  |
+| -------- | -------- | ---------------------------------------- |
+| `PATH`   | required | A path of the tree, relative to its root |
+
+| Option                      | Meaning                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `-i`, `--instance INSTANCE` | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default |
+
+### capsid dev diff
+
+Show the box's changes to tracked files, as a patch.
+
+```txt
+capsid dev diff [OPTIONS]
+```
+
+| Option                      | Meaning                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `-i`, `--instance INSTANCE` | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default |
+
+### capsid dev forward
+
+Forward ports of an instance's box to this machine's loopback.
+
+```txt
+capsid dev forward [OPTIONS] [PORTS]...
+```
+
+| Argument   | Values    | Meaning                                               |
+| ---------- | --------- | ----------------------------------------------------- |
+| `PORTS...` | 1 or more | Ports of the box; those in \[dev\] forward by default |
+
+| Option                      | Meaning                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `-i`, `--instance INSTANCE` | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default |
+
+### capsid dev open
+
+Open a port of an instance's box in the browser.
+
+```txt
+capsid dev open [OPTIONS] [PORT]
+```
+
+| Argument | Values    | Meaning                                             |
+| -------- | --------- | --------------------------------------------------- |
+| `PORT`   | 1 or more | A port in \[dev\] forward; the first one by default |
+
+| Option                      | Meaning                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `-i`, `--instance INSTANCE` | The instance, a project below the current one, such as dev-ana or dev-ana/fork-2; dev-PERSON by default |
+| `--print`                   | Only print the link, for a browser on another machine                                                   |
+
+## capsid api
+
+Serve the daemon's API on a private local socket until standard input ends, for SDKs.
+
+```txt
+capsid api [OPTIONS]
+```
+
+## capsid mcp
+
+Serve sandboxes, their files, and checkpoints as MCP tools on standard input and output, for an agent.
+
+```txt
+capsid mcp [OPTIONS]
+```

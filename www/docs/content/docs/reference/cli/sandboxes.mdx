@@ -1,0 +1,408 @@
+---
+title: Sandboxes
+description: Commands that start, watch, stop, move, sleep, checkpoint, and restore sandboxes.
+---
+
+Use these commands to run an image in a [sandbox](/docs/concepts/instances), work in it, and keep or move what it holds.
+
+## capsid run
+
+Run an image in a new sandbox and follow it to its end.
+
+```txt
+capsid run [OPTIONS] <IMAGE> [-- <ARGV>...]
+```
+
+| Option                                              | Default                | Values                                    | Meaning                                                                                                                                                                                                    |
+| --------------------------------------------------- | ---------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--name NAME`                                       | none                   |                                           | A name to call the instance by                                                                                                                                                                             |
+| `--local`                                           | none                   |                                           | Run the image on this machine, through a daemon of its own that stops when the run ends: in a Firecracker VM, confined unless this is root, or with `--runtime` host as an unisolated process of this user |
+| `--layout LAYOUT`                                   | none                   |                                           | An OCI layout directory that `--local` imports as IMAGE first                                                                                                                                              |
+| `--keep`                                            | none                   |                                           | Keep a `--local` instance, stopped, after the run                                                                                                                                                          |
+| `--guest-assets GUEST_ASSETS`                       | `$CAPSID_GUEST_ASSETS` |                                           | The guest asset bundle whose kernel and agent a `--local` run starts                                                                                                                                       |
+| `--pull PULL_POLICY`                                | `missing`              | `missing`, `never`                        | Whether to pull an image that isn't here                                                                                                                                                                   |
+| `--entrypoint ENTRYPOINT`                           | none                   |                                           | Replace the image's entrypoint                                                                                                                                                                             |
+| `-e`, `--env NAME=VALUE`                            | none                   |                                           | A variable for the command; repeat for several                                                                                                                                                             |
+| `--secret-env ENV=SECRET[@REVISION]`                | none                   |                                           | A variable whose value is a secret of the project                                                                                                                                                          |
+| `--secret-file FILE=SECRET[@REVISION][:SIGNAL]`     | none                   |                                           | A secret as a file under /run/capsid/secrets, with a signal the process gets when it changes                                                                                                               |
+| `--credential NAME=ISSUER`                          | none                   |                                           | A database user the issuer creates for each attempt, in /run/capsid/credentials/NAME                                                                                                                       |
+| `--ledger LEDGERS`                                  | none                   |                                           | A ledger the sandbox reads and writes, as NAME, or NAME:read to only read it                                                                                                                               |
+| `--bucket BUCKETS`                                  | none                   |                                           | A bucket the sandbox reads and writes, as NAME, or NAME:read to only read it                                                                                                                               |
+| `--kms KMS`                                         | none                   |                                           | A KMS key the sandbox uses, as NAME, or NAME:encrypt for only what reveals no plaintext and signs nothing                                                                                                  |
+| `--ca CA`                                           | none                   |                                           | A certificate authority of the project the sandbox issues from, as NAME, or NAME:trust to only read its roots                                                                                              |
+| `-w`, `--workdir PATH`                              | none                   |                                           | The directory the command starts in                                                                                                                                                                        |
+| `-u`, `--user USER`                                 | none                   |                                           | The user the command runs as                                                                                                                                                                               |
+| `--stop-signal STOP_SIGNAL`                         | none                   |                                           | The signal that stops the program, such as TERM or 15                                                                                                                                                      |
+| `--readiness-http READINESS_HTTP`                   | none                   |                                           | Ready once this answers, as PORT:/path                                                                                                                                                                     |
+| `--readiness-file READINESS_FILE`                   | none                   |                                           | Ready once this file exists                                                                                                                                                                                |
+| `-p`, `--publish [IPv4:]HOST_PORT:GUEST_PORT`       | none                   |                                           | Publish a port of the instance; repeat for several                                                                                                                                                         |
+| `--events EVENTS`                                   | none                   |                                           | The kinds of the project's events the guest may read, separated by commas                                                                                                                                  |
+| `--function NAME`                                   | none                   |                                           | A function of the project that the guest may call                                                                                                                                                          |
+| `--durable CLASS`                                   | none                   |                                           | A durable class of the project whose durables the guest may call                                                                                                                                           |
+| `--mount volume=NAME,target=/PATH[,mode=ro]`        | none                   |                                           | Mount a volume; repeat for several                                                                                                                                                                         |
+| `--bundle ID:/TARGET`                               | none                   |                                           | Mount a bundle; repeat for several                                                                                                                                                                         |
+| `--dataset NAME[:VERSION]=/TARGET`                  | none                   |                                           | A dataset to read, the newest version unless one is named; NAME:new writes a new version, published if the program ends well                                                                               |
+| `--workspace workspace=NAME,target=/PATH[,mode=rw]` | none                   |                                           | Mount a shared workspace; repeat for several                                                                                                                                                               |
+| `--network NETWORK`                                 | none                   |                                           | The private network to join                                                                                                                                                                                |
+| `--private-service NAME:PORT`                       | none                   |                                           | A service of the network that the instance provides; repeat for several                                                                                                                                    |
+| `--allow-service NAME:PORT`                         | none                   |                                           | A service of the network that the instance may call; repeat for several                                                                                                                                    |
+| `--allow-caller ALLOWED_CALLERS`                    | none                   |                                           | Who may call the services this instance provides, as workload/NAME or instance/NAME; without one, every caller that allows them may                                                                        |
+| `--http-rule HTTP_RULES`                            | none                   |                                           | An HTTP rule for a provided port, as 'SERVICE:PORT \[METHOD,…\] PATH \[CALLER,…\]'; a port with rules admits only the requests they match                                                                  |
+| `--egress EGRESS`                                   | `$CAPSID_EGRESS`       |                                           | `none` unless `--local`, which gives public egress                                                                                                                                                         |
+| `--egress-policy EGRESS_POLICY`                     | none                   |                                           | The egress policy of the instance, by name or ID:REVISION                                                                                                                                                  |
+| `-d`, `--detach`                                    | none                   |                                           | Return once the instance started, without following it                                                                                                                                                     |
+| `--rm`                                              | none                   |                                           | Remove the instance when it ends                                                                                                                                                                           |
+| `--restart RESTART`                                 | `never`                | `never`, `on_failure`, `unless_stopped`   | When to start the instance again after it ends                                                                                                                                                             |
+| `--lifetime LIFETIME`                               | none                   |                                           | How long the instance may run, such as 30m or 2h                                                                                                                                                           |
+| `--sleep-after SLEEP_AFTER`                         | none                   |                                           | Sleep after this long with nothing attached and no command running, such as 10m; the next exec, attach, file operation, SSH session, or connection to one of its ports wakes the sandbox                   |
+| `--standby WHEN`                                    | `none`                 | `none`, `asleep`, `always`                | Keep a copy of the sandbox on a second worker, where it goes on if its own is gone: `asleep` while it sleeps, or `always`, which also saves it while it runs; it then goes back to its last save           |
+| `--standby-every STANDBY_EVERY`                     |                        |                                           | How long after one save a sandbox with `--standby always` gets the next, such as 10m; 5m by default                                                                                                        |
+| `--init COMMAND`                                    | none                   |                                           | A shell command that runs to completion before the application; repeat for several, which run in order                                                                                                     |
+| `--pre-stop COMMAND`                                | none                   |                                           | A shell command that runs when the instance stops, before the stop signal                                                                                                                                  |
+| `--stop-grace STOP_GRACE`                           | none                   |                                           | How long a stop waits for the application to exit before it kills it, such as 30s                                                                                                                          |
+| `--identity-token NAME=AUDIENCE`                    | none                   |                                           | A token for AUDIENCE that the guest agent writes to /run/capsid/identity/NAME.jwt and renews                                                                                                               |
+| `--identity-certificate`                            | none                   |                                           | An X.509 certificate naming the sandbox's SPIFFE ID, written under /run/capsid/identity and renewed                                                                                                        |
+| `--certificate NAME=CA:DNS[,DNS...]`                | none                   |                                           | A certificate of a project authority for the names, written under /run/capsid/certificates/NAME and renewed                                                                                                |
+| `--request-id REQUEST_ID`                           | none                   |                                           | Give the request this ID, which a retry repeats to have it done once                                                                                                                                       |
+| `--memory-mib MEMORY_MIB`                           | `512`                  |                                           | The instance's memory                                                                                                                                                                                      |
+| `--writable-mib WRITABLE_MIB`                       | `2048`                 |                                           | The size of the disk that takes the instance's writes                                                                                                                                                      |
+| `--cpus CPUS`                                       | `1`                    |                                           | The instance's virtual CPUs                                                                                                                                                                                |
+| `--gpu KINDS[:COUNT]`                               | none                   |                                           | A GPU of one of these kinds, the first preferred, such as h100-80gb,a100-80gb:2, or any; `capsid node gpus` lists the kinds                                                                                |
+| `--gpu-memory SIZE`                                 | none                   |                                           | The least memory of each GPU, such as 24GiB                                                                                                                                                                |
+| `--shm-mib SHM_MIB`                                 |                        |                                           | The size of a container's /dev/shm, within its memory; 64 by default, and 1024 with a GPU                                                                                                                  |
+| `--runtime RUNTIME`                                 |                        | `firecracker`, `gvisor`, `docker`, `host` | `firecracker` by default; `--local` also takes `gvisor` and `host`                                                                                                                                         |
+| `--priority PRIORITY`                               | `50`                   |                                           | From 0 to 100. A higher priority may stop this instance to make room on a worker only when it is `--preemptible`                                                                                           |
+| `--preemptible`                                     | none                   |                                           | Let an instance with a higher priority stop this one to take its room                                                                                                                                      |
+| `--tag KEY=VALUE`                                   | none                   |                                           | A tag for your own accounting; `capsid usage --by tag --tag KEY` adds up each value                                                                                                                        |
+| `--node NODE`                                       | none                   |                                           | The worker it runs on, from `capsid cluster nodes`                                                                                                                                                         |
+| `--label KEY=VALUE`                                 | none                   |                                           | Only a worker with this label; repeat for several                                                                                                                                                          |
+| `--tolerate KEY=VALUE`                              | none                   |                                           | A worker taint that the instance tolerates; repeat for several                                                                                                                                             |
+
+**Rules**
+
+- `--local` can't be used with `--detach` or `--node`.
+- `--keep` can't be used with `--rm`.
+- `--readiness-http` can't be used with `--readiness-file`.
+- `--egress` can't be used with `--egress-policy`.
+- `--rm` can't be used with `--sleep-after` or `--standby`.
+- `--events` takes these names: `instance`, `workload`, `job_run`, `run`, `volume`, `checkpoint`, `backup`, `workspace`, `durable`, `durable_shard`, `ledger`, `job_group`, `function`, `script_version`, `pool`, `route`, `gpu`, `budget`, `admission`, `object`, `fault`.
+
+## capsid ps
+
+List the instances.
+
+```txt
+capsid ps [OPTIONS]
+```
+
+## capsid inspect
+
+Show an instance, one of its attempts, or the request that created it.
+
+```txt
+capsid inspect [OPTIONS] <TARGET>
+```
+
+| Option              | Meaning                                                     |
+| ------------------- | ----------------------------------------------------------- |
+| `--attempt ATTEMPT` | Show this attempt                                           |
+| `--request`         | Show the run request that TARGET names by its ID            |
+| `--credentials`     | The database users issuers made for the instance's attempts |
+
+**Rules**
+
+- `--attempt` can't be used with `--request` or `--credentials`.
+- `--request` can't be used with `--credentials`.
+
+## capsid attempts
+
+List an instance's starts and how each ended.
+
+```txt
+capsid attempts [OPTIONS] <TARGET>
+```
+
+## capsid logs
+
+Print what an instance wrote.
+
+```txt
+capsid logs [OPTIONS] <TARGET>
+```
+
+| Argument | Default  | Meaning                                                                |
+| -------- | -------- | ---------------------------------------------------------------------- |
+| `TARGET` | required | An instance, or function/NAME or service/NAME for all of its sandboxes |
+
+| Option              | Default | Meaning                                                |
+| ------------------- | ------- | ------------------------------------------------------ |
+| `--attempt ATTEMPT` |         | Print this attempt's output; the last one's by default |
+| `-f`, `--follow`    | none    | Keep printing the output as it is written              |
+| `--offset OFFSET`   | `0`     | Start at this byte                                     |
+| `--serial`          | none    | Print the VM's serial console instead                  |
+
+## capsid result
+
+Print the result an instance's program left.
+
+```txt
+capsid result [OPTIONS] <TARGET>
+```
+
+| Option              | Meaning                                                    |
+| ------------------- | ---------------------------------------------------------- |
+| `--attempt ATTEMPT` | The attempt whose result to print; the last one by default |
+
+## capsid exec
+
+Run a command in a running sandbox, or go back to one that runs there.
+
+```txt
+capsid exec [OPTIONS] <TARGET> [-- <ARGV>...]
+```
+
+| Option                          | Default | Meaning                                                              |
+| ------------------------------- | ------- | -------------------------------------------------------------------- |
+| `--attempt ATTEMPT`             | none    | Run only while this attempt runs                                     |
+| `-i`, `--interactive`           | none    | Pass standard input on to the command                                |
+| `-t`, `--tty`                   | none    | Give the command a terminal                                          |
+| `--output-offset OUTPUT_OFFSET` | `0`     | Skip this many bytes of the command's output                         |
+| `-d`, `--detach`                | none    | Return once the command started; `--attach` goes back to it          |
+| `--attach REQUEST_ID`           | none    | Go back to the command that this request started                     |
+| `--signal SIGNAL`               | none    | Send the attached command this signal, such as TERM or 15            |
+| `-w`, `--workdir PATH`          | none    | The directory the command starts in                                  |
+| `-u`, `--user USER`             | none    | The user the command runs as                                         |
+| `-e`, `--env NAME=VALUE`        | none    | A variable for the command; repeat for several                       |
+| `--bundle ID:/TARGET`           | none    | Give the command this bundle first; repeat for several               |
+| `--request-id REQUEST_ID`       | none    | Give the request this ID, which a retry repeats to have it done once |
+
+**Rules**
+
+- `--interactive` can't be used with `--detach`, `--attach`, or `--bundle`.
+- `--tty` can't be used with `--detach`, `--attach`, or `--bundle`.
+- `--detach` can't be used with `--attach` or `--bundle`.
+- `--attach` can't be used with `--bundle`.
+
+## capsid forward
+
+Forward a local port to a port in the guest until Ctrl-C.
+
+```txt
+capsid forward [OPTIONS] <TARGET> <PORTS>
+```
+
+## capsid start
+
+Start a stopped instance, or wake a sleeping one.
+
+```txt
+capsid start [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `-a`, `--attach`          | Follow the output until the attempt ends                             |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+## capsid stop
+
+Stop an instance; its files stay.
+
+```txt
+capsid stop [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+## capsid sleep
+
+Put a running sandbox to sleep: it is captured in place and its VM stops; the next exec, attach, file operation, or connection to one of its ports wakes it.
+
+```txt
+capsid sleep [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+## capsid cancel
+
+Cancel a run request that has not created its instance yet.
+
+```txt
+capsid cancel [OPTIONS] <REQUEST>
+```
+
+## capsid rm
+
+Remove a stopped instance with its files.
+
+```txt
+capsid rm [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+## capsid move
+
+Move a sandbox to another worker, with its memory, its files, and its volumes. One that sleeps moves asleep. Where no other worker can restore its memory, a sandbox with volumes stops and starts afresh with them.
+
+```txt
+capsid move [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                                                 |
+| ------------------------- | --------------------------------------------------------------------------------------- |
+| `--node NODE`             | The worker to move to; Capsid picks one without it                                      |
+| `--force`                 | Move a replica even when its workload's disruption budget does not allow taking it down |
+| `-d`, `--detach`          | Return without waiting for the result                                                   |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                                           |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once                    |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
+## capsid moves
+
+List the moves of sandboxes and workloads between workers.
+
+```txt
+capsid moves [OPTIONS]
+```
+
+## capsid checkpoint
+
+Checkpoints of Firecracker sandboxes: their memory and disks, to go on from later or to copy.
+
+### capsid checkpoint create
+
+Capture a running sandbox, which then stops unless `--keep-running`.
+
+```txt
+capsid checkpoint create [OPTIONS] <INSTANCE>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--name NAME`             | A name to call the checkpoint by                                     |
+| `--keep-running`          | The sandbox pauses for the capture and goes on, instead of stopping  |
+| `-d`, `--detach`          | Return without waiting for the result                                |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
+### capsid checkpoint ls
+
+List the checkpoints.
+
+```txt
+capsid checkpoint ls [OPTIONS]
+```
+
+### capsid checkpoint inspect
+
+Show a checkpoint.
+
+```txt
+capsid checkpoint inspect [OPTIONS] <TARGET>
+```
+
+### capsid checkpoint fork
+
+Start new sandboxes from a checkpoint.
+
+```txt
+capsid checkpoint fork [OPTIONS] --name <NAMES> <TARGET>
+```
+
+| Option                    | Default  | Values    | Meaning                                                                                                                |
+| ------------------------- | -------- | --------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `--name NAMES`            | required |           | The new sandbox's name; repeat it to start several, which are all placed or none                                       |
+| `--count N`               | none     | 1 or more | Start N forks, named after the one `--name` with -1 to -N added                                                        |
+| `--node NODE`             | none     |           | The worker it runs on, from `capsid cluster nodes`                                                                     |
+| `--label KEY=VALUE`       | none     |           | Only a worker with this label; repeat for several                                                                      |
+| `--tolerate KEY=VALUE`    | none     |           | A worker taint that the instance tolerates; repeat for several                                                         |
+| `--anywhere`              |          |           | Any online worker that can restore the checkpoint; by default a fork starts beside its source                          |
+| `--network NETWORK`       |          |           | A private network the forks join in the source's place, providing its services; by default they only call the source's |
+| `--request-id REQUEST_ID` | none     |           | Give the request this ID, which a retry repeats to have it done once                                                   |
+
+### capsid checkpoint export
+
+Copy a checkpoint to the controllers, where it outlives its worker.
+
+```txt
+capsid checkpoint export [OPTIONS] <TARGET>
+```
+
+| Option              | Meaning                               |
+| ------------------- | ------------------------------------- |
+| `-d`, `--detach`    | Return without waiting for the result |
+| `--timeout TIMEOUT` | How long to wait, such as 10m         |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
+### capsid checkpoint share
+
+Let the projects below fork a checkpoint and name it as a seed, or no longer.
+
+```txt
+capsid checkpoint share [OPTIONS] --with <WITH> <TARGET>
+```
+
+| Option        | Default  | Values            | Meaning                                           |
+| ------------- | -------- | ----------------- | ------------------------------------------------- |
+| `--with WITH` | required | `subtree`, `none` | Who may use the checkpoint beside its own project |
+
+### capsid checkpoint rm
+
+Remove a checkpoint.
+
+```txt
+capsid checkpoint rm [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `-d`, `--detach`          | Return without waiting for the result                                |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
+## capsid restore
+
+Start a stopped sandbox again where its checkpoint left it.
+
+```txt
+capsid restore [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+## capsid pending
+
+List what waits for room on a worker, in the order in which it starts.
+
+```txt
+capsid pending [OPTIONS]
+```

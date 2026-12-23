@@ -1,0 +1,419 @@
+---
+title: Scripts and routes
+description: Commands for scripts, routes and their API keys and certificates, hooks, kinds, and objects.
+---
+
+Use these commands to run JavaScript in your project, and to route host names to services, functions, and scripts.
+
+## capsid script
+
+JavaScript that answers requests, events, and schedules in the project's script host.
+
+### capsid script deploy
+
+Deploy the script in a directory, or the one a script.toml describes, and wait until a script host has loaded it.
+
+```txt
+capsid script deploy [OPTIONS] <SOURCE>
+```
+
+| Argument | Default  | Meaning                                                                             |
+| -------- | -------- | ----------------------------------------------------------------------------------- |
+| `SOURCE` | required | A directory, a script.toml, or a registry reference that `capsid script push` wrote |
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `-d`, `--detach`          | Return without waiting for the result                                |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+**Rules**
+
+- `--detach` can't be used with `--timeout`.
+
+### capsid script push
+
+Push a version to a registry as an OCI artifact: the active one, or the numbered one.
+
+```txt
+capsid script push [OPTIONS] <TARGET> <REFERENCE>
+```
+
+### capsid script ls
+
+List the scripts.
+
+```txt
+capsid script ls [OPTIONS]
+```
+
+### capsid script inspect
+
+Show a script with its versions.
+
+```txt
+capsid script inspect [OPTIONS] <TARGET>
+```
+
+### capsid script rollback
+
+Activate an earlier version: the numbered one, or the ready version before the active one.
+
+```txt
+capsid script rollback [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid script rm
+
+Remove a script.
+
+```txt
+capsid script rm [OPTIONS] <TARGET>
+```
+
+### capsid script fetch
+
+Send one HTTP request to the script through a script host.
+
+```txt
+capsid script fetch [OPTIONS] <NAME> [PATH]
+```
+
+| Option                       | Default | Meaning                              |
+| ---------------------------- | ------- | ------------------------------------ |
+| `-X`, `--method METHOD`      | `GET`   | The HTTP method                      |
+| `-d`, `--data DATA`          | none    | The body to send                     |
+| `-H`, `--header NAME: VALUE` | none    | A header to send; repeat for several |
+
+### capsid script logs
+
+Print the script's invocation records from every script host.
+
+```txt
+capsid script logs [OPTIONS] <NAME>
+```
+
+| Option                | Meaning                                                                    |
+| --------------------- | -------------------------------------------------------------------------- |
+| `-f`, `--follow`      | Keep printing records as the hosts write them                              |
+| `--durable CLASS/KEY` | Print only the records of one durable object of a class the script exports |
+
+### capsid script host
+
+Show the project's script host, which Capsid runs while the project has scripts, and change how it runs.
+
+```txt
+capsid script host [OPTIONS]
+```
+
+| Option                          | Values                                    | Meaning                                                                                         |
+| ------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `--replicas REPLICAS`           |                                           | The replicas it keeps; 1 by default                                                             |
+| `--max-replicas MAX_REPLICAS`   |                                           | Up to how many replicas it scales for edge requests and CPU; as many as `--replicas` by default |
+| `--cpus CPUS`                   |                                           | The vCPUs of each replica                                                                       |
+| `--memory-mib MEMORY_MIB`       |                                           | The memory of each replica, which its isolates share                                            |
+| `--egress EGRESS`               |                                           | Where scripts' `fetch` may go: none or public                                                   |
+| `--egress-policy EGRESS_POLICY` |                                           | An egress policy of the project that scripts' `fetch` follows                                   |
+| `--runtime RUNTIME`             | `firecracker`, `gvisor`, `docker`, `host` | The runtime of the script host                                                                  |
+
+**Rules**
+
+- `--egress` can't be used with `--egress-policy`.
+
+## capsid route
+
+Routes from host names to services and functions.
+
+### capsid route put
+
+Create or change a route from a host name to a service, a function, a script, a durable class, or the cluster's API.
+
+```txt
+capsid route put [OPTIONS] <NAME>
+```
+
+| Option                              | Default | Values                    | Meaning                                                                                                        |
+| ----------------------------------- | ------- | ------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `--service SERVICE`                 | none    |                           | The service the route leads to                                                                                 |
+| `--port PORT`                       | none    | 1 or more                 | One of the service's `exposed_ports`                                                                           |
+| `--function FUNCTION`               | none    |                           | The function the route calls                                                                                   |
+| `--script SCRIPT`                   | none    |                           | A script of the project, which the project's script host runs                                                  |
+| `--durable DURABLE`                 | none    |                           | A durable class backed by a script; the key is the first path segment below the route's path                   |
+| `--api`                             | none    |                           | The cluster's API, for clients and agents on the internet; needs `--access` public and a cluster administrator |
+| `--key-header KEY_HEADER`           | none    |                           | Take the durable's key from this header instead of the path, such as x-room                                    |
+| `--host HOST`                       |         |                           | Such as chat.acme.example; by default the route's name below the project's domain                              |
+| `--path PATH`                       | `/`     |                           | The requests it takes: those for this path and below it                                                        |
+| `--access ACCESS`                   | `key`   | `key`, `people`, `public` | `key` for an API key, `people` also for those who open it with `capsid open`, or `public` for anyone           |
+| `--sticky-header STICKY_HEADER`     | none    |                           | Send requests with the same value of this header to the same replica while it has room                         |
+| `--concurrency CONCURRENCY`         | `64`    |                           | The most requests that one replica gets at once                                                                |
+| `--waiting WAITING`                 | `128`   |                           | The most requests that wait at each edge                                                                       |
+| `--wait-timeout WAIT_TIMEOUT`       | none    |                           | How long a request may wait for a replica, such as 5m                                                          |
+| `--idle-timeout IDLE_TIMEOUT`       | none    |                           | How long a request or its response may be silent, such as 5m                                                   |
+| `--request-timeout REQUEST_TIMEOUT` |         |                           | How long a whole request may take; there's no limit by default                                                 |
+| `--body BODY`                       | `32`    |                           | The largest request body, in MiB                                                                               |
+
+**Rules**
+
+- `--service` can't be used with `--function`, `--script`, `--durable`, or `--api`.
+- `--port` can't be used with `--function`, `--script`, `--durable`, or `--api`.
+- `--function` can't be used with `--script`, `--durable`, or `--api`.
+- `--script` can't be used with `--durable` or `--api`.
+- `--durable` can't be used with `--api`.
+
+### capsid route ls
+
+List the routes.
+
+```txt
+capsid route ls [OPTIONS]
+```
+
+### capsid route inspect
+
+Show a route.
+
+```txt
+capsid route inspect [OPTIONS] <TARGET>
+```
+
+### capsid route rm
+
+Remove a route.
+
+```txt
+capsid route rm [OPTIONS] <TARGET>
+```
+
+## capsid open
+
+Open a page behind a route for people in the browser.
+
+```txt
+capsid open [OPTIONS] <URL>
+```
+
+| Argument | Default  | Meaning                                     |
+| -------- | -------- | ------------------------------------------- |
+| `URL`    | required | The URL of a page behind a route for people |
+
+| Option    | Meaning                                               |
+| --------- | ----------------------------------------------------- |
+| `--print` | Only print the link, for a browser on another machine |
+
+## capsid key
+
+API keys for the callers of a project's routes.
+
+### capsid key create
+
+Create a key for the project's routes and print its secret, once.
+
+```txt
+capsid key create [OPTIONS] <NAME>
+```
+
+| Option                                      | Values    | Meaning                                                                                  |
+| ------------------------------------------- | --------- | ---------------------------------------------------------------------------------------- |
+| `--route ROUTES`                            |           | A route that the key opens; repeat for several, or leave it out for all of the project's |
+| `--ttl TTL`                                 |           | How long the key works, such as 90d                                                      |
+| `--requests-per-minute REQUESTS_PER_MINUTE` | 1 or more | The most requests a minute at each edge                                                  |
+| `--request-id REQUEST_ID`                   |           | Give the request this ID, which a retry repeats to have it done once                     |
+
+### capsid key ls
+
+List the keys, without their secrets.
+
+```txt
+capsid key ls [OPTIONS]
+```
+
+### capsid key rm
+
+Remove a key.
+
+```txt
+capsid key rm [OPTIONS] <TARGET>
+```
+
+## capsid certificate
+
+Certificates that edges serve for route hosts, from the cluster's ACME CA.
+
+### capsid certificate acme
+
+The cluster's account with the ACME CA.
+
+#### capsid certificate acme put
+
+Set the ACME CA the leader gets edge certificates from; edges started with `--edge-acme` serve them.
+
+```txt
+capsid certificate acme put [OPTIONS] --directory <DIRECTORY> --contact <CONTACT>
+```
+
+| Option                        | Default                | Meaning                                                                                |
+| ----------------------------- | ---------------------- | -------------------------------------------------------------------------------------- |
+| `--directory DIRECTORY`       | required               | The CA's directory URL, such as https://acme-v02.api.letsencrypt.org/directory         |
+| `--contact CONTACT`           | required               | An email address the CA may write to about the certificates                            |
+| `--agree-terms`               | none                   | Agree to the CA's terms of service                                                     |
+| `--eab-key-id EAB_KEY_ID`     | none                   | The key ID of an external account binding, which some CAs ask for                      |
+| `--eab-hmac-key EAB_HMAC_KEY` | `$CAPSID_EAB_HMAC_KEY` | The HMAC key of the external account binding, in base64url                             |
+| `--roots ROOTS`               | none                   | A PEM file of roots that the directory's HTTPS certificate chains to, for a private CA |
+
+#### capsid certificate acme inspect
+
+Show the account.
+
+```txt
+capsid certificate acme inspect [OPTIONS]
+```
+
+#### capsid certificate acme rm
+
+Remove the account; certificates already issued are served until they expire.
+
+```txt
+capsid certificate acme rm [OPTIONS]
+```
+
+### capsid certificate ls
+
+List the certificates.
+
+```txt
+capsid certificate ls [OPTIONS]
+```
+
+### capsid certificate inspect
+
+Show the certificate of a host.
+
+```txt
+capsid certificate inspect [OPTIONS] <HOST>
+```
+
+## capsid hook
+
+Admission hooks: scripts or HTTPS endpoints that may refuse or change each deploy, create, and run.
+
+### capsid hook put
+
+Create or change an admission hook: a script or an HTTPS endpoint that sees each deploy, create, or run, and each function and pool deployed, in this project and the projects below it, and may refuse it or, with `--mode` mutate, change its spec.
+
+```txt
+capsid hook put [OPTIONS] <NAME>
+```
+
+| Option              | Default                                  | Values                                                  | Meaning                                                                                                                             |
+| ------------------- | ---------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `--script SCRIPT`   | none                                     |                                                         | A script of this project, served by one of its script hosts                                                                         |
+| `--url URL`         | none                                     |                                                         | An HTTPS endpoint that receives a POST for each request                                                                             |
+| `--on OPERATIONS`   | `deploy,create,run,function,pool,object` | `deploy`, `create`, `run`, `function`, `pool`, `object` | The requests the hook sees, separated by commas: deploy, create, run, the deploys of a function or a pool, and the objects of kinds |
+| `--mode MODE`       | `validate`                               | `validate`, `mutate`                                    | Whether the hook only refuses requests, or may also change them                                                                     |
+| `--timeout TIMEOUT` |                                          |                                                         | How long the hook may take to answer, such as 500ms; 2s by default                                                                  |
+| `--failure FAILURE` | `deny`                                   | `deny`, `allow`                                         | What a request meets when the hook cannot answer: deny refuses it, and allow lets it through and records the failure                |
+
+**Rules**
+
+- `--script` can't be used with `--url`.
+
+### capsid hook ls
+
+List the hooks.
+
+```txt
+capsid hook ls [OPTIONS]
+```
+
+### capsid hook rm
+
+Remove a hook.
+
+```txt
+capsid hook rm [OPTIONS] <NAME>
+```
+
+## capsid kind
+
+Kinds that a project declares, with a schema and the script that reconciles their objects.
+
+### capsid kind deploy
+
+Declare a kind, or change it, from a TOML file with its name, the script that reconciles its objects, and the JSON Schema of their specs; this project and the projects below it may then create objects of it.
+
+```txt
+capsid kind deploy [OPTIONS] <FILE>
+```
+
+### capsid kind ls
+
+List the kinds this project may use: its own and those of the projects above.
+
+```txt
+capsid kind ls [OPTIONS]
+```
+
+### capsid kind inspect
+
+Show a kind.
+
+```txt
+capsid kind inspect [OPTIONS] <NAME>
+```
+
+### capsid kind rm
+
+Remove a kind of this project, once it has no objects.
+
+```txt
+capsid kind rm [OPTIONS] <NAME>
+```
+
+## capsid object
+
+Objects of the kinds that this project or a project above declares.
+
+### capsid object put
+
+Create an object of a kind, or change its spec, from a TOML file with its kind, its name, and its spec.
+
+```txt
+capsid object put [OPTIONS] <FILE>
+```
+
+| Option                      | Meaning                                                              |
+| --------------------------- | -------------------------------------------------------------------- |
+| `--if-revision IF_REVISION` | Refuse the change if the object is at another revision               |
+| `--request-id REQUEST_ID`   | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid object ls
+
+List the objects of a kind.
+
+```txt
+capsid object ls [OPTIONS] <KIND>
+```
+
+### capsid object inspect
+
+Show an object.
+
+```txt
+capsid object inspect [OPTIONS] <KIND> <NAME>
+```
+
+### capsid object rm
+
+Remove an object; it goes once the kind's script lets it go, or at once with `--force`.
+
+```txt
+capsid object rm [OPTIONS] <KIND> <NAME>
+```
+
+| Option    | Meaning                                                                                                     |
+| --------- | ----------------------------------------------------------------------------------------------------------- |
+| `--force` | Drop what holds the removal, for an object whose script is gone; takes kind.write on the kind's own project |

@@ -1,0 +1,182 @@
+---
+title: The host
+description: Commands that install, check, start, and remove Capsid on a host, and run its daemon.
+---
+
+Use these commands on a host itself.
+`capsid install` sets up a service that runs `capsid daemon` or `capsid worker` for you.
+
+## capsid install
+
+Set up this host from an unpacked release: its packages, the seal file, and capsid.service, which it starts.
+
+```txt
+capsid install [OPTIONS] [-- <DAEMON_FLAGS>...]
+```
+
+| Argument          | Meaning                                                                                    |
+| ----------------- | ------------------------------------------------------------------------------------------ |
+| `DAEMON_FLAGS...` | More flags for `capsid daemon`, such as `--runsc` PATH or `--docker-socket` PATH, after -- |
+
+| Option                                | Meaning                                                                                                             |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `--receive`                           | Only receive a release: read its archive from standard input, check it, and keep it under /opt/capsid/releases      |
+| `--upgrade`                           | Replace the release on this host with this one, and keep the daemon's flags; both must have the same formats        |
+| `--join FILE`                         | Join a cluster with an enrollment file from `capsid cluster token`, as the worker or the controller the file is for |
+| `--endpoint ENDPOINT`                 | Where the cluster's other hosts reach a joining controller, such as 10.0.0.12:7000                                  |
+| `--ingress-endpoint INGRESS_ENDPOINT` | Where the other hosts reach this worker, such as 10.0.0.11:7001                                                     |
+| `--api-listen API_LISTEN`             | Serve the API over TLS at this address once the host is a cluster controller                                        |
+| `--ssh-listen SSH_LISTEN`             | Serve SSH to sandboxes at this address                                                                              |
+| `--label LABELS`                      | A label of this host's worker, as KEY=VALUE                                                                         |
+| `--taint TAINTS`                      | A taint of this host's worker, as KEY=VALUE                                                                         |
+| `--edge EDGE`                         | Serve the routes of every project at this address, such as 0.0.0.0:443                                              |
+| `--edge-acme`                         | Serve certificates the leader gets from the cluster's ACME CA                                                       |
+| `--no-worker`                         | Run only a controller; instances go to the cluster's workers                                                        |
+
+**Rules**
+
+- `--receive` can't be used with `--upgrade`, `--join`, `--ingress-endpoint`, `--api-listen`, `--ssh-listen`, `--label`, `--taint`, `--edge`, or `--no-worker`.
+- `--upgrade` can't be used with `--join`, `--ingress-endpoint`, `--api-listen`, `--ssh-listen`, `--label`, `--taint`, `--edge`, or `--no-worker`.
+- `--label` can't be used with `--no-worker`.
+- `--taint` can't be used with `--no-worker`.
+- `--edge` can't be used with `--no-worker`.
+
+## capsid uninstall
+
+Stop Capsid on this host, and with `--purge` remove its sandboxes, state, and releases.
+
+```txt
+capsid uninstall [OPTIONS]
+```
+
+| Option    | Meaning                                                                        |
+| --------- | ------------------------------------------------------------------------------ |
+| `--purge` | Also stop every sandbox, and remove the state, the seal file, and the releases |
+| `--yes`   | Confirm what can't be undone                                                   |
+
+## capsid up
+
+Start this host's Capsid service and wait until it is ready.
+
+```txt
+capsid up [OPTIONS]
+```
+
+| Option        | Meaning                                            |
+| ------------- | -------------------------------------------------- |
+| `--user`      | The user's service manager instead of the system's |
+| `--unit UNIT` | The unit to start; capsid.service by default       |
+
+## capsid doctor
+
+Check whether this host can run Capsid.
+
+```txt
+capsid doctor [OPTIONS]
+```
+
+| Option                          | Default                | Meaning                                                                            |
+| ------------------------------- | ---------------------- | ---------------------------------------------------------------------------------- |
+| `--storage-path STORAGE_PATH`   | `.`                    | The directory a daemon would keep its state in                                     |
+| `--docker-socket DOCKER_SOCKET` | none                   | The Docker socket to check                                                         |
+| `--runsc PATH`                  |                        | The gVisor `runsc` to check; found on PATH by default                              |
+| `--host-runtime`                | none                   | Check what the host runtime needs, as `daemon --allow-host-runtime`                |
+| `--edge-shared`                 | none                   | Check what addresses shared between edges need, as `daemon --edge-shared`          |
+| `--guest-assets GUEST_ASSETS`   | `$CAPSID_GUEST_ASSETS` | The guest asset bundle to verify and fingerprint, as the daemon's `--guest-assets` |
+
+## capsid daemon
+
+Run the controller, with a worker on the same host.
+
+```txt
+capsid daemon [OPTIONS]
+```
+
+| Option                                            | Default                | Values   | Meaning                                                                                                                                                                            |
+| ------------------------------------------------- | ---------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--state-dir STATE_DIR`                           | `/var/lib/capsid`      |          | Where the daemon keeps its state                                                                                                                                                   |
+| `--seal-file SEAL_FILE`                           | none                   |          | The file with the key that opens the keyring                                                                                                                                       |
+| `--builder-concurrency BUILDER_CONCURRENCY`       | `2`                    |          | How many images are prepared at once                                                                                                                                               |
+| `--registry-http-loopback REGISTRY_HTTP_LOOPBACK` | none                   |          | A registry on this host to reach over plain HTTP, as HOST:PORT; repeat for several                                                                                                 |
+| `--registry-ca REGISTRY_CA`                       | none                   |          | A CA certificate in PEM to trust at registries; repeat for several                                                                                                                 |
+| `--api-listen API_LISTEN`                         | none                   |          | Serve the API over TLS for tokens once this node is a cluster controller                                                                                                           |
+| `--ssh-listen SSH_LISTEN`                         | none                   |          | Serve SSH to sandboxes for certificates of the projects' SSH authorities                                                                                                           |
+| `--no-worker`                                     | none                   |          | Run only a controller; instances go to the cluster's workers                                                                                                                       |
+| `--label KEY=VALUE`                               | none                   |          | A label that placement rules can name; repeat for several                                                                                                                          |
+| `--taint TAINTS`                                  | none                   |          | Only instances that tolerate every taint run on this worker, as KEY=VALUE                                                                                                          |
+| `--edge EDGE`                                     | none                   |          | Serve the routes of every project at this address, such as 0.0.0.0:443; an enrolled worker also needs `capsid node allow-edge`                                                     |
+| `--edge-certificates EDGE_CERTIFICATES`           | none                   |          | A directory with NAME.crt and NAME.key files in PEM; without it, the edge speaks plain HTTP                                                                                        |
+| `--edge-acme`                                     | none                   |          | Serve certificates the leader gets from the cluster's ACME CA for the hosts of routes, and answer the CA's TLS-ALPN-01 challenges; `capsid certificate acme put` configures the CA |
+| `--edge-behind-tls`                               | none                   |          | A load balancer ends TLS on port 443 and passes requests to the edge; only it may reach the edge                                                                                   |
+| `--edge-shared`                                   | none                   |          | Take the addresses that the cluster's edges share, which changes this host's network; `--edge` is then 0.0.0.0 or \[::\] and a port                                                |
+| `--guest-assets GUEST_ASSETS`                     | `$CAPSID_GUEST_ASSETS` |          | The guest asset bundle whose kernel and agent guests start with                                                                                                                    |
+| `--docker-socket DOCKER_SOCKET`                   | none                   |          | The Docker socket to run containers through; the docker runtime is off without it                                                                                                  |
+| `--runsc PATH`                                    |                        |          | The gVisor `runsc` to run sandboxes with; found on PATH by default                                                                                                                 |
+| `--allow-host-runtime`                            | none                   |          | Offer the host runtime, which runs instances as this user's processes with no isolation; a project still needs a profile that lists it                                             |
+| `--dns-upstream DNS_UPSTREAM`                     | `1.1.1.1`              |          | The DNS server that guests' names are resolved at                                                                                                                                  |
+| `--egress-deny EGRESS_DENY`                       | none                   |          | An address that no guest reaches; repeat for several                                                                                                                               |
+| `--cpu-overcommit CPU_OVERCOMMIT`                 | `4`                    |          | How many vCPUs to promise for each CPU of this host; 1 gives every instance its full CPUs. Memory is never promised twice                                                          |
+| `--checkpoint-storage SIZE`                       |                        |          | What checkpoints may take on this host, such as 200GiB; a quarter of the filesystem by default                                                                                     |
+| `--image-storage SIZE`                            |                        |          | What cached images may take on this host, such as 500GiB; half of the filesystem by default                                                                                        |
+| `--dataset-storage SIZE`                          |                        |          | What copies of datasets may take on this worker, such as 1TiB; a quarter of the filesystem by default. A controller keeps every dataset                                            |
+| `--disk-headroom SIZE`                            |                        |          | What checkpoints must leave free on the filesystem; a tenth of it by default, at most 20GiB                                                                                        |
+| `--gpu-driver-list FILE`                          | none                   |          | The NVIDIA driver versions that gVisor sandboxes may use, as JSON; replaces the list in this program                                                                               |
+| `--accept-gpu-driver VERSION`                     | none                   |          | Let gVisor sandboxes use this NVIDIA driver although it has known holes or runsc does not support it exactly; another version is checked again                                     |
+| `--gpu-headroom PERCENT`                          | `25`                   | 0 to 100 | How much of this host's CPUs and memory instances without a GPU leave free while its GPUs are free                                                                                 |
+
+**Rules**
+
+- `--no-worker` can't be used with `--label`, `--taint`, or `--edge`.
+- `--edge-certificates` can't be used with `--edge-behind-tls`.
+- `--edge-acme` can't be used with `--edge-behind-tls`.
+
+## capsid worker
+
+Run a worker of a cluster this host joined.
+
+```txt
+capsid worker [OPTIONS] --state-dir <STATE_DIR>
+```
+
+| Option                                  | Default                | Values   | Meaning                                                                                                                                                                            |
+| --------------------------------------- | ---------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--state-dir STATE_DIR`                 | required               |          | Where the daemon keeps its state                                                                                                                                                   |
+| `--label KEY=VALUE`                     | none                   |          | A label that placement rules can name; repeat for several                                                                                                                          |
+| `--taint TAINTS`                        | none                   |          | Only instances that tolerate every taint run on this worker, as KEY=VALUE                                                                                                          |
+| `--edge EDGE`                           | none                   |          | Serve the routes of every project at this address, such as 0.0.0.0:443; an enrolled worker also needs `capsid node allow-edge`                                                     |
+| `--edge-certificates EDGE_CERTIFICATES` | none                   |          | A directory with NAME.crt and NAME.key files in PEM; without it, the edge speaks plain HTTP                                                                                        |
+| `--edge-acme`                           | none                   |          | Serve certificates the leader gets from the cluster's ACME CA for the hosts of routes, and answer the CA's TLS-ALPN-01 challenges; `capsid certificate acme put` configures the CA |
+| `--edge-behind-tls`                     | none                   |          | A load balancer ends TLS on port 443 and passes requests to the edge; only it may reach the edge                                                                                   |
+| `--edge-shared`                         | none                   |          | Take the addresses that the cluster's edges share, which changes this host's network; `--edge` is then 0.0.0.0 or \[::\] and a port                                                |
+| `--ingress-endpoint INGRESS_ENDPOINT`   | none                   |          | The private address and port where other hosts reach this worker's instances                                                                                                       |
+| `--libp2p-ingress`                      | none                   |          | Let other hosts reach this worker's instances through libp2p                                                                                                                       |
+| `--control-only`                        | none                   |          | Let no other host reach this worker's instances                                                                                                                                    |
+| `--guest-assets GUEST_ASSETS`           | `$CAPSID_GUEST_ASSETS` |          | The guest asset bundle whose kernel and agent guests start with                                                                                                                    |
+| `--docker-socket DOCKER_SOCKET`         | none                   |          | The Docker socket to run containers through; the docker runtime is off without it                                                                                                  |
+| `--runsc PATH`                          |                        |          | The gVisor `runsc` to run sandboxes with; found on PATH by default                                                                                                                 |
+| `--allow-host-runtime`                  | none                   |          | Offer the host runtime, which runs instances as this user's processes with no isolation; a project still needs a profile that lists it                                             |
+| `--dns-upstream DNS_UPSTREAM`           | `1.1.1.1`              |          | The DNS server that guests' names are resolved at                                                                                                                                  |
+| `--egress-deny EGRESS_DENY`             | none                   |          | An address that no guest reaches; repeat for several                                                                                                                               |
+| `--cpu-overcommit CPU_OVERCOMMIT`       | `4`                    |          | How many vCPUs to promise for each CPU of this host; 1 gives every instance its full CPUs. Memory is never promised twice                                                          |
+| `--checkpoint-storage SIZE`             |                        |          | What checkpoints may take on this host, such as 200GiB; a quarter of the filesystem by default                                                                                     |
+| `--image-storage SIZE`                  |                        |          | What cached images may take on this host, such as 500GiB; half of the filesystem by default                                                                                        |
+| `--dataset-storage SIZE`                |                        |          | What copies of datasets may take on this worker, such as 1TiB; a quarter of the filesystem by default. A controller keeps every dataset                                            |
+| `--disk-headroom SIZE`                  |                        |          | What checkpoints must leave free on the filesystem; a tenth of it by default, at most 20GiB                                                                                        |
+| `--gpu-driver-list FILE`                | none                   |          | The NVIDIA driver versions that gVisor sandboxes may use, as JSON; replaces the list in this program                                                                               |
+| `--accept-gpu-driver VERSION`           | none                   |          | Let gVisor sandboxes use this NVIDIA driver although it has known holes or runsc does not support it exactly; another version is checked again                                     |
+| `--gpu-headroom PERCENT`                | `25`                   | 0 to 100 | How much of this host's CPUs and memory instances without a GPU leave free while its GPUs are free                                                                                 |
+
+**Rules**
+
+- `--edge-certificates` can't be used with `--edge-behind-tls`.
+- `--edge-acme` can't be used with `--edge-behind-tls`.
+- `--ingress-endpoint` can't be used with `--libp2p-ingress` or `--control-only`.
+- `--libp2p-ingress` can't be used with `--control-only`.
+
+## capsid version
+
+Print the version of this binary, and with `--json` the formats it reads and writes.
+
+```txt
+capsid version [OPTIONS]
+```

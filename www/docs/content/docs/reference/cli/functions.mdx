@@ -1,0 +1,151 @@
+---
+title: Functions
+description: Commands that deploy functions, call them, and read their calls.
+---
+
+Use these commands to deploy a [function](/docs/reference/function) and to call it.
+
+## capsid function
+
+Functions that run each call in a sandbox.
+
+### capsid function deploy
+
+Create a function, or give the one with the file's name a new revision.
+
+```txt
+capsid function deploy [OPTIONS] <FILE>
+```
+
+| Option                 | Meaning                                                                      |
+| ---------------------- | ---------------------------------------------------------------------------- |
+| `--lease LEASE`        | Remove the function unless it's deployed again within this time, such as 10m |
+| `--node NODE`          | The worker it runs on, from `capsid cluster nodes`                           |
+| `--label KEY=VALUE`    | Only a worker with this label; repeat for several                            |
+| `--tolerate KEY=VALUE` | A worker taint that the instance tolerates; repeat for several               |
+
+### capsid function ls
+
+List the functions.
+
+```txt
+capsid function ls [OPTIONS]
+```
+
+### capsid function inspect
+
+Show a function.
+
+```txt
+capsid function inspect [OPTIONS] <TARGET>
+```
+
+### capsid function scale
+
+Change how many sandboxes a function has, until its next deploy.
+
+```txt
+capsid function scale [OPTIONS] <TARGET>
+```
+
+| Option        | Meaning                             |
+| ------------- | ----------------------------------- |
+| `--warm WARM` | The sandboxes that wait for calls   |
+| `--max MAX`   | The most sandboxes at the same time |
+
+### capsid function rollback
+
+Deploy an earlier revision again, the one before unless you name one.
+
+```txt
+capsid function rollback [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--revision REVISION`     | The revision to deploy again                                         |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid function call
+
+Call a function with JSON arguments and print what it returns.
+
+```txt
+capsid function call [OPTIONS] <TARGET> [ARGUMENTS]...
+```
+
+| Argument       | Default  | Meaning                                                          |
+| -------------- | -------- | ---------------------------------------------------------------- |
+| `TARGET`       | required |                                                                  |
+| `ARGUMENTS...` | none     | Positional arguments in JSON, such as 3, '"text"', or '\[1, 2\]' |
+
+| Option                   | Meaning                                                                 |
+| ------------------------ | ----------------------------------------------------------------------- |
+| `--arg NAME=JSON`        | An argument by name                                                     |
+| `--stream`               | Print what the function yields while it runs                            |
+| `--method METHOD`        | The method to call, for a class of the Python SDK                       |
+| `--parameter NAME=VALUE` | A value that the sandbox is set up with; each set of values has its own |
+| `-d`, `--detach`         | Print the call's ID instead of waiting for its result                   |
+| `--keep KEEP`            | How long the result stays, up to 7 days; a day without it               |
+
+**Rules**
+
+- `--stream` can't be used with `--detach` or `--keep`.
+
+### capsid function result
+
+Wait for a call and print what it returns.
+
+```txt
+capsid function result [OPTIONS] <CALL>
+```
+
+### capsid function logs
+
+Print what a call wrote.
+
+```txt
+capsid function logs [OPTIONS] <CALL>
+```
+
+| Option           | Meaning                                             |
+| ---------------- | --------------------------------------------------- |
+| `-f`, `--follow` | Wait for the call to start, and go on until it ends |
+
+### capsid function cancel
+
+Stop a call.
+
+```txt
+capsid function cancel [OPTIONS] <CALL>
+```
+
+### capsid function send
+
+Send a call a message, which its wait of the same name receives.
+
+```txt
+capsid function send [OPTIONS] <CALL> <NAME> [VALUE]
+```
+
+| Argument | Default  | Meaning                                                                         |
+| -------- | -------- | ------------------------------------------------------------------------------- |
+| `CALL`   | required |                                                                                 |
+| `NAME`   | required |                                                                                 |
+| `VALUE`  | none     | The message in JSON, such as '"yes"' or '\{"approved": true\}'; null without it |
+
+### capsid function shell
+
+Open a shell in a new sandbox with a function's image, code, datasets, secrets, and GPU.
+
+```txt
+capsid function shell [OPTIONS] <TARGET> [-- <ARGV>...]
+```
+
+### capsid function rm
+
+Remove a function and stop its calls.
+
+```txt
+capsid function rm [OPTIONS] <TARGET>
+```

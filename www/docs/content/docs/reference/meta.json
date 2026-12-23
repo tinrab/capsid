@@ -20,6 +20,7 @@
     "dev-commands",
     "cluster-file",
     "---Commands---",
+    "cli",
     "files",
     "failures",
     "---Projects---",

@@ -1,0 +1,19 @@
+{
+  "title": "Commands",
+  "pages": [
+    "index",
+    "sandboxes",
+    "files",
+    "images",
+    "storage",
+    "services",
+    "functions",
+    "durables-and-ledgers",
+    "scripts-and-routes",
+    "network-and-secrets",
+    "projects-and-access",
+    "development",
+    "clusters",
+    "host"
+  ]
+}
