@@ -425,7 +425,7 @@ def main():
             ),
             180,
         )
-        current.wait(lambda: live_vmms() == 0 or None, 60)
+        current.wait(lambda: live_vmms() == 0, 60)
         rejoin(old, current)
         report.check("cleanup survives leader loss and finishes on the new leader")
         report.check("worker follows each new leader with a new session epoch")
@@ -535,7 +535,6 @@ def main():
             lambda: (
                 current.json("durable", "inspect", "rooms/r1")["durable"]["state"]
                 == "stopped"
-                or None
             ),
             180,
         )
@@ -607,10 +606,7 @@ def main():
             "echo checkpointed > /saved; sleep 600",
         )
         current.wait(
-            lambda: (
-                current.json("inspect", "saved")["observed"]["kind"] == "running"
-                or None
-            ),
+            lambda: current.inspect("saved")["observed"]["kind"] == "running",
             120,
         )
         saved = current.json("checkpoint", "create", "saved", "--name", "saved")
@@ -677,9 +673,9 @@ def main():
         )
 
         def writer_running():
-            return current.json("inspect", "writer")["observed"]["kind"] == "running"
+            return current.inspect("writer")["observed"]["kind"] == "running"
 
-        current.wait(lambda: writer_running() or None, 120)
+        current.wait(lambda: writer_running(), 120)
 
         def write(text):
             current.command(
@@ -711,7 +707,7 @@ def main():
         current = leader(excluding=old)
         current.command("volume", "restore", "kept", "--backup", backup["id"])
         current.command("start", "writer")
-        current.wait(lambda: writer_running() or None, 120)
+        current.wait(lambda: writer_running(), 120)
         restored = current.command(
             "exec", "writer", "--", "/bin/sh", "-c", "cat /data/marker"
         )
@@ -751,7 +747,6 @@ def main():
             lambda: (
                 current.json(*tenant, "inspect", "doomed")["observed"]["kind"]
                 == "running"
-                or None
             ),
             120,
         )
@@ -760,7 +755,7 @@ def main():
         old = current
         old.crash_daemon()
         current = leader(excluding=old)
-        current.wait(lambda: "before-failover" not in projects(current) or None, 300)
+        current.wait(lambda: "before-failover" not in projects(current), 300)
         leftover = [
             entry
             for entry in current.json("--all-projects", "ps")
@@ -796,7 +791,7 @@ def main():
         )
 
         def resident(controller):
-            value = controller.json("inspect", "resident")
+            value = controller.inspect("resident")
             return value["observed"]["kind"] == "running" and value
 
         def ticks(controller):

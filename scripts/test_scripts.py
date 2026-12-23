@@ -978,7 +978,7 @@ def main():
         exposed = [
             session.command("script", "logs", "hello"),
             json.dumps(session.json("script", "inspect", "hello")),
-            json.dumps(session.json("inspect", hosts[0]["id"])),
+            json.dumps(session.inspect(hosts[0]["id"])),
         ]
         report.check(
             "a secret never appears in logs or inspection",
@@ -1249,7 +1249,7 @@ def main():
         )
         deploy(cron)
         ticks = session.wait(
-            lambda: [r for r in records("ticker") if r["event"] == "scheduled"] or None,
+            lambda: [r for r in records("ticker") if r["event"] == "scheduled"],
             timeout=150,
         )
         # Give a second host time to run the same slot if it would.
@@ -1413,7 +1413,7 @@ def main():
         (large / "blob.txt").write_text("x" * 600_000)
         loaded = json.loads(deploy(large).stdout)
         ran = session.wait(
-            lambda: [r for r in records("large") if r.get("logs")] or None,
+            lambda: [r for r in records("large") if r.get("logs")],
             timeout=150,
         )
         report.check(

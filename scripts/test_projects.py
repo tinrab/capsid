@@ -140,8 +140,8 @@ def main():
         run(beta, "web", *APP_READINESS, node=executor)
         alpha.command("volume", "create", "data", "--size", "64MiB")
         beta.command("volume", "create", "data", "--size", "64MiB")
-        alpha_web = alpha.json("inspect", "web")
-        beta_web = beta.json("inspect", "web")
+        alpha_web = alpha.inspect("web")
+        beta_web = beta.inspect("web")
         assert alpha_web["id"] != beta_web["id"]
         alpha_data = alpha.json("volume", "inspect", "data")["volume"]
         beta_data = beta.json("volume", "inspect", "data")["volume"]
@@ -250,7 +250,7 @@ def main():
             "sleep 3600",
         )
         session.wait(
-            lambda: alpha.json("inspect", "shell")["observed"]["kind"] == "running",
+            lambda: alpha.inspect("shell")["observed"]["kind"] == "running",
             120,
         )
         commit(alpha, "shell", "base")
@@ -293,9 +293,7 @@ def main():
         report.check("every kind of record is not found from another project")
 
         session.wait(
-            lambda: alpha.json("inspect", "web")["observed"].get(
-                "application_ready", False
-            ),
+            lambda: alpha.inspect("web")["observed"].get("application_ready", False),
             90,
         )
         assert alpha_member.command("exec", "web", "--", "echo", "delegated") == (
@@ -328,9 +326,7 @@ def main():
             program,
         )
         session.wait(
-            lambda: alpha.json("inspect", "http")["observed"].get(
-                "application_ready", False
-            ),
+            lambda: alpha.inspect("http")["observed"].get("application_ready", False),
             90,
         )
         forward_log = output / "forward.err"
@@ -354,7 +350,7 @@ def main():
             assert fetch(port, "/copied") == b"copied over the network\n"
         finally:
             stop(forwarding, 15)
-        http_id = alpha.json("inspect", "http")["id"]
+        http_id = alpha.inspect("http")["id"]
         beta.refused("cp", copied, f"{http_id}:/tmp/www/x", contains="not found")
         report.check("forwarded tcp and cp reach a sandbox over the network endpoint")
 
@@ -447,8 +443,8 @@ def main():
 
         alpha_viewer.refused("exec", "web", "--", "true", contains="may not")
         alpha_viewer.refused("logs", "web", contains="may not")
-        assert record_id(alpha_viewer.json("inspect", "web")) == record_id(
-            alpha_member.json("inspect", "web")
+        assert record_id(alpha_viewer.inspect("web")) == record_id(
+            alpha_member.inspect("web")
         )
         alpha_viewer.refused(
             "volume", "create", "other", "--size", "64MiB", contains="may not"
@@ -693,7 +689,7 @@ def main():
         assert "web" in suspended["changed"], suspended
 
         def observed(kind):
-            return beta.json("inspect", "web")["observed"]["kind"] == kind
+            return beta.inspect("web")["observed"]["kind"] == kind
 
         session.wait(lambda: observed("stopped"), 120)
         beta.refused("run", "-d", "--name", "late", "fixture", contains="suspended")
@@ -903,7 +899,7 @@ def main():
         session.command("project", "rm", "alpha", "--purge", "--yes", timeout=900)
         session.refused("project", "inspect", "alpha", contains="not found")
         alpha_member.refused("ps", contains="invalid or expired token")
-        assert record_id(beta.json("inspect", "web")) == beta_web["id"]
+        assert record_id(beta.inspect("web")) == beta_web["id"]
         session.command("project", "create", "alpha")
         assert session.json("--project", "alpha", "ps") == []
         totals = session.json("--all-projects", "usage")

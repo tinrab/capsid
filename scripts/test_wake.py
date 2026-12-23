@@ -496,7 +496,7 @@ def main():
             session.command("sleep", "box")
 
             def asleep():
-                sandbox = session.json("inspect", "box")
+                sandbox = session.inspect("box")
                 return (
                     sandbox["observed"]["kind"] == "stopped"
                     and accepts(box_port)
@@ -508,7 +508,7 @@ def main():
             )
 
         def box_woke_once(slept):
-            sandbox = session.json("inspect", "box")
+            sandbox = session.inspect("box")
             starts = session.command(
                 "exec", "box", "--", "/bin/busybox", "cat", "/tmp/starts"
             )

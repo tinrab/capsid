@@ -12,7 +12,7 @@ from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
 from acceptance_process import kill, process, terminal, wait_until
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession
+from cli_session import CliSession
 from manifest import write_manifest
 from node_observer import NodeObserver
 from patched_text import patched
@@ -291,16 +291,15 @@ def main():
                 definition(0, name=name, volume="data", read_only=read_only)
             )
             rejected_request = str(uuid.uuid4())
-            rejected = session.execute(
+            session.refused(
                 "scale",
                 name,
                 "--replicas",
                 "2",
                 "--request-id",
                 rejected_request,
-                expected=FAILURE,
+                contains="exclusive volumes",
             )
-            assert "exclusive volumes" in rejected.stderr
             after = inspect(name)
             assert (
                 after["workload"]["desired_replicas"] == 0 and after["replicas"] == []

@@ -142,10 +142,7 @@ def main():
         assert job["attempts"] == 1
         instance = first["instance"]
         assert "attempt-1" in session.command("logs", instance["id"])
-        assert (
-            "finite job"
-            in session.execute("start", instance["id"], expected=FAILURE).stderr
-        )
+        session.refused("start", instance["id"], contains="finite job")
         requests_before = len(registry.records)
         session.crash_daemon()
         session.start()
@@ -158,9 +155,7 @@ def main():
         )
 
         changed = definition("once", "exit 1")
-        assert (
-            "immutable" in session.execute("deploy", changed, expected=FAILURE).stderr
-        )
+        session.refused("deploy", changed, contains="immutable")
         session.execute(
             "workload", "rollback", "once", first["revision"]["id"], expected=FAILURE
         )
@@ -307,12 +302,7 @@ def main():
         assert (
             inspect("uncertain")["instance"]["attempt"] == live["instance"]["attempt"]
         )
-        assert (
-            "allow-unknown"
-            in session.execute(
-                "workload", "retry", "uncertain", expected=FAILURE
-            ).stderr
-        )
+        session.refused("workload", "retry", "uncertain", contains="allow-unknown")
         retried = session.json(
             "workload", "retry", "uncertain", "--allow-unknown", "-d"
         )

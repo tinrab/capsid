@@ -522,7 +522,7 @@ def main():
         )  # fmt: skip
 
         def observed():
-            kind = agent.json("inspect", "box")["observed"]["kind"]
+            kind = agent.inspect("box")["observed"]["kind"]
             assert kind not in ("failed", "unknown", "removed"), kind
             return kind == "running"
 

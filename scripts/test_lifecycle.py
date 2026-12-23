@@ -68,7 +68,7 @@ def main():
             )
 
         def observed(name):
-            return session.json("inspect", name)["observed"]
+            return session.inspect(name)["observed"]
 
         def logs(name):
             return session.command("logs", name)

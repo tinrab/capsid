@@ -99,12 +99,12 @@ def main():
             "--identity-certificate",
         )
         session.wait(
-            lambda: session.json("inspect", "app")["observed"]["kind"] == "running",
+            lambda: session.inspect("app")["observed"]["kind"] == "running",
             120,
         )
         token = read("aws.jwt")
         claims = json.loads(verify(token).stdout)
-        instance = session.json("inspect", "app")
+        instance = session.inspect("app")
         assert claims["iss"] == ISSUER, claims
         assert claims["aud"] == AUDIENCE, claims
         assert claims["capsid"]["instance"] == instance["id"], claims
@@ -116,10 +116,9 @@ def main():
         assert "BEGIN CERTIFICATE" in read("bundle.pem")
         refused = verify(token.replace(".", ".x", 1), expected=None)
         assert refused.returncode != 0, refused.stdout
-        wrong = session.execute(
-            "identity", "verify", "--audience", "other", token, expected=None
+        session.refused(
+            "identity", "verify", "--audience", "other", token, contains="audience"
         )
-        assert wrong.returncode != 0 and "audience" in wrong.stderr, wrong.stderr
         report.check("the sandbox reads a token that verifies for its attempt")
 
         session.wait(lambda: renewed(token), LIFETIME_SECONDS)
@@ -146,10 +145,9 @@ def main():
         expires = json.loads(verify(last).stdout)["exp"]
         # Verifiers allow a minute of clock skew past the expiry.
         time.sleep(max(0, expires + 61 - time.time()))
-        expired = session.execute(
-            "identity", "verify", "--audience", AUDIENCE, last, expected=None
+        session.refused(
+            "identity", "verify", "--audience", AUDIENCE, last, contains="expired"
         )
-        assert expired.returncode != 0 and "expired" in expired.stderr, expired.stderr
         report.check("credentials end with the attempt")
         report.succeed()
 

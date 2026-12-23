@@ -50,7 +50,7 @@ def main():
             ).stdout
 
         def running(name):
-            return session.json("inspect", name)["observed"]["kind"] == "running"
+            return session.inspect(name)["observed"]["kind"] == "running"
 
         def start(name, image, *extra, argv=()):
             session.command(
@@ -73,14 +73,14 @@ def main():
         session.import_image(args.layout, "hello")
         idle("source", "hello", "-e", "LAUNCH_VALUE=only-in-the-source")
         shell("source", CHANGES)
-        attempt = session.json("inspect", "source")["attempt"]
+        attempt = session.inspect("source")["attempt"]
 
         committed = session.json("commit", "source", "snap", timeout=900)
         assert committed["state"]["kind"] == "ready", committed
         assert "snap" in {entry["name"] for entry in session.json("image", "ls")}
         # The source carries on in the same attempt, and the pause released
         # every process it stopped.
-        source = session.json("inspect", "source")
+        source = session.inspect("source")
         assert source["observed"]["kind"] == "running", source["observed"]
         assert source["attempt"] == attempt
         assert "T" not in states("source"), states("source")
@@ -99,7 +99,7 @@ def main():
         unset = shell("copy", 'echo "${LAUNCH_VALUE-unset}"')
         assert unset.strip() == "unset", unset
         start("defaults", "snap")
-        spec = session.json("inspect", "defaults")["spec"]
+        spec = session.inspect("defaults")["spec"]
         assert spec["argv"] == ["/bin/sh", "-c", IDLE], spec["argv"]
         report.check("the image runs the source's command with the base environment")
 

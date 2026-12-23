@@ -13,7 +13,7 @@ from acceptance_arguments import suite_parser
 from acceptance_http import free_endpoint
 from acceptance_process import kill, process
 from acceptance_suite import suite
-from cli_session import CliSession, seal_key
+from cli_session import FAILURE, CliSession, seal_key
 from host_prerequisites import jailed, runtime
 from node_observer import NodeObserver
 from terminal_session import interactive
@@ -96,10 +96,10 @@ def check_volumes(session, runtime, run, report):
     result = run("--rm", "--mount", mount, IMAGE, "--", "cat", "/data/value")
     assert result.stdout.strip() == "persisted", result
     run("-d", "--name", "writer", "--mount", mount, IMAGE, "--", "sleep", "600")
-    second = run(
-        "--name", "second-writer", "--mount", mount, IMAGE, "--", "true", expected=None
-    )
-    assert second.returncode != 0, second
+    run(
+        "--name", "second-writer", "--mount", mount, IMAGE, "--", "true",
+        expected=FAILURE,
+    )  # fmt: skip
     session.command("stop", "writer")
     # The refused attempt left no files, so starting again makes them.
     session.command("start", "second-writer")

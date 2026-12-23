@@ -31,7 +31,7 @@ import shutil
 
 from acceptance_arguments import PYTHON_LAYOUT, S3_CLIENTS, suite_parser
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from cluster_fixture import Cluster, Controllers
 from host_prerequisites import runsc
 from repository import REPO
@@ -206,9 +206,7 @@ def raw(session, *argv, input=None, expected=0):
 
 
 def fails(session, *argv, input=None):
-    result = session.execute(*argv, expected=None, input=input)
-    assert result.returncode != 0, f"capsid {' '.join(map(str, argv))} succeeded"
-    return result.stderr
+    return session.execute(*argv, expected=FAILURE, input=input).stderr
 
 
 def blob(node, project, data):

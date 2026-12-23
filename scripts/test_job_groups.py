@@ -269,7 +269,7 @@ class Lab:
             if len(active) != count:
                 return None
             for member in active:
-                instance = self.session.json("inspect", member["instance"])
+                instance = self.session.inspect(member["instance"])
                 if (
                     instance["observed"]["kind"] != "running"
                     or member["attempt"] not in self.monitor.seen

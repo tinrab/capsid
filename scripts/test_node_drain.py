@@ -91,7 +91,7 @@ def main():
             "volume", "create", "data", "--node", nodes[0], "--size", "32MiB"
         )
         direct("held", mount=True)
-        held = session.json("inspect", "held")
+        held = session.inspect("held")
         shell("held", "echo retained-data > /data/marker; /bin/busybox sync")
         held_boot = boot("held")
         port = unused_port()
@@ -130,11 +130,10 @@ def main():
         assert candidate["migration"]["request_id"] == request
         assert session.json(*drain)["policy"] == initial["policy"]
         assert "draining" in direct("refused", expected=FAILURE).stderr
-        refused = session.execute(
+        session.refused(
             *("volume", "create", "refused", "--node", nodes[0], "--size", "32MiB"),
-            expected=FAILURE,
+            contains="draining",
         )
-        assert "draining" in refused.stderr
         session.command("deploy", definition("waiting"), "-d")
         session.wait(
             lambda: workload("waiting")["replicas"][0]["replica"].get("blocked"),
@@ -156,7 +155,7 @@ def main():
         assert json.loads(publisher_path.read_bytes())["process"] == publisher
         # With no other worker online the sandbox that mounts the volume has
         # nowhere to go, so it keeps running.
-        assert session.json("inspect", "held")["attempt"] == held["attempt"]
+        assert session.inspect("held")["attempt"] == held["attempt"]
         report.check(
             "controller loss preserves drain receipt candidate identity publisher and captured stream"
         )
@@ -183,15 +182,14 @@ def main():
         session.wait(lambda: fetch(port) == b"drain\n", timeout=90)
         assert json.loads(publisher_path.read_bytes())["process"] == publisher
         assert (
-            session.json("inspect", original["instance"]["id"])["observed"]["kind"]
-            == "removed"
+            session.inspect(original["instance"]["id"])["observed"]["kind"] == "removed"
         )
         assert not process(original_vmm)
 
         # The drain puts the sandbox to sleep, copies its volume, and wakes it
         # on the other worker.
         def held_moved():
-            current = session.json("inspect", "held")
+            current = session.inspect("held")
             return (
                 current
                 if current["worker"] == nodes[1]
@@ -209,13 +207,9 @@ def main():
         assert moved_held["spec"]["mounts"][0]["volume"] == moved_volume["id"]
         # The move is over once its memory has arrived.
         session.wait(
-            lambda: (
-                any(
-                    entry["instance"] == held["id"]
-                    and entry["state"]["kind"] == "moved"
-                    for entry in session.json("moves")
-                )
-                or None
+            lambda: any(
+                entry["instance"] == held["id"] and entry["state"]["kind"] == "moved"
+                for entry in session.json("moves")
             ),
             timeout=90,
         )
@@ -258,7 +252,7 @@ def main():
         # An explicit move takes the sandbox and its volume back, and then
         # the detached volume moves on its own.
         session.command("move", "held", "--node", nodes[0], timeout=700)
-        returned = session.json("inspect", "held")
+        returned = session.inspect("held")
         assert returned["worker"] == nodes[0]
         assert returned["id"] == held["id"] and boot("held") == held_boot
         assert "retained-data" in shell("held", "/bin/busybox cat /data/marker")
@@ -294,9 +288,9 @@ def main():
         shell("napper", "echo private-data > /private")
         napper_boot = boot("napper")
         session.command("sleep", "napper")
-        if session.json("inspect", "napper")["worker"] != nodes[0]:
+        if session.inspect("napper")["worker"] != nodes[0]:
             session.command("move", "napper", "--node", nodes[0], timeout=700)
-        napper = session.json("inspect", "napper")
+        napper = session.inspect("napper")
         assert napper["worker"] == nodes[0] and napper["sleep"], napper
         session.command(
             "--json", "cluster", "drain", nodes[0], "--timeout", "300s", "-d"
@@ -315,13 +309,13 @@ def main():
         )
         session.wait(lambda: status()["phase"] == "drained", timeout=120)
         session.command("cluster", "resume", nodes[0])
-        asleep = session.json("inspect", "napper")
+        asleep = session.inspect("napper")
         assert asleep["worker"] == nodes[1]
         assert asleep["sleep"] == napper["sleep"]
         assert asleep["attempt"] == napper["attempt"]
         assert "private-data" in shell("napper", "/bin/busybox cat /private")
         assert boot("napper") == napper_boot
-        assert session.json("inspect", "napper")["id"] == napper["id"]
+        assert session.inspect("napper")["id"] == napper["id"]
         session.command("stop", "napper")
         session.command("rm", "napper")
         report.check("a drain moves a sleeping sandbox without waking it")

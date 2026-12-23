@@ -43,7 +43,7 @@ def idle(session, name):
         *("base", "--", "-c", "exec sleep 3600"),
     )
     session.wait(
-        lambda: session.json("inspect", name)["observed"]["kind"] == "running",
+        lambda: session.inspect(name)["observed"]["kind"] == "running",
         120,
         description=f"{name} to run",
     )

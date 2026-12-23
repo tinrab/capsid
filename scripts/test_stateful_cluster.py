@@ -169,7 +169,7 @@ def main():
         started = time.monotonic()
         session.command("scale", "kv", "--replicas", 0)
         told = session.wait(
-            lambda: session.json("inspect", retired).get("handover"), timeout=60
+            lambda: session.inspect(retired).get("handover"), timeout=60
         )
         # The scale waits for the stop, which the guest's answer let go on.
         assert told["reason"] == "retire" and told.get("answered"), told

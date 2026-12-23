@@ -56,7 +56,7 @@ def main():
             return session.command("exec", instance, "--", "cat", path).strip()
 
         def running(name):
-            observed = session.json("inspect", name)["observed"]
+            observed = session.inspect(name)["observed"]
             return observed["kind"] == "running" and observed.get("application_ready")
 
         session.start()
@@ -86,7 +86,7 @@ def main():
         session.wait(lambda: running("app"), 120)
         assert read("app", "/tmp/env") == "first first"
         assert read("app", f"{DIRECTORY}/config.txt") == "one"
-        secrets = session.json("inspect", "app")["spec"]["secrets"]
+        secrets = session.inspect("app")["spec"]["secrets"]
         assert secrets["files"] == {"config.txt": "config:SIGHUP"}, secrets
         report.check("the process starts with its secrets in place")
 
@@ -217,8 +217,8 @@ def main():
         connection.close()
 
         def waiting_for_key():
-            observed = session.json("inspect", "forked")["observed"]
-            return observed.get("reason") == "checkpoint_key" or None
+            observed = session.inspect("forked")["observed"]
+            return observed.get("reason") == "checkpoint_key"
 
         session.wait(waiting_for_key, 60)
         report.check("a fork waits for the checkpoint key while the keyring is sealed")
@@ -229,7 +229,7 @@ def main():
         session.wait(lambda: running("forked"), 180)
         assert read("forked", "/tmp/env") == "second first"
         (report.directory / "forked.json").write_text(
-            json.dumps(session.json("inspect", "forked"))
+            json.dumps(session.inspect("forked"))
         )
         session.command("stop", "forked")
         session.command("checkpoint", "rm", "saved")

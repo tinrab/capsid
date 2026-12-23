@@ -14,7 +14,7 @@ import json
 
 from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession
+from cli_session import CliSession
 from registry_fixture import RegistryFixture
 
 # Records the replica's ordinal on its volume the first time it starts, and
@@ -138,10 +138,9 @@ def main():
         session.command("--json", "scale", "db", "--replicas", "1")
         session.wait(lambda: sorted(replicas("db")) == [0], 120)
         assert volumes()["db-data-1"]["state"]["kind"] == "ready"
-        refused = session.execute(
-            "volume", "rm", "db-data-0", "--yes", expected=FAILURE
+        session.refused(
+            "volume", "rm", "db-data-0", "--yes", contains="belongs to a replica"
         )
-        assert "belongs to a replica" in refused.stderr, refused.stderr
         session.command("--json", "scale", "db", "--replicas", "2")
         live = ready("db", 2)
         report.check(
@@ -177,10 +176,9 @@ def main():
         report.check("workload rm keeps the volumes and a redeploy adopts them")
 
         session.command("volume", "create", "web-data-0", "--size", "32MiB")
-        refused = session.execute(
-            "deploy", manifest("web", replicas=1), expected=FAILURE
+        session.refused(
+            "deploy", manifest("web", replicas=1), contains="is not this workload's"
         )
-        assert "is not this workload's" in refused.stderr, refused.stderr
         session.command("volume", "rm", "web-data-0", "--yes")
         report.check("a volume with a claimed name and another owner is refused")
 
@@ -191,8 +189,7 @@ def main():
         session.command(
             "exec", source, "--", "/bin/sh", "-c", "echo warm > /data/marker"
         )
-        refused = session.execute("checkpoint", "create", source, expected=FAILURE)
-        assert "keep_running" in refused.stderr, refused.stderr
+        session.refused("checkpoint", "create", source, contains="keep_running")
         session.json(
             "checkpoint",
             "create",

@@ -13,7 +13,7 @@ from acceptance_http import close_all, unused_port
 from acceptance_http import fetch_ready as fetch
 from acceptance_process import process
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession, fault_injection
+from cli_session import CliSession, fault_injection
 from manifest import write_manifest
 from node_observer import NodeObserver
 from registry_fixture import RegistryFixture
@@ -190,10 +190,7 @@ def main():
         deploy(failed_path, "-d")
         session.wait(lambda: unready_http("web"), timeout=15)
         assert fetch(port) == b"v2\n"
-        assert (
-            "rollout failed"
-            in session.execute("deploy", failed_path, expected=FAILURE).stderr
-        )
+        session.refused("deploy", failed_path, contains="rollout failed")
         failed = session.wait(lambda: phase("web", "failed"), timeout=30)
         assert (
             failed["workload"]["replicas"][0]["revision"]
@@ -489,13 +486,10 @@ def main():
                 root / "attempts" / stateful["instance"]["attempt"] / "status.json"
             ).read_bytes()
         )
-        assert (
-            "exclusive volumes and workspace writers require"
-            in session.execute(
-                "deploy",
-                definition("writer", "two", port, volume="data"),
-                expected=FAILURE,
-            ).stderr
+        session.refused(
+            "deploy",
+            definition("writer", "two", port, volume="data"),
+            contains="exclusive volumes and workspace writers require",
         )
         assert fetch(port) == b"one\n"
         if faults:
@@ -546,16 +540,12 @@ def main():
         )
         deploy(failed_path, "-d")
         session.wait(lambda: unready_http("writer"), timeout=15)
-        assert (
-            "rollout failed"
-            in session.execute("deploy", failed_path, expected=FAILURE).stderr
-        )
+        session.refused("deploy", failed_path, contains="rollout failed")
         failed_stateful = session.wait(lambda: phase("writer", "failed"), timeout=30)
         assert failed_stateful["instance"]["observed"]["kind"] == "stopped"
         assert failed_stateful["candidate"]["observed"]["kind"] == "removed"
-        assert (
-            "declarative workload"
-            in session.execute("volume", "rm", "--yes", "data", expected=FAILURE).stderr
+        session.refused(
+            "volume", "rm", "--yes", "data", contains="declarative workload"
         )
         rolled = session.json(
             "workload", "rollback", "writer", stateful["revision"]["id"]
@@ -578,7 +568,7 @@ def main():
             for entry in before["replicas"]
         )
         rejected_request = str(uuid.uuid4())
-        rejected = session.execute(
+        session.refused(
             "workload",
             "rollback",
             "writer",
@@ -586,11 +576,7 @@ def main():
             "--request-id",
             rejected_request,
             "-d",
-            expected=FAILURE,
-        )
-        assert (
-            "exclusive volumes and workspace writers permit at most one replica"
-            in rejected.stderr
+            contains="exclusive volumes and workspace writers permit at most one replica",
         )
         assert inspect("writer")["workload"] == before["workload"]
         assert {

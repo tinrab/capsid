@@ -11,7 +11,7 @@ update replaces the replicas in place.
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession
+from cli_session import CliSession
 from cluster_fixture import Cluster
 
 LABELS = ["role=edge", "role=edge", "role=batch"]
@@ -95,10 +95,10 @@ def main():
         assert inspection["workload"]["desired_replicas"] == 2, inspection["workload"]
         report.check("a replica runs on each worker with the labels")
 
-        refused = session.execute("scale", "agent", "--replicas", "3", expected=FAILURE)
-        assert "system workloads" in refused.stderr, refused.stderr
-        refused = session.execute("workload", "move", "agent", "-d", expected=FAILURE)
-        assert "does not move" in refused.stderr, refused.stderr
+        session.refused(
+            "scale", "agent", "--replicas", "3", contains="system workloads"
+        )
+        session.refused("workload", "move", "agent", "-d", contains="does not move")
         report.check("scale and move refuse a system workload")
 
         cluster.restart(2, ["role=edge"])

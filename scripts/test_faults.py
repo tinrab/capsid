@@ -287,9 +287,7 @@ def main():
         paused = store.instance(holder)
         pause = fault("pause", f"workload/kv/{holder}", "--for", LASTING)
         session.wait(
-            lambda: (
-                not session.json("inspect", paused)["observed"].get("application_ready")
-            ),
+            lambda: not session.inspect(paused)["observed"].get("application_ready"),
             timeout=30,
             description="the paused replica not ready",
         )
@@ -304,7 +302,7 @@ def main():
         # claim, and the kill ends with it.
         (holder,) = store.holder()
         killed = store.instance(holder)
-        attempt = session.json("inspect", killed)["attempt"]
+        attempt = session.inspect(killed)["attempt"]
         kill = fault("kill", f"workload/kv/{holder}")
         session.wait(
             lambda: (ended(kill) or {}).get("reason") == "done",
@@ -314,7 +312,7 @@ def main():
         session.wait(store.running, timeout=300, description="the replicas again")
         report.check(
             "a killed replica restarts in a new attempt and writes go on",
-            session.json("inspect", killed)["attempt"] != attempt and progress(),
+            session.inspect(killed)["attempt"] != attempt and progress(),
         )
 
         # A clock step moves the guest's time, and back at the end.
@@ -377,7 +375,7 @@ def main():
 
         faults = session.json("fault", "ls")
         live = store.running() or {}
-        instances = [session.json("inspect", i) for i in live.values()]
+        instances = [session.inspect(i) for i in live.values()]
         report.check(
             "every fault ended and no instance keeps one",
             len(faults) == 7

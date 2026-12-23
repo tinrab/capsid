@@ -167,7 +167,7 @@ def main():
         )
 
         def held_back():
-            current = session.json("inspect", "held")
+            current = session.inspect("held")
             return (
                 current
                 if current["worker"] == nodes[1]

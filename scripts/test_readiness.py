@@ -13,7 +13,7 @@ from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
 from acceptance_process import stop, wait_until
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession
+from cli_session import CliSession
 from manifest import write_manifest
 from node_observer import NodeObserver
 from service_programs import PROGRAM
@@ -70,14 +70,13 @@ def main():
 
         session.start()
         for value in ("0:/health", "8080:http://other/", "8080:/a\r\nX: value"):
-            failed = session.execute(
+            session.refused(
                 "run",
                 "--readiness-http",
                 value,
                 "fixture",
-                expected=FAILURE,
+                contains="readiness",
             )
-            assert "readiness" in failed.stderr, failed.stderr
         assert session.json("ps") == []
         assert not list((root / "images").iterdir())
         report.check("an invalid check fails before anything is transferred or created")

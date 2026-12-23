@@ -116,7 +116,7 @@ def main():
             " && /bin/busybox httpd -p 8080 -h /srv && exec sleep 3600",
         )
         session.wait(
-            lambda: session.json("inspect", "box")["observed"]["kind"] == "running",
+            lambda: session.inspect("box")["observed"]["kind"] == "running",
             120,
         )
         session.wait(lambda: listening(gateway), 60)

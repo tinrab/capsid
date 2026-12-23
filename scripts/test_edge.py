@@ -16,7 +16,7 @@ from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import follow, free_endpoint, unused_port
 from acceptance_suite import suite
 from certificate_fixture import self_signed
-from cli_session import CliSession, seal_key
+from cli_session import FAILURE, CliSession, seal_key
 from cluster_fixture import Cluster
 from service_programs import UPGRADING
 
@@ -178,11 +178,11 @@ port = 8080
             "globex",
             "steal",
             *("--service", "web", "--port", "8080", "--host", acme, "--path", "/x"),
-            expected=None,
+            expected=FAILURE,
         )
         report.check(
             "a project can't take the host of another",
-            stolen.returncode != 0 and "globex.apps.example" in stolen.stderr,
+            "globex.apps.example" in stolen.stderr,
         )
 
         session.command("--project", "acme", "key", "rm", "app")
@@ -193,16 +193,13 @@ port = 8080
         settled(200, acme, key=ours)
 
         own = ["--service", "web", "--port", "8080", "--host", "shop.example"]
-        early = route("acme", "own", *own, expected=None)
+        route("acme", "own", *own, expected=FAILURE)
         session.command("project", "set", "acme", "--domain", "shop.example")
         route("acme", "own", *own)
         settled(200, "shop.example", key=ours)
         session.command("project", "set", "acme", "--remove-domain", "shop.example")
         settled(404, "shop.example", key=ours)
-        report.check(
-            "a project uses a domain of its own for as long as it has it",
-            early.returncode != 0,
-        )
+        report.check("a project uses a domain of its own for as long as it has it")
 
         # Tokens reach the network API, which a cluster names.
         session.initialize_cluster()
@@ -265,14 +262,13 @@ port = 8080
         # Nothing runs behind the route, so a 503 says that the pass got through.
         passed = call(theirs_too, headers={"Cookie": follow(link)[2]})[0]
         unseen = [
-            viewer.execute("open", "--print", url, expected=None)
+            viewer.execute("open", "--print", url, expected=FAILURE)
             for url in (theirs_too, "page.nobody.apps.example")
         ]
         report.check(
             "a developer opens a teammate's page, and a viewer isn't told it exists",
             passed == 503
             and call(theirs_too, headers={"Cookie": cookie})[0] == 401
-            and all(answer.returncode != 0 for answer in unseen)
             and unseen[0].stderr.replace("ben.acme", "nobody") == unseen[1].stderr,
         )
         session.command("--project", "acme", "token", "revoke", "ana")

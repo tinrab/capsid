@@ -9,7 +9,7 @@ stop-first update waits on the budget until it is loosened.
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession
+from cli_session import CliSession
 from cluster_fixture import Cluster
 
 BUDGET_REASON = "disruption budget"
@@ -136,15 +136,14 @@ def main():
         assert plan["action"] == "scale", plan
         assert any("keeps all 2 replicas" in w for w in plan["warnings"]), plan
         session.command("deploy", strict)
-        refused = session.execute("workload", "move", "db", "-d", expected=FAILURE)
-        assert BUDGET_REASON in refused.stderr, refused.stderr
+        session.refused("workload", "move", "db", "-d", contains=BUDGET_REASON)
         session.json("workload", "move", "db", "--force", "-d")
         session.wait(lambda: not active_moves() and running(), timeout=600)
         assert {i["worker"] for i in running().values()} == set(nodes), running()
         report.check("a move past the budget needs force")
 
         session.command("deploy", "-d", manifest(root / "two.toml", 2, "two"))
-        marked = session.wait(lambda: waiting(inspect()) or None, timeout=120)
+        marked = session.wait(lambda: waiting(inspect()), timeout=120)
         assert sorted(marked) == [0, 1], marked
         assert not any(e["replica"].get("rollout") for e in inspect()["replicas"])
         session.command("deploy", manifest(root / "loose.toml", 1, "two"), timeout=600)

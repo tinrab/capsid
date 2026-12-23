@@ -33,7 +33,7 @@ import subprocess
 from acceptance_arguments import suite_parser
 from acceptance_http import follow, free_endpoint, unused_port
 from acceptance_suite import suite
-from cli_session import CliSession, seal_key
+from cli_session import FAILURE, CliSession, seal_key
 from node_observer import NodeObserver
 
 FILE = """[environment]
@@ -141,8 +141,8 @@ def main():
                 "run", *box, *options, "--", "/bin/sh", "-c", script, expected=expected
             )
 
-        refused = dev("run", *box, "--", "/bin/sh", "-c", "true", expected=None)
-        assert refused.returncode != 0 and "capsid dev lock" in refused.stderr, refused
+        refused = dev("run", *box, "--", "/bin/sh", "-c", "true", expected=FAILURE)
+        assert "capsid dev lock" in refused.stderr, refused.stderr
         dev("lock", *box)
         lock = (tree / "capsid.lock").read_text()
         assert "manifest" in lock, lock

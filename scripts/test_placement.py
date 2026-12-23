@@ -145,7 +145,7 @@ def main():
                 for entry in replicas(name)
                 if entry["replica"].get("blocked")
             ]
-            return reasons or None
+            return reasons
 
         def remove(name):
             session.command("workload", "rm", name)

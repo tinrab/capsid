@@ -11,7 +11,7 @@ each request, so its shares are only near.
 from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import fetch, fetch_ready, unused_port
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession, details
+from cli_session import CliSession, details
 from manifest import write_manifest
 from registry_fixture import RegistryFixture
 
@@ -164,8 +164,9 @@ def main():
             if detail["revision"] == two
         ]
         assert percents[-1] is None, percents
-        refused = session.execute("workload", "traffic", "web", "30", expected=FAILURE)
-        assert "no canary update waiting" in refused.stderr, refused.stderr
+        session.refused(
+            "workload", "traffic", "web", "30", contains="no canary update waiting"
+        )
         report.check("promotion ends the split")
         report.succeed()
 

@@ -196,7 +196,7 @@ def main():
         assert bob_in.returncode == 0, bob_in
         bob_session = json.loads(bob_in.stdout)
         assert "groups" not in bob_session, bob_session
-        assert bob.json("inspect", "box")["observed"]["kind"] == "running"
+        assert bob.inspect("box")["observed"]["kind"] == "running"
         assert [role["role"] for role in bob.json("whoami")["roles"]] == ["viewer"]
         report.check("a grant to a person lets them in without a group")
 

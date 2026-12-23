@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from cluster_fixture import Cluster
 from host_prerequisites import runsc
 
@@ -157,16 +157,14 @@ def main():
         session.command("--project", "team", "dataset", "create", "shared")
         session.command("--project", "team", "dataset", "put", "shared", model)
         mount = ["run", "--runtime", "gvisor", "--dataset", "shared=/m", "base"]
-        before = session.execute("--project", "team/app", *mount, expected=None)
-        assert before.returncode != 0 and "shared" in before.stderr, before
+        session.refused("--project", "team/app", *mount, contains="shared")
         session.command(
             "--project", "team", "dataset", "share", "shared", "--with", "subtree"
         )
         for project, allowed in [("team/app", True), ("other", False)]:
-            found = session.execute(
-                "--project", project, "dataset", "inspect", "shared", expected=None
+            session.execute(
+                "--project", project, "dataset", "inspect", "shared", expected=FAILURE
             )
-            assert found.returncode != 0, (project, found)
             outcome = session.execute("--project", project, *mount, expected=None)
             told = "shared" in outcome.stderr and "dataset" in outcome.stderr
             assert told != allowed, (project, outcome)

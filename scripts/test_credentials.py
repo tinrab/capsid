@@ -72,7 +72,7 @@ def main():
             ).strip()
 
         def running(name):
-            observed = session.json("inspect", name)["observed"]
+            observed = session.inspect(name)["observed"]
             return observed["kind"] == "running"
 
         def remove(name):

@@ -178,8 +178,7 @@ def main():
             read("writer", "/data/marker") == "persisted\n",
         )
 
-        denied = session.execute("volume", "rm", "--yes", "data", expected=FAILURE)
-        assert "referenced" in denied.stderr
+        session.refused("volume", "rm", "--yes", "data", contains="referenced")
         assert info("data")["instances"] == [writer["id"]]
         session.crash_daemon()
         session.start()
@@ -191,10 +190,7 @@ def main():
         )
 
         session.command("stop", "writer")
-        assert (
-            "referenced"
-            in session.execute("volume", "rm", "--yes", "data", expected=FAILURE).stderr
-        )
+        session.refused("volume", "rm", "--yes", "data", contains="referenced")
         output = report.root / "download"
         session.command("cp", "writer:/data/marker", output)
         assert output.read_bytes() == b"persisted\n"
@@ -237,7 +233,7 @@ def main():
         assert newer["id"] != volume["id"]
         session.command("volume", "rm", "--yes", "data", "--request-id", removal)
         assert info("data")["volume"]["id"] == newer["id"]
-        old = session.execute(
+        session.refused(
             "volume",
             "create",
             "data",
@@ -245,9 +241,8 @@ def main():
             "32MiB",
             "--request-id",
             request,
-            expected=FAILURE,
+            contains="was removed",
         )
-        assert "was removed" in old.stderr
         session.command("volume", "rm", "--yes", "data")
         report.check(
             "an old request sent again doesn't reach a new volume with the same name"

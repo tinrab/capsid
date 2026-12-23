@@ -9,7 +9,7 @@ instance that stops answering, and a command readiness check gates a replica.
 
 from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession, details
+from cli_session import CliSession, details
 from manifest import write_manifest
 from registry_fixture import RegistryFixture
 
@@ -130,8 +130,7 @@ def main():
         )
         # The canary never becomes ready, so it fails at once; no promotion
         # is involved.
-        failed = session.execute("deploy", broken, expected=FAILURE)
-        assert "reverted to revision" in failed.stderr, failed.stderr
+        session.refused("deploy", broken, contains="reverted to revision")
         reverted = inspect("web")["workload"]
         assert reverted["revision"] == three
         assert reverted["update_status"]["reverts"]["reason"]
@@ -151,7 +150,7 @@ def main():
         session.command("exec", instance, "--", "/bin/rm", "/tmp/www/alive")
 
         def restarted():
-            value = session.json("inspect", instance)
+            value = session.inspect(instance)
             ready = value["observed"].get("application_ready")
             return value if value["restart"]["restarts"] >= 1 and ready else None
 
