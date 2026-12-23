@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -134,7 +135,7 @@ def main():
             (root / destination).chmod(0o755 if name.startswith("bin/") else 0o644)
         subprocess.run(
             [
-                "python3",
+                sys.executable,
                 str(REPO / "scripts/build_builder.py"),
                 "--output",
                 str(root / "guest"),

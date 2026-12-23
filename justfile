@@ -437,7 +437,7 @@ test-egress-proxy *args:
 test-restricted-network *args:
     {{ python }} scripts/test_restricted_network.py "$@"
 
-# Exercise local connection autoscaling with two small guests; --faults needs a fault-injection build.
+# Exercise local connection autoscaling with two small guests; a fault-injection build adds the fault cases.
 [positional-arguments]
 test-autoscale *args:
     {{ python }} scripts/test_autoscale.py "$@"
