@@ -17,7 +17,7 @@ import uuid
 import egress_services
 from acceptance_arguments import suite_parser
 from acceptance_http import available, fetch, unused_port
-from acceptance_network import command, links, ready, reenter_namespace
+from acceptance_network import command, links, ready, reenter_namespace, tables
 from acceptance_process import kill, stop
 from acceptance_process import process as alive
 from acceptance_suite import suite
@@ -313,9 +313,7 @@ def nothing_left(lab, port):
         session.command("stop", instance["id"])
         session.command("rm", instance["id"])
     available(port)
-    tables = json.loads(command("nft", "-json", "list", "tables"))["nftables"]
-    names = [row["table"]["name"] for row in tables if "table" in row]
-    assert not any(name.startswith("capsid_") for name in names), names
+    assert not any(name.startswith("capsid_") for name in tables()), tables()
     assert not any(name.startswith("ce") for name in links())
     if lab.runtime == "docker":
         assert holders(lab.root) == []

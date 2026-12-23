@@ -3,8 +3,8 @@
 import subprocess
 import uuid
 
+from acceptance_network import node_names, tables
 from acceptance_process import holds, journal, process, stop
-from proxy_fixture import command
 from restricted_workloads import SERVICE
 
 
@@ -76,8 +76,8 @@ def run(lab, *, action):
     assert after["usage"]["bytes"] >= before["grant"]["usage"]["bytes"], after
     retained = lab.uncertain(grant, operation)
     assert retained["expires_at"] == operation["expires_at"], retained
-    table = "capsid_" + instance["attempt"].replace("-", "")
-    assert table not in command(["nft", "-j", "list", "tables"]).stdout.decode()
+    _, table = node_names(instance["attempt"])
+    assert table not in tables()
     lab.report.check(
         f"the {action} completes once the worker is back, and repeats no request",
         upstream.requests() == count,

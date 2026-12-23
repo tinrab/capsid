@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from acceptance_arguments import POSTGRES_LAYOUT, PRIVATE_LAYOUT, suite_parser
 from acceptance_http import unused_port
-from acceptance_network import command, links, reenter_namespace
+from acceptance_network import command, links, reenter_namespace, tables
 from acceptance_process import kill, process
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession, fault_injection, vm_directory
@@ -527,11 +527,7 @@ def cleanup(lab):
     assert service["id"] != lab.network["services"][0]["id"]
     session.command("network", "rm", "app")
     lab.report.check("a new network of an old name is another one")
-    session.wait(
-        lambda: (
-            links().keys() == {"lo"} and not command("nft", "list", "tables").strip()
-        )
-    )
+    session.wait(lambda: links().keys() == {"lo"} and not tables())
     lab.report.check("the node has no interface or table of a removed network")
 
 

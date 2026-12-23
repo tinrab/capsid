@@ -115,11 +115,11 @@ def run(lab):
     )
     listed = enter(
         network["proxy"]["pid"],
-        ["nft", "-j", "list", "counters", "table", "netdev", "capsid_guest"],
+        *("nft", "-j", "list", "counters", "table", "netdev", "capsid_guest"),
     )
     counters = {
         row["counter"]["name"]: row["counter"]["packets"]
-        for row in json.loads(listed.stdout)["nftables"]
+        for row in json.loads(listed)["nftables"]
         if "counter" in row
     }
     datagrams = lab.upstream.datagrams()

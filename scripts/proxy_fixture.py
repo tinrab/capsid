@@ -15,6 +15,7 @@ import threading
 import time
 from pathlib import Path
 
+from acceptance_network import command
 from acceptance_process import stop, wait_until
 from certificate_fixture import signed
 
@@ -23,10 +24,6 @@ UPSTREAM_DNS = "1.2.3.53"
 
 def wait_for(probe, timeout=5):
     return wait_until(probe, timeout, 0.02, description="proxy fixture observation")
-
-
-def command(arguments):
-    return subprocess.run(arguments, check=True, capture_output=True, timeout=10)
 
 
 def line(process, timeout=5):
@@ -56,9 +53,9 @@ def end(process):
             stop(process)
 
 
-def enter(pid, arguments):
-    """Run a command in the network namespace of a process."""
-    return command(["nsenter", f"--net=/proc/{pid}/ns/net", "--", *arguments])
+def enter(pid, *args):
+    """Run a command in the network namespace of a process, and return its output."""
+    return command("nsenter", f"--net=/proc/{pid}/ns/net", "--", *args)
 
 
 class Upstream:
@@ -74,8 +71,8 @@ class Upstream:
         self.authority = signed(root, "page", "DNS:page.fixture.test")
         self.token = secrets.token_hex(24)
         self.set_token(self.token)
-        command(["ip", "link", "set", "lo", "up"])
-        command(["sysctl", "-qw", "net.ipv4.ip_forward=1"])
+        command("ip", "link", "set", "lo", "up")
+        command("sysctl", "-qw", "net.ipv4.ip_forward=1")
         with (report.directory / "upstream.log").open("wb") as log:
             self.process = subprocess.Popen(
                 ["unshare", "--net", sys.executable, __file__, root],
@@ -86,10 +83,10 @@ class Upstream:
         report.defer(self.close)
         self.ready("namespace-ready")
         pair = ["fixture0", "type", "veth", "peer", "name", "fixture1"]
-        command(["ip", "link", "add", *pair])
-        command(["ip", "link", "set", "fixture1", "netns", str(self.process.pid)])
-        command(["ip", "addr", "add", "10.44.0.1/30", "dev", "fixture0"])
-        command(["ip", "link", "set", "fixture0", "up"])
+        command("ip", "link", "add", *pair)
+        command("ip", "link", "set", "fixture1", "netns", self.process.pid)
+        command("ip", "addr", "add", "10.44.0.1/30", "dev", "fixture0")
+        command("ip", "link", "set", "fixture0", "up")
         for arguments in [
             ["ip", "link", "set", "lo", "up"],
             ["ip", "addr", "add", "10.44.0.2/30", "dev", "fixture1"],
@@ -97,9 +94,9 @@ class Upstream:
             ["ip", "addr", "add", "1.2.3.4/32", "dev", "lo"],
             ["ip", "addr", "add", f"{UPSTREAM_DNS}/32", "dev", "lo"],
         ]:
-            enter(self.process.pid, arguments)
+            enter(self.process.pid, *arguments)
         # A confined attempt's uplink is ready once it has copied this route.
-        command(["ip", "route", "add", "default", "via", "10.44.0.2"])
+        command("ip", "route", "add", "default", "via", "10.44.0.2")
         (root / "configured").touch()
         self.ready("serving")
 

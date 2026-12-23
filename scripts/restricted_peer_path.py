@@ -5,7 +5,8 @@ import json
 import subprocess
 
 from acceptance_http import unused_port
-from proxy_fixture import command, end, wait_for
+from acceptance_network import command
+from proxy_fixture import end, wait_for
 
 PROTOCOLS = ["capsid-control-v1", "capsid-bulk-v1", "capsid-data-v1"]
 # Tables of nftables, by what they are for.
@@ -25,20 +26,17 @@ def peer(identity, addresses=(), protocols=()):
 def block(table, *rules):
     """Drop what leaves this namespace and matches one of `rules`."""
     body = "".join(f"{rule} counter drop;\n" for rule in rules)
-    subprocess.run(
-        ["nft", "-f", "-"],
+    command(
+        *("nft", "-f", "-"),
         input=(
             f"table inet {table} {{\nchain output {{\n"
             f"type filter hook output priority -10; policy accept;\n{body}}}\n}}\n"
-        ).encode(),
-        check=True,
-        capture_output=True,
-        timeout=10,
+        ),
     )
 
 
 def unblock(table):
-    command(["nft", "delete", "table", "inet", table])
+    command("nft", "delete", "table", "inet", table)
 
 
 class PeerPath:

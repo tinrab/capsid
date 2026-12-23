@@ -7,13 +7,12 @@ import subprocess
 import time
 
 from acceptance_arguments import EGRESS_PROXY, suite_parser
-from acceptance_network import reenter_namespace
+from acceptance_network import command, reenter_namespace
 from acceptance_suite import suite
 from guest_images import digest
 from proxy_fixture import (
     UPSTREAM_DNS,
     Upstream,
-    command,
     control,
     end,
     line,
@@ -28,7 +27,7 @@ def main():
         upstream = Upstream(report)
         root = report.root
         # The node's own address, which `node.fixture.test` names.
-        command(["ip", "addr", "add", "1.2.4.1/32", "dev", "lo"])
+        command("ip", "addr", "add", "1.2.4.1/32", "dev", "lo")
         config = root / "proxy.json"
         config.write_text(
             json.dumps(

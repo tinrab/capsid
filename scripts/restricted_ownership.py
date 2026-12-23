@@ -5,9 +5,9 @@ import json
 import subprocess
 import uuid
 
+from acceptance_network import node_names, tables
 from acceptance_process import journal, kill, process
 from cli_session import UnixHTTP, build
-from proxy_fixture import command
 
 REFUSED = (403, 404, 409)
 
@@ -30,13 +30,10 @@ def run(lab, *, victim):
     authority = network["uplink"]["restricted"]["authority"]
     handle, socket = authority["handle"], authority["api_socket"]
     owned = lab.processes(instance)
-    table = "capsid_" + instance["attempt"].replace("-", "")
+    _, table = node_names(instance["attempt"])
 
     def alive():
         return [each for each in owned if process(each)]
-
-    def tables():
-        return command(["nft", "-j", "list", "tables"]).stdout.decode()
 
     def act(action):
         return call(socket, "/v1/egress/local", {"handle": handle, "action": action})

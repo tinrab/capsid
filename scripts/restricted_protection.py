@@ -5,8 +5,8 @@ import json
 import subprocess
 
 from acceptance_http import fetch, free_endpoint, unused_port
+from acceptance_network import command, node_names
 from host_prerequisites import jailed
-from proxy_fixture import command
 
 PUBLIC = "protected-public"
 TARGET = "1.2.3.4"
@@ -14,10 +14,8 @@ TARGET = "1.2.3.4"
 
 def node_table_protects(attempt):
     """Whether an attempt's table on the node keeps the address from its guest."""
-    table = "capsid_" + attempt.replace("-", "")
-    rows = json.loads(command(["nft", "-json", "list", "table", "inet", table]).stdout)[
-        "nftables"
-    ]
+    _, table = node_names(attempt)
+    rows = json.loads(command("nft", "-j", "list", "table", "inet", table))["nftables"]
     protected = next(
         row["set"]["elem"]
         for row in rows

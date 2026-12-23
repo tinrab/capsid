@@ -3,8 +3,8 @@
 import json
 
 from acceptance_arguments import APP
+from acceptance_network import links, node_names, tables
 from acceptance_process import process
-from proxy_fixture import command
 from repository import REPO
 from restricted_lab import LIMITS, broker_route, page_policy
 
@@ -188,12 +188,10 @@ def run(lab, *, brokered=False, stalled=False):
     session.wait(lambda: usage()["usage"]["active"] == 0, timeout=10)
     assert usage()["state"]["kind"] == "revoked"
     assert not any(process(helper) for helper in helpers), helpers
-    name = instance["attempt"].replace("-", "")
-    tables = command(["nft", "-j", "list", "tables"]).stdout.decode()
-    links = command(["ip", "-j", "link", "show"]).stdout.decode()
+    interface, table = node_names(instance["attempt"])
     lab.report.check(
         "removing the sandbox removes its helpers, firewall table, and interface",
-        f"capsid_{name}" not in tables and f"ce{name[:12]}" not in links,
+        table not in tables() and interface not in links(),
     )
     lab.finish(token)
 

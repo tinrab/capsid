@@ -8,7 +8,7 @@ import socket
 import uuid
 
 from acceptance_arguments import suite_parser
-from acceptance_network import command, links, reenter_namespace
+from acceptance_network import command, links, node_names, reenter_namespace, tables
 from acceptance_process import journal, kill, process, stop
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession, require_fault_injection
@@ -47,11 +47,6 @@ ENDED = {"kind": "code", "value": 0}
 
 def table(name):
     return json.loads(command("nft", "-json", "list", "table", "inet", name))
-
-
-def tables():
-    listed = json.loads(command("nft", "-json", "list", "tables"))["nftables"]
-    return [row["table"]["name"] for row in listed if "table" in row]
 
 
 def add_table(name, witness):
@@ -93,8 +88,7 @@ class Attempt:
         self.id = self.instance["attempt"]
         self.directory = lab.root / "attempts" / self.id
         self.status = self.record("status")
-        self.interface = "ce" + self.id.replace("-", "")[:12]
-        self.table = "capsid_" + self.id.replace("-", "")
+        self.interface, self.table = node_names(self.id)
         assert reached["attempt"] == self.id
         assert reached["process"] == self.status["supervisor"]
 

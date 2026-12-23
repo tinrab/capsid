@@ -58,6 +58,19 @@ def links():
     return {link["ifname"]: link for link in json.loads(command("ip", "-j", "link"))}
 
 
+def tables():
+    """The names of the nftables tables of this namespace."""
+    listed = json.loads(command("nft", "-j", "list", "tables"))["nftables"]
+    return {row["table"]["name"] for row in listed if "table" in row}
+
+
+def node_names(attempt):
+    """What the interface and the firewall table of an attempt are called on its
+    node."""
+    name = attempt.replace("-", "")
+    return f"ce{name[:12]}", f"capsid_{name}"
+
+
 class Namespace:
     """A child process pins one namespace; no persistent /run/netns mounts."""
 

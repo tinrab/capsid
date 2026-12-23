@@ -13,8 +13,9 @@ import subprocess
 import sys
 
 from acceptance_arguments import EGRESS_PROXY
+from acceptance_network import command, links, node_names, tables
 from guest_images import STATE_RECORD_VERSION
-from proxy_fixture import UPSTREAM_DNS, command, control, end, enter, line
+from proxy_fixture import UPSTREAM_DNS, control, end, enter, line
 from restricted_lab import LIMITS
 
 PROXY = "172.30.0.1:3128"
@@ -161,9 +162,9 @@ def run(report, upstream):
     guest = start("unshare", "--net", sys.executable, __file__, "guest")
     assert line(guest)["event"] == "guest_ready"
     pair = ["relay0", "type", "veth", "peer", "name", "eth0"]
-    enter(owner.pid, ["ip", "link", "add", *pair])
-    enter(owner.pid, ["ip", "link", "set", "eth0", "netns", str(guest.pid)])
-    enter(owner.pid, ["ip", "link", "set", "relay0", "up"])
+    enter(owner.pid, *("ip", "link", "add", *pair))
+    enter(owner.pid, *("ip", "link", "set", "eth0", "netns", guest.pid))
+    enter(owner.pid, *("ip", "link", "set", "relay0", "up"))
     for arguments in [
         ["ip", "link", "set", "lo", "up"],
         ["ip", "link", "set", "eth0", "address", "02:fc:00:00:00:02"],
@@ -171,7 +172,7 @@ def run(report, upstream):
         ["ip", "link", "set", "eth0", "up"],
         ["ip", "route", "add", "default", "via", "172.30.0.1"],
     ]:
-        enter(guest.pid, arguments)
+        enter(guest.pid, *arguments)
     namespace = f"--net=/proc/{owner.pid}/ns/net"
     wire = start("nsenter", namespace, "--", sys.executable, __file__, "bridge")
     assert line(wire)["event"] == "bridge_ready"
@@ -189,23 +190,20 @@ def run(report, upstream):
     report.check("other hosts and direct connections are denied")
     # The proxy accepts the address, and the node's firewall must then refuse the
     # private one that this rule puts in its place.
-    subprocess.run(
-        ["nft", "-f", "-"],
+    command(
+        *("nft", "-f", "-"),
         input=(
-            b"table ip fixture_dnat {\n chain prerouting {\n"
-            b"type nat hook prerouting priority -110;\n"
-            b"ip daddr 1.2.3.4 tcp dport 80 dnat to 10.44.0.2:80;\n }\n}\n"
+            "table ip fixture_dnat {\n chain prerouting {\n"
+            "type nat hook prerouting priority -110;\n"
+            "ip daddr 1.2.3.4 tcp dport 80 dnat to 10.44.0.2:80;\n }\n}\n"
         ),
-        check=True,
-        capture_output=True,
-        timeout=5,
     )
     response = fetch(guest, "http://page.fixture.test/", "--fail")
     report.check(
         "an address that the node translates to a private one is denied",
         response["code"] != 0,
     )
-    command(["nft", "delete", "table", "ip", "fixture_dnat"])
+    command("nft", "delete", "table", "ip", "fixture_dnat")
 
     end(guest)
     end(wire)
@@ -214,12 +212,10 @@ def run(report, upstream):
     assert control(authority, "inspect")["grant"]["usage"]["active"] == 0
     control(authority, "stop")
     assert authority.wait(timeout=5) == 0
-    name = attempt.replace("-", "")
-    tables = command(["nft", "-j", "list", "tables"]).stdout.decode()
-    links = command(["ip", "-j", "link", "show"]).stdout.decode()
+    interface, table = node_names(attempt)
     report.check(
         "the network's end removes its helpers, firewall table, and interface",
-        f"capsid_{name}" not in tables and f"ce{name[:12]}" not in links,
+        table not in tables() and interface not in links(),
     )
 
 
