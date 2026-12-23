@@ -57,8 +57,9 @@
 
   const methodOf = (object, name) => {
     const method = object[name];
-    if (method !== undefined && typeof method !== 'function')
+    if (method !== undefined && typeof method !== 'function') {
       throw new TypeError(`${name} is not a function`);
+    }
     return method;
   };
 
@@ -71,8 +72,9 @@
 
   const dictionary = (value, what) => {
     if (value === undefined || value === null) return {};
-    if (typeof value !== 'object' && typeof value !== 'function')
+    if (typeof value !== 'object' && typeof value !== 'function') {
       throw new TypeError(`${what} is an object`);
+    }
     return value;
   };
 
@@ -86,22 +88,25 @@
 
   const strategyOf = (strategy, what) => {
     const { highWaterMark, size } = dictionary(strategy, what);
-    if (size !== undefined && typeof size !== 'function')
+    if (size !== undefined && typeof size !== 'function') {
       throw new TypeError("a strategy's size is a function");
+    }
     return { highWaterMark, size: size === undefined ? undefined : (chunk) => size(chunk) };
   };
 
   const waterMark = (value, fallback) => {
     if (value === undefined) return fallback;
     const mark = Number(value);
-    if (Number.isNaN(mark) || mark < 0)
+    if (Number.isNaN(mark) || mark < 0) {
       throw new RangeError("a strategy's highWaterMark is a number from 0");
+    }
     return mark;
   };
 
   const queueMark = (init) => {
-    if (init === null || typeof init !== 'object' || init.highWaterMark === undefined)
+    if (init === null || typeof init !== 'object' || init.highWaterMark === undefined) {
       throw new TypeError('a queuing strategy takes { highWaterMark }');
+    }
     return Number(init.highWaterMark);
   };
 
@@ -144,8 +149,9 @@
 
   const enqueueSized = (controller, value, size) => {
     const bytes = Number(size);
-    if (Number.isNaN(bytes) || bytes < 0 || bytes === Infinity)
+    if (Number.isNaN(bytes) || bytes < 0 || bytes === Infinity) {
       throw new RangeError('the size of a chunk is a finite number from 0');
+    }
     controller.queue.push({ value, size: bytes });
     controller.total += bytes;
   };
@@ -374,8 +380,9 @@
     }
     enqueue(chunk) {
       const controller = byteSlots(this);
-      if (!ArrayBuffer.isView(chunk))
+      if (!ArrayBuffer.isView(chunk)) {
         throw new TypeError('a byte stream takes typed arrays and DataViews');
+      }
       if (chunk.byteLength === 0) throw new TypeError('a chunk of a byte stream is not empty');
       if (!readableOpen(controller)) throw new TypeError('the stream is closed or closing');
       enqueueReadable(controller, new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
@@ -527,8 +534,9 @@
           later(() => {
             again = false;
             for (const index of [0, 1]) {
-              if (!left[index])
+              if (!left[index]) {
                 enqueueReadable(branches[index], copy && index === 1 ? chunk.slice() : chunk);
+              }
             }
             reading = false;
             if (again) pull();
@@ -590,8 +598,9 @@
     const preventCancel = Boolean(chosen.preventCancel);
     const preventClose = Boolean(chosen.preventClose);
     const { signal } = chosen;
-    if (signal !== undefined && !(signal instanceof AbortSignal))
+    if (signal !== undefined && !(signal instanceof AbortSignal)) {
       throw new TypeError('signal is an AbortSignal');
+    }
     return { preventAbort, preventCancel, preventClose, signal };
   };
 
@@ -635,14 +644,16 @@
       abort = () => {
         const { reason } = signal;
         const actions = [];
-        if (!preventAbort)
+        if (!preventAbort) {
           actions.push(() =>
             dest.state === 'writable' ? abortWritable(dest, reason) : Promise.resolve(),
           );
-        if (!preventCancel)
+        }
+        if (!preventCancel) {
           actions.push(() =>
             source.state === 'readable' ? cancelReadable(source, reason) : Promise.resolve(),
           );
+        }
         leave(() => Promise.all(actions.map((action) => action())), true, reason);
       };
       if (signal.aborted) {
@@ -709,11 +720,13 @@
       const underlying = underlyingOf(source, 'a source');
       const { highWaterMark, size } = strategyOf(strategy, 'a strategy');
       const type = underlying.type === undefined ? undefined : String(underlying.type);
-      if (type !== undefined && type !== 'bytes')
+      if (type !== undefined && type !== 'bytes') {
         throw new TypeError(`a source's type is "bytes", not ${type}`);
+      }
       const bytes = type === 'bytes';
-      if (bytes && size !== undefined)
+      if (bytes && size !== undefined) {
         throw new RangeError('the strategy of a byte stream has no size');
+      }
       const slots = readableStream();
       this[SLOTS] = slots;
       const start = methodOf(underlying, 'start');
@@ -954,8 +967,9 @@
         stream.inFlight.resolve();
         stream.inFlight = undefined;
         dequeue(controller);
-        if (!closingOrClosed(stream) && stream.state === 'writable')
+        if (!closingOrClosed(stream) && stream.state === 'writable') {
           setBackpressure(stream, writableRoom(controller) <= 0);
+        }
         advance(controller);
       },
       (error) => {
@@ -994,13 +1008,15 @@
   };
 
   const closeWritable = (stream) => {
-    if (stream.state === 'closed' || stream.state === 'errored')
+    if (stream.state === 'closed' || stream.state === 'errored') {
       return Promise.reject(new TypeError('the stream is closed or failed'));
+    }
     stream.closeRequest = deferred();
     const { promise } = stream.closeRequest;
     const { writer, controller } = stream;
-    if (writer !== undefined && stream.backpressure && stream.state === 'writable')
+    if (writer !== undefined && stream.backpressure && stream.state === 'writable') {
       writer.ready.resolve();
+    }
     enqueueSized(controller, CLOSE, 0);
     advance(controller);
     return promise;
@@ -1020,8 +1036,9 @@
     // The size function may have released the writer or changed the stream.
     if (stream !== writer.stream) return rejected(new TypeError('the writer was released'));
     if (stream.state === 'errored') return Promise.reject(stream.error);
-    if (closingOrClosed(stream) || stream.state === 'closed')
+    if (closingOrClosed(stream) || stream.state === 'closed') {
       return Promise.reject(new TypeError('the stream is closed or closing'));
+    }
     if (stream.state === 'erroring') return Promise.reject(stream.error);
     const request = deferred();
     stream.requests.push(request);
@@ -1031,8 +1048,9 @@
       errorIfNeeded(controller, error);
       return request.promise;
     }
-    if (!closingOrClosed(stream) && stream.state === 'writable')
+    if (!closingOrClosed(stream) && stream.state === 'writable') {
       setBackpressure(stream, writableRoom(controller) <= 0);
+    }
     advance(controller);
     return request.promise;
   };
@@ -1396,8 +1414,9 @@
       const underlying = underlyingOf(transformer, 'a transformer');
       const writing = strategyOf(writableStrategy, 'a strategy');
       const reading = strategyOf(readableStrategy, 'a strategy');
-      if (underlying.readableType !== undefined || underlying.writableType !== undefined)
+      if (underlying.readableType !== undefined || underlying.writableType !== undefined) {
         throw new RangeError('a transformer has no readableType or writableType');
+      }
       const readingMark = waterMark(reading.highWaterMark, 0);
       const writingMark = waterMark(writing.highWaterMark, 1);
       const start = methodOf(underlying, 'start');

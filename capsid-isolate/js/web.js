@@ -53,8 +53,9 @@
         const entries = [...value].map((item) => inspect(item, depth + 1, seen));
         return `Set(${value.size}) { ${entries.join(', ')} }`;
       }
-      if (ArrayBuffer.isView(value))
+      if (ArrayBuffer.isView(value)) {
         return `${value.constructor.name}(${value.length ?? value.byteLength})`;
+      }
       const entries = Object.entries(value).map(
         ([key, item]) => `${key}: ${inspect(item, depth + 1, seen)}`,
       );
@@ -113,8 +114,9 @@
 
   const viewBytes = (input) => {
     if (input instanceof ArrayBuffer) return new Uint8Array(input);
-    if (ArrayBuffer.isView(input))
+    if (ArrayBuffer.isView(input)) {
       return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+    }
     throw new TypeError('expected an ArrayBuffer or a view of one');
   };
 
@@ -228,11 +230,12 @@
         text.charCodeAt(index + 2),
       ];
       for (const code of codes) {
-        if (code > 0xff)
+        if (code > 0xff) {
           throw new DOMException(
             'the string has characters outside Latin-1',
             'InvalidCharacterError',
           );
+        }
       }
       const [a, b, c] = codes;
       output += ALPHABET[a >> 2];
@@ -313,11 +316,12 @@
     }
     removeEventListener(type, listener) {
       const list = this.#listeners.get(type);
-      if (list)
+      if (list) {
         this.#listeners.set(
           type,
           list.filter((entry) => entry.listener !== listener),
         );
+      }
     }
     dispatchEvent(event) {
       event.target = this;
@@ -904,8 +908,9 @@
   const contentOf = (body, headers) => {
     if (body == null) return null;
     if (body instanceof ReadableStream) {
-      if (body.locked || disturbed(body))
+      if (body.locked || disturbed(body)) {
         throw new TypeError('the stream is locked or was already read');
+      }
       return body;
     }
     const contentType = (type) => {
@@ -920,8 +925,9 @@
       return encodeText(body.toString());
     }
     if (body instanceof ArrayBuffer) return new Uint8Array(body.slice(0));
-    if (ArrayBuffer.isView(body))
+    if (ArrayBuffer.isView(body)) {
       return new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+    }
     contentType('text/plain;charset=UTF-8');
     return encodeText(String(body));
   };
@@ -942,10 +948,11 @@
     for await (const piece of stream) {
       const bytes = pieceBytes(piece);
       total += bytes.length;
-      if (total > MAX_WHOLE_BYTES)
+      if (total > MAX_WHOLE_BYTES) {
         throw new TypeError(
           `the body is larger than ${MAX_WHOLE_BYTES} bytes; read it as a stream`,
         );
+      }
       pieces.push(bytes);
     }
     return pieces.length === 1 ? pieces[0] : joined(pieces);
@@ -1149,8 +1156,9 @@
       return new Response(JSON.stringify(data), { ...init, headers });
     }
     static redirect(url, status = 302) {
-      if (![301, 302, 303, 307, 308].includes(status))
+      if (![301, 302, 303, 307, 308].includes(status)) {
         throw new RangeError(`${status} is not a redirect status`);
+      }
       return new Response(null, { status, headers: { location: new URL(url).href } });
     }
     static error() {
@@ -1158,7 +1166,7 @@
     }
   }
 
-  const ignored = () => {};
+  const noop = () => {};
 
   // The stream of a body the host reads, by its number, until `signal` aborts.
   // `broken` begins the message when it breaks off.
@@ -1211,7 +1219,7 @@
       return true;
     } catch (error) {
       const left = ops.abandon(number);
-      await reader.cancel(error).catch(ignored);
+      await reader.cancel(error).catch(noop);
       if (left) return false;
       throw error;
     }
@@ -1342,10 +1350,10 @@
     exchange,
     failureOf,
     Headers,
-    ignored,
     joined,
     MAX_WHOLE_BYTES,
     nextTurn,
+    noop,
     pour,
     randomUUID,
     ReadableStream,

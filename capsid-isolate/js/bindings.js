@@ -14,9 +14,9 @@
     exchange,
     failureOf,
     Headers,
-    ignored,
     joined,
     MAX_WHOLE_BYTES,
+    noop,
     randomUUID,
     ReadableStream,
     Request,
@@ -29,7 +29,12 @@
     wholeBytes,
   } = web;
   const { values, durables, guest } = config;
-  const METHOD_HEADER = durables.methodHeader;
+
+  // The bindings that `bind` makes of what each name in `env` stands for.
+  const bindEach = (targets, bind) =>
+    Object.fromEntries(
+      Object.entries(targets).map(([binding, target]) => [binding, bind(binding, target)]),
+    );
 
   // Sends a request to the object `key` of class `cls`; the host holds it
   // until the caller's own writes are durable. A streamed body is read first,
@@ -70,7 +75,7 @@
               key,
               new Request('http://durable/', {
                 method: 'POST',
-                headers: { [METHOD_HEADER]: name, 'content-type': 'application/json' },
+                headers: { [durables.methodHeader]: name, 'content-type': 'application/json' },
                 body: JSON.stringify(args),
               }),
             );
@@ -87,18 +92,11 @@
     });
   };
 
-  const bindings = Object.fromEntries(
-    Object.entries(durables.bindings).map(([name, cls]) => [
-      name,
-      Object.freeze({ get: (key) => handle(cls, String(key)) }),
-    ]),
+  const durableBindings = bindEach(durables.bindings, (_, cls) =>
+    Object.freeze({ get: (key) => handle(cls, String(key)) }),
   );
 
   // Buckets, in the shape of R2's binding, over the guest API's bucket routes.
-
-  const METADATA_PREFIX = guest.metadataPrefix;
-  const REQUEST_HEADER = guest.requestHeader;
-  const OWNER_HEADER = guest.ownerHeader;
 
   const quoteEtag = (etag) => {
     const text = String(etag);
@@ -114,8 +112,9 @@
       return;
     }
     if (onlyIf.etagMatches !== undefined) headers.set('if-match', quoteEtag(onlyIf.etagMatches));
-    if (onlyIf.etagDoesNotMatch !== undefined)
+    if (onlyIf.etagDoesNotMatch !== undefined) {
       headers.set('if-none-match', quoteEtag(onlyIf.etagDoesNotMatch));
+    }
   };
 
   const rangeHeader = (range) => {
@@ -201,7 +200,9 @@
       if (!response.ok) throw await failed(response);
       const metadata = {};
       for (const [name, text] of response.headers) {
-        if (name.startsWith(METADATA_PREFIX)) metadata[name.slice(METADATA_PREFIX.length)] = text;
+        if (name.startsWith(guest.metadataPrefix)) {
+          metadata[name.slice(guest.metadataPrefix.length)] = text;
+        }
       }
       let size = Number(response.headers.get('content-length'));
       let returned;
@@ -231,9 +232,9 @@
       // Set even when the script gives none, so a string is not stored as text.
       headers.set('content-type', contentType || 'application/octet-stream');
       for (const [name, text] of Object.entries(options.customMetadata ?? {})) {
-        headers.set(`${METADATA_PREFIX}${name}`, String(text));
+        headers.set(`${guest.metadataPrefix}${name}`, String(text));
       }
-      headers.set(REQUEST_HEADER, randomUUID());
+      headers.set(guest.requestHeader, randomUUID());
       const body = value instanceof Response || value instanceof Request ? value[TAKE]() : value;
       const response = await send('PUT', keyPath('objects', key), {
         headers,
@@ -304,8 +305,9 @@
   const api = Object.freeze({
     fetch: async (path, init = {}) => {
       const text = String(path);
-      if (!text.startsWith('/v1/'))
+      if (!text.startsWith('/v1/')) {
         throw new TypeError(`${guest.api}.fetch takes a path under /v1/, not ${text}`);
+      }
       const request = new Request(`http://capsid${text}`, init);
       const url = new URL(request.url);
       return guestCall(request.method, `/api/${url.pathname.slice(4)}${url.search}`, {
@@ -317,9 +319,10 @@
   });
 
   // How long `exec` waits for a command by default, and how long each poll
-  // of a function call waits for its answer.
-  const EXEC_WAIT_MS = 30000;
-  const CALL_WAIT_MS = 25000;
+  // waits for new entries of a ledger or the answer of a function call.
+  const EXEC_WAIT_MS = 30_000;
+  const FOLLOW_WAIT_MS = 30_000;
+  const CALL_WAIT_MS = 25_000;
 
   // The script's sandboxes, over the guest API's children routes.
   const sandboxes = (binding) => {
@@ -328,7 +331,7 @@
     // A change carries a request ID, so the gateway answers a retry once.
     const change = (method, target, value, headers = {}) =>
       guestJson(method, target, value, binding, {
-        headers: { [REQUEST_HEADER]: randomUUID(), ...headers },
+        headers: { [guest.requestHeader]: randomUUID(), ...headers },
       });
     return Object.freeze({
       // A kind's script names the object that owns the sandbox, which goes
@@ -338,7 +341,7 @@
           'POST',
           '/children',
           { ...manifest, name: String(name) },
-          owner === undefined ? {} : { [OWNER_HEADER]: String(owner) },
+          owner === undefined ? {} : { [guest.ownerHeader]: String(owner) },
         ),
       get: (name, { waitMs } = {}) => read(`${path(name)}${query({ wait_ms: waitMs })}`),
       list: () => read('/children'),
@@ -411,6 +414,8 @@
     });
   };
 
+  const kmsBindings = bindEach(guest.kms, kmsBinding);
+
   // A certificate authority of the project: certificates for DNS names with
   // a new key or for a CSR, and the roots that verify them.
   const caBinding = (binding, name) => {
@@ -435,13 +440,7 @@
     });
   };
 
-  const caBindings = Object.fromEntries(
-    Object.entries(guest.ca).map(([binding, name]) => [binding, caBinding(binding, name)]),
-  );
-
-  const kmsBindings = Object.fromEntries(
-    Object.entries(guest.kms).map(([binding, name]) => [binding, kmsBinding(binding, name)]),
-  );
+  const caBindings = bindEach(guest.ca, caBinding);
 
   // Entries travel as frames: each one's length as a big-endian u32, then
   // its bytes.
@@ -476,7 +475,7 @@
     const what = `ledger ${binding}`;
     const path = (route) => `/ledgers/${encodeURIComponent(binding)}${route}`;
     const write = async (route, params, options = {}) => {
-      const headers = { [REQUEST_HEADER]: options.requestId ?? randomUUID() };
+      const headers = { [guest.requestHeader]: options.requestId ?? randomUUID() };
       if (options.contentType) headers['content-type'] = options.contentType;
       const response = await guestCall(options.method ?? 'POST', path(route) + query(params), {
         headers,
@@ -517,7 +516,7 @@
       follow: async function* ({ from = 1 } = {}) {
         let next = from;
         for (;;) {
-          const page = await read({ from: next, waitMs: 30_000 });
+          const page = await read({ from: next, waitMs: FOLLOW_WAIT_MS });
           if (page.snapshot && page.snapshot.index >= next) yield { snapshot: page.snapshot };
           yield* page.entries;
           next = page.next;
@@ -603,8 +602,9 @@
         const part = await guestJson('POST', path(fn, 'result'), { call, index }, what);
         const bytes = fromBase64(part.data);
         total += bytes.length;
-        if (total > MAX_WHOLE_BYTES)
+        if (total > MAX_WHOLE_BYTES) {
           throw new Error(`the result of ${what} is larger than ${MAX_WHOLE_BYTES} bytes`);
+        }
         pieces.push(bytes);
       }
       return joined(pieces);
@@ -687,7 +687,7 @@
         if (submitted === undefined || ended) return;
         ended = true;
         // Nothing runs when the call wasn't taken; the stream has the error.
-        const handle = await submitted.catch(ignored);
+        const handle = await submitted.catch(noop);
         if (handle === undefined) return;
         const [fn, call] = parse(handle);
         await guestJson('POST', path(fn, 'cancel'), { calls: [call] }, what);
@@ -729,16 +729,11 @@
     });
   };
 
-  const functionBindings = Object.fromEntries(
-    Object.entries(guest.functions).map(([binding, name]) => [
-      binding,
-      functionBinding(binding, name),
-    ]),
-  );
+  const functionBindings = bindEach(guest.functions, functionBinding);
 
   return Object.freeze({
     ...values,
-    ...bindings,
+    ...durableBindings,
     ...bucketBindings,
     ...functionBindings,
     ...kmsBindings,

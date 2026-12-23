@@ -37,8 +37,9 @@
   // in its storage with the turn's other writes.
   const alarmTime = (time) => {
     const at = time instanceof Date ? time.getTime() : time;
-    if (typeof at !== 'number' || !Number.isFinite(at))
+    if (typeof at !== 'number' || !Number.isFinite(at)) {
       throw new TypeError('an alarm is a Date or milliseconds since the Unix epoch');
+    }
     return at;
   };
 
@@ -70,8 +71,9 @@
     }
     setAttachment(value) {
       const text = value === undefined ? undefined : JSON.stringify(value);
-      if (value !== undefined && text === undefined)
+      if (value !== undefined && text === undefined) {
         throw new TypeError('an attachment is a value that JSON can encode');
+      }
       ops.socketAttach(this.#id, text);
     }
     send(data) {
@@ -115,8 +117,9 @@
       alarm: Object.freeze({
         get: () => ops.alarmGet(),
         set(time) {
-          if (typeof Exported.prototype.alarm !== 'function')
+          if (typeof Exported.prototype.alarm !== 'function') {
             throw new TypeError('a class sets an alarm only when it has an alarm method');
+          }
           ops.alarmSet(alarmTime(time));
         },
         delete: () => ops.alarmSet(null),
@@ -128,8 +131,9 @@
           if (
             !(request instanceof Request) ||
             request.headers.get('upgrade')?.toLowerCase() !== 'websocket'
-          )
+          ) {
             throw new TypeError('sockets.accept takes a WebSocket upgrade request');
+          }
           const tags = [...(options.tags ?? [])].map(String);
           const attachment =
             options.attachment === undefined ? undefined : JSON.stringify(options.attachment);
@@ -197,8 +201,9 @@
     let record = instances.get(name);
     if (record === undefined || record.incarnation !== event.incarnation) {
       const Exported = namespace[event.export];
-      if (typeof Exported !== 'function')
+      if (typeof Exported !== 'function') {
         throw new TypeError(`the script exports no class ${event.export}`);
+      }
       record = {
         incarnation: event.incarnation,
         instance: undefined,
@@ -225,8 +230,9 @@
 
   const alarm = async (event, namespace) => {
     const record = await objectRecord(event, namespace);
-    if (typeof record.instance.alarm !== 'function')
+    if (typeof record.instance.alarm !== 'function') {
       throw new TypeError(`class ${event.export} has no alarm method`);
+    }
     await record.instance.alarm(
       Object.freeze({
         scheduledTime: event.scheduledTime,
@@ -241,8 +247,9 @@
     const socket = socketOf(record, event.socket);
     const instance = record.instance;
     if (event.event === 'message') {
-      if (typeof instance.socketMessage !== 'function')
+      if (typeof instance.socketMessage !== 'function') {
         throw new TypeError(`class ${event.export} has no socketMessage method`);
+      }
       const data =
         event.text ??
         (body === null
@@ -254,8 +261,9 @@
     record.sockets.delete(event.socket.id);
     socket[CLOSED](event.socket);
     if (event.event === 'close') {
-      if (typeof instance.socketClose === 'function')
+      if (typeof instance.socketClose === 'function') {
         await instance.socketClose(socket, event.code, event.reason, event.wasClean);
+      }
     } else if (typeof instance.socketError === 'function') {
       await instance.socketError(socket, new Error(event.error));
     }
@@ -267,8 +275,9 @@
     const method = request.headers.get(methodHeader);
     if (method !== null) {
       try {
-        if (!isMethod(record.instance, method))
+        if (!isMethod(record.instance, method)) {
           throw new TypeError(`class ${event.export} has no method ${method}`);
+        }
         const args = await request.json();
         if (!Array.isArray(args)) throw new TypeError("a method call's body is a JSON array");
         respondJson(id, 200, await record.instance[method](...args));
@@ -278,11 +287,13 @@
       }
       return;
     }
-    if (typeof record.instance.fetch !== 'function')
+    if (typeof record.instance.fetch !== 'function') {
       throw new TypeError(`class ${event.export} has no fetch method`);
+    }
     const response = await record.instance.fetch(request);
-    if (!(response instanceof Response))
+    if (!(response instanceof Response)) {
       throw new TypeError("the durable's fetch did not return a Response");
+    }
     await respond(id, event, response);
   };
 

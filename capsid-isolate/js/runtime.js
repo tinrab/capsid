@@ -9,8 +9,8 @@
     AbortController,
     describe,
     DOMException,
-    ignored,
     nextTurn,
+    noop,
     pour,
     ReadableStream,
     report,
@@ -60,7 +60,7 @@
       ops.respond(id, response.status, JSON.stringify([...response.headers]), body);
     if (!(content instanceof ReadableStream)) return answer(content);
     if (event.method === 'HEAD' || run.left) {
-      content.cancel().catch(ignored);
+      content.cancel().catch(noop);
       return answer(false);
     }
     const number = ops.open();
@@ -84,14 +84,15 @@
     const reason = new DOMException(message, name);
     run.left = true;
     run.controller.abort(reason);
-    run.answer?.cancel(reason).catch(ignored);
+    run.answer?.cancel(reason).catch(noop);
   };
 
   // The default export, once it has the handler `name`.
   const handling = (namespace, name) => {
     const handler = namespace.default;
-    if (typeof handler?.[name] !== 'function')
+    if (typeof handler?.[name] !== 'function') {
       throw new TypeError(`the script exports no ${name} handler`);
+    }
     return handler;
   };
 
@@ -124,8 +125,9 @@
     );
     const again = result?.after_ms;
     if (again !== undefined && again !== null) {
-      if (!Number.isSafeInteger(again) || again < 0)
+      if (!Number.isSafeInteger(again) || again < 0) {
         throw new TypeError('after_ms is a whole number of milliseconds');
+      }
       asked.after_ms = again;
     }
     await respond(id, event, new Response(JSON.stringify(asked)));
@@ -136,8 +138,9 @@
     fetch: async ({ id, event, body, namespace, ctx }) => {
       const handler = handling(namespace, 'fetch');
       const response = await handler.fetch(requestOf(id, event, body), env, ctx);
-      if (!(response instanceof Response))
+      if (!(response instanceof Response)) {
         throw new TypeError('the fetch handler did not return a Response');
+      }
       await respond(id, event, response);
     },
     scheduled: ({ event, namespace, ctx }) =>
