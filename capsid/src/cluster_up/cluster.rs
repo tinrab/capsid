@@ -47,10 +47,6 @@ impl Controllers {
         self.0.retain(|(host, _)| host != name);
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     // The controller that makes the cluster's changes, once one leads.
     pub(crate) async fn leader(&self) -> Result<Client> {
         wait::until(
@@ -106,21 +102,6 @@ impl Controllers {
             .find(|(host, _)| host == name)
             .map(|(_, client)| client)
             .ok_or_else(|| Error::internal(format!("{name} is no controller")))
-    }
-
-    // Refuses controllers of different clusters in one file.
-    pub(crate) async fn check_one_cluster(&self) -> Result<()> {
-        self.leader().await?;
-        let mut first = None;
-        for (name, client) in &self.0 {
-            let info: Info = client.get(route::CLUSTER).await?;
-            if *first.get_or_insert(info.id) != info.id {
-                return Err(Error::conflict(format!(
-                    "{name} belongs to another cluster than the file's other controllers"
-                )));
-            }
-        }
-        Ok(())
     }
 }
 

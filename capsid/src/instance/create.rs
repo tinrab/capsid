@@ -485,7 +485,7 @@ async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
                 http: args.http_rules,
             };
             network.validate_attachment(&attachment)?;
-            Some(attachment)
+            Some(attachment.into())
         }
         None => None,
     };
@@ -506,7 +506,7 @@ async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         .collect();
     let launch = Launch {
         image: args.image,
-        pull_policy: args.pull_policy,
+        pull_policy: Some(args.pull_policy),
         entrypoint: args.entrypoint,
         argv: args.argv,
         environment: parse::variables("--env", args.environment)?,

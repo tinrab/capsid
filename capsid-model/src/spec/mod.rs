@@ -28,7 +28,7 @@ use crate::{
     kms, ledger,
     mounts::{Access, validate_disjoint},
     placement::{Priority, Rules},
-    private_network::{Attachment, tcp_ports},
+    private_network::{Attachment, NetworkTarget, tcp_ports},
     registry::MAX_REFERENCE_BYTES,
     restart::Policy,
     runtime::Demand,
@@ -105,8 +105,9 @@ fn validate_image(image: &str) -> Result<()> {
 pub struct Launch {
     pub image: String,
 
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub pull_policy: PullPolicy,
+    // Whether to pull an image that isn't there; it is pulled by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_policy: Option<PullPolicy>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entrypoint: Option<String>,
@@ -185,7 +186,7 @@ pub struct Launch {
     pub durables: BTreeSet<Name>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_network: Option<Attachment>,
+    pub private_network: Option<Attachment<NetworkTarget>>,
 
     #[serde(default)]
     pub egress: EgressPolicy,
@@ -235,10 +236,18 @@ pub struct Launch {
 }
 
 impl Launch {
+    // The attachment, once the network's name was resolved to its ID.
+    pub fn private_attachment(&self) -> Result<Option<Attachment>> {
+        self.private_network
+            .clone()
+            .map(Attachment::try_from)
+            .transpose()
+    }
+
     pub fn new(image: String) -> Self {
         Self {
             image,
-            pull_policy: PullPolicy::default(),
+            pull_policy: None,
             entrypoint: None,
             argv: Vec::new(),
             environment: BTreeMap::new(),
@@ -363,7 +372,7 @@ fn targets<T>(mounts: &[T], target: impl Fn(&T) -> &String) -> Vec<&str> {
 // the same checks. They declare the fields twice because `RunSpec` flattens
 // `Launch` and refuses unknown fields, which serde can't do through a second
 // flattened struct.
-struct Shared<'a> {
+struct Shared<'a, N> {
     argv: &'a [String],
 
     environment: &'a BTreeMap<String, String>,
@@ -391,7 +400,7 @@ struct Shared<'a> {
 
     durables: &'a BTreeSet<Name>,
 
-    private_network: Option<&'a Attachment>,
+    private_network: Option<&'a Attachment<N>>,
 
     egress: EgressPolicy,
 
@@ -414,7 +423,7 @@ struct Shared<'a> {
     placement: &'a Rules,
 }
 
-impl Shared<'_> {
+impl<N> Shared<'_, N> {
     fn check(&self) -> Result<()> {
         self.runtime.check(&Demand {
             egress: self.egress,
@@ -582,7 +591,7 @@ impl RunSpec {
             events: launch.events.clone(),
             functions: launch.functions.clone(),
             durables: launch.durables.clone(),
-            private_network: launch.private_network.clone(),
+            private_network: launch.private_attachment()?,
             egress: launch.egress,
             ledgers: launch.ledgers.clone(),
             buckets: launch.buckets.clone(),

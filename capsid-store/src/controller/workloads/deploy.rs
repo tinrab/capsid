@@ -175,7 +175,7 @@ fn admit_deployment(
     private_network::validate_attachment(
         connection,
         project,
-        spec.template.launch.private_network.as_ref(),
+        spec.template.launch.private_attachment()?.as_ref(),
     )
 }
 

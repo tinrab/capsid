@@ -232,7 +232,7 @@ pub(crate) struct Capture {
     pub(crate) name: Option<String>,
 
     #[schemars(
-        description = "The sandbox goes on after the capture; false stops it. True by default"
+        description = "The sandbox keeps running after the capture; false stops it. True by default"
     )]
     pub(crate) keep_running: Option<bool>,
 

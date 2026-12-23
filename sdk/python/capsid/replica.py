@@ -2,7 +2,7 @@
 
 A replica follows one ledger and applies its entries to a state. One replica
 at a time holds the ledger's claim and appends; when it stops, hands over, or
-crashes, another claims the ledger and goes on from the same index.
+crashes, another claims the ledger and continues from the same index.
 
     replica = capsid.Replica(capsid.Ledger("kv"), state)
     with replica:
@@ -238,7 +238,7 @@ class Replica:
                 self._lost()
 
     def hand_over(self) -> None:
-        """Release the claim for good and tell Capsid the stop may go on."""
+        """Release the claim for good and tell Capsid the stop may continue."""
         self.stopping = True
         self._release()
         handed_over(_client(self.client))
@@ -250,7 +250,7 @@ class Replica:
         start = self.state.applied() + 1
         if until is not None and start > until:
             return start - 1
-        # The read waits outside the lock, so writes and reads go on.
+        # The read waits outside the lock, so writes and reads continue.
         page = self.ledger.read(start, wait=wait)
         with self.lock:
             if self.state.applied() + 1 == start and not self.closed.is_set():

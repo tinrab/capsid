@@ -513,7 +513,7 @@ fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_refe
         .private_network
         .as_mut()
         .ok_or("missing attachment")?
-        .network = network.id;
+        .network = NetworkTarget::Id(network.id);
     let selected = store.deploy_workload(
         RequestId::new(),
         Valid::create(workload)?,
@@ -528,7 +528,7 @@ fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_refe
             .as_ref()
             .ok_or("missing attachment")?
             .network,
-        network.id
+        NetworkTarget::Id(network.id)
     );
     assert!(store.remove_private_network("app").is_err());
     Ok(())

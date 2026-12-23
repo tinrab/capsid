@@ -78,7 +78,7 @@ pub(crate) fn setup(file: &ClusterFile, host: &Host) -> Result<Setup> {
         role: host.role,
         worker: host.worker,
         api_listen: controller.then(|| host.api_endpoint()),
-        ssh_listen: None,
+        ssh_listen: host.ssh_listen,
         ingress: (!controller).then(|| host.ingress_endpoint()),
         edge: host.edge_listen().map(|listen| Edge {
             listen,
@@ -152,11 +152,13 @@ pub(crate) fn plan(file: &ClusterFile, probes: &[Probe], upgrade: bool) -> Resul
 // Refuses hosts that this file can't be applied to, naming all of them, and
 // tells whether the cluster exists already.
 fn check(file: &ClusterFile, probes: &[Probe], upgrade: bool) -> Result<bool> {
-    let exists = file
+    let cluster = file
         .hosts
         .iter()
         .zip(probes)
-        .any(|(host, probe)| host.role == HostRole::Controller && is_member(host, probe));
+        .find(|(host, probe)| host.role == HostRole::Controller && is_member(host, probe))
+        .map(|(host, probe)| (&host.name, probe.cluster));
+    let exists = cluster.is_some();
     let starter = file.controllers().next().map(|host| &host.name);
     let mut problems = Vec::new();
     for (host, probe) in file.hosts.iter().zip(probes) {
@@ -185,8 +187,19 @@ fn check(file: &ClusterFile, probes: &[Probe], upgrade: bool) -> Result<bool> {
                 "it already runs a Capsid of its own, which can't join a cluster; remove that with `capsid uninstall --purge --yes` there"
                     .to_owned(),
             );
-        } else if probe.joined.is_some() && !exists {
-            problem("it belongs to a cluster that none of the file's controllers is in".to_owned());
+        } else if probe.joined.is_some() {
+            match cluster {
+                None => problem(
+                    "it belongs to a cluster that none of the file's controllers is in".to_owned(),
+                ),
+                Some(_) if probe.cluster.is_none() => {
+                    problem("it doesn't say which cluster it belongs to".to_owned());
+                }
+                Some((controller, cluster)) if probe.cluster != cluster => {
+                    problem(format!("it belongs to another cluster than {controller}"));
+                }
+                Some(_) => {}
+            }
         }
     }
 

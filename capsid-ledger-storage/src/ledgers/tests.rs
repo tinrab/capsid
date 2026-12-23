@@ -824,12 +824,15 @@ async fn test_a_replica_fault_keeps_sends_from_its_worker_until_it_ends() -> Res
     let (cut, other) = (fixture.nodes[1], fixture.nodes[2]);
     let ledgers = fixture.ledgers(fixture.nodes[0])?;
     let faulted = |ends_at| LedgerRoute {
-        faults: vec![ReplicaFault {
-            fault: FaultId::new(),
-            ends_at,
-            node: cut,
-            delay_ms: None,
-        }],
+        // The older delay doesn't hide the partition.
+        faults: [Some(10), None]
+            .map(|delay_ms| ReplicaFault {
+                fault: FaultId::new(),
+                ends_at,
+                node: cut,
+                delay_ms,
+            })
+            .into(),
         ..fixture.route.clone()
     };
     let peers = FaultedPeers {

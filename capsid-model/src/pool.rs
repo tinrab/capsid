@@ -192,7 +192,7 @@ impl Spec {
         RunSpec::new(
             self.name.clone(),
             Launch {
-                pull_policy: PullPolicy::Never,
+                pull_policy: Some(PullPolicy::Never),
                 argv: self.argv.clone(),
                 environment: self.environment.clone(),
                 readiness: self.readiness.clone(),
@@ -704,7 +704,7 @@ mod tests {
         let run = spec()?.run();
         assert_eq!(run.name, "builders");
         assert!(!run.auto_remove);
-        assert_eq!(run.launch.pull_policy, PullPolicy::Never);
+        assert_eq!(run.launch.pull_policy, Some(PullPolicy::Never));
         assert_eq!(run.launch.image, "base");
         Ok(())
     }

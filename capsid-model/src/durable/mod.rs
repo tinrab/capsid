@@ -382,6 +382,8 @@ impl ClassSpec {
             volume.validate()?;
         }
 
+        self.placement
+            .check_without_replicas("the sandboxes of a durable class")?;
         self.run(Name::create("probe")?, None)?.validate()
     }
 
@@ -434,7 +436,7 @@ impl ClassSpec {
         Ok(RunSpec::new(
             name,
             Launch {
-                pull_policy: PullPolicy::Never,
+                pull_policy: Some(PullPolicy::Never),
                 argv: self.argv.clone(),
                 environment: self.environment.clone(),
                 working_directory: self.working_directory.clone(),

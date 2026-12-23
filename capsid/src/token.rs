@@ -50,7 +50,7 @@ pub(crate) enum Command {
         )]
         credentials: Option<PathBuf>,
 
-        #[arg(long = "server", value_parser = parse_server, requires = "credentials", conflicts_with = "url", help = "A controller's network API as NODE=HOST:PORT; by default the credentials name the controller that answers")]
+        #[arg(long = "server", value_parser = parse_server, requires = "credentials", conflicts_with = "url", help = "A controller's network API as NODE=HOST:PORT; by default the credentials name every controller whose API address the cluster knows")]
         servers: Vec<Server>,
 
         #[arg(
@@ -103,7 +103,7 @@ fn api_servers(whoami: &Whoami) -> Vec<Server> {
 }
 
 // The servers a credentials file names: the ones given, or the network API of
-// the controller that answered.
+// every controller that recorded its address.
 pub(crate) async fn servers(client: &Client, given: Vec<Server>) -> Result<Vec<Server>> {
     if !given.is_empty() {
         return Ok(given);

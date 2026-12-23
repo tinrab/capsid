@@ -4,6 +4,7 @@ use capsid_model::SecretId;
 use capsid_protocol::network::PROXY_ADDRESS;
 
 use super::*;
+use crate::gateway::broker::response_headers;
 
 fn routes() -> Result<BTreeMap<String, BrokerRoute>> {
     let route: BrokerRoute = serde_json::from_value(serde_json::json!({
@@ -66,6 +67,41 @@ fn test_broker_rewrites_only_the_granted_route_and_removes_caller_authority() ->
             path: "/v1/messages".into()
         }
     );
+    Ok(())
+}
+
+#[test]
+fn test_a_route_that_lists_a_fixed_header_passes_it_once() -> Result {
+    let listed = |names: &[&str]| names.iter().map(|&name| name.into()).collect();
+    let mut routes = routes()?;
+    let route = routes.get_mut("api").ok_or("the route is missing")?;
+    route.request_headers = listed(&["content-type", "accept", "anthropic-version"]);
+    route.response_headers = listed(&["cache-control", "request-id"]);
+    route.validate()?;
+    let mut headers = HeaderMap::new();
+    for (name, value) in [
+        ("host", PROXY_ADDRESS),
+        ("accept", "text/html"),
+        ("content-type", "application/json"),
+        ("anthropic-version", "2023-06-01"),
+    ] {
+        headers.append(name, HeaderValue::from_static(value));
+    }
+    // A header that the guest sends twice still passes twice.
+    headers.append("accept", HeaderValue::from_static("text/plain"));
+    let uri = "/broker/api/v1/messages".parse()?;
+    let sent = prepare_broker(&Method::POST, &uri, &headers, &routes, PROXY_ADDRESS)?.headers;
+    let count = |name: &str| sent.get_all(name).iter().count();
+    assert_eq!(count("accept"), 2);
+    assert_eq!(count("content-type"), 1);
+    assert_eq!(count("anthropic-version"), 1);
+
+    let mut reply = HeaderMap::new();
+    reply.insert("cache-control", HeaderValue::from_static("no-store"));
+    reply.insert("request-id", HeaderValue::from_static("r1"));
+    let passed = response_headers(&reply, &routes["api"]);
+    assert_eq!(passed, reply);
+    assert_eq!(passed.get_all("cache-control").iter().count(), 1);
     Ok(())
 }
 

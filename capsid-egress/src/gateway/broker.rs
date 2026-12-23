@@ -90,6 +90,11 @@ pub(crate) fn response_headers(headers: &HeaderMap, route: &BrokerRoute) -> Head
     .into_iter()
     .chain(extra)
     {
+        // A route may list one of the fixed names, which is there already.
+        if selected.contains_key(&name) {
+            continue;
+        }
+
         for value in headers.get_all(&name) {
             selected.append(name.clone(), value.clone());
         }

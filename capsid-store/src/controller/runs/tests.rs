@@ -102,7 +102,7 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
             .is_err()
     );
     let mut changed = run.clone();
-    changed.launch.pull_policy = PullPolicy::Never;
+    changed.launch.pull_policy = Some(PullPolicy::Never);
     assert!(store.replay_create_run(request, &changed).is_err());
     assert!(
         store

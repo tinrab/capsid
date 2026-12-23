@@ -74,6 +74,16 @@ impl Rules {
             .map(|preference| u32::from(preference.weight))
             .sum()
     }
+
+    // For `sandboxes` that placement doesn't count together.
+    pub(crate) fn check_without_replicas(&self, sandboxes: &str) -> Result<()> {
+        if self.spread.is_some() || self.max_per_worker.is_some() {
+            return Err(Error::invalid(format!(
+                "placement's spread and max_per_worker count the replicas of a workload or a pool; {sandboxes} take neither"
+            )));
+        }
+        Ok(())
+    }
 }
 
 impl Validate for Rules {

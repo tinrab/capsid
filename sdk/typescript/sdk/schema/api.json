@@ -401,7 +401,7 @@
       ],
       "type": "object"
     },
-    "Attachment": {
+    "AttachmentByNetworkId": {
       "additionalProperties": false,
       "properties": {
         "allow": {
@@ -424,6 +424,42 @@
         },
         "network": {
           "$ref": "#/$defs/NetworkId"
+        },
+        "provide": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "network"
+      ],
+      "type": "object"
+    },
+    "AttachmentByNetworkTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "callers": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "http": {
+          "items": {
+            "$ref": "#/$defs/HttpRule"
+          },
+          "type": "array"
+        },
+        "network": {
+          "type": "string"
         },
         "provide": {
           "items": {
@@ -4558,7 +4594,7 @@
         "private_network": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Attachment"
+              "$ref": "#/$defs/AttachmentByNetworkTarget"
             },
             {
               "type": "null"
@@ -4572,7 +4608,14 @@
           "type": "array"
         },
         "pull_policy": {
-          "$ref": "#/$defs/PullPolicy"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "readiness": {
           "anyOf": [
@@ -6071,7 +6114,7 @@
         "private_network": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Attachment"
+              "$ref": "#/$defs/AttachmentByNetworkId"
             },
             {
               "type": "null"
@@ -10844,7 +10887,7 @@
         "private_network": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Attachment"
+              "$ref": "#/$defs/AttachmentByNetworkTarget"
             },
             {
               "type": "null"
@@ -10858,7 +10901,14 @@
           "type": "array"
         },
         "pull_policy": {
-          "$ref": "#/$defs/PullPolicy"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "readiness": {
           "anyOf": [
@@ -12480,7 +12530,7 @@
         "private_network": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Attachment"
+              "$ref": "#/$defs/AttachmentByNetworkTarget"
             },
             {
               "type": "null"
@@ -12494,7 +12544,14 @@
           "type": "array"
         },
         "pull_policy": {
-          "$ref": "#/$defs/PullPolicy"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "readiness": {
           "anyOf": [

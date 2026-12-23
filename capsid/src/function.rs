@@ -542,7 +542,7 @@ async fn logs(client: &Client, call: CallId, follow: bool) -> Result<()> {
     }
 }
 
-// Prints a call's output from an offset, and returns where it goes on.
+// Prints a call's output from an offset, and returns where it continues.
 async fn print_output(
     client: &Client,
     place: Place,

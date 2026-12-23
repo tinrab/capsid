@@ -506,7 +506,7 @@ class Sandbox:
     def commit(self, name: str) -> str:
         """Save the sandbox's file changes as an image named `name`, and return the name.
 
-        The sandbox pauses while its changes are read, then carries on. The
+        The sandbox pauses while its changes are read, then resumes. The
         image runs the sandbox's command and keeps its base image's
         environment; the build that prepares it runs before this returns.
         """
@@ -518,7 +518,7 @@ class Sandbox:
     ) -> Checkpoint:
         """Capture the running sandbox's memory, processes, and files as a `Checkpoint`.
 
-        The sandbox pauses for the capture and carries on; with
+        The sandbox pauses for the capture and resumes; with
         `keep_running=False` the capture stops it.
         """
         command = ["checkpoint", "create", self.name]

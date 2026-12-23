@@ -13,6 +13,7 @@ use capsid_model::{
     dataset::{Inspection as DatasetInspection, Pinned},
     dev::BOX,
     image::ImageInspection,
+    private_network::NetworkTarget,
     workload::{FailoverPolicy, Inspection as WorkloadInspection, RemoveRequest, Spec},
 };
 use capsid_protocol::ContentDigest;
@@ -311,7 +312,7 @@ pub(crate) async fn fork(
             if let (Some(attachment), Some(network)) =
                 (&mut template.launch.private_network, &network)
             {
-                attachment.network = network.id;
+                attachment.network = NetworkTarget::Id(network.id);
             }
 
             let spec = Spec {

@@ -24,7 +24,7 @@ Only the daemon's user can open that socket.
 | `developer`     | What `viewer` allows, opening [routes for people](/docs/reference/route#people), and creating projects below, which it then administers                            |
 | `member`        | Every action on everything in a project, including `exec` and `output`, and `read` on its usage, restriction, and hooks                                            |
 | `admin`         | What `member` allows, and managing tokens, API keys, sign-in providers, sessions, access, hooks, restrictions, projects, profiles, and roles; also `activity.read` |
-| `operator`      | Managing projects, profiles, hooks, tokens, sign-in providers, sessions, and access, and `read` on roles, restrictions, usage, metrics, and activity               |
+| `operator`      | Managing projects, profiles, hooks, tokens, sessions, and access, and `read` on sign-in providers, roles, restrictions, usage, metrics, and activity               |
 | `cluster-admin` | Every action                                                                                                                                                       |
 
 **Rules**
@@ -198,8 +198,10 @@ capsid access grant log-reader --on instance/web --to token/support
 - If two projects on the path have a role with the same name, the nearest one applies.
 - A project can have 64 roles, and so can the cluster.
 - `capsid role put` with an existing name replaces the role, and changes what everyone who holds it can do.
-  It needs only `role.write`, so someone with `role.write` can add actions to a role that they hold.
+- Creating or changing a role needs `role.write`.
   Of the built-in roles, only `admin` and `cluster-admin` have it.
+- If the role is granted somewhere, you also need what [granting](#granting) its new actions would need, on every object where it is granted.
+  So you can't add actions that you don't hold to your own role.
 - You can't remove a role that is still granted.
 
 ## Who can hold a role

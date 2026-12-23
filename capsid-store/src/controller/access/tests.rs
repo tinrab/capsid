@@ -225,8 +225,20 @@ fn test_granting_needs_access_write_and_every_action_of_the_role() -> Result {
 
     let operator = token(&mut store, "operator", None)?;
     grant(&mut store, Object::cluster(), None, OPERATOR, &operator)?;
-    assert!(store.may_grant(Some(Holder::of(&operator)), MEMBER, &project, NOW)?);
-    assert!(store.may_grant(Some(Holder::of(&operator)), CLUSTER_ADMIN, &cluster, NOW)?);
+    let operator = Some(Holder::of(&operator));
+    // On a project it grants also what it does not hold there itself.
+    let secret = Action::new(ObjectKind::Secret, Verb::Write);
+    assert!(!store.holds(operator, secret, &project.object, project.project, NOW)?);
+    assert!(store.may_grant(operator, MEMBER, &project, NOW)?);
+    assert!(store.may_grant(operator, ADMIN, &project, NOW)?);
+    // On the cluster it grants only what it holds.
+    assert!(store.may_grant(operator, OPERATOR, &cluster, NOW)?);
+    assert!(!store.may_grant(operator, CLUSTER_ADMIN, &cluster, NOW)?);
+
+    let root = token(&mut store, "root", None)?;
+    grant(&mut store, Object::cluster(), None, CLUSTER_ADMIN, &root)?;
+    let root = Some(Holder::of(&root));
+    assert!(store.may_grant(root, CLUSTER_ADMIN, &cluster, NOW)?);
     Ok(())
 }
 
@@ -478,5 +490,62 @@ fn test_a_project_created_with_act_is_administered_by_its_creator_alone() -> Res
     let granted = store.list_relationships_on(&Object::project(own), NOW)?;
     assert_eq!(granted.len(), 1);
     assert_eq!(granted[0].role, ADMIN);
+    Ok(())
+}
+
+#[test]
+fn test_changing_a_granted_role_needs_what_granting_it_would() -> Result {
+    let mut store = testing::store()?;
+    let a = testing::project(&mut store, "team-a")?;
+    let operator = token(&mut store, "operator", None)?;
+    grant(&mut store, Object::cluster(), None, OPERATOR, &operator)?;
+    let admin = token(&mut store, "admin", Some(a))?;
+    grant(&mut store, Object::project(a), Some(a), ADMIN, &admin)?;
+    let root = token(&mut store, "root", None)?;
+    grant(&mut store, Object::cluster(), None, CLUSTER_ADMIN, &root)?;
+    let [operator, admin, root] = [&operator, &admin, &root].map(|who| Some(Holder::of(who)));
+
+    let role = |owner, actions: &[&str]| -> Result<Role> {
+        Ok(Role {
+            name: testing::valid_name("extra"),
+            owner,
+            actions: actions
+                .iter()
+                .map(|action| action.parse())
+                .collect::<Result<_, _>>()?,
+            built_in: false,
+        })
+    };
+    let narrow = role(None, &["project.read"])?;
+    let broad = role(None, &["*"])?;
+    // Nobody holds the role yet.
+    assert_eq!(store.refused_role_change(operator, &broad, NOW)?, None);
+    store.put_role(None, &narrow)?;
+    assert_eq!(store.refused_role_change(operator, &broad, NOW)?, None);
+
+    // On a project, `access.write` on the cluster is enough.
+    let member = token(&mut store, "holder", None)?;
+    grant(&mut store, Object::project(a), Some(a), "extra", &member)?;
+    assert_eq!(store.refused_role_change(operator, &broad, NOW)?, None);
+    let project = Some(Object::project(a));
+    assert_eq!(store.refused_role_change(admin, &broad, NOW)?, project);
+
+    // On the cluster, the operator can't give what it doesn't hold.
+    grant(&mut store, Object::cluster(), None, "extra", &member)?;
+    let cluster = Some(Object::cluster());
+    assert_eq!(store.refused_role_change(operator, &broad, NOW)?, cluster);
+    assert_eq!(store.refused_role_change(operator, &narrow, NOW)?, None);
+    assert_eq!(store.refused_role_change(root, &broad, NOW)?, None);
+    assert_eq!(store.refused_role_change(None, &broad, NOW)?, None);
+
+    // A project's role of the same name takes over the grants in the project
+    // only.
+    let own = role(Some(a), &["instance.*"])?;
+    assert_eq!(store.refused_role_change(admin, &own, NOW)?, None);
+    let own = role(Some(a), &["*"])?;
+    assert_eq!(store.refused_role_change(admin, &own, NOW)?, project);
+    store.put_role(Some(a), &role(Some(a), &["instance.*"])?)?;
+    store.revoke(&Object::cluster(), "extra", &member, NOW)?;
+    assert_eq!(store.refused_role_change(admin, &broad, NOW)?, None);
     Ok(())
 }

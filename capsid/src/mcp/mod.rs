@@ -301,7 +301,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Capture a running sandbox's processes, memory, and files as a checkpoint. The sandbox pauses for the capture and goes on, unless keep_running is false, which stops it. Returns the checkpoint's ID."
+        description = "Capture a running sandbox's processes, memory, and files as a checkpoint. The sandbox pauses for the capture and keeps running, unless keep_running is false, which stops it. Returns the checkpoint's ID."
     )]
     async fn checkpoint_create(
         &self,
@@ -522,7 +522,7 @@ impl Call {
         Ok(())
     }
 
-    // Captures the sandbox, which goes on, forks the capture, and removes it,
+    // Captures the sandbox, which keeps running, forks the capture, and removes it,
     // as `Sandbox.fork` in the Python SDK does. Each step's request ID comes
     // from the call's, so a retry repeats none.
     async fn fork_sandbox(&self, input: input::Fork) -> Result<Forks> {

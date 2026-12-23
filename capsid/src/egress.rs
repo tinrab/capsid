@@ -68,7 +68,10 @@ pub(crate) enum Command {
         #[arg(long, help = "A policy or a broker route in JSON")]
         file: PathBuf,
 
-        #[arg(long, help = "Change the entry only while it is at this revision")]
+        #[arg(
+            long,
+            help = "The revision of the entry to change; required for an entry that exists, and refused once it has another"
+        )]
         expect: Option<PolicyReference>,
 
         #[command(flatten)]

@@ -9,7 +9,8 @@ use capsid_model::{
     RequestId, Selector,
     api::route,
     private_network::{
-        Attachment, CreateRequest, DnsLabel, Import, Inspection, Network, NetworkSpec, ServicePort,
+        Attachment, CreateRequest, DnsLabel, Import, Inspection, Network, NetworkSpec,
+        NetworkTarget, ServicePort,
     },
 };
 
@@ -98,7 +99,7 @@ impl Wiring {
     }
 
     // A service provides its own ports and reaches the imported ones.
-    pub(crate) fn of_service(&self, name: &str) -> Result<Attachment> {
+    pub(crate) fn of_service(&self, name: &str) -> Result<Attachment<NetworkTarget>> {
         let own = self
             .provided
             .iter()
@@ -109,7 +110,7 @@ impl Wiring {
     }
 
     // The box reaches everything and provides nothing.
-    pub(crate) fn of_box(&self) -> Result<Attachment> {
+    pub(crate) fn of_box(&self) -> Result<Attachment<NetworkTarget>> {
         let allow = self
             .provided
             .iter()
@@ -119,7 +120,11 @@ impl Wiring {
         self.attachment(Vec::new(), allow)
     }
 
-    fn attachment(&self, provide: Vec<ServicePort>, allow: Vec<ServicePort>) -> Result<Attachment> {
+    fn attachment(
+        &self,
+        provide: Vec<ServicePort>,
+        allow: Vec<ServicePort>,
+    ) -> Result<Attachment<NetworkTarget>> {
         let attachment = Attachment {
             network: self.network.id,
             provide,
@@ -128,7 +133,7 @@ impl Wiring {
             http: Vec::new(),
         };
         self.network.validate_attachment(&attachment)?;
-        Ok(attachment)
+        Ok(attachment.into())
     }
 }
 

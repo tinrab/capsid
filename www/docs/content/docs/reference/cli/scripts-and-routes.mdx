@@ -413,12 +413,12 @@ capsid object inspect [OPTIONS] <KIND> <NAME>
 
 ### capsid object rm
 
-Remove an object; it goes once the kind's script lets it go, or at once with `--force`.
+Remove an object; it goes once the kind's reconciler lets it go, or at once with `--force`.
 
 ```txt
 capsid object rm [OPTIONS] <KIND> <NAME>
 ```
 
-| Option    | Meaning                                                                                                     |
-| --------- | ----------------------------------------------------------------------------------------------------------- |
-| `--force` | Drop what holds the removal, for an object whose script is gone; takes kind.write on the kind's own project |
+| Option    | Meaning                                                                                                         |
+| --------- | --------------------------------------------------------------------------------------------------------------- |
+| `--force` | Drop what holds the removal, for an object whose reconciler is gone; takes kind.write on the kind's own project |
