@@ -145,7 +145,7 @@ def main():
         session.wait(lambda: cluster.serving_on(nodes[0], "batch"), timeout=120)
         cluster.start(1, ["pool=compute"])
         report.check(
-            "first worker runs a sandbox and service with backed up volumes and a job"
+            "a worker runs a sandbox and a service with volumes that have backups, and a job"
         )
 
         originals = {
@@ -162,7 +162,7 @@ def main():
         )
         listed = session.json("cluster", "nodes")
         report.check(
-            "forget records the worker as lost with its executions and volumes",
+            "a forgotten worker is recorded as lost, with its instances and volumes",
             next(node for node in listed if node["id"] == nodes[0])["lost"],
         )
 

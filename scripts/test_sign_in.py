@@ -176,7 +176,7 @@ def main():
         written = json.loads(sign_in_file.read_text())
         assert "token" not in written, written
         assert written["sign_in"] == {"provider": "corp", "project": "shop"}, written
-        report.check("a provider keeps its client secret and writes a sign in file")
+        report.check("a provider keeps its client secret and writes a sign-in file")
 
         # Bob signs in first through a provider whose sessions last the
         # shortest lifetime, so his has expired by the end of the suite.
@@ -255,7 +255,7 @@ def main():
         assert listed["id"] == opened["id"], listed
         everyone = {s["id"] for s in session.json(*shop, "session", "ls")}
         assert everyone == {opened["id"], bob_session["id"]}, everyone
-        report.check("the sign in is in the activity log and session ls lists it")
+        report.check("the sign-in is in the activity, and session ls lists it")
 
         config = root / "ssh_config"
         config.write_text(
@@ -272,14 +272,14 @@ def main():
             and entry["route"] == "/v1/sessions/current/ssh-certificate"
             for entry in session.json(*shop, "activity")
         )
-        report.check("ssh setup certifies a key that signs in to the gateway")
+        report.check("`ssh setup` certifies a key that signs in to the gateway")
 
         session.command(*shop, "session", "revoke", opened["id"])
         stopped = alice.execute("ps", expected=EXIT_CODES["unauthenticated"])
         assert "; run capsid login" in stopped.stderr, stopped.stderr
         after = ssh(alice, "127.0.0.1", "box", "true", config)
         assert after.returncode != 0, after
-        report.check("a revoked session stops requests and ssh with a hint to sign in")
+        report.check("a revoked session stops requests and SSH with a hint to sign in")
 
         again = alice.login(provider, approve=claims)
         assert again.returncode == 0, again

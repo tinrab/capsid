@@ -132,7 +132,7 @@ def main():
         whoami = alpha_member.json("whoami")
         assert whoami["principal"]["name"] == "alpha-member", whoami
         report.check(
-            "credentials files reach the tls endpoint and whoami names the token"
+            "a credentials file reaches the TLS endpoint, and whoami names its token"
         )
 
         # Both projects use the same names; each sees only its own records.
@@ -176,7 +176,7 @@ def main():
             mount,
             contains="not found",
         )
-        report.check("another projects records are not found by name or id")
+        report.check("another project's records aren't found by name or ID")
 
         # The other kinds of record, each made in alpha under a name beta
         # also has or could guess, are not found from beta by name or by ID.
@@ -290,7 +290,7 @@ def main():
         workload = alpha.json("deploy", job_file)["workload"]["id"]
         beta.refused("workload", "inspect", "once", contains="not found")
         beta.refused("workload", "inspect", workload, contains="not found")
-        report.check("every kind of record is not found from another project")
+        report.check("no kind of record is found from another project")
 
         session.wait(
             lambda: alpha.inspect("web")["observed"].get("application_ready", False),
@@ -352,7 +352,9 @@ def main():
             stop(forwarding, 15)
         http_id = alpha.inspect("http")["id"]
         beta.refused("cp", copied, f"{http_id}:/tmp/www/x", contains="not found")
-        report.check("forwarded tcp and cp reach a sandbox over the network endpoint")
+        report.check(
+            "a forwarded port and cp reach a sandbox through the network endpoint"
+        )
 
         # The SDK reaches the same sandbox through a credentials file.
         sdk = subprocess.run(
@@ -370,7 +372,7 @@ def main():
             env={**session.environment, "PYTHONPATH": str(REPO / "sdk/python")},
         )
         assert sdk.returncode == 0 and sdk.stdout == "from-sdk\n", sdk
-        report.check("the python sdk runs with a credentials file")
+        report.check("the Python SDK runs with a credentials file")
 
         # Secrets, ledgers, and bundles stay in their project too.
         alpha.json("secret", "put", "registry", input=REGISTRY_LOGIN[1])
@@ -411,7 +413,7 @@ def main():
             f"{bundle}:/app",
             contains="not found",
         )
-        report.check("secrets ledgers and bundles are not found from another project")
+        report.check("secrets, ledgers, and bundles aren't found from another project")
 
         # A private image one project pulled with its login is not handed to a
         # project without one, though its layers are cached.
@@ -451,7 +453,7 @@ def main():
         )
         alpha_member.refused("token", "create", "extra", contains="may not")
         report.check(
-            "viewers read records but not output or changes and members cannot mint tokens"
+            "viewers read records but no output and change nothing, and members can't make tokens"
         )
 
         # A role on one record reaches that record and nothing else; the
@@ -546,9 +548,7 @@ def main():
         beta.command("ledger", "create", "second")
         assert ledger_limit("beta")["quota"] == 512
         assert "quota" not in ledger_limit("default")
-        report.check(
-            "a project at a cluster wide limit is refused while another is not"
-        )
+        report.check("a project at a cluster-wide limit is refused while another isn't")
 
         # The provider's profile caps the largest sandbox; a tenant admin
         # lowers it further for their own project, and neither the tenant nor
@@ -697,7 +697,9 @@ def main():
         resumed = session.json("project", "resume", "beta")
         assert resumed["changed"] == ["web"], resumed
         session.wait(lambda: observed("running"), 120)
-        report.check("a suspended project stops its instances and resume starts them")
+        report.check(
+            "a suspended project stops its instances, and a resumed one starts them"
+        )
 
         entries = session.json("--all-projects", "activity", "--limit", 1000)
         principals = {
@@ -735,7 +737,7 @@ def main():
         quota = session.json("profile", "inspect", "beta-plan")["quota"]
         assert "token_requests_per_minute" not in quota, quota
         report.check(
-            "usage reads stay in the project and a token rate refuses with a retry"
+            "usage stays within the project, and a token past its rate is told when to retry"
         )
 
         # A platform on Capsid: the provider sells x a plan; x sells its
@@ -860,7 +862,7 @@ def main():
             return {row.get("name") for row in rows}
 
         session.wait(lambda: {"x", "x/acme"} <= children(), 180)
-        report.check("usage by child splits a platforms usage by customer")
+        report.check("usage by child splits a platform's usage by customer")
 
         def shop_kind():
             web = acme.json("--project", "acme/shop", "inspect", "shop-web")
@@ -882,7 +884,9 @@ def main():
         resumed = session.json("project", "resume", "x")
         assert "shop-web" in resumed["changed"], resumed
         session.wait(lambda: shop_kind() == "running", 120)
-        report.check("suspending a platform stops its customers and resume starts them")
+        report.check(
+            "a suspended platform stops its customers, and a resumed one starts them"
+        )
 
         session.refused("project", "rm", "x", contains="still holds")
         session.command("project", "rm", "x", "--purge", "--yes", timeout=900)
@@ -904,7 +908,7 @@ def main():
         assert session.json("--project", "alpha", "ps") == []
         totals = session.json("--all-projects", "usage")
         assert alpha_id in {total["project"] for total in totals}, totals
-        report.check("a purge removes every record then the project and its tokens")
+        report.check("a purge removes every record, then the project and its tokens")
 
         report.succeed()
 

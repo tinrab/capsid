@@ -164,9 +164,7 @@ class Lab:
             )
         self.monitor = GroupObserver(self.session.root, self.workers)
         self.session.import_image(self.args.layout, "group-input")
-        self.check(
-            "enrolled outbound workers have no tcp listener and support group execution"
-        )
+        self.check("workers that only dial out enroll and open no TCP listener")
         rejected = self.session.send(
             "/v1/job-groups",
             {
@@ -182,7 +180,7 @@ class Lab:
         finally:
             rejected.close()
         self.check(
-            "invalid group concurrency is rejected at the api before creating a group",
+            "the API rejects an invalid concurrency and creates no group",
             self.session.json("job-group", "ls") == [],
         )
 
@@ -383,9 +381,7 @@ def qualify_batch(lab):
     assert (
         len({member["worker"] for member in held["members"] if member["admitted"]}) == 2
     )
-    lab.check(
-        "forty durable jobs queue behind four application slots across two workers"
-    )
+    lab.check("forty jobs queue behind four slots on two workers")
     if lab.args.injected:
         raise InjectedFailure
     assert (
@@ -429,7 +425,7 @@ def qualify_batch(lab):
         timeout_ms=replay["timeout_ms"],
     )
     lab.check(
-        "controller restart preserves queue slots attempts and original submission receipts",
+        "a restarted controller keeps the queue, the slots, the attempts, and the receipts",
         repeated["workload"]["id"] == replay["workload"]
         and repeated["job_submission"]["id"] == replay["run"],
     )
@@ -502,7 +498,7 @@ def qualify_batch(lab):
             }
         )
     lab.check(
-        "all forty jobs finish once with expected outputs while actual vmm count never exceeds four"
+        "all forty jobs finish once with their own output, with at most four VMMs at a time"
     )
     for index in (0, 39):
         target = lab.output / f"result-{index}"
@@ -510,9 +506,7 @@ def qualify_batch(lab):
             "cp", f"{result['members'][index]['instance']}:/tmp/result", target
         )
         assert target.read_text() == f"result-{index}\n"
-    lab.check(
-        "completed group members retain private files without holding execution slots"
-    )
+    lab.check("finished jobs keep their files and hold no slot")
 
 
 class InjectedFailure(Exception):
@@ -528,7 +522,7 @@ def injected(lab):
     observations = lab.report["observations"]
     assert observations["error"] is None, observations["error"]
     assert max(observations["peak_application_vms"].values()) == 4
-    lab.check("an injected driver failure with four live vms cleans up without force")
+    lab.check("a run that fails with four live VMs cleans up without force")
 
 
 CASES = (

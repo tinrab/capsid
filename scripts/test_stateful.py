@@ -173,7 +173,9 @@ def main():
         assert read(live[1], "/data/marker") == "kept"
         session.command("workload", "rm", "db", "--volumes", "--yes")
         session.wait(lambda: not volumes(), 60)
-        report.check("workload rm keeps the volumes and a redeploy adopts them")
+        report.check(
+            "a removed workload leaves its volumes, and the next deploy adopts them"
+        )
 
         session.command("volume", "create", "web-data-0", "--size", "32MiB")
         session.refused(

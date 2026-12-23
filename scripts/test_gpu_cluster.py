@@ -103,7 +103,7 @@ def main():
         session.import_image(args.layout, "base", runtime="gvisor")
         session.wait(lambda: len(gpus()) == 6, timeout=60)
         report.check(
-            "workers report their gpus",
+            "workers report their GPUs",
             {gpu["kind"] for gpu in gpus().values()} == {"h100-80gb"},
         )
 
@@ -134,7 +134,7 @@ def main():
             if name.startswith("capsid_gpu_busy_percent{")
         ]
         assert busy == [50] * 6, busy
-        report.check("top and metrics show gpus held and used")
+        report.check("top and metrics show the GPUs held and used")
 
         assert run("second-choice", "--gpu", "a100-80gb,h100-80gb") == small
         child, reason = waiting("patient", "--gpu", "a100-80gb,h100-80gb")
@@ -144,10 +144,10 @@ def main():
         pretend_on(2, listing(2, [A100]))
         assert session.wait(lambda: running("patient"), timeout=90)["worker"] == plain
         assert child.wait(timeout=30) == 0
-        report.check("a refusal names the kinds and a new gpu ends the wait")
+        report.check("a refusal names the kinds, and a new GPU ends the wait")
         remove("four", "second-choice", "patient", "one", "cpu")
         session.wait(lambda: not held(), timeout=60)
-        report.check("removed sandboxes give their gpus back")
+        report.check("removed sandboxes give their GPUs back")
 
         service = report.root / "model.toml"
         service.write_text(
@@ -200,14 +200,14 @@ def main():
             event["object"] == broken and event["state"] == "unhealthy"
             for event in listed
         ), listed
-        report.check("a replica on a failed gpu is replaced")
+        report.check("a replica on a failed GPU is replaced")
         session.command("workload", "rm", "model")
         session.wait(lambda: not held(), timeout=60)
 
         pretend_on(1, listing(1, [H100]))
         session.wait(lambda: states()["GPU-1-1"] == "unhealthy", timeout=60)
         report.check(
-            "a gpu that disappears takes no work",
+            "a GPU that disappears takes no work",
             "no longer" in gpus()["GPU-1-1"]["state"]["reason"],
         )
 

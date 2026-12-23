@@ -140,7 +140,7 @@ def main():
             timeout=90,
         )
         report.check(
-            "drain disables explicit and scheduled admission and exposes retained volume and instance",
+            "a draining worker takes no work, and the drain names the volume and the instance that stay",
             workload("waiting")["instance"] is None,
         )
 
@@ -157,7 +157,7 @@ def main():
         # nowhere to go, so it keeps running.
         assert session.inspect("held")["attempt"] == held["attempt"]
         report.check(
-            "controller loss preserves drain receipt candidate identity publisher and captured stream"
+            "a drain, its candidate, the publisher, and an open stream outlive a daemon crash"
         )
 
         # The target worker has two CPUs: one for the service, one for the
@@ -215,7 +215,7 @@ def main():
         )
         session.wait(lambda: status()["phase"] == "drained", timeout=120)
         report.check(
-            "drain moves the service and the sandbox with its volume and keeps listener stream and data"
+            "a drain moves the service, and the sandbox with its volume, and keeps the port, the stream, and the data"
         )
 
         resume = str(uuid.uuid4())
@@ -233,7 +233,7 @@ def main():
         assert workload("job")["instance"]["observed"]["kind"] == "running"
         assert "retained-data" in shell("held", "/bin/busybox cat /data/marker")
         report.check(
-            "old drain replay cannot undo resume and deadline expiry never discards jobs or volume data"
+            "an old drain request doesn't undo a resume, and a drain past its deadline drops no job or volume"
         )
 
         session.command("workload", "rm", "job")
@@ -246,7 +246,7 @@ def main():
         session.command("stop", "resumed")
         session.command("rm", "resumed")
         report.check(
-            "drained requires worker removal proof and only explicit resume reenables admission"
+            "a worker is drained once it confirms its removals, and takes work again only after a resume"
         )
 
         # An explicit move takes the sandbox and its volume back, and then
@@ -266,7 +266,7 @@ def main():
         session.command("volume", "rm", "data", "--yes")
         session.command("workload", "rm", "web")
         report.check(
-            "capsid move takes a sandbox and its volume back and moves a detached volume"
+            "`capsid move` takes a sandbox back with its volume, and moves a detached volume"
         )
 
         # The replica of a service with a volume moves as a sandbox does, and
@@ -330,7 +330,7 @@ def main():
         session.command("workload", "rm", "stateful")
         session.command("volume", "rm", "state", "--yes")
         report.check(
-            "drain and workload move take a service with its volume and memory"
+            "a drain and `workload move` take a service with its volume and its memory"
         )
 
         # A drain moves a durable sandbox with its volume, and the next request
@@ -384,7 +384,7 @@ def main():
         session.wait(lambda: session.json("durable", "ls", "rooms") == [], timeout=180)
         session.json("durable", "class", "rm", "rooms")
         report.check(
-            "drain moves a durable sandbox with its volume and keeps its generation"
+            "a drain moves a durable sandbox with its volume and keeps its generation"
         )
         report.succeed()
 

@@ -174,7 +174,7 @@ connections_per_replica = 1
                 reply += part
         report["leader_wake_seconds"] = time.monotonic() - started
         report.check(
-            "a tcp connection waits for a replica, with what it sent",
+            "a TCP connection waits for a replica, with what it sent",
             reply.endswith(b"raw\n"),
         )
 

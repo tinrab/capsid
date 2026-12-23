@@ -228,7 +228,7 @@ def main():
             timeout=90,
         )
         report.check(
-            "published cluster service waits for a worker with direct ingress without binding an application",
+            "a published service waits while no worker takes connections",
             not any(r["instance"] for r in inspect()["replicas"]),
         )
         cluster.stop(0)
@@ -248,7 +248,7 @@ def main():
         assert not (workers[0].root / "controller.db").exists()
         producer = publisher()["process"]
         report.check(
-            "a worker restarted with ingress keeps its identity and the independent publisher serves http from its vm"
+            "a worker restarted with an ingress keeps its identity, and the publisher serves HTTP from its VM"
         )
         start_agent(1)
         session.command("scale", "web", "--replicas", 2, "-d")
@@ -265,7 +265,7 @@ def main():
             )
         session.wait(lambda: len(publisher()["targets"]) == 2, timeout=90)
         report.check(
-            "manual scale spreads two remote replicas behind one stable round robin listener",
+            "two replicas on two workers take turns behind one port",
             {fetch(port) for _ in range(8)} == {(node + "\n").encode() for node in ids},
         )
         grant = root / "proxy-grant.json"
@@ -302,7 +302,7 @@ def main():
 
         session.wait(proxy_response, timeout=90)
         report.check(
-            "enrolled proxy on a distinct loopback address routes to both workers using mtls",
+            "a proxy at another address reaches both workers over mTLS",
             {proxy_response() for _ in range(8)}
             == {(node + "\n").encode() for node in ids},
         )
@@ -325,12 +325,12 @@ def main():
         assert publisher()["process"] == producer and response.read(5) == b"tick\n"
         close_all(streams)
         report.check(
-            "controller sigkill and restart preserve new http requests existing streams the publisher and actual vms"
+            "requests, open streams, the publisher, and the VMs outlive a killed controller"
         )
         assert stop(proxy.daemon, 30), "the proxy was killed"
         run("proxy", "release", "--state-dir", proxy.root)
         report.check(
-            "proxy cached routes serve during controller outage and release without losing worker execution"
+            "the proxy serves from its own routes while no controller runs, and stops without ending a VM"
         )
         selected = current[0]
         config = json.loads(
@@ -349,7 +349,7 @@ def main():
         reject(config, signed(config, guest_port=8081))
         reject(config, signed(config, attempt=str(uuid.uuid4())))
         report.check(
-            "worker identity undeclared ports and stale attempt grants cannot receive application bytes"
+            "a worker's certificate, an undeclared port, and an old attempt's grant reach no application"
         )
         limit = session.json("limits")["connections_per_replica"]
         held = []
@@ -380,7 +380,7 @@ def main():
         close_all(streams)
         session.wait(lambda: direct_ready(config), timeout=10)
         report.check(
-            "a saturated replica rejects excess connections without blocking exec and reclaims admission after disconnect"
+            "a full replica refuses connections but not exec, and takes new ones once others close"
         )
         short = signed(config, seconds=5)
         stream = direct(config, short)
@@ -399,9 +399,7 @@ def main():
         reject(config, short)
         assert b"tick\n" in receive_data(stream)
         close_all(streams)
-        report.check(
-            "an admitted stream survives its admission certificate expiry while new channels are rejected"
-        )
+        report.check("an open stream outlives its certificate, which opens no new one")
         response = new_stream()
         old_targets = publisher()["targets"]
         original_generation = publisher()["generation"]
@@ -416,7 +414,7 @@ def main():
         )
         session.wait(lambda: len(publisher()["targets"]) == 1, timeout=120)
         report.check(
-            "rolling revision replacement advances routes preserves captured old streams and keeps the listener",
+            "an update moves the routes, keeps the open streams, and keeps the port",
             publisher()["process"] == producer,
         )
         session.command("scale", "web", "--replicas", 0, "-d")
@@ -436,7 +434,7 @@ def main():
         )
         assert not list((directory / "ingress").glob("*.json"))
         report.check(
-            "scale to zero withdraws routes and workload removal collects workers disks and the stable listener"
+            "scaling to zero withdraws the routes, and removal releases the disks and the port"
         )
         report.succeed()
 

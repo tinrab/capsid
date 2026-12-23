@@ -153,7 +153,7 @@ def main():
             " may instance.exec on instance box\n"
         ), denied.stderr
         report.check(
-            "a principal without a grant is told why and exits with its category"
+            "a principal without a grant is told why, and ssh exits with the category's code"
         )
 
         session.command(
@@ -165,7 +165,7 @@ def main():
         assert ran.stderr == "err\n", ran.stderr
         piped = ssh.run("box", "cat; echo done", input="piped input\n")
         assert (piped.returncode, piped.stdout) == (0, "piped input\ndone\n"), piped
-        report.check("a command runs with its output input and exit status")
+        report.check("a command runs with its input, its output, and its exit code")
 
         terminal = ssh.run("box", "/bin/busybox tty; exit 4", tty=True, input="")
         assert terminal.returncode == 4, terminal
@@ -215,7 +215,9 @@ def main():
         assert (files / "down.txt").read_text() == "uploaded\n"
         gone = ssh.run("box", "test -e /work; echo $?")
         assert gone.stdout == "1\n", gone
-        report.check("sftp makes puts renames chmods lists gets and removes")
+        report.check(
+            "SFTP makes, puts, renames, lists, gets, and removes files, and sets their modes"
+        )
 
         big = files / "big.bin"
         big.write_bytes(os.urandom(3 * 1024 * 1024 + 17))
@@ -240,7 +242,9 @@ def main():
         stat = session.json("fs", "stat", "box", "/kept.txt")
         assert stat["mode"] & 0o7777 == 0o640, stat
         assert stat["modified_ms"] == 1_700_000_000_000, stat
-        report.check("scp copies files and trees both ways and keeps mode and time")
+        report.check(
+            "scp copies files and trees both ways and keeps their modes and times"
+        )
 
         local = unused_port()
         tunnel = ssh.forward("box", local, 8080)
@@ -259,7 +263,7 @@ def main():
             )
             assert stdio.returncode == 255, (refused, stdio)
         report.check(
-            "ssh forwards to an undeclared loopback port but not to the guest api"
+            "SSH forwards to an undeclared loopback port but not to the guest API"
         )
 
         def connects():
@@ -275,7 +279,7 @@ def main():
         assert entry["principal"]["kind"] == "ssh", entry
         assert entry["principal"]["principal"] == "alice", entry
         assert entry["peer"].startswith("127.0.0.1:"), entry
-        report.check("each sign in is recorded as activity with the principal and peer")
+        report.check("each sign-in is recorded as activity with its principal and peer")
 
         session.command(
             *("access", "revoke", "member"),

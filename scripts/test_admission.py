@@ -187,7 +187,7 @@ def main():
         assert calls == 1, calls
         deploy(web, "--request-id", request_id)
         report.check(
-            "a retry under the same request id calls no hook",
+            "a retry under the same request ID calls no hook",
             policy_calls(request_id) == 1,
         )
 

@@ -180,7 +180,7 @@ def main():
         session.json("pool", "release", started["id"])
         session.command("pool", "rm", "cold")
         session.wait(lambda: len(session.json("pool", "ls")) == 1, 60)
-        report.check("an empty pool starts a member for a claim and says why it cannot")
+        report.check("an empty pool starts a member for a claim, or says why it can't")
 
         session.json("pool", "deploy", definition(ready=4))
         settled(4)

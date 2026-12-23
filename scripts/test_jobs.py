@@ -97,7 +97,9 @@ def main():
             )
         assert session.json("workload", "ls") == []
         assert not registry.records
-        report.check("invalid job policies fail before acquisition or declaration")
+        report.check(
+            "invalid job settings are refused before anything is pulled or declared"
+        )
 
         path = definition(
             "survivor", COUNTER + "while [ ! -e /tmp/finish ]; do sleep 1; done; exit 0"
@@ -130,7 +132,7 @@ def main():
         assert completed["job_submission"]["attempts"] == 1
         remove("survivor")
         report.check(
-            "live job survives controller loss and lost response with one attempt and no duplicate execution"
+            "a running job outlives a daemon crash and a lost reply, and runs once"
         )
         path = definition("once", COUNTER + "sleep 1; exit 0")
         original_path = root / "original-once.toml"
@@ -151,7 +153,7 @@ def main():
         assert again["instance"]["attempt"] == instance["attempt"]
         assert len(registry.records) == requests_before
         report.check(
-            "successful job retains exit logs and identity across reapply and controller loss"
+            "a finished job keeps its exit code, logs, and ID through another deploy and a crash"
         )
 
         changed = definition("once", "exit 1")
@@ -184,7 +186,7 @@ def main():
             == retried["job_submission"]
         )
         report.check(
-            "explicit retry retains private disk and pinned image with separate replayable run results"
+            "a retry keeps the job's disk and image, and each run has a result of its own"
         )
         remove("once")
         replacement = deploy(definition("once", "exit 41"), expected=41)
@@ -195,7 +197,7 @@ def main():
         assert inspect("once")["job"] == replacement["job_submission"]
         remove("once")
         report.check(
-            "old deploy receipt returns original result without retargeting a reused name"
+            "an old deploy request returns its own result, not that of a new job with the same name"
         )
 
         for name, command, code in [
@@ -208,7 +210,7 @@ def main():
             wait_job(name, expected=code)
             remove(name)
         report.check(
-            "foreground deploy and later wait preserve nonzero and signal exit results"
+            "a deploy that waits and a later wait both exit as the job did, also after a signal"
         )
 
         missing = definition("startup", "unused")
@@ -225,7 +227,7 @@ def main():
         wait_job("startup", expected=125)
         remove("startup")
         report.check(
-            "failed process creation is retained as failure without inventing an application exit"
+            "a process that can't start is recorded as a failure without an exit code"
         )
 
         settings = 'retry = "on_failure"\nmax_attempts = 3\nbackoff_ms = 100'
@@ -235,9 +237,7 @@ def main():
         assert value["job_submission"]["attempts"] == 3
         assert "attempt-3" in session.command("logs", value["instance"]["id"])
         assert len(session.json("attempts", value["instance"]["id"])) == 3
-        report.check(
-            "known failures retry to success with bounded attempts and retained writable state"
-        )
+        report.check("a failing job runs again until it succeeds, on the same disk")
         remove("eventual")
 
         exhausted = deploy(
@@ -249,7 +249,7 @@ def main():
             == exhausted["job_submission"]
         )
         remove("exhausted")
-        report.check("exhausted retry budget is terminal and reapply never resets it")
+        report.check("a job out of attempts stays failed, also after another deploy")
 
         timed = deploy(
             definition("timed", LOOP, settings="timeout_ms = 2000"), expected=124
@@ -264,7 +264,7 @@ def main():
         )
         assert snapshot["runtime"]["kind"] != "running"
         remove("timed")
-        report.check("attempt timeout reports 124 only after actual vm termination")
+        report.check("a job over its time reports 124 once its VM has ended")
 
         definition_path = definition("uncertain", COUNTER + LOOP, settings=settings)
         deploy(definition_path, "-d")
@@ -332,7 +332,7 @@ def main():
         wait_job("uncertain", expected=130)
         remove("uncertain")
         report.check(
-            "unknown never autoretries stops orphaned vm and acknowledged retry retains uncertainty"
+            "an unknown attempt isn't retried by itself, its VM is stopped, and a retry by hand keeps its outcome"
         )
 
         session.command("volume", "create", "results", "--size", "32MiB")
@@ -351,9 +351,7 @@ def main():
         )
         remove("reader")
         session.command("volume", "rm", "results", "--yes")
-        report.check(
-            "finite job named volume result survives instance removal and is readable by another job"
-        )
+        report.check("a volume keeps what a removed job wrote for the next job")
 
         if faults:
             scheduled = session.pause("job_retry_scheduled")
@@ -383,7 +381,7 @@ def main():
             assert retry["job_submission"]["id"] == inspect("paused")["job"]["id"]
             remove("paused")
             report.check(
-                "durable backoff manual stop and capacity wait survive controller loss without spending attempts"
+                "a backoff, a stop, and a wait for room outlive a crash and spend no attempt"
             )
 
         finished = deploy(definition("storage", COUNTER + "exit 0"))
@@ -407,7 +405,7 @@ def main():
         assert session.json("workload", "ls") == []
         assert session.json("ps") == []
         session.processes_gone()
-        report.check("all owned instances and observed processes are removed")
+        report.check("every instance is removed, and no process is left")
         report.succeed()
 
 

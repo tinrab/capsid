@@ -226,7 +226,9 @@ def main():
         assert "not the leader" in refused.stderr, refused.stderr
         assert f"the leader is {current.address}" in refused.stderr, refused.stderr
         assert current.json("workload", "ls") == []
-        report.check("follower reads warn and writes name the leader")
+        report.check(
+            "a follower's reads warn, and its refusal of a write names the leader"
+        )
 
         # The credentials list every controller's network API, followers first,
         # so a change starts at a follower.
@@ -239,7 +241,7 @@ def main():
 
         with_token("project", "create", "before-failover")
         report.check(
-            "a change sent to a follower over the network api reaches the leader",
+            "a change sent to a follower over the network API reaches the leader",
             "before-failover" in projects(current),
         )
 
@@ -281,7 +283,7 @@ def main():
         kept = json.loads(next((config / "credentials").glob("*.json")).read_text())
         assert len(kept["servers"]) == 3, kept["servers"]
         report.check(
-            "controllers store their api addresses and whoami refreshes a context"
+            "controllers store their API addresses, and whoami refreshes a context"
         )
 
         current = leader()
@@ -331,10 +333,10 @@ def main():
         assert "attempt-1" in logs and "attempt-2" not in logs, logs
         rejoin(old, current)
         report.check(
-            "job dispatch survives leader loss with one execution",
+            "a job whose leader dies before its dispatch runs once",
             inspect(current, "dispatch")["job"]["attempts"] == 1,
         )
-        report.check("restarted leader follows without dispatching")
+        report.check("a restarted leader follows and dispatches nothing")
 
         current.command("deploy", definition("service", LOOP, kind="service"))
         before = inspect(current, "service")
@@ -364,7 +366,7 @@ def main():
         assert after["instance"]["id"] != before["instance"]["id"]
         rejoin(old, current)
         report.check(
-            "rollout survives leader loss with one candidate and old removed",
+            "an update whose leader dies ends with one VM, of the new revision",
             live_vmms() == 1,
         )
 
@@ -427,8 +429,8 @@ def main():
         )
         current.wait(lambda: live_vmms() == 0, 60)
         rejoin(old, current)
-        report.check("cleanup survives leader loss and finishes on the new leader")
-        report.check("worker follows each new leader with a new session epoch")
+        report.check("a removal whose leader dies finishes on the next")
+        report.check("the worker follows each new leader under a new session epoch")
 
         # A bundle that no workload names yet runs on the worker from whichever
         # controller leads next.
@@ -859,7 +861,7 @@ def main():
         current.command("deploy", web("two"))
         current.wait(lambda: fetch_ready(public) == b"two\n", 120)
         report.check(
-            "published service keeps serving and proxy follows the new leader",
+            "a published service serves without a leader, and the proxy follows the next one",
             fetch_ready(port) == b"two\n",
         )
 

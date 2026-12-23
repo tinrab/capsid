@@ -75,7 +75,9 @@ def main():
         assert put["number"] == 1, put
         again = session.json("dataset", "put", "weights", model)
         assert again["number"] == 1, again
-        report.check("an upload becomes a version and the same files do not again")
+        report.check(
+            "an upload becomes a version, and the same files don't become another"
+        )
 
         (root / "secret").write_text("not yours")
         (model / "outside").symlink_to("../secret")
@@ -98,7 +100,7 @@ def main():
         assert write.returncode != 0, write
         read = run("--node", first, "--dataset", "weights=/m", script="cat /m/weights")
         assert read.stdout == "first weights\n", read
-        report.check("a sandbox reads a version and cannot change it")
+        report.check("a sandbox reads a version and can't change it")
 
         with ThreadPoolExecutor(READERS) as pool:
             answers = list(
@@ -188,7 +190,7 @@ def main():
         assert (fetched / "weights").is_symlink()
         again = session.json("dataset", "get", "weights", fetched)
         assert again["fetched"] == 0 and again["kept"] == 1, again
-        report.check("a vm reads a version writes the next and it downloads")
+        report.check("a VM reads a version and writes the next one, which downloads")
 
         # The agent mounts the overlay with a capability the application lacks.
         writable = run(

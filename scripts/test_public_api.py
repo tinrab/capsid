@@ -340,7 +340,7 @@ def browser_sign_in(report, current, edge, trusted):
         timeout=60,
     )
     report.check(
-        "capsid login --url signs a person in through the browser",
+        "`capsid login --url` signs a person in through the browser",
         login.returncode == 0 and PERSON in whoami.stdout,
     )
 
