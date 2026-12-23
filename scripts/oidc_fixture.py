@@ -23,9 +23,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from certificate_fixture import openssl, signed
 
 KEY_ID = "fixture-key"
-
 CODE_LIFETIME = 120
-
 TOKEN_LIFETIME = 300
 
 

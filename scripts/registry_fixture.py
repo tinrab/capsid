@@ -17,20 +17,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from guest_images import encode
+
 TOKEN = "fixture-transient-token-must-not-be-persisted"
-
-
 APP = "test/app"
-
 SCOPE = re.compile(r"repository:[a-z0-9][a-z0-9._/-]*:(pull|pull,push)")
-
 MANIFEST = re.compile(r"/v2/([a-z0-9][a-z0-9._/-]*)/manifests/([^/]+)")
-
 UPLOADS = re.compile(r"/v2/([a-z0-9][a-z0-9._/-]*)/blobs/uploads/")
-
-
-def encode(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 
 
 def identity(data):

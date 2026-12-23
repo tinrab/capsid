@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 
+from certificate_fixture import ssh_key
 from repository import REPO
 
 STATE = REPO / ".artifacts/vm"
@@ -73,10 +74,7 @@ def up(args):
     (STATE / "ssh").mkdir(parents=True, exist_ok=True)
     (RESULTS / "ssh").mkdir(parents=True, exist_ok=True)
     if not KEY.exists():
-        subprocess.run(
-            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(KEY)],
-            check=True,
-        )
+        ssh_key(KEY)
     (RESULTS / "ssh/authorized_keys").write_text(KEY.with_suffix(".pub").read_text())
     environment = dict(
         os.environ,

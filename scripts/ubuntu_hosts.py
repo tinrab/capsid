@@ -13,6 +13,7 @@ import threading
 import time
 from pathlib import Path
 
+from certificate_fixture import ssh_key
 from repository import REPO
 
 # Starting values: a controller, its worker, and a builder VM fit in them.
@@ -179,11 +180,7 @@ class Hosts:
             ).stdout.strip()
         )
         self.key = root / "id"
-        subprocess.run(
-            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "suite"]
-            + ["-f", str(self.key)],
-            check=True,
-        )
+        ssh_key(self.key)
         self.seeds = root / "seeds"
         self.seeds.mkdir()
         handler = functools.partial(Quiet, directory=str(self.seeds))

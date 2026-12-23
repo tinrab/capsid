@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 
-from acceptance_process import wait_until
+from acceptance_process import stop, wait_until
 from certificate_fixture import signed
 
 UPSTREAM_DNS = "1.2.3.53"
@@ -53,12 +53,7 @@ def end(process):
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
+            stop(process)
 
 
 def enter(pid, arguments):

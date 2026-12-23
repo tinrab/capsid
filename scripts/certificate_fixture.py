@@ -3,7 +3,6 @@
 import subprocess
 
 EC = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes")
-
 DAYS = ("-days", "2")
 
 
