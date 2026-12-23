@@ -58,7 +58,7 @@ To see less, name a kind or a record:
 capsid events --follow --kind workload --name web
 ```
 
-Capsid keeps events for a day, and at most 100,000 of them.
+Capsid keeps events for a day, and at most 100,000 of them, of which a top-level project with those below it has at most 25,000.
 To keep them longer, read them with `--json` from a program, and store them.
 Remember the last `sequence`, and pass it with `--after` when the program starts again.
 
