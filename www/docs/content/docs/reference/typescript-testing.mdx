@@ -95,8 +95,6 @@ test('the report is written', async () => {
   `mkdir` and `chmod` do nothing, and a directory exists while it has a file.
 - A checkpoint copies the files, and forks start with that copy.
 - Objects have no schema and no reconciler, and `remove` removes them at once.
-  A wrong `ifRevision` throws `PreconditionFailed`, where Capsid throws `Conflict`.
-- A result stays after it was read.
 - Tokens and grants are stored, but every request is allowed.
 - `client.events()` doesn't filter by `name`, and `client.usage()` returns an empty array.
 - Any other route throws `NotFound`.

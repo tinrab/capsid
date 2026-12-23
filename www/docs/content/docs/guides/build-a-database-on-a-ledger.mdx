@@ -212,6 +212,8 @@ With a seed, they fail in the ways that a cluster does: they answer 503 and 504,
 The same seed gives the same failures:
 
 ```python
+import capsid.testing
+
 ledgers = capsid.testing.FakeLedgers(["sql"], seed=7)
 state = capsid.SQLiteState("a.sqlite")
 replica = capsid.Replica(capsid.Ledger("sql", client=ledgers.client("a")), state).start()
@@ -246,4 +248,4 @@ The image stays until `capsid image prune --all`, which removes every image that
 
 - [Branch a database](/docs/guides/branch-a-database): a copy of `sql` that you can change
 - [Test a database under faults](/docs/guides/test-a-database-under-faults): check that `kv` loses nothing
-- [Ledgers in Python](/docs/reference/python-in-a-sandbox#ledgers) and [in TypeScript](/docs/reference/typescript-sdk): every method of `Replica`
+- [Ledgers in Python](/docs/reference/python-in-a-sandbox#ledgers) and [in TypeScript](/docs/reference/typescript-in-a-sandbox#replicas): every method of `Replica`

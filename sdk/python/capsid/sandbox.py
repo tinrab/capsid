@@ -366,12 +366,11 @@ class Sandbox:
         sandbox even if this process dies. After `sleep_after` (seconds) idle
         it sleeps until its next use. With `standby="asleep"` a second worker
         keeps a copy of it meanwhile, and with `"always"` also while it runs,
-        saved every `standby_every` (seconds): if its worker is gone, it goes
-        on from there. It runs on a worker that has every label of `labels`,
+        saved every `standby_every` (seconds): if its worker is gone, it
+        resumes from there. It runs on a worker that has every label of `labels`,
         or on `node`. `gpu` takes kinds and a number, as in
-        `"a100-40gb,a100-80gb:2"`, and `datasets` maps directories to datasets;
-        with either, `runtime` is gVisor unless it says otherwise. `volumes`
-        maps directories to the project's volumes by name. On the private
+        `"a100-40gb,a100-80gb:2"`, and makes gVisor the default `runtime`.
+        `datasets` maps directories to datasets, and `volumes` maps directories to the project's volumes by name. On the private
         `network`, it provides the `provide` services and calls the `allow`
         ones, each as `SERVICE:PORT`.
         """

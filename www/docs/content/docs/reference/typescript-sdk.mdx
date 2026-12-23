@@ -286,12 +286,10 @@ client.close();
 
 **Rules**
 
-- You can read a result once.
-  After `result()` returned it, Capsid removes the call, and a second `result()` throws a `CallError` with the `kind` `expired`.
 - Arguments and results can have up to 100 MiB as JSON.
 - A function in Python must return a value that JSON can hold.
   For any other value, `result` throws `Internal`.
-- Calls from this package run after those that [ask to run first](/docs/reference/guest-api-functions#calling-a-function), such as `remote` in Python.
+- Calls started with `spawn` run after those that somebody waits for, such as `call` here and `remote` in Python.
 - The package can't read a function's stream, call it for many inputs at once, or pass the parameters of a class.
 
 A call that ended without a result throws a `CallError`, which has the ID of its `call`, and a `kind` of the type `CallEnd`:

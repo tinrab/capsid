@@ -48,6 +48,9 @@
     "python-sandboxes",
     "python-in-a-sandbox",
     "typescript-sdk",
+    "typescript-in-a-sandbox",
+    "typescript-scripts",
+    "typescript-testing",
     "---Operations---",
     "sleep-and-standby",
     "metrics"
