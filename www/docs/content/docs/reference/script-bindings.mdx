@@ -17,11 +17,11 @@ EMBED = "embed"
 
 ```js title="index.js"
 export default {
-    async fetch(request, env) {
-        const text = await request.text();
-        await env.FILES.put('latest.txt', text);
-        return Response.json(await env.EMBED.call(text));
-    },
+  async fetch(request, env) {
+    const text = await request.text();
+    await env.FILES.put('latest.txt', text);
+    return Response.json(await env.EMBED.call(text));
+  },
 };
 ```
 
@@ -72,15 +72,15 @@ const count = await room.count();
 
 ```js title="index.js"
 export default {
-    async fetch(request, env) {
-        await env.FILES.put('notes/a.txt', 'hello', {
-            httpMetadata: { contentType: 'text/plain' },
-            customMetadata: { author: 'script' },
-            onlyIf: { etagDoesNotMatch: '*' },
-        });
-        const object = await env.FILES.get('notes/a.txt', { range: { offset: 0, length: 3 } });
-        return new Response(object ? await object.text() : 'missing');
-    },
+  async fetch(request, env) {
+    await env.FILES.put('notes/a.txt', 'hello', {
+      httpMetadata: { contentType: 'text/plain' },
+      customMetadata: { author: 'script' },
+      onlyIf: { etagDoesNotMatch: '*' },
+    });
+    const object = await env.FILES.get('notes/a.txt', { range: { offset: 0, length: 3 } });
+    return new Response(object ? await object.text() : 'missing');
+  },
 };
 ```
 
@@ -132,13 +132,13 @@ return new Response(object.body, { headers: { 'content-length': String(object.si
 
 ```js title="index.js"
 export default {
-    async fetch(request, env) {
-        const { epoch } = await env.EVENTS.claim();
-        const appended = await env.EVENTS.append(['first', 'second'], { epoch });
-        await env.EVENTS.release({ epoch });
-        const page = await env.AUDIT.read({ from: 1, limit: 10 });
-        return Response.json({ appended, audited: page.entries.length });
-    },
+  async fetch(request, env) {
+    const { epoch } = await env.EVENTS.claim();
+    const appended = await env.EVENTS.append(['first', 'second'], { epoch });
+    await env.EVENTS.release({ epoch });
+    const page = await env.AUDIT.read({ from: 1, limit: 10 });
+    return Response.json({ appended, audited: page.entries.length });
+  },
 };
 ```
 
@@ -174,12 +174,12 @@ An entry has `index`, `generation`, `epoch`, `kind`, `writer`, `request_id`, `co
 
 ```js title="index.js"
 export default {
-    async fetch(request, env) {
-        const sealed = await env.ORDERS.encrypt('card on file', { context: 'order-7' });
-        const plain = await env.ORDERS.decrypt(sealed, { context: 'order-7' });
-        const signature = await env.SIGNER.sign(await request.text());
-        return Response.json({ sealed, text: new TextDecoder().decode(plain), signature });
-    },
+  async fetch(request, env) {
+    const sealed = await env.ORDERS.encrypt('card on file', { context: 'order-7' });
+    const plain = await env.ORDERS.decrypt(sealed, { context: 'order-7' });
+    const signature = await env.SIGNER.sign(await request.text());
+    return Response.json({ sealed, text: new TextDecoder().decode(plain), signature });
+  },
 };
 ```
 
@@ -202,13 +202,13 @@ Which methods work depends on the key's [type](/docs/reference/kms#types).
 
 ```js title="index.js"
 export default {
-    async fetch(request, env) {
-        const issued = await env.INTERNAL.issue({ names: ['api.internal.acme.example'] });
-        return Response.json({
-            certificate: issued.certificate,
-            roots: await env.INTERNAL.bundle(),
-        });
-    },
+  async fetch(request, env) {
+    const issued = await env.INTERNAL.issue({ names: ['api.internal.acme.example'] });
+    return Response.json({
+      certificate: issued.certificate,
+      roots: await env.INTERNAL.bundle(),
+    });
+  },
 };
 ```
 
@@ -223,11 +223,11 @@ export default {
 
 ```js title="index.js"
 export default {
-    async fetch(request, env) {
-        const vector = await env.EMBED.call('a sentence to embed');
-        const handle = await env.EMBED.spawn('a long document');
-        return Response.json({ vector, handle });
-    },
+  async fetch(request, env) {
+    const vector = await env.EMBED.call('a sentence to embed');
+    const handle = await env.EMBED.spawn('a long document');
+    return Response.json({ vector, handle });
+  },
 };
 ```
 
@@ -257,12 +257,12 @@ The values are JSON values, so turn them into bytes before you send them:
 
 ```js
 const events = new TransformStream({
-    transform: (value, controller) => controller.enqueue(`data: ${JSON.stringify(value)}\n\n`),
+  transform: (value, controller) => controller.enqueue(`data: ${JSON.stringify(value)}\n\n`),
 });
 const body = env.CHAT.method('tell')
-    .stream(question)
-    .pipeThrough(events)
-    .pipeThrough(new TextEncoderStream());
+  .stream(question)
+  .pipeThrough(events)
+  .pipeThrough(new TextEncoderStream());
 return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
 ```
 
@@ -272,14 +272,14 @@ return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
 
 ```js title="index.js"
 export default {
-    async fetch(request, env) {
-        const created = await env.CAPSID.fetch('/v1/projects', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ request_id: crypto.randomUUID(), path: 'platform/acme' }),
-        });
-        return new Response(created.body, { status: created.status });
-    },
+  async fetch(request, env) {
+    const created = await env.CAPSID.fetch('/v1/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ request_id: crypto.randomUUID(), path: 'platform/acme' }),
+    });
+    return new Response(created.body, { status: created.status });
+  },
 };
 ```
 
@@ -329,18 +329,18 @@ images = ["python"]
 
 ```js title="index.js"
 export default {
-    async fetch(request, env) {
-        await env.SANDBOXES.create('tool-1', {
-            kind: 'job',
-            image: 'python',
-            argv: ['python3', '-c', 'print(2 + 2)'],
-            resources: { vcpus: 1, memory_mib: 256 },
-        });
-        await env.SANDBOXES.get('tool-1', { waitMs: 20000 });
-        const output = await env.SANDBOXES.logs('tool-1');
-        await env.SANDBOXES.remove('tool-1');
-        return new Response(output.text);
-    },
+  async fetch(request, env) {
+    await env.SANDBOXES.create('tool-1', {
+      kind: 'job',
+      image: 'python',
+      argv: ['python3', '-c', 'print(2 + 2)'],
+      resources: { vcpus: 1, memory_mib: 256 },
+    });
+    await env.SANDBOXES.get('tool-1', { waitMs: 20000 });
+    const output = await env.SANDBOXES.logs('tool-1');
+    await env.SANDBOXES.remove('tool-1');
+    return new Response(output.text);
+  },
 };
 ```
 

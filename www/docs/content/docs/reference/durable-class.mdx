@@ -230,8 +230,8 @@ A running sandbox keeps its revision until it stops, and the next start uses the
 ## Removing
 
 <Callout type="warn">
-    `capsid durable rm CLASS/KEY` deletes the key's data: the volume, the database, and the alarm.
-    The next request for the key starts with nothing.
+  `capsid durable rm CLASS/KEY` deletes the key's data: the volume, the database, and the alarm. The
+  next request for the key starts with nothing.
 </Callout>
 
 For a script class, it also closes the object's sockets, through the owner of the key's shard.
