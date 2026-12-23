@@ -11,7 +11,10 @@ use capsid_core::{
 };
 use capsid_durable_sqlite::Value;
 use capsid_guest::{Error, Result};
-use capsid_protocol::guest::{ALARM_PATH, PATH_PREFIX, STORAGE_KV_PATH, STORAGE_SQL_PATH};
+use capsid_protocol::{
+    guest::{ALARM_PATH, PATH_PREFIX, STORAGE_KV_PATH, STORAGE_SQL_PATH},
+    time::UnixMillis,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
@@ -90,7 +93,7 @@ struct Rows {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Alarm {
-    time: Option<u64>,
+    time: Option<UnixMillis>,
 }
 
 #[derive(Serialize)]

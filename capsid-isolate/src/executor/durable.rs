@@ -111,10 +111,15 @@ fn local(path: &Path, storage_mib: u32, generation: u64) -> Option<(Database, Me
 }
 
 // Tells the host's schedule the alarm an object's storage holds.
-fn note(alarms: &mpsc::UnboundedSender<Note>, object: &Object, at: Option<u64>, changed: bool) {
+fn note(
+    alarms: &mpsc::UnboundedSender<Note>,
+    object: &Object,
+    at: Option<UnixMillis>,
+    changed: bool,
+) {
     let _ = alarms.send(Note::Set {
         target: (object.address.class, object.address.name.key.clone()),
-        at: at.map(UnixMillis::from_ms),
+        at,
         changed,
     });
 }
@@ -366,7 +371,7 @@ impl Executor {
                         page_size: database.page_size(),
                         size_pages: frames.size_pages,
                         pages: frames.pages,
-                        alarm_at: database.alarm()?.map(UnixMillis::from_ms),
+                        alarm_at: database.alarm()?,
                     }))
                 })
             } else {
@@ -468,7 +473,7 @@ impl Executor {
         };
         let sequence = commit.sequence;
         object.sending = Some(sequence);
-        object.sending_alarm = commit.alarm_at.map(UnixMillis::as_ms);
+        object.sending_alarm = commit.alarm_at;
         let wakes = self.wakes.clone();
         let name = name.clone();
         task::spawn_local(async move {
@@ -677,7 +682,7 @@ impl Executor {
     // runs. One not due yet goes back to the schedule at its stored time,
     // and one since cleared runs nothing. An object whose alarm can't be read
     // is reset, and its alarm tried again.
-    fn due_alarm(&self, name: &ObjectName) -> Result<Option<u64>, Reset> {
+    fn due_alarm(&self, name: &ObjectName) -> Result<Option<UnixMillis>, Reset> {
         let mut guard = lock(&self.objects);
         let objects = &mut *guard;
         let alarms = objects.alarms.clone();
@@ -701,7 +706,7 @@ impl Executor {
                 return Err(Reset(reason));
             }
         };
-        if UnixMillis::from_ms(stored) > UnixMillis::now() {
+        if !stored.reached_by(UnixMillis::now()) {
             note(&alarms, object, Some(stored), true);
             return Ok(None);
         }

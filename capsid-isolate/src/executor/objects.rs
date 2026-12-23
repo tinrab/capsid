@@ -16,7 +16,7 @@ use std::{
 };
 
 use capsid_core::ErrorReport as _;
-use capsid_model::script::LoadedVersion;
+use capsid_model::{script::LoadedVersion, time::UnixMillis};
 use capsid_protocol::{ContentDigest, durable::Commit};
 use tokio::sync::{mpsc, oneshot};
 
@@ -111,7 +111,7 @@ pub(crate) struct Sent {
 // it succeeds.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RunningAlarm {
-    pub(crate) at: u64,
+    pub(crate) at: UnixMillis,
 
     pub(crate) touched: bool,
 }
@@ -170,9 +170,9 @@ pub(crate) struct Object {
 
     // The alarm after the last acknowledged commit, as the host's schedule
     // has it, and after the commit on its way.
-    pub(crate) alarm: Option<u64>,
+    pub(crate) alarm: Option<UnixMillis>,
 
-    pub(crate) sending_alarm: Option<u64>,
+    pub(crate) sending_alarm: Option<UnixMillis>,
 
     pub(crate) running_alarm: Option<RunningAlarm>,
 
@@ -306,7 +306,7 @@ impl Objects {
 
     // The object's alarm as its code sees it: while its handler runs, the
     // alarm it runs for reads as cleared, as in workerd.
-    pub(crate) fn alarm(&mut self, name: &ObjectName) -> Result<Option<u64>, StorageError> {
+    pub(crate) fn alarm(&mut self, name: &ObjectName) -> Result<Option<UnixMillis>, StorageError> {
         let stored = self.with_database(name, |database| database.alarm())?;
         let running = self.table.get(name).and_then(|object| object.running_alarm);
         Ok(match running {
@@ -319,7 +319,7 @@ impl Objects {
     pub(crate) fn set_alarm(
         &mut self,
         name: &ObjectName,
-        at: Option<u64>,
+        at: Option<UnixMillis>,
     ) -> Result<(), StorageError> {
         self.with_database(name, |database| database.set_alarm(at))?;
         if let Some(run) = self

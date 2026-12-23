@@ -57,7 +57,7 @@ const EVICTION_DELAY: Duration = Duration::from_millis(700);
 struct Copies {
     files: Mutex<HashMap<String, (Vec<u8>, u64)>>,
 
-    alarms: Mutex<HashMap<String, Option<u64>>>,
+    alarms: Mutex<HashMap<String, Option<UnixMillis>>>,
 
     commits: AtomicUsize,
 
@@ -100,7 +100,7 @@ impl Memory {
     }
 
     // The alarm of the key's last acknowledged commit.
-    pub(crate) fn alarm(&self, key: &str) -> Option<u64> {
+    pub(crate) fn alarm(&self, key: &str) -> Option<UnixMillis> {
         lock(&self.copies.alarms).get(key).copied().flatten()
     }
 
@@ -158,7 +158,7 @@ impl Committer for Memory {
 
             apply(file, &commit).map_err(CommitError::Failed)?;
             *sequence = commit.sequence;
-            lock(&copies.alarms).insert(commit.key.clone(), commit.alarm_at.map(UnixMillis::as_ms));
+            lock(&copies.alarms).insert(commit.key.clone(), commit.alarm_at);
             copies.commits.fetch_add(1, Ordering::SeqCst);
             Ok(commit.sequence)
         })

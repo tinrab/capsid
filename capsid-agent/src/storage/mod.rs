@@ -170,7 +170,7 @@ impl Storage {
             opened
         };
         let alarm = opened.database.alarm().map_err(stored)?;
-        self.host.note_alarm(alarm.map(UnixMillis::from_ms))?;
+        self.host.note_alarm(alarm)?;
         // A database the replicas sent is whole; nothing in it is waiting.
         opened.database.checkpoint().map_err(stored)?;
         Ok(opened)
@@ -195,11 +195,7 @@ impl Storage {
             page_size: opened.database.page_size(),
             size_pages: frames.size_pages,
             pages: frames.pages,
-            alarm_at: opened
-                .database
-                .alarm()
-                .map_err(stored)?
-                .map(UnixMillis::from_ms),
+            alarm_at: opened.database.alarm().map_err(stored)?,
         };
         // A project over its `durable_mib` quota stays 507, so the sandbox
         // sees why; anything else is the replicas'.
@@ -292,10 +288,9 @@ impl Storage {
             *delivery = Delivery::new(alarm);
         }
 
-        let Some(at) = alarm else {
+        let Some(due_at) = alarm else {
             return Ok(ALARM_INTERVAL);
         };
-        let due_at = UnixMillis::from_ms(at);
         let wall = UnixMillis::now();
         if !due_at.reached_by(wall) {
             return Ok(due_at.duration_since(wall));
@@ -326,7 +321,7 @@ impl Storage {
         // Delivered, or given up on: cleared, unless the application set
         // another meanwhile.
         self.write(|database| {
-            if database.alarm()? == Some(at) {
+            if database.alarm()? == Some(due_at) {
                 database.set_alarm(None)?;
             }
             Ok(())
@@ -334,11 +329,11 @@ impl Storage {
         Ok(Duration::ZERO)
     }
 
-    pub(crate) fn alarm(&self) -> Result<Option<u64>> {
+    pub(crate) fn alarm(&self) -> Result<Option<UnixMillis>> {
         self.read(Database::alarm)
     }
 
-    pub(crate) fn set_alarm(&self, alarm: Option<u64>) -> Result<()> {
+    pub(crate) fn set_alarm(&self, alarm: Option<UnixMillis>) -> Result<()> {
         self.write(|database| database.set_alarm(alarm))
     }
 }
@@ -346,7 +341,7 @@ impl Storage {
 // The alarm the loop is delivering, how often it tried, and when it tries
 // again.
 struct Delivery {
-    alarm: Option<u64>,
+    alarm: Option<UnixMillis>,
 
     attempts: u32,
 
@@ -356,7 +351,7 @@ struct Delivery {
 }
 
 impl Delivery {
-    fn new(alarm: Option<u64>) -> Self {
+    fn new(alarm: Option<UnixMillis>) -> Self {
         Self {
             alarm,
             attempts: 0,

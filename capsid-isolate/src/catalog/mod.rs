@@ -11,7 +11,6 @@ use std::{
 
 use capsid_core::{ErrorReport, diagnostic, sync::lock};
 use capsid_model::{
-    DurableClassId,
     script::{HostClass, HostScript, HostView, LoadedVersion, Validation},
     time::UnixMillis,
 };
@@ -25,7 +24,7 @@ use tokio::{
 use crate::{
     alarms::{AlarmSchedule, Note},
     error::{Error, Result},
-    executor::{Job, Pool},
+    executor::{Job, Pool, Shard},
     guest::Guest,
     invocation::{Answer, Failure, Record, failure},
     sockets::{CLOSE_RESTART, Sockets},
@@ -91,9 +90,9 @@ pub(crate) struct Catalog {
 
     // The generation at which this host read each owned shard's alarms from
     // the worker, and the shards it is reading.
-    listed: Mutex<HashMap<(DurableClassId, u16), u64>>,
+    listed: Mutex<HashMap<Shard, u64>>,
 
-    listing: Mutex<HashSet<(DurableClassId, u16)>>,
+    listing: Mutex<HashSet<Shard>>,
 }
 
 impl Catalog {

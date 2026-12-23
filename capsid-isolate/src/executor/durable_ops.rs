@@ -1,7 +1,10 @@
 use std::sync::{Arc, Mutex};
 
 use capsid_core::{ErrorReport as _, sync::lock};
-use capsid_model::function::{MAX_STEP_BYTES, StepName};
+use capsid_model::{
+    function::{MAX_STEP_BYTES, StepName},
+    time::UnixMillis,
+};
 use tokio::{sync::oneshot, task};
 
 use crate::{
@@ -355,7 +358,7 @@ fn alarm_get(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, mut rv:
     };
     let result = lock(&objects).alarm(&name);
     match result {
-        Ok(Some(at)) => rv.set(v8::Number::new(scope, at as f64).into()),
+        Ok(Some(at)) => rv.set(v8::Number::new(scope, at.as_ms() as f64).into()),
         Ok(None) => rv.set(v8::null(scope).into()),
         Err(error) => throw_error(scope, &error.report().to_string()),
     }
@@ -376,7 +379,7 @@ fn alarm_set(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v
         let Some(time) = time else {
             return throw(scope, "an alarm time is milliseconds since the Unix epoch");
         };
-        Some(time)
+        Some(UnixMillis::from_ms(time))
     };
     let Some((objects, name)) = running(scope, "ctx.alarm") else {
         return;

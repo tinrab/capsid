@@ -11,7 +11,7 @@ use capsid_core::{
     IgnoreNotFound as _, len_u64,
     units::{MIB, mib},
 };
-use capsid_protocol::durable::MAX_COMMIT_BYTES;
+use capsid_protocol::{durable::MAX_COMMIT_BYTES, time::UnixMillis};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension as _, Params,
     hooks::{AuthAction, AuthContext, Authorization},
@@ -381,14 +381,15 @@ impl Database {
     }
 
     // The object's alarm, as the open transaction sees it.
-    pub fn alarm(&self) -> Result<Option<u64>> {
+    pub fn alarm(&self) -> Result<Option<UnixMillis>> {
         let _trusted = self.trust();
-        Ok(self.connection.query_row(ALARM, [], |row| row.get(0))?)
+        let alarm: Option<u64> = self.connection.query_row(ALARM, [], |row| row.get(0))?;
+        Ok(alarm.map(UnixMillis::from_ms))
     }
 
     // Sets or clears the object's alarm in the open transaction.
-    pub fn set_alarm(&mut self, alarm: Option<u64>) -> Result<()> {
-        self.change(SET_ALARM, [alarm])?;
+    pub fn set_alarm(&mut self, alarm: Option<UnixMillis>) -> Result<()> {
+        self.change(SET_ALARM, [alarm.map(UnixMillis::as_ms)])?;
         Ok(())
     }
 

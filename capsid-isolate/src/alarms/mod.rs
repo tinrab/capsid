@@ -51,6 +51,7 @@ pub(crate) enum Note {
 
     Ran {
         target: ObjectKey,
+
         ran: Ran,
     },
 }

@@ -8,6 +8,7 @@ use capsid_core::units::{KIB, bytes_usize};
 use capsid_model::{
     Name,
     script::{Limits, LoadedVersion},
+    time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
 use hyper::body::Bytes;
@@ -353,7 +354,7 @@ impl Invocation {
 // The stored time an alarm handler runs for, and whether it is the last try.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AlarmMark {
-    pub(crate) at: u64,
+    pub(crate) at: UnixMillis,
 
     pub(crate) last: bool,
 
@@ -365,7 +366,7 @@ pub(crate) struct AlarmMark {
 pub(crate) struct EndedAlarm {
     pub(crate) name: ObjectName,
 
-    pub(crate) at: u64,
+    pub(crate) at: UnixMillis,
 
     pub(crate) last: bool,
 

@@ -128,7 +128,7 @@ pub(crate) enum Dispatch {
     Fetch(HttpRequest),
 
     Alarm {
-        scheduled: u64,
+        scheduled: UnixMillis,
 
         retry: u32,
     },
@@ -380,7 +380,7 @@ pub(crate) fn durable_event(
                 key,
                 export,
                 incarnation,
-                scheduled_time: scheduled,
+                scheduled_time: scheduled.as_ms(),
                 retry_count: retry,
             };
             Encoded::of(DURABLE_ALARM, &meta, None)

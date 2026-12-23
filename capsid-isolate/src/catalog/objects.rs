@@ -119,8 +119,7 @@ impl Catalog {
         {
             let mut schedule = lock(&self.alarms);
             for alarm in alarms {
-                let at = alarm.due_at;
-                schedule.listed((query.class, alarm.key), at);
+                schedule.listed((query.class, alarm.key), alarm.due_at);
             }
         }
 
