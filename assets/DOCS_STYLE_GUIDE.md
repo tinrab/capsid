@@ -256,11 +256,11 @@ A guide in the shape above:
 ````mdx
 ---
 title: Schedule a cron job
-description: Run an image on a cron schedule, each time in a fresh sandbox, with a time limit and retries.
+description: Run an image on a cron schedule, with a time limit and retries.
 ---
 
 In this guide, you run a command every night at three.
-Each run gets a fresh sandbox, has ten minutes, and is tried again if it fails.
+Each run starts the same sandbox again, has ten minutes, and is tried again if it fails.
 
 ## Write the job
 
