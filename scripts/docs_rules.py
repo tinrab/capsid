@@ -109,8 +109,10 @@ def page_errors(path, name):
         if heading and heading[1].lower() in SECTION_NAMES:
             instead = SECTION_NAMES[heading[1].lower()]
             yield number, f"the heading {heading[1]!r}: {instead}"
+        # An index repeats the titles of its pages.
+        shown = ITEM.sub("- ", line) if name.endswith("index.mdx") else line
         # Code spans and link targets hold names rather than prose.
-        prose = re.sub(r"\]\([^)]*\)", "]", re.sub(r"`[^`]*`", "`", line))
+        prose = re.sub(r"\]\([^)]*\)", "]", re.sub(r"`[^`]*`", "`", shown))
         if DASH.search(prose):
             yield number, "a dash between words: use a colon, a comma, or a period"
         for pattern, instead in PHRASE.items():
