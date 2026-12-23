@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
 """Exercise SSH contexts against real daemons, OpenSSH, HTTP upgrades, and KVM."""
 
+import concurrent.futures
+import fcntl
 import json
 import os
+import pty
 import select
 import shutil
 import signal
+import socket
+import struct
 import subprocess
+import termios
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
-from acceptance_process import process, remember, stat
+from acceptance_process import stat, stop, wait_until
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession, UnixHTTP
 from host_prerequisites import prerequisites
@@ -47,95 +52,54 @@ def ordinary_user():
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    parser.add_argument(
-        "--readiness-probe",
-        action="store_true",
-        help="configure HTTP readiness for the forwarded instance; default tests an instance without a probe",
-    )
-    args = parser.parse_args()
-    with suite(
-        args,
-        "capsid-remote-",
-        requires=ordinary_user,
-        topology="real loopback SSH server and two separate daemon stores on one host",
-        forwarding_readiness_probe=args.readiness_probe,
-    ) as report:
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
+    with suite(args, requires=ordinary_user) as report:
         root, directory = report.root, report.directory
-        report["guest_assets"] = json.loads(args.assets.read_bytes())
-        shutil.copyfile(__file__, directory / "driver.py")
         for name in ["node", "decoy", "client-bin", "config"]:
             (root / name).mkdir(mode=0o700)
-        identities, clients = {}, []
+        clients = []
         preexisting_transports = transport_processes()
 
         @report.defer
         def no_process_remains():
-            deadline = time.monotonic() + 10
-            while True:
-                remaining = {
-                    key: value
-                    for key, value in transport_processes(root).items()
+            def remaining():
+                return [
+                    record
+                    for key, record in transport_processes(root).items()
                     if key not in preexisting_transports
-                }
-                identities.update(remaining)
-                if not remaining or time.monotonic() >= deadline:
-                    break
-                time.sleep(0.05)
-            report["observed_processes"] = list(identities.values())
-            if remaining:
-                report["transport_cleanup_error"] = list(remaining.values())
-                raise AssertionError("SSH transport processes outlived the suite")
-            if report.passed:
-                report.check(
-                    "ssh_children_remote_helpers_and_private_connection_masters_terminate_after_cli_cleanup"
-                )
-            assert not any(process(record) for record in identities.values()), (
-                "an owned process outlived the suite"
+                ]
+
+            wait_until(
+                lambda: not remaining(),
+                description="the end of every SSH child, helper, and connection",
             )
 
-        node = CliSession(
-            args.capsid,
-            root / "node",
-            directory,
-            args.assets,
-        )
-        decoy = CliSession(
-            args.capsid,
-            root / "decoy",
-            directory,
-            args.assets,
-        )
+        node = CliSession(args.capsid, root / "node", directory, args.assets)
         # Keep the two daemon log sequences separate.
-        decoy.report_dir = directory / "decoy"
-        decoy.report_dir.mkdir(mode=0o700)
+        decoy_logs = directory / "decoy"
+        decoy_logs.mkdir(mode=0o700)
+        decoy = CliSession(args.capsid, root / "decoy", decoy_logs, args.assets)
         client = root / "client-bin/capsid"
         shutil.copyfile(args.capsid, client)
         client.chmod(0o700)
         (root / "client-bin/ssh").symlink_to(shutil.which("ssh"))
         fixture = SshFixture(root / "ssh")
 
+        report.defer(node.processes_gone)
+        report.defer(fixture.stop)
+        report.defer(decoy.stop_daemon)
+        report.defer(node.stop_daemon)
+
         @report.defer
-        def stop_nodes():
-            try:
+        def remove_sandboxes():
+            if node.running:
                 node.socket_path.chmod(0o600)
-                if node.daemon is None or node.daemon.poll() is not None:
-                    node.start()
-                remember(node.root, identities, ("attempts",))
-                for value in node.json("ps"):
-                    node.command("stop", value["id"])
-                    node.command("rm", value["id"])
-            finally:
-                node.stop_daemon()
-                decoy.stop_daemon()
-                fixture.stop()
+                node.remove_everything()
 
         @report.defer
         def stop_clients():
             for child in clients:
-                if child.poll() is None:
-                    child.terminate()
-                    child.wait(timeout=15)
+                stop(child, 15)
                 for stream in [child.stdin, child.stdout, child.stderr]:
                     if stream:
                         stream.close()
@@ -201,7 +165,7 @@ def main():
         command("--context", "server", "--socket", decoy.socket_path, "ps", expected=2)
         command("--context", "server", "doctor", expected=FAILURE)
         report.check(
-            "explicit_context_overrides_active_default_and_conflicting_or_host_local_targets_fail_explicitly"
+            "a named context wins over the active one, and conflicting or local targets are refused"
         )
 
         quoted = root / "remote ' executable"
@@ -219,12 +183,12 @@ def main():
             "--ssh-config",
             fixture.client_config,
         )
-        assert json.loads(command("--context", "quoted", "--json", "ps").stdout) == []
         report.check(
-            "remote_helper_executes_a_literal_quoted_executable_path_through_the_actual_login_shell"
+            "an executable whose path needs quoting runs through the login shell",
+            json.loads(command("--context", "quoted", "--json", "ps").stdout) == [],
         )
 
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             list(
                 pool.map(
                     lambda n: command(
@@ -237,29 +201,24 @@ def main():
                     range(8),
                 )
             )
-        assert (
-            len(json.loads(command("--json", "context", "ls").stdout)["contexts"]) == 12
-        )
         report.check(
-            "concurrent_cli_context_updates_preserve_all_entries_and_private_file_permissions"
+            "contexts added at once are all kept, in a private file",
+            len(json.loads(command("--json", "context", "ls").stdout)["contexts"])
+            == 12,
         )
 
         assert remote("ssh", "--", "printf host-session").stdout == "host-session"
         assert decoy.json("ps") == []
-        report.check(
-            "host_ssh_uses_the_context_identity_without_a_daemon_or_guest_shell"
-        )
+        report.check("`host ssh` uses the context's identity and needs no daemon")
 
         # Import a caller-owned layout through the byte-upload API.
         source = root / "client-only-image"
-        shutil.copytree(args.layout.resolve(strict=True), source)
+        shutil.copytree(args.layout, source)
         remote("image", "import", source, "--name", "app")
         assert node.json("image", "ls")
         assert decoy.json("image", "ls") == []
         assert not shutil.which("firecracker", path=env["PATH"])
-        report.check(
-            "caller_oci_layout_transfers_to_selected_server_with_no_local_vmm_tools_or_daemon_selection"
-        )
+        report.check("a local OCI layout reaches the server without local VMM tools")
 
         request = str(uuid.uuid4())
         remote(
@@ -289,7 +248,7 @@ def main():
                 else None
             )
         )
-        remember(node.root, identities, ("attempts",))
+        node.remember("attempts")
         assert "remote-ready" in remote("logs", "remote").stdout
         assert (
             remote(
@@ -304,7 +263,7 @@ def main():
             == "guest-session"
         )
         report.check(
-            "run_inspect_logs_and_noninteractive_exec_use_real_remote_vm_and_preserve_exit_status"
+            "run, inspect, logs, and exec act on the remote VM and keep its exit codes"
         )
 
         trace = directory / "client.strace"
@@ -335,23 +294,16 @@ def main():
         assert str(node.root / "controller.db") not in calls
         assert str(decoy.socket_path) not in calls
         assert '"ssh"' in calls or '/ssh"' in calls
-        report.check(
-            "traced_remote_cli_opens_neither_local_kvm_nor_node_database_nor_decoy_socket"
-        )
+        report.check("the CLI opens no local KVM, database, or decoy socket")
 
         payload = (bytes(range(256)) + b"\x00ssh-stream\xff") * 8192
         streamed = remote(
             "exec", "-i", "remote", "--", "/bin/busybox", "cat", input=payload
         )
-        assert streamed.stdout == payload
         report.check(
-            "binary_stdin_stdout_http_upgrade_preserves_backpressure_and_eof_over_ssh"
+            "binary input and output pass whole over SSH, up to their end",
+            streamed.stdout == payload,
         )
-
-        import fcntl
-        import pty
-        import struct
-        import termios
 
         master, slave = pty.openpty()
         try:
@@ -385,7 +337,7 @@ def main():
             os.close(master)
             os.close(slave)
         report.check(
-            "interactive_guest_pty_receives_laptop_terminal_dimensions_and_restores_local_terminal"
+            "a terminal in the guest gets the local size, and the local one is restored"
         )
 
         session_id = str(uuid.uuid4())
@@ -429,7 +381,7 @@ def main():
             == "once\n"
         )
         report.check(
-            "actual_ssh_session_loss_disconnects_attachment_and_same_request_reattaches_without_reexecuting_guest_command"
+            "a command whose SSH session is lost is attached to again and runs once"
         )
 
         source_file = root / "caller-file"
@@ -441,7 +393,7 @@ def main():
         assert destination.read_bytes() == payload
         remote("cp", source_file, "remote:/tmp/remote-file", "--request-id", upload)
         report.check(
-            "bidirectional_file_copy_and_upload_receipts_transfer_caller_bytes_over_remote_http_upgrade"
+            "cp carries files both ways over SSH, and a repeated upload is written once"
         )
 
         node_port = unused_port()
@@ -459,7 +411,6 @@ def main():
             "none",
             "--entrypoint",
             "/bin/sh",
-            *(["--readiness-http", "8080:/data"] if args.readiness_probe else []),
             "-p",
             f"{node_port}:8080",
             "app",
@@ -468,7 +419,7 @@ def main():
             program,
         )
         node.wait(lambda: fetch(node_port) == b"forwarded\n")
-        remember(node.root, identities, ("attempts",))
+        node.remember("attempts")
         forwarding_log = directory / "forward.err"
         with forwarding_log.open("wb") as error:
             forwarding = subprocess.Popen(
@@ -489,8 +440,6 @@ def main():
         port = node.wait(local_port)
         node.wait(lambda: fetch(port) == b"forwarded\n")
         remote("cp", source_file, "http:/tmp/www/large")
-        import socket
-
         with socket.create_connection(("127.0.0.1", port), timeout=10) as stream:
             stream.sendall(
                 b"GET /large HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n"
@@ -544,7 +493,7 @@ def main():
         remote("stop", "http")
         remote("rm", "http")
         report.check(
-            "explicit_laptop_loopback_forwarding_preserves_large_half_closed_streams_and_cannot_retarget_a_reused_instance_name"
+            "a local forward carries large half-closed streams, and never reaches a new instance of the same name"
         )
 
         command("context", "use", "server")
@@ -555,12 +504,10 @@ def main():
         )
         node.crash_daemon()
         node.start()
-        assert (
-            json.loads(remote("--json", "inspect", "remote").stdout)["attempt"]
-            == live["attempt"]
-        )
         report.check(
-            "active_remote_context_and_explicit_local_socket_remain_distinct_across_controller_restart"
+            "the active remote context and a local socket stay apart through a daemon restart",
+            json.loads(remote("--json", "inspect", "remote").stdout)["attempt"]
+            == live["attempt"],
         )
 
         # A new CLI must authenticate again and reject a changed host key.
@@ -569,23 +516,19 @@ def main():
         assert "HOST IDENTIFICATION HAS CHANGED" in rejected.stderr
         assert node.inspect("remote")["attempt"] == live["attempt"]
         fixture.trust_host()
-        assert (
-            json.loads(remote("--json", "inspect", "remote").stdout)["attempt"]
-            == live["attempt"]
-        )
         report.check(
-            "changed_host_keys_fail_verification_without_fallback_or_workload_restart"
+            "a changed host key is refused, and the sandbox runs on",
+            json.loads(remote("--json", "inspect", "remote").stdout)["attempt"]
+            == live["attempt"],
         )
 
         fixture.authorized.write_text("")
         denied = remote("--json", "ps", expected=FAILURE)
         assert "Permission denied" in denied.stderr
         fixture.authorized.write_bytes(fixture.key.with_suffix(".pub").read_bytes())
-        assert (
-            json.loads(remote("--json", "ps").stdout)[0]["attempt"] == live["attempt"]
-        )
         report.check(
-            "failed_ssh_authentication_does_not_fall_back_to_active_or_local_daemon"
+            "a refused SSH login falls back to no other daemon",
+            json.loads(remote("--json", "ps").stdout)[0]["attempt"] == live["attempt"],
         )
 
         # The same process identity lacks permission; rootless sshd uses this account.
@@ -595,9 +538,7 @@ def main():
             "remote daemon socket" in denied.stderr and "socket access" in denied.stderr
         )
         node.socket_path.chmod(0o600)
-        report.check(
-            "remote_unix_socket_permissions_fail_with_an_actionable_server_path"
-        )
+        report.check("a socket without access fails and names its path on the server")
 
         # An unavailable target must not redirect a mutation to the decoy daemon.
         fixture.stop()
@@ -609,10 +550,10 @@ def main():
         remote("cp", "remote:/tmp/remote-file", root / "stopped-download")
         assert (root / "stopped-download").read_bytes() == payload
         remote("rm", "remote")
-        remember(node.root, identities, ("attempts",))
-        node.wait(lambda: all(not process(record) for record in identities.values()))
+        node.remember("attempts")
+        node.processes_gone()
         report.check(
-            "ssh_outage_preserves_workload_and_target_then_stopped_copy_and_removal_confirm_cleanup"
+            "a sandbox outlives an SSH outage, and after its stop it is copied from and removed"
         )
         report.succeed()
 

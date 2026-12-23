@@ -1,19 +1,19 @@
 use std::{collections::BTreeSet, str::FromStr};
 
 use capsid_core::{
-    named_enum, string_newtype,
-    units::{MIB, SECOND_MS},
+    is_default, named_enum, range, string_newtype,
+    units::{MIB, MIB_PER_GIB, SECOND_MS},
 };
+use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, InstanceId, LedgerId, NAME, Name, NodeId, ProjectId, RequestId, Validate,
+    binding::{check_bindings, parse_binding},
     cluster::valid_key,
     error::{Error, Result},
     time::UnixMillis,
 };
-
-pub const MAX_BINDINGS: usize = 16;
 
 // Ledgers in the whole cluster.
 pub const MAX_LEDGERS: u64 = 4096;
@@ -25,35 +25,35 @@ pub const REPLICAS: usize = 3;
 // otherwise, and the most a spec or a profile may allow.
 pub const DEFAULT_MAX_MIB: u32 = 1024;
 
-pub const MAX_MAX_MIB: u32 = 16 * 1024;
+pub(crate) const MAX_MAX_MIB: u32 = 16 * MIB_PER_GIB;
 
 // One append: entries, and bytes of entries.
 pub const MAX_BATCH_ENTRIES: usize = 1000;
 
-pub const DEFAULT_BATCH_KIB: u32 = 1024;
+pub(crate) const DEFAULT_BATCH_KIB: u32 = 1024;
 
 pub const MAX_BATCH_KIB: u32 = 1024;
 
 // Appends a second to one ledger.
 pub const DEFAULT_APPEND_RATE: u32 = 200;
 
-pub const MAX_APPEND_RATE: u32 = 10_000;
+pub(crate) const MAX_APPEND_RATE: u32 = 10_000;
 
 // One snapshot, in MiB.
-pub const DEFAULT_SNAPSHOT_MIB: u32 = 256;
+pub(crate) const DEFAULT_SNAPSHOT_MIB: u32 = 256;
 
-pub const MAX_SNAPSHOT_MIB: u32 = 4096;
+pub(crate) const MAX_SNAPSHOT_MIB: u32 = 4096;
 
 // The snapshots a ledger keeps, with the entries since the oldest of them.
 pub const DEFAULT_KEEP_SNAPSHOTS: u16 = 1;
 
-pub const MAX_KEEP_SNAPSHOTS: u16 = 16;
+const MAX_KEEP_SNAPSHOTS: u16 = 16;
 
 // A snapshot of bucket objects: a JSON list of `SnapshotObject`s that the
 // ledger keeps from being overwritten or deleted while it keeps the snapshot.
 pub const SNAPSHOT_OBJECTS_TYPE: &str = "application/x-capsid-snapshot-objects";
 
-pub const MAX_SNAPSHOT_OBJECTS: usize = 10_000;
+const MAX_SNAPSHOT_OBJECTS: usize = 10_000;
 
 // One page of a read: entries, and bytes of entries.
 pub const MAX_PAGE_ENTRIES: usize = 1000;
@@ -94,17 +94,20 @@ impl Target {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Access {
-    Read,
-
-    Append,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "LedgerAccess"))]
+    pub enum Access {
+        Read = "read",
+        #[default]
+        Append = "append",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "LedgerBinding"))]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     pub name: Name,
@@ -119,14 +122,9 @@ impl FromStr for Binding {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        let (name, access) = match value.split_once(':') {
-            None => (value, Access::Append),
-            Some((name, "read")) => (name, Access::Read),
-            Some((name, "append")) => (name, Access::Append),
-            Some(_) => return Err(Error::invalid("ledger access must be read or append")),
-        };
+        let (name, access) = parse_binding(value)?;
         Ok(Self {
-            name: name.parse()?,
+            name,
             access,
             ledger: None,
         })
@@ -134,18 +132,8 @@ impl FromStr for Binding {
 }
 
 impl Binding {
-    pub fn validate_all(bindings: &[Self]) -> Result<()> {
-        if bindings.len() > MAX_BINDINGS {
-            return Err(Error::invalid("at most 16 ledgers may be bound"));
-        }
-
-        let mut seen = BTreeSet::new();
-        for binding in bindings {
-            if !seen.insert(binding.name.as_str()) {
-                return Err(Error::invalid("duplicate ledger binding"));
-            }
-        }
-        Ok(())
+    pub fn validate_all<'a>(bindings: impl IntoIterator<Item = &'a Self>) -> Result<()> {
+        check_bindings("ledger", bindings.into_iter().map(|binding| &binding.name))
     }
 }
 
@@ -171,22 +159,12 @@ pub struct Spec {
 
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
-        if self
-            .keep_snapshots
-            .is_some_and(|keep| !(1..=MAX_KEEP_SNAPSHOTS).contains(&keep))
-        {
-            return Err(Error::invalid(format!(
-                "a ledger keeps 1 to {MAX_KEEP_SNAPSHOTS} snapshots"
-            )));
+        if let Some(keep) = self.keep_snapshots {
+            range::check("keep_snapshots", keep, 1..=MAX_KEEP_SNAPSHOTS)?;
         }
 
-        if self
-            .max_mib
-            .is_some_and(|mib| !(1..=MAX_MAX_MIB).contains(&mib))
-        {
-            return Err(Error::invalid(format!(
-                "a ledger stores 1 to {MAX_MAX_MIB} MiB"
-            )));
+        if let Some(mib) = self.max_mib {
+            range::check("max_mib", mib, 1..=MAX_MAX_MIB)?;
         }
 
         if self.spread.as_deref().is_some_and(|key| !valid_key(key)) {
@@ -196,13 +174,13 @@ impl Validate for Spec {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum State {
-    Active,
-
-    Removed,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum State {
+        Active = "active",
+        Removed = "removed",
+    }
 }
 
 // The part of a ledger's log that one generation's sequencer wrote, from
@@ -231,7 +209,7 @@ pub struct SnapshotRef {
 
     pub size_bytes: u64,
 
-    pub digest: String,
+    pub digest: ContentDigest,
 
     pub epoch: u64,
 
@@ -239,7 +217,7 @@ pub struct SnapshotRef {
     pub holder: Option<Writer>,
 
     // The snapshot is a JSON list of `SnapshotObject`s.
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub objects: bool,
 }
 
@@ -259,7 +237,7 @@ impl SnapshotObject {
     // Reads and checks a snapshot's list of objects.
     pub fn parse_list(body: &[u8]) -> Result<Vec<Self>> {
         let objects: Vec<Self> = serde_json::from_slice(body).map_err(|error| {
-            Error::invalid(format!("a snapshot of objects is a JSON list: {error}"))
+            Error::invalid("a snapshot of objects is a JSON list").with_source(error)
         })?;
         if objects.is_empty() || objects.len() > MAX_SNAPSHOT_OBJECTS {
             return Err(Error::invalid(format!(
@@ -431,6 +409,7 @@ impl Writer {
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "LedgerEntryKind"))]
     pub enum EntryKind {
         Data = "data",
         Claim = "claim",
@@ -453,9 +432,9 @@ pub struct EntryHeader {
 
     pub writer: Writer,
 
-    pub request: RequestId,
+    pub request_id: RequestId,
 
-    pub committed_ms: u64,
+    pub committed_at: UnixMillis,
 
     pub size_bytes: u64,
 }
@@ -480,15 +459,14 @@ named_enum! {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum HolderState {
-    Running,
-
-    Stopped,
-
-    Unknown,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum HolderState {
+        Running = "running",
+        Stopped = "stopped",
+        Unknown = "unknown",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -584,7 +562,7 @@ pub enum Call {
     Append {
         writer: Writer,
 
-        request: RequestId,
+        request_id: RequestId,
 
         #[serde(default, skip_serializing_if = "Option::is_none")]
         epoch: Option<u64>,
@@ -596,7 +574,7 @@ pub enum Call {
     Claim {
         writer: Writer,
 
-        request: RequestId,
+        request_id: RequestId,
 
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect_next: Option<u64>,
@@ -605,7 +583,7 @@ pub enum Call {
     Release {
         writer: Writer,
 
-        request: RequestId,
+        request_id: RequestId,
 
         epoch: u64,
     },
@@ -629,7 +607,7 @@ pub enum Call {
     PutSnapshot {
         writer: Writer,
 
-        request: RequestId,
+        request_id: RequestId,
 
         #[serde(default, skip_serializing_if = "Option::is_none")]
         epoch: Option<u64>,
@@ -640,7 +618,7 @@ pub enum Call {
 
         last: bool,
 
-        #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+        #[serde(default, skip_serializing_if = "is_default")]
         objects: bool,
     },
 
@@ -670,7 +648,7 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         holder: Option<Writer>,
 
-        #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+        #[serde(default, skip_serializing_if = "is_default")]
         objects: bool,
     },
 
@@ -683,13 +661,13 @@ pub enum Call {
     // The release by the operator that ends a fork's copy, so it starts
     // unclaimed.
     FinishImport {
-        request: RequestId,
+        request_id: RequestId,
     },
 
     Trim {
         writer: Writer,
 
-        request: RequestId,
+        request_id: RequestId,
 
         #[serde(default, skip_serializing_if = "Option::is_none")]
         epoch: Option<u64>,
@@ -770,10 +748,10 @@ pub struct LedgerUse {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub snapshots: Vec<SnapshotRef>,
 
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub appends: u64,
 
-    #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub append_bytes: u64,
 }
 
@@ -844,7 +822,7 @@ mod tests {
     fn test_calls_and_answers_name_their_kind() -> Result {
         let call = Call::Claim {
             writer: Writer::Operator,
-            request: RequestId::new(),
+            request_id: RequestId::new(),
             expect_next: Some(3),
         };
         let encoded = serde_json::to_value(&call)?;

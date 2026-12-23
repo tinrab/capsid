@@ -18,11 +18,14 @@ use crate::{
     scope::Scope,
 };
 
+// Tasks one report may name as waiting.
+const MAX_QUEUED: u64 = 1_000_000_000_000;
+
 const PUT_AUTOSCALE_QUEUE: &str = "
     INSERT INTO autoscale_queues (workload, record) VALUES (?1, ?2)
     ON CONFLICT(workload) DO UPDATE SET record = excluded.record";
 
-const PENDING: &str = "
+const LIST_PENDING_RETIREMENTS: &str = "
     SELECT workload FROM autoscale_queues
     WHERE json_extract(record, '$.retirement.phase.kind')
         IN ('quiescing', 'idle', 'cancelling', 'retiring')
@@ -118,7 +121,7 @@ fn selected<'a>(
     Ok(retirement)
 }
 
-fn replayed_mutation(
+fn replayed(
     connection: &Connection,
     scope: Scope,
     target: &Target<WorkloadId>,
@@ -252,7 +255,7 @@ fn acknowledge_idle(
     }
 
     match &operation.phase {
-        Phase::Quiescing { deadline } if !deadline.reached_by(now) => {
+        Phase::Quiescing { deadline_at } if !deadline_at.reached_by(now) => {
             operation.phase = Phase::Idle;
         }
         Phase::Idle => {}
@@ -289,7 +292,8 @@ fn cancel(state: &mut State, retirement: RequestId) -> Result<()> {
 
 impl ControllerStore {
     pub fn reconcile_queue_retirements(&mut self, now: UnixMillis) -> Result<()> {
-        let pending: Vec<WorkloadId> = records::values(&self.connection, PENDING, [])?;
+        let pending: Vec<WorkloadId> =
+            records::values(&self.connection, LIST_PENDING_RETIREMENTS, [])?;
         for id in pending {
             let workload = self.find_workload(id)?;
             let control = self.get_autoscale(workload.id)?;
@@ -301,11 +305,10 @@ impl ControllerStore {
     pub fn cancel_queue_retirement(&mut self, workload: WorkloadId, reason: &str) -> Result<()> {
         let tx = self.connection.write()?;
         supersede(&tx, workload, reason)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
-    pub fn autoscale_queue(&self, workload: WorkloadId) -> Result<State> {
+    pub fn find_autoscale_queue(&self, workload: WorkloadId) -> Result<State> {
         state(&self.connection, workload)
     }
 
@@ -317,7 +320,7 @@ impl ControllerStore {
     ) -> Result<State> {
         let target = target.into();
         let tx = self.connection.write()?;
-        if let Some(state) = replayed_mutation(&tx, self.scope, &target, mutation)? {
+        if let Some(state) = replayed(&tx, self.scope, &target, mutation)? {
             return Ok(state);
         }
 
@@ -336,6 +339,7 @@ impl ControllerStore {
                 operation: Box::new(mutation.operation.clone()),
                 result: Box::new(state.clone()),
             },
+            now,
         )?;
         tx.commit()?;
         Ok(state)
@@ -382,7 +386,7 @@ impl ControllerStore {
             ));
         };
         if report.sequence == 0
-            || report.queued > 1_000_000_000_000
+            || report.queued > MAX_QUEUED
             || report.workers.len() > usize::from(MAX_REPLICAS)
             || (report.queued == 0) != report.oldest_waiting_ms.is_none()
         {
@@ -442,12 +446,11 @@ impl ControllerStore {
             workload_generation: current.generation,
             authority,
             phase: Phase::Quiescing {
-                deadline: now.after(idle_timeout_ms),
+                deadline_at: now.after(idle_timeout_ms),
             },
         });
         put(&tx, current.id, &state)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn reconcile_queue_retirement(
@@ -461,7 +464,7 @@ impl ControllerStore {
         let old = state.clone();
         if let Some(operation) = &mut state.retirement {
             match &operation.phase {
-                Phase::Quiescing { deadline } if deadline.reached_by(now) => {
+                Phase::Quiescing { deadline_at } if deadline_at.reached_by(now) => {
                     operation.phase = Phase::Cancelling {
                         reason: "idle acknowledgement deadline expired; worker preserved".into(),
                     }
@@ -495,12 +498,8 @@ impl ControllerStore {
             ) {
                 let instance = instances::find(&tx, operation.target.instance)?;
                 if instance.attempt != operation.target.attempt
-                    || matches!(
-                        instance.observed,
-                        ObservedState::Stopped { .. }
-                            | ObservedState::Failed { .. }
-                            | ObservedState::Removed
-                    )
+                    || instance.observed.ended()
+                    || instance.observed == ObservedState::Removed
                 {
                     operation.phase = Phase::Cancelled;
                 }
@@ -517,12 +516,13 @@ impl ControllerStore {
 }
 
 pub(crate) fn commit_retirement(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     control: &Control,
     decision: &Decision,
+    now: UnixMillis,
 ) -> Result<()> {
-    let mut state = state(tx, workload.id)?;
+    let mut state = state(connection, workload.id)?;
     let operation = state
         .retirement
         .as_mut()
@@ -537,11 +537,11 @@ pub(crate) fn commit_retirement(
         ));
     }
 
-    workloads::retire_selected(tx, workload, &operation.target)?;
+    workloads::retire_selected(connection, workload, &operation.target, now)?;
     operation.phase = Phase::Retiring {
         decision: decision.request_id,
     };
-    put(tx, workload.id, &state)
+    put(connection, workload.id, &state)
 }
 
 fn check_workers(

@@ -9,6 +9,7 @@ use capsid_model::api::NEXT_HEADER;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct PageQuery {
     pub after: Option<String>,
 }

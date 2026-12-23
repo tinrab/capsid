@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU8};
 
-use capsid_core::len_u64;
+use capsid_core::{len_u64, named_enum};
 use capsid_model::{
     ARCHITECTURE, Error, NodeId, OPERATING_SYSTEM, Result, Runtime, RuntimeMode,
     certificate::{EdgeTls, MAX_COVERED_NAMES},
@@ -27,31 +27,24 @@ pub const DEFAULT_CPU_OVERCOMMIT: NonZeroU8 = NonZeroU8::MIN.saturating_add(3);
 
 pub const MAX_CPU_OVERCOMMIT: u8 = 64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Capability {
-    Execution,
-
-    Attachments,
-
-    DirectAttachments,
-
-    RemoteCopy,
-
-    Management,
-
-    Volumes,
-
-    WorkspaceStorage,
-
-    WorkspaceData,
-
-    PrivateNetworks,
-
-    RestrictedEgress,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    pub enum Capability {
+        Execution = "execution",
+        Attachments = "attachments",
+        DirectAttachments = "direct_attachments",
+        RemoteCopy = "remote_copy",
+        Management = "management",
+        Volumes = "volumes",
+        WorkspaceStorage = "workspace_storage",
+        WorkspaceData = "workspace_data",
+        PrivateNetworks = "private_networks",
+        RestrictedEgress = "restricted_egress",
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Report {
     // What a checkpoint must have been captured with to restore here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,7 +176,7 @@ impl Report {
         Ok(())
     }
 
-    pub fn native_platform(&self) -> bool {
+    pub(crate) fn native_platform(&self) -> bool {
         self.architecture == ARCHITECTURE && self.operating_system == OPERATING_SYSTEM
     }
 
@@ -199,7 +192,25 @@ impl Report {
         self.has(Capability::PrivateNetworks) && self.serves_ingress()
     }
 
-    pub fn egress_authority_memory_mib(&self) -> u64 {
+    // What the worker spends on each instance beside its memory. One without a
+    // scheduling budget takes no instances; what it still runs counts at the
+    // least that a budget may say.
+    pub fn overhead_mib(&self) -> u64 {
+        self.scheduling
+            .as_ref()
+            .map_or(MIN_SCHEDULING_OVERHEAD_MIB, |scheduling| {
+                scheduling.overhead_mib
+            })
+    }
+
+    // What the worker spends on the network of an instance that has one.
+    pub fn network_mib(&self) -> u64 {
+        self.scheduling
+            .as_ref()
+            .map_or(0, |scheduling| scheduling.public_egress_mib)
+    }
+
+    pub(crate) fn egress_authority_memory_mib(&self) -> u64 {
         if self.has(Capability::RestrictedEgress) {
             EGRESS_AUTHORITY_MEMORY_MIB
         } else {
@@ -316,6 +327,7 @@ pub struct Scheduling {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Capacity {
     pub logical_cpus: usize,
 

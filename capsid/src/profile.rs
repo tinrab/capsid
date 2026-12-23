@@ -1,10 +1,10 @@
 use std::{process::ExitCode, time::Duration};
 
-use capsid_client::Client;
+use capsid_client::{Client, Query};
 use capsid_core::millis;
 use capsid_error::Result;
 use capsid_model::{
-    Runtime, Standby,
+    Name, Runtime,
     api::route,
     cluster::Labels,
     edge::Hosts,
@@ -12,13 +12,14 @@ use capsid_model::{
     placement::Tolerations,
     profile::{self, Ceiling, LimitsUpdate, PolicyUpdate, Profile, ProfileList, ProfileUpdate},
     project::{Budget, EgressMode, Limit, PortRange, parse_mib},
+    standby::Standby,
 };
 use clap::{Args, Subcommand};
 
 use crate::{
     cli::parse::{self, Rate},
     conversion::to_u32,
-    output::Output,
+    output::{Output, Table},
 };
 
 #[derive(Args)]
@@ -64,6 +65,9 @@ struct QuotaArgs {
         help = "What buckets hold together, such as 500GiB"
     )]
     bucket_size: Option<u64>,
+
+    #[arg(long)]
+    secrets: Option<u64>,
 
     #[arg(long)]
     datasets: Option<u64>,
@@ -149,6 +153,7 @@ impl QuotaArgs {
             (Limit::Ledgers, self.ledgers),
             (Limit::Buckets, self.buckets),
             (Limit::BucketMib, self.bucket_size),
+            (Limit::Secrets, self.secrets),
             (Limit::Datasets, self.datasets),
             (Limit::DatasetMib, self.dataset_size),
             (Limit::LogMib, self.logs),
@@ -179,7 +184,7 @@ struct SpendArgs {
     )]
     budgets: Vec<Budget>,
 
-    #[arg(long, conflicts_with = "budgets")]
+    #[arg(long, conflicts_with = "budgets", help = "Remove every budget")]
     clear_budgets: bool,
 
     #[arg(long, value_parser = parse::rate, help = "API requests a minute each daemon serves the project, or `none`")]
@@ -226,7 +231,10 @@ pub(crate) struct PolicyArgs {
     #[arg(long, help = "An inclusive range such as 20000-20999, or `none`")]
     host_ports: Option<String>,
 
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Whether instances may publish on addresses other than loopback"
+    )]
     public_bind: Option<bool>,
 
     #[arg(
@@ -238,7 +246,7 @@ pub(crate) struct PolicyArgs {
     #[arg(long, help = "Whether a route may be open to callers without a key")]
     public_routes: Option<bool>,
 
-    #[arg(long)]
+    #[arg(long, help = "The most egress that instances may have")]
     egress: Option<EgressMode>,
 
     #[arg(
@@ -264,7 +272,7 @@ pub(crate) struct PolicyArgs {
     #[arg(long = "placement", value_parser = parse::label, help = "Labels every placement in a project must match")]
     placement: Vec<(String, String)>,
 
-    #[arg(long)]
+    #[arg(long, help = "Remove the placement rules")]
     clear_placement: bool,
 
     #[arg(
@@ -279,7 +287,11 @@ pub(crate) struct PolicyArgs {
     )]
     destinations: Vec<String>,
 
-    #[arg(long, conflicts_with = "destinations")]
+    #[arg(
+        long,
+        conflicts_with = "destinations",
+        help = "Remove every destination"
+    )]
     clear_destinations: bool,
 }
 
@@ -333,7 +345,7 @@ pub(crate) struct LimitArgs {
 
     #[arg(
         long = "unset",
-        help = "Clears a limit, such as `vcpus` or `memory_mib`; a cleared count limit, such as `networks`, returns to its default share"
+        help = "Clear a limit, such as `vcpus` or `memory_mib`; a cleared count limit, such as `networks`, returns to its default share"
     )]
     unset: Vec<Limit>,
 
@@ -387,18 +399,17 @@ pub(crate) struct ProfileArgs {
 
 #[derive(Subcommand)]
 enum Command {
-    #[command(about = "Lists the profiles and how many child projects use each")]
+    #[command(about = "List the profiles and how many child projects use each")]
     Ls,
 
-    Inspect {
-        name: String,
-    },
+    #[command(about = "Show a profile")]
+    Inspect { name: Name },
 
     #[command(
-        about = "Creates a profile from `default` as Capsid ships it, or changes one; every project that uses it gets the change at once"
+        about = "Create a profile from `default` as Capsid ships it, or change one; every project that uses it gets the change at once"
     )]
-    Set {
-        name: String,
+    Put {
+        name: Name,
 
         #[command(flatten)]
         limits: Box<LimitArgs>,
@@ -410,10 +421,8 @@ enum Command {
         defaults: Vec<(Ceiling, Option<u64>)>,
     },
 
-    #[command(about = "Removes a profile that no project uses")]
-    Rm {
-        name: String,
-    },
+    #[command(about = "Remove a profile that no project uses")]
+    Rm { name: Name },
 }
 
 pub(crate) async fn run(args: ProfileArgs, client: &Client, output: Output) -> Result<ExitCode> {
@@ -421,13 +430,23 @@ pub(crate) async fn run(args: ProfileArgs, client: &Client, output: Output) -> R
     match args.command {
         Command::Ls => {
             let list: ProfileList = client.get(&owned(route::PROFILES.to_owned())).await?;
-            output.describe(&list)?;
+            let mut table = Table::new("NAME\tPROJECTS");
+            for profile in &list.profiles {
+                let projects = list
+                    .projects
+                    .get(profile.name.as_str())
+                    .copied()
+                    .unwrap_or_default();
+                table.row(format_args!("{}\t{projects}", profile.name));
+            }
+
+            output.table(&list, table)?;
         }
         Command::Inspect { name } => {
             let profile: Profile = client.get(&owned(route::profile(name))).await?;
             output.describe(&profile)?;
         }
-        Command::Set {
+        Command::Put {
             name,
             limits,
             policy,
@@ -439,13 +458,13 @@ pub(crate) async fn run(args: ProfileArgs, client: &Client, output: Output) -> R
                 defaults,
             };
             let profile: Profile = client.post(&owned(route::profile(name)), &update).await?;
-            output.describe(&profile)?;
+            output.line(&profile, &profile.name)?;
         }
         Command::Rm { name } => {
             let profile: Profile = client
                 .post_empty(&owned(route::profile_remove(name)))
                 .await?;
-            output.describe(&profile)?;
+            output.line(&profile, &profile.name)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -453,8 +472,5 @@ pub(crate) async fn run(args: ProfileArgs, client: &Client, output: Output) -> R
 
 // A profile or role route for an owner other than the caller's own project.
 pub(crate) fn owned(path: String, owner: Option<&str>) -> String {
-    match owner {
-        Some(owner) => format!("{path}?owner={}", route::project_target(owner)),
-        None => path,
-    }
+    Query::new(path).with_some("owner", owner).into_path()
 }

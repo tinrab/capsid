@@ -6,7 +6,7 @@ use capsid_model::{
 };
 use capsid_protocol::claim::Settings;
 
-use crate::{execution::*, testing::Fixture};
+use crate::{execution::*, fixture::Fixture, testing::accept_execution};
 
 fn record(state: State, export: Option<Export>) -> Checkpoint {
     Checkpoint {
@@ -86,7 +86,7 @@ fn test_a_worker_keeps_the_first_claim_of_a_member_until_its_lease_ends() -> Res
     let mut fixture = Fixture::create()?;
     let id = fixture.delivery.command.instance.id;
     let attempt = fixture.delivery.command.instance.attempt;
-    fixture.journal.accept_execution(&fixture.delivery)?;
+    accept_execution(&mut fixture.journal, &fixture.delivery)?;
     fixture.journal.observe_execution(
         id,
         attempt,
@@ -100,9 +100,9 @@ fn test_a_worker_keeps_the_first_claim_of_a_member_until_its_lease_ends() -> Res
         let command = &mut fixture.delivery.command;
         command.arm = Some(arm.clone());
         command.sequence = command.sequence.saturating_add(1);
-        fixture.journal.accept_execution(&fixture.delivery)?;
+        accept_execution(&mut fixture.journal, &fixture.delivery)?;
         // A repeated command changes nothing.
-        fixture.journal.accept_execution(&fixture.delivery)?;
+        accept_execution(&mut fixture.journal, &fixture.delivery)?;
         let observations = fixture.journal.list_execution_observations()?;
         let observation = observations.into_iter().next().ok_or("no report")?;
         Ok(observation.lease.ok_or("no lease")?)
@@ -145,7 +145,7 @@ fn test_a_worker_refuses_a_claim_for_a_member_that_is_not_ready() -> Result {
     let mut fixture = Fixture::create()?;
     let command = &mut fixture.delivery.command;
     command.arm = Some(arm(command.instance.attempt, 0));
-    fixture.journal.accept_execution(&fixture.delivery)?;
+    accept_execution(&mut fixture.journal, &fixture.delivery)?;
     let observations = fixture.journal.list_execution_observations()?;
     let lease = observations.first().and_then(|o| o.lease.as_ref());
     assert_eq!(lease.map(|lease| &lease.state), Some(&LeaseState::Refused));
@@ -159,7 +159,7 @@ fn test_a_lease_starts_once_the_sandbox_has_the_claims_settings() -> Result {
         let instance = &fixture.delivery.command.instance;
         (instance.id, instance.attempt)
     };
-    fixture.journal.accept_execution(&fixture.delivery)?;
+    accept_execution(&mut fixture.journal, &fixture.delivery)?;
     fixture.journal.observe_execution(
         id,
         attempt,
@@ -177,7 +177,7 @@ fn test_a_lease_starts_once_the_sandbox_has_the_claims_settings() -> Result {
     let command = &mut fixture.delivery.command;
     command.arm = Some(claim.clone());
     command.sequence = command.sequence.saturating_add(1);
-    fixture.journal.accept_execution(&fixture.delivery)?;
+    accept_execution(&mut fixture.journal, &fixture.delivery)?;
     let arming = fixture.journal.list_arming()?;
     assert_eq!(arming.first().map(|(_, arm)| arm), Some(&claim));
 
@@ -190,10 +190,10 @@ fn test_a_lease_starts_once_the_sandbox_has_the_claims_settings() -> Result {
     let waiting = Some("waiting for secrets".to_owned());
     fixture
         .journal
-        .observe_arming(id, claim.lease, waiting.clone(), &now)?;
+        .observe_arming(id, claim.lease, waiting.clone(), &now, UnixMillis::now())?;
     assert_eq!(state(&fixture.journal)?, LeaseState::Arming { waiting });
     let journal = &mut fixture.journal;
-    journal.observe_arming(id, claim.lease, None, &now.after(900))?;
+    journal.observe_arming(id, claim.lease, None, &now.after(900), UnixMillis::now())?;
     assert!(matches!(state(journal)?, LeaseState::Held { .. }));
     assert_eq!(journal.list_arming()?, [] as [(Instance, Arm); 0]);
     journal.expire_leases(&now.after(1500))?;

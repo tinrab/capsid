@@ -1,14 +1,19 @@
 use std::{sync::Mutex, time::Duration};
 
-use capsid_core::{len_u64, sync, units::SECOND_MS};
+use capsid_core::{
+    len_u64, sync,
+    units::{KIB, SECOND_MS, bytes_usize},
+};
 use tokio::time::Instant;
 
-// A rate refills its allowance this many times a second, a `QUANTUM` apart.
+// A rate refills its allowance this many times a second, a `QUANTUM_INTERVAL` apart.
 const QUANTA_PER_SECOND: u64 = 50;
 
-pub(crate) const QUANTUM: Duration = Duration::from_millis(SECOND_MS / QUANTA_PER_SECOND);
+pub(crate) const QUANTUM_INTERVAL: Duration = Duration::from_millis(SECOND_MS / QUANTA_PER_SECOND);
 
-pub(crate) const IO_CHUNK: usize = 16 * 1024;
+const RATE_INTERVAL: Duration = Duration::from_secs(1);
+
+pub(crate) const IO_CHUNK: usize = bytes_usize(16 * KIB);
 
 // The bytes one quantum allows at `bytes_per_second`.
 pub(crate) fn quantum_bytes(bytes_per_second: u64) -> u64 {
@@ -23,11 +28,13 @@ pub(crate) fn grant(available: u64, limit: usize) -> usize {
 
 pub(crate) struct Traffic {
     capacity: u64,
+
     state: Mutex<State>,
 }
 
 struct State {
     bytes: u64,
+
     next: Instant,
 }
 
@@ -38,7 +45,7 @@ impl Traffic {
             capacity,
             state: Mutex::new(State {
                 bytes: capacity,
-                next: Instant::now() + QUANTUM,
+                next: Instant::now() + QUANTUM_INTERVAL,
             }),
         }
     }
@@ -48,7 +55,7 @@ impl Traffic {
         let now = Instant::now();
         if now >= state.next {
             state.bytes = self.capacity;
-            state.next = now + QUANTUM;
+            state.next = now + QUANTUM_INTERVAL;
         }
 
         let count = grant(state.bytes, maximum.min(IO_CHUNK));
@@ -62,5 +69,37 @@ impl Traffic {
             .bytes
             .saturating_add(len_u64(bytes))
             .min(self.capacity);
+    }
+}
+
+// Counts what one second admits.
+pub(crate) struct Rate {
+    since: Instant,
+
+    count: u32,
+}
+
+impl Rate {
+    pub(crate) fn accept(&mut self, maximum: u32) -> bool {
+        if self.since.elapsed() >= RATE_INTERVAL {
+            self.since = Instant::now();
+            self.count = 0;
+        }
+
+        if self.count >= maximum {
+            return false;
+        }
+
+        self.count += 1;
+        true
+    }
+}
+
+impl Default for Rate {
+    fn default() -> Self {
+        Self {
+            since: Instant::now(),
+            count: 0,
+        }
     }
 }

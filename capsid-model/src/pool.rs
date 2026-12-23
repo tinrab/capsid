@@ -1,16 +1,17 @@
 use std::collections::BTreeMap;
 
 use capsid_core::{
-    is_default, named_enum, one,
-    units::{DAY_MS, MINUTE_MS},
+    is_default, named_enum, one, range,
+    units::{DAY_MS, HOUR_MS, MINUTE_MS},
 };
 use capsid_protocol::{ContentDigest, Probe, claim::Settings};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, LeaseId, Name, NodeId,
-    PoolId, ProjectId, PullPolicy, RequestId, Resources, RunSpec, Runtime, Standby, Validate,
+    PoolId, ProjectId, PullPolicy, RequestId, Resources, RunSpec, Runtime, Validate,
     access::Principal,
+    ca,
     cluster::Labels,
     dataset,
     error::{Error, Result},
@@ -20,7 +21,7 @@ use crate::{
     time::UnixMillis,
 };
 
-pub const MAX_POOLS: u64 = 32;
+pub(crate) const MAX_POOLS: u64 = 32;
 
 pub const MAX_MEMBERS: u16 = 256;
 
@@ -34,14 +35,18 @@ pub const MAX_WAITERS: u32 = 64;
 pub const MAX_WAIT_MS: u64 = 5 * MINUTE_MS;
 
 // How long a claim waits for a member unless it says.
-pub const DEFAULT_WAIT_MS: u64 = MINUTE_MS;
+const DEFAULT_WAIT_MS: u64 = MINUTE_MS;
 
 // The members of one pool that start at the same time.
 pub const MAX_STARTING: usize = 4;
 
-pub const MAX_BUFFER_PERCENT: u16 = 1000;
+const MAX_BUFFER_PERCENT: u16 = 1000;
 
-pub const MAX_LEASE_MS: u64 = DAY_MS;
+pub(crate) const MAX_LEASE_MS: u64 = DAY_MS;
+
+const MIN_READY_TIMEOUT_MS: u64 = 100;
+
+const MAX_READY_TIMEOUT_MS: u64 = 5 * MINUTE_MS;
 
 // Consecutive member failures after which replenishment waits for a resume.
 pub const MAX_REPLENISH_FAILURES: u32 = 5;
@@ -51,15 +56,15 @@ fn default_max_total() -> u16 {
 }
 
 fn default_lease_ms() -> u64 {
-    900_000
+    15 * MINUTE_MS
 }
 
 fn default_max_lease_ms() -> u64 {
-    3_600_000
+    HOUR_MS
 }
 
 fn default_ready_timeout_ms() -> u64 {
-    60_000
+    MINUTE_MS
 }
 
 named_enum! {
@@ -139,22 +144,24 @@ pub struct Spec {
 
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
-        if self.max_total == 0
-            || self.max_total > MAX_MEMBERS
-            || self.ready > self.max_total
-            || self
-                .ready_max
-                .is_some_and(|max| !(self.ready..=self.max_total).contains(&max))
-            || self.buffer_percent > MAX_BUFFER_PERCENT
-            || self.lease_ms == 0
-            || self.lease_ms > self.max_lease_ms
-            || self.max_lease_ms > MAX_LEASE_MS
-            || !(100..=300_000).contains(&self.ready_timeout_ms)
-        {
-            return Err(Error::invalid(format!(
-                "pool requires ready <= ready_max <= max_total, max_total 1..{MAX_MEMBERS}, buffer_percent 0..{MAX_BUFFER_PERCENT}, 0 < lease_ms <= max_lease_ms <= {MAX_LEASE_MS}, and ready_timeout_ms 100..300000"
-            )));
+        range::check("max_total", self.max_total, 1..=MAX_MEMBERS)?;
+        range::check("ready", self.ready, 0..=self.max_total)?;
+        if let Some(max) = self.ready_max {
+            range::check("ready_max", max, self.ready..=self.max_total)?;
         }
+
+        range::check(
+            "buffer_percent",
+            self.buffer_percent,
+            0..=MAX_BUFFER_PERCENT,
+        )?;
+        range::check("max_lease_ms", self.max_lease_ms, 1..=MAX_LEASE_MS)?;
+        range::check("lease_ms", self.lease_ms, 1..=self.max_lease_ms)?;
+        range::check(
+            "ready_timeout_ms",
+            self.ready_timeout_ms,
+            MIN_READY_TIMEOUT_MS..=MAX_READY_TIMEOUT_MS,
+        )?;
 
         if self.datasets.iter().any(dataset::Mount::writes) {
             return Err(Error::invalid(
@@ -182,13 +189,9 @@ impl Spec {
     }
 
     pub fn run(&self) -> RunSpec {
-        RunSpec {
-            name: self.name.clone(),
-            auto_remove: false,
-            sleep_after_ms: None,
-            standby: Standby::None,
-            standby_every_ms: None,
-            launch: Launch {
+        RunSpec::new(
+            self.name.clone(),
+            Launch {
                 pull_policy: PullPolicy::Never,
                 argv: self.argv.clone(),
                 environment: self.environment.clone(),
@@ -200,7 +203,7 @@ impl Spec {
                 datasets: self.datasets.clone(),
                 ..Launch::new(self.image.clone())
             },
-        }
+        )
     }
 }
 
@@ -218,6 +221,12 @@ pub struct DeployRequest {
     pub recreate: bool,
 }
 
+impl Validate for DeployRequest {
+    fn validate(&self) -> Result<()> {
+        self.spec.validate()
+    }
+}
+
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -231,6 +240,7 @@ named_enum! {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Pool {
     // Who asked for it; `None` for what the controller creates on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -286,7 +296,7 @@ pub struct ChangeRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MemberState {
     Starting,
 
@@ -301,6 +311,7 @@ pub enum MemberState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Member {
     pub pool: PoolId,
 
@@ -314,11 +325,12 @@ pub struct Member {
 
     pub state: MemberState,
 
-    pub ready_deadline: Option<UnixMillis>,
+    pub ready_deadline_at: Option<UnixMillis>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Selection {
     pub member: RequestId,
 
@@ -344,7 +356,7 @@ named_enum! {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClaimState {
     Waiting,
 
@@ -419,6 +431,7 @@ impl ClaimRequest {
 impl Validate for ClaimRequest {
     fn validate(&self) -> Result<()> {
         self.settings.validate()?;
+        ca::validate_delivery(&self.settings.identity)?;
         validate_secrets(&self.settings.secrets, &self.settings.environment)
     }
 }
@@ -434,6 +447,7 @@ pub struct RenewRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Claim {
     pub id: LeaseId,
 
@@ -447,7 +461,7 @@ pub struct Claim {
     pub renewal: u32,
 
     // Until when it waits for a member.
-    pub deadline: UnixMillis,
+    pub deadline_at: UnixMillis,
 
     pub state: ClaimState,
 
@@ -522,7 +536,7 @@ pub struct Lease {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LeaseState {
     // The sandbox takes on the claim's settings, and waits for this.
     Arming { waiting: Option<String> },
@@ -537,6 +551,7 @@ pub enum LeaseState {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Counts {
     pub total: u32,
 
@@ -557,6 +572,7 @@ pub struct Counts {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct WorkerMembers {
     pub starting: u32,
 
@@ -569,6 +585,7 @@ pub struct WorkerMembers {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct MemberInspection {
     pub member: Member,
 
@@ -579,6 +596,7 @@ pub struct MemberInspection {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Inspection {
     pub pool: Pool,
 
@@ -626,6 +644,17 @@ mod tests {
             environment: BTreeMap::new(),
             readiness: None,
         })
+    }
+
+    #[test]
+    fn test_a_claim_refuses_a_certificate_for_an_invalid_name() -> Result {
+        let mut claim = ClaimRequest::new(RequestId::new());
+        assert!(claim.validate().is_ok());
+        for (file, valid) in [("tls=web:db.internal", true), ("tls=web:not a host", false)] {
+            claim.settings.identity.certificates = vec![file.parse()?];
+            assert_eq!(claim.validate().is_ok(), valid, "{file}");
+        }
+        Ok(())
     }
 
     #[test]

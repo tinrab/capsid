@@ -41,7 +41,7 @@ A **profile** says how much a project may use and what it may do.
 Think of it as a plan:
 
 ```sh
-capsid profile set small --vcpus 4 --memory 8GiB --instances 10
+capsid profile put small --vcpus 4 --memory 8GiB --instances 10
 capsid project set acme --profile small
 ```
 
@@ -81,8 +81,8 @@ Resuming starts again what was stopped, and only that.
 
 `capsid project rm` removes a project that's empty.
 
-`capsid project rm --purge` first removes everything in it, and in the projects below.
-That can take a while, and `--wait` shows what it's waiting for.
+`capsid project rm --purge --yes` first removes everything in it, and in the projects below.
+That can take a while, and the command shows what it's waiting for; `--detach` returns at once.
 You can still export the usage for 35 days.
 
 ## Next

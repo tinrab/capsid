@@ -1,11 +1,10 @@
+mod args;
 pub(crate) mod parse;
 
 use std::{ffi::OsString, path::PathBuf, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
-use capsid_model::{NodeId, RequestId, Selector, cluster::Labels, placement::Rules};
 use clap::{Args, Parser, Subcommand};
 
 use crate::{
@@ -17,15 +16,21 @@ use crate::{
     volume, workload, workspace,
 };
 
+pub(crate) use crate::cli::args::{
+    ConfirmArgs, MoveArgs, PlacementArgs, ProjectTarget, RequestArgs, StateDirArgs, TargetArgs,
+    TimeoutArgs, WaitArgs,
+};
+
 const CONCEPTS: &str = "\
 Commands are listed by concept:
   Sandboxes            run ps inspect attempts logs result exec cp fs forward start stop
                        cancel rm move moves checkpoint restore
-  Jobs and services    deploy workload scale function job-group events fault
-  Images               image pull commit build pool bundle
+  Jobs and services    deploy workload scale function job-group pool durable script fault
+  Images               image pull commit build bundle registry
   Repositories         dev
-  Resources            volume dataset bucket network route key certificate secret kms ca issuer
-                       keyring identity egress workspace ledger hook kind object log-sink
+  Resources            volume dataset bucket network route open key certificate secret kms ca
+                       issuer keyring identity egress workspace ledger hook kind object log-sink
+  Projects             project profile limits usage price activity events
   Hosts and clusters   install uninstall up daemon context ssh node worker proxy cluster
                        peer recovery top pending doctor version
   People               login logout whoami session oidc token access role
@@ -39,13 +44,22 @@ Commands are listed by concept:
     after_help = CONCEPTS
 )]
 pub(crate) struct Cli {
-    #[arg(long, global = true, conflicts_with = "context")]
+    #[arg(
+        long,
+        global = true,
+        conflicts_with = "context",
+        help = "The socket of a daemon on this machine"
+    )]
     pub(crate) socket: Option<PathBuf>,
 
-    #[arg(long, global = true)]
+    #[arg(
+        long,
+        global = true,
+        help = "The context to use, from `capsid context ls`, instead of the active one"
+    )]
     pub(crate) context: Option<String>,
 
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help = "Print JSON, and errors as JSON too")]
     pub(crate) json: bool,
 
     #[arg(
@@ -89,11 +103,16 @@ pub(crate) enum Commands {
     )]
     Uninstall(install::UninstallArgs),
 
+    #[command(about = "Start this host's Capsid service and wait until it is ready")]
     Up(service::UpArgs),
 
+    #[command(about = "Run the controller, with a worker on the same host")]
     Daemon(Box<daemon::DaemonArgs>),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Contexts: the daemons and clusters this machine talks to"
+    )]
     Context(context::Command),
 
     #[command(
@@ -104,27 +123,48 @@ pub(crate) enum Commands {
     #[command(about = "End the selected context's session and forget its bearer")]
     Logout,
 
+    #[command(about = "Open a shell, or run a command, on a daemon's host over your own ssh")]
     Ssh(ssh::SshArgs),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "The cluster's workers, and this host's membership in a cluster"
+    )]
     Node(node::Command),
 
+    #[command(about = "Run a worker of a cluster this host joined")]
     Worker(Box<daemon::WorkerArgs>),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Proxies on hosts of their own, which publish a service's ports and relay connections to workers"
+    )]
     Proxy(proxy::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "The cluster: its controllers, its members, and the hosts of a cluster file"
+    )]
     Cluster(cluster::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "A libp2p peer of its own, for programs that talk to other hosts"
+    )]
     Peer(peer::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "What a state directory still holds after a failure"
+    )]
     Recovery(recovery::Command),
 
+    #[command(about = "Check whether this host can run Capsid")]
     Doctor(doctor::DoctorArgs),
 
+    #[command(
+        about = "Print the version of this binary, and with --json the formats it reads and writes"
+    )]
     Version,
 
     #[command(hide = true)]
@@ -146,28 +186,46 @@ pub(crate) enum DaemonCommands {
     #[command(flatten)]
     Workload(workload::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Groups of jobs, of which a limited number run at once"
+    )]
     JobGroup(job_group::Command),
 
     #[command(subcommand, about = "Functions that run each call in a sandbox")]
     Function(function::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Pools of sandboxes that wait, started, for a claim"
+    )]
     Pool(pool::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Durables: sandboxes or script objects by key, each with storage of its own"
+    )]
     Durable(durable::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "JavaScript that answers requests, events, and schedules in the project's script host"
+    )]
     Script(script::Command),
 
     #[command(flatten)]
     Image(image::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Named disks that outlive the instances that mount them"
+    )]
     Volume(volume::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Directories of code, named by their contents, that sandboxes mount"
+    )]
     Bundle(bundle::Command),
 
     #[command(
@@ -193,10 +251,13 @@ pub(crate) enum DaemonCommands {
     )]
     Bucket(bucket::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Private networks, on which instances provide and call services"
+    )]
     Network(private_network::Command),
 
-    #[command(subcommand)]
+    #[command(subcommand, about = "Replicated logs with one writer at a time")]
     Ledger(ledger::Command),
 
     #[command(
@@ -205,7 +266,7 @@ pub(crate) enum DaemonCommands {
     )]
     Fault(fault::Command),
 
-    #[command(subcommand)]
+    #[command(subcommand, about = "Secret values that instances bind by name")]
     Secret(secret::Command),
 
     #[command(
@@ -229,7 +290,7 @@ pub(crate) enum DaemonCommands {
     #[command(subcommand, about = "Routes from host names to services and functions")]
     Route(route::Command),
 
-    #[command(about = "Opens a page behind a route for people in the browser")]
+    #[command(about = "Open a page behind a route for people in the browser")]
     Open(route::OpenArgs),
 
     #[command(subcommand, about = "API keys for the callers of a project's routes")]
@@ -271,16 +332,25 @@ pub(crate) enum DaemonCommands {
     )]
     LogSink(log_sink::Command),
 
-    #[command(subcommand)]
+    #[command(subcommand, about = "Logins of the project at image registries")]
     Registry(registry::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Egress policies and broker routes, and what instances did under them"
+    )]
     Egress(egress::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Directories that several instances share, each attached to a path in the guest"
+    )]
     Workspace(workspace::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Projects, which hold everything else and may hold projects"
+    )]
     Project(Box<project::Command>),
 
     #[command(
@@ -288,7 +358,7 @@ pub(crate) enum DaemonCommands {
     )]
     Profile(Box<profile::ProfileArgs>),
 
-    #[command(subcommand)]
+    #[command(subcommand, about = "API tokens")]
     Token(token::Command),
 
     #[command(about = "OpenID Connect providers that people sign in through")]
@@ -308,15 +378,16 @@ pub(crate) enum DaemonCommands {
     )]
     Role(access::RoleArgs),
 
+    #[command(about = "Show who the daemon takes you for and what you may do")]
     Whoami,
 
     #[command(
-        about = "Mutating API requests in the selected project, or with --all-projects in every project: who sent them, to which route, and how they ended"
+        about = "List the mutating API requests in the selected project, or with --all-projects in every project: who sent them, to which route, and how they ended"
     )]
     Activity(activity::ActivityArgs),
 
     #[command(
-        about = "Changes to instances, workloads, job runs, pending runs, volumes, durable sandboxes, and job groups, in commit order; --follow keeps printing them as they happen"
+        about = "List the changes to the records of the selected project, in commit order; --follow keeps printing them as they happen"
     )]
     Events(events::EventsArgs),
 
@@ -330,6 +401,9 @@ pub(crate) enum DaemonCommands {
     )]
     Mcp,
 
+    #[command(
+        about = "Show the sandboxes on each worker and what they belong to, again and again until you stop it"
+    )]
     Top(top::TopArgs),
 
     #[command(about = "List what waits for room on a worker, in the order in which it starts")]
@@ -338,7 +412,7 @@ pub(crate) enum DaemonCommands {
     #[command(about = "Show the limits of this daemon's cluster")]
     Limits,
 
-    #[command(about = "What the selected project used, or every project with --all-projects")]
+    #[command(about = "Show what the selected project used, or every project with --all-projects")]
     Usage(usage::UsageArgs),
 
     #[command(
@@ -479,88 +553,6 @@ impl Cli {
     }
 }
 
-#[derive(Clone, Copy, Args)]
-pub(crate) struct RequestArgs {
-    #[arg(long)]
-    request_id: Option<RequestId>,
-}
-
-// Which workers an instance may start on.
-#[derive(Args)]
-pub(crate) struct PlacementArgs {
-    #[arg(long, help = "The worker it runs on, from capsid cluster nodes")]
-    pub(crate) node: Option<NodeId>,
-
-    #[arg(
-        long = "label",
-        value_parser = parse::label,
-        help = "Only a worker with this label, as KEY=VALUE; repeat for several"
-    )]
-    pub(crate) labels: Vec<(String, String)>,
-
-    #[arg(
-        long = "tolerate",
-        value_parser = parse::label,
-        help = "A worker taint, as KEY=VALUE, that the instance tolerates"
-    )]
-    pub(crate) tolerate: Vec<(String, String)>,
-}
-
-impl PlacementArgs {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.node.is_none() && self.labels.is_empty() && self.tolerate.is_empty()
-    }
-
-    pub(crate) fn rules(self) -> Result<Rules> {
-        self.over(Rules::default())
-    }
-
-    // Each flag replaces what a definition says about the same rule.
-    pub(crate) fn over(self, mut rules: Rules) -> Result<Rules> {
-        if self.node.is_some() {
-            rules.node = self.node;
-        }
-
-        if !self.labels.is_empty() {
-            rules.labels = Labels::from_pairs(self.labels)?;
-        }
-
-        if !self.tolerate.is_empty() {
-            rules.tolerate = Labels::from_pairs(self.tolerate)?;
-        }
-        Ok(rules)
-    }
-}
-
-impl RequestArgs {
-    // Announce the identity on stderr so an interrupted command can be retried
-    // with the same request.
-    pub(crate) fn announce(self, what: &str, output: Output) -> RequestId {
-        self.announce_with(what, "", output)
-    }
-
-    pub(crate) fn announce_with(self, what: &str, details: &str, output: Output) -> RequestId {
-        let id = self.resolve();
-        output.announce(what, id, details);
-        id
-    }
-
-    pub(crate) fn resolve(self) -> RequestId {
-        self.request_id.unwrap_or_else(RequestId::new)
-    }
-}
-
-#[derive(Args)]
-pub(crate) struct StateDirArgs {
-    #[arg(long)]
-    pub(crate) state_dir: StateRoot,
-}
-
-#[derive(Args)]
-pub(crate) struct TargetArgs {
-    pub(crate) target: Selector,
-}
-
 // Whether the command line asks for JSON, read before clap parses it; what
 // follows `--` belongs to the command a sandbox runs.
 pub(crate) fn json_requested(arguments: impl IntoIterator<Item = OsString>) -> bool {
@@ -571,216 +563,4 @@ pub(crate) fn json_requested(arguments: impl IntoIterator<Item = OsString>) -> b
 }
 
 #[cfg(test)]
-mod tests {
-    use std::iter;
-
-    use capsid_core::testing::Result;
-    use clap::CommandFactory;
-
-    use super::*;
-
-    #[test]
-    fn test_command_tree_is_consistent() {
-        Cli::command().debug_assert();
-    }
-
-    #[test]
-    fn test_json_is_found_before_clap_and_not_after_the_separator() {
-        let arguments = |line: &str| line.split(' ').map(OsString::from).collect::<Vec<_>>();
-        assert!(json_requested(arguments("ps --json --bogus")));
-        assert!(json_requested(arguments("--json exec box -- ls")));
-        assert!(!json_requested(arguments("exec box -- tool --json")));
-        assert!(!json_requested(arguments("ps")));
-    }
-
-    // Clap doesn't refuse a subcommand argument with a global one's ID; the
-    // two then share one value and fail to downcast when a command runs.
-    #[test]
-    fn test_no_argument_reuses_a_global_id() {
-        fn walk(
-            command: &clap::Command,
-            globals: &[String],
-            path: &str,
-            clashes: &mut Vec<String>,
-        ) {
-            for argument in command.get_arguments() {
-                if globals.iter().any(|id| id == argument.get_id().as_str()) {
-                    clashes.push(format!("{path} {}", argument.get_id()));
-                }
-            }
-            for sub in command.get_subcommands() {
-                walk(sub, globals, &format!("{path} {}", sub.get_name()), clashes);
-            }
-        }
-
-        let root = Cli::command();
-        let globals: Vec<String> = root
-            .get_arguments()
-            .filter(|argument| argument.is_global_set())
-            .map(|argument| argument.get_id().to_string())
-            .collect();
-        let mut clashes = Vec::new();
-        for sub in root.get_subcommands() {
-            walk(sub, &globals, sub.get_name(), &mut clashes);
-        }
-        assert!(clashes.is_empty(), "{clashes:?}");
-    }
-
-    // Clap checks argument types only when it builds the values.
-    #[test]
-    fn test_profile_and_restriction_flags_parse() -> Result {
-        for rate in ["5", "none"] {
-            Cli::try_parse_from([
-                "capsid",
-                "profile",
-                "set",
-                "team",
-                "--requests-per-minute",
-                rate,
-                "--token-requests-per-minute",
-                rate,
-                "--budget",
-                "vcpu_seconds=3600/day:stop",
-                "--ceiling",
-                "script_cpu_ms=50",
-                "--default",
-                "script_cpu_ms=10",
-            ])?;
-        }
-        Cli::try_parse_from(["capsid", "profile", "set", "team", "--clear-budgets"])?;
-        Cli::try_parse_from([
-            "capsid",
-            "project",
-            "restrict",
-            "--vcpus",
-            "4",
-            "--ceiling",
-            "instance_vcpus",
-        ])?;
-        assert!(
-            Cli::try_parse_from(["capsid", "profile", "set", "team", "--ceiling", "cpu=1"])
-                .is_err()
-        );
-        Cli::try_parse_from(["capsid", "project", "set", "team", "--profile", "pro"])?;
-        Cli::try_parse_from(["capsid", "usage", "--since", "2h", "--by", "hour"])?;
-        Cli::try_parse_from(["capsid", "usage", "export", "--after", "3600000"])?;
-        Ok(())
-    }
-
-    #[test]
-    fn test_ledger_commands_parse() -> Result {
-        for args in [
-            &[
-                "create",
-                "events",
-                "--max-size",
-                "64MiB",
-                "--spread",
-                "zone",
-            ][..],
-            &[
-                "append",
-                "events",
-                "--lines",
-                "--expect-next",
-                "6",
-                "--epoch",
-                "2",
-            ],
-            &["read", "events", "--from", "5", "--limit", "10", "--follow"],
-            &["tail", "events", "--linearizable"],
-            &["claim", "events", "--expect-next", "9"],
-            &["release", "events", "--epoch", "2"],
-            &["trim", "events", "--through", "8", "--epoch", "2"],
-            &["snapshot", "put", "events", "--index", "8", "state.bin"],
-            &[
-                "snapshot",
-                "get",
-                "events",
-                "--index",
-                "8",
-                "-o",
-                "state.bin",
-            ],
-        ] {
-            Cli::try_parse_from(
-                iter::once("capsid")
-                    .chain(["ledger"])
-                    .chain(args.iter().copied()),
-            )?;
-        }
-        assert!(Cli::try_parse_from(["capsid", "ledger", "release", "events"]).is_err());
-        assert!(Cli::try_parse_from(["capsid", "ledger", "trim", "events"]).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn test_project_rm_waits_only_for_a_purge() -> Result {
-        Cli::try_parse_from(["capsid", "project", "rm", "team"])?;
-        Cli::try_parse_from(["capsid", "project", "rm", "team", "--purge", "--wait"])?;
-        assert!(Cli::try_parse_from(["capsid", "project", "rm", "team", "--wait"]).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn test_nested_project_commands_parse() -> Result {
-        for args in [
-            &[
-                "project",
-                "create",
-                "x/acme",
-                "--kind",
-                "customer",
-                "--profile",
-                "small",
-            ][..],
-            &["project", "set", "x/acme", "--no-profile", "--kind", "team"],
-            &["project", "ls", "--depth", "2"],
-            &["profile", "--owner", "x", "set", "small", "--projects", "3"],
-            &["profile", "ls", "--owner", "x/acme"],
-            &[
-                "role",
-                "--owner",
-                "x",
-                "create",
-                "reader",
-                "--action",
-                "instance.read",
-            ],
-            &["image", "share", "base", "--with", "cluster"],
-            &["usage", "--by", "child"],
-        ] {
-            Cli::try_parse_from(iter::once(&"capsid").chain(args))?;
-        }
-        assert!(
-            Cli::try_parse_from([
-                "capsid",
-                "project",
-                "set",
-                "x",
-                "--profile",
-                "a",
-                "--no-profile"
-            ])
-            .is_err()
-        );
-        assert!(
-            Cli::try_parse_from(["capsid", "image", "share", "base", "--with", "everyone"])
-                .is_err()
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn test_host_commands_refuse_a_daemon_selection() -> Result {
-        let cli = Cli::try_parse_from(["capsid", "--socket", "/run/api.sock", "version"])?;
-        assert!(cli.validate_target().is_err());
-        let cli = Cli::try_parse_from(["capsid", "--socket", "/run/api.sock", "node", "inspect"])?;
-        assert!(cli.validate_target().is_ok());
-        let cli = Cli::try_parse_from(["capsid", "--context", "remote", "daemon"])?;
-        assert!(cli.validate_target().is_err());
-        let cli = Cli::try_parse_from(["capsid", "ps", "--json"])?;
-        assert!(cli.json);
-        Ok(())
-    }
-}
+mod tests;

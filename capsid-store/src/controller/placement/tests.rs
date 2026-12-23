@@ -7,8 +7,8 @@ use capsid_authority::Authority;
 use capsid_core::{Category, len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    DesiredState, EgressPolicy, NamedCreation, NetworkId, OperationKind, PreparationId, RunSpec,
-    Runtime, RuntimeMode, Valid, VolumeId,
+    DesiredState, EgressPolicy, NamedCreation, NetworkId, ObservedState, OperationKind,
+    PreparationId, RunSpec, Runtime, RuntimeMode, Valid, VolumeId,
     cluster::Labels,
     drain::DrainRequest,
     gpu,
@@ -17,7 +17,7 @@ use capsid_model::{
     private_network::Attachment,
     run::RunSource,
     testing::gpu,
-    time::UnixMillis,
+    time::{BootId, UnixMillis},
     versions,
     workload::{Spec, Workload},
 };
@@ -46,7 +46,12 @@ fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacit
     let source = RunSource::Preparation {
         preparation: PreparationId::new(),
     };
-    store.begin_run(request, named.run.clone(), source.clone())?;
+    store.begin_run(
+        request,
+        named.run.clone(),
+        source.clone(),
+        UnixMillis::now(),
+    )?;
     for _ in 0..2 {
         assert!(matches!(
             store.create_instance(
@@ -90,8 +95,7 @@ fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacit
         store.create_instance(
             new_instance(request, spec)
                 .run(named)
-                .targeted(alternative, &[])
-        ),
+                .targeted(alternative, &[])),
         Err(ref error) if error.category() == Category::Conflict
     ));
     Ok(())
@@ -111,8 +115,7 @@ fn test_targeted_input_errors_are_not_hidden_by_capacity_pressure() -> Result {
         store.create_instance(
             new_instance(RequestId::new(), spec)
                 .run(named)
-                .targeted(target.node, slice::from_ref(&target))
-        ),
+                .targeted(target.node, slice::from_ref(&target))),
         Err(ref error) if error.is_not_found()
     ));
     assert_eq!(store.list_instances()?, []);
@@ -164,6 +167,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
             name: valid_name("batch"),
             concurrency: 1.try_into()?,
         })?,
+        UnixMillis::now(),
     )?;
     let definition: Spec = serde_json::from_value(
         serde_json::json!({"name":"member","kind":"job","image":"test","egress":"none","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
@@ -226,6 +230,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
         ObservedState::Stopped {
             outcome: Some(capsid_protocol::ExitOutcome::Code(0)),
         },
+        UnixMillis::now(),
     )?;
     let mut finished = run.clone();
     finished.attempts = 1;
@@ -235,7 +240,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
             outcome: capsid_protocol::ExitOutcome::Code(0),
         },
     };
-    store.observe_job(&run, &finished)?;
+    store.observe_job(&run, &finished, UnixMillis::now())?;
     let member = store
         .list_group_memberships()?
         .pop()
@@ -386,10 +391,10 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
     let workers = [candidate(2), candidate(2)];
     store.drain_node(
         workers[0].node,
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         UnixMillis::now(),
     )?;
     let (input, spec) = input("placed")?;
@@ -402,10 +407,10 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
     assert_eq!(selected.instance.worker, workers[1].node);
     store.drain_node(
         workers[1].node,
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         UnixMillis::now(),
     )?;
     assert_eq!(
@@ -456,6 +461,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
         RequestId::new(),
         Valid::create(volume_spec.clone())?,
         workers[0].node,
+        UnixMillis::now(),
     )?;
     let connection = Connection::open(&path)?;
     let (_, mut spec) = input("volume-placement")?;
@@ -465,7 +471,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
         read_only: false,
     }];
     assert!(select_worker(&connection, RequestId::new(), &spec, &workers).is_err());
-    store.observe_volume(volume.id, volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
     assert_eq!(
         select_worker(&connection, RequestId::new(), &spec, &workers)?,
         workers[0].node
@@ -481,8 +487,9 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
             ..volume_spec
         })?,
         workers[1].node,
+        UnixMillis::now(),
     )?;
-    store.observe_volume(second.id, volume::State::Ready)?;
+    store.observe_volume(second.id, volume::State::Ready, UnixMillis::now())?;
     spec.mounts.push(VolumeMount {
         volume: second.id,
         target: "/other".into(),
@@ -565,7 +572,7 @@ fn candidate(cpu: usize) -> Candidate {
             capabilities: [Capability::Volumes, Capability::Execution].into(),
             id: node,
             execution_error: None,
-            boot_id: "test".into(),
+            boot_id: BootId::new(),
             architecture: "x86_64".into(),
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
@@ -672,6 +679,7 @@ fn test_stopped_deleting_and_unknown_instances_hold_capacity_until_removed() -> 
         ObservedState::Unknown {
             reason: "worker disconnected".into(),
         },
+        UnixMillis::now(),
     )?;
     let (waiting, pending) = input("uncertain")?;
     assert!(
@@ -683,11 +691,17 @@ fn test_stopped_deleting_and_unknown_instances_hold_capacity_until_removed() -> 
             )
             .is_err()
     );
-    store.request_operation(first.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        first.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     store.observe_instance(
         first.id,
         first.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     let (run, spec) = input("second")?;
     assert!(
@@ -699,7 +713,12 @@ fn test_stopped_deleting_and_unknown_instances_hold_capacity_until_removed() -> 
             )
             .is_err()
     );
-    store.request_operation(first.id, RequestId::new(), OperationKind::Remove)?;
+    store.request_operation(
+        first.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
     assert_eq!(store.find_instance("first")?.desired, DesiredState::Absent);
     assert!(
         store
@@ -710,7 +729,12 @@ fn test_stopped_deleting_and_unknown_instances_hold_capacity_until_removed() -> 
             )
             .is_err()
     );
-    store.observe_instance(first.id, first.attempt, ObservedState::Removed)?;
+    store.observe_instance(
+        first.id,
+        first.attempt,
+        ObservedState::Removed,
+        UnixMillis::now(),
+    )?;
     assert_eq!(
         store
             .create_instance(
@@ -935,8 +959,17 @@ fn test_a_worker_promises_more_vcpus_than_it_has_and_keeps_memory() -> Result {
     assert!(short(place(&mut store, "third", 128)?, Shortage::Cpu));
 
     // One that stopped for good gives its CPU and memory back.
-    store.request_operation(first.id, RequestId::new(), OperationKind::Stop)?;
-    store.end_attempt(&first, ObservedState::Stopped { outcome: None })?;
+    store.request_operation(
+        first.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
+    store.end_attempt(
+        &first,
+        ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
+    )?;
     place(&mut store, "third", 128)??;
     Ok(())
 }
@@ -1287,9 +1320,20 @@ fn test_preemption_retires_a_lower_replica_and_holds_its_worker() -> Result {
         victim.id,
         victim.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
-    store.request_operation(victim.id, RequestId::new(), OperationKind::Remove)?;
-    store.observe_instance(victim.id, victim.attempt, ObservedState::Removed)?;
+    store.request_operation(
+        victim.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
+    store.observe_instance(
+        victim.id,
+        victim.attempt,
+        ObservedState::Removed,
+        UnixMillis::now(),
+    )?;
     assert_eq!(create(&mut store)?.instance.worker, workers[0].node);
     Ok(())
 }
@@ -1314,6 +1358,7 @@ fn test_preemption_spares_a_replica_its_disruption_budget_keeps() -> Result {
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
 
     let (run, mut spec) = input("urgent")?;

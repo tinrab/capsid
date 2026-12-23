@@ -1,8 +1,7 @@
 use capsid_database::{Result, target::Target};
 use capsid_model::{
-    DesiredState, OperationKind, RequestId, WorkloadId,
+    RequestId, WorkloadId,
     access::Subject,
-    run,
     time::UnixMillis,
     workload::{Lifecycle, State, Workload},
 };
@@ -10,11 +9,9 @@ use rusqlite::Connection;
 
 use crate::{
     controller::{
-        ControllerStore, access, autoscale,
-        instances::{get_intent, update_intent},
-        job_groups, jobs,
+        ControllerStore, access, autoscale, job_groups, jobs,
         scripts::refuse_managed,
-        workloads::{Request, cleanup_request, created, find, update_workload},
+        workloads::{Request, find, stop_launch, update_workload},
     },
     named,
     receipts::{self, RequestKind},
@@ -28,7 +25,7 @@ impl ControllerStore {
         target: impl Into<Target<WorkloadId>>,
         id: RequestId,
         volumes: bool,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Workload> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -51,7 +48,7 @@ impl ControllerStore {
 
         let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         refuse_managed(&workload)?;
-        begin_removal(&tx, &mut workload, volumes, wall)?;
+        begin_removal(&tx, &mut workload, volumes, now)?;
         receipts::insert(
             &tx,
             self.scope,
@@ -61,12 +58,13 @@ impl ControllerStore {
                 target: target.to_string(),
                 workload: workload.id,
             },
+            now,
         )?;
         tx.commit()?;
         Ok(workload)
     }
 
-    pub fn finish_workload_removal(&mut self, id: WorkloadId, wall: UnixMillis) -> Result<()> {
+    pub fn finish_workload_removal(&mut self, id: WorkloadId, now: UnixMillis) -> Result<()> {
         let mut workload = find(&self.connection, id)?;
         if workload.state != Lifecycle::Deleting
             || workload
@@ -79,30 +77,29 @@ impl ControllerStore {
 
         // Before the workload goes, so that a failure here is tried again.
         if workload.remove_volumes {
-            self.remove_owned_volumes(id)?;
+            self.remove_owned_volumes(id, now)?;
         }
 
         let tx = self.connection.write()?;
-        jobs::removed(&tx, &workload)?;
+        jobs::removed(&tx, &workload, now)?;
         workload.state = Lifecycle::Removed;
-        update_workload(&tx, &workload, wall)?;
-        tx.commit()?;
-        Ok(())
+        update_workload(&tx, &workload, now)?;
+        tx.commit()
     }
 }
 
 // Stops the workload's replicas; the workload goes once they are gone.
 pub(crate) fn begin_removal(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     volumes: bool,
-    wall: UnixMillis,
+    now: UnixMillis,
 ) -> Result<()> {
-    job_groups::admit_member_removal(tx, workload.id)?;
+    job_groups::admit_member_removal(connection, workload.id, now)?;
     if workload.state == Lifecycle::Active {
-        access::remove_subject(tx, &Subject::Workload { id: workload.id })?;
-        jobs::deleting(tx, workload, wall)?;
-        autoscale::pause(tx, workload.id, "declaration removal")?;
+        access::remove_subject(connection, &Subject::Workload { id: workload.id })?;
+        jobs::deleting(connection, workload, now)?;
+        autoscale::pause(connection, workload.id, "declaration removal")?;
         workload.state = Lifecycle::Deleting;
         workload.remove_volumes = volumes;
         for replica in &mut workload.replicas {
@@ -115,7 +112,7 @@ pub(crate) fn begin_removal(
             }
         }
 
-        update_workload(tx, workload, wall)?;
+        update_workload(connection, workload, now)?;
     }
 
     for replica in &workload.replicas {
@@ -128,17 +125,7 @@ pub(crate) fn begin_removal(
             launches.push((rollout.previous.run_request, rollout.stop));
         }
         for (request, stop) in launches {
-            if let Some(instance) = created(tx, request)?
-                && instance.desired != DesiredState::Absent
-            {
-                cleanup_request(tx, instance.id, stop, OperationKind::Stop)?;
-            }
-            if let Some(mut intent) = get_intent(tx, request)?
-                && matches!(intent.state, run::State::Pending { .. })
-            {
-                intent.state = run::State::Cancelled;
-                update_intent(tx, &intent)?;
-            }
+            stop_launch(connection, request, stop, now)?;
         }
     }
     Ok(())

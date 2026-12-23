@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::retry::Backoff;
 use libp2p::{
     Multiaddr, PeerId, StreamProtocol, Swarm, core::transport, gossipsub::MessageId,
     swarm::ConnectionId,
@@ -31,19 +32,18 @@ use crate::{
     diagnostics::Counters,
     memory,
     relay::Budget,
-    traffic::Traffic,
+    traffic::{Rate, Traffic},
 };
 
-const RATE_WINDOW: Duration = Duration::from_secs(1);
+const FIRST_RETRY_DELAY: Duration = Duration::from_secs(1);
 
-const FIRST_RETRY: Duration = Duration::from_secs(1);
-
-const MAX_RETRY: Duration = Duration::from_secs(30);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 
 pub type Validator =
     Arc<dyn Fn(GossipMessage) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GossipMessage {
     pub source: PeerId,
 
@@ -72,6 +72,7 @@ pub enum Event {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Connection {
     pub peer: PeerId,
 
@@ -83,6 +84,7 @@ pub struct Connection {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RetryStatus {
     pub peer: PeerId,
 
@@ -90,6 +92,7 @@ pub struct RetryStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Status {
     pub peer: PeerId,
 
@@ -165,14 +168,7 @@ pub struct Incoming {
 }
 
 enum Command {
-    Open {
-        peer: PeerId,
-        protocol: StreamProtocol,
-        deadline: Instant,
-        permit: Permits,
-        class: StreamClass,
-        reply: oneshot::Sender<Result<Stream>>,
-    },
+    Open(PendingOpen),
     Subscribe {
         topic: String,
         reply: oneshot::Sender<Result<()>>,
@@ -191,12 +187,19 @@ enum Command {
 #[derive(Clone)]
 pub struct Handle {
     config: Arc<Validated>,
+
     commands: mpsc::Sender<Command>,
+
     priority: mpsc::Sender<Command>,
+
     status: watch::Receiver<Status>,
+
     events: broadcast::Sender<Event>,
+
     pools: Pools,
+
     cancelled: CancellationToken,
+
     failures: Arc<Counters>,
 }
 
@@ -269,22 +272,19 @@ impl Handle {
             StreamClass::Application | StreamClass::Bulk => self.pools.try_acquire(class)?,
         };
         let (reply, response) = oneshot::channel();
-        let command = Command::Open {
+        let command = Command::Open(PendingOpen {
             peer,
             protocol,
             deadline,
             permit,
             class,
             reply,
-        };
+        });
         match class {
             StreamClass::Application => queue(&self.commands, command)?,
             StreamClass::Bulk | StreamClass::Priority => queue(&self.priority, command)?,
         }
-        time::timeout_at(deadline, response)
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|_| Error::Closed)?
+        time::timeout_at(deadline, response).await??
     }
 
     pub async fn request(&self, peer: PeerId, protocol: &str, bytes: &[u8]) -> Result<Vec<u8>> {
@@ -320,7 +320,7 @@ impl Handle {
                 reply,
             },
         )?;
-        response.await.map_err(|_| Error::Closed)?
+        response.await?
     }
 
     pub async fn publish(&self, topic: &str, bytes: Vec<u8>) -> Result<()> {
@@ -343,13 +343,13 @@ impl Handle {
                 reply,
             },
         )?;
-        response.await.map_err(|_| Error::Closed)?
+        response.await?
     }
 
     pub async fn revoke(&self, peer: PeerId) -> Result<()> {
         let (reply, response) = oneshot::channel();
         queue(&self.priority, Command::Revoke { peer, reply })?;
-        response.await.map_err(|_| Error::Closed)?
+        response.await?
     }
 }
 
@@ -362,7 +362,9 @@ fn queue(sender: &mpsc::Sender<Command>, command: Command) -> Result<()> {
 
 pub struct Runtime {
     handle: Handle,
+
     incoming: Option<mpsc::Receiver<Incoming>>,
+
     task: Option<JoinHandle<Result<()>>>,
 }
 
@@ -486,104 +488,105 @@ impl Drop for Runtime {
     }
 }
 
-struct Rate {
-    since: Instant,
-    count: u32,
-}
-
-impl Rate {
-    fn accept(&mut self, maximum: u32) -> bool {
-        if self.since.elapsed() >= RATE_WINDOW {
-            self.since = Instant::now();
-            self.count = 0;
-        }
-
-        if self.count >= maximum {
-            return false;
-        }
-
-        self.count += 1;
-        true
-    }
-}
-
-impl Default for Rate {
-    fn default() -> Self {
-        Self {
-            since: Instant::now(),
-            count: 0,
-        }
-    }
-}
-
 struct Retry {
     next: Instant,
-    delay: Duration,
+
+    backoff: Backoff,
 }
 
 impl Default for Retry {
     fn default() -> Self {
         Self {
             next: Instant::now(),
-            delay: FIRST_RETRY,
+            backoff: Backoff::new(FIRST_RETRY_DELAY, MAX_RETRY_DELAY),
         }
     }
 }
 
 impl Retry {
     fn failed(&mut self) {
-        self.next = Instant::now() + self.delay;
-        self.delay = (self.delay * 2).min(MAX_RETRY);
+        self.next = Instant::now() + self.backoff.next();
     }
 }
 
 struct RelayListener {
     id: Option<transport::ListenerId>,
+
     retry: Retry,
 }
 
 struct Validation {
     message: GossipMessage,
+
     id: MessageId,
+
     via: PeerId,
+
     accepted: bool,
 }
 
 struct Driver {
     validated: Arc<Validated>,
+
     swarm: Swarm<Behaviour>,
+
     commands: mpsc::Receiver<Command>,
+
     priority: mpsc::Receiver<Command>,
+
     incoming_tx: mpsc::Sender<Incoming>,
+
     status: watch::Sender<Status>,
+
     events: broadcast::Sender<Event>,
+
     pools: Pools,
+
     traffic: Arc<Traffic>,
+
     relay_budget: Option<Arc<Budget>>,
+
     cancelled: CancellationToken,
+
     failures: Arc<Counters>,
+
     validator: Option<Validator>,
+
     opens: JoinSet<()>,
+
     validations: JoinSet<Validation>,
+
     connections: BTreeMap<ConnectionId, Connection>,
+
     retries: BTreeMap<PeerId, Retry>,
+
     relay_listeners: BTreeMap<Multiaddr, RelayListener>,
+
     pending_opens: VecDeque<PendingOpen>,
+
     unverified_streams: VecDeque<UnverifiedStream>,
+
     rates: BTreeMap<PeerId, Rate>,
+
     local_rate: Rate,
 }
 
 struct UnverifiedStream {
     incoming: behaviour::streams::Incoming,
+
     deadline: Instant,
 }
 
 struct PendingOpen {
     peer: PeerId,
+
     protocol: StreamProtocol,
+
     deadline: Instant,
+
     permit: Permits,
+
     class: StreamClass,
+
     reply: oneshot::Sender<Result<Stream>>,
 }

@@ -7,11 +7,11 @@ use crate::{
     testing::{Cluster, MAIN, Result, TIMING, items},
 };
 
-const STALE_WRITE: Duration = Duration::from_secs(2);
+const STALE_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
-const LAGGING_READ: Duration = Duration::from_millis(500);
+const LAGGING_READ_TIMEOUT: Duration = Duration::from_millis(500);
 
-const CAUGHT_UP_READ: Duration = Duration::from_secs(10);
+const CAUGHT_UP_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_three_members_replicate_and_survive_leader_loss() -> Result {
@@ -82,12 +82,12 @@ async fn test_a_lagging_follower_reads_after_the_leaders_latest_change() -> Resu
 
     cluster.lag(follower, true);
     cluster.insert(leader, &items(1..2)).await?;
-    let waited = time::timeout(LAGGING_READ, read_index(&raft, &transport)).await;
+    let waited = time::timeout(LAGGING_READ_TIMEOUT, read_index(&raft, &transport)).await;
     assert!(waited.is_err(), "a lagging follower answered a read index");
     assert_eq!(cluster.names(MAIN, follower), items(0..1));
 
     cluster.lag(follower, false);
-    time::timeout(CAUGHT_UP_READ, read_index(&raft, &transport)).await??;
+    time::timeout(CAUGHT_UP_READ_TIMEOUT, read_index(&raft, &transport)).await??;
     assert_eq!(cluster.names(MAIN, follower), items(0..2));
     Ok(())
 }
@@ -100,7 +100,7 @@ async fn test_a_partitioned_leader_cannot_commit_and_rejoins_without_its_stale_w
     cluster.insert(old, &items(0..2)).await?;
     cluster.isolate(old, true);
     let command = cluster.changeset(MAIN, old, "INSERT INTO items(name) VALUES('stale')")?;
-    let stale = time::timeout(STALE_WRITE, propose(&cluster.raft(old)?, command)).await;
+    let stale = time::timeout(STALE_WRITE_TIMEOUT, propose(&cluster.raft(old)?, command)).await;
     assert!(!matches!(stale, Ok(Ok(_))), "an isolated leader committed");
 
     let majority: Vec<_> = (1..=3).filter(|id| *id != old).collect();

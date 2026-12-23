@@ -5,7 +5,7 @@ use std::{
 
 use capsid_cluster_protocol::sessions::Node;
 use capsid_cluster_registry::{Registry, placement::worker_inventory};
-use capsid_core::Category;
+use capsid_core::is_default;
 use capsid_error::Result;
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
@@ -39,7 +39,7 @@ pub(crate) struct Order {
     pub refused: Option<String>,
 
     // Gives the address up, and lets its connections end.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub leave: bool,
 
     // The edge that gets the packets of connections this one doesn't know.
@@ -76,7 +76,7 @@ impl Credential {
 
         match store.bgp_password(keyring, address.id) {
             Ok(password) => Ok(password.map_or(Self::None, Self::Password)),
-            Err(error) if error.category() == Category::Busy => Ok(Self::Sealed),
+            Err(error) if error.is_busy() => Ok(Self::Sealed),
             Err(error) => Err(error.into()),
         }
     }
@@ -86,6 +86,7 @@ impl Credential {
 #[derive(Default)]
 pub struct Reported {
     nodes: Vec<Node>,
+
     controllers: BTreeSet<NodeId>,
 }
 
@@ -109,7 +110,9 @@ impl Reported {
 // say of them.
 pub struct AddressView<'a> {
     addresses: Vec<SharedAddress>,
+
     edges: Vec<Edge<'a>>,
+
     draining: BTreeSet<NodeId>,
 }
 

@@ -15,7 +15,7 @@ use capsid_error::{self as error, Error};
 use capsid_host::{StateRoot, find_executable, systemd::Units};
 use capsid_model::{
     ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId,
-    RuntimeMode,
+    RuntimeMode, Valid,
     cluster::{Role, WorkerSession},
     execution::Delivery,
     time::UnixMillis,
@@ -25,10 +25,13 @@ use capsid_model::{
 use capsid_placement::node::Capability;
 use capsid_protocol::{ContentDigest, copy};
 use capsid_runtime::{
-    Channel, Drivers, Firecracker,
-    firecracker::{Guest, GuestBundle},
+    Channel, Drivers,
+    firecracker::{Firecracker, Guest, GuestBundle},
 };
-use capsid_store::{ControllerStore, testing::new_instance};
+use capsid_store::{
+    ControllerStore,
+    testing::{accept_execution, new_instance},
+};
 use capsid_worker::{Host, WorkerConfig};
 use tokio::{io::duplex, runtime};
 use tokio_util::io::SyncIoBridge;
@@ -41,15 +44,18 @@ use crate::enrolled::Enrolled;
 
 struct Owned {
     root: StateRoot,
+
     processes: Vec<ProcessIdentity>,
+
     checks: Vec<&'static str>,
+
     success: bool,
 }
 
 impl Owned {
     fn record(&mut self, worker: &StateRoot, id: AttemptId) -> Result<Snapshot> {
-        let snapshot: Snapshot = capsid_host::read_json(&worker.attempt(id).status())?;
-        self.processes.push(snapshot.supervisor.clone());
+        let snapshot = Snapshot::load(worker, id)?.ok_or("no snapshot")?;
+        self.processes.push(snapshot.supervisor.process.clone());
         if let ProcessState::Running { process } = &snapshot.runtime {
             self.processes.push(process.clone());
         }
@@ -70,7 +76,7 @@ impl Drop for Owned {
                 if let Ok(snapshot) =
                     capsid_host::read_json::<Snapshot>(&entry.path().join("status.json"))
                 {
-                    self.processes.push(snapshot.supervisor);
+                    self.processes.push(snapshot.supervisor.process);
                     if let ProcessState::Running { process } = snapshot.runtime {
                         self.processes.push(process);
                     }
@@ -133,7 +139,7 @@ fn sync(
             journal.get_execution_receipt()?.as_ref(),
         )? {
             delivery.command = command;
-            journal.accept_execution(delivery)?;
+            accept_execution(journal, delivery)?;
             continue;
         }
         let observations = journal.list_execution_observations()?;
@@ -141,7 +147,11 @@ fn sync(
             return Ok(());
         }
         for observation in observations {
-            source.worker_observation(delivery.session.node, &observation)?;
+            source.worker_observation(
+                delivery.session.node,
+                &observation,
+                UnixMillis::from_ms(1),
+            )?;
             journal.acknowledge_execution(
                 observation.instance.id,
                 observation.instance.attempt,
@@ -189,14 +199,13 @@ fn begin(
     // This fixture drives the unfinished source adapter through the internal API.
     // Production agents continue omitting this capability.
     report.capabilities.insert(Capability::Management);
-    let request = protocol::Request {
+    let request = Valid::create(protocol::Request {
         instance: parent.id,
         expected_attempt: parent.attempt,
-        request: RequestId::new(),
+        request_id: RequestId::new(),
         action,
-        now: UnixMillis::now(),
-    };
-    let lease = source.begin_management(&request, &report)?;
+    })?;
+    let lease = source.begin_management(&request, &report, UnixMillis::now())?;
     sync(source, journal, delivery)?;
     Ok(lease.intent)
 }
@@ -291,11 +300,16 @@ fn stop_and_settle(
     instance: InstanceId,
     attempt: AttemptId,
 ) -> Result {
-    source.request_operation(instance, RequestId::new(), OperationKind::Stop)?;
+    source.request_operation(
+        instance,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     sync(source, journal, delivery)?;
     wait(|| {
         journal
-            .get(attempt)
+            .get_attempt(attempt)
             .is_ok_and(|proof| proof.is_some_and(|proof| proof.cleanup != CleanupState::Pending))
     })?;
     sync(source, journal, delivery)
@@ -316,7 +330,7 @@ fn download(
     let request = copy::Request {
         version: 1,
         attempt_id: intent.id,
-        request_id: intent.request,
+        request_id: intent.request_id,
         action,
     };
     let session = runtime.management().acquire(intent.id, request, cancel)?;
@@ -379,12 +393,11 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         },
         command,
     };
-    journal.accept_execution(&delivery)?;
+    accept_execution(&mut journal, &delivery)?;
     let mut runtime = start_runtime(&worker_root, &drivers)?;
     wait(|| running(&journal, parent.id))?;
     owned.record(&worker_root, parent.attempt)?;
-    let app_config: SupervisorConfig =
-        capsid_host::read_json(&worker_root.attempt(parent.attempt).supervisor())?;
+    let app_config = SupervisorConfig::load(&worker_root, parent.attempt)?;
     let app_socket = Channel::of(&worker_root, &app_config.launch());
     // A spawned shell is running before it necessarily writes its first file.
     let first = exec_until_exited(
@@ -436,7 +449,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let request = copy::Request {
         version: 1,
         attempt_id: intent.id,
-        request_id: intent.request,
+        request_id: intent.request_id,
         action,
     };
     let cancel = CancellationToken::new();
@@ -445,17 +458,18 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         .acquire(intent.id, request.clone(), cancel.clone())?;
     let channel = session.ready()?;
     owned.record(&worker_root, intent.id)?;
-    assert!(matches!(
-        channel.request(
-            intent.id,
-            "forbidden",
-            capsid_protocol::GuestAction::Exec {
-                argv: vec!["/bin/echo".into(), "forbidden".into()],
-                overrides: Default::default()
-            }
-        )?,
-        capsid_protocol::GuestResult::Error { .. }
-    ));
+    assert!(
+        channel
+            .request(
+                intent.id,
+                "forbidden",
+                capsid_protocol::GuestAction::Exec {
+                    argv: vec!["/bin/echo".into(), "forbidden".into()],
+                    overrides: Default::default()
+                }
+            )
+            .is_err()
+    );
     owned
         .checked("authorized_worker_helper_boots_with_current_assets_and_rejects_application_exec");
     let async_runtime = runtime::Builder::new_multi_thread().enable_all().build()?;
@@ -486,7 +500,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         "success preceded controller acknowledgement"
     );
     assert!(matches!(
-        source.request_operation(parent.id, RequestId::new(), OperationKind::Start),
+        source.request_operation(parent.id, RequestId::new(), OperationKind::Start, UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
     assert_eq!(source.find_instance("managed")?.attempt, stopped.attempt);
@@ -505,13 +519,17 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         "staged_upload_waits_for_actual_termination_and_exact_controller_ack_before_success",
     );
 
-    source.request_operation(parent.id, RequestId::new(), OperationKind::Start)?;
+    source.request_operation(
+        parent.id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     sync(&mut source, &mut journal, &mut delivery)?;
     let restarted = source.find_instance("managed")?;
     wait(|| running(&journal, parent.id))?;
     owned.record(&worker_root, restarted.attempt)?;
-    let config: SupervisorConfig =
-        capsid_host::read_json(&worker_root.attempt(restarted.attempt).supervisor())?;
+    let config = SupervisorConfig::load(&worker_root, restarted.attempt)?;
     let socket = Channel::of(&worker_root, &config.launch());
     let result = exec_until_exited(
         &socket,

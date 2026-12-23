@@ -1,15 +1,15 @@
 use std::{io::Write as _, process::ExitCode, sync::Arc, time::Duration};
 
 use capsid_client::{Client, forward::Forwarder};
-use capsid_error::{Error, Result};
-use http_body_util::{BodyExt as _, Either, Full, Limited};
+use capsid_core::units::{MIB, bytes_usize};
+use capsid_error::Result;
+use capsid_host::net::{self, hop::Switch};
+use http_body_util::{Either, Full};
 use hyper::{
-    Request, Response, StatusCode,
+    Request, Response,
     body::{Bytes, Incoming},
-    header::UPGRADE,
     server::conn::http1,
     service::service_fn,
-    upgrade,
 };
 use hyper_util::rt::TokioIo;
 use tokio::{
@@ -20,9 +20,9 @@ use tokio::{
 
 use crate::output;
 
-const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+const MAX_REQUEST_BYTES: usize = bytes_usize(8 * MIB);
 
-const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 // Serves the selected daemon's API on a socket that only this user can reach,
 // until standard input ends, so that an SDK needs no TLS, SSH, or contexts of
@@ -41,7 +41,7 @@ pub(crate) async fn run(client: Client) -> Result<ExitCode> {
                 Ok((stream, _)) => {
                     tokio::spawn(connection(stream, Arc::clone(&forwarder)));
                 }
-                Err(_) => time::sleep(ACCEPT_PAUSE).await,
+                Err(_) => time::sleep(ACCEPT_RETRY_DELAY).await,
             }
         }
     };
@@ -72,13 +72,12 @@ async fn connection(stream: UnixStream, forwarder: Arc<Forwarder>) {
 }
 
 async fn answer(
-    request: Request<Incoming>,
+    mut request: Request<Incoming>,
     forwarder: &Forwarder,
 ) -> Response<Either<Incoming, Full<Bytes>>> {
-    let answered = if request.headers().contains_key(UPGRADE) {
-        upgrade(request, forwarder).await
-    } else {
-        pass(request, forwarder).await
+    let answered = match Switch::take(&mut request) {
+        Some(switch) => upgrade(request, switch, forwarder).await,
+        None => pass(request, forwarder).await,
     };
     match answered {
         Ok(response) => response.map(Either::Left),
@@ -93,33 +92,27 @@ async fn answer(
 
 async fn pass(request: Request<Incoming>, forwarder: &Forwarder) -> Result<Response<Incoming>> {
     let (parts, body) = request.into_parts();
-    let bytes = Limited::new(body, MAX_REQUEST_BYTES)
-        .collect()
-        .await
-        .map_err(|error| Error::invalid("request body exceeds its size limit").with_source(error))?
-        .to_bytes();
+    let bytes = net::read_body(body, MAX_REQUEST_BYTES, "a request body").await?;
     Ok(forwarder.forward(Request::from_parts(parts, bytes)).await?)
 }
 
 // Passes an upgrade on, and once the daemon switches protocols, joins the
 // caller's connection to the daemon's.
 async fn upgrade(
-    mut request: Request<Incoming>,
+    request: Request<Incoming>,
+    switch: Switch,
     forwarder: &Forwarder,
 ) -> Result<Response<Incoming>> {
-    let caller = upgrade::on(&mut request);
     let (parts, _) = request.into_parts();
-    let mut response = forwarder
-        .upgrade(&Request::from_parts(parts, Bytes::new()))
+    let (response, switched) = forwarder
+        .upgrade(&Request::from_parts(parts, Bytes::new()), switch)
         .await?;
-    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
-        let daemon = upgrade::on(&mut response);
+    if let Some(switched) = switched {
         tokio::spawn(async move {
-            if let (Ok(caller), Ok(daemon)) = (caller.await, daemon.await) {
-                // Either side may leave at any time.
-                let _ =
-                    io::copy_bidirectional(&mut TokioIo::new(caller), &mut TokioIo::new(daemon))
-                        .await;
+            if let Ok((mut caller, mut daemon)) = switched.streams().await {
+                // An exec session may sit idle as long as its program does,
+                // and either side may leave at any time.
+                let _ = net::copy(&mut caller, &mut daemon).await;
             }
         });
     }

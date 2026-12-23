@@ -1,6 +1,9 @@
 use std::{collections::BTreeMap, fmt};
 
-use capsid_core::{Category, encoding, len_u64};
+use capsid_core::{
+    Category, encoding, is_default, len_u64,
+    units::{KIB, bytes_usize},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -8,16 +11,18 @@ use crate::{
     claim,
     identity::Delivery,
     lifecycle::{Phase, SidecarStatus},
-    secrets, session, volume, workspace,
+    secrets, session,
+    time::UnixMillis,
+    volume, workspace,
 };
 
-pub const MAX_EXEC_OUTPUT: usize = 4096;
+pub const MAX_EXEC_OUTPUT: usize = bytes_usize(4 * KIB);
 
-pub const MAX_LOG_CHUNK: usize = 4096;
+pub const MAX_LOG_CHUNK: usize = bytes_usize(4 * KIB);
 
-pub const MAX_RESULT_CHUNK: usize = 32 * 1024;
+pub const MAX_RESULT_CHUNK: usize = bytes_usize(32 * KIB);
 
-pub const LOG_RETENTION_BYTES: usize = 64 * 1024;
+pub const LOG_RETENTION_BYTES: usize = bytes_usize(64 * KIB);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -143,11 +148,11 @@ pub enum GuestAction {
     },
 
     // Tells the programs that the host will stop the sandbox once one of them
-    // answers, or at `deadline_ms`.
+    // answers, or at `deadline_at`.
     Stopping {
         reason: String,
 
-        deadline_ms: u64,
+        deadline_at: UnixMillis,
     },
 
     AckExit,
@@ -214,7 +219,7 @@ pub enum GuestState {
         sidecars: Vec<SidecarStatus>,
 
         // The application is set up and waits for `GuestAction::Continue`.
-        #[serde(default, skip_serializing_if = "capsid_core::is_default")]
+        #[serde(default, skip_serializing_if = "is_default")]
         set_up: bool,
     },
 
@@ -315,7 +320,7 @@ pub enum GuestResult {
     Logs {
         offset: u64,
 
-        next_offset: u64,
+        next: u64,
 
         truncated: bool,
 
@@ -381,11 +386,11 @@ impl GuestResult {
             }
             Self::Logs {
                 offset,
-                next_offset,
+                next,
                 bytes,
                 ..
             } if bytes.len() > MAX_LOG_CHUNK
-                || offset.checked_add(len_u64(bytes.len())) != Some(*next_offset) =>
+                || offset.checked_add(len_u64(bytes.len())) != Some(*next) =>
             {
                 Err(Error::invalid("invalid guest log bounds"))
             }
@@ -447,7 +452,7 @@ mod tests {
 
     #[test]
     fn test_output_validation_rejects_overflow_inconsistent_offsets_and_excessive_buffers() {
-        for (offset, next_offset, bytes) in [
+        for (offset, next, bytes) in [
             (u64::MAX, 0, vec![1]),
             (0, 2, vec![1]),
             (0, len_u64(MAX_LOG_CHUNK + 1), vec![1; MAX_LOG_CHUNK + 1]),
@@ -455,7 +460,7 @@ mod tests {
             assert!(
                 GuestResult::Logs {
                     offset,
-                    next_offset,
+                    next,
                     bytes,
                     truncated: false
                 }
@@ -478,7 +483,7 @@ mod tests {
         assert!(
             GuestResult::Logs {
                 offset: 8,
-                next_offset: 9,
+                next: 9,
                 bytes: vec![1],
                 truncated: true
             }

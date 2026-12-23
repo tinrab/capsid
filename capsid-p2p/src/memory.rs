@@ -1,11 +1,17 @@
-use capsid_core::{len_u64, units::MIB};
+use capsid_core::{
+    len_u64,
+    units::{KIB, MIB, bytes_usize},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{Config, MEMORY_RESERVATION_VERSION, Result, local::MAX_LOCAL_FRAME_BYTES};
 
 pub(crate) const INTERNAL_STREAMS: usize = 16;
-pub(crate) const STREAM_WINDOW_BYTES: usize = 256 * 1024;
-pub(crate) const GOSSIP_CONTROL_BYTES: usize = 16 * 1024;
+
+pub(crate) const STREAM_WINDOW_BYTES: usize = bytes_usize(256 * KIB);
+
+pub(crate) const GOSSIP_CONTROL_BYTES: usize = bytes_usize(16 * KIB);
+
 const RUNTIME_MIB: u64 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

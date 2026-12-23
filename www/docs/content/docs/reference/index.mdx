@@ -15,7 +15,7 @@ To learn how to do something, start with the [guides](/docs/guides).
 | [Route](/docs/reference/route)                   | Routes, API keys, and edges, and what clients get back            |
 | [Shared addresses](/docs/reference/edge-address) | The file for `capsid cluster address put`                         |
 | [Script](/docs/reference/script)                 | `script.toml`, handlers, and the JavaScript APIs                  |
-| [Kinds](/docs/reference/kinds)                   | The files for `capsid kind deploy` and `capsid object apply`      |
+| [Kinds](/docs/reference/kinds)                   | The files for `capsid kind deploy` and `capsid object put`        |
 | [Egress policy](/docs/reference/egress-policy)   | The files for `capsid egress put`                                 |
 | [capsid.toml](/docs/reference/dev-file)          | A repository's environment, its lock, and `capsid dev`            |
 | [Profiles](/docs/reference/profiles)             | Quotas, ceilings, policies, and budgets of a project              |
@@ -31,6 +31,21 @@ To learn how to do something, start with the [guides](/docs/guides).
 
 For commands, run `capsid COMMAND --help`.
 
+## Commands
+
+These options mean the same on every command that has them.
+
+| Option               | Meaning                                                                                       |
+| -------------------- | --------------------------------------------------------------------------------------------- |
+| `--json`             | Prints the record as JSON; without it, a command that changes something prints its name or ID |
+| `-d`, `--detach`     | Returns at once; without it, the command waits for what it starts                             |
+| `--timeout DURATION` | How long to wait, such as `10m`; what the command started goes on when the time is over       |
+| `--yes`              | Confirms that a command may delete data that can't be brought back                            |
+| `--request-id ID`    | Runs the same change again without doing it twice                                             |
+
+A command that needs `--yes` fails with `invalid_input` without it, and changes nothing.
+`hook put` is the exception for `--timeout`: there it says how long the hook may take to answer.
+
 ## Limits
 
 `capsid limits` prints how many workloads, replicas, pool members, function sandboxes, and connections your cluster takes.
@@ -41,8 +56,9 @@ Stopped ones don't count, but they keep their disk until you remove them.
 
 ## Request IDs
 
-Commands that change something print a request ID.
-If you don't know whether a command worked, because the connection dropped for example, run it again with `--request-id ID`.
+Commands that start or stop something, such as `run`, `deploy`, and `volume create`, print a request ID.
+Commands that only write or remove a record, such as `profile put`, print none, and you can run them again as they are.
+If a command printed one and you don't know whether it worked, because the connection dropped for example, run it again with `--request-id ID`.
 You get the first result back, and nothing happens twice.
 
 Capsid remembers a request ID for 24 hours.

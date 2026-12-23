@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS instances (
     project TEXT NOT NULL,
     name TEXT,
     creation_request TEXT UNIQUE NOT NULL,
-    worker TEXT NOT NULL,
+    node TEXT NOT NULL,
     attempt TEXT NOT NULL,
     image TEXT NOT NULL,
     state TEXT NOT NULL,
@@ -15,14 +15,11 @@ CREATE TABLE IF NOT EXISTS instances (
     removed_at INTEGER,
     UNIQUE(project, name)
 );
-CREATE INDEX IF NOT EXISTS instances_live ON instances(worker, state) WHERE state <> 'removed';
 CREATE INDEX IF NOT EXISTS instances_ended ON instances(state)
     WHERE state IN ('stopped', 'failed', 'unknown');
-CREATE INDEX IF NOT EXISTS instances_image ON instances(worker, image);
+CREATE INDEX IF NOT EXISTS instances_image ON instances(node, image);
 CREATE INDEX IF NOT EXISTS instances_removed ON instances(removed_at) WHERE removed_at IS NOT NULL;
-CREATE INDEX IF NOT EXISTS instances_project ON instances(project);
-CREATE INDEX IF NOT EXISTS instances_attempt ON instances(attempt);
-CREATE INDEX IF NOT EXISTS instances_worker ON instances(worker, state);
+CREATE INDEX IF NOT EXISTS instances_node ON instances(node, state);
 CREATE TABLE IF NOT EXISTS operations (
     id TEXT PRIMARY KEY,
     request TEXT UNIQUE NOT NULL,
@@ -37,12 +34,12 @@ CREATE TABLE IF NOT EXISTS requests (
     kind TEXT NOT NULL,
     request TEXT NOT NULL,
     project TEXT NOT NULL,
-    created INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
     record TEXT NOT NULL,
     PRIMARY KEY(kind, request)
 );
-CREATE INDEX IF NOT EXISTS requests_created ON requests(created);
-CREATE INDEX IF NOT EXISTS requests_project ON requests(kind, project, created);
+CREATE INDEX IF NOT EXISTS requests_created_at ON requests(created_at);
+CREATE INDEX IF NOT EXISTS requests_project ON requests(kind, project, created_at);
 CREATE TABLE IF NOT EXISTS run_intents (
     request TEXT PRIMARY KEY,
     project TEXT NOT NULL,
@@ -52,7 +49,6 @@ CREATE TABLE IF NOT EXISTS run_intents (
     UNIQUE(project, name)
 );
 CREATE INDEX IF NOT EXISTS run_intents_removed ON run_intents(removed_at) WHERE removed_at IS NOT NULL;
-CREATE INDEX IF NOT EXISTS run_intents_project ON run_intents(project);
 CREATE TABLE IF NOT EXISTS copy_requests (
     request TEXT PRIMARY KEY,
     instance TEXT NOT NULL REFERENCES instances(id),
@@ -69,7 +65,7 @@ CREATE TABLE IF NOT EXISTS volumes (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
     name TEXT,
-    worker TEXT NOT NULL,
+    node TEXT NOT NULL,
     state TEXT NOT NULL,
     record TEXT NOT NULL,
     removed_at INTEGER,
@@ -78,8 +74,7 @@ CREATE TABLE IF NOT EXISTS volumes (
     UNIQUE(project, name)
 );
 CREATE INDEX IF NOT EXISTS volumes_removed ON volumes(removed_at) WHERE removed_at IS NOT NULL;
-CREATE INDEX IF NOT EXISTS volumes_project ON volumes(project);
-CREATE INDEX IF NOT EXISTS volumes_worker ON volumes(worker, state);
+CREATE INDEX IF NOT EXISTS volumes_node ON volumes(node, state);
 CREATE TABLE IF NOT EXISTS volume_backups (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
@@ -90,7 +85,6 @@ CREATE TABLE IF NOT EXISTS volume_backups (
     key TEXT,
     UNIQUE(project, name)
 );
-CREATE INDEX IF NOT EXISTS volume_backups_project ON volume_backups(project);
 CREATE INDEX IF NOT EXISTS volume_backups_volume ON volume_backups(volume, state);
 -- `position` orders the logs in both tables, and `bytes` is what a log takes
 -- from what its project may keep.
@@ -114,7 +108,6 @@ CREATE TABLE IF NOT EXISTS workloads (
     UNIQUE(project, name)
 );
 CREATE INDEX IF NOT EXISTS workloads_removed ON workloads(removed_at) WHERE removed_at IS NOT NULL;
-CREATE INDEX IF NOT EXISTS workloads_project ON workloads(project);
 CREATE TABLE IF NOT EXISTS workload_replicas (
     id TEXT PRIMARY KEY,
     workload TEXT NOT NULL REFERENCES workloads(id),
@@ -164,7 +157,6 @@ CREATE TABLE IF NOT EXISTS private_networks (
     UNIQUE(project, name)
 );
 CREATE INDEX IF NOT EXISTS private_networks_removed ON private_networks(removed_at) WHERE removed_at IS NOT NULL;
-CREATE INDEX IF NOT EXISTS private_networks_project ON private_networks(project);
 CREATE TABLE IF NOT EXISTS execution_channels (node TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS execution_assignments (
     instance TEXT PRIMARY KEY,
@@ -210,12 +202,10 @@ CREATE TABLE IF NOT EXISTS checkpoints (
     UNIQUE(project, name)
 );
 CREATE INDEX IF NOT EXISTS checkpoints_removed ON checkpoints(removed_at) WHERE removed_at IS NOT NULL;
-CREATE INDEX IF NOT EXISTS checkpoints_project ON checkpoints(project);
 CREATE INDEX IF NOT EXISTS checkpoints_instance ON checkpoints(instance, state);
 CREATE INDEX IF NOT EXISTS checkpoints_state ON checkpoints(state);
 CREATE TABLE IF NOT EXISTS relocations (
     id TEXT PRIMARY KEY,
-    request TEXT UNIQUE NOT NULL,
     instance TEXT NOT NULL REFERENCES instances(id),
     state TEXT NOT NULL,
     record TEXT NOT NULL
@@ -230,7 +220,6 @@ CREATE TABLE IF NOT EXISTS sandbox_pools (
     UNIQUE(project, name)
 );
 CREATE INDEX IF NOT EXISTS sandbox_pools_removed ON sandbox_pools(removed_at) WHERE removed_at IS NOT NULL;
-CREATE INDEX IF NOT EXISTS sandbox_pools_project ON sandbox_pools(project);
 CREATE TABLE IF NOT EXISTS durable_classes (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
@@ -241,7 +230,6 @@ CREATE TABLE IF NOT EXISTS durable_classes (
     UNIQUE(project, name)
 );
 CREATE INDEX IF NOT EXISTS durable_classes_removed ON durable_classes(removed_at) WHERE removed_at IS NOT NULL;
-CREATE INDEX IF NOT EXISTS durable_classes_project ON durable_classes(project);
 CREATE TABLE IF NOT EXISTS durables (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
@@ -257,10 +245,10 @@ CREATE INDEX IF NOT EXISTS durables_project ON durables(project);
 CREATE INDEX IF NOT EXISTS durables_state ON durables(state);
 CREATE TABLE IF NOT EXISTS durable_shards (
     class TEXT NOT NULL REFERENCES durable_classes(id),
-    idx INTEGER NOT NULL,
+    number INTEGER NOT NULL,
     generation INTEGER NOT NULL,
     record TEXT NOT NULL,
-    PRIMARY KEY (class, idx)
+    PRIMARY KEY(class, number)
 );
 CREATE TABLE IF NOT EXISTS scripts (
     id TEXT PRIMARY KEY,
@@ -272,7 +260,6 @@ CREATE TABLE IF NOT EXISTS scripts (
     UNIQUE(project, name)
 );
 CREATE INDEX IF NOT EXISTS scripts_removed ON scripts(removed_at) WHERE removed_at IS NOT NULL;
-CREATE INDEX IF NOT EXISTS scripts_project ON scripts(project);
 CREATE TABLE IF NOT EXISTS script_versions (
     script TEXT NOT NULL REFERENCES scripts(id),
     id TEXT NOT NULL,
@@ -280,7 +267,7 @@ CREATE TABLE IF NOT EXISTS script_versions (
     state TEXT NOT NULL,
     record TEXT NOT NULL,
     modules TEXT NOT NULL,
-    PRIMARY KEY (script, id),
+    PRIMARY KEY(script, id),
     UNIQUE(script, number)
 );
 CREATE TABLE IF NOT EXISTS pool_members (
@@ -288,14 +275,14 @@ CREATE TABLE IF NOT EXISTS pool_members (
     pool TEXT NOT NULL REFERENCES sandbox_pools(id),
     record TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS pool_members_owner ON pool_members(pool);
+CREATE INDEX IF NOT EXISTS pool_members_pool ON pool_members(pool);
 CREATE TABLE IF NOT EXISTS pool_claims (
     request TEXT PRIMARY KEY,
     id TEXT UNIQUE NOT NULL,
     pool TEXT NOT NULL REFERENCES sandbox_pools(id),
     record TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS pool_claims_owner ON pool_claims(pool);
+CREATE INDEX IF NOT EXISTS pool_claims_pool ON pool_claims(pool);
 CREATE TABLE IF NOT EXISTS functions (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
@@ -319,7 +306,7 @@ CREATE TABLE IF NOT EXISTS function_runners (
     state TEXT NOT NULL,
     record TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS function_runners_owner ON function_runners(function, state);
+CREATE INDEX IF NOT EXISTS function_runners_function ON function_runners(function, state);
 -- A call outlives its function until its result expires.
 CREATE TABLE IF NOT EXISTS function_calls (
     id TEXT PRIMARY KEY,
@@ -334,7 +321,7 @@ CREATE TABLE IF NOT EXISTS function_calls (
     batch INTEGER NOT NULL,
     state TEXT NOT NULL,
     -- When a queued call may start, or a finished or expired one goes.
-    due INTEGER NOT NULL,
+    due_at INTEGER NOT NULL,
     -- The attempt that runs it.
     runner TEXT,
     -- The files that hold its input and its result.
@@ -345,12 +332,12 @@ CREATE TABLE IF NOT EXISTS function_calls (
 CREATE INDEX IF NOT EXISTS function_calls_queue ON function_calls(function, state, revision, parameters, batch, position);
 CREATE INDEX IF NOT EXISTS function_calls_position ON function_calls(position);
 CREATE INDEX IF NOT EXISTS function_calls_project ON function_calls(project, state);
-CREATE INDEX IF NOT EXISTS function_calls_due ON function_calls(state, due);
+CREATE INDEX IF NOT EXISTS function_calls_due_at ON function_calls(state, due_at);
 CREATE INDEX IF NOT EXISTS function_calls_runner ON function_calls(runner) WHERE runner IS NOT NULL;
 -- What a call recorded so that a re-run skips it: steps' results, sleeps, and
 -- waits for messages, by kind and name. They go with the call's record.
 CREATE TABLE IF NOT EXISTS function_call_steps (
-    call TEXT NOT NULL,
+    call TEXT NOT NULL REFERENCES function_calls(id),
     kind TEXT NOT NULL,
     name TEXT NOT NULL,
     -- The files that hold its value.
@@ -360,7 +347,7 @@ CREATE TABLE IF NOT EXISTS function_call_steps (
 );
 -- Messages sent to a call, by name, until a wait of that name receives them.
 CREATE TABLE IF NOT EXISTS function_call_messages (
-    call TEXT NOT NULL,
+    call TEXT NOT NULL REFERENCES function_calls(id),
     name TEXT NOT NULL,
     files TEXT,
     record TEXT NOT NULL,
@@ -412,7 +399,6 @@ CREATE TABLE IF NOT EXISTS job_groups (
     UNIQUE(project, name)
 );
 CREATE INDEX IF NOT EXISTS job_groups_removed ON job_groups(removed_at) WHERE removed_at IS NOT NULL;
-CREATE INDEX IF NOT EXISTS job_groups_project ON job_groups(project);
 CREATE TABLE IF NOT EXISTS job_group_members (
     workload TEXT PRIMARY KEY REFERENCES workloads(id),
     group_id TEXT NOT NULL REFERENCES job_groups(id),
@@ -425,7 +411,7 @@ CREATE TABLE IF NOT EXISTS job_group_members (
     CHECK((slot_run IS NULL) = (slot_order IS NULL)),
     CHECK(slot_order IS NULL OR slot_order > 0)
 );
-CREATE INDEX IF NOT EXISTS job_group_queue ON job_group_members(group_id, queue_order);
+CREATE INDEX IF NOT EXISTS job_group_members_group_id ON job_group_members(group_id, queue_order);
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
@@ -438,9 +424,8 @@ CREATE TABLE IF NOT EXISTS workspaces (
     UNIQUE(project, name)
 );
 CREATE INDEX IF NOT EXISTS workspaces_removed ON workspaces(removed_at) WHERE removed_at IS NOT NULL;
-CREATE INDEX IF NOT EXISTS workspaces_project ON workspaces(project);
-CREATE INDEX IF NOT EXISTS workspace_storage ON workspaces(storage);
-CREATE INDEX IF NOT EXISTS workspace_volume ON workspaces(volume) WHERE state <> 'removed';
+CREATE INDEX IF NOT EXISTS workspaces_storage ON workspaces(storage);
+CREATE INDEX IF NOT EXISTS workspaces_volume ON workspaces(volume) WHERE state <> 'removed';
 CREATE TABLE IF NOT EXISTS workspace_attachments (
     id TEXT PRIMARY KEY,
     workspace TEXT NOT NULL REFERENCES workspaces(id),
@@ -451,13 +436,11 @@ CREATE TABLE IF NOT EXISTS workspace_attachments (
     reconciling INTEGER NOT NULL,
     record TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS workspace_attachment_workspace ON workspace_attachments(workspace);
-CREATE INDEX IF NOT EXISTS workspace_attachment_instance ON workspace_attachments(instance);
-CREATE INDEX IF NOT EXISTS workspace_attachment_attempt ON workspace_attachments(attempt);
-CREATE INDEX IF NOT EXISTS workspace_attachment_storage_attempt
+CREATE INDEX IF NOT EXISTS workspace_attachments_workspace ON workspace_attachments(workspace);
+CREATE INDEX IF NOT EXISTS workspace_attachments_instance ON workspace_attachments(instance);
+CREATE INDEX IF NOT EXISTS workspace_attachments_attempt ON workspace_attachments(attempt);
+CREATE INDEX IF NOT EXISTS workspace_attachments_storage_attempt
     ON workspace_attachments(storage_attempt);
-CREATE INDEX IF NOT EXISTS workspace_attachment_reconciling ON workspace_attachments(reconciling)
-    WHERE reconciling;
 CREATE TABLE IF NOT EXISTS workspace_storage_uids (
     volume TEXT PRIMARY KEY REFERENCES volumes(id),
     storage TEXT NOT NULL REFERENCES instances(id),
@@ -487,7 +470,8 @@ CREATE TABLE IF NOT EXISTS identity_keys (
     envelope BLOB NOT NULL,
     created_at INTEGER NOT NULL,
     changed_at INTEGER NOT NULL,
-    until INTEGER
+    -- When a retired key goes, since what it signed has expired.
+    expires_at INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS identity_keys_active ON identity_keys(kind)
     WHERE state = 'active';
@@ -500,7 +484,7 @@ CREATE TABLE IF NOT EXISTS project_keys (
 );
 CREATE INDEX IF NOT EXISTS project_keys_term ON project_keys(term);
 CREATE TABLE IF NOT EXISTS checkpoint_keys (
-    checkpoint TEXT PRIMARY KEY,
+    checkpoint TEXT PRIMARY KEY REFERENCES checkpoints(id),
     project TEXT NOT NULL,
     generation INTEGER NOT NULL CHECK(generation >= 0),
     envelope BLOB NOT NULL
@@ -518,16 +502,16 @@ CREATE INDEX IF NOT EXISTS volume_keys_project ON volume_keys(project, generatio
 -- The data key of each ledger, which its replicas encrypt it with on their
 -- workers' disks.
 CREATE TABLE IF NOT EXISTS ledger_keys (
-    ledger TEXT PRIMARY KEY,
+    ledger TEXT PRIMARY KEY REFERENCES ledgers(id),
     project TEXT NOT NULL,
     generation INTEGER NOT NULL CHECK(generation >= 0),
     envelope BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ledger_keys_project ON ledger_keys(project, generation);
 CREATE TABLE IF NOT EXISTS checkpoint_volume_keys (
-    checkpoint TEXT NOT NULL,
+    checkpoint TEXT NOT NULL REFERENCES checkpoints(id),
     mount INTEGER NOT NULL,
-    key TEXT NOT NULL,
+    key TEXT NOT NULL REFERENCES volume_keys(id),
     PRIMARY KEY(checkpoint, mount)
 );
 CREATE TABLE IF NOT EXISTS managed_secrets (
@@ -567,7 +551,7 @@ CREATE TABLE IF NOT EXISTS custom_objects (
     record TEXT NOT NULL,
     UNIQUE(project, kind, name)
 );
-CREATE INDEX IF NOT EXISTS custom_objects_by_kind ON custom_objects(kind);
+CREATE INDEX IF NOT EXISTS custom_objects_kind ON custom_objects(kind);
 CREATE TABLE IF NOT EXISTS owned (
     resource TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -575,7 +559,6 @@ CREATE TABLE IF NOT EXISTS owned (
     object TEXT NOT NULL,
     PRIMARY KEY(resource, id)
 );
-CREATE INDEX IF NOT EXISTS owned_by_object ON owned(object);
 CREATE TABLE IF NOT EXISTS issuers (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
@@ -598,7 +581,8 @@ CREATE TABLE IF NOT EXISTS shared_addresses (
     id TEXT PRIMARY KEY,
     name TEXT UNIQUE NOT NULL,
     record TEXT NOT NULL,
-    password BLOB
+    -- The password of its BGP sessions, if it has one.
+    envelope BLOB
 );
 CREATE TABLE IF NOT EXISTS route_passes (
     id TEXT PRIMARY KEY,
@@ -620,7 +604,7 @@ CREATE TABLE IF NOT EXISTS kms_keys (
     UNIQUE(project, name)
 );
 CREATE TABLE IF NOT EXISTS kms_key_versions (
-    key TEXT NOT NULL,
+    key TEXT NOT NULL REFERENCES kms_keys(id),
     version INTEGER NOT NULL,
     project TEXT NOT NULL,
     generation INTEGER NOT NULL,
@@ -635,7 +619,7 @@ CREATE TABLE IF NOT EXISTS authorities (
     UNIQUE(project, name)
 );
 CREATE TABLE IF NOT EXISTS authority_keys (
-    authority TEXT PRIMARY KEY,
+    authority TEXT PRIMARY KEY REFERENCES authorities(id),
     root INTEGER NOT NULL,
     project TEXT NOT NULL,
     generation INTEGER NOT NULL,
@@ -644,7 +628,7 @@ CREATE TABLE IF NOT EXISTS authority_keys (
 -- The SSH gateway's host key, and the key of the authority that certifies
 -- people's sessions; each sealed under the keyring's root.
 CREATE TABLE IF NOT EXISTS ssh_gateway_keys (
-    role TEXT PRIMARY KEY CHECK (role IN ('host', 'sign_in')),
+    role TEXT PRIMARY KEY CHECK(role IN ('host', 'sign_in')),
     key TEXT NOT NULL,
     public_key TEXT NOT NULL,
     envelope BLOB NOT NULL
@@ -654,12 +638,13 @@ CREATE TABLE IF NOT EXISTS oidc_providers (
     project TEXT,
     name TEXT NOT NULL,
     record TEXT NOT NULL,
-    secret BLOB
+    -- The client secret, if it has one.
+    envelope BLOB
 );
 CREATE UNIQUE INDEX IF NOT EXISTS oidc_providers_name ON oidc_providers(IFNULL(project, ''), name);
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
-    provider TEXT NOT NULL,
+    provider TEXT NOT NULL REFERENCES oidc_providers(id),
     project TEXT,
     person TEXT NOT NULL,
     secret_sha256 TEXT NOT NULL,
@@ -683,7 +668,7 @@ CREATE INDEX IF NOT EXISTS oauth_requests_peer ON oauth_requests(peer);
 -- a session's is current, and an older one used again ends the session.
 CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (
     sha256 TEXT PRIMARY KEY,
-    session TEXT NOT NULL,
+    session TEXT NOT NULL REFERENCES sessions(id),
     current INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS oauth_refresh_tokens_session ON oauth_refresh_tokens(session);
@@ -742,7 +727,6 @@ CREATE TABLE IF NOT EXISTS egress_catalog (
     UNIQUE(project, name)
 );
 CREATE INDEX IF NOT EXISTS egress_catalog_removed ON egress_catalog(removed_at) WHERE removed_at IS NOT NULL;
-CREATE INDEX IF NOT EXISTS egress_catalog_project ON egress_catalog(project);
 CREATE TABLE IF NOT EXISTS egress_revisions (
     id TEXT NOT NULL REFERENCES egress_catalog(id),
     revision INTEGER NOT NULL CHECK(revision > 0),
@@ -778,7 +762,7 @@ CREATE TABLE IF NOT EXISTS datasets (
     UNIQUE(project, name)
 );
 CREATE TABLE IF NOT EXISTS dataset_versions (
-    dataset TEXT NOT NULL,
+    dataset TEXT NOT NULL REFERENCES datasets(id),
     number INTEGER NOT NULL,
     project TEXT NOT NULL,
     manifest TEXT NOT NULL,
@@ -791,7 +775,8 @@ CREATE TABLE IF NOT EXISTS dataset_files (
     project TEXT NOT NULL,
     digest TEXT NOT NULL,
     bytes INTEGER NOT NULL,
-    PRIMARY KEY(dataset, number, digest)
+    PRIMARY KEY(dataset, number, digest),
+    FOREIGN KEY(dataset, number) REFERENCES dataset_versions(dataset, number)
 );
 CREATE INDEX IF NOT EXISTS dataset_files_project ON dataset_files(project, digest);
 CREATE TABLE IF NOT EXISTS buckets (
@@ -802,7 +787,7 @@ CREATE TABLE IF NOT EXISTS buckets (
     UNIQUE(project, name)
 );
 CREATE TABLE IF NOT EXISTS bucket_objects (
-    bucket TEXT NOT NULL,
+    bucket TEXT NOT NULL REFERENCES buckets(id),
     object_key TEXT NOT NULL,
     project TEXT NOT NULL,
     digest TEXT NOT NULL,
@@ -843,33 +828,34 @@ CREATE TABLE IF NOT EXISTS ledgers (
     UNIQUE(project, name)
 );
 CREATE INDEX IF NOT EXISTS ledgers_removed ON ledgers(removed_at) WHERE removed_at IS NOT NULL;
-CREATE INDEX IF NOT EXISTS ledgers_project ON ledgers(project);
 CREATE TABLE IF NOT EXISTS faults (
     id TEXT PRIMARY KEY,
     project TEXT NOT NULL,
     record TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS faults_project ON faults(project);
-CREATE TABLE IF NOT EXISTS publication_routes (workload TEXT PRIMARY KEY, record TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS publication_routes (
+    workload TEXT PRIMARY KEY REFERENCES workloads(id),
+    record TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS guest_children (
-    workload TEXT PRIMARY KEY,
+    workload TEXT PRIMARY KEY REFERENCES workloads(id),
     parent TEXT NOT NULL,
     name TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS guest_children_parent ON guest_children(parent);
 CREATE TABLE IF NOT EXISTS activity (
     sequence INTEGER PRIMARY KEY,
-    at INTEGER NOT NULL,
+    recorded_at INTEGER NOT NULL,
     project TEXT,
     principal TEXT NOT NULL,
     token TEXT,
     record TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS activity_at ON activity(at);
-CREATE INDEX IF NOT EXISTS activity_project ON activity(project, sequence);
+CREATE INDEX IF NOT EXISTS activity_recorded_at ON activity(recorded_at);
 CREATE TABLE IF NOT EXISTS events (
     sequence INTEGER PRIMARY KEY,
-    at INTEGER NOT NULL,
+    recorded_at INTEGER NOT NULL,
     project TEXT NOT NULL,
     kind TEXT NOT NULL,
     object TEXT NOT NULL,
@@ -879,8 +865,7 @@ CREATE TABLE IF NOT EXISTS events (
     top TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_top ON events(top, sequence);
-CREATE INDEX IF NOT EXISTS events_at ON events(at);
-CREATE INDEX IF NOT EXISTS events_project ON events(project, sequence);
+CREATE INDEX IF NOT EXISTS events_recorded_at ON events(recorded_at);
 CREATE TABLE IF NOT EXISTS event_trims (
     top TEXT PRIMARY KEY,
     sequence INTEGER NOT NULL

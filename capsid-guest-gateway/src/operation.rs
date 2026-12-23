@@ -1,9 +1,5 @@
 use std::{collections::BTreeSet, time::Duration};
 
-use capsid_egress::{
-    access::Destination,
-    grants::{Allowance, Usage},
-};
 use capsid_model::{
     AttemptId, CallId, CheckpointId, CustomObjectId, FunctionId, InstanceId, LedgerId, Name,
     NodeId, RequestId, VolumeId,
@@ -14,7 +10,7 @@ use capsid_model::{
         AnswersRequest, CancelRequest, Part, PartRequest, Payload, ReceiveRequest, Report,
         SendRequest, SleepRequest, StepName, StreamRequest, SubmitRequest,
     },
-    kind::{PutFinalizer, PutStatus, WorkClaim},
+    kind::{PutFinalizerRequest, PutStatusRequest, WorkClaim},
     kms,
     ledger::SnapshotObject,
     logs::LogStream,
@@ -28,7 +24,8 @@ use capsid_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const MAX_DECISION_WAIT: Duration = Duration::from_secs(5);
+// How long the leader holds one question before it answers as things stand.
+pub const DECISION_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -276,7 +273,7 @@ pub enum KindOperation {
 
         object: CustomObjectId,
 
-        status: PutStatus,
+        status: PutStatusRequest,
     },
 
     Finalizer {
@@ -284,7 +281,7 @@ pub enum KindOperation {
 
         object: CustomObjectId,
 
-        finalizer: PutFinalizer,
+        finalizer: PutFinalizerRequest,
     },
 }
 
@@ -401,12 +398,12 @@ pub enum FunctionOperation {
 impl GuestOperation {
     pub fn wait(&self) -> Duration {
         match self {
-            Self::Secrets(request) => Duration::from_millis(request.wait_ms).min(MAX_DECISION_WAIT),
+            Self::Secrets(request) => Duration::from_millis(request.wait_ms).min(DECISION_TIMEOUT),
             Self::Credentials(request) => {
-                Duration::from_millis(request.wait_ms).min(MAX_DECISION_WAIT)
+                Duration::from_millis(request.wait_ms).min(DECISION_TIMEOUT)
             }
             Self::Events(query) => {
-                Duration::from_millis(query.wait_ms.unwrap_or(0)).min(MAX_DECISION_WAIT)
+                Duration::from_millis(query.wait_ms.unwrap_or(0)).min(DECISION_TIMEOUT)
             }
             Self::Service { wait_ms, .. }
             | Self::Kind(KindOperation::Work {
@@ -423,28 +420,10 @@ impl GuestOperation {
                     request: AnswersRequest { wait_ms, .. },
                     ..
                 },
-            ) => Duration::from_millis(*wait_ms).min(MAX_DECISION_WAIT),
+            ) => Duration::from_millis(*wait_ms).min(DECISION_TIMEOUT),
             _ => Duration::ZERO,
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Broker {
-    pub name: String,
-
-    pub url: String,
-
-    pub upstream: Destination,
-
-    pub methods: Vec<String>,
-
-    pub paths: Vec<String>,
-
-    pub usage: Usage,
-
-    pub remaining: Allowance,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

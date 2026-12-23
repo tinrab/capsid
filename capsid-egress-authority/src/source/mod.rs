@@ -42,7 +42,9 @@ const PENDING_TTL: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
     instance: InstanceId,
+
     attempt: AttemptId,
+
     command: Option<NonZeroU64>,
 }
 
@@ -81,7 +83,9 @@ impl Work {
 
 struct Pending {
     deadline: Instant,
+
     reply: oneshot::Receiver<Result<Vec<u8>>>,
+
     stop: CancellationToken,
 }
 
@@ -93,23 +97,32 @@ impl Drop for Pending {
 
 struct State {
     session: Option<WorkerSession>,
+
     pending: HashMap<Key, Pending>,
+
     cleaned: VecDeque<Key>,
+
     retry: HashMap<Key, Instant>,
 }
 
 pub(crate) struct Job {
     pub(crate) work: Work,
+
     pub(crate) session: WorkerSession,
+
     pub(crate) reply: oneshot::Sender<Result<Vec<u8>>>,
+
     pub(crate) stop: CancellationToken,
 }
 
 #[derive(Clone)]
 pub struct Source {
     pub(crate) root: StateRoot,
+
     link: MemberLink,
+
     shared: Arc<Mutex<State>>,
+
     sender: mpsc::Sender<Job>,
 }
 
@@ -157,7 +170,9 @@ impl Source {
             attempt: instance.attempt,
             command,
         })?;
-        let handle: Handle = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+        let Ok(handle) = serde_json::from_slice::<Handle>(&bytes) else {
+            return Err(unavailable());
+        };
         if handle.scope.instance != instance.id
             || handle.scope.attempt != instance.attempt
             || handle.scope.node != instance.worker
@@ -257,14 +272,16 @@ impl Source {
 
         let (reply, receiver) = oneshot::channel();
         let stop = CancellationToken::new();
-        self.sender
-            .try_send(Job {
-                work,
-                session,
-                reply,
-                stop: stop.clone(),
-            })
-            .map_err(|_| unavailable())?;
+        let job = Job {
+            work,
+            session,
+            reply,
+            stop: stop.clone(),
+        };
+        if self.sender.try_send(job).is_err() {
+            return Err(unavailable());
+        }
+
         state.pending.insert(
             key,
             Pending {
@@ -309,21 +326,17 @@ impl Source {
         } else {
             Route::Egress
         };
-        let bytes = time::timeout(
-            FORWARD_TIMEOUT,
-            self.link.request_bytes(
-                &membership,
-                route,
-                &AuthorityRequest {
-                    version: versions::CLUSTER_PROTOCOL,
-                    session,
-                    action,
-                },
-            ),
-        )
-        .await
-        .map_err(|_| unavailable())?
-        .map_err(|error| Error::from(gateway::authority_error(error.into())))?;
+        let request = AuthorityRequest {
+            version: versions::CLUSTER_PROTOCOL,
+            session,
+            action,
+        };
+        let forwarding = self.link.request_bytes(&membership, route, &request);
+        let Ok(forwarded) = time::timeout(FORWARD_TIMEOUT, forwarding).await else {
+            return Err(unavailable());
+        };
+        let bytes =
+            forwarded.map_err(|error| Error::from(gateway::authority_error(error.into())))?;
         if sync::lock(&self.shared).session != Some(session) {
             let _erased = Zeroizing::new(bytes);
             return Err(unavailable());

@@ -8,10 +8,18 @@ use axum::{
     response::Response,
 };
 use capsid_attempt::local_channel;
+use capsid_core::{
+    OCTET_STREAM,
+    units::{KIB, bytes_usize},
+};
 use capsid_durable_storage::Caller;
 use capsid_error::{Error, Result};
-use capsid_host::net::Framed;
-use capsid_model::{DurableClassId, durable::StoredState, private_network::Seat, time::UnixMillis};
+use capsid_host::net::{Framed, read_body};
+use capsid_model::{
+    DurableClassId,
+    durable::{ObjectCall, StoredState},
+    private_network::Seat,
+};
 use capsid_protocol::{
     durable::{
         Acknowledged, AlarmQuery, Commit, MAX_ENCODED_COMMIT_BYTES, NotedAlarm, ObjectQuery,
@@ -26,13 +34,15 @@ use tokio_util::io::ReaderStream;
 use crate::{
     durables,
     gateway::{
-        Context,
-        routes::{Parameters, parameters},
+        Context, MAX_DEFINITION_BYTES,
+        request::{Parameters, Reply, json_body, parameters},
     },
 };
 
+const MAX_COMMIT_BODY_BYTES: usize = bytes_usize(MAX_ENCODED_COMMIT_BYTES);
+
 // As much of an alarm's answer as the worker reads before it lets go.
-const ALARM_BODY_BYTES: usize = 64 * 1024;
+const ALARM_BODY_BYTES: usize = bytes_usize(64 * KIB);
 
 // The attempt behind the request, which must own the shard it names. The
 // worker answers from its own copy and the shard's other replicas, without
@@ -46,17 +56,18 @@ fn caller(context: &Context) -> Caller {
     }
 }
 
-pub(crate) async fn commit(
-    State(context): State<Arc<Context>>,
-    body: Body,
-) -> Result<Json<Acknowledged>> {
-    let limit = usize::try_from(MAX_ENCODED_COMMIT_BYTES)?;
-    let bytes = body::to_bytes(body, limit).await.map_err(|error| {
-        Error::invalid(format!(
-            "a commit holds at most {MAX_ENCODED_COMMIT_BYTES} bytes"
-        ))
-        .with_source(error)
-    })?;
+// The object a script host's request names, at the shard's generation it owns.
+fn call(class: DurableClassId, key: String, query: &ObjectQuery) -> ObjectCall {
+    ObjectCall {
+        class,
+        key,
+        shard: query.shard,
+        generation: query.generation,
+    }
+}
+
+pub(crate) async fn commit(State(context): State<Arc<Context>>, body: Body) -> Reply<Acknowledged> {
+    let bytes = read_body(body, MAX_COMMIT_BODY_BYTES, "a commit").await?;
     let commit = Commit::decode(&bytes)?;
     let shards = &context.gateway.shards;
     // A durable sandbox commits its own key; a script host, the objects of
@@ -70,7 +81,7 @@ pub(crate) async fn commit(
 
 // The key, class, and shard of the durable sandbox that asks, once its
 // worker knows it as the key's.
-pub(crate) async fn seat(State(context): State<Arc<Context>>) -> Result<Json<SandboxSeat>> {
+pub(crate) async fn seat(State(context): State<Arc<Context>>) -> Reply<SandboxSeat> {
     let seat = context
         .gateway
         .shards
@@ -95,7 +106,7 @@ pub(crate) async fn database(State(context): State<Arc<Context>>) -> Result<Resp
     let loaded = context.gateway.shards.object(&seat).await?;
     let builder = Response::builder()
         .header(SEQUENCE_HEADER, loaded.sequence)
-        .header(header::CONTENT_TYPE, "application/octet-stream");
+        .header(header::CONTENT_TYPE, OCTET_STREAM);
     let response = match loaded.file {
         Some(file) => builder
             .status(StatusCode::OK)
@@ -110,14 +121,11 @@ pub(crate) async fn database(State(context): State<Arc<Context>>) -> Result<Resp
 // the leader, which starts a stopped sandbox for it.
 pub(crate) async fn note_alarm(
     State(context): State<Arc<Context>>,
-    Json(alarm): Json<NotedAlarm>,
+    body: Body,
 ) -> Result<StatusCode> {
+    let alarm: NotedAlarm = json_body(body, MAX_DEFINITION_BYTES, "invalid alarm").await?;
     let seat = sandbox(&context)?;
-    context
-        .gateway
-        .shards
-        .keys()
-        .alarm(&seat, alarm.alarm_at_ms.map(UnixMillis::from_ms));
+    context.gateway.shards.keys().alarm(&seat, alarm.alarm_at);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -173,7 +181,7 @@ pub(crate) async fn object(
     let read = context
         .gateway
         .shards
-        .read(caller(&context), class, &key, query.shard, query.generation)
+        .read(caller(&context), call(class, key.clone(), &query))
         .await?;
     let Some(stored) = read else {
         return Err(Error::not_found(format!(
@@ -183,7 +191,7 @@ pub(crate) async fn object(
 
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_TYPE, OCTET_STREAM)
         .header(header::CONTENT_LENGTH, stored.length)
         .header(SEQUENCE_HEADER, stored.sequence)
         .body(Body::from_stream(ReaderStream::new(File::from_std(
@@ -198,12 +206,12 @@ pub(crate) async fn object_state(
     State(context): State<Arc<Context>>,
     Path((class, key)): Path<(DurableClassId, String)>,
     query: Parameters<ObjectQuery>,
-) -> Result<Json<Option<StoredState>>> {
+) -> Reply<Option<StoredState>> {
     let query = parameters(query)?;
     let state = context
         .gateway
         .shards
-        .describe(caller(&context), class, &key, query.shard, query.generation)
+        .describe(caller(&context), call(class, key, &query))
         .await?;
     Ok(Json(state))
 }
@@ -213,7 +221,7 @@ pub(crate) async fn object_state(
 pub(crate) async fn alarms(
     State(context): State<Arc<Context>>,
     query: Parameters<AlarmQuery>,
-) -> Result<Json<Vec<StoredAlarm>>> {
+) -> Reply<Vec<StoredAlarm>> {
     let query = parameters(query)?;
     let alarms = context
         .gateway

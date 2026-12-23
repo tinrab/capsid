@@ -1,6 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
+    Name,
     access::{Action, ObjectKind, Verb},
     profile::{Profile, ProfileList, ProfileUpdate},
 };
@@ -32,7 +33,7 @@ pub(crate) struct Get {
 
     pub owner: Option<String>,
 
-    pub name: String,
+    pub name: Name,
 }
 
 impl Request for Get {
@@ -40,7 +41,7 @@ impl Request for Get {
 
     fn run(self, context: Context<'_>) -> Result<Profile> {
         let owner = owner_for(&context, &self.caller, self.owner.as_deref(), READ)?;
-        Ok(context.store.find_profile(owner, &self.name)?)
+        Ok(context.store.find_profile(owner, self.name.as_str())?)
     }
 }
 
@@ -49,7 +50,7 @@ pub(crate) struct Put {
 
     pub owner: Option<String>,
 
-    pub name: String,
+    pub name: Name,
 
     pub update: ProfileUpdate,
 }
@@ -68,7 +69,7 @@ pub(crate) struct Remove {
 
     pub owner: Option<String>,
 
-    pub name: String,
+    pub name: Name,
 }
 
 impl Request for Remove {
@@ -76,6 +77,6 @@ impl Request for Remove {
 
     fn run(self, context: Context<'_>) -> Result<Profile> {
         let owner = owner_for(&context, &self.caller, self.owner.as_deref(), WRITE)?;
-        Ok(context.store.remove_profile(owner, &self.name)?)
+        Ok(context.store.remove_profile(owner, self.name.as_str())?)
     }
 }

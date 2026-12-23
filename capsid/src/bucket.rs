@@ -1,41 +1,64 @@
 use std::{
-    fs::File,
-    io::{self, Read, Seek, SeekFrom, Write as _},
-    path::PathBuf,
+    borrow::Cow,
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
-use capsid_client::Client;
+use capsid_client::{Client, Query};
 use capsid_error::{Error, Result};
 use capsid_model::{
     Name, RequestId, Selector,
     api::route,
     bucket::{
         Bucket, Conditions, CopyObject, CopyRequest, CreateRequest, DEFAULT_CONTENT_TYPE,
-        Inspection, ListQuery, Listing, NoneMatch, Object, PIECE_BYTES, PutRequest, RemoveRequest,
-        Write, etag, parse_etag,
+        Inspection, ListQuery, Listing, NoneMatch, Object, PIECE_BYTES, PutRequest, Write, etag,
+        parse_etag,
     },
 };
 use capsid_protocol::ContentDigest;
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use hyper::{
     StatusCode,
     header::{HeaderMap, HeaderValue, IF_MATCH, RANGE},
 };
-use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use serde::Serialize;
 use tokio::{
-    fs,
     io::{AsyncWrite, stdout},
     task,
 };
 
 use crate::{
-    cli::{RequestArgs, TargetArgs, parse},
+    cli::{ConfirmArgs, RequestArgs, TargetArgs, parse},
+    download,
     output::{Output, Table},
 };
 
 // Reads standard input or writes standard output in place of a file.
 const STANDARD: &str = "-";
+
+#[derive(Args)]
+pub(crate) struct ConditionArgs {
+    #[arg(long, help = "Only replace the object with this ETag")]
+    if_match: Option<String>,
+
+    #[arg(
+        long,
+        conflicts_with = "if_match",
+        help = "Only write a key that has no object"
+    )]
+    if_absent: bool,
+}
+
+impl ConditionArgs {
+    fn conditions(self) -> Result<Conditions> {
+        Ok(Conditions {
+            if_match: self.if_match.as_deref().map(parse_etag).transpose()?,
+            if_none_match: self.if_absent.then_some(NoneMatch::Any),
+        })
+    }
+}
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -47,19 +70,26 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "List the buckets")]
     Ls,
 
     #[command(about = "Show a bucket with how many objects it holds")]
     Inspect(TargetArgs),
 
-    #[command(about = "Remove a bucket and every object in it")]
+    #[command(about = "Remove a bucket and every object in it, which needs --yes")]
     Rm {
-        bucket: Selector,
+        target: Selector,
 
         #[command(flatten)]
-        request: RequestArgs,
+        confirm: ConfirmArgs,
     },
 
+    #[command(subcommand, about = "Work with the objects of a bucket")]
+    Object(ObjectCommand),
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ObjectCommand {
     #[command(about = "Write a file, or standard input with -, as an object")]
     Put {
         bucket: Selector,
@@ -69,25 +99,18 @@ pub(crate) enum Command {
         #[arg(default_value = STANDARD)]
         file: PathBuf,
 
-        #[arg(long)]
+        #[arg(long, help = "The object's media type")]
         content_type: Option<String>,
 
         #[arg(
             long = "meta",
-            value_parser = parse::label,
-            help = "User metadata as NAME=VALUE; repeat for several"
+            value_name = "NAME=VALUE",
+            help = "User metadata; repeat for several"
         )]
-        metadata: Vec<(String, String)>,
+        metadata: Vec<String>,
 
-        #[arg(long, help = "Only replace the object with this ETag")]
-        if_match: Option<String>,
-
-        #[arg(
-            long,
-            conflicts_with = "if_match",
-            help = "Only write a key that has no object"
-        )]
-        if_absent: bool,
+        #[command(flatten)]
+        condition: ConditionArgs,
 
         #[command(flatten)]
         request: RequestArgs,
@@ -113,11 +136,7 @@ pub(crate) enum Command {
     },
 
     #[command(about = "Show an object without its bytes")]
-    Head {
-        bucket: Selector,
-
-        key: String,
-    },
+    Inspect { bucket: Selector, key: String },
 
     #[command(about = "Write an object again under another key; no bytes move")]
     Cp {
@@ -130,35 +149,28 @@ pub(crate) enum Command {
         #[arg(long, help = "The bucket of the source, when it is another one")]
         from: Option<Name>,
 
-        #[arg(long, help = "Only replace the object with this ETag")]
-        if_match: Option<String>,
-
-        #[arg(
-            long,
-            conflicts_with = "if_match",
-            help = "Only write a key that has no object"
-        )]
-        if_absent: bool,
+        #[command(flatten)]
+        condition: ConditionArgs,
 
         #[command(flatten)]
         request: RequestArgs,
     },
 
-    #[command(about = "Delete an object")]
-    Delete {
+    #[command(about = "Remove an object")]
+    Rm {
         bucket: Selector,
 
         key: String,
 
-        #[arg(long, help = "Only delete the object with this ETag")]
+        #[arg(long, help = "Only remove the object with this ETag")]
         if_match: Option<String>,
     },
 
     #[command(about = "List the objects of a bucket")]
-    Objects {
+    Ls {
         bucket: Selector,
 
-        #[arg(long, default_value = "")]
+        #[arg(long, default_value = "", help = "Only the keys that start with this")]
         prefix: String,
 
         #[arg(long, help = "Group keys up to this text after the prefix, such as /")]
@@ -177,29 +189,33 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 name,
             };
             let bucket: Bucket = client.post(route::BUCKETS, &request).await?;
-            output.show(&bucket, |out| writeln!(out, "{}", bucket.name))?;
+            output.line(&bucket, &bucket.name)?;
         }
         Command::Ls => list(client, output).await?,
         Command::Inspect(args) => {
             let found: Inspection = client.get(&route::bucket(&args.target)).await?;
             output.describe(&found)?;
         }
-        Command::Rm { bucket, request } => {
-            let request = RemoveRequest {
-                request_id: request.announce("bucket removal", output),
-            };
-            let path = route::bucket_remove(&bucket);
-            let bucket: Bucket = client.post(&path, &request).await?;
-            output.show(&bucket, |out| writeln!(out, "{}", bucket.name))?;
+        Command::Rm { target, confirm } => {
+            confirm.require("the bucket and every object in it")?;
+            let path = route::bucket_remove(&target);
+            let bucket: Bucket = client.post_empty(&path).await?;
+            output.line(&bucket, &bucket.name)?;
         }
-        Command::Put {
+        Command::Object(command) => run_object(command, client, output).await?,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn run_object(command: ObjectCommand, client: &Client, output: Output) -> Result<()> {
+    match command {
+        ObjectCommand::Put {
             bucket,
             key,
             file,
             content_type,
             metadata,
-            if_match,
-            if_absent,
+            condition,
             request,
         } => {
             let (source, digest, bytes) = task::spawn_blocking(move || source(file)).await??;
@@ -208,33 +224,35 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 digest,
                 bytes,
                 content_type: content_type.unwrap_or_else(|| DEFAULT_CONTENT_TYPE.to_owned()),
-                metadata: metadata.into_iter().collect(),
-                conditions: conditions(if_match.as_deref(), if_absent)?,
+                metadata: parse::variables("--meta", metadata)?,
+                conditions: condition.conditions()?,
             };
             let request = request.announce("object write", output);
             let object = put(client, &bucket, source, write, request).await?;
-            output.show(&object, |out| writeln!(out, "{}", object.etag()))?;
+            output.line(&object, object.etag())?;
         }
-        Command::Get {
+        ObjectCommand::Get {
             bucket,
             key,
             file,
             range,
             if_match,
-        } => return get(client, &bucket, &key, file, range, if_match).await,
-        Command::Head { bucket, key } => {
+        } => {
+            let path = keyed(route::bucket_objects(&bucket), &key).into_path();
+            get(client, &path, &file, headers(range, if_match)?, output).await?;
+        }
+        ObjectCommand::Inspect { bucket, key } => {
             let object: Object = client
-                .get(&keyed(route::bucket_head(&bucket), &key))
+                .get(&keyed(route::bucket_head(&bucket), &key).into_path())
                 .await?;
             output.describe(&object)?;
         }
-        Command::Cp {
+        ObjectCommand::Cp {
             bucket,
             source,
             key,
             from,
-            if_match,
-            if_absent,
+            condition,
             request,
         } => {
             let source_bucket = match from {
@@ -249,29 +267,22 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     key,
                     content_type: None,
                     metadata: None,
-                    conditions: conditions(if_match.as_deref(), if_absent)?,
+                    conditions: condition.conditions()?,
                 },
             };
             let object: Object = client.post(&route::bucket_copy(&bucket), &request).await?;
-            output.show(&object, |out| writeln!(out, "{}", object.etag()))?;
+            output.line(&object, object.etag())?;
         }
-        Command::Delete {
+        ObjectCommand::Rm {
             bucket,
             key,
             if_match,
         } => {
-            let mut path = keyed(route::bucket_objects(&bucket), &key);
-            if let Some(expected) = if_match {
-                path = format!("{path}&if_match={}", encode(&expected));
-            }
-
-            let deleted: Option<Object> = client.delete(&path).await?;
-            output.show(&deleted, |out| match &deleted {
-                Some(object) => writeln!(out, "{}", object.key),
-                None => Ok(()),
-            })?;
+            let query = keyed(route::bucket_objects(&bucket), &key).with_some("if_match", if_match);
+            let deleted: Object = client.delete(&query.into_path()).await?;
+            output.line(&deleted, &deleted.key)?;
         }
-        Command::Objects {
+        ObjectCommand::Ls {
             bucket,
             prefix,
             delimiter,
@@ -286,22 +297,11 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             objects(client, &bucket, query, output).await?;
         }
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
-fn encode(text: &str) -> String {
-    utf8_percent_encode(text, NON_ALPHANUMERIC).to_string()
-}
-
-fn keyed(path: String, key: &str) -> String {
-    format!("{path}?key={}", encode(key))
-}
-
-fn conditions(if_match: Option<&str>, if_absent: bool) -> Result<Conditions> {
-    Ok(Conditions {
-        if_match: if_match.map(parse_etag).transpose()?,
-        if_none_match: if_absent.then_some(NoneMatch::Any),
-    })
+fn keyed(path: String, key: &str) -> Query {
+    Query::new(path).with("key", key)
 }
 
 // The name of the bucket a selector names, for a copy within it.
@@ -312,7 +312,7 @@ async fn source_name(client: &Client, bucket: &Selector) -> Result<Name> {
 
 async fn list(client: &Client, output: Output) -> Result<()> {
     let buckets: Vec<Bucket> = client.get(route::BUCKETS).await?;
-    let mut table = Table::listing(client, "NAME\tCREATED\tBUCKET").await?;
+    let mut table = Table::listing(client, "NAME\tCREATED\tID").await?;
     for bucket in &buckets {
         table.project_row(
             bucket.project,
@@ -354,10 +354,11 @@ async fn put(
     let mut piece = Vec::new();
     // The first, empty piece asks how much the first holder has.
     loop {
-        let target = format!(
-            "{blobs}?digest={}&bytes={bytes}&offset={offset}",
-            write.digest
-        );
+        let target = Query::new(blobs.as_str())
+            .with("digest", &write.digest)
+            .with("bytes", bytes)
+            .with("offset", offset)
+            .into_path();
         let held: u64 = client.put_bytes(&target, piece).await?;
         if held >= bytes {
             break;
@@ -387,14 +388,7 @@ async fn put(
         .await?)
 }
 
-async fn get(
-    client: &Client,
-    bucket: &Selector,
-    key: &str,
-    file: PathBuf,
-    range: Option<String>,
-    if_match: Option<String>,
-) -> Result<ExitCode> {
+fn headers(range: Option<String>, if_match: Option<String>) -> Result<HeaderMap> {
     let mut headers = HeaderMap::new();
     let header = |text: &str| {
         HeaderValue::from_str(text)
@@ -407,28 +401,37 @@ async fn get(
     if let Some(expected) = if_match {
         headers.insert(IF_MATCH, header(&etag(&parse_etag(&expected)?))?);
     }
-
-    let path = keyed(route::bucket_objects(bucket), key);
-    if file.as_os_str() == STANDARD {
-        download(client, &path, headers, &mut stdout()).await?;
-        return Ok(ExitCode::SUCCESS);
-    }
-
-    let partial = PathBuf::from(format!("{}.partial", file.display()));
-    let mut sink = fs::File::create(&partial).await?;
-    let result = download(client, &path, headers, &mut sink).await;
-    drop(sink);
-    match result {
-        Ok(()) => fs::rename(&partial, &file).await?,
-        Err(error) => {
-            let _ = fs::remove_file(&partial).await;
-            return Err(error);
-        }
-    }
-    Ok(ExitCode::SUCCESS)
+    Ok(headers)
 }
 
-async fn download(
+#[derive(Serialize)]
+struct Downloaded<'a> {
+    path: Cow<'a, str>,
+
+    bytes: u64,
+}
+
+async fn get(
+    client: &Client,
+    path: &str,
+    file: &Path,
+    headers: HeaderMap,
+    output: Output,
+) -> Result<()> {
+    if file.as_os_str() == STANDARD {
+        return read(client, path, headers, &mut stdout()).await;
+    }
+
+    download::into_file(file, async |sink| read(client, path, headers, sink).await).await?;
+    let downloaded = Downloaded {
+        path: file.to_string_lossy(),
+        bytes: fs::metadata(file)?.len(),
+    };
+    output.line(&downloaded, &downloaded.path)?;
+    Ok(())
+}
+
+async fn read(
     client: &Client,
     path: &str,
     headers: HeaderMap,
@@ -448,23 +451,12 @@ async fn objects(
 ) -> Result<()> {
     let mut listing = Listing::default();
     loop {
-        let mut path = format!(
-            "{}?prefix={}",
-            route::bucket_list(bucket),
-            encode(&query.prefix)
-        );
-        if let Some(delimiter) = &query.delimiter {
-            path = format!("{path}&delimiter={}", encode(delimiter));
-        }
-
-        if let Some(after) = &query.after {
-            path = format!("{path}&after={}", encode(after));
-        }
-
-        if let Some(limit) = query.limit {
-            path = format!("{path}&limit={limit}");
-        }
-
+        let path = Query::new(route::bucket_list(bucket))
+            .with("prefix", &query.prefix)
+            .with_some("delimiter", query.delimiter.as_ref())
+            .with_some("after", query.after.as_ref())
+            .with_some("limit", query.limit)
+            .into_path();
         let page: Listing = client.get(&path).await?;
         listing.objects.extend(page.objects);
         listing.prefixes.extend(page.prefixes);

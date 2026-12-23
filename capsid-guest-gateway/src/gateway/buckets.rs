@@ -4,35 +4,39 @@ use axum::{
     Json,
     body::Body,
     extract::{Path, State},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use capsid_cluster_protocol::CHUNK_BYTES;
-use capsid_core::len_u64;
+use capsid_core::{
+    Category, len_u64,
+    units::{KIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
-    Name, NodeId, ProjectId, RequestId, UploadId,
+    Name, NodeId, RequestId, UploadId,
     bucket::{
         self, Access, Bucket, Conditions, CopyRequest, DEFAULT_CONTENT_TYPE, KeyQuery, ListQuery,
-        Listing, METADATA_HEADER_PREFIX, NO_HOLDERS, Object, Range, Read, Write,
+        Listing, METADATA_HEADER_PREFIX, Object, Write,
     },
 };
 use capsid_protocol::{ContentDigest, guest::REQUEST_HEADER};
 use futures_util::StreamExt;
+use serde::Serialize;
 
 use crate::{
-    BucketOperation, GuestOperation, GuestReply,
+    Admitted, BucketOperation, GuestOperation, GuestReply,
     blobs::{self, BlobReply, BlobStep, HolderRequest},
     gateway::{
-        Context, authority,
-        routes::{Parameters, json_body, parameters},
+        Context, ask,
+        request::{Parameters, Reply, json_body, parameters},
     },
-    reply::unexpected,
+    objects::{self, Answer},
 };
 
 // A copy names its source and target in JSON.
-const MAX_COPY_BYTES: usize = 16 * 1024;
+const MAX_COPY_BYTES: usize = bytes_usize(16 * KIB);
 
 // What an object is, apart from its bytes.
 #[derive(Clone)]
@@ -58,7 +62,7 @@ pub(crate) fn description(key: &str, headers: &HeaderMap, prefix: &str) -> Resul
         key: key.to_owned(),
         content_type: content_type(headers)?,
         metadata: metadata(headers, prefix)?,
-        conditions: conditions(headers)?,
+        conditions: objects::conditions(headers, None)?,
     };
     bucket::validate_key(&description.key)?;
     bucket::validate_metadata(&description.content_type, &description.metadata)?;
@@ -78,21 +82,6 @@ fn metadata(headers: &HeaderMap, prefix: &str) -> Result<BTreeMap<String, String
     Ok(metadata)
 }
 
-pub(crate) fn conditions(headers: &HeaderMap) -> Result<Conditions> {
-    let text = |name| net::header::<String>(headers, name, "condition");
-    Ok(Conditions::parse(
-        text(header::IF_MATCH)?.as_deref(),
-        text(header::IF_NONE_MATCH)?.as_deref(),
-    )?)
-}
-
-fn range(headers: &HeaderMap) -> Result<Option<Range>> {
-    Ok(net::header::<String>(headers, header::RANGE, "range")?
-        .map(|text| Range::parse(&text))
-        .transpose()?
-        .flatten())
-}
-
 fn content_type(headers: &HeaderMap) -> Result<String> {
     Ok(
         net::header::<String>(headers, header::CONTENT_TYPE, "content type")?
@@ -108,11 +97,6 @@ pub(crate) fn declared(headers: &HeaderMap) -> Result<Option<u64>> {
     )?)
 }
 
-pub(crate) fn header_value(text: &str) -> Result<HeaderValue> {
-    HeaderValue::from_str(text)
-        .map_err(|error| Error::invalid("a header value is not valid").with_source(error))
-}
-
 // The authority's answer to an operation on an object of `bucket`, as the
 // kind of reply it gives.
 pub(crate) async fn operate<T: TryFrom<GuestReply, Error = Error>>(
@@ -124,13 +108,11 @@ pub(crate) async fn operate<T: TryFrom<GuestReply, Error = Error>>(
         bucket: bucket.clone(),
         operation,
     };
-    authority(context, operation).await?.try_into()
+    ask(context, operation).await
 }
 
 pub(crate) async fn bound(context: &Context) -> Result<Vec<Bucket>> {
-    authority(context, GuestOperation::Buckets)
-        .await?
-        .try_into()
+    ask(context, GuestOperation::Buckets).await
 }
 
 async fn head(context: &Context, bucket: &Name, key: &str) -> Result<Object> {
@@ -140,26 +122,6 @@ async fn head(context: &Context, bucket: &Name, key: &str) -> Result<Object> {
     operate(context, bucket, operation).await
 }
 
-// What the leader admits of a step on an object's bytes: the project, the
-// most one object may hold, and the workers that hold the blob.
-#[derive(Clone)]
-pub(crate) struct Admitted {
-    pub(crate) project: ProjectId,
-
-    pub(crate) most: u64,
-
-    pub(crate) holders: Vec<NodeId>,
-}
-
-impl Admitted {
-    pub(crate) fn first(&self) -> Result<NodeId> {
-        self.holders
-            .first()
-            .copied()
-            .ok_or_else(|| Error::busy(NO_HOLDERS))
-    }
-}
-
 pub(crate) async fn admit(
     context: &Context,
     bucket: &Name,
@@ -167,27 +129,12 @@ pub(crate) async fn admit(
     digest: Option<ContentDigest>,
     bytes: Option<u64>,
 ) -> Result<Admitted> {
-    let operation = GuestOperation::Bucket {
-        bucket: bucket.clone(),
-        operation: BucketOperation::Admit {
-            access,
-            digest,
-            bytes,
-        },
+    let operation = BucketOperation::Admit {
+        access,
+        digest,
+        bytes,
     };
-    let GuestReply::Admitted {
-        project,
-        most,
-        holders,
-    } = authority(context, operation).await?
-    else {
-        return Err(unexpected());
-    };
-    Ok(Admitted {
-        project,
-        most,
-        holders,
-    })
+    operate(context, bucket, operation).await
 }
 
 // A step on a holder of the admitted blob.
@@ -268,7 +215,7 @@ async fn send(
                 data,
             };
             let BlobReply::Held(held) = step(context, admitted, first, append).await? else {
-                return Err(unexpected());
+                return Err(Error::unexpected_reply(blobs::HOLDER));
             };
             offset += length;
             started = true;
@@ -286,7 +233,7 @@ async fn send(
 
     match step(context, admitted, first, BlobStep::Finish { upload }).await? {
         BlobReply::Blob { digest, bytes } => Ok((digest, bytes)),
-        _ => Err(unexpected()),
+        _ => Err(Error::unexpected_reply(blobs::HOLDER)),
     }
 }
 
@@ -345,7 +292,7 @@ pub(crate) async fn write(
             Err(error) => return Err(error),
         };
         if let Err(error) = description.conditions.admit_write(current.as_ref())
-            && !current.is_some_and(|object| request.is_some() && object.request == request)
+            && !current.is_some_and(|object| request.is_some() && object.request_id == request)
         {
             return Err(error.into());
         }
@@ -354,24 +301,6 @@ pub(crate) async fn write(
     let admitted = admit(context, bucket, Access::Write, None, declared).await?;
     let uploaded = upload(context, admitted, body).await?;
     commit(context, bucket, description, uploaded, request).await
-}
-
-// The headers that describe an object, its metadata under `prefix`.
-fn described(object: &Object, prefix: &str) -> Result<HeaderMap> {
-    let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, header_value(&object.content_type)?);
-    headers.insert(header::ETAG, header_value(&object.etag())?);
-    headers.insert(
-        header::LAST_MODIFIED,
-        header_value(&object.written_at.http_date())?,
-    );
-    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    for (name, text) in &object.metadata {
-        let name = HeaderName::try_from(format!("{prefix}{name}"))
-            .map_err(|error| Error::invalid("a metadata name is not valid").with_source(error))?;
-        headers.insert(name, header_value(text)?);
-    }
-    Ok(headers)
 }
 
 // An object's bytes, or the range the request names, with the headers that
@@ -384,25 +313,16 @@ pub(crate) async fn read(
     prefix: &str,
 ) -> Result<Response> {
     let object = head(context, &bucket, key).await?;
-    let mut answer = described(&object, prefix)?;
-    if conditions(headers)?.admit_read(&object)? == Read::NotModified {
-        return Ok((StatusCode::NOT_MODIFIED, answer).into_response());
-    }
+    let conditions = objects::conditions(headers, None)?;
+    let Answer {
+        status,
+        headers,
+        part,
+    } = objects::answer(&object, headers, &conditions, prefix)?;
+    let Some(part) = part else {
+        return Ok((status, headers).into_response());
+    };
 
-    let range = range(headers)?;
-    let (start, length) = match &range {
-        Some(range) => range.within(object.bytes)?,
-        None => (0, object.bytes),
-    };
-    answer.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
-    let status = if range.is_some() {
-        let end = start + length.saturating_sub(1);
-        let content_range = format!("bytes {start}-{end}/{}", object.bytes);
-        answer.insert(header::CONTENT_RANGE, header_value(&content_range)?);
-        StatusCode::PARTIAL_CONTENT
-    } else {
-        StatusCode::OK
-    };
     let digest = object.digest.clone();
     let admitted = admit(context, &bucket, Access::Read, Some(digest.clone()), None).await?;
     let body = blobs::body(
@@ -410,13 +330,13 @@ pub(crate) async fn read(
         admitted.project,
         admitted.holders,
         digest,
-        start,
-        start + length,
+        part.start,
+        part.end,
     );
-    Ok((status, answer, body).into_response())
+    Ok((status, headers, body).into_response())
 }
 
-pub(crate) async fn list_bound(State(context): State<Arc<Context>>) -> Result<Json<Vec<Bucket>>> {
+pub(crate) async fn list_bound(State(context): State<Arc<Context>>) -> Reply<Vec<Bucket>> {
     Ok(Json(bound(&context).await?))
 }
 
@@ -444,7 +364,7 @@ pub(crate) async fn put_object(
     query: Parameters<KeyQuery>,
     headers: HeaderMap,
     body: Body,
-) -> Result<Json<Object>> {
+) -> Reply<Object> {
     let query = parameters(query)?;
     let description = description(&query.key, &headers, METADATA_HEADER_PREFIX)?;
     let request = net::header(&headers, REQUEST_HEADER, "request ID")?;
@@ -454,30 +374,48 @@ pub(crate) async fn put_object(
     Ok(Json(object))
 }
 
+// The failure of a removal that found no object, which names the key, so that a
+// client can tell it from a bucket that isn't there.
+#[derive(Serialize)]
+struct Absent {
+    failure: Category,
+
+    reason: String,
+
+    key: String,
+}
+
 pub(crate) async fn delete_object(
     State(context): State<Arc<Context>>,
     Path(bucket): Path<String>,
     query: Parameters<KeyQuery>,
     headers: HeaderMap,
-) -> Result<Json<Option<Object>>> {
+) -> Result<Response> {
     let query = parameters(query)?;
-    let mut conditions = conditions(&headers)?;
-    if let Some(expected) = &query.if_match {
-        conditions.if_match = Some(bucket::parse_etag(expected)?);
-    }
-
+    let conditions = objects::conditions(&headers, query.if_match.as_deref())?;
     let operation = BucketOperation::Delete {
-        key: query.key,
+        key: query.key.clone(),
         conditions,
     };
-    Ok(Json(operate(&context, &name(&bucket)?, operation).await?))
+    let removed: Option<Object> = operate(&context, &name(&bucket)?, operation).await?;
+    Ok(removed.map_or_else(
+        || {
+            let absent = Absent {
+                failure: Category::NotFound,
+                reason: format!("object {} not found", query.key),
+                key: query.key,
+            };
+            (StatusCode::NOT_FOUND, Json(absent)).into_response()
+        },
+        |object| Json(object).into_response(),
+    ))
 }
 
 pub(crate) async fn head_object(
     State(context): State<Arc<Context>>,
     Path(bucket): Path<String>,
     query: Parameters<KeyQuery>,
-) -> Result<Json<Object>> {
+) -> Reply<Object> {
     let query = parameters(query)?;
     Ok(Json(head(&context, &name(&bucket)?, &query.key).await?))
 }
@@ -486,7 +424,7 @@ pub(crate) async fn copy_object(
     State(context): State<Arc<Context>>,
     Path(bucket): Path<String>,
     body: Body,
-) -> Result<Json<Object>> {
+) -> Reply<Object> {
     let request: CopyRequest = json_body(body, MAX_COPY_BYTES, "invalid copy").await?;
     let operation = BucketOperation::Copy {
         request: request.request_id,
@@ -499,7 +437,7 @@ pub(crate) async fn list_objects(
     State(context): State<Arc<Context>>,
     Path(bucket): Path<String>,
     query: Parameters<ListQuery>,
-) -> Result<Json<Listing>> {
+) -> Reply<Listing> {
     let operation = BucketOperation::List {
         query: parameters(query)?,
     };

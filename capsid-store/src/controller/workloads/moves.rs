@@ -1,13 +1,11 @@
-use capsid_database::{Result, StoreError, records};
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     DesiredState, Instance, InstanceId, ObservedState, VolumeId, WorkloadId,
     workload::{Kind, Lifecycle, Revision, State, Workload},
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::workloads::revision;
-
-const REVISIONS: &str = "SELECT record FROM workload_revisions WHERE workload = ?1";
+use crate::controller::workloads::{LIST_REVISIONS, find_revision};
 
 const UPDATE_REVISION: &str = "UPDATE workload_revisions SET record = ?2 WHERE id = ?1";
 
@@ -22,7 +20,7 @@ pub(crate) fn check_movable(
     instance: &Instance,
     settled: bool,
 ) -> Result<()> {
-    let definition = revision(connection, workload.revision)?;
+    let definition = find_revision(connection, workload.revision)?;
     if workload.job.is_some() || definition.spec.kind == Kind::Job {
         return Err(StoreError::conflict(
             "a job's run cannot move; retry the job instead",
@@ -53,13 +51,11 @@ pub(crate) fn check_movable(
         ));
     }
 
-    if workload.replicas.iter().any(|replica| {
-        replica
-            .rollout
-            .as_ref()
-            .is_some_and(|rollout| !rollout.phase.terminal())
-            || replica.revision != workload.revision
-    }) {
+    if workload
+        .replicas
+        .iter()
+        .any(|replica| replica.active_rollout().is_some() || replica.revision != workload.revision)
+    {
         return Err(StoreError::conflict(
             "the service's rollout must finish before it moves",
         ));
@@ -92,11 +88,7 @@ pub(crate) fn check_bound(workload: &Workload, instance: InstanceId) -> Result<(
     }
 
     let settled = workload.replicas.iter().any(|replica| {
-        replica.state == State::Bound { instance }
-            && replica
-                .rollout
-                .as_ref()
-                .is_none_or(|rollout| rollout.phase.terminal())
+        replica.state == State::Bound { instance } && replica.active_rollout().is_none()
     });
     if !settled {
         return Err(StoreError::conflict(
@@ -109,11 +101,11 @@ pub(crate) fn check_bound(workload: &Workload, instance: InstanceId) -> Result<(
 // Points a service's revisions at the volumes that took the place of others,
 // as `(old, new)`. Claims resolve by name and need nothing.
 pub(crate) fn remap_mounts(
-    tx: &Connection,
+    connection: &Connection,
     workload: WorkloadId,
     pairs: &[(VolumeId, VolumeId)],
 ) -> Result<()> {
-    for mut revision in records::list::<Revision>(tx, REVISIONS, [workload])? {
+    for mut revision in records::list::<Revision>(connection, LIST_REVISIONS, [workload])? {
         let before = revision.mounts.clone();
         for mount in &mut revision.mounts {
             if let Some((_, new)) = pairs.iter().find(|(old, _)| *old == mount.volume) {
@@ -122,10 +114,12 @@ pub(crate) fn remap_mounts(
         }
 
         if revision.mounts != before {
-            records::execute(
-                tx,
+            records::update(
+                connection,
                 UPDATE_REVISION,
                 params![revision.id, records::encode(&revision)?],
+                Resource::Revision,
+                revision.id,
             )?;
         }
     }

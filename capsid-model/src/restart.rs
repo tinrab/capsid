@@ -1,16 +1,20 @@
-use capsid_core::{named_enum, units::MINUTE_MS};
+use capsid_core::{
+    named_enum,
+    units::{MINUTE_MS, SECOND_MS},
+};
 use capsid_protocol::ExitOutcome;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Instance, ObservedState, OperationSource, RequestId, StartupStage,
     error::{Error, Result},
-    time::{Backoff, UnixMillis},
+    time::{RetryPolicy, UnixMillis},
 };
 
 named_enum! {
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "RestartPolicy"))]
     pub enum Policy {
         #[default]
         Never = "never",
@@ -24,7 +28,7 @@ impl Policy {
         *self == Self::Never
     }
 
-    pub fn validate(self, auto_remove: bool) -> Result<()> {
+    pub fn check(self, auto_remove: bool) -> Result<()> {
         if auto_remove && !self.is_never() {
             return Err(Error::invalid(
                 "automatic restart cannot be combined with automatic removal",
@@ -36,6 +40,7 @@ impl Policy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Plan {
     pub attempt: AttemptId,
 
@@ -50,7 +55,8 @@ pub struct Plan {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", schemars(rename = "RestartWaiting"))]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Waiting {
     History,
 
@@ -61,7 +67,8 @@ pub enum Waiting {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", schemars(rename = "RestartPhase"))]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Phase {
     #[default]
     Disabled,
@@ -88,6 +95,7 @@ pub enum Phase {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Control {
     pub restarts: u64,
 
@@ -118,14 +126,14 @@ impl Control {
     }
 }
 
-pub const INITIAL_DELAY_MS: u64 = 1_000;
+const INITIAL_DELAY_MS: u64 = SECOND_MS;
 
-pub const MAX_DELAY_MS: u64 = MINUTE_MS;
+pub(crate) const MAX_DELAY_MS: u64 = MINUTE_MS;
 
 pub const RESET_AFTER_MS: u64 = MINUTE_MS;
 
 pub fn delay_ms(consecutive: u32) -> u64 {
-    Backoff {
+    RetryPolicy {
         initial_ms: INITIAL_DELAY_MS,
         max_ms: MAX_DELAY_MS,
     }

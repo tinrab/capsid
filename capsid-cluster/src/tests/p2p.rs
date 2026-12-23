@@ -1,8 +1,15 @@
-use std::{collections::BTreeSet, fs, future, net::TcpListener, sync, time::Duration};
+use std::{
+    collections::BTreeSet,
+    fs, future,
+    net::TcpListener,
+    path::{Path, PathBuf},
+    sync,
+    time::Duration,
+};
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{
-    AsNode, BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, IdentityQuery, Traffic,
+    AsNode, BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, IdentityQuery, Traffic, WorkerProtocol,
 };
 use capsid_core::{Category, files, testing::Result};
 use capsid_durable_storage::Shards;
@@ -21,6 +28,7 @@ use tokio::{net::TcpStream, time};
 
 use crate::{
     Service,
+    blobs::BlobHolders,
     edge::Shares,
     ingress_server::{self, Serving},
     ledgers::SegmentPeers,
@@ -61,6 +69,65 @@ fn profile(listen: Multiaddr, peers: Vec<Peer>) -> Config {
             operation_timeout_ms: 10_000,
             ..Limits::default()
         },
+    }
+}
+
+// A controller and a node whose peer profiles know each other, with the
+// identity that is to replace the node's.
+struct Replacement {
+    controller: StateRoot,
+
+    node: StateRoot,
+
+    identity: PathBuf,
+
+    control: PeerId,
+
+    old: PeerId,
+
+    new: PeerId,
+}
+
+impl Replacement {
+    fn create(root: &Path) -> Result<Self> {
+        let controller = StateRoot::new(root.join("controller"));
+        let node = StateRoot::new(root.join("node"));
+        let identity = root.join("replacement");
+        files::private_directory(&controller)?;
+        files::private_directory(&node)?;
+        let old = Identity::create(&node.peer())?.peer_id();
+        let new = Identity::create(&identity)?.peer_id();
+        let listen = address()?;
+        install_peer_profile(
+            &controller,
+            &profile(
+                listen.clone(),
+                vec![permission(old, vec![]), permission(new, vec![])],
+            ),
+        )?;
+        let control = Identity::load(&controller.peer())?.peer_id();
+        let reached = listen
+            .with_p2p(control)
+            .map_err(|_| "conflicting control address")?;
+        install_peer_profile(
+            &node,
+            &profile(address()?, vec![permission(control, vec![reached])]),
+        )?;
+        Ok(Self {
+            controller,
+            node,
+            identity,
+            control,
+            old,
+            new,
+        })
+    }
+
+    fn service(&self) -> Result<Service> {
+        Ok(Service::new(
+            self.controller.clone(),
+            Authority::isolated(&self.controller.controller_db())?,
+        ))
     }
 }
 
@@ -151,7 +218,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
                 .is_err()
         );
         assert_eq!(fs::read(retained)?, bytes);
-        let grant = service.token(Role::Worker, 900).await?;
+        let grant = service.token(Role::Worker, 900_000).await?;
         let grant_file = temporary.path().join("grant.json");
         capsid_host::atomic_json(&grant_file, &grant)?;
         let enrolled =
@@ -459,45 +526,21 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
     use capsid_membership::peers::{self, Activation};
     for role in [Role::Worker, Role::Proxy] {
         let temporary = tempfile::tempdir()?;
-        let controller = StateRoot::new(temporary.path().join("controller"));
-        let node = StateRoot::new(temporary.path().join("node"));
-        files::private_directory(&controller)?;
-        files::private_directory(&node)?;
-        let old = Identity::create(&node.peer())?.peer_id();
-        let replacement = temporary.path().join("replacement");
-        let new = Identity::create(&replacement)?.peer_id();
-        let listen = address()?;
-        install_peer_profile(
-            &controller,
-            &profile(
-                listen.clone(),
-                vec![permission(old, vec![]), permission(new, vec![])],
-            ),
-        )?;
-        let control = Identity::load(&controller.peer())?.peer_id();
-        install_peer_profile(
-            &node,
-            &profile(
-                address()?,
-                vec![permission(
-                    control,
-                    vec![
-                        listen
-                            .with_p2p(control)
-                            .map_err(|_| "conflicting control address")?,
-                    ],
-                )],
-            ),
-        )?;
-        let service = Service::new(
-            controller.clone(),
-            Authority::isolated(&controller.controller_db())?,
-        );
+        let pair = Replacement::create(temporary.path())?;
+        let service = pair.service()?;
+        let Replacement {
+            controller,
+            node,
+            identity: replacement,
+            control,
+            old,
+            new,
+        } = pair;
         let endpoint = free_address()?.try_into()?;
         let info = service
             .initialize(NodeId::new(), endpoint, ControlTransport::Libp2p)
             .await?;
-        let grant = service.token(role, 900).await?;
+        let grant = service.token(role, 900_000).await?;
         let file = temporary.path().join("grant.json");
         capsid_host::atomic_json(&file, &grant)?;
         let enrolled = capsid_membership::join(&node, private_read(&file)?, None, role).await?;
@@ -670,7 +713,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
         .initialize(NodeId::new(), endpoint, ControlTransport::Libp2p)
         .await?;
     for root in [&source, &destination] {
-        let grant = service.token(Role::Worker, 900).await?;
+        let grant = service.token(Role::Worker, 900_000).await?;
         let file = temporary.path().join("grant.json");
         capsid_host::atomic_json(&file, &grant)?;
         capsid_membership::join(root, private_read(&file)?, None, Role::Worker).await?;
@@ -695,9 +738,9 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     // certificate belongs to the authenticated peer opening this data stream.
     for (member, substituted) in [(&destination_member, true), (&source_member, false)] {
         let mut client = capsid_identity::client(&member.cluster, Some(member.credentials()))?;
-        client.alpn_protocols = vec![capsid_cluster_protocol::PRIVATE_SERVICE_ALPN.to_vec()];
+        client.alpn_protocols = vec![WorkerProtocol::PrivateService.alpn().to_vec()];
         let name = rustls::pki_types::ServerName::try_from(capsid_identity::worker_name(
-            destination_member.certificate.member.node,
+            destination_member.node(),
         ))?;
         let shares = Shares::open(destination.clone())?;
         let serving = async {
@@ -726,6 +769,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
                                 Arc::new(SegmentPeers::new(destination.clone())),
                                 Arc::new(NoLedgerKeys),
                             ),
+                            holders: BlobHolders::new(destination.clone()),
                         }),
                         Some(origin),
                     )
@@ -772,45 +816,19 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
 async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_certificate() -> Result
 {
     let temporary = tempfile::tempdir()?;
-    let controller = StateRoot::new(temporary.path().join("controller"));
-    let node = StateRoot::new(temporary.path().join("worker"));
-    let replacement = temporary.path().join("replacement");
-    files::private_directory(&controller)?;
-    files::private_directory(&node)?;
-    let old = Identity::create(&node.peer())?.peer_id();
-    let new = Identity::create(&replacement)?.peer_id();
-    let listen = address()?;
-    install_peer_profile(
-        &controller,
-        &profile(
-            listen.clone(),
-            vec![permission(old, vec![]), permission(new, vec![])],
-        ),
-    )?;
-    let control = Identity::load(&controller.peer())?.peer_id();
-    install_peer_profile(
-        &node,
-        &profile(
-            address()?,
-            vec![permission(
-                control,
-                vec![
-                    listen
-                        .with_p2p(control)
-                        .map_err(|_| "conflicting controller address")?,
-                ],
-            )],
-        ),
-    )?;
+    let pair = Replacement::create(temporary.path())?;
     let endpoint = free_address()?.try_into()?;
-    let service = Service::new(
-        controller.clone(),
-        Authority::isolated(&controller.controller_db())?,
-    );
+    let service = pair.service()?;
+    let Replacement {
+        node,
+        identity: replacement,
+        old,
+        ..
+    } = pair;
     service
         .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
         .await?;
-    let grant = service.token(Role::Worker, 900).await?;
+    let grant = service.token(Role::Worker, 900_000).await?;
     let file = temporary.path().join("grant.json");
     capsid_host::atomic_json(&file, &grant)?;
     let enrolled = capsid_membership::join(&node, private_read(&file)?, None, Role::Worker).await?;

@@ -1,29 +1,33 @@
 use std::sync::Arc;
 
 use axum::{
-    body::{self, Body, Bytes},
+    body::{Body, Bytes},
     extract::{Path, Request, State},
     http::{HeaderValue, StatusCode, Uri, request::Parts},
     response::{IntoResponse as _, Response},
 };
+use capsid_core::units::bytes_usize;
 use capsid_error::{Error, Result};
+use capsid_host::net::read_body;
 use capsid_model::{
     DURABLE_KEY, DurableClassId, Name,
-    durable::{FAILURE_HEADER, ObjectCall, SHARD_WAIT},
+    durable::{FAILURE_HEADER, ObjectCall, SHARD_TIMEOUT},
 };
 use tokio::time::{self, Duration, Instant};
 
 use crate::{
     GuestOperation, Reach,
     durables::{self, MAX_REQUEST_BYTES, Sender},
-    gateway::{Context, authority},
+    gateway::{Context, ask},
 };
+
+const MAX_BODY_BYTES: usize = bytes_usize(MAX_REQUEST_BYTES);
 
 // How long a call waits before it tries a moving shard again.
 const RETRY_INTERVAL: Duration = Duration::from_millis(200);
 
 // How long a request waits for the sandbox of an image class's key to start.
-const READY_WAIT: Duration = Duration::from_secs(120);
+const READY_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) async fn call(
     State(context): State<Arc<Context>>,
@@ -61,13 +65,13 @@ async fn reach(
     }
 
     let name = Name::create(class)?;
-    let deadline = Instant::now() + READY_WAIT;
+    let deadline = Instant::now() + READY_TIMEOUT;
     loop {
         let operation = GuestOperation::Durable {
             class: name.clone(),
             key: key.clone(),
         };
-        match Reach::try_from(authority(context, operation).await?)? {
+        match ask::<Reach>(context, operation).await? {
             Reach::Script { class } => return forward(context, class, key, request).await,
             Reach::Sandbox { node, call } => {
                 // A sandbox that moved since is reached again at its new
@@ -108,18 +112,13 @@ async fn reach(
 // while the durable is moving.
 struct Prepared {
     parts: Parts,
+
     body: Bytes,
 }
 
 impl Prepared {
     async fn create(mut parts: Parts, body: Body, path: &str) -> Result<Self> {
-        let limit = usize::try_from(MAX_REQUEST_BYTES)?;
-        let body = body::to_bytes(body, limit).await.map_err(|error| {
-            Error::invalid(format!(
-                "a request to a durable holds at most {MAX_REQUEST_BYTES} bytes"
-            ))
-            .with_source(error)
-        })?;
+        let body = read_body(body, MAX_BODY_BYTES, "a request to a durable").await?;
         let target = match parts.uri.query() {
             Some(query) => format!("/{path}?{query}"),
             None => format!("/{path}"),
@@ -145,7 +144,7 @@ fn marked(result: Result<Response>) -> Response {
 // Sends a request to an object of a script class of the instance's
 // project, at the owner of the key's shard, on this worker or another. A
 // shard that is moving, or whose owner answers that it no longer holds it,
-// is tried again until `SHARD_WAIT` passes.
+// is tried again until `SHARD_TIMEOUT` passes.
 async fn forward(
     context: &Context,
     class: DurableClassId,
@@ -156,7 +155,7 @@ async fn forward(
     let Prepared { mut parts, body } = request;
     durables::address(&mut parts.headers, class, &key, Sender::Cluster)?;
 
-    let deadline = Instant::now() + SHARD_WAIT;
+    let deadline = Instant::now() + SHARD_TIMEOUT;
     loop {
         let route = context
             .gateway

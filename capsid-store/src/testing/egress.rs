@@ -13,8 +13,11 @@ use crate::{
 
 pub struct Fixture {
     pub store: ControllerStore,
+
     pub grant: Grant,
+
     pub handle: Handle,
+
     pub issue: Issue,
 }
 
@@ -38,10 +41,11 @@ pub fn fixture_with_requests(authority: &Authority, requests: u64) -> Result<Fix
                 concurrent: 2,
                 requests,
                 bytes: 20,
-                lifetime_seconds: 1,
-                idle_seconds: 1,
+                lifetime_ms: 1_000,
+                idle_ms: 1_000,
             },
         }))?,
+        UnixMillis::from_ms(1),
     )?;
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],

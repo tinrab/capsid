@@ -35,7 +35,9 @@ impl Memory {
 // What one request takes, until it is dropped.
 pub(crate) struct Held {
     memory: Memory,
+
     project: ProjectId,
+
     bytes: u64,
 }
 

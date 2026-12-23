@@ -1,15 +1,16 @@
 use std::{collections::BTreeSet, fmt};
 
-use capsid_core::{named_enum, range};
+use capsid_core::{named_enum, range, units::MIB};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
 use crate::{
-    HookId, NAME, ProjectId, RequestId, Validate,
+    HookId, Name, ProjectId, RequestId, Validate,
     error::{Error, Result},
     time::UnixMillis,
+    web_url::{HTTPS, web_url},
 };
 
 pub const MAX_HOOKS: u64 = 16;
@@ -20,13 +21,11 @@ const MIN_TIMEOUT_MS: u32 = 100;
 
 const MAX_TIMEOUT_MS: u32 = 10_000;
 
-const MAX_URL_BYTES: usize = 2_048;
-
 // The most of a hook's reason a caller sees, and of a failure a hook keeps.
-pub const MAX_REASON_BYTES: usize = 512;
+const MAX_REASON_BYTES: usize = 512;
 
 // The most a hook may answer.
-pub const MAX_ANSWER_BYTES: usize = 1024 * 1024;
+pub const MAX_ANSWER_BYTES: u64 = MIB;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -68,7 +67,7 @@ named_enum! {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Target {
     // A script of the hook's project, served by one of its script hosts.
-    Script { script: String },
+    Script { script: Name },
 
     // An HTTPS endpoint outside the cluster's blocked ranges.
     Url { url: String },
@@ -99,9 +98,14 @@ fn default_timeout_ms() -> u32 {
 impl Validate for HookSpec {
     fn validate(&self) -> Result<()> {
         if self.operations.is_empty() {
-            return Err(Error::invalid(
-                "a hook applies to at least one of deploy, create, and run",
-            ));
+            let names = Operation::ALL
+                .iter()
+                .map(|operation| operation.as_str())
+                .collect::<Vec<_>>();
+            return Err(Error::invalid(format!(
+                "a hook applies to at least one of {}",
+                names.join(", ")
+            )));
         }
 
         range::check(
@@ -111,33 +115,14 @@ impl Validate for HookSpec {
         )?;
 
         match &self.target {
-            Target::Script { script } => NAME.validate(script),
-            Target::Url { url } => validate_url(url).map(|_| ()),
+            Target::Script { .. } => Ok(()),
+            Target::Url { url } => parse_url(url).map(|_| ()),
         }
     }
 }
 
-// An HTTPS URL with a host name or an address, and no credentials.
-pub fn validate_url(url: &str) -> Result<Url> {
-    let invalid = || Error::invalid("a hook URL is https://HOST[:PORT]/PATH, without credentials");
-    if url.len() > MAX_URL_BYTES {
-        return Err(invalid());
-    }
-
-    let parsed = Url::parse(url).map_err(|_| invalid())?;
-    if parsed.scheme() != "https"
-        || parsed.host_str().is_none_or(str::is_empty)
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.fragment().is_some()
-    {
-        return Err(invalid());
-    }
-    Ok(parsed)
-}
-
-pub fn validate_hook_name(name: &str) -> Result<()> {
-    NAME.validate(name)
+pub fn parse_url(url: &str) -> Result<Url> {
+    web_url("a hook URL", url, HTTPS)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,7 +133,7 @@ pub struct Hook {
 
     pub project: ProjectId,
 
-    pub name: String,
+    pub name: Name,
 
     pub spec: HookSpec,
 
@@ -169,7 +154,7 @@ pub struct HookFailure {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct PutHook {
+pub struct PutHookRequest {
     pub spec: HookSpec,
 }
 
@@ -209,9 +194,10 @@ pub struct HookAnswer {
 // What one hook did to one request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "AdmissionOutcome"))]
 #[serde(deny_unknown_fields)]
 pub struct Outcome {
-    pub hook: String,
+    pub hook: Name,
 
     // The path of the hook's project.
     pub project: String,
@@ -221,6 +207,7 @@ pub struct Outcome {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "AdmissionDecision"))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Decision {
     Allowed,

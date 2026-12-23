@@ -18,17 +18,17 @@ use capsid_model::{
     private_network::Network,
 };
 use capsid_network as network;
-use capsid_protocol::network::PROXY_ADDRESS;
+use capsid_protocol::{GuestAction, GuestRequest, encode_frame, network::PROXY_ADDRESS};
 use capsid_runtime::{
     Channel, Purpose,
     gpu::{self, Assignment},
 };
-use capsid_task::{Invocation, Placement, Task, spawn_helper};
+use capsid_task::{AttemptTask, Invocation, Placement, spawn_helper};
 use capsid_volume as volume;
 
 use crate::{Worker, admission::reserved_memory_mib};
 
-const BOOTSTRAP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+const LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 const SUPERVISOR_TASKS: u64 = 64;
 
@@ -39,14 +39,19 @@ const GVISOR_TASKS: u64 = 8192;
 // launch, which any host that holds the image can do.
 pub fn validate_image(root: &StateRoot, spec: &InstanceSpec) -> Result<()> {
     spec.validate()?;
-    spec.process.validate()?;
     image::check_prepared(root, &spec.image, spec.runtime)?;
     bundle::check(root, &spec.bundles)?;
-    let request = capsid_protocol::GuestRequest {
+    check_frame_size(spec)
+}
+
+// A guest takes its launch in one frame, so what a spec tells the guest is
+// limited to the size of one. The IDs only take the room that real ones will.
+fn check_frame_size(spec: &InstanceSpec) -> Result<()> {
+    let request = GuestRequest {
         version: capsid_protocol::VERSION,
         attempt_id: AttemptId::new(),
         request_id: "main-launch".to_owned(),
-        action: capsid_protocol::GuestAction::Launch {
+        action: GuestAction::Launch {
             workspaces: Vec::new(),
             argv: spec.argv.clone(),
             env: spec.environment.clone(),
@@ -55,18 +60,12 @@ pub fn validate_image(root: &StateRoot, spec: &InstanceSpec) -> Result<()> {
             secrets: spec.secrets.clone(),
         },
     };
-    let mut frame = Vec::new();
-    capsid_protocol::write_frame(&mut frame, &request)?;
-    if spec.argv.is_empty() || spec.argv[0].is_empty() {
-        return Err(Error::internal(
-            "invalid application arguments or environment",
-        ));
-    }
+    encode_frame(&request)?;
     Ok(())
 }
 
 impl Worker {
-    pub fn validate_egress(&self, policy: EgressPolicy, runtime: Runtime) -> Result<()> {
+    fn validate_egress(&self, policy: EgressPolicy, runtime: Runtime) -> Result<()> {
         if policy.policy().is_some() {
             self.egress()?;
         }
@@ -191,7 +190,7 @@ impl Worker {
             instance: instance.id,
             attempt: instance.attempt,
             spec: instance.spec.clone(),
-            lifetime_ends: instance.lifetime_ends,
+            lifetime_ends_at: instance.lifetime_ends_at,
             mode: self.mode,
             runtime: self.drivers.runtime(instance.spec.runtime)?,
             gpus,
@@ -200,7 +199,7 @@ impl Worker {
         capsid_host::atomic_json(&directory.supervisor(), &config)?;
         directory.write_launch_intent()?;
         fault::point(&self.root, "worker_launch_intent", instance.attempt)?;
-        self.spawn_supervisor(instance)
+        self.launch_supervisor(instance.attempt, &instance.spec)
     }
 
     fn private_context(&self, instance: &Instance) -> Result<Option<private_network::Context>> {
@@ -221,35 +220,25 @@ impl Worker {
             socket: self
                 .private_socket
                 .clone()
-                .ok_or_else(|| Error::internal("this worker has no private network gateway"))?,
+                .ok_or_else(|| Error::unsupported("this worker has no private network gateway"))?,
         }))
     }
 
-    pub(crate) fn retry_bootstrap(&mut self, instance: &Instance) -> Result<()> {
-        // The supervisor's lock and durable status claim permit retrying only
-        // bootstrap. A claimed attempt is never launched a second time.
-        let now = Instant::now();
-        if self
-            .bootstrap_retries
-            .get(&instance.attempt)
-            .is_none_or(|last| now.duration_since(*last) >= BOOTSTRAP_RETRY_INTERVAL)
-        {
-            self.spawn_supervisor(instance)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn spawn_supervisor(&mut self, instance: &Instance) -> Result<()> {
-        self.bootstrap_retries
-            .insert(instance.attempt, Instant::now());
-        self.launch_supervisor(instance.attempt, &instance.spec)
-    }
-
+    // Does nothing for a moment after the last launch of the attempt. The
+    // supervisor's lock and durable status claim permit retrying only
+    // bootstrap: a claimed attempt is never launched a second time.
     pub(crate) fn launch_supervisor(
         &mut self,
         attempt: AttemptId,
         spec: &InstanceSpec,
     ) -> Result<()> {
+        self.supervisor_launches
+            .retain(|_, last| last.elapsed() < LAUNCH_RETRY_INTERVAL);
+        if self.supervisor_launches.contains_key(&attempt) {
+            return Ok(());
+        }
+
+        self.supervisor_launches.insert(attempt, Instant::now());
         let placement = if let Some(units) = &self.drivers.systemd {
             Placement::Unit {
                 units,
@@ -266,7 +255,7 @@ impl Worker {
         } else {
             Placement::Child
         };
-        let invocation = Invocation::new(&self.root, Task::Supervise { attempt });
+        let invocation = Invocation::of_attempt(&self.root, AttemptTask::Supervise, attempt);
         self.children.extend(spawn_helper(
             &self.drivers.executable,
             &invocation,

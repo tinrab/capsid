@@ -2,12 +2,12 @@
 // call as one `entries` message after its length, a u64; the worker answers
 // with one message of the same shape that carries the answer or the failure.
 
-use capsid_core::len_u64;
-use capsid_error::{Error, Result};
+use capsid_error::Result;
+use capsid_host::net::{read_message, write_message};
 use capsid_model::ledger::{Answer, Call, MAX_MESSAGE_BYTES};
-use capsid_protocol::{entries, reason};
+use capsid_protocol::entries;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 
 use crate::Failure;
 
@@ -19,33 +19,14 @@ enum Outcome {
     Failed { failure: Failure },
 }
 
-async fn write<T: AsyncWrite + Unpin>(channel: &mut T, message: &[u8]) -> Result<()> {
-    channel.write_u64(len_u64(message.len())).await?;
-    channel.write_all(message).await?;
-    channel.flush().await?;
-    Ok(())
-}
-
-async fn read<T: AsyncRead + Unpin>(channel: &mut T) -> Result<Vec<u8>> {
-    let length = channel.read_u64().await?;
-    if length > MAX_MESSAGE_BYTES {
-        return Err(Error::invalid(format!(
-            "a ledger message holds at most {MAX_MESSAGE_BYTES} bytes, not {length}"
-        )));
-    }
-
-    let mut message = vec![0; usize::try_from(length)?];
-    channel.read_exact(&mut message).await?;
-    Ok(message)
-}
-
 pub async fn call<T: AsyncRead + AsyncWrite + Unpin>(
     channel: &mut T,
     call: &Call,
     bodies: &[Vec<u8>],
 ) -> Result<(Answer, Vec<Vec<u8>>)> {
-    write(channel, &entries::encode_message(call, bodies)?).await?;
-    let (outcome, bodies): (Outcome, _) = entries::decode_message(&read(channel).await?)?;
+    write_message(channel, &entries::encode_message(call, bodies)?).await?;
+    let answer = read_message(channel, MAX_MESSAGE_BYTES).await?;
+    let (outcome, bodies): (Outcome, _) = entries::decode_message(&answer)?;
     match outcome {
         Outcome::Answered { answer } => Ok((answer, bodies)),
         Outcome::Failed { failure } => Err(failure.error()),
@@ -53,7 +34,8 @@ pub async fn call<T: AsyncRead + AsyncWrite + Unpin>(
 }
 
 pub async fn read_call<T: AsyncRead + Unpin>(channel: &mut T) -> Result<(Call, Vec<Vec<u8>>)> {
-    Ok(entries::decode_message(&read(channel).await?)?)
+    let call = read_message(channel, MAX_MESSAGE_BYTES).await?;
+    Ok(entries::decode_message(&call)?)
 }
 
 pub async fn answer<T: AsyncWrite + Unpin>(
@@ -64,15 +46,12 @@ pub async fn answer<T: AsyncWrite + Unpin>(
         Ok((answer, bodies)) => entries::encode_message(&Outcome::Answered { answer }, &bodies)?,
         Err(error) => entries::encode_message(
             &Outcome::Failed {
-                failure: Failure {
-                    category: error.category(),
-                    message: reason::of(&error),
-                },
+                failure: Failure::of(&error),
             },
             &[] as &[Vec<u8>],
         )?,
     };
-    write(channel, &message).await?;
+    write_message(channel, &message).await?;
     channel.shutdown().await?;
     Ok(())
 }

@@ -1,4 +1,7 @@
-use std::sync::{Arc, Weak, mpsc};
+use std::sync::{
+    Arc, Weak,
+    mpsc::{self, TrySendError},
+};
 
 use capsid_authority::Commits;
 use capsid_error::{Error, Result};
@@ -26,7 +29,9 @@ impl Channel {
     // Runs a request for a caller, whose names resolve in what it sees.
     pub async fn call_as<R: Request>(&self, requester: Requester, request: R) -> Result<R::Reply> {
         let response = enqueue(&self.0, requester, request)?;
-        response.await.map_err(|_| stopped())?
+        response
+            .await
+            .map_err(|error| stopped().with_source(error))?
     }
 
     // Enqueues without waiting for the reply, for callers that cannot block, such as `Drop`.
@@ -56,7 +61,9 @@ impl ExecutionHandle {
             let sender = self.sender.upgrade().ok_or_else(stopped)?;
             enqueue(&sender, Requester::controller(), request)?
         };
-        response.await.map_err(|_| stopped())?
+        response
+            .await
+            .map_err(|error| stopped().with_source(error))?
     }
 }
 
@@ -68,7 +75,10 @@ fn enqueue<R: Request>(
     let (reply, response): (Reply<R::Reply>, _) = oneshot::channel();
     sender
         .try_send(request::job(requester, request, reply))
-        .map_err(|_| Error::busy("control queue is full or the controller is unavailable"))?;
+        .map_err(|error| match error {
+            TrySendError::Full(_) => Error::busy("the control queue is full"),
+            TrySendError::Disconnected(_) => Error::busy("the controller has stopped"),
+        })?;
     Ok(response)
 }
 

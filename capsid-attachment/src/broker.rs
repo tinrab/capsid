@@ -5,7 +5,7 @@ use std::{
 };
 
 use capsid_cluster_protocol::Claim;
-use capsid_core::{len_u64, sync};
+use capsid_core::{len_u64, sync, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
@@ -33,14 +33,21 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) struct Entry {
     pub(crate) direct: Option<Delegated>,
+
     pub(crate) ticket: Ticket,
+
     pub(crate) session: Option<WorkerSession>,
+
     pub(crate) deadline: Instant,
+
     // When a worker last got the ticket in an answer.
     pub(crate) offered: Option<Instant>,
+
     // Set once a worker holds transport for this ticket. Workers prepare only after it.
     pub(crate) claimed: bool,
+
     pub(crate) response: Option<oneshot::Sender<Result<DuplexStream>>>,
+
     pub(crate) cancel: CancellationToken,
 }
 
@@ -48,7 +55,9 @@ pub(crate) struct Entry {
 // from a poll.
 pub(crate) struct Delegated {
     pub(crate) claim: ClaimState,
+
     pub(crate) limit: Instant,
+
     pub(crate) grant: Grant,
 }
 
@@ -62,16 +71,23 @@ pub(crate) enum ClaimState {
 #[derive(Default)]
 pub struct Broker {
     data: OnceLock<Arc<Semaphore>>,
+
     data_grants: Arc<Mutex<HashSet<WorkspaceGrantId>>>,
+
     pub(crate) entries: Mutex<BTreeMap<TicketId, Entry>>,
+
     opened: Mutex<HashMap<NodeId, watch::Sender<u64>>>,
+
     pub tasks: TaskTracker,
+
     pub(crate) stop: CancellationToken,
 }
 
 pub struct DataPermit {
     _permit: OwnedSemaphorePermit,
+
     grants: Arc<Mutex<HashSet<WorkspaceGrantId>>>,
+
     grant: WorkspaceGrantId,
 }
 
@@ -83,8 +99,11 @@ impl Drop for DataPermit {
 
 pub struct Claimed {
     pub target: Destination,
+
     pub access: Access,
+
     pub response: oneshot::Sender<Result<DuplexStream>>,
+
     pub cancel: CancellationToken,
 }
 
@@ -182,10 +201,10 @@ impl Broker {
         target: Destination,
         operation: Operation,
     ) -> Result<Channel> {
-        if serde_json::to_vec(&operation)?.len() > MAX_TICKET_BYTES {
+        if len_u64(serde_json::to_vec(&operation)?.len()) > MAX_TICKET_BYTES {
             return Err(Error::invalid(format!(
                 "attachment request exceeds {} KiB",
-                MAX_TICKET_BYTES / 1024
+                MAX_TICKET_BYTES / KIB
             )));
         }
 
@@ -233,10 +252,11 @@ impl Broker {
                 receive,
             ).await?
         }
-        .map_err(|_| {
+        .map_err(|error| {
             Error::internal(
                 "remote attachment closed before preparation was reported; command outcome may be uncertain",
             )
+            .with_source(error)
         })??;
         Ok(Channel::new(stream, &cancel, registration))
     }
@@ -294,9 +314,7 @@ impl Broker {
                 GuestResult::Error { category, message } => {
                     return Err(Error::failure(category, message));
                 }
-                _ => {
-                    return Err(Error::internal("worker sent an invalid stream response"));
-                }
+                _ => return Err(Error::unexpected_reply("the worker")),
             }
         }
     }
@@ -305,7 +323,7 @@ impl Broker {
         let mut entries = sync::lock(&self.entries);
         let now = Instant::now();
         let mut tickets = Vec::new();
-        let mut bytes = 2usize;
+        let mut bytes = 2_u64;
         // Control tickets are offered first even while data admission is busy.
         for data in [false, true] {
             for entry in entries.values_mut() {
@@ -325,7 +343,7 @@ impl Broker {
                     continue;
                 }
 
-                let size = serde_json::to_vec(&entry.ticket)?.len() + 1;
+                let size = len_u64(serde_json::to_vec(&entry.ticket)?.len()) + 1;
                 if bytes + size > MAX_OFFER_BYTES {
                     continue;
                 }

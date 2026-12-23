@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug)]
 pub struct Every {
     interval: Duration,
+
     last: Option<Instant>,
 }
 

@@ -7,7 +7,7 @@ use std::{future::Future, io, path::PathBuf, time::Duration};
 
 use capsid_core::{Failure, find};
 use capsid_host::secret::Value;
-use capsid_model::{EgressPolicy, RequestId};
+use capsid_model::{EgressPolicy, RequestId, time::UnixMillis};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
@@ -23,7 +23,7 @@ pub const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub const MEMORY_MIB: u64 = 256;
 
-const MAX_AUTHORITY_WINDOW: Duration = Duration::from_hours(1);
+const MAX_AUTHORITY_TTL: Duration = Duration::from_hours(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Proxied {
@@ -76,13 +76,15 @@ pub struct Authorized {
 }
 
 impl Authorized {
-    pub fn deadline(&self, deadline_ms: i64) -> Result<Instant> {
-        let remaining = deadline_ms
-            .checked_sub(self.response.now_ms)
-            .filter(|value| *value >= 0)
-            .map(|value| Duration::from_millis(value.unsigned_abs()))
-            .filter(|remaining| *remaining <= MAX_AUTHORITY_WINDOW)
-            .ok_or_else(|| Error::denied("invalid or expired gateway authority"))?;
+    // When authority that ends at `expires_at` on the clock that answered ends
+    // on this one.
+    pub fn deadline(&self, expires_at: UnixMillis) -> Result<Instant> {
+        let answered_at = self.response.answered_at;
+        let remaining = expires_at.duration_since(answered_at);
+        if expires_at < answered_at || remaining > MAX_AUTHORITY_TTL {
+            return Err(Error::denied("invalid or expired gateway authority"));
+        }
+
         let deadline = self
             .sent_at
             .checked_add(remaining)

@@ -52,9 +52,10 @@ pub struct Observation {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "QueuePhase"))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Phase {
-    Quiescing { deadline: UnixMillis },
+    Quiescing { deadline_at: UnixMillis },
 
     Idle,
 
@@ -75,6 +76,7 @@ impl Phase {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "QueueRetirement"))]
 #[serde(deny_unknown_fields)]
 pub struct Retirement {
     pub id: RequestId,
@@ -92,6 +94,7 @@ pub struct Retirement {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "QueueState"))]
 #[serde(deny_unknown_fields)]
 pub struct State {
     pub authority: Option<Authority>,
@@ -151,14 +154,17 @@ pub enum Operation {
 
 #[cfg(test)]
 mod tests {
-    use capsid_core::testing::Result;
+    use capsid_core::{
+        testing::Result,
+        units::{KIB, bytes_usize},
+    };
 
     use super::*;
-    use crate::{AttemptId, InstanceId, RevisionId, workload::MAX_REPLICAS};
+    use crate::{testing::publication_target, workload::MAX_REPLICAS};
 
     #[test]
     fn test_a_report_of_the_most_workers_fits_an_api_request() -> Result {
-        const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
+        const MAX_REQUEST_BODY_BYTES: usize = bytes_usize(64 * KIB);
         let report = Report {
             authority: Authority {
                 reporter: ReporterId::new(),
@@ -171,11 +177,7 @@ mod tests {
             oldest_waiting_ms: Some(u64::MAX),
             workers: (0..MAX_REPLICAS)
                 .map(|_| Activity {
-                    target: PublicationTarget {
-                        revision: RevisionId::new(),
-                        instance: InstanceId::new(),
-                        attempt: AttemptId::new(),
-                    },
+                    target: publication_target(),
                     active: u32::MAX,
                 })
                 .collect(),

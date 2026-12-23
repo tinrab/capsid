@@ -9,10 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::{Value, json};
-
 use capsid_core::testing::Result;
 use capsid_preparation::testing::guest_assets;
+use serde_json::{Value, json};
 
 struct Daemon(Child);
 
@@ -84,7 +83,7 @@ fn test_catalogue_commands_preserve_pins_and_replay_through_the_daemon() -> Resu
     let spec = json!({
         "kind":"policy", "spec":{
             "permissions":[{"destination":{"host":"example.com","port":443},"operation":"connect"}],
-            "limits":{"concurrent":2,"requests":10,"bytes":1024,"lifetime_seconds":60,"idle_seconds":10}
+            "limits":{"concurrent":2,"requests":10,"bytes":1024,"lifetime_ms":60000,"idle_ms":10000}
         }
     });
     fs::write(&definition, serde_json::to_vec(&spec)?)?;

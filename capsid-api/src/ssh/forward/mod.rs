@@ -54,7 +54,7 @@ async fn connect(
     let Authorized { state, instance } = gateway
         .authorize(&signed_in.presented, &signed_in.login)
         .await?;
-    let permit = state.session(&state.sessions, "SSH forward")?;
+    let permit = state.session(&state.session_permits, "SSH forward")?;
     let instance = state.awake(&instance).await?;
     let target = state
         .call(TcpAttach {

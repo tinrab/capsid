@@ -13,8 +13,8 @@ pub mod transfer;
 mod fixtures;
 
 pub use capture::{
-    Staged, cancel_capture, confirm_quiesced, guest, pause_and_snapshot, prepare, release, reserve,
-    stage,
+    Staged, await_guest, cancel_capture, confirm_quiesced, guest, pause_and_snapshot, prepare,
+    release, reserve, stage,
 };
 pub use gate::{Gate, LeaseWatch};
 pub use manifest::{

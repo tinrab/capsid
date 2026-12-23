@@ -1,17 +1,16 @@
 use std::{convert::Infallible, sync::Arc, time::Duration};
 
+use capsid_core::units::{KIB, bytes_usize};
 use capsid_model::private_network::{
     CALLER_HEADER, HttpRequest, HttpRule, Identity, normalize_path,
 };
-use http_body_util::{Either, Full};
 use hyper::{
     Method, Request, Response, StatusCode, Uri, Version,
-    body::{Bytes, Incoming},
-    client::conn::http1::{self as client, SendRequest},
+    body::Incoming,
+    client::conn::http1::SendRequest,
     header::{self, HeaderValue},
-    server::conn::http1 as server,
+    server::conn::http1,
     service::service_fn,
-    upgrade,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::{
@@ -21,14 +20,18 @@ use tokio::{
 
 use crate::{
     error::{Error, Result},
-    net::{RELAY_BUFFER_BYTES, hop, relay_framed},
+    net::{
+        RELAY_BUFFER_BYTES,
+        body::{self, Body},
+        handshake,
+        hop::{self, Switch},
+        relay_framed,
+    },
 };
 
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
-const MAX_BUFFER_BYTES: usize = 64 * 1024;
-
-type Body = Either<Incoming, Full<Bytes>>;
+const MAX_BUFFER_BYTES: usize = bytes_usize(64 * KIB);
 
 // The rules a provided port enforces, and the caller of the connection.
 pub struct Policy {
@@ -41,36 +44,30 @@ pub struct Policy {
 // `backend` over one connection, with its path normalized and the caller in
 // `capsid-caller`. Any other request gets 400 or 403 here and never reaches
 // the backend.
-pub async fn serve_rules<C, B>(client: C, backend: B, policy: Policy) -> Result<()>
+async fn serve_rules<C, B>(client: C, backend: B, policy: Policy) -> Result<()>
 where
     C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     B: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (sender, connection) = client::Builder::new()
-        .handshake::<_, Incoming>(TokioIo::new(backend))
-        .await
-        .map_err(|error| Error::internal("private backend handshake failed").with_source(error))?;
-    let backend = tokio::spawn(connection.with_upgrades());
-    let sender = Arc::new(Mutex::new(sender));
+    let sender = Arc::new(Mutex::new(handshake(backend).await?));
     let policy = Arc::new(policy);
     let service = service_fn(move |request| {
         let sender = Arc::clone(&sender);
         let policy = Arc::clone(&policy);
         async move { Ok::<_, Infallible>(forward(&sender, &policy, request).await) }
     });
-    let served = server::Builder::new()
+    http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_TIMEOUT)
         .max_buf_size(MAX_BUFFER_BYTES)
         .serve_connection(TokioIo::new(client), service)
         .with_upgrades()
-        .await;
-    backend.abort();
-    served.map_err(|error| Error::denied("private HTTP connection failed").with_source(error))
+        .await
+        .map_err(|error| Error::denied("private HTTP connection failed").with_source(error))
 }
 
 // `serve_rules` toward a guest whose stream carries forwarding frames.
-pub async fn serve_rules_to_guest<C, G>(client: C, mut guest: G, policy: Policy) -> Result<()>
+async fn serve_rules_to_guest<C, G>(client: C, mut guest: G, policy: Policy) -> Result<()>
 where
     C: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     G: AsyncRead + AsyncWrite + Unpin,
@@ -98,10 +95,8 @@ where
     Ok(())
 }
 
-fn refuse(status: StatusCode, body: &'static str) -> Response<Body> {
-    let mut response = Response::new(Either::Right(Full::new(Bytes::from_static(
-        body.as_bytes(),
-    ))));
+fn refuse(status: StatusCode, message: &'static str) -> Response<Body> {
+    let mut response = Response::new(body::full(message));
     *response.status_mut() = status;
     response.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -131,7 +126,7 @@ fn admitted(policy: &Policy, request: &Request<Incoming>, path: &str) -> bool {
 }
 
 async fn forward(
-    sender: &Mutex<SendRequest<Incoming>>,
+    sender: &Mutex<SendRequest<Body>>,
     policy: &Policy,
     mut request: Request<Incoming>,
 ) -> Response<Body> {
@@ -163,9 +158,8 @@ async fn forward(
         return bad_request();
     };
     *request.uri_mut() = target;
-    let upgrade = request.headers().contains_key(header::UPGRADE);
-    // An upgrade keeps its `Connection` and `Upgrade` fields for the backend.
-    if !upgrade && hop::strip(request.headers_mut()).is_err() {
+    let switch = Switch::take(&mut request);
+    if hop::strip(request.headers_mut()).is_err() {
         return bad_request();
     }
 
@@ -173,31 +167,16 @@ async fn forward(
         return bad_request();
     };
     request.headers_mut().insert(CALLER_HEADER, caller);
-    let client = upgrade.then(|| upgrade::on(&mut request));
-    let sent = sender.lock().await.send_request(request).await;
-    let Ok(mut response) = sent else {
+    let mut sender = sender.lock().await;
+    let sent = hop::forward_upgrade(request.map(body::passed), switch, &mut sender).await;
+    let Ok((response, switched)) = sent else {
         return refuse(StatusCode::BAD_GATEWAY, "private backend failed\n");
     };
-    match client {
-        Some(client) if response.status() == StatusCode::SWITCHING_PROTOCOLS => {
-            let backend = upgrade::on(&mut response);
-            tokio::spawn(async move {
-                if let (Ok(client), Ok(backend)) = tokio::join!(client, backend) {
-                    let _ = io::copy_bidirectional(
-                        &mut TokioIo::new(client),
-                        &mut TokioIo::new(backend),
-                    )
-                    .await;
-                }
-            });
-        }
-        _ => {
-            if hop::strip(response.headers_mut()).is_err() {
-                return refuse(StatusCode::BAD_GATEWAY, "private backend failed\n");
-            }
-        }
+    if let Some(switched) = switched {
+        // Either side may close it at any time.
+        tokio::spawn(switched.relay());
     }
-    response.map(Either::Left)
+    response.map(body::passed)
 }
 
 #[cfg(test)]

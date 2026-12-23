@@ -1,53 +1,45 @@
 use std::{
     collections::BTreeSet,
     fs::{self, File, FileTimes},
-    io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-    path::{Path, PathBuf},
+    io::{self, ErrorKind, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::PathBuf,
     time::{Duration, SystemTime},
 };
 
-use capsid_core::{IgnoreNotFound, files, len_u64, units::GIB};
+use capsid_core::{IgnoreNotFound, files, len_u64};
 use capsid_error::{Error, Result};
-use capsid_host::{BucketsDir, StateRoot};
+use capsid_host::{BucketsDir, Entries, StateRoot};
 use capsid_model::{
     ProjectId, UploadId,
     bucket::{HeldBlob, MAX_UPLOADS, Piece},
 };
-use capsid_protocol::ContentDigest;
+use capsid_protocol::{ContentDigest, HexDigest};
 
-// Uploads leave this much of the disk to everything else.
-const MIN_FREE_BYTES: u64 = GIB;
-
-const READ_ONLY: u32 = 0o444;
-
-const PARTIAL: &str = "partial";
+use crate::pieces::{Incoming, Pieces, ensure_room, read_piece};
 
 // A blob or an upload that nothing names goes once it is this old: a write
 // that reused it, or an upload still going on, touched it within the day.
-pub const GRACE: Duration = Duration::from_hours(24);
+pub const SWEEP_GRACE: Duration = Duration::from_hours(24);
 
 // The blobs of one project on a worker, and those on their way in.
 pub struct Blobs {
     directory: BucketsDir,
+
+    pieces: Pieces,
 }
 
 impl Blobs {
     pub fn of(root: &StateRoot, project: ProjectId) -> Self {
+        let directory = root.buckets_of(project);
         Self {
-            directory: root.buckets_of(project),
+            pieces: Pieces::new(directory.blobs()),
+            directory,
         }
     }
 
     pub fn path(&self, digest: &ContentDigest) -> PathBuf {
-        self.directory.blobs().join(digest.hex())
-    }
-
-    // What an interrupted copy of a blob left, which the next one goes on from.
-    fn partial(&self, digest: &ContentDigest) -> PathBuf {
-        self.directory
-            .blobs()
-            .join(format!("{}.{PARTIAL}", digest.hex()))
+        self.pieces.path(digest)
     }
 
     fn upload(&self, upload: UploadId) -> PathBuf {
@@ -55,77 +47,22 @@ impl Blobs {
     }
 
     pub fn holds(&self, digest: &ContentDigest) -> bool {
-        self.path(digest).is_file()
+        self.pieces.holds(digest)
     }
 
     // How much of the blob a sender of pieces under its digest finds here.
     pub fn held(&self, digest: &ContentDigest, bytes: u64) -> Result<u64> {
-        if self.holds(digest) {
-            return Ok(bytes);
-        }
-
-        let metadata = fs::metadata(self.partial(digest)).ignore_not_found()?;
-        Ok(metadata.map_or(0, |metadata| metadata.len()).min(bytes))
+        self.pieces.held(digest, bytes)
     }
 
-    // Adds a piece of a blob and returns how much of it is here now. The blob
-    // counts once it is complete and its content matches its digest.
+    // Adds a piece of a blob and returns how much of it is here now.
     pub fn receive(&self, piece: &Piece, data: &[u8]) -> Result<u64> {
-        if self.holds(&piece.digest) {
-            return Ok(piece.bytes);
-        }
-
-        files::private_directory(&self.directory.blobs())?;
-        let path = self.partial(&piece.digest);
-        let mut partial = File::options()
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .open(&path)?;
-        // A piece that is sent again waits for the first to be written.
-        partial.lock()?;
-        if self.holds(&piece.digest) {
-            return Ok(piece.bytes);
-        }
-
-        let held = partial.metadata()?.len();
-        if held != piece.offset {
-            return Ok(held);
-        }
-
-        let added = len_u64(data.len());
-        let now = held + added;
-        if now > piece.bytes {
-            return Err(Error::invalid("a piece runs past the end of its blob"));
-        }
-
-        self.room(added)?;
-        partial.write_all(data)?;
-        if now < piece.bytes {
-            return Ok(now);
-        }
-
-        partial.sync_all()?;
-        drop(partial);
-        if ContentDigest::read(File::open(&path)?)? != piece.digest {
-            fs::remove_file(&path)?;
-            return Err(Error::invalid(
-                "an object differs from its digest; send it again",
-            ));
-        }
-
-        publish(&path, &self.path(&piece.digest))?;
-        Ok(piece.bytes)
-    }
-
-    fn room(&self, added: u64) -> Result<()> {
-        if added > 0
-            && capsid_host::available_disk_bytes(&self.directory)?
-                < MIN_FREE_BYTES.saturating_add(added)
-        {
-            return Err(Error::storage_full("the worker has no room for the object"));
-        }
-        Ok(())
+        let file = Incoming {
+            digest: &piece.digest,
+            bytes: piece.bytes,
+            offset: piece.offset,
+        };
+        self.pieces.receive(file, data, |_| Ok(()))
     }
 
     // Appends to an upload whose digest is known only at its end, and returns
@@ -133,7 +70,7 @@ impl Blobs {
     // while the project has fewer than `MAX_UPLOADS` of them here.
     pub fn append(&self, upload: UploadId, offset: u64, data: &[u8], most: u64) -> Result<u64> {
         let path = self.upload(upload);
-        if offset == 0 && !path.exists() {
+        if offset == 0 && !path.try_exists()? {
             files::private_directory(&self.directory.uploads())?;
             if self.uploads()? >= MAX_UPLOADS {
                 return Err(Error::quota_exceeded(format!(
@@ -164,7 +101,7 @@ impl Blobs {
             )));
         }
 
-        self.room(added)?;
+        ensure_room(&self.directory, added)?;
         file.write_all(data)?;
         Ok(held + added)
     }
@@ -182,7 +119,7 @@ impl Blobs {
         if self.touch(&digest)? {
             fs::remove_file(&path)?;
         } else {
-            publish(&path, &self.path(&digest))?;
+            self.pieces.publish(&path, &digest)?;
         }
         Ok((digest, bytes))
     }
@@ -209,8 +146,8 @@ impl Blobs {
             )));
         }
 
-        self.room(total)?;
         files::private_directory(&self.directory.uploads())?;
+        ensure_room(&self.directory, total)?;
         let path = self.upload(upload);
         let mut joined = File::options()
             .write(true)
@@ -249,11 +186,8 @@ impl Blobs {
 
     // A piece of a stored blob.
     pub fn read(&self, digest: &ContentDigest, offset: u64, limit: usize) -> Result<Vec<u8>> {
-        let mut file = File::open(self.path(digest)).map_err(|error| absent(digest, error))?;
-        file.seek(SeekFrom::Start(offset))?;
-        let mut bytes = Vec::with_capacity(limit);
-        file.take(len_u64(limit)).read_to_end(&mut bytes)?;
-        Ok(bytes)
+        let file = File::open(self.path(digest)).map_err(|error| absent(digest, error))?;
+        read_piece(file, offset, limit)
     }
 
     fn uploads(&self) -> Result<usize> {
@@ -282,50 +216,24 @@ fn lost_upload(upload: UploadId, error: io::Error) -> Error {
     }
 }
 
-// Moves a complete blob into place, read-only, where nothing changes it again.
-fn publish(path: &Path, stored: &Path) -> Result<()> {
-    fs::set_permissions(path, fs::Permissions::from_mode(READ_ONLY))?;
-    Ok(capsid_host::rename_durable(path, stored)?)
-}
-
 // The projects that have blobs on this worker.
 fn projects(root: &StateRoot) -> Result<Vec<ProjectId>> {
-    let Some(entries) = fs::read_dir(root.buckets()).ignore_not_found()? else {
-        return Ok(Vec::new());
-    };
-    let mut projects = Vec::new();
-    for entry in entries {
-        if let Some(project) = entry?
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse().ok())
-        {
-            projects.push(project);
-        }
-    }
-    Ok(projects)
+    Ok(
+        capsid_host::named_entries::<ProjectId>(&root.buckets(), Entries::Skip)?
+            .into_iter()
+            .map(|(project, _)| project)
+            .collect(),
+    )
 }
 
 // The blobs here that are older than `grace`, which the sweep asks the
 // leader about.
 pub fn stale(root: &StateRoot, grace: Duration) -> Result<Vec<HeldBlob>> {
-    let before = SystemTime::now() - grace;
     let mut stale = Vec::new();
     for project in projects(root)? {
-        let blobs = Blobs::of(root, project);
-        let Some(entries) = fs::read_dir(blobs.directory.blobs()).ignore_not_found()? else {
-            continue;
-        };
-        for entry in entries {
-            let entry = entry?;
-            let Some(digest) = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| ContentDigest::from_hex(name).ok())
-            else {
-                continue;
-            };
-            if entry.metadata()?.modified()? < before {
+        let blobs = root.buckets_of(project).blobs();
+        for (HexDigest(digest), path) in capsid_host::named_entries(&blobs, Entries::Skip)? {
+            if capsid_host::older_than(&path, grace)? {
                 stale.push(HeldBlob { project, digest });
             }
         }
@@ -341,25 +249,20 @@ pub fn sweep(root: &StateRoot, dropped: &BTreeSet<HeldBlob>, grace: Duration) ->
     for project in projects(root)? {
         let blobs = Blobs::of(root, project);
         for directory in [blobs.directory.blobs(), blobs.directory.uploads()] {
-            let Some(entries) = fs::read_dir(&directory).ignore_not_found()? else {
-                continue;
-            };
-            for entry in entries {
-                let entry = entry?;
-                let digest = entry
-                    .file_name()
-                    .to_str()
-                    .and_then(|name| ContentDigest::from_hex(name).ok());
-                if digest.is_some_and(|digest| !dropped.contains(&HeldBlob { project, digest })) {
+            for path in capsid_host::sorted_entries(&directory)? {
+                let digest = capsid_host::parsed_name::<HexDigest>(&path);
+                if digest.is_some_and(|HexDigest(digest)| {
+                    !dropped.contains(&HeldBlob { project, digest })
+                }) {
                     continue;
                 }
 
-                let Some(file) = File::open(entry.path()).ignore_not_found()? else {
+                let Some(file) = File::open(&path).ignore_not_found()? else {
                     continue;
                 };
                 file.lock()?;
                 if file.metadata()?.modified()? < before {
-                    fs::remove_file(entry.path()).ignore_not_found()?;
+                    fs::remove_file(&path).ignore_not_found()?;
                 }
             }
         }

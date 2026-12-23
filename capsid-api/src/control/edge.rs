@@ -2,11 +2,12 @@ use capsid_cluster_registry::placement::edge_tls;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    ApiKeyId, Name, RequestId, Valid, Validate as _,
+    ApiKeyId, Name, RequestId, Valid,
     access::{Action, Object, ObjectKind, Verb},
     certificate::{AcmeAccount, AcmeSpec, Certificate},
     edge::{
-        self, Access, ApiKey, CreatedKey, KEY_PREFIX, Route, RouteSpec, Target, passes::Address,
+        self, Access, ApiKey, CreatedKey, KEY_PREFIX, PutRouteRequest, Route, Target,
+        passes::Address,
     },
     private_network::normalize_path,
     time::UnixMillis,
@@ -20,7 +21,7 @@ pub(crate) struct Put {
 
     pub name: Name,
 
-    pub spec: RouteSpec,
+    pub request: PutRouteRequest,
 }
 
 impl Request for Put {
@@ -32,13 +33,14 @@ impl Request for Put {
     fn run(self, context: Context<'_>) -> Result<Route> {
         // A route to the API puts the cluster's API on the internet, which only
         // a cluster administrator decides.
-        if self.spec.target == Target::Api {
+        let spec = &self.request.spec;
+        if spec.target == Target::Api {
             let write = Action::new(ObjectKind::Cluster, Verb::Write);
             self.caller
                 .require(context.store, write, &Object::cluster(), None, context.wall)?;
         }
 
-        if let Target::Durable { durable, .. } = &self.spec.target {
+        if let Target::Durable { durable, .. } = &spec.target {
             let read = Action::new(ObjectKind::Durable, Verb::Read);
             let (store, now) = (&*context.store, context.wall);
             match store.find_durable_class(durable.as_str()) {
@@ -60,7 +62,7 @@ impl Request for Put {
             }
         }
 
-        let spec = Valid::create(self.spec)?;
+        let spec = Valid::create(self.request.spec)?;
         Ok(context.store.put_route(&self.name, spec, context.wall)?)
     }
 }
@@ -81,33 +83,33 @@ impl Request for List {
 
 // A project sees the state of its own hosts' certificates, not of others'.
 fn certified(store: &ControllerStore, route: &mut Route) -> Result<()> {
-    route.certificate = store.certificate_state(&route.host)?;
+    route.certificate = store.get_certificate_state(&route.host)?;
     Ok(())
 }
 
 pub(crate) struct Get {
-    pub target: String,
+    pub name: String,
 }
 
 impl Request for Get {
     type Reply = Route;
 
     fn run(self, context: Context<'_>) -> Result<Route> {
-        let mut route = context.store.find_route(&self.target)?;
+        let mut route = context.store.find_route(&self.name)?;
         certified(context.store, &mut route)?;
         Ok(route)
     }
 }
 
 pub(crate) struct Remove {
-    pub target: String,
+    pub name: String,
 }
 
 impl Request for Remove {
     type Reply = Route;
 
     fn run(self, context: Context<'_>) -> Result<Route> {
-        Ok(context.store.remove_route(&self.target)?)
+        Ok(context.store.remove_route(&self.name, context.wall)?)
     }
 }
 
@@ -181,23 +183,23 @@ impl Request for ListKeys {
 }
 
 pub(crate) struct CreateKey {
-    pub request: edge::CreateKey,
+    pub request: edge::CreateKeyRequest,
 }
 
 impl Request for CreateKey {
     type Reply = CreatedKey;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<CreatedKey> {
-        let edge::CreateKey {
-            request,
+        let edge::CreateKeyRequest {
+            request_id,
             name,
             grant,
         } = self.request;
-        grant.validate()?;
+        let grant = Valid::create(grant)?.into_inner();
         let secret = format!("{KEY_PREFIX}{}", new_secret()?);
         let key = ApiKey {
             id: ApiKeyId::new(),
@@ -208,51 +210,51 @@ impl Request for CreateKey {
         };
         context
             .store
-            .create_api_key(request, &key, &secret_digest(&secret))?;
+            .create_api_key(request_id, &key, &secret_digest(&secret))?;
         Ok(CreatedKey { key, secret })
     }
 }
 
 pub(crate) struct RemoveKey {
-    pub target: String,
+    pub name: String,
 }
 
 impl Request for RemoveKey {
     type Reply = ApiKey;
 
     fn run(self, context: Context<'_>) -> Result<ApiKey> {
-        Ok(context.store.remove_api_key(&self.target)?)
+        Ok(context.store.remove_api_key(&self.name)?)
     }
 }
 
-pub(crate) struct SetAcme {
+pub(crate) struct PutAcme {
     pub spec: AcmeSpec,
 }
 
-impl Request for SetAcme {
+impl Request for PutAcme {
     type Reply = AcmeAccount;
 
     fn run(self, context: Context<'_>) -> Result<AcmeAccount> {
         let spec = Valid::create(self.spec)?;
         Ok(context
             .store
-            .set_acme_account(context.keyring, spec, context.wall)?)
+            .put_acme_account(context.keyring, spec, context.wall)?)
     }
 }
 
-pub(crate) struct ShowAcme;
+pub(crate) struct GetAcme;
 
-impl Request for ShowAcme {
+impl Request for GetAcme {
     type Reply = AcmeAccount;
 
     fn run(self, context: Context<'_>) -> Result<AcmeAccount> {
         let edges = edge_tls(context.root, context.store)?;
         context
             .store
-            .acme_account(context.keyring, &edges)?
+            .get_acme_account(context.keyring, &edges)?
             .ok_or_else(|| {
                 Error::not_found(
-                    "no ACME account is set; set one with `capsid certificate acme set`",
+                    "no ACME account is set; set one with `capsid certificate acme put`",
                 )
             })
     }
@@ -268,24 +270,24 @@ impl Request for RemoveAcme {
     }
 }
 
-pub(crate) struct Certificates;
+pub(crate) struct ListCertificates;
 
-impl Request for Certificates {
+impl Request for ListCertificates {
     type Reply = Vec<Certificate>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<Certificate>> {
-        Ok(context.store.certificates()?)
+        Ok(context.store.list_certificates()?)
     }
 }
 
-pub(crate) struct ShowCertificate {
+pub(crate) struct GetCertificate {
     pub host: String,
 }
 
-impl Request for ShowCertificate {
+impl Request for GetCertificate {
     type Reply = Certificate;
 
     fn run(self, context: Context<'_>) -> Result<Certificate> {
-        Ok(context.store.certificate(&self.host)?)
+        Ok(context.store.find_certificate(&self.host)?)
     }
 }

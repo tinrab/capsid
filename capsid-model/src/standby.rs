@@ -1,6 +1,6 @@
 use capsid_core::{
-    is_default, named_enum,
-    units::{DAY_MS, MINUTE_MS},
+    is_default, named_enum, range,
+    units::{DAY_MS, MINUTE_MS, SECOND_MS},
 };
 use serde::{Deserialize, Serialize};
 
@@ -8,7 +8,7 @@ use crate::{
     CheckpointId, NodeId,
     error::{Error, Result},
     failure::GRACE_MS,
-    time::{Backoff, UnixMillis},
+    time::{RetryPolicy, UnixMillis},
 };
 
 // How long a sandbox sleeps before it gets its standby. One that pauses for
@@ -18,11 +18,11 @@ pub const STANDBY_AFTER_MS: u64 = MINUTE_MS;
 // How long an attempt that another worker may take over runs on after its
 // worker last sent a heartbeat that the leader answered. Its supervisor pauses
 // it then.
-pub const LEASE_MS: u64 = 20_000;
+pub const LEASE_MS: u64 = 20 * SECOND_MS;
 
 // What can be late between the end of a lease and the take-over: clocks that
 // run at different speeds, and a supervisor that gets no CPU.
-const LEASE_MARGIN_MS: u64 = 10_000;
+const LEASE_MARGIN_MS: u64 = 10 * SECOND_MS;
 
 // No worker is found unavailable sooner than this after the last heartbeat
 // that renewed a lease.
@@ -30,7 +30,7 @@ const _: () = assert!(LEASE_MS + LEASE_MARGIN_MS <= GRACE_MS);
 
 pub const DEFAULT_EVERY_MS: u64 = 5 * MINUTE_MS;
 
-pub const MIN_EVERY_MS: u64 = MINUTE_MS;
+pub(crate) const MIN_EVERY_MS: u64 = MINUTE_MS;
 
 const MAX_EVERY_MS: u64 = DAY_MS;
 
@@ -52,7 +52,7 @@ named_enum! {
 }
 
 impl Standby {
-    pub fn validate(self, every_ms: Option<u64>) -> Result<()> {
+    pub fn check(self, every_ms: Option<u64>) -> Result<()> {
         let Some(every) = every_ms else {
             return Ok(());
         };
@@ -70,16 +70,9 @@ pub fn every_ms(asked: Option<u64>, shortest: u64) -> u64 {
     asked.unwrap_or(DEFAULT_EVERY_MS).max(shortest)
 }
 
-pub fn validate_every(every_ms: u64) -> Result<()> {
-    if (MIN_EVERY_MS..=MAX_EVERY_MS).contains(&every_ms) {
-        Ok(())
-    } else {
-        Err(Error::invalid(format!(
-            "a sandbox is saved every {} minute to {} day",
-            MIN_EVERY_MS / MINUTE_MS,
-            MAX_EVERY_MS / DAY_MS
-        )))
-    }
+pub(crate) fn validate_every(every_ms: u64) -> Result<()> {
+    range::check("standby_every_ms", every_ms, MIN_EVERY_MS..=MAX_EVERY_MS)?;
+    Ok(())
 }
 
 // The saves of a sandbox that has a standby while it runs.
@@ -111,7 +104,7 @@ pub struct Saves {
 
     // No save is taken sooner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub due: Option<UnixMillis>,
+    pub due_at: Option<UnixMillis>,
 
     // The save that the sandbox went on from last. It isn't tried again, since
     // it may be what brings the sandbox down.
@@ -137,11 +130,11 @@ impl Saves {
         self.next = None;
         self.failures = self.failures.saturating_add(1);
         self.error = Some(error);
-        let wait = Backoff {
+        let wait = RetryPolicy {
             initial_ms: every_ms,
             max_ms: MAX_RETRY_MS.max(every_ms),
         };
-        self.due = Some(now.after(wait.delay_ms(self.failures)));
+        self.due_at = Some(now.after(wait.delay_ms(self.failures)));
     }
 }
 
@@ -151,11 +144,11 @@ mod tests {
 
     #[test]
     fn test_only_a_standby_that_is_always_there_takes_an_interval() {
-        assert!(Standby::Asleep.validate(None).is_ok());
-        assert!(Standby::Asleep.validate(Some(MINUTE_MS)).is_err());
-        assert!(Standby::Always.validate(Some(MINUTE_MS)).is_ok());
-        assert!(Standby::Always.validate(Some(MINUTE_MS - 1)).is_err());
-        assert!(Standby::Always.validate(Some(DAY_MS + 1)).is_err());
+        assert!(Standby::Asleep.check(None).is_ok());
+        assert!(Standby::Asleep.check(Some(MINUTE_MS)).is_err());
+        assert!(Standby::Always.check(Some(MINUTE_MS)).is_ok());
+        assert!(Standby::Always.check(Some(MINUTE_MS - 1)).is_err());
+        assert!(Standby::Always.check(Some(DAY_MS + 1)).is_err());
         assert_eq!(every_ms(None, MINUTE_MS), DEFAULT_EVERY_MS);
         assert_eq!(every_ms(Some(MINUTE_MS), DAY_MS), DAY_MS);
     }
@@ -167,7 +160,7 @@ mod tests {
         let mut waits = Vec::new();
         for _ in 0..8 {
             saves.failed("no room".to_owned(), MINUTE_MS, now);
-            waits.push(saves.due.map_or(0, UnixMillis::as_ms));
+            waits.push(saves.due_at.map_or(0, UnixMillis::as_ms));
         }
         assert!(waits.is_sorted(), "{waits:?}");
         assert_eq!(waits.first(), Some(&MINUTE_MS));

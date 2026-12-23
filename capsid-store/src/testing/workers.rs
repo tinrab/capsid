@@ -5,6 +5,7 @@ use capsid_model::{
     ClusterId, DesiredState, InstanceId, NodeId, ObservedState, RuntimeMode, StartupStage,
     checkpoint::{Artifact, Checkpoint, Compatibility, Manifest, Modified, State},
     execution::{Command, Observation, Receipt},
+    time::{BootId, UnixMillis},
     volume,
     worker::{CleanupState, WorkerRecord},
 };
@@ -64,8 +65,11 @@ pub fn manifest(store: &ControllerStore, record: &Checkpoint) -> Result<Manifest
 #[derive(Default)]
 pub struct Workers {
     heard: BTreeMap<NodeId, Receipt>,
+
     reports: BTreeMap<(NodeId, InstanceId), u64>,
+
     unreported: BTreeMap<NodeId, Vec<Command>>,
+
     unclean: BTreeMap<NodeId, Vec<Command>>,
 
     // What each worker was told last of each instance it has.
@@ -206,7 +210,7 @@ impl Workers {
         let ownership = WorkerRecord {
             instance: instance.id,
             attempt: instance.attempt,
-            host_boot_id: "boot".into(),
+            host_boot_id: BootId::new(),
             supervisor: None,
             observed,
             cleanup,
@@ -225,6 +229,7 @@ impl Workers {
                 held: None,
                 completion: None,
             },
+            UnixMillis::from_ms(1),
         )?;
         Ok(())
     }
@@ -236,21 +241,21 @@ impl Workers {
                 .moving
                 .is_some_and(|moving| moving.export == volume::Export::Requested)
             {
-                store.finish_volume_export(volume.id)?;
+                store.finish_volume_export(volume.id, UnixMillis::now())?;
             }
 
             match volume.state {
                 volume::State::Creating => {
-                    store.observe_volume(volume.id, volume::State::Ready)?;
+                    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
                 }
                 volume::State::Deleting => {
-                    store.observe_volume(volume.id, volume::State::Removed)?;
+                    store.observe_volume(volume.id, volume::State::Removed, UnixMillis::now())?;
                 }
                 _ => {}
             }
         }
 
-        store.advance_volume_moves()?;
+        store.advance_volume_moves(UnixMillis::now())?;
         Ok(())
     }
 
@@ -283,7 +288,7 @@ fn settle_checkpoints(store: &mut ControllerStore) -> Result {
         if settled {
             record.state = State::Ready;
             record.last_error = failed;
-            store.observe_checkpoint(&record)?;
+            store.observe_checkpoint(&record, UnixMillis::from_ms(1))?;
         }
     }
     Ok(())

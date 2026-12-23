@@ -96,7 +96,7 @@ async fn attach(client: &Client, bytes: &[u8]) -> Result<Attachment> {
             reason: Rejection::OffsetAhead,
         } => Err(Error::invalid("output offset is ahead of the command")),
         Event::Error { message } => Err(Error::internal(message)),
-        _ => Err(Error::internal("unexpected terminal attachment handshake")),
+        _ => Err(Error::unexpected_reply("the worker")),
     }
 }
 

@@ -1,9 +1,11 @@
 use std::{future, num::NonZeroU64, sync::atomic::AtomicUsize};
 
 use capsid_core::testing;
-use capsid_model::{AttemptId, EgressGrantId, InstanceId, NodeId, PolicyReference};
+use capsid_model::{
+    AttemptId, AuthorityEpoch, EgressGrantId, EgressId, InstanceId, NodeId, PolicyReference,
+    egress::Usage, time::UnixMillis,
+};
 use tokio::{sync::Notify, time};
-use uuid::Uuid;
 
 use super::{
     Action, Arc, AtomicBool, Authority, Duration, Error, Grant, Instant, Mutex, OperationState,
@@ -13,15 +15,18 @@ use super::{
 use crate::{
     access::{Destination, Operation},
     gateway::Authorized,
-    grants::{Reservation, Response, Scope, Usage},
+    grants::{Reservation, Response, Scope},
 };
 
 // An authority whose grant was revoked: checks and renewals fail, while the
 // cleanup of operations admitted before the revocation is still accepted.
 struct Revoked {
     grant: EgressGrantId,
+
     target: Target,
+
     checks: AtomicUsize,
+
     cleaned: Mutex<Vec<RequestId>>,
 }
 
@@ -43,7 +48,7 @@ impl Revoked {
                 Ok(Authorized {
                     sent_at: Instant::now(),
                     response: Response {
-                        now_ms: 1000,
+                        answered_at: UnixMillis::from_ms(1000),
                         reply: Reply::Reservation(Reservation {
                             id,
                             target: self.target.clone(),
@@ -52,8 +57,8 @@ impl Revoked {
                             state: OperationState::Closed {
                                 outcome: Outcome::Cancelled,
                             },
-                            deadline_ms: 31_000,
-                            idle_seconds: 5,
+                            expires_at: UnixMillis::from_ms(31_000),
+                            idle_ms: 5_000,
                         }),
                     },
                 })
@@ -65,7 +70,9 @@ impl Revoked {
 
 struct Fixture {
     authority: Arc<Revoked>,
+
     grant: Grant,
+
     pending: Arc<Mutex<Vec<Pending>>>,
 }
 
@@ -76,7 +83,7 @@ fn fixture() -> Result<Fixture> {
     };
     let grant = Grant {
         id: EgressGrantId::new(),
-        authority: Uuid::new_v4(),
+        authority: AuthorityEpoch::new(),
         scope: Scope {
             cluster: None,
             node: NodeId::new(),
@@ -84,12 +91,12 @@ fn fixture() -> Result<Fixture> {
             attempt: AttemptId::new(),
         },
         policy: PolicyReference {
-            id: Uuid::new_v4(),
+            id: EgressId::new(),
             revision: NonZeroU64::MIN,
         },
-        issued_ms: 1000,
-        observed_ms: 1000,
-        deadline_ms: 61_000,
+        issued_at: UnixMillis::from_ms(1000),
+        observed_at: UnixMillis::from_ms(1000),
+        expires_at: UnixMillis::from_ms(61_000),
         state: State::Active,
         usage: Usage::default(),
         brokers: Default::default(),
@@ -152,7 +159,9 @@ async fn test_revoked_authority_still_collects_pending_cleanup() -> testing::Res
 async fn test_slow_cleanup_does_not_delay_revocation_of_active_streams() -> testing::Result {
     struct SlowCleanup {
         authority: Arc<Revoked>,
+
         started: AtomicBool,
+
         release: Notify,
     }
 

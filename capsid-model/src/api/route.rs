@@ -29,11 +29,6 @@ pub const EGRESS_LOCAL: &str = "/v1/egress/local";
 
 pub const EGRESS_CREDENTIAL: &str = "/v1/egress/credential";
 
-// Collection prefixes that clients match paths against; no route mounts them.
-pub const ARTIFACTS: &str = "/v1/artifacts";
-
-pub const IMAGE_ARCHIVES: &str = "/v1/image-archives";
-
 routes! {
     paths {
         HEALTH = "/v1/health";
@@ -210,7 +205,6 @@ routes! {
         BACKUP_REMOVE, backup_remove = "/v1/backups/{target}/remove" (target);
 
         NETWORK, network = "/v1/networks/{target}" (target);
-        NETWORK_STATUS, network_status = "/v1/networks/{target}/status" (target);
         NETWORK_REMOVE, network_remove = "/v1/networks/{target}/remove" (target);
         NETWORK_SHARE, network_share = "/v1/networks/{target}/share" (target);
 
@@ -220,7 +214,6 @@ routes! {
         BUNDLE, bundle = "/v1/bundles/{id}" (id);
         BUNDLE_REMOVE, bundle_remove = "/v1/bundles/{id}/remove" (id);
         CACHE_PRUNE, cache_prune = "/v1/cache/prunes/{id}" (id);
-        TRANSFER_RELEASE, transfer_release = "/v1/transfers/{id}/release" (id);
 
         CHECKPOINT, checkpoint = "/v1/checkpoints/{target}" (target);
         CHECKPOINT_RESTORE, checkpoint_restore = "/v1/checkpoints/{target}/restore" (target);
@@ -245,7 +238,6 @@ routes! {
         FUNCTION_MESSAGES, function_messages = "/v1/functions/{target}/messages" (target);
         CALL, call = "/v1/calls/{target}" (target);
         POOL, pool = "/v1/pools/{target}" (target);
-        POOL_MUTATE, pool_mutate = "/v1/pools/{target}/mutate" (target);
         POOL_CLAIM, pool_claim = "/v1/pools/{target}/claim" (target);
         CLAIM, claim = "/v1/pool-claims/{target}" (target);
         CLAIM_CANCEL, claim_cancel = "/v1/pool-claims/{target}/cancel" (target);
@@ -253,7 +245,6 @@ routes! {
         CLAIM_RELEASE, claim_release = "/v1/pool-claims/{target}/release" (target);
 
         DURABLE_CLASS, durable_class = "/v1/durable-classes/{target}" (target);
-        DURABLE_CLASS_UPDATE, durable_class_update = "/v1/durable-classes/{target}/update" (target);
         DURABLE_CLASS_REMOVE, durable_class_remove = "/v1/durable-classes/{target}/remove" (target);
         DURABLE_CLASS_SHARDS, durable_class_shards = "/v1/durable-classes/{target}/shards" (target);
         DURABLES, durables = "/v1/durable-classes/{target}/durables" (target);
@@ -395,12 +386,7 @@ pub fn image(name: impl Display) -> String {
 }
 
 pub fn image_archive(name: impl Display) -> String {
-    format!("{IMAGE_ARCHIVES}/{name}")
-}
-
-pub fn within(collection: &str, path: &str) -> bool {
-    path.strip_prefix(collection)
-        .is_some_and(|rest| rest.starts_with('/'))
+    format!("/v1/image-archives/{name}")
 }
 
 pub fn egress_policy(selector: &EgressSelector) -> String {
@@ -440,12 +426,5 @@ mod tests {
         );
         assert!("-web".parse::<EgressSelector>().is_err());
         Ok(())
-    }
-
-    #[test]
-    fn test_within_matches_only_items_of_a_collection() {
-        assert!(within(ARTIFACTS, &artifact("abc")));
-        assert!(!within(ARTIFACTS, ARTIFACTS));
-        assert!(!within(ARTIFACTS, "/v1/artifactsx/abc"));
     }
 }

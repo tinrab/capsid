@@ -83,7 +83,7 @@ pub(crate) fn inspect(
     // Its resources there go once it has landed elsewhere.
     dependencies.extend(
         database
-            .departures()?
+            .list_departed_instances()?
             .into_iter()
             .map(|(instance, _)| RemoteInstance {
                 node: instance.worker,

@@ -75,7 +75,7 @@ An **admission hook** is a script, or a web server of yours, that Capsid asks be
 It can say no, or change the request.
 
 ```sh
-capsid hook set policy --script policy --on deploy,run
+capsid hook put policy --script policy --on deploy,run
 ```
 
 A hook applies to its project and all projects below it.

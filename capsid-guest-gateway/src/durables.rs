@@ -1,23 +1,19 @@
 use std::{error::Error as StdError, future::Future, pin::Pin};
 
 use axum::{
-    body::Body as AxumBody,
+    body::{Body as AxumBody, Bytes},
     http::{HeaderMap, HeaderName, HeaderValue, Request, Response},
 };
 use capsid_client::Attachment;
 use capsid_core::units::MIB;
 use capsid_error::{Error, Result};
-use capsid_host::net::hop;
+use capsid_host::net::{self, body, hop};
 use capsid_model::{
     DurableClassId, NodeId,
     durable::{CLASS_HEADER, HEADER_PREFIX, KEY_HEADER, METHOD_HEADER, ObjectCall, SandboxCall},
     private_network::Endpoint,
 };
-use hyper::{
-    body::{Body, Incoming},
-    client::conn::http1,
-};
-use hyper_util::rt::TokioIo;
+use hyper::body::{Body, Incoming};
 
 // As much as a durable takes in one request through a worker or the API.
 pub const MAX_REQUEST_BYTES: u64 = 32 * MIB;
@@ -84,18 +80,14 @@ pub fn address(
 // response that switches protocols carries the upgraded stream.
 pub async fn send<B>(stream: Attachment, request: Request<B>) -> Result<Response<Incoming>>
 where
-    B: Body + Send + 'static,
-    B::Data: Send,
+    B: Body<Data = Bytes> + Send + 'static,
     B::Error: Into<Box<dyn StdError + Send + Sync>>,
 {
-    let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
+    let mut sender = net::handshake(stream)
         .await
         .map_err(|error| Error::busy("the durable's host did not answer").with_source(error))?;
-    tokio::spawn(async move {
-        let _ = connection.with_upgrades().await;
-    });
     sender
-        .send_request(request)
+        .send_request(request.map(body::passed))
         .await
         .map_err(|error| Error::busy("the durable's host closed the request").with_source(error))
 }

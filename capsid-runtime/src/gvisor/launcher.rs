@@ -1,6 +1,6 @@
 use std::{
     convert::Infallible,
-    ffi::OsString,
+    ffi::{CStr, CString, OsString},
     fs,
     io::{self, Stdin},
     os::unix::{ffi::OsStringExt, fs::PermissionsExt, process::CommandExt},
@@ -9,24 +9,21 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{ErrorReport as _, IgnoreNotFound, files, poll_until};
-use capsid_protocol::boot::Network;
-use nix::{
-    mount::{MntFlags, MsFlags, mount, umount2},
-    sched::{CloneFlags, unshare},
-    sys::{prctl, signal::Signal},
-    unistd::Uid,
-};
+use capsid_core::{IgnoreNotFound, files, poll_until};
+use capsid_protocol::{boot::Network, reason};
+use nix::sched::{CloneFlags, unshare};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::{Errno, read},
+    mount::{MountFlags, UnmountFlags, mount, unmount},
+    process::{Signal, geteuid, set_parent_process_death_signal},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Error, Result,
     gvisor::{CONTAINER, Sandbox, Writable},
-    host::{enter_user_namespace, remove_root},
+    host::{enter_user_namespace, mount_privately, remove_root},
 };
 
 const EXIT_POLL_INTERVAL: Timespec = Timespec {
@@ -63,7 +60,7 @@ pub fn launch(
     ended: impl FnOnce(),
 ) -> Result<ExitStatus> {
     let namespaces = CloneFlags::CLONE_NEWNS | CloneFlags::CLONE_NEWNET;
-    if Uid::effective().is_root() {
+    if geteuid().is_root() {
         unshare(namespaces)?;
     } else {
         enter_user_namespace(namespaces)?;
@@ -73,13 +70,7 @@ pub fn launch(
         return Err(Error::internal("the supervisor did not start the sandbox"));
     }
 
-    mount(
-        None::<&str>,
-        "/",
-        None::<&str>,
-        MsFlags::MS_REC | MsFlags::MS_PRIVATE,
-        None::<&str>,
-    )?;
+    mount_privately()?;
     let mut mounted = Mounted::default();
     let result = restore_files(sandbox)
         .and_then(|()| mounted.assemble(sandbox))
@@ -116,9 +107,7 @@ fn wait(mut child: Child, lifeline: &Stdin, save: impl Fn() -> Result<()>) -> Re
             Ok(0) | Err(Errno::INTR) => {}
             Ok(_) => {
                 let mut request = [0];
-                if read(lifeline, &mut request).map_err(io::Error::from)? == 1
-                    && request == SAVE_REQUEST
-                {
+                if read(lifeline, &mut request)? == 1 && request == SAVE_REQUEST {
                     save()?;
                     continue;
                 }
@@ -126,7 +115,7 @@ fn wait(mut child: Child, lifeline: &Stdin, save: impl Fn() -> Result<()>) -> Re
                 child.kill()?;
                 return Ok(child.wait()?);
             }
-            Err(error) => return Err(io::Error::from(error).into()),
+            Err(error) => return Err(error.into()),
         }
     }
 }
@@ -146,7 +135,7 @@ fn save_and_report(sandbox: &Sandbox, saver: Command) -> Result<()> {
     let saved = match save_sandbox(sandbox, saver) {
         Ok(bytes) => Saved { error: None, bytes },
         Err(error) => Saved {
-            error: Some(error.report().to_string()),
+            error: Some(reason::of(&error)),
             bytes: 0,
         },
     };
@@ -245,15 +234,15 @@ pub fn save(sandbox: &Sandbox) -> Result<Infallible> {
 }
 
 fn become_runsc(sandbox: &Sandbox, command: Vec<OsString>) -> Result<Infallible> {
-    prctl::set_pdeathsig(Signal::SIGKILL)?;
+    set_parent_process_death_signal(Some(Signal::KILL))?;
     // `runsc` finds its own children in /proc, by their IDs in this namespace.
     unshare(CloneFlags::CLONE_NEWNS)?;
     mount(
-        Some("proc"),
+        "proc",
         "/proc",
-        Some("proc"),
-        MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC,
-        None::<&str>,
+        "proc",
+        MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC,
+        None::<&CStr>,
     )?;
     let error = Command::new(&sandbox.runsc)
         .args(arguments(sandbox))
@@ -298,6 +287,7 @@ pub(crate) fn arguments(sandbox: &Sandbox) -> Vec<OsString> {
 #[derive(Default)]
 struct Mounted {
     targets: Vec<PathBuf>,
+
     disks: Vec<PathBuf>,
 }
 
@@ -336,11 +326,11 @@ impl Mounted {
 
         let root = sandbox.root();
         mount(
-            Some("overlay"),
+            "overlay",
             &root,
-            Some("overlay"),
-            MsFlags::MS_NODEV,
-            Some(OsString::from_vec(options).as_os_str()),
+            "overlay",
+            MountFlags::NODEV,
+            CString::new(options).map_err(io::Error::from)?.as_c_str(),
         )?;
         self.targets.push(root);
         Ok(())
@@ -365,7 +355,7 @@ impl Mounted {
 
     fn release(self) -> Result<()> {
         for target in self.targets.iter().rev() {
-            umount2(target, MntFlags::empty())?;
+            unmount(target, UnmountFlags::empty())?;
         }
 
         // The sandbox's processes had their own copies of these mounts, which

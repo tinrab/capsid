@@ -1,7 +1,6 @@
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, WorkspaceAttachmentId,
-    WorkspaceGrantId,
+    AttemptId, DesiredState, Instance, InstanceId, NodeId, WorkspaceAttachmentId, WorkspaceGrantId,
     workspace::{self, DetachMode, Grant, Intent, MountState},
 };
 use capsid_store::ControllerStore;
@@ -13,8 +12,11 @@ use crate::Target;
 #[serde(deny_unknown_fields)]
 pub struct Source {
     pub instance: InstanceId,
+
     pub attempt: AttemptId,
+
     pub attachment: WorkspaceAttachmentId,
+
     pub grant: WorkspaceGrantId,
 }
 
@@ -102,8 +104,7 @@ pub fn check_destination(
 }
 
 pub fn check_instance(instance: &Instance) -> Result<()> {
-    if instance.desired != DesiredState::Running
-        || !matches!(instance.observed, ObservedState::Running { .. })
+    if !instance.is_running()
         || !instance
             .spec
             .mounts

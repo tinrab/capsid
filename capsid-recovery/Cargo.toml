@@ -13,8 +13,8 @@ categories = ["filesystem"]
 include.workspace = true
 
 [dependencies]
-capsid-core.workspace = true
 capsid-authority.workspace = true
+capsid-core.workspace = true
 capsid-disk.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
@@ -25,7 +25,6 @@ capsid-protocol.workspace = true
 capsid-proxy.workspace = true
 capsid-publication.workspace = true
 capsid-store.workspace = true
-capsid-volume.workspace = true
 capsid-worker.workspace = true
 capsid-worker-journal.workspace = true
 rustix = { workspace = true, features = ["process"] }

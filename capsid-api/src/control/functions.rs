@@ -4,12 +4,12 @@ use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_guest_gateway::children::stream_target;
 use capsid_model::{
-    CallId, FunctionId, Validate as _,
+    CallId, FunctionId, RequestId, Valid,
     access::{Action, Object, ObjectKind, Verb},
     function::{
         Answer, AnswersRequest, Call, CancelRequest, DeployRequest, Function, Inspection, KeptPart,
-        Part, PartRequest, ScaleRequest, SendRequest, StreamPage, StreamRequest, SubmitRequest,
-        Submitted, Summary,
+        Part, PartRequest, RollbackRequest, ScaleRequest, SendRequest, StreamPage, StreamRequest,
+        SubmitRequest, Submitted, Summary,
     },
 };
 use capsid_store::Readable;
@@ -26,8 +26,7 @@ impl Request for Deploy {
     type Reply = Function;
 
     fn run(self, context: Context<'_>) -> Result<Function> {
-        let request = self.request;
-        request.validate()?;
+        let request = Valid::create(self.request)?;
         let secrets = &request.spec.launch.secrets;
         require_no_restart(secrets)?;
         context.store.check_bindings(secrets)?;
@@ -36,36 +35,6 @@ impl Request for Deploy {
         Ok(context
             .store
             .deploy_function(&request, manifest, sandbox, context.wall)?)
-    }
-}
-
-pub(crate) struct Scale {
-    pub target: String,
-
-    pub request: ScaleRequest,
-}
-
-impl Request for Scale {
-    type Reply = Function;
-
-    fn run(self, context: Context<'_>) -> Result<Function> {
-        Ok(context.store.scale_function(&self.target, &self.request)?)
-    }
-}
-
-pub(crate) struct Rollback {
-    pub target: String,
-
-    pub revision: Option<u32>,
-}
-
-impl Request for Rollback {
-    type Reply = Function;
-
-    fn run(self, context: Context<'_>) -> Result<Function> {
-        Ok(context
-            .store
-            .rollback_function(&self.target, self.revision, context.wall)?)
     }
 }
 
@@ -103,6 +72,45 @@ impl Request for Renew {
     }
 }
 
+pub(crate) struct Scale {
+    pub target: String,
+
+    pub request: ScaleRequest,
+}
+
+impl Request for Scale {
+    type Reply = Function;
+
+    fn run(self, context: Context<'_>) -> Result<Function> {
+        Ok(context
+            .store
+            .scale_function(&self.target, &self.request, context.wall)?)
+    }
+}
+
+pub(crate) struct Rollback {
+    pub target: String,
+
+    pub request: RollbackRequest,
+}
+
+impl Request for Rollback {
+    type Reply = Function;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<Function> {
+        Ok(context.store.rollback_function(
+            self.request.request_id,
+            &self.target,
+            self.request.revision,
+            context.wall,
+        )?)
+    }
+}
+
 pub(crate) struct Remove {
     pub target: String,
 }
@@ -137,15 +145,21 @@ impl Request for Submit {
 
 // A function that the caller may call, and which of its calls it may see.
 pub(crate) struct Find {
-    pub target: String,
-
     pub caller: Caller,
+
+    pub target: String,
+}
+
+pub(crate) struct Found {
+    pub function: FunctionId,
+
+    pub readable: Readable,
 }
 
 impl Request for Find {
-    type Reply = (FunctionId, Readable);
+    type Reply = Found;
 
-    fn run(self, context: Context<'_>) -> Result<(FunctionId, Readable)> {
+    fn run(self, context: Context<'_>) -> Result<Found> {
         let function = context.store.find_callable_function(&self.target)?;
         let output = Action::new(ObjectKind::Function, Verb::Output);
         let object = Object {
@@ -166,7 +180,10 @@ impl Request for Find {
                 _ => Readable::Own(caller.principal.clone()),
             }
         };
-        Ok((function.id, readable))
+        Ok(Found {
+            function: function.id,
+            readable,
+        })
     }
 }
 
@@ -277,10 +294,10 @@ impl Request for Cancel {
     type Reply = ();
 
     fn run(self, context: Context<'_>) -> Result<()> {
-        self.request.validate()?;
+        let request = Valid::create(self.request)?;
         Ok(context.store.cancel_calls(
             self.function,
-            &self.request.calls,
+            &request.calls,
             &self.readable,
             context.wall,
         )?)

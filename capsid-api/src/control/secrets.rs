@@ -3,7 +3,7 @@ use capsid_error::{Error, Result};
 use capsid_host::secret::Value;
 use capsid_model::{
     RequestId, SECRET_NAME, SecretReference,
-    api::{SecretInspection, SecretMetadata},
+    api::{SecretInspection, SecretMetadata, SecretShareRequest},
     restarts_on_change,
 };
 use capsid_protocol::secrets::Delivery;
@@ -48,11 +48,11 @@ impl Request for List {
     }
 }
 
-pub(crate) struct Inspect {
+pub(crate) struct Get {
     pub name: String,
 }
 
-impl Request for Inspect {
+impl Request for Get {
     type Reply = SecretInspection;
 
     fn run(self, context: Context<'_>) -> Result<SecretInspection> {
@@ -77,7 +77,7 @@ impl Request for Remove {
 pub(crate) struct Share {
     pub name: String,
 
-    pub shared: bool,
+    pub request: SecretShareRequest,
 }
 
 impl Request for Share {
@@ -87,7 +87,7 @@ impl Request for Share {
         SECRET_NAME.validate(&self.name)?;
         Ok(context
             .store
-            .share_secret(&self.name, self.shared, context.wall)?)
+            .share_secret(&self.name, self.request.shared, context.wall)?)
     }
 }
 
@@ -96,7 +96,7 @@ impl Request for Share {
 pub(crate) fn require_no_restart(secrets: &Delivery) -> Result<()> {
     if restarts_on_change(secrets) {
         return Err(Error::invalid(
-            "a secret that restarts on change needs a service; deploy it with capsid deploy",
+            "a secret that restarts on change needs a service; deploy it with `capsid deploy`",
         ));
     }
     Ok(())

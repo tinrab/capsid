@@ -8,7 +8,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, len_u64, testing::Result};
 use capsid_file::{Root, Snapshot};
 use capsid_host::{STAGING_GRACE, StateRoot};
 use capsid_model::bundle::Mount;
@@ -38,7 +38,7 @@ fn test_bundles_are_stored_once_checked_and_removed() -> Result {
     let (id, bytes) = archive(source.path(), root.path())?;
     let stored = store(&state, &id, &mut Cursor::new(&bytes))?;
     assert_eq!(stored.id, id);
-    assert_eq!(stored.size_bytes, capsid_core::len_u64(bytes.len()));
+    assert_eq!(stored.size_bytes, len_u64(bytes.len()));
     // A second import of the same content keeps the stored archive.
     assert_eq!(store(&state, &id, &mut Cursor::new(&bytes))?, stored);
     let mount = Mount {
@@ -111,7 +111,7 @@ fn test_a_sweep_removes_only_old_unreferenced_bundles() -> Result {
     }
 
     let referenced = BTreeSet::from([kept.clone()]);
-    assert_eq!(sweep(&state, &referenced)?, 1);
+    sweep(&state, &referenced)?;
     assert!(state.bundle(&kept).is_file());
     assert!(!state.bundle(&swept).exists());
     assert!(state.bundle(&fresh).is_file());

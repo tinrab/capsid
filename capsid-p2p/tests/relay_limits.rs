@@ -41,10 +41,15 @@ fn config(peers: Vec<Peer>) -> Config {
 
 struct Fixture {
     _directory: tempfile::TempDir,
+
     relay: Runtime,
+
     receiver: Runtime,
+
     clients: Vec<Runtime>,
+
     incoming: mpsc::Receiver<Incoming>,
+
     destination: PeerId,
 }
 

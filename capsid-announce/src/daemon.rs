@@ -18,7 +18,9 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 // BIRD or keepalived, which stops when this process dies.
 pub(crate) struct Daemon {
     name: &'static str,
+
     child: Option<Child>,
+
     ended: Option<(Instant, String)>,
 }
 

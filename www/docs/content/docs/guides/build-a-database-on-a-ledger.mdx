@@ -170,8 +170,8 @@ replica = capsid.Replica(capsid.Ledger("sql", client=ledgers.client("a")), state
 ```sh
 capsid workload rm kv
 capsid workload rm sql
-capsid ledger rm kv
-capsid ledger rm sql
+capsid ledger rm kv --yes
+capsid ledger rm sql --yes
 capsid network rm store
 ```
 

@@ -24,8 +24,8 @@ Both are JSON files that you store with `capsid egress put NAME --file FILE`.
       "concurrent": 16,
       "requests": 1000,
       "bytes": 1073741824,
-      "lifetime_seconds": 600,
-      "idle_seconds": 60
+      "lifetime_ms": 600000,
+      "idle_ms": 60000
     }
   }
 }
@@ -64,8 +64,8 @@ Each permission has:
       "concurrent": 4,
       "requests": 1000,
       "bytes": 1073741824,
-      "lifetime_seconds": 600,
-      "idle_seconds": 60
+      "lifetime_ms": 600000,
+      "idle_ms": 60000
     }
   }
 }
@@ -89,13 +89,13 @@ Headers with credentials or routing, such as `cookie`, `host`, and `x-forwarded-
 
 All five fields are required.
 
-| Field              | Range             | Limits                               |
-| ------------------ | ----------------- | ------------------------------------ |
-| `concurrent`       | 1 to 64           | Connections at the same time         |
-| `requests`         | 1 to 1,000,000    | Connections and requests in total    |
-| `bytes`            | 1 to 1 TiB        | Data in both directions, in total    |
-| `lifetime_seconds` | 1 to 3,600        | How long one connection may last     |
-| `idle_seconds`     | 1 to the lifetime | How long one connection may be quiet |
+| Field         | Range             | Limits                               |
+| ------------- | ----------------- | ------------------------------------ |
+| `concurrent`  | 1 to 64           | Connections at the same time         |
+| `requests`    | 1 to 1,000,000    | Connections and requests in total    |
+| `bytes`       | 1 to 1 TiB        | Data in both directions, in total    |
+| `lifetime_ms` | 1 to 3,600,000    | How long one connection may last     |
+| `idle_ms`     | 1 to the lifetime | How long one connection may be quiet |
 
 ## Use a policy
 

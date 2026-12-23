@@ -13,9 +13,9 @@ categories = ["network-programming"]
 include.workspace = true
 
 [dependencies]
-capsid-core.workspace = true
 capsid-authority.workspace = true
 capsid-cluster-protocol.workspace = true
+capsid-core.workspace = true
 capsid-database.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
@@ -30,7 +30,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [features]
-testing = []
+testing = ["capsid-store/testing"]
 
 [lints]
 workspace = true

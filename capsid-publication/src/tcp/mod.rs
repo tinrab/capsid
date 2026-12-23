@@ -29,10 +29,15 @@ const HOLD_INTERVAL: Duration = Duration::from_millis(25);
 // Published TCP ports that relay each connection to one routed attempt.
 pub struct TcpPorts {
     listeners: Vec<(StdTcpListener, PublishedPort)>,
+
     bindings: Vec<PublishedPort>,
+
     connections: Connections,
+
     limits: Tcp,
+
     server: Option<ServerThread>,
+
     closing: Option<Closing>,
 }
 
@@ -142,7 +147,9 @@ impl TcpPorts {
 #[derive(Clone)]
 struct Service {
     routing: Routing,
+
     connections: Connections,
+
     limits: Tcp,
 }
 
@@ -219,7 +226,7 @@ async fn serve_port(
     stop: CancellationToken,
 ) -> Result<()> {
     let mut cursor = 0;
-    Ok(net::serve_with_permits(
+    net::serve_with_permits(
         listener,
         permits,
         stop,
@@ -245,7 +252,8 @@ async fn serve_port(
             }
         },
     )
-    .await?)
+    .await;
+    Ok(())
 }
 
 async fn forward(

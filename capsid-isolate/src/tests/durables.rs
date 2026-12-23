@@ -12,6 +12,7 @@ use capsid_core::{sync::lock, testing::Result};
 use capsid_model::{
     durable::{self, METHOD_HEADER, shard_of},
     script::{DurableBinding, HostClass, HostScript, HostView, Limits, LoadedVersion, OwnedShard},
+    time::UnixMillis,
 };
 use capsid_protocol::{
     DurableClassId,
@@ -45,10 +46,10 @@ const SHARDS: u16 = 4;
 // The shard this host does not own.
 const FOREIGN_SHARD: u16 = 3;
 
-const IDLE: Duration = Duration::from_millis(200);
+const IDLE_TIMEOUT: Duration = Duration::from_millis(200);
 
-// Long enough for a sweep to find an object past `IDLE`.
-const EVICTED: Duration = Duration::from_millis(700);
+// Long enough for a sweep to find an object past `IDLE_TIMEOUT`.
+const EVICTION_DELAY: Duration = Duration::from_millis(700);
 
 // A worker's copy of each object: its database file, last sequence, and the
 // alarm its last commit carried.
@@ -56,7 +57,7 @@ const EVICTED: Duration = Duration::from_millis(700);
 struct Copies {
     files: Mutex<HashMap<String, (Vec<u8>, u64)>>,
 
-    alarms: Mutex<HashMap<String, Option<u64>>>,
+    alarms: Mutex<HashMap<String, Option<UnixMillis>>>,
 
     commits: AtomicUsize,
 
@@ -99,7 +100,7 @@ impl Memory {
     }
 
     // The alarm of the key's last acknowledged commit.
-    pub(crate) fn alarm(&self, key: &str) -> Option<u64> {
+    pub(crate) fn alarm(&self, key: &str) -> Option<UnixMillis> {
         lock(&self.copies.alarms).get(key).copied().flatten()
     }
 
@@ -157,7 +158,7 @@ impl Committer for Memory {
 
             apply(file, &commit).map_err(CommitError::Failed)?;
             *sequence = commit.sequence;
-            lock(&copies.alarms).insert(commit.key.clone(), commit.alarm_at_ms);
+            lock(&copies.alarms).insert(commit.key.clone(), commit.alarm_at);
             copies.commits.fetch_add(1, Ordering::SeqCst);
             Ok(commit.sequence)
         })
@@ -230,7 +231,7 @@ pub(crate) fn host_on(source: &str, memory: Memory, id: DurableClassId) -> Resul
         alarms,
     ));
     tokio::spawn(Arc::clone(&catalog).calls(receiver));
-    tokio::spawn(Arc::clone(&catalog).alarms(notes));
+    tokio::spawn(Arc::clone(&catalog).run_alarms(notes));
 
     let host = Host {
         catalog,
@@ -301,7 +302,7 @@ impl Host {
                 export: "Room".to_owned(),
                 shards: SHARDS,
                 storage_mib: 16,
-                idle_ms: u64::try_from(IDLE.as_millis())?,
+                idle_ms: u64::try_from(IDLE_TIMEOUT.as_millis())?,
                 limits: self.limits,
                 owned: (0..SHARDS)
                     .filter(|index| *index != FOREIGN_SHARD)
@@ -418,6 +419,18 @@ const COUNTER: &str = r#"
             return await this.env.ROOMS.get(other).add(amount);
         }
 
+        fail() {
+            throw new Error("boom");
+        }
+
+        async blame(other) {
+            try {
+                await this.env.ROOMS.get(other).fail();
+            } catch (error) {
+                return error.message;
+            }
+        }
+
         async charge(order) {
             return await this.ctx.step(`charge-${order}`, async () => ({ charge: ++charges }));
         }
@@ -438,15 +451,50 @@ async fn test_an_object_keeps_its_count_across_requests_and_evictions() -> Resul
     assert_eq!(host.text(&room, "/").await?, "2 2 1");
 
     // Evicted, it opens again from its local file with a new instance.
-    time::sleep(EVICTED).await;
+    time::sleep(EVICTION_DELAY).await;
     assert_eq!(host.text(&room, "/").await?, "3 3 2");
     assert_eq!(host.memory.loads(), 1);
 
     // Without a local file, it opens from the worker's copy.
-    time::sleep(EVICTED).await;
+    time::sleep(EVICTION_DELAY).await;
     fs::remove_dir_all(host.data.path().join("durables"))?;
     assert_eq!(host.text(&room, "/").await?, "4 4 3");
     assert_eq!(host.memory.loads(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_caller_gets_the_message_of_a_method_that_threw() -> Result {
+    let host = host(COUNTER)?;
+    let message = host
+        .call(
+            &key("room", true)?,
+            "blame",
+            serde_json::json!([key("other", true)?]),
+        )
+        .await?;
+    assert_eq!(message, "boom");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_shard_that_leaves_the_host_takes_its_local_databases() -> Result {
+    let host = host(COUNTER)?;
+    host.text(&key("room", true)?, "/").await?;
+    let shards = host.data.path().join("durables").join(host.id.to_string());
+    let databases = || -> Result<usize> {
+        let mut files = 0;
+        for shard in fs::read_dir(&shards)? {
+            files += fs::read_dir(shard?.path())?.count();
+        }
+        Ok(files)
+    };
+    time::sleep(EVICTION_DELAY).await;
+    assert_eq!(databases()?, 1);
+
+    host.disown()?;
+    time::sleep(EVICTION_DELAY).await;
+    assert_eq!(databases()?, 0);
     Ok(())
 }
 
@@ -604,7 +652,7 @@ async fn test_a_step_runs_once_per_name_until_it_is_deleted() -> Result {
     );
 
     // The result is in storage, so a new instance finds it.
-    time::sleep(EVICTED).await;
+    time::sleep(EVICTION_DELAY).await;
     assert_eq!(
         host.call(&room, "charge", charge("a")).await?,
         serde_json::json!({"charge": 1})
@@ -808,7 +856,7 @@ async fn test_an_evicted_object_wakes_for_its_alarm() -> Result {
     let host = host(ALARMS)?;
     let room = key("room", true)?;
     host.text(&room, "/?in=900").await?;
-    time::sleep(EVICTED).await;
+    time::sleep(EVICTION_DELAY).await;
     let ran = runs(&host, &room, 1, Duration::from_secs(5)).await?;
     // A new instance ran the handler.
     assert_eq!(ran[0]["constructed"], 2);
@@ -878,7 +926,7 @@ async fn test_deleting_a_key_starts_its_storage_and_alarm_again() -> Result {
     assert_eq!(state, serde_json::json!([]));
 
     // The worker's copy is the empty database the deletion committed, whole.
-    time::sleep(EVICTED).await;
+    time::sleep(EVICTION_DELAY).await;
     fs::remove_dir_all(host.data.path().join("durables"))?;
     assert_eq!(
         host.call(&room, "at", serde_json::json!([])).await?,
@@ -1032,7 +1080,7 @@ async fn test_an_object_that_streams_serves_others_and_stays_awake() -> Result {
     let mut stream = host.stream(&room, "/ticks").await?;
     assert_eq!(piece(&mut stream).await?.as_deref(), Some("t"));
     assert_eq!(host.text(&room, "/").await?, "0 1 0");
-    let until = time::Instant::now() + EVICTED;
+    let until = time::Instant::now() + EVICTION_DELAY;
     while time::Instant::now() < until {
         assert_eq!(piece(&mut stream).await?.as_deref(), Some("t"));
     }

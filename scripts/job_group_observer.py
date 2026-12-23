@@ -91,15 +91,12 @@ class GroupObserver:
                 ]
                 assert job["config"]["purpose"]["kind"] == "files", job["config"]
                 assert job["config"]["attempt"] == attempt
-                assert (
-                    job["instance"]
-                    == job["config"]["instance"]
-                    == self.attempt_instances.get(job["source_attempt"])
-                )
+                instance = job["config"]["instance"]
+                assert instance == self.attempt_instances.get(job["source_attempt"])
                 self.management[attempt] = {
                     **record,
                     "worker": worker.name,
-                    "instance": job["instance"],
+                    "instance": instance,
                     "source_attempt": job["source_attempt"],
                 }
                 continue

@@ -44,9 +44,9 @@ use crate::{
     opened,
 };
 
-pub(crate) const TIMEOUT: Duration = Duration::from_secs(120);
+const BARRIER_TIMEOUT: Duration = Duration::from_mins(2);
 
-const RESERVE_SLACK_BYTES: u64 = 2 * 1024 * 1024;
+const RESERVE_SLACK_BYTES: u64 = 2 * MIB;
 
 // The most that a save copies while its sandbox stands still, where files can't
 // share blocks.
@@ -54,8 +54,11 @@ const MAX_COPIED_BYTES: u64 = GIB;
 
 struct Sources {
     compatibility: Compatibility,
+
     kernel: Artifact,
+
     runtime: Artifact,
+
     application: Artifact,
 }
 
@@ -68,10 +71,7 @@ pub fn reserve(
     intent: &CaptureIntent,
 ) -> Result<Reservation> {
     validate(config)?;
-    if intent.schema_version != versions::STATE_RECORD
-        || intent.instance != config.instance
-        || intent.source_attempt != config.attempt
-    {
+    if intent.instance != config.instance || intent.source_attempt != config.attempt {
         return Err(Error::invalid(
             "checkpoint intent does not match the owning supervisor",
         ));
@@ -134,7 +134,9 @@ fn check_copied(config: &SupervisorConfig, vm: &Path, private: &Path) -> Result<
 // What a capture took from the VM, which needs that no longer to finish.
 pub struct Staged {
     key: SealingKey,
+
     sources: Sources,
+
     stage: PathBuf,
 
     // The files to seal, with their names in the checkpoint.
@@ -404,6 +406,29 @@ pub fn guest(
     }
 }
 
+// Asks the guest until it answers with what `accepted` waits for; `refusal`
+// then carries what went wrong last.
+pub fn await_guest(
+    timeout: Duration,
+    interval: Duration,
+    mut ask: impl FnMut() -> Result<Status>,
+    accepted: impl Fn(&Status) -> bool,
+    refusal: Error,
+) -> Result<()> {
+    let mut last = None;
+    let answered = capsid_core::poll_until(timeout, interval, || {
+        let answer = ask();
+        let reached = answer.as_ref().is_ok_and(&accepted);
+        last = answer.err();
+        Ok::<_, Error>(reached.then_some(()))
+    })?;
+    match (answered, last) {
+        (Some(()), _) => Ok(()),
+        (None, Some(error)) => Err(refusal.with_source(error)),
+        (None, None) => Err(refusal),
+    }
+}
+
 fn ask(config: &SupervisorConfig, channel: &Channel, action: Action) -> Result<Status> {
     match channel.request_timeout(
         config.attempt,
@@ -412,15 +437,14 @@ fn ask(config: &SupervisorConfig, channel: &Channel, action: Action) -> Result<S
             version: capsid_protocol::VERSION,
             action,
         },
-        TIMEOUT,
+        BARRIER_TIMEOUT,
     )? {
         GuestResult::Checkpoint { status }
             if status.version == capsid_protocol::VERSION && status.attempt == config.attempt =>
         {
             Ok(status)
         }
-        GuestResult::Error { category, message } => Err(Error::failure(category, message)),
-        _ => Err(Error::invalid("unexpected checkpoint barrier response")),
+        _ => Err(Error::unexpected_reply("the guest agent")),
     }
 }
 

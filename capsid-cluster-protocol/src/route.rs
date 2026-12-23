@@ -1,11 +1,23 @@
+use capsid_core::{
+    len_u64,
+    units::{KIB, MIB},
+};
 use capsid_egress::grants::MAX_CREDENTIAL_BYTES;
 use capsid_model::cluster::Role;
 use hyper::http::Method;
 
-use crate::{
-    BODY_LIMIT, CONTROLLER_BODY_LIMIT, EGRESS_BODY_LIMIT, EGRESS_RESPONSE_LIMIT,
-    EXECUTION_BODY_LIMIT, GUEST_RESPONSE_LIMIT, UPLOAD_BODY_LIMIT,
-};
+use crate::{MAX_CONTROLLER_BODY_BYTES, MAX_EGRESS_BODY_BYTES, MAX_EXECUTION_BODY_BYTES};
+
+const MAX_BODY_BYTES: u64 = 32 * KIB;
+
+const MAX_EGRESS_REPLY_BYTES: u64 = 2 * MIB;
+
+// A loaded script version: its modules, escaped in JSON, with its vars and
+// secrets.
+const MAX_GUEST_REPLY_BYTES: u64 = 4 * MIB;
+
+// An upload step carries one extent of at most `CHUNK_BYTES` in base64.
+const MAX_UPLOAD_BODY_BYTES: u64 = 2 * MIB;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Traffic {
@@ -22,255 +34,187 @@ pub enum Audience {
     Leader,
 }
 
-// Node-credential routes carry the node role (worker or proxy); callers build
-// them with `node_role`, so a controller role never reaches them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Route {
-    Raft,
-    JoinController,
-    ControllerArtifact,
-    ControllerKeyring,
-    EnrollHost,
-    Enroll,
-    Identity(Role),
-    Renew(Role),
-    PeerAuthority(Role),
-    PeerBinding(Role),
-    Connect,
-    Heartbeat,
-    Disconnect,
-    Execution,
-    Observations,
-    Image,
-    Artifact,
-    Upload,
-    DatasetUpload,
-    Blobs,
-    ProjectApi,
-    GuestApi,
-    Egress,
-    EgressCredential,
-    Guest,
-    Edge,
-    EdgeCertificate,
-    EdgePass,
-    EdgeApi,
-    LogSinks,
-    LedgerKey,
-    DirectAttachment,
-    Attachments,
-    Attachment,
-    WorkspaceData,
-    ProxyRoutes,
-    ProxyClose,
-    ProxyRelay,
-    ProxyOutbound,
-}
-
 struct Attributes {
     path: &'static str,
+
     method: Method,
+
     audience: Audience,
+
     traffic: Traffic,
-    request_limit: usize,
-    response_limit: usize,
+
+    max_request_bytes: u64,
+
+    max_reply_bytes: u64,
 }
 
-const fn post(
-    path: &'static str,
-    audience: Audience,
-    traffic: Traffic,
-    limit: usize,
-) -> Attributes {
-    Attributes {
-        path,
-        method: Method::POST,
-        audience,
-        traffic,
-        request_limit: limit,
-        response_limit: limit,
+impl Attributes {
+    fn bulk(self) -> Self {
+        Self {
+            traffic: Traffic::Bulk,
+            ..self
+        }
+    }
+
+    fn requests(self, max_request_bytes: u64) -> Self {
+        Self {
+            max_request_bytes,
+            ..self
+        }
+    }
+
+    fn replies(self, max_reply_bytes: u64) -> Self {
+        Self {
+            max_reply_bytes,
+            ..self
+        }
     }
 }
 
-const fn leader(path: &'static str) -> Attributes {
-    post(path, Audience::Leader, Traffic::Control, BODY_LIMIT)
-}
-
-const fn execution(path: &'static str) -> Attributes {
-    post(
+fn leader(path: &'static str) -> Attributes {
+    Attributes {
         path,
-        Audience::Leader,
-        Traffic::Control,
-        EXECUTION_BODY_LIMIT,
-    )
+        method: Method::POST,
+        audience: Audience::Leader,
+        traffic: Traffic::Control,
+        max_request_bytes: MAX_BODY_BYTES,
+        max_reply_bytes: MAX_BODY_BYTES,
+    }
 }
 
-const fn controller(path: &'static str, traffic: Traffic) -> Attributes {
-    post(path, Audience::Controllers, traffic, CONTROLLER_BODY_LIMIT)
+fn query(path: &'static str) -> Attributes {
+    Attributes {
+        method: Method::GET,
+        ..leader(path)
+    }
 }
 
-const fn by_role(role: Role, worker: &'static str, proxy: &'static str) -> &'static str {
-    match role {
-        Role::Proxy => proxy,
-        Role::Worker | Role::Controller => worker,
+fn execution(path: &'static str) -> Attributes {
+    leader(path)
+        .requests(MAX_EXECUTION_BODY_BYTES)
+        .replies(MAX_EXECUTION_BODY_BYTES)
+}
+
+fn controller(path: &'static str) -> Attributes {
+    Attributes {
+        audience: Audience::Controllers,
+        ..leader(path)
+            .requests(MAX_CONTROLLER_BODY_BYTES)
+            .replies(MAX_CONTROLLER_BODY_BYTES)
+    }
+}
+
+// Each route is written once. Those of `nodes` carry the role of the node
+// whose credential they need, worker or proxy, and have a path for each;
+// callers build them with `node_role`, so a controller role never reaches them.
+macro_rules! routes {
+    (
+        routes { $($route:ident = $attributes:expr;)* }
+        nodes { $($node:ident = $attributes_at:ident($worker:literal, $proxy:literal);)* }
+    ) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Route {
+            $($route,)*
+            $($node(Role),)*
+        }
+
+        impl Route {
+            const ALL: &'static [Self] = &[
+                $(Self::$route,)*
+                $(Self::$node(Role::Worker), Self::$node(Role::Proxy),)*
+            ];
+
+            fn attributes(self) -> Attributes {
+                match self {
+                    $(Self::$route => $attributes,)*
+                    $(
+                        Self::$node(Role::Proxy) => $attributes_at($proxy),
+                        Self::$node(Role::Worker | Role::Controller) => $attributes_at($worker),
+                    )*
+                }
+            }
+        }
+    };
+}
+
+routes! {
+    routes {
+        Raft = controller("/controller/v1/raft");
+        JoinController = controller("/cluster/v1/join-controller");
+        ControllerArtifact = controller("/controller/v1/artifact").bulk();
+        ControllerKeyring = controller("/controller/v1/keyring");
+        EnrollHost = leader("/controller/v1/enroll-host");
+        Enroll = leader("/cluster/v1/enroll");
+        Connect = leader("/worker/v1/connect");
+        Heartbeat = leader("/worker/v1/heartbeat");
+        Disconnect = leader("/worker/v1/disconnect");
+        Execution = execution("/worker/v1/execution");
+        Observations = execution("/worker/v1/observations");
+        Image = execution("/worker/v1/image");
+        Artifact = leader("/worker/v1/artifact").bulk().replies(MAX_EXECUTION_BODY_BYTES);
+        Upload = leader("/worker/v1/upload").bulk().requests(MAX_UPLOAD_BODY_BYTES);
+        DatasetUpload = leader("/worker/v1/dataset-upload").bulk().requests(MAX_UPLOAD_BODY_BYTES);
+
+        // The blobs of buckets a worker copied, and those it asks whether to
+        // keep.
+        Blobs = execution("/worker/v1/blobs");
+
+        // A sandbox's or a script's request to the project API, with its body
+        // in base64.
+        ProjectApi = leader("/worker/v1/project-api")
+            .bulk()
+            .requests(MAX_UPLOAD_BODY_BYTES)
+            .replies(MAX_GUEST_REPLY_BYTES);
+
+        // Takes the connection over for a sandbox's request to the project API
+        // that upgrades, such as an exec.
+        GuestApi = leader("/worker/v1/guest-api").bulk();
+        Egress = leader("/worker/v1/egress")
+            .bulk()
+            .requests(MAX_EGRESS_BODY_BYTES)
+            .replies(MAX_EGRESS_REPLY_BYTES);
+        EgressCredential = leader("/worker/v1/egress-credential")
+            .bulk()
+            .requests(MAX_EGRESS_BODY_BYTES)
+            .replies(len_u64(MAX_CREDENTIAL_BYTES));
+
+        // A script host loads a whole script version in one reply, and a
+        // function's sandbox sends a whole result.
+        Guest = leader("/worker/v1/guest")
+            .bulk()
+            .requests(MAX_UPLOAD_BODY_BYTES)
+            .replies(MAX_GUEST_REPLY_BYTES);
+        Edge = leader("/worker/v1/edge")
+            .bulk()
+            .requests(MAX_UPLOAD_BODY_BYTES)
+            .replies(MAX_GUEST_REPLY_BYTES);
+        EdgeCertificate = leader("/worker/v1/edge-certificate");
+        EdgePass = leader("/worker/v1/edge-pass");
+
+        // Takes the connection over for one request to the API.
+        EdgeApi = leader("/worker/v1/edge-api").bulk();
+        LogSinks = leader("/worker/v1/log-sinks").replies(MAX_EXECUTION_BODY_BYTES);
+        LedgerKey = leader("/worker/v1/ledger-key");
+        DirectAttachment = leader("/worker/v1/direct-attachment");
+        Attachments = leader("/worker/v1/attachments").replies(MAX_EXECUTION_BODY_BYTES);
+        Attachment = leader("/worker/v1/attachment").bulk();
+        WorkspaceData = leader("/worker/v1/workspace-data").bulk();
+        ProxyRoutes = execution("/proxy/v1/routes");
+        ProxyClose = execution("/proxy/v1/close");
+        ProxyRelay = execution("/proxy/v1/relay");
+        ProxyOutbound = execution("/proxy/v1/outbound");
+    }
+    nodes {
+        Identity = query("/worker/v1/identity", "/proxy/v1/identity");
+        Renew = leader("/worker/v1/renew", "/proxy/v1/renew");
+        PeerAuthority = leader("/worker/v1/peer-authority", "/proxy/v1/peer-authority");
+        PeerBinding = leader("/worker/v1/peer-binding", "/proxy/v1/peer-binding");
     }
 }
 
 impl Route {
-    const ALL: [Self; 43] = [
-        Self::Raft,
-        Self::JoinController,
-        Self::ControllerArtifact,
-        Self::ControllerKeyring,
-        Self::EnrollHost,
-        Self::Enroll,
-        Self::Identity(Role::Worker),
-        Self::Identity(Role::Proxy),
-        Self::Renew(Role::Worker),
-        Self::Renew(Role::Proxy),
-        Self::PeerAuthority(Role::Worker),
-        Self::PeerAuthority(Role::Proxy),
-        Self::PeerBinding(Role::Worker),
-        Self::PeerBinding(Role::Proxy),
-        Self::Connect,
-        Self::Heartbeat,
-        Self::Disconnect,
-        Self::Execution,
-        Self::Observations,
-        Self::Image,
-        Self::Artifact,
-        Self::Upload,
-        Self::DatasetUpload,
-        Self::Blobs,
-        Self::ProjectApi,
-        Self::GuestApi,
-        Self::Egress,
-        Self::EgressCredential,
-        Self::Guest,
-        Self::Edge,
-        Self::EdgeCertificate,
-        Self::EdgePass,
-        Self::EdgeApi,
-        Self::LogSinks,
-        Self::LedgerKey,
-        Self::DirectAttachment,
-        Self::Attachments,
-        Self::Attachment,
-        Self::WorkspaceData,
-        Self::ProxyRoutes,
-        Self::ProxyClose,
-        Self::ProxyRelay,
-        Self::ProxyOutbound,
-    ];
-
     pub fn parse(path: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|route| route.path() == path)
-    }
-
-    fn attributes(self) -> Attributes {
-        use Audience::Leader;
-        use Traffic::{Bulk, Control};
-
-        match self {
-            Self::Raft => controller("/controller/v1/raft", Control),
-            Self::JoinController => controller("/cluster/v1/join-controller", Control),
-            Self::ControllerArtifact => controller("/controller/v1/artifact", Bulk),
-            Self::ControllerKeyring => controller("/controller/v1/keyring", Control),
-            Self::EnrollHost => leader("/controller/v1/enroll-host"),
-            Self::Enroll => leader("/cluster/v1/enroll"),
-            Self::Identity(role) => Attributes {
-                method: Method::GET,
-                ..leader(by_role(role, "/worker/v1/identity", "/proxy/v1/identity"))
-            },
-            Self::Renew(role) => leader(by_role(role, "/worker/v1/renew", "/proxy/v1/renew")),
-            Self::PeerAuthority(role) => leader(by_role(
-                role,
-                "/worker/v1/peer-authority",
-                "/proxy/v1/peer-authority",
-            )),
-            Self::PeerBinding(role) => leader(by_role(
-                role,
-                "/worker/v1/peer-binding",
-                "/proxy/v1/peer-binding",
-            )),
-            Self::Connect => leader("/worker/v1/connect"),
-            Self::Heartbeat => leader("/worker/v1/heartbeat"),
-            Self::Disconnect => leader("/worker/v1/disconnect"),
-            Self::Execution => execution("/worker/v1/execution"),
-            Self::Observations => execution("/worker/v1/observations"),
-            Self::Image => execution("/worker/v1/image"),
-            Self::Artifact => Attributes {
-                response_limit: EXECUTION_BODY_LIMIT,
-                ..post("/worker/v1/artifact", Leader, Bulk, BODY_LIMIT)
-            },
-            Self::Upload => Attributes {
-                request_limit: UPLOAD_BODY_LIMIT,
-                ..post("/worker/v1/upload", Leader, Bulk, BODY_LIMIT)
-            },
-            Self::DatasetUpload => Attributes {
-                request_limit: UPLOAD_BODY_LIMIT,
-                ..post("/worker/v1/dataset-upload", Leader, Bulk, BODY_LIMIT)
-            },
-            // The blobs of buckets a worker copied, and those it asks whether
-            // to keep.
-            Self::Blobs => Attributes {
-                response_limit: EXECUTION_BODY_LIMIT,
-                ..post("/worker/v1/blobs", Leader, Control, EXECUTION_BODY_LIMIT)
-            },
-            // A sandbox's or a script's request to the project API, with its
-            // body in base64.
-            Self::ProjectApi => Attributes {
-                request_limit: UPLOAD_BODY_LIMIT,
-                response_limit: GUEST_RESPONSE_LIMIT,
-                ..post("/worker/v1/project-api", Leader, Bulk, BODY_LIMIT)
-            },
-            // Takes the connection over for a sandbox's request to the project
-            // API that upgrades, such as an exec.
-            Self::GuestApi => post("/worker/v1/guest-api", Leader, Bulk, BODY_LIMIT),
-            Self::Egress => Attributes {
-                response_limit: EGRESS_RESPONSE_LIMIT,
-                ..post("/worker/v1/egress", Leader, Bulk, EGRESS_BODY_LIMIT)
-            },
-            Self::EgressCredential => Attributes {
-                response_limit: MAX_CREDENTIAL_BYTES,
-                ..post(
-                    "/worker/v1/egress-credential",
-                    Leader,
-                    Bulk,
-                    EGRESS_BODY_LIMIT,
-                )
-            },
-            // A script host loads a whole script version in one reply, and a
-            // function's sandbox sends a whole result.
-            Self::Guest => Attributes {
-                response_limit: GUEST_RESPONSE_LIMIT,
-                ..post("/worker/v1/guest", Leader, Bulk, UPLOAD_BODY_LIMIT)
-            },
-            Self::Edge => Attributes {
-                response_limit: GUEST_RESPONSE_LIMIT,
-                ..post("/worker/v1/edge", Leader, Bulk, UPLOAD_BODY_LIMIT)
-            },
-            Self::EdgeCertificate => leader("/worker/v1/edge-certificate"),
-            Self::EdgePass => leader("/worker/v1/edge-pass"),
-            // Takes the connection over for one request to the API.
-            Self::EdgeApi => post("/worker/v1/edge-api", Leader, Bulk, BODY_LIMIT),
-            Self::LogSinks => Attributes {
-                response_limit: EXECUTION_BODY_LIMIT,
-                ..leader("/worker/v1/log-sinks")
-            },
-            Self::LedgerKey => leader("/worker/v1/ledger-key"),
-            Self::DirectAttachment => leader("/worker/v1/direct-attachment"),
-            Self::Attachments => Attributes {
-                response_limit: EXECUTION_BODY_LIMIT,
-                ..leader("/worker/v1/attachments")
-            },
-            Self::Attachment => post("/worker/v1/attachment", Leader, Bulk, BODY_LIMIT),
-            Self::WorkspaceData => post("/worker/v1/workspace-data", Leader, Bulk, BODY_LIMIT),
-            Self::ProxyRoutes => execution("/proxy/v1/routes"),
-            Self::ProxyClose => execution("/proxy/v1/close"),
-            Self::ProxyRelay => execution("/proxy/v1/relay"),
-            Self::ProxyOutbound => execution("/proxy/v1/outbound"),
-        }
     }
 
     pub fn path(self) -> &'static str {
@@ -289,12 +233,12 @@ impl Route {
         self.attributes().traffic
     }
 
-    pub fn request_limit(self) -> usize {
-        self.attributes().request_limit
+    pub fn max_request_bytes(self) -> u64 {
+        self.attributes().max_request_bytes
     }
 
-    pub fn response_limit(self) -> usize {
-        self.attributes().response_limit
+    pub fn max_reply_bytes(self) -> u64 {
+        self.attributes().max_reply_bytes
     }
 
     // Requests a management peer may send before its transport binding is armed.
@@ -310,7 +254,7 @@ mod tests {
     #[test]
     fn test_every_route_parses_from_its_path() {
         for route in Route::ALL {
-            assert_eq!(Route::parse(route.path()), Some(route));
+            assert_eq!(Route::parse(route.path()), Some(*route));
         }
         assert_eq!(Route::parse("/worker/v1/unknown"), None);
     }

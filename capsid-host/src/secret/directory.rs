@@ -1,5 +1,4 @@
 use std::{
-    fmt::Write as _,
     fs::{self, File},
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
@@ -7,7 +6,7 @@ use std::{
 };
 
 use aws_lc_rs::digest::{SHA256, digest};
-use capsid_core::{IgnoreNotFound, len_u64};
+use capsid_core::{IgnoreNotFound, encoding::hex, len_u64};
 use rustix::{fs::statfs, io::Errno, process};
 
 use crate::{
@@ -28,13 +27,8 @@ pub struct KeyDirectory(PathBuf);
 
 impl KeyDirectory {
     pub fn of(root: &Path) -> Self {
-        let name = digest(&SHA256, root.as_os_str().as_encoded_bytes());
-        let name = name.as_ref()[..8]
-            .iter()
-            .fold(String::new(), |mut text, byte| {
-                let _ = write!(text, "{byte:02x}");
-                text
-            });
+        let digest = digest(&SHA256, root.as_os_str().as_encoded_bytes());
+        let name = hex(&digest.as_ref()[..8]);
         Self::at(Path::new(MEMORY).join(format!("capsid-{name}")))
     }
 

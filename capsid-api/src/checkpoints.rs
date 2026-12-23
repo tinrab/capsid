@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    extract::Path,
+    extract::{Path, Query},
     routing::{get, post},
 };
 use capsid_error::Result;
@@ -15,14 +15,16 @@ use crate::{
     ApiState,
     access::{Routes, collection, forkable_checkpoint, record},
     control::checkpoints as control,
+    pages::{Listed, PageQuery},
 };
 
 async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Checkpoint>> {
     state.reply(control::Create { request }).await
 }
 
-async fn list(state: ApiState) -> Result<Json<Vec<Checkpoint>>> {
-    state.reply(control::List).await
+async fn list(state: ApiState, Query(query): Query<PageQuery>) -> Result<Listed<Checkpoint>> {
+    let after = query.after;
+    state.call(control::List { after }).await.map(Listed)
 }
 
 async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Checkpoint>> {
@@ -45,14 +47,6 @@ async fn fork(
     state.reply(control::Fork { target, request }).await
 }
 
-async fn remove(
-    state: ApiState,
-    Path(target): Path<String>,
-    Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Checkpoint>> {
-    state.reply(control::Remove { target, request }).await
-}
-
 async fn export(state: ApiState, Path(target): Path<String>) -> Result<Json<Checkpoint>> {
     state.reply(control::Export { target }).await
 }
@@ -62,12 +56,15 @@ async fn share(
     Path(target): Path<String>,
     Json(request): Json<ShareRequest>,
 ) -> Result<Json<Checkpoint>> {
-    state
-        .reply(control::Share {
-            target,
-            shared: request.shared,
-        })
-        .await
+    state.reply(control::Share { target, request }).await
+}
+
+async fn remove(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<IdempotentRequest>,
+) -> Result<Json<Checkpoint>> {
+    state.reply(control::Remove { target, request }).await
 }
 
 pub(crate) fn routes() -> Routes {

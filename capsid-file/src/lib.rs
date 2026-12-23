@@ -1,4 +1,5 @@
 mod archive;
+mod conversion;
 mod error;
 mod exchange;
 mod filesystem;
@@ -8,7 +9,10 @@ mod transfer;
 
 use std::collections::BTreeMap;
 
-use capsid_core::encoding;
+use capsid_core::{
+    encoding,
+    units::{MIB, bytes_usize},
+};
 use capsid_protocol::{
     ContentDigest,
     copy::{MAX_BYTES, MAX_ENTRIES, MAX_PATH},
@@ -24,7 +28,7 @@ pub use transfer::send_failure;
 
 pub const MAX_DEPTH: usize = 64;
 
-pub const MAX_METADATA: usize = 2 * 1024 * 1024;
+const MAX_METADATA: usize = bytes_usize(2 * MIB);
 
 const MAX_MODE: u32 = 0o777;
 

@@ -41,19 +41,42 @@ impl StorageLimits {
     pub fn load(root: &StateRoot) -> Result<Self> {
         let options: StorageOptions =
             read_json_optional(&root.storage_options())?.unwrap_or_default();
-        let space = fs::statvfs(&**root).map_err(io::Error::from)?;
-        let total = space.f_blocks.saturating_mul(space.f_frsize);
+        let space = DiskSpace::of(root)?;
         Ok(Self {
-            checkpoint_bytes: options.checkpoint_bytes.unwrap_or(total / CHECKPOINT_PART),
+            checkpoint_bytes: options
+                .checkpoint_bytes
+                .unwrap_or(space.total_bytes / CHECKPOINT_PART),
             headroom_bytes: options
                 .headroom_bytes
-                .unwrap_or_else(|| (total / HEADROOM_PART).min(MAX_DEFAULT_HEADROOM)),
+                .unwrap_or_else(|| (space.total_bytes / HEADROOM_PART).min(MAX_DEFAULT_HEADROOM)),
+            available_bytes: space.available_bytes,
+        })
+    }
+}
+
+// The filesystem that holds a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskSpace {
+    pub total_bytes: u64,
+
+    // What a process without root's reserve can still write.
+    pub available_bytes: u64,
+
+    // The unit in which the filesystem allocates.
+    pub block_bytes: u64,
+}
+
+impl DiskSpace {
+    pub fn of(path: &Path) -> io::Result<Self> {
+        let space = fs::statvfs(path)?;
+        Ok(Self {
+            total_bytes: space.f_blocks.saturating_mul(space.f_frsize),
             available_bytes: space.f_bavail.saturating_mul(space.f_frsize),
+            block_bytes: space.f_frsize,
         })
     }
 }
 
 pub fn available_disk_bytes(path: &Path) -> io::Result<u64> {
-    let space = fs::statvfs(path)?;
-    Ok(space.f_bavail.saturating_mul(space.f_frsize))
+    Ok(DiskSpace::of(path)?.available_bytes)
 }

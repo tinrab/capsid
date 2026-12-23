@@ -6,6 +6,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     Instance, InstanceSpec, ObservedState, RequestId, Runtime, RuntimeMode,
     restart::{Policy, delay_ms},
+    time::{BootId, UnixMillis},
 };
 
 use crate::{
@@ -40,7 +41,13 @@ fn schedule(store: &mut ControllerStore, instance: &Instance) -> capsid_database
         plan: Box::new(plan.clone()),
         waiting: None,
     };
-    assert!(store.observe_restart(instance.id, instance.attempt, &instance.restart, control)?);
+    assert!(store.observe_restart(
+        instance.id,
+        instance.attempt,
+        &instance.restart,
+        control,
+        UnixMillis::now()
+    )?);
     Ok(plan)
 }
 
@@ -55,6 +62,7 @@ fn test_backoff_deadline_and_retry_identity_survive_reopen_and_commit_one_attemp
         ObservedState::Stopped {
             outcome: Some(capsid_protocol::ExitOutcome::Code(7)),
         },
+        UnixMillis::now(),
     )?;
     let current = store.find_instance("retry")?;
     let plan = schedule(&mut store, &current)?;
@@ -89,11 +97,12 @@ fn test_stop_cancels_backoff_atomically_and_an_old_stop_retry_cannot_suspend_a_l
         ObservedState::Stopped {
             outcome: Some(capsid_protocol::ExitOutcome::Code(0)),
         },
+        UnixMillis::now(),
     )?;
     let current = store.find_instance("retry")?;
     let plan = schedule(&mut store, &current)?;
     let stop = RequestId::new();
-    store.request_operation(first.id, stop, OperationKind::Stop)?;
+    store.request_operation(first.id, stop, OperationKind::Stop, UnixMillis::now())?;
     drop(store);
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(
@@ -101,8 +110,13 @@ fn test_stop_cancels_backoff_atomically_and_an_old_stop_retry_cannot_suspend_a_l
         Phase::Suspended
     );
     assert!(!store.start_restart(first.id, &plan, plan.not_before, &[worker(first.worker)])?);
-    store.request_operation(first.id, RequestId::new(), OperationKind::Start)?;
-    store.request_operation(first.id, stop, OperationKind::Stop)?;
+    store.request_operation(
+        first.id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
+    store.request_operation(first.id, stop, OperationKind::Stop, UnixMillis::now())?;
     let current = store.find_instance("retry")?;
     assert!(matches!(current.restart.phase, Phase::Watching { .. }));
     assert_eq!(current.restart.consecutive, 0);
@@ -116,10 +130,10 @@ fn test_quiescing_unknown_execution_preserves_its_original_uncertain_history() -
     let unknown = ObservedState::Unknown {
         reason: "lost supervisor".into(),
     };
-    store.observe_instance(first.id, first.attempt, unknown.clone())?;
+    store.observe_instance(first.id, first.attempt, unknown.clone(), UnixMillis::now())?;
     let current = store.find_instance("retry")?;
     let plan = schedule(&mut store, &current)?;
-    store.quiesce_restart(first.id, &plan)?;
+    store.quiesce_restart(first.id, &plan, UnixMillis::now())?;
     assert_eq!(store.find_instance("retry")?.desired, DesiredState::Stopped);
     assert_eq!(
         store
@@ -128,7 +142,7 @@ fn test_quiescing_unknown_execution_preserves_its_original_uncertain_history() -
         capsid_model::OperationState::Pending
     );
     assert!(matches!(
-        store.request_operation(first.id, plan.stop_request, OperationKind::Stop),
+        store.request_operation(first.id, plan.stop_request, OperationKind::Stop, UnixMillis::now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(matches!(
@@ -139,7 +153,11 @@ fn test_quiescing_unknown_execution_preserves_its_original_uncertain_history() -
         store.find_instance("retry")?.restart.phase,
         Phase::Backoff { .. }
     ));
-    store.end_attempt(&first, ObservedState::Stopped { outcome: None })?;
+    store.end_attempt(
+        &first,
+        ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
+    )?;
     assert!(store.start_restart(first.id, &plan, plan.not_before, &[worker(first.worker)])?);
     assert_eq!(store.list_attempts("retry")?[0].observed, unknown);
     Ok(())
@@ -159,7 +177,7 @@ fn worker(node: capsid_model::NodeId) -> Candidate {
             capabilities: [Capability::Execution].into(),
             id: node,
             execution_error: None,
-            boot_id: "test".into(),
+            boot_id: BootId::new(),
             architecture: "x86_64".into(),
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
@@ -245,7 +263,7 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
             ownership: Some(WorkerRecord {
                 instance: first.id,
                 attempt: first.attempt,
-                host_boot_id: "boot".into(),
+                host_boot_id: BootId::new(),
                 supervisor: None,
                 observed: failed,
                 cleanup: CleanupState::TerminationConfirmed,
@@ -253,6 +271,7 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
             held: None,
             completion: None,
         },
+        UnixMillis::from_ms(1),
     )?;
     // Only its own worker, and only while that worker is available; a taint
     // the worker gained since does not move it.
@@ -278,7 +297,7 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
 
 #[test]
 fn test_a_restart_moves_an_instance_off_a_lost_worker() -> Result {
-    use capsid_model::{NodeId, time::UnixMillis};
+    use capsid_model::NodeId;
 
     let mut store = testing::store()?;
     let (lost, other) = (NodeId::new(), NodeId::new());

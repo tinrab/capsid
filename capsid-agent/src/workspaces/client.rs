@@ -6,15 +6,19 @@ use std::{
     time::Duration,
 };
 
-use capsid_guest::{Error, Result, boot, files::nonblocking, transport::Transport};
+use capsid_core::units::{KIB, bytes_usize};
+use capsid_guest::{
+    Error, Result, boot,
+    files::{nonblocking, not_ready},
+    transport::Transport,
+};
 use capsid_protocol::{
     AttemptId, VERSION, WorkspaceAttachmentId, WorkspaceGrantId,
     ports::WORKSPACE_CLIENT,
     read_frame,
-    workspace::{self, ClientRequest, DataResponse},
+    workspace::{Access, ClientRequest, DataResponse},
     write_frame,
 };
-use clap::ValueEnum;
 use rustix::{
     event::{self, PollFd, PollFlags, Timespec},
     process,
@@ -22,44 +26,13 @@ use rustix::{
 
 use crate::workspaces::{CLIENT, SESSIONS};
 
-const BUFFER_BYTES: usize = 16 * 1024;
+const BUFFER_BYTES: usize = bytes_usize(16 * KIB);
 
 const ADMISSION_TIMEOUT: Duration = Duration::from_secs(8);
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Access {
-    ReadOnly,
-    ReadWrite,
-}
-
-impl Access {
-    pub(crate) fn argument(self) -> &'static str {
-        match self {
-            Self::ReadOnly => "read-only",
-            Self::ReadWrite => "read-write",
-        }
-    }
-
-    fn mount_option(self) -> &'static str {
-        match self {
-            Self::ReadOnly => "ro",
-            Self::ReadWrite => "rw",
-        }
-    }
-}
-
-impl From<workspace::Access> for Access {
-    fn from(access: workspace::Access) -> Self {
-        match access {
-            workspace::Access::ReadOnly => Self::ReadOnly,
-            workspace::Access::ReadWrite => Self::ReadWrite,
-        }
-    }
-}
 
 #[derive(clap::Args)]
 pub(crate) struct ClientArguments {
@@ -73,7 +46,6 @@ pub(crate) struct ClientArguments {
 
     gid: u32,
 
-    #[arg(value_enum)]
     access: Access,
 }
 
@@ -105,12 +77,14 @@ pub(crate) fn run(arguments: &ClientArguments) -> Result<()> {
     }
 
     stream.set_nonblocking(true)?;
+    let access = match arguments.access {
+        Access::ReadOnly => "ro",
+        Access::ReadWrite => "rw",
+    };
     let options = format!(
         "passive,direct_io,dir_cache=no,attr_timeout=0,entry_timeout=0,negative_timeout=0,\
-         sshfs_sync,allow_other,nodev,nosuid,uid={},gid={},{}",
-        arguments.uid,
-        arguments.gid,
-        arguments.access.mount_option()
+         sshfs_sync,allow_other,nodev,nosuid,uid={},gid={},{access}",
+        arguments.uid, arguments.gid,
     );
     let mut child = Command::new(CLIENT)
         .arg("unused:/data")
@@ -147,6 +121,7 @@ pub(crate) fn run(arguments: &ClientArguments) -> Result<()> {
 #[derive(Default)]
 struct Pending {
     bytes: Vec<u8>,
+
     offset: usize,
 }
 
@@ -163,14 +138,7 @@ impl Pending {
                 self.bytes.extend_from_slice(&buffer[..length]);
                 Ok(())
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) =>
-            {
-                Ok(())
-            }
+            Err(error) if not_ready(&error) => Ok(()),
             Err(error) => Err(error.into()),
         }
     }
@@ -189,14 +157,7 @@ impl Pending {
                 }
                 Ok(())
             }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) =>
-            {
-                Ok(())
-            }
+            Err(error) if not_ready(&error) => Ok(()),
             Err(error) => Err(error.into()),
         }
     }
@@ -229,8 +190,9 @@ fn pump(stream: &UnixStream, input: &fs::File, output: &fs::File, child: &mut Ch
             PollFd::new(input, events(false, !to_client.bytes.is_empty())),
             PollFd::new(output, events(to_storage.bytes.is_empty(), false)),
         ];
-        let timeout = Timespec::try_from(POLL_INTERVAL)
-            .map_err(|_| Error::invalid("invalid workspace poll interval"))?;
+        let timeout = Timespec::try_from(POLL_INTERVAL).map_err(|error| {
+            Error::internal("invalid workspace poll interval").with_source(error)
+        })?;
         event::poll(&mut poll, Some(&timeout))?;
         if poll.iter().any(|fd| {
             fd.revents()
@@ -259,13 +221,6 @@ fn pump(stream: &UnixStream, input: &fs::File, output: &fs::File, child: &mut Ch
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_access_arguments_parse_back_to_the_same_mode() {
-        for access in [Access::ReadOnly, Access::ReadWrite] {
-            assert_eq!(Access::from_str(access.argument(), false), Ok(access));
-        }
-    }
 
     #[test]
     fn test_pump_preserves_bytes_across_short_writes() -> Result<()> {

@@ -67,7 +67,7 @@ pub(crate) async fn run(
         // A session that ended, or a context signed out, signs in again.
         let label = match &result {
             Err(error) if signed_in && error.category() == Category::Unauthenticated => {
-                format!("{label}; run capsid login")
+                format!("{label}; run `capsid login`")
             }
             _ => label,
         };

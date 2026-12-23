@@ -14,6 +14,7 @@ use axum::{
 };
 use capsid_core::{ErrorReport, millis, sync::lock};
 use capsid_error::{Error, Result};
+use capsid_host::net;
 use capsid_model::{
     OidcId,
     api::route,
@@ -90,14 +91,7 @@ impl Drop for Slot {
 
 impl SignIns {
     pub(crate) fn admit(&self, address: Option<IpAddr>) -> Result<Slot> {
-        let busy = || {
-            Error::busy(format!(
-                "a controller runs at most {MAX_SIGN_INS} sign-ins at once"
-            ))
-        };
-        let permit = Arc::clone(&self.permits)
-            .try_acquire_owned()
-            .map_err(|error| busy().with_source(error))?;
+        let permit = net::admit(&self.permits, "sign-in")?;
         let Some(address) = address else {
             return Ok(Slot {
                 _permit: permit,
@@ -248,9 +242,7 @@ async fn finish(
             Poll::IdToken(token) => break token,
         }
     };
-    let claims = relying
-        .verify(&id_token, UnixMillis::now().as_secs())
-        .await?;
+    let claims = relying.verify(&id_token, UnixMillis::now()).await?;
     let person = claims.person(&mapping(&provider))?;
     state
         .controller

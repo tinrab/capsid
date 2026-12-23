@@ -11,23 +11,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::ErrorReport;
+use capsid_core::{ErrorReport, named_enum};
 use capsid_guest::{Error, Result, boot};
 use capsid_protocol::{
     AttemptId, ExitOutcome, MAX_USER_BYTES, WorkspaceGrantId, path, reason,
     workspace::{self, Mount, MountState, MountStatus},
 };
-use clap::ValueEnum;
-use nix::{
-    errno::Errno,
-    mount::{self, MntFlags},
-    sys::signal::{self, Signal},
-    unistd::{self, Pid},
+use rustix::{
+    io::Errno,
+    mount::{UnmountFlags, unmount},
+    process::{Pid, Signal, getppid, kill_process_group, test_kill_process_group},
 };
+use serde::{Deserialize, Serialize};
 
 pub(crate) use client::{ClientArguments, run as run_client};
 
-use crate::{identity::Identity, process::child_pid};
+use crate::identity::Identity;
 
 const AGENT: &str = "/sbin/capsid-agent";
 
@@ -49,39 +48,43 @@ const CLEANUP_BUSY: u8 = 16;
 
 struct Entry {
     status: MountStatus,
+
     target: Option<targets::Target>,
+
     staging: PathBuf,
+
     pid: Option<Pid>,
+
     group: Option<Pid>,
+
     installed: bool,
+
     force: bool,
+
     deadline: Instant,
+
     cleanup: Option<Cleanup>,
+
     cleaned: bool,
 }
 
 struct Cleanup {
     pid: Pid,
+
     deadline: Instant,
 }
 
 pub(crate) struct Mounts {
     tree: targets::Tree,
+
     entries: BTreeMap<WorkspaceGrantId, Entry>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum CleanupMode {
-    Graceful,
-    Force,
-}
-
-impl CleanupMode {
-    fn argument(self) -> &'static str {
-        match self {
-            Self::Graceful => "graceful",
-            Self::Force => "force",
-        }
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub(crate) enum CleanupMode {
+        Graceful = "graceful",
+        Force = "force",
     }
 }
 
@@ -89,7 +92,6 @@ impl CleanupMode {
 pub(crate) struct CleanupArguments {
     path: String,
 
-    #[arg(value_enum)]
     mode: CleanupMode,
 }
 
@@ -103,7 +105,7 @@ pub(crate) fn run_cleanup(arguments: &CleanupArguments) -> ExitCode {
         Err(error) => {
             eprintln!("workspace cleanup failed: {}", error.report());
             match error {
-                Error::Io(error) if error.raw_os_error() == Some(Errno::EBUSY as i32) => {
+                Error::Io(error) if Errno::from_io_error(&error) == Some(Errno::BUSY) => {
                     ExitCode::from(CLEANUP_BUSY)
                 }
                 _ => ExitCode::FAILURE,
@@ -117,7 +119,7 @@ fn cleanup(arguments: &CleanupArguments) -> Result<()> {
         .path
         .strip_prefix(SESSIONS)
         .is_some_and(|tail| tail.starts_with('/'));
-    if unistd::getppid().as_raw() != 1
+    if getppid().is_none_or(|parent| !parent.is_init())
         || boot::load().is_err()
         || !(arguments.path.starts_with(ROOT_DESCRIPTORS) || session)
     {
@@ -127,10 +129,10 @@ fn cleanup(arguments: &CleanupArguments) -> Result<()> {
     let path = Path::new(&arguments.path);
     if targets::is_fuse(path)? {
         let flags = match arguments.mode {
-            CleanupMode::Force => MntFlags::MNT_DETACH,
-            CleanupMode::Graceful => MntFlags::empty(),
+            CleanupMode::Force => UnmountFlags::DETACH,
+            CleanupMode::Graceful => UnmountFlags::empty(),
         };
-        mount::umount2(path, flags)?;
+        unmount(path, flags)?;
     }
     Ok(())
 }
@@ -144,7 +146,7 @@ fn spawn_client(binding: &Mount, attempt: AttemptId, identity: &Identity) -> io:
         &attempt.to_string(),
         &identity.uid.as_raw().to_string(),
         &identity.gid.as_raw().to_string(),
-        client::Access::from(binding.access).argument(),
+        binding.access.as_str(),
     ]);
     command
         .env_clear()
@@ -166,8 +168,8 @@ fn validate(binding: &Mount) -> Result<()> {
 fn signal_client(pid: Pid) -> Result<()> {
     // Each helper starts a new process group; its SSHFS child inherits it.
     // PID 1 records helper termination before releasing this ownership.
-    match signal::killpg(pid, Signal::SIGKILL) {
-        Ok(()) | Err(Errno::ESRCH) => Ok(()),
+    match kill_process_group(pid, Signal::KILL) {
+        Ok(()) | Err(Errno::SRCH) => Ok(()),
         Err(error) => Err(error.into()),
     }
 }
@@ -232,9 +234,7 @@ impl Mounts {
         let staging = Path::new(SESSIONS).join(binding.grant.to_string());
         fs::create_dir(&staging)?;
         // The agent's one waitpid(-1) loop owns all guest child exits.
-        let spawned = spawn_client(&binding, attempt, identity)
-            .map_err(Error::from)
-            .and_then(|child| child_pid(&child));
+        let spawned = spawn_client(&binding, attempt, identity);
         let mut entry = Entry {
             status: MountStatus {
                 binding,
@@ -252,8 +252,8 @@ impl Mounts {
             cleaned: false,
         };
         match spawned {
-            Ok(pid) => {
-                entry.pid = Some(pid);
+            Ok(child) => {
+                entry.pid = Some(Pid::from_child(&child));
                 entry.group = entry.pid;
             }
             Err(error) => entry.fail(error),
@@ -352,8 +352,8 @@ impl Mounts {
             if entry.pid.is_none()
                 && let Some(group) = entry.group
             {
-                match signal::killpg(group, None) {
-                    Err(Errno::ESRCH) => entry.group = None,
+                match test_kill_process_group(group) {
+                    Err(Errno::SRCH) => entry.group = None,
                     Ok(()) => signal_client(group)?,
                     Err(error) => return Err(error.into()),
                 }
@@ -364,7 +364,7 @@ impl Mounts {
                     match entry
                         .target
                         .as_ref()
-                        .ok_or_else(|| Error::not_found("workspace target ownership missing"))?
+                        .ok_or_else(|| Error::internal("workspace target ownership missing"))?
                         .install(&entry.staging)
                     {
                         Ok(()) => {
@@ -468,7 +468,7 @@ impl Entry {
             let path = if self.installed {
                 self.target
                     .as_ref()
-                    .ok_or_else(|| Error::not_found("workspace target ownership missing"))?
+                    .ok_or_else(|| Error::internal("workspace target ownership missing"))?
                     .cleanup_path()
             } else {
                 self.staging.clone()
@@ -481,7 +481,7 @@ impl Entry {
             let child = Command::new(AGENT)
                 .arg("workspace-cleanup")
                 .arg(path)
-                .arg(mode.argument())
+                .arg(mode.as_str())
                 .env_clear()
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -489,7 +489,7 @@ impl Entry {
                 .process_group(0)
                 .spawn()?;
             self.cleanup = Some(Cleanup {
-                pid: child_pid(&child)?,
+                pid: Pid::from_child(&child),
                 deadline: Instant::now() + CLEANUP_TIMEOUT,
             });
             drop(child);

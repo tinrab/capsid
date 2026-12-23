@@ -13,6 +13,7 @@ use std::{
 };
 
 use capsid_client::Client;
+use capsid_core::ErrorReport as _;
 use capsid_error::{Error, Result};
 use capsid_model::{
     NodeId,
@@ -20,10 +21,9 @@ use capsid_model::{
     cluster_file::{ClusterFile, Host, HostRole, MAX_FILE_BYTES},
     release::{FIRECRACKER, Release},
 };
-use capsid_protocol::read_bounded;
 use clap::Args;
 use futures_util::future::{join_all, try_join_all};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tempfile::TempDir;
 use tokio::fs::File as AsyncFile;
 use zeroize::Zeroizing;
@@ -36,7 +36,9 @@ use crate::{
         plan::{Action, HostPlan},
         probe::Probe,
     },
+    definition::read_text,
     install::{
+        Installed,
         layout::{OPT, RELEASES, SEAL_FILE},
         release,
         request::{Join, Request, Seal},
@@ -95,27 +97,29 @@ pub(crate) struct SshConfig {
 #[derive(Serialize)]
 struct Report<'a> {
     cluster: &'a str,
+
     applied: bool,
+
     hosts: &'a [HostPlan],
+
     // Nodes of the cluster that no host of the file is.
     unlisted: Vec<NodeId>,
+
     stranded: Stranded,
+
     // The operator's context is new or changed.
     context_changed: bool,
-}
-
-// What `capsid install --request` answers, as far as this program reads it.
-#[derive(Deserialize)]
-struct Installed {
-    node: Option<NodeId>,
 }
 
 // The hosts of a cluster file with their connections and what they answered,
 // each in the file's order.
 struct Hosts {
     file: ClusterFile,
+
     remotes: Vec<Remote>,
+
     probes: Vec<Probe>,
+
     // Holds the ssh connections for as long as they're used.
     _connections: TempDir,
 }
@@ -146,7 +150,7 @@ pub(crate) async fn up(args: UpArgs, output: Output) -> Result<ExitCode> {
 
     if !stranded.sandboxes.is_empty() && !args.yes {
         return Err(Error::precondition_failed(format!(
-            "nothing was changed: the new Firecracker can't wake the sandboxes that sleep now: {}; wake them with capsid exec, or pass --yes to lose their memory",
+            "nothing was changed: the new Firecracker can't wake the sandboxes that sleep now: {}; wake them with `capsid exec`, or pass --yes to lose their memory",
             stranded.sandboxes.join(", ")
         )));
     }
@@ -206,7 +210,7 @@ impl<'a> Report<'a> {
 fn report(report: Report<'_>, output: Output) -> Result<ExitCode> {
     let cluster = report.cluster;
     output.show(&report, |out| {
-        plan::show(out, report.hosts)?;
+        plan::table(report.hosts).write(out)?;
         for name in &report.stranded.sandboxes {
             writeln!(out, "sandbox {name} sleeps in memory that the new Firecracker can't restore")?;
         }
@@ -218,7 +222,7 @@ fn report(report: Report<'_>, output: Output) -> Result<ExitCode> {
         for node in &report.unlisted {
             writeln!(
                 out,
-                "node {node} is in the cluster and not in the file; capsid cluster drain and capsid cluster forget remove it"
+                "node {node} is in the cluster and not in the file; `capsid cluster drain` and `capsid cluster forget` remove it"
             )?;
         }
 
@@ -231,18 +235,16 @@ fn report(report: Report<'_>, output: Output) -> Result<ExitCode> {
 }
 
 fn read_file(path: &Path) -> Result<ClusterFile> {
-    let bytes = read_bounded(File::open(path)?, MAX_FILE_BYTES)?;
-    let text = String::from_utf8(bytes).map_err(|error| {
-        Error::invalid(format!("{} is not UTF-8", path.display())).with_source(error)
-    })?;
-    Ok(ClusterFile::parse(path, &text)?)
+    Ok(ClusterFile::parse(path, &read_text(path, MAX_FILE_BYTES)?)?)
 }
 
 // The release archive on this machine, with what a host needs before it can
 // receive the rest.
 struct Archive {
     path: PathBuf,
+
     release: Release,
+
     program: Vec<u8>,
 }
 
@@ -279,6 +281,7 @@ impl Archive {
 // The members of the cluster as its hosts are installed.
 struct Nodes {
     controllers: Controllers,
+
     // The node of each host, in the file's order.
     ids: Vec<Option<NodeId>>,
 }
@@ -317,7 +320,7 @@ impl Hosts {
                     remotes.push(remote);
                     probes.push(probe);
                 }
-                Err(error) => failures.push(error.to_string()),
+                Err(error) => failures.push(error.report().to_string()),
             }
         }
 
@@ -414,13 +417,7 @@ impl Hosts {
 
         for role in [HostRole::Controller, HostRole::Worker] {
             try_join_all(of(role).map(|(plan, remote)| async move {
-                let request = Request {
-                    setup: plan.setup.clone(),
-                    seal: None,
-                    join: None,
-                    upgrade: true,
-                };
-                install(remote, &request).await
+                install(remote, &Request::upgrade(plan.setup.clone())).await
             }))
             .await?;
         }
@@ -483,12 +480,7 @@ impl Hosts {
             let host = &self.file.hosts[index];
             let remote = &self.remotes[index];
             if plan.installs() {
-                let mut request = Request {
-                    setup: plan.setup.clone(),
-                    seal: None,
-                    join: None,
-                    upgrade: false,
-                };
+                let mut request = Request::new(plan.setup.clone());
                 if plan.does(Action::Join) {
                     let leader = nodes.controllers.leader().await?;
                     request.seal = Some(self.seal(plans).await?);
@@ -545,12 +537,7 @@ impl Hosts {
                 continue;
             }
 
-            let mut request = Request {
-                setup: plan.setup.clone(),
-                seal: None,
-                join: None,
-                upgrade: false,
-            };
+            let mut request = Request::new(plan.setup.clone());
             if plan.does(Action::Join) {
                 request.join = Some(Join {
                     grant: cluster::grant(leader, Role::Worker).await?,
@@ -576,7 +563,7 @@ async fn install(remote: &Remote, request: &Request) -> Result<Installed> {
         .await?;
     serde_json::from_slice(&answer).map_err(|error| {
         Error::invalid(format!(
-            "{}: can't read the answer of capsid install",
+            "{}: can't read the answer of `capsid install`",
             remote.name
         ))
         .with_source(error)

@@ -22,6 +22,7 @@ impl ControllerStore {
         attempt: AttemptId,
         expected: &Control,
         control: Control,
+        now: UnixMillis,
     ) -> Result<bool> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
@@ -34,14 +35,14 @@ impl ControllerStore {
 
         if instance.restart != control {
             instance.restart = control;
-            update_instance(&tx, &instance)?;
+            update_instance(&tx, &instance, now)?;
         }
 
         tx.commit()?;
         Ok(true)
     }
 
-    pub fn quiesce_restart(&mut self, id: InstanceId, plan: &Plan) -> Result<()> {
+    pub fn quiesce_restart(&mut self, id: InstanceId, plan: &Plan, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let instance = instances::find(&tx, id)?;
         if instance.attempt == plan.attempt
@@ -57,11 +58,11 @@ impl ControllerStore {
                 Origin::Policy {
                     previous: &plan.previous,
                 },
+                now,
             )?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn start_restart(
@@ -101,6 +102,7 @@ impl ControllerStore {
             Origin::Policy {
                 previous: &plan.previous,
             },
+            now,
         )?;
         tx.commit()?;
         Ok(true)
@@ -110,26 +112,36 @@ impl ControllerStore {
 // Starts a stopped instance again: on its own worker, or on another when that
 // worker was lost.
 pub(crate) fn start_again(
-    tx: &Connection,
+    connection: &Connection,
     instance: &Instance,
     candidates: &[Candidate],
     request: RequestId,
     origin: Origin<'_>,
+    now: UnixMillis,
 ) -> Result<()> {
-    let Choice { node: target, gpu } = placement::admit_restart(tx, instance, candidates)?;
-    placement::admit_node(tx, target)?;
+    let Choice { node: target, gpu } =
+        placement::admit_restart(connection, instance, candidates, now)?;
+    placement::admit_node(connection, target)?;
     if target != instance.worker {
-        departures::hand_over(tx, instance.id, target)?;
+        departures::hand_over(connection, instance.id, target, now)?;
     }
 
-    request_in_transaction(tx, None, instance.id, request, OperationKind::Start, origin)?;
+    request_in_transaction(
+        connection,
+        None,
+        instance.id,
+        request,
+        OperationKind::Start,
+        origin,
+        now,
+    )?;
     // It may get another kind of GPU than the last time, or another speed.
-    let network_mib = policy::network_mib(tx, instance.project)?;
+    let network_mib = policy::network_mib(connection, instance.project)?;
     if gpu != instance.gpu_kind || network_mib != instance.network_mib {
-        let mut started = instances::find(tx, instance.id)?;
+        let mut started = instances::find(connection, instance.id)?;
         started.gpu_kind = gpu;
         started.network_mib = network_mib;
-        update_instance(tx, &started)?;
+        update_instance(connection, &started, now)?;
     }
     Ok(())
 }

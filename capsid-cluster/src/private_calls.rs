@@ -15,19 +15,23 @@ use crate::{edge::Share, private_services::RouteTable};
 
 // For one service or sandbox, and for all of them.
 const MAX_WAITING: u32 = 32;
+
 const MAX_WAITING_TOTAL: u32 = 256;
 
 // The private calls that this worker carries, shared by the gateway of its
 // callers, the ingress to its replicas, and what tells the leader of both.
 #[derive(Clone, Default)]
-pub struct CallCounter(Arc<Shared>);
+pub(crate) struct CallCounter(Arc<Shared>);
 
 #[derive(Default)]
 struct Shared {
     calls: Mutex<Calls>,
+
     // Of the active ones, those that came through an edge.
     from_edges: Mutex<BTreeMap<AttemptId, u32>>,
+
     changed: watch::Sender<()>,
+
     routed: watch::Sender<()>,
 }
 
@@ -111,6 +115,7 @@ impl CallCounter {
 
 pub(crate) struct WaitingCall {
     counter: CallCounter,
+
     wakes: Wakes,
 }
 
@@ -123,6 +128,7 @@ impl Drop for WaitingCall {
 
 pub(crate) struct OpenCall {
     counter: CallCounter,
+
     attempt: AttemptId,
 }
 
@@ -136,6 +142,7 @@ impl Drop for OpenCall {
 
 pub(crate) struct OpenEdgeCall {
     position: u32,
+
     call: OpenCall,
 }
 

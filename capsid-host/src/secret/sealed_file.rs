@@ -34,6 +34,7 @@ const SLOT_BYTES: u64 = PIECE_BYTES + OVERHEAD;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileBinding {
     pub artifact: Uuid,
+
     pub file: u8,
 }
 
@@ -98,12 +99,12 @@ impl Layout {
 fn read_prefix(prefix: &[u8]) -> Result<Layout> {
     let (magic, rest) = prefix
         .split_first_chunk::<8>()
-        .ok_or_else(|| Error::invalid("a sealed file is truncated or damaged"))?;
+        .ok_or_else(|| Error::corrupt("a sealed file is truncated or damaged"))?;
     let length = rest
         .first_chunk::<8>()
-        .ok_or_else(|| Error::invalid("a sealed file is truncated or damaged"))?;
+        .ok_or_else(|| Error::corrupt("a sealed file is truncated or damaged"))?;
     if magic != MAGIC {
-        return Err(Error::invalid("not a sealed file"));
+        return Err(Error::corrupt("a file is not a sealed file"));
     }
 
     Ok(Layout {
@@ -191,9 +192,13 @@ fn next_data(file: &File, offset: u64) -> Result<Option<u64>> {
 // a time.
 pub struct SealedFile {
     file: File,
+
     key: SealingKey,
+
     binding: FileBinding,
+
     layout: Layout,
+
     map: Vec<u8>,
 }
 
@@ -203,7 +208,7 @@ impl SealedFile {
         file.read_exact_at(&mut prefix, 0).map_err(truncated)?;
         let layout = read_prefix(&prefix)?;
         if file.metadata()?.len() != layout.sealed_length() {
-            return Err(Error::invalid("a sealed file is truncated or damaged"));
+            return Err(Error::corrupt("a sealed file is truncated or damaged"));
         }
 
         let map_bytes = to_usize(layout.map_bytes(), "sealed map")?;
@@ -224,7 +229,7 @@ impl SealedFile {
 
         let used = layout.pieces() % 8;
         if used != 0 && map.last().is_some_and(|byte| byte >> used != 0) {
-            return Err(Error::invalid("a sealed file's map is damaged"));
+            return Err(Error::corrupt("a sealed file's map is damaged"));
         }
 
         Ok(Self {
@@ -278,19 +283,6 @@ impl SealedFile {
         )
         .map(Some)
     }
-
-    // Writes the plaintext into `target`, which must be empty, leaving holes
-    // for pieces of zeros.
-    pub fn open_into(&self, target: &File) -> Result<()> {
-        for index in 0..self.pieces() {
-            if let Some(piece) = self.piece(index)? {
-                target.write_all_at(piece.expose(), index * PIECE_BYTES)?;
-            }
-        }
-
-        target.set_len(self.layout.length)?;
-        Ok(())
-    }
 }
 
 fn read_envelope(
@@ -303,14 +295,16 @@ fn read_envelope(
     let mut envelope = vec![0; to_usize(plaintext + OVERHEAD, "sealed envelope")?];
     file.read_exact_at(&mut envelope, position)
         .map_err(truncated)?;
-    // no-slop-allow: no-discarded-error -- a failed open says only that authentication failed, which the message states
-    key.open(context, &envelope)
-        .map_err(|_| Error::invalid("a sealed piece does not open; the file is damaged"))
+    key.open(context, &envelope).map_err(|error| {
+        Error::corrupt("a piece of a sealed file does not open").with_source(error)
+    })
 }
 
 fn truncated(error: io::Error) -> Error {
     match error.kind() {
-        io::ErrorKind::UnexpectedEof => Error::invalid("a sealed file is truncated or damaged"),
+        io::ErrorKind::UnexpectedEof => {
+            Error::corrupt("a sealed file is truncated or damaged").with_source(error)
+        }
         _ => error.into(),
     }
 }
@@ -324,6 +318,13 @@ pub fn open_file(
     target: &File,
 ) -> Result<u64> {
     let sealed = SealedFile::open(key, binding, source)?;
-    sealed.open_into(target)?;
+    // Pieces of zeros stay holes.
+    for index in 0..sealed.pieces() {
+        if let Some(piece) = sealed.piece(index)? {
+            target.write_all_at(piece.expose(), index * PIECE_BYTES)?;
+        }
+    }
+
+    target.set_len(sealed.length())?;
     Ok(sealed.length())
 }

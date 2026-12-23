@@ -10,37 +10,38 @@ use capsid_model::{
 };
 use clap::{Args, Subcommand};
 
-use crate::output::{Output, Table};
+use crate::output::{Output, Table, or_dash};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
     #[command(subcommand, about = "The cluster's account with the ACME CA")]
     Acme(AcmeCommand),
 
+    #[command(about = "List the certificates")]
     Ls,
 
-    Inspect {
-        host: String,
-    },
+    #[command(about = "Show the certificate of a host")]
+    Inspect { host: String },
 }
 
 #[derive(Subcommand)]
 pub(crate) enum AcmeCommand {
     #[command(
-        about = "Sets the ACME CA the leader gets edge certificates from; edges started with --edge-acme serve them"
+        about = "Set the ACME CA the leader gets edge certificates from; edges started with --edge-acme serve them"
     )]
-    Set(SetArgs),
+    Put(PutArgs),
 
+    #[command(about = "Show the account")]
     Inspect,
 
     #[command(
-        about = "Removes the account; certificates already issued are served until they expire"
+        about = "Remove the account; certificates already issued are served until they expire"
     )]
     Rm,
 }
 
 #[derive(Args)]
-pub(crate) struct SetArgs {
+pub(crate) struct PutArgs {
     #[arg(
         long,
         help = "The CA's directory URL, such as https://acme-v02.api.letsencrypt.org/directory"
@@ -53,7 +54,7 @@ pub(crate) struct SetArgs {
     )]
     contact: String,
 
-    #[arg(long, help = "Agrees to the CA's terms of service")]
+    #[arg(long, help = "Agree to the CA's terms of service")]
     agree_terms: bool,
 
     #[arg(
@@ -79,7 +80,7 @@ pub(crate) struct SetArgs {
     roots: Option<PathBuf>,
 }
 
-impl SetArgs {
+impl PutArgs {
     fn spec(self) -> Result<AcmeSpec> {
         let roots = self
             .roots
@@ -104,15 +105,11 @@ impl SetArgs {
     }
 }
 
-fn when(at: Option<UnixMillis>) -> String {
-    at.map_or_else(|| "-".to_owned(), UnixMillis::timestamp)
-}
-
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
-        Command::Acme(AcmeCommand::Set(args)) => {
+        Command::Acme(AcmeCommand::Put(args)) => {
             let account: AcmeAccount = client.post(route::ACME_ACCOUNT, &args.spec()?).await?;
-            output.describe(&account)?;
+            output.line(&account, &account.directory)?;
         }
         Command::Acme(AcmeCommand::Inspect) => {
             let account: AcmeAccount = client.get(route::ACME_ACCOUNT).await?;
@@ -120,7 +117,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Acme(AcmeCommand::Rm) => {
             let removed: AcmeAccount = client.post_empty(route::ACME_ACCOUNT_REMOVE).await?;
-            output.describe(&removed)?;
+            output.line(&removed, &removed.directory)?;
         }
         Command::Ls => {
             let certificates: Vec<Certificate> = client.get(route::CERTIFICATES).await?;
@@ -130,9 +127,9 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     "{}\t{}\t{}\t{}\t{}",
                     certificate.host,
                     certificate.state,
-                    when(certificate.not_after),
-                    when(certificate.renew_at),
-                    certificate.error.as_deref().unwrap_or("-")
+                    or_dash(certificate.not_after.map(UnixMillis::timestamp)),
+                    or_dash(certificate.renew_at.map(UnixMillis::timestamp)),
+                    or_dash(certificate.error.as_deref())
                 ));
             }
 

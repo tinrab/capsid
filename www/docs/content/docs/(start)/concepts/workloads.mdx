@@ -65,7 +65,7 @@ The program finds its number in `CAPSID_REPLICA_ORDINAL`.
 
 Volumes outlive replicas.
 If you scale down and up again, the replica gets its old volume back.
-Even `capsid workload rm` keeps them, unless you add `--volumes`.
+Even `capsid workload rm` keeps them, unless you add `--volumes --yes`.
 The size of a volume can't be changed later.
 
 ## One on every worker

@@ -2,7 +2,8 @@ use std::{slice, time::Instant};
 
 use capsid_core::testing::Result;
 use capsid_model::{
-    NamedCreation, NodeId, RequestId, RunSpec, Valid, load::Usage, run::RunSource, workload::Spec,
+    NamedCreation, NodeId, RequestId, RunSpec, Valid, load::Usage, run::RunSource,
+    time::UnixMillis, workload::Spec,
 };
 use capsid_placement::Candidate;
 use capsid_protocol::ContentDigest;
@@ -27,14 +28,14 @@ fn start(
         run,
         manifest: ContentDigest::of(b"manifest"),
     };
-    if workloads::launched(&store.connection, request)?.is_none() {
+    if workloads::get_launched(&store.connection, request)?.is_none() {
         let source = RunSource::Resolved {
             manifest: named.manifest.clone(),
             spec: Box::new(spec.clone()),
         };
-        store.begin_run(request, named.run.clone(), source)?;
+        store.begin_run(request, named.run.clone(), source, UnixMillis::now())?;
     }
-    let new = NewInstance::new(request, spec)
+    let new = NewInstance::new(request, spec, UnixMillis::now())
         .run(named)
         .scheduled(slice::from_ref(worker));
     Ok(store.create_instance(new).ok().map(|made| made.instance))
@@ -70,7 +71,7 @@ fn test_sandboxes_count_for_what_they_belong_to() -> Result {
             memory_mib: 4096,
         },
     )]);
-    let groups = store.resident_groups(&gpus, now, UnixMillis::now())?;
+    let groups = store.resident_groups(&gpus, UnixMillis::now(), now)?;
     let held: u32 = groups.iter().map(|group| group.held().gpus.count).sum();
     assert_eq!(held, 2);
     let seen: Vec<_> = groups

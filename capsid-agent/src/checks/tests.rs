@@ -170,7 +170,7 @@ fn test_a_command_check_counts_its_exit_and_ignores_an_overrun_one() {
         failure_threshold: 2,
     };
     let mut command = CommandCheck::new(vec!["/bin/true".into()], timing);
-    let pid = Pid::from_raw(4242);
+    let pid = Pid::INIT;
     assert!(!command.exited(pid, ExitOutcome::Code(0)));
     for outcome in [ExitOutcome::Code(1), ExitOutcome::Signal(9)] {
         command.running = Some(Running {

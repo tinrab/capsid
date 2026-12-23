@@ -1,12 +1,14 @@
 use capsid_cluster_protocol::sessions::{Availability, Node};
+use capsid_cluster_registry::testing::report;
 use capsid_core::testing::Result;
 use capsid_model::{
-    InstanceSpec, NodeId, ObservedState, RequestId, RuntimeMode, Valid,
+    InstanceSpec, NodeId, ObservedState, RequestId, Valid,
     cluster::Role,
     private_network::{self, NetworkSpec},
+    time::UnixMillis,
     versions,
 };
-use capsid_placement::node::{Capability, Capacity, Ingress, Report};
+use capsid_placement::node::{Capability, Ingress, Report};
 use capsid_store::{testing, testing::new_instance};
 
 use crate::private_services::RouteTable;
@@ -25,37 +27,12 @@ pub(crate) fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
         last_sequence: None,
         observation_age_ms: None,
         report: Some(Report {
-            restore: None,
-            peer_network: None,
-            edge: None,
-            edge_tls: None,
-            edge_addresses: None,
             capabilities: capabilities.iter().copied().collect(),
             ingress: Some(Ingress::Direct {
                 version: versions::CLUSTER_PROTOCOL,
                 endpoint: ([10, 0, 0, 10], port).into(),
             }),
-            scheduling: None,
-            execution_error: None,
-            id,
-            boot_id: RequestId::new().to_string().into(),
-            architecture: "x86_64".into(),
-            operating_system: "linux".into(),
-            runtimes: Default::default(),
-            guest_assets: None,
-            mode: RuntimeMode::Confined,
-            settled_at: Default::default(),
-            capacity: Capacity {
-                logical_cpus: 2,
-                vcpus: 2,
-                memory_total_mib: 1024,
-                memory_available_mib: 512,
-                storage_total_bytes: 4096,
-                storage_available_bytes: 2048,
-                checkpoint_total_bytes: 1 << 40,
-                checkpoint_free_bytes: 1 << 40,
-                gpus: Vec::new(),
-            },
+            ..report(id)
         }),
     }
 }
@@ -66,7 +43,8 @@ fn test_route_tables_keep_backends_on_reachable_workers_and_reach_every_worker()
     let spec: NetworkSpec = serde_json::from_value(serde_json::json!({
         "name": "app", "services": ["db:5432"]
     }))?;
-    let network = store.create_private_network(RequestId::new(), Valid::create(spec)?)?;
+    let network =
+        store.create_private_network(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
     let caller_node = NodeId::new();
     let reachable = NodeId::new();
     let without_capability = NodeId::new();
@@ -95,6 +73,7 @@ fn test_route_tables_keep_backends_on_reachable_workers_and_reach_every_worker()
                 application_ready: true,
                 sidecars: Vec::new(),
             },
+            UnixMillis::now(),
         )?;
     }
     let private = [Capability::Execution, Capability::PrivateNetworks];

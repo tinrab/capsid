@@ -19,7 +19,7 @@ use capsid_store::{ControllerStore, Followed, Readable};
 use crate::functions::fail;
 
 // How long the other controllers may take to send a file that this one lacks.
-const COPY_TIME_MS: u64 = MINUTE_MS;
+const COPY_GRACE_MS: u64 = MINUTE_MS;
 
 pub fn submit(
     root: &StateRoot,
@@ -138,7 +138,7 @@ fn answer(
     })?;
     let outcome = if !missing {
         outcome
-    } else if finished_at.after(COPY_TIME_MS).reached_by(now) {
+    } else if finished_at.after(COPY_GRACE_MS).reached_by(now) {
         Outcome::Failed {
             reason: "the call finished, but its result was lost with the controller that had it"
                 .to_owned(),
@@ -212,7 +212,7 @@ pub fn set_up_failed(
     error: &str,
     now: UnixMillis,
 ) -> Result<()> {
-    let runner = store.runner_of(instance.id)?;
+    let runner = store.find_owning_runner(instance.id)?;
     if runner.state != RunnerState::Starting {
         return Ok(());
     }
@@ -220,7 +220,7 @@ pub fn set_up_failed(
     let from = error.ceil_char_boundary(error.len().saturating_sub(MAX_SETUP_ERROR_BYTES));
     fail(
         store,
-        &runner,
+        runner.run_request,
         &format!("its setup failed: {}", &error[from..]),
         now,
     )
@@ -255,7 +255,7 @@ pub fn input_part(
     instance: &Instance,
     request: &PartRequest,
 ) -> Result<Part> {
-    let call = store.held_call(instance.attempt, request.call)?;
+    let call = store.find_held_call(instance.attempt, request.call)?;
     call.input.as_ref().map_or_else(missing, |stored| {
         payload::load_part(root, stored, request.index)
     })

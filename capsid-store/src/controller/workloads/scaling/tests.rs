@@ -43,6 +43,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, index: usize) -> Resul
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     store.observe_replica(
         workload.id,
@@ -156,13 +157,24 @@ fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomic
         UnixMillis::now(),
     )?;
     let instance = bind(&mut store, &first, 0)?;
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Start)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     // Pending startup can own no established application stream, but its old
     // create/start operation must not launch after scale acceptance.
     let zero = store.scale_workload("web", RequestId::new(), 0, UnixMillis::now())?;
@@ -170,7 +182,7 @@ fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomic
     assert_eq!(current.desired, DesiredState::Stopped);
     assert_eq!(current.restart.phase, Phase::Suspended);
     assert!(matches!(
-        store.request_operation(instance.id, RequestId::new(), OperationKind::Start),
+        store.request_operation(instance.id, RequestId::new(), OperationKind::Start, UnixMillis::now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(zero.replicas[0].retirement_launches().len(), 1);
@@ -188,7 +200,12 @@ fn test_scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() 
     let good = bind(&mut store, &first, 2)?;
     let one = store.scale_workload("web", RequestId::new(), 1, UnixMillis::now())?;
     assert!(matches!(one.replicas[2].state, State::Bound { instance } if instance == good.id));
-    store.request_operation(good.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        good.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     store.reconcile_workload(first.id, UnixMillis::now())?;
     let current = store.find_workload("web")?;
     assert_eq!(current.replicas.len(), 3);

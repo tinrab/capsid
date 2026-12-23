@@ -1,6 +1,7 @@
 use std::io::{self, Read, Write};
 
 use capsid_core::frame;
+use capsid_model::AuthorityEpoch;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -18,7 +19,8 @@ const LAST: u8 = 1;
 // at its place in the stream it was written for.
 #[derive(Debug, Clone, Copy)]
 pub struct StreamBinding {
-    pub authority: Uuid,
+    pub authority: AuthorityEpoch,
+
     pub snapshot: Uuid,
 }
 
@@ -34,9 +36,13 @@ impl StreamBinding {
 // shows whether it is the last.
 pub struct SealedWriter<'a, W> {
     out: W,
+
     key: &'a SealingKey,
+
     binding: StreamBinding,
+
     index: u64,
+
     pending: Option<Zeroizing<Vec<u8>>>,
 }
 
@@ -53,7 +59,9 @@ impl<'a, W: Write> SealedWriter<'a, W> {
 
     pub fn data(&mut self, chunk: &[u8]) -> Result<()> {
         if chunk.len() > MAX_SECRET_BYTES {
-            return Err(Error::invalid("a sealed chunk exceeds 64 KiB"));
+            return Err(Error::invalid(format!(
+                "a sealed chunk holds at most {MAX_SECRET_BYTES} bytes"
+            )));
         }
 
         self.flush(false)?;
@@ -89,9 +97,13 @@ impl<'a, W: Write> SealedWriter<'a, W> {
 // Reads what a `SealedWriter` wrote, one chunk at a time.
 pub struct SealedReader<'a, R> {
     input: R,
+
     key: &'a SealingKey,
+
     binding: StreamBinding,
+
     index: u64,
+
     done: bool,
 }
 
@@ -116,15 +128,16 @@ impl<'a, R: Read> SealedReader<'a, R> {
         self.input.read_exact(&mut flags).map_err(truncated)?;
         let flags = flags[0];
         if flags & !LAST != 0 {
-            return Err(Error::invalid("invalid sealed record"));
+            return Err(Error::corrupt("a sealed record is damaged"));
         }
 
         let sealed = frame::read_prefixed(&mut self.input, MAX_RECORD_BYTES).map_err(truncated)?;
-        // no-slop-allow: no-discarded-error -- a failed open says only that authentication failed, which the message states
         let opened = self
             .key
             .open(self.binding.context(self.index, flags)?, &sealed)
-            .map_err(|_| Error::invalid("a sealed record does not open; the stream is damaged"))?;
+            .map_err(|error| {
+                Error::corrupt("a record of a sealed stream does not open").with_source(error)
+            })?;
         self.index += 1;
         self.done = flags & LAST != 0;
         Ok(Some(opened))
@@ -134,7 +147,7 @@ impl<'a, R: Read> SealedReader<'a, R> {
 fn truncated(error: io::Error) -> Error {
     match error.kind() {
         io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData => {
-            Error::invalid("a sealed stream is truncated or damaged")
+            Error::corrupt("a sealed stream is truncated or damaged").with_source(error)
         }
         _ => error.into(),
     }

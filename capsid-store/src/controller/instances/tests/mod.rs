@@ -1,3 +1,4 @@
+mod copies;
 mod creation;
 mod lifecycle;
 
@@ -5,9 +6,11 @@ use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, DesiredState, InstanceId, Launch, NamedCreation, ObservedState, OperationKind,
-    OperationState, RequestId, RunSpec, Standby, StartupStage,
+    OperationState, RequestId, RunSpec, StartupStage,
     logs::{LOG_CAPACITY, LogStream, RetainedLog},
     project::Limit,
+    standby::Standby,
+    time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_worker_journal::WorkerJournal;

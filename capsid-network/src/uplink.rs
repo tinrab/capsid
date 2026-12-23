@@ -8,11 +8,14 @@ use crate::{
     command::{self, Interface, Namespace, Route},
     lease::LeaseRecord,
     policy,
+    slots::SUBNET_PREFIX,
 };
 
 const MAX_PROTECTED: usize = 1024;
+
 const MAX_INTERFACE_NAME: usize = 15;
-pub(crate) const GUEST_LINK: &str = "uplink0";
+
+pub(crate) const UPLINK_LINK: &str = "uplink0";
 
 // Connects the new namespace to the node through a veth pair and installs the
 // node-side table for it. Returns the node addresses the instance must not reach.
@@ -31,7 +34,14 @@ pub(crate) fn attach(
     command::ip(
         current,
         &[
-            "link", "add", GUEST_LINK, "type", "veth", "peer", "name", &interface,
+            "link",
+            "add",
+            UPLINK_LINK,
+            "type",
+            "veth",
+            "peer",
+            "name",
+            &interface,
         ],
     )?;
     fault_point.reach("network_link_private")?;
@@ -48,7 +58,7 @@ pub(crate) fn attach(
         ],
     )?;
     fault_point.reach("network_link_created")?;
-    let node_address = format!("{}/30", record.node_ip()?);
+    let node_address = format!("{}/{SUBNET_PREFIX}", record.node_ip()?);
     command::ip(node, &["addr", "add", &node_address, "dev", &interface])?;
     let uplink = route_device(node, record.options.dns_upstream)?;
     let protected = protected_addresses(node, &record.options.protected_addresses)?;
@@ -67,9 +77,9 @@ pub(crate) fn attach(
     command::nft(node, &rules)?;
     fault_point.reach("network_node_policy")?;
     command::ip(node, &["link", "set", &interface, "up"])?;
-    let peer_address = format!("{}/30", record.peer_ip()?);
-    command::ip(current, &["addr", "add", &peer_address, "dev", GUEST_LINK])?;
-    command::ip(current, &["link", "set", GUEST_LINK, "up"])?;
+    let peer_address = format!("{}/{SUBNET_PREFIX}", record.peer_ip()?);
+    command::ip(current, &["addr", "add", &peer_address, "dev", UPLINK_LINK])?;
+    command::ip(current, &["link", "set", UPLINK_LINK, "up"])?;
     command::ip(
         current,
         &[
@@ -86,7 +96,7 @@ pub(crate) fn attach(
 // Cuts the namespace off from the node, and with it from everything but the
 // private network, whose gateway has its own socket.
 pub(crate) fn detach() -> Result<()> {
-    command::ip(Namespace::Current, &["link", "set", GUEST_LINK, "down"])
+    command::ip(Namespace::Current, &["link", "set", UPLINK_LINK, "down"])
 }
 
 fn route_device(node: Namespace<'_>, destination: Ipv4Addr) -> Result<String> {

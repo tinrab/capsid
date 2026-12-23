@@ -9,8 +9,8 @@ use std::{
 };
 
 use capsid_attachment::{
-    self as attachment, AttachmentPoll, Destination, Failure, MAX_DATA_STREAMS_PER_NODE,
-    MAX_LOG_WAIT, Operation, Target, Ticket, direct::Handshake, ledger,
+    self as attachment, AttachmentPoll, Destination, Failure, LOG_WAIT_TIMEOUT,
+    MAX_DATA_STREAMS_PER_NODE, Operation, Target, Ticket, direct::Handshake, ledger,
 };
 use capsid_attempt::{Snapshot, SupervisorConfig};
 use capsid_cluster_protocol::{ATTACHMENT_PROTOCOL, Claim, Route};
@@ -19,7 +19,7 @@ use capsid_durable_storage::{Shards, Turn};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::Streams;
 use capsid_host::{
-    AttemptDir, StateRoot,
+    StateRoot,
     net::{self, write_frame},
 };
 use capsid_ledger_storage::Ledgers;
@@ -66,20 +66,24 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 // What a worker serves attachments from besides its attempts.
 #[derive(Clone)]
-pub struct Handles {
+pub(crate) struct Handles {
     pub streams: Streams,
+
     pub shards: Shards,
+
     pub ledgers: Ledgers,
 }
 
-pub struct Attachments {
+pub(crate) struct Attachments {
     poller: SessionPoller<WorkerSession>,
+
     link: MemberLink,
+
     handles: Handles,
 }
 
 impl Attachments {
-    pub fn start(
+    pub(crate) fn start(
         root: StateRoot,
         link: MemberLink,
         management: ManagementHandle,
@@ -101,7 +105,7 @@ impl Attachments {
         }
     }
 
-    pub fn direct(&self, management: ManagementHandle) -> direct_worker::Context {
+    pub(crate) fn direct(&self, management: ManagementHandle) -> direct_worker::Context {
         direct_worker::Context {
             current: self.poller.subscribe(),
             management,
@@ -110,23 +114,33 @@ impl Attachments {
         }
     }
 
-    pub fn update(&self, session: Option<WorkerSession>) {
+    pub(crate) fn update(&self, session: Option<WorkerSession>) {
         self.poller.update(session);
     }
 
-    pub async fn shutdown(self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
+        self.poller.check()
+    }
+
+    pub(crate) async fn shutdown(self) -> Result<()> {
         self.poller.shutdown().await
     }
 }
 
 struct Tickets {
     root: StateRoot,
+
     link: MemberLink,
+
     management: ManagementHandle,
+
     handles: Handles,
+
     channels: JoinSet<TicketId>,
+
     // Ticket identifiers in flight, mapped to whether each one moves data.
     active: BTreeMap<TicketId, bool>,
+
     poll_error: Repeated,
 }
 
@@ -150,10 +164,11 @@ impl Tickets {
         }
 
         let root = self.root.clone();
+        let link = self.link.clone();
         let (management, handles) = (self.management.clone(), self.handles.clone());
         self.channels.spawn(async move {
             let id = ticket.id;
-            if let Err(error) = serve(&root, session, ticket, management, handles).await {
+            if let Err(error) = serve(&root, &link, session, ticket, management, handles).await {
                 diagnostic::error!("worker attachment {id}: {}", error.report());
             }
             id
@@ -187,7 +202,7 @@ impl SessionWork<WorkerSession> for Tickets {
     }
 }
 
-pub enum Prepared {
+pub(crate) enum Prepared {
     Tcp(UnixStream),
     Managed {
         request: copy::Request,
@@ -210,16 +225,14 @@ pub enum Prepared {
     },
 }
 
-fn ended(directory: &AttemptDir) -> Result<bool> {
-    let snapshot: Option<Snapshot> = capsid_host::read_json_optional(&directory.status())?;
+fn ended(root: &StateRoot, attempt: AttemptId) -> Result<bool> {
+    let snapshot = Snapshot::load(root, attempt)?;
     Ok(snapshot.is_some_and(|snapshot| {
-        matches!(
-            snapshot.observed,
-            ObservedState::Stopped { .. }
-                | ObservedState::Failed { .. }
-                | ObservedState::Unknown { .. }
-                | ObservedState::Removed
-        )
+        snapshot.observed.ended()
+            || matches!(
+                snapshot.observed,
+                ObservedState::Unknown { .. } | ObservedState::Removed
+            )
     }))
 }
 
@@ -238,7 +251,11 @@ fn validate_workspace_action(action: &capsid_protocol::GuestAction) -> Result<()
     Ok(())
 }
 
-pub fn prepare(root: &StateRoot, session: WorkerSession, ticket: &Ticket) -> Result<Prepared> {
+pub(crate) fn prepare(
+    root: &StateRoot,
+    session: WorkerSession,
+    ticket: &Ticket,
+) -> Result<Prepared> {
     if let Operation::WorkspaceClient { action, .. } = &ticket.operation {
         validate_workspace_action(action)?;
     }
@@ -290,10 +307,10 @@ pub fn prepare(root: &StateRoot, session: WorkerSession, ticket: &Ticket) -> Res
         wait_ms,
     } = ticket.operation
     {
-        let deadline = Instant::now() + Duration::from_millis(wait_ms).min(MAX_LOG_WAIT);
+        let deadline = Instant::now() + Duration::from_millis(wait_ms).min(LOG_WAIT_TIMEOUT);
         loop {
             // Read before the log, so an attempt that ends has all its output.
-            let ended = ended(&directory)?;
+            let ended = ended(root, target.attempt)?;
             // An attempt that has not started its application has no output yet.
             let log = capsid_host::read_json_optional::<RetainedLog>(
                 &directory.join(stream.file_name()),
@@ -324,7 +341,7 @@ pub fn prepare(root: &StateRoot, session: WorkerSession, ticket: &Ticket) -> Res
         return Ok(Prepared::Stream {
             key: (target.attempt, call),
             offset,
-            wait: Duration::from_millis(wait_ms).min(MAX_LOG_WAIT),
+            wait: Duration::from_millis(wait_ms).min(LOG_WAIT_TIMEOUT),
         });
     }
 
@@ -334,15 +351,13 @@ pub fn prepare(root: &StateRoot, session: WorkerSession, ticket: &Ticket) -> Res
         ));
     }
 
-    let snapshot: Snapshot = capsid_host::read_json(&directory.status())?;
-    if snapshot.attempt != target.attempt
-        || snapshot.host_boot_id != capsid_host::boot_id()?
-        || !capsid_host::process_is_live(&snapshot.supervisor)?
-    {
-        return Err(Error::busy("attachment VM supervisor is not live"));
+    let not_live = || Error::busy("attachment VM supervisor is not live");
+    let snapshot = Snapshot::load(root, target.attempt)?.ok_or_else(not_live)?;
+    if !snapshot.supervisor.is_live(&capsid_host::boot_id()?)? {
+        return Err(not_live());
     }
 
-    let config: SupervisorConfig = capsid_host::read_json(&directory.supervisor())?;
+    let config = SupervisorConfig::load(root, target.attempt)?;
     let running = Running {
         root,
         ticket,
@@ -368,7 +383,7 @@ fn prepare_managed(
         .get_management_intent(target.attempt)?
         .ok_or_else(|| Error::denied("management attachment has no accepted grant"))?;
     if intent.instance != instance.id
-        || intent.request != request_id
+        || intent.request_id != request_id
         || intent.action_digest != remote::action_digest(action)?
         || !intent.open_at(UnixMillis::now())
     {
@@ -390,11 +405,17 @@ fn prepare_managed(
 
 struct Running<'a> {
     root: &'a StateRoot,
+
     ticket: &'a Ticket,
+
     target: &'a Target,
+
     instance: &'a Instance,
+
     snapshot: &'a Snapshot,
+
     config: &'a SupervisorConfig,
+
     socket: Channel,
 }
 
@@ -511,6 +532,7 @@ fn framed(value: &impl Serialize) -> Result<Prepared> {
 
 async fn serve(
     root: &StateRoot,
+    link: &MemberLink,
     session: WorkerSession,
     ticket: Ticket,
     management: ManagementHandle,
@@ -519,18 +541,17 @@ async fn serve(
     // Claim transport capacity before any guest side effect. A ticket that cannot
     // obtain a stream expires unclaimed, so the controller knows it never started.
     let member = load_membership(root, Role::Worker)?;
-    let channel = capsid_cluster_protocol::upgrade_connect(
-        root,
-        &member.cluster,
-        member.credentials(),
-        Route::Attachment,
-        ATTACHMENT_PROTOCOL,
-        &Claim {
-            session,
-            ticket: ticket.id,
-        },
-    )
-    .await?;
+    let channel = link
+        .upgrade(
+            &member,
+            Route::Attachment,
+            ATTACHMENT_PROTOCOL,
+            &Claim {
+                session,
+                ticket: ticket.id,
+            },
+        )
+        .await?;
     answer(root, session, ticket, channel, management, &handles).await
 }
 
@@ -550,7 +571,7 @@ async fn enter(shards: &Shards, ticket: &Ticket) -> Result<Option<Turn>> {
     }
 }
 
-pub async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
+pub(crate) async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
     root: &StateRoot,
     session: WorkerSession,
     ticket: Ticket,
@@ -567,10 +588,7 @@ pub async fn answer<T: io::AsyncRead + io::AsyncWrite + Unpin + Send + 'static>(
         }
         Err(error) => (None, Err(error)),
     };
-    let failure = prepared.as_ref().err().map(|error| Failure {
-        category: error.category(),
-        message: reason::of(&error),
-    });
+    let failure = prepared.as_ref().err().map(Failure::of);
     write_frame(&mut channel, &Handshake { failure })
         .await
         .map_err(|error| {
@@ -735,7 +753,10 @@ mod tests {
         }
         let mut receipt = None;
         while let Some(command) = source.worker_command(session.node, receipt.as_ref())? {
-            receipt = Some(journal.accept_execution(&Delivery { session, command })?);
+            receipt = Some(testing::accept_execution(
+                &mut journal,
+                &Delivery { session, command },
+            )?);
         }
         let ticket = |target: Target| Ticket {
             id: TicketId::new(),

@@ -1,13 +1,13 @@
 use std::num::NonZeroU16;
 
 use capsid_client::Client;
-use capsid_core::Category;
+use capsid_core::{Category, ErrorReport};
 use capsid_error::{Error, Result};
 use capsid_model::{
     Name, Validate as _,
     api::route,
     dev::BOX,
-    edge::{Access, Limits, PutRoute, Route, RouteSpec, Target},
+    edge::{Access, Limits, PutRouteRequest, Route, RouteSpec, Target},
 };
 
 use crate::output::Output;
@@ -30,9 +30,11 @@ fn port(route: &Route) -> Result<Option<NonZeroU16>> {
 }
 
 // Gives each of `ports` of the box a route for people and removes those of
-// other ports. Returns the URLs, which need an edge.
+// other ports. Returns the URLs, which need an edge. `verb` is the command that
+// does it, for its progress.
 pub(crate) async fn put(
     client: &Client,
+    verb: &str,
     ports: &[NonZeroU16],
     output: Output,
 ) -> Result<Vec<String>> {
@@ -52,7 +54,7 @@ pub(crate) async fn put(
         };
         spec.validate()?;
         let put = client
-            .post::<_, Route>(&route::edge_route(&name(*port)?), &PutRoute { spec })
+            .post::<_, Route>(&route::edge_route(&name(*port)?), &PutRouteRequest { spec })
             .await;
         match put {
             Ok(route) => urls.extend(route.url),
@@ -64,7 +66,10 @@ pub(crate) async fn put(
                     Category::PermissionDenied | Category::InvalidInput | Category::QuotaExceeded
                 ) =>
             {
-                output.progress(format_args!("up: the box has no URLs: {error}"));
+                output.progress(format_args!(
+                    "{verb}: the box has no URLs: {}",
+                    error.report()
+                ));
                 return Ok(Vec::new());
             }
             Err(error) => return Err(error.into()),

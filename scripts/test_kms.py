@@ -34,12 +34,13 @@ Requires `runsc` for the sandboxes, and `openssl` and `ssh-keygen`.
 import base64
 import json
 import shutil
-import subprocess
 
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
-from acceptance_suite import REPO, suite
-from cli_session import CliSession
-from host_prerequisites import runsc
+from acceptance_suite import suite
+from certificate_fixture import openssl, ssh_key, ssh_keygen
+from cli_session import CliSession, seal_key
+from host_prerequisites import tools
+from repository import REPO
 
 ENCRYPTER = """
 import json, capsid
@@ -150,22 +151,18 @@ def cli(report, session):
 
 def sandboxes(report, session, root, args, ciphertext):
     """Sandboxes bound with each access."""
-    session.command(
-        "image", "import", "--runtime", "gvisor", args.python_layout.resolve(),
-        "--name", "python", timeout=600,
-    )  # fmt: skip
+    session.import_image(args.python_layout, "python", runtime="gvisor")  # fmt: skip
     packages = root / "packages"
     packages.mkdir()
     shutil.copytree(REPO / "sdk/python/capsid", packages / "capsid")
     session.command("dataset", "create", "packages")
-    session.command("dataset", "put", "packages", packages, timeout=300)
+    session.command("dataset", "put", "packages", packages)
 
     def python(script, *launch, argv=()):
         result = session.execute(
             "run", "--rm", "--runtime", "gvisor", "--memory-mib", "512",
             "--dataset", "packages=/packages", "--env", "PYTHONPATH=/packages",
             *launch, "python", "--", "python3", "-c", script, *argv,
-            timeout=300,
         )  # fmt: skip
         return json.loads(result.stdout)
 
@@ -228,32 +225,20 @@ def script(report, session, root):
     public.write_text(session.command("kms", "public-key", "signer"))
     signature = root / "signature"
     signature.write_bytes(base64.b64decode(answer["signature"].split(":", 2)[2]))
-    openssl = subprocess.run(
-        [
-            "openssl", "pkeyutl", "-verify", "-pubin", "-inkey", public,
-            "-rawin", "-in", message, "-sigfile", signature,
-        ],
-        capture_output=True, text=True, timeout=30, check=False,
-    )  # fmt: skip
+    accepted = openssl(
+        *("pkeyutl", "-verify", "-pubin", "-inkey", public),
+        *("-rawin", "-in", message, "-sigfile", signature),
+        check=False,
+    )
     report.check(
         "a script signs, and the CLI and openssl verify with the public key",
         answer["valid"] is True
         and answer["orders"] is True
         and verified.returncode == 0
         and forged.returncode == 1
-        and openssl.returncode == 0,
+        and accepted.returncode == 0,
     )
     session.command("script", "rm", "signer")
-
-
-def openssl(*argv, check=False):
-    return subprocess.run(
-        ["openssl", *map(str, argv)],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=check,
-    )
 
 
 def authorities(report, session, root, python):
@@ -278,6 +263,7 @@ def authorities(report, session, root, python):
     verified = openssl(
         "verify", "-CAfile", web / "bundle.pem",
         "-verify_hostname", "api.internal.acme.example", web / "certificate.pem",
+        check=False,
     )  # fmt: skip
     report.check(
         "a sandbox's certificate files verify with the bundle, and a trust binding only reads",
@@ -300,14 +286,14 @@ def authorities(report, session, root, python):
         "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
         "-nodes", "-keyout", root / "request.key", "-subj", "/CN=db",
         "-addext", "subjectAltName=DNS:db.internal.acme.example", "-out", request,
-        check=True,
     )  # fmt: skip
     signed = root / "signed"
     session.command("ca", "issue", "internal", "--csr", request, "--output-dir", signed)
     report.check(
         "a CSR from the CLI comes back signed for its key, with no key of Capsid's",
         openssl(
-            "verify", "-CAfile", signed / "bundle.pem", signed / "certificate.pem"
+            *("verify", "-CAfile", signed / "bundle.pem", signed / "certificate.pem"),
+            check=False,
         ).returncode
         == 0
         and not (signed / "key.pem").exists()
@@ -323,18 +309,10 @@ def authorities(report, session, root, python):
     report.check(
         "after a rotation the bundle holds both roots, and the old leaf still verifies",
         bundle.read_text().count("BEGIN CERTIFICATE") == 2
-        and openssl("verify", "-CAfile", bundle, web / "certificate.pem").returncode
+        and openssl(
+            "verify", "-CAfile", bundle, web / "certificate.pem", check=False
+        ).returncode
         == 0,
-    )
-
-
-def keygen(*argv):
-    return subprocess.run(
-        ["ssh-keygen", *map(str, argv)],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=True,
     )
 
 
@@ -346,19 +324,19 @@ def ssh(report, session, root, python):
     )  # fmt: skip
     authority = root / "ops.pub"
     authority.write_text(session.command("ca", "bundle", "ops"))
-    fingerprint = keygen("-lf", authority).stdout.split()[1]
+    fingerprint = ssh_keygen("-lf", authority).split()[1]
 
     user = root / "user"
-    keygen("-q", "-t", "ed25519", "-N", "", "-C", "alice@laptop", "-f", user)
+    public = ssh_key(user, "alice@laptop")
     certificate = root / "user-cert.pub"
     certificate.write_text(
         session.command(
-            "ca", "sign", "ops", "--public-key", f"{user}.pub", "--principal", "alice"
+            "ca", "sign", "ops", "--public-key", public, "--principal", "alice"
         )
     )
-    listed = keygen("-L", "-f", certificate).stdout
+    listed = ssh_keygen("-L", "-f", certificate)
     refused = session.execute(
-        "ca", "sign", "ops", "--public-key", f"{user}.pub", "--principal", "root",
+        "ca", "sign", "ops", "--public-key", public, "--principal", "root",
         expected=None,
     )  # fmt: skip
     report.check(
@@ -371,12 +349,11 @@ def ssh(report, session, root, python):
         and "root" in refused.stderr,
     )
 
-    host = root / "host"
-    keygen("-q", "-t", "ed25519", "-N", "", "-f", host)
-    signed = python(SIGN_HOST, "--ca", "ops", argv=((root / "host.pub").read_text(),))
+    host = ssh_key(root / "host")
+    signed = python(SIGN_HOST, "--ca", "ops", argv=(host.read_text(),))
     host_certificate = root / "host-cert.pub"
     host_certificate.write_text(signed["certificate"])
-    listed = keygen("-L", "-f", host_certificate).stdout
+    listed = ssh_keygen("-L", "-f", host_certificate)
     report.check(
         "a sandbox gets a host certificate for its key and names under the domain",
         "host certificate" in listed
@@ -433,7 +410,7 @@ def versions(report, session, ciphertext):
         and "BEGIN CERTIFICATE" in issued,
     )
 
-    session.command("kms", "rm", "orders")
+    session.command("kms", "rm", "orders", "--yes")
     report.check(
         "a removed key is gone",
         [key["name"] for key in session.json("kms", "ls")] == ["signer"],
@@ -441,30 +418,20 @@ def versions(report, session, ciphertext):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", python_layout=PYTHON_LAYOUT)
-    args = parser.parse_args()
+    args = suite_parser(
+        __doc__, "capsid", "assets", python_layout=PYTHON_LAYOUT
+    ).parse_args()
 
-    def missing():
-        for tool in ("openssl", "ssh-keygen"):
-            if shutil.which(tool) is None:
-                return f"{tool} is not on PATH; it comes with the dev shell"
-        return runsc()
-
-    with suite(args, "capsid-kms-", requires=missing) as report:
+    with suite(
+        args, requires=lambda: tools("openssl", "ssh-keygen", "runsc")
+    ) as report:
         root = report.root
-        (root / "state").mkdir(mode=0o700)
-        seal = root / "seal.key"
-        subprocess.run(
-            [args.capsid, "keyring", "keygen", "--output", seal],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+        seal = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
-            args.capsid.resolve(),
-            root / "state",
+            args.capsid,
+            report.state(),
             report.directory,
-            args.assets.resolve(),
+            args.assets,
             daemon_args=("--seal-file", seal),
         )
         report.defer(session.stop_daemon)

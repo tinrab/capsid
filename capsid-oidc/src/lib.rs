@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use aws_lc_rs::{digest, rand};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use capsid_core::units::{KIB, bytes_usize};
+use capsid_protocol::time::UnixMillis;
 use reqwest::{Certificate, Client, Response, StatusCode, header::CONTENT_TYPE, redirect::Policy};
 use serde::{Deserialize, de::DeserializeOwned};
 use tokio::sync::Mutex;
@@ -16,27 +18,30 @@ pub use document::{Document, fetch_document, is_document_url};
 pub use error::{Error, Result};
 pub use token::{Claims, Mapping, Person};
 
-use token::{Expected, Jwks};
+use crate::token::{Expected, Jwks};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 // A discovery document, a key set, or a token reply.
-const MAX_REPLY_BYTES: usize = 256 * 1024;
+const MAX_REPLY_BYTES: usize = bytes_usize(256 * KIB);
 
 // An unknown key ID fetches the keys again, but no more often than this.
-const KEYS_REFRESH: Duration = Duration::from_secs(60);
+const KEYS_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 // RFC 8628: poll every 5 seconds unless told otherwise, and 5 more after a
 // `slow_down`.
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(5);
 
-const SLOW_DOWN: Duration = Duration::from_secs(5);
+const SLOW_DOWN_DELAY: Duration = Duration::from_secs(5);
 
-// A provider's code lifetime and polling interval are capped, so a reply
-// with absurd numbers can't hold a sign-in open or overflow its deadline.
-const MAX_CODE_LIFETIME: Duration = Duration::from_mins(30);
+// A provider's code lifetime and polling interval are bounded, so a reply
+// with absurd numbers can't hold a sign-in open, overflow its deadline, or
+// have the controller poll without a pause.
+const MAX_CODE_TTL: Duration = Duration::from_mins(30);
+
+const MIN_INTERVAL: Duration = Duration::from_secs(1);
 
 const MAX_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -69,6 +74,7 @@ pub struct Settings {
     pub roots: Option<String>,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- the provider writes it, and may say more
 #[derive(Deserialize)]
 struct Discovery {
     issuer: String,
@@ -126,8 +132,7 @@ impl Browser {
 // A random value in base64url, for states, nonces, and PKCE verifiers.
 pub fn random() -> Result<String> {
     let mut bytes = [0; RANDOM_BYTES];
-    // no-slop-allow: no-discarded-error -- the error says only that the system's source failed
-    rand::fill(&mut bytes).map_err(|_| Error::internal("the system has no randomness to give"))?;
+    rand::fill(&mut bytes)?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
@@ -138,6 +143,7 @@ pub fn challenge(verifier: &str) -> String {
 
 // A device code the provider issued: the person enters `user_code` at
 // `verification_uri`, and the controller polls with `device_code`.
+// no-slop-allow: require-deny-unknown-fields -- the provider writes it, and may say more
 #[derive(Deserialize)]
 pub struct DeviceCode {
     pub device_code: Zeroizing<String>,
@@ -161,34 +167,49 @@ impl DeviceCode {
     pub fn interval(&self) -> Duration {
         self.interval
             .map_or(DEFAULT_INTERVAL, Duration::from_secs)
-            .min(MAX_INTERVAL)
+            .clamp(MIN_INTERVAL, MAX_INTERVAL)
     }
 
     pub fn lifetime(&self) -> Duration {
-        Duration::from_secs(self.expires_in).min(MAX_CODE_LIFETIME)
+        Duration::from_secs(self.expires_in).min(MAX_CODE_TTL)
     }
 }
 
 // What a poll of the token endpoint found.
 pub enum Poll {
     // The person hasn't approved yet; poll again after the interval, longer
-    // by `slow_down` when the provider asked.
+    // by `slow_down` when the provider asked or did not answer.
     Pending { slow_down: bool },
 
     IdToken(Zeroizing<String>),
 }
 
+// no-slop-allow: require-deny-unknown-fields -- the provider writes it, and may say more
 #[derive(Deserialize)]
 struct TokenReply {
     id_token: Option<Zeroizing<String>>,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- the provider writes it, and may say more
 #[derive(Deserialize)]
 struct TokenError {
     error: String,
 
     #[serde(default)]
     error_description: Option<String>,
+}
+
+impl TokenError {
+    fn reason(self) -> String {
+        self.error_description.unwrap_or(self.error)
+    }
+
+    fn into_error(self) -> Error {
+        Error::unauthenticated(format!(
+            "the provider refused the sign-in: {}",
+            self.reason()
+        ))
+    }
 }
 
 impl Provider {
@@ -275,48 +296,62 @@ impl Provider {
         read(sent).await
     }
 
-    // Asks once whether the person approved the device code.
-    pub async fn poll(&self, code: &DeviceCode) -> Result<Poll> {
-        let form = self.form(&[
-            ("grant_type", DEVICE_GRANT),
-            ("device_code", code.device_code.as_str()),
-        ]);
+    // Asks the token endpoint for an ID token, which the provider gives or
+    // refuses.
+    async fn token(
+        &self,
+        fields: &[(&str, &str)],
+    ) -> Result<Result<Zeroizing<String>, TokenError>> {
         let reply = self
             .http
             .post(&self.discovery.token_endpoint)
             .header(CONTENT_TYPE, FORM)
-            .body(form)
+            .body(self.form(fields))
             .send()
             .await
             .map_err(Error::Request)?;
-        if reply.status() == StatusCode::OK {
-            let reply: TokenReply = body(reply).await?;
-            let token = reply
-                .id_token
-                .ok_or_else(|| Error::unsupported("the provider sent no ID token"))?;
-            return Ok(Poll::IdToken(token));
+        let status = reply.status();
+        if status.is_server_error() {
+            return Err(Error::busy(format!("the provider answered {status}")));
         }
 
-        let failed: TokenError = body(reply).await?;
-        let reason = || {
-            failed
-                .error_description
-                .clone()
-                .unwrap_or_else(|| failed.error.clone())
+        if status != StatusCode::OK {
+            return Ok(Err(body(reply).await?));
+        }
+
+        let reply: TokenReply = body(reply).await?;
+        reply
+            .id_token
+            .map(Ok)
+            .ok_or_else(|| Error::unsupported("the provider sent no ID token"))
+    }
+
+    // Asks once whether the person approved the device code.
+    pub async fn poll(&self, code: &DeviceCode) -> Result<Poll> {
+        let asked = self
+            .token(&[
+                ("grant_type", DEVICE_GRANT),
+                ("device_code", code.device_code.as_str()),
+            ])
+            .await;
+        let refused = match asked {
+            Ok(Ok(token)) => return Ok(Poll::IdToken(token)),
+            Ok(Err(refused)) => refused,
+            // RFC 8628 has a client back off and ask again. A gateway before
+            // the provider may answer with a page that isn't JSON.
+            Err(error) if error.is_busy() => return Ok(Poll::Pending { slow_down: true }),
+            Err(error) => return Err(error),
         };
-        match failed.error.as_str() {
+        match refused.error.as_str() {
             "authorization_pending" => Ok(Poll::Pending { slow_down: false }),
             "slow_down" => Ok(Poll::Pending { slow_down: true }),
             // Entra ID names a declined sign-in `authorization_declined`.
             "access_denied" | "authorization_declined" => Err(Error::denied(format!(
                 "the sign-in was declined at the provider: {}",
-                reason()
+                refused.reason()
             ))),
             "expired_token" => Err(Error::timed_out("the sign-in code expired before approval")),
-            _ => Err(Error::unauthenticated(format!(
-                "the provider refused the sign-in: {}",
-                reason()
-            ))),
+            _ => Err(refused.into_error()),
         }
     }
 
@@ -350,34 +385,17 @@ impl Provider {
         code: &str,
         redirect_uri: &str,
         browser: &Browser,
-        now: u64,
+        now: UnixMillis,
     ) -> Result<Claims> {
-        let form = self.form(&[
-            ("grant_type", CODE_GRANT),
-            ("code", code),
-            ("redirect_uri", redirect_uri),
-            ("code_verifier", browser.verifier.as_str()),
-        ]);
-        let reply = self
-            .http
-            .post(&self.discovery.token_endpoint)
-            .header(CONTENT_TYPE, FORM)
-            .body(form)
-            .send()
-            .await
-            .map_err(Error::Request)?;
-        if reply.status() != StatusCode::OK {
-            let failed: TokenError = body(reply).await?;
-            return Err(Error::unauthenticated(format!(
-                "the provider refused the sign-in: {}",
-                failed.error_description.unwrap_or(failed.error)
-            )));
-        }
-
-        let reply: TokenReply = body(reply).await?;
-        let token = reply
-            .id_token
-            .ok_or_else(|| Error::unsupported("the provider sent no ID token"))?;
+        let token = self
+            .token(&[
+                ("grant_type", CODE_GRANT),
+                ("code", code),
+                ("redirect_uri", redirect_uri),
+                ("code_verifier", browser.verifier.as_str()),
+            ])
+            .await?
+            .map_err(TokenError::into_error)?;
         let claims = self.verify(&token, now).await?;
         if claims.0.get("nonce").and_then(serde_json::Value::as_str) != Some(&browser.nonce) {
             return Err(Error::unauthenticated(
@@ -389,12 +407,14 @@ impl Provider {
 
     // The claims of an ID token this provider issued to this client; a key
     // the provider published since the last fetch is fetched.
-    pub async fn verify(&self, id_token: &str, now: u64) -> Result<Claims> {
+    pub async fn verify(&self, id_token: &str, now: UnixMillis) -> Result<Claims> {
         let kid = token::key_id(id_token)?;
         let mut keys = self.keys.lock().await;
         let fetch = match keys.fetched {
             None => true,
-            Some(fetched) => fetched.elapsed() >= KEYS_REFRESH && !keys.jwks.has(kid.as_deref()),
+            Some(fetched) => {
+                fetched.elapsed() >= KEYS_REFRESH_INTERVAL && !keys.jwks.has(kid.as_deref())
+            }
         };
         if fetch {
             keys.jwks = read(self.http.get(&self.discovery.jwks_uri).send().await).await?;
@@ -423,7 +443,7 @@ impl Provider {
 
 // The poll delay after a `slow_down`.
 pub fn slowed(interval: Duration) -> Duration {
-    interval + SLOW_DOWN
+    interval + SLOW_DOWN_DELAY
 }
 
 async fn read<T: DeserializeOwned>(sent: reqwest::Result<Response>) -> Result<T> {
@@ -438,13 +458,47 @@ async fn read<T: DeserializeOwned>(sent: reqwest::Result<Response>) -> Result<T>
     body(reply).await
 }
 
-async fn body<T: DeserializeOwned>(mut reply: Response) -> Result<T> {
+async fn body<T: DeserializeOwned>(reply: Response) -> Result<T> {
+    let bytes = limited(reply, MAX_REPLY_BYTES)
+        .await
+        .map_err(Error::Request)?
+        .ok_or_else(|| Error::busy("the provider's reply is too large"))?;
+    serde_json::from_slice(&bytes).map_err(Error::Reply)
+}
+
+// The body of a reply, or `None` when it is longer than `max` bytes.
+async fn limited(mut reply: Response, max: usize) -> reqwest::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
-    while let Some(chunk) = reply.chunk().await.map_err(Error::Request)? {
+    while let Some(chunk) = reply.chunk().await? {
         bytes.extend_from_slice(&chunk);
-        if bytes.len() > MAX_REPLY_BYTES {
-            return Err(Error::busy("the provider's reply is too large"));
+        if bytes.len() > max {
+            return Ok(None);
         }
     }
-    serde_json::from_slice(&bytes).map_err(Error::Reply)
+    Ok(Some(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_a_polling_interval_is_never_zero_or_absurd() {
+        for (interval, expected) in [
+            (Some(0), MIN_INTERVAL),
+            (Some(7), Duration::from_secs(7)),
+            (Some(u64::MAX), MAX_INTERVAL),
+            (None, DEFAULT_INTERVAL),
+        ] {
+            let code = DeviceCode {
+                device_code: Zeroizing::new("code".to_owned()),
+                user_code: "ABCD".to_owned(),
+                verification_uri: "https://id.example/device".to_owned(),
+                verification_uri_complete: None,
+                expires_in: 600,
+                interval,
+            };
+            assert_eq!(code.interval(), expected);
+        }
+    }
 }

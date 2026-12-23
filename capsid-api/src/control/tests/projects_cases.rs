@@ -111,7 +111,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             profiles::Put {
                 caller: world.caller.clone(),
                 owner: owner(),
-                name: "plan".into(),
+                name: valid_name("plan"),
                 update: Default::default(),
             },
             &mut world.core,
@@ -123,7 +123,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             profiles::Remove {
                 caller: world.caller.clone(),
                 owner: owner(),
-                name: "plan".into(),
+                name: valid_name("plan"),
             },
             &mut world.core,
         ),
@@ -131,7 +131,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.hidden(
         &[route::ROLES],
         dispatch(
-            access::Roles {
+            access::ListRoles {
                 caller: world.caller.clone(),
                 owner: owner(),
             },
@@ -144,7 +144,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             access::GetRole {
                 caller: world.caller.clone(),
                 owner: owner(),
-                name: "reader".into(),
+                name: valid_name("reader"),
             },
             &mut world.core,
         ),
@@ -155,7 +155,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             access::RemoveRole {
                 caller: world.caller.clone(),
                 owner: owner(),
-                name: "reader".into(),
+                name: valid_name("reader"),
             },
             &mut world.core,
         ),
@@ -167,8 +167,8 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                 caller: world.caller.clone(),
                 request: CreateTokenRequest {
                     request_id: RequestId::new(),
-                    name: "stolen".into(),
-                    role: ADMIN.into(),
+                    name: valid_name("stolen"),
+                    role: Name::built_in(ADMIN),
                     on: Some(ObjectTarget {
                         kind: ObjectKind::Project,
                         name: Some("team-a".into()),

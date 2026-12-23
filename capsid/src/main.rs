@@ -20,12 +20,14 @@ mod dataset;
 mod definition;
 mod dev;
 mod doctor;
+mod download;
 mod durable;
 mod egress;
 mod events;
 mod exit;
 mod fault;
 mod function;
+mod home;
 mod hook;
 mod http;
 mod identity;
@@ -47,6 +49,7 @@ mod oidc;
 mod output;
 mod peer;
 mod pending;
+mod piped;
 mod pool;
 mod price;
 mod private_network;
@@ -148,9 +151,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Version => version::run(output),
         Commands::Doctor(args) => doctor::run(args, output),
         Commands::Recovery(command) => recovery::run(command, output),
-        Commands::Cluster(cluster::Command::Snapshot(command)) if command.offline() => {
-            snapshot::run_offline(command, output)
-        }
         Commands::Internal(arguments) => {
             internal::run(arguments.args)?;
             Ok(ExitCode::SUCCESS)
@@ -172,11 +172,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Proxy(command) => block_on(proxy::run(command, output)),
         Commands::Node(command) => block_on(node::run(command, target, output)),
         Commands::Keyring(command) => block_on(keyring::run(command, target, output)),
-        Commands::Cluster(cluster::Command::Up(args)) => block_on(cluster_up::up(args, output)),
-        Commands::Cluster(cluster::Command::Down(args)) => block_on(cluster_up::down(args, output)),
-        Commands::Cluster(command) => block_on(session::run(target, async |client| {
-            cluster::run(command, client, output).await
-        })),
+        Commands::Cluster(command) => block_on(cluster::run(command, target, output)),
         Commands::Connected(command) => block_on(session::run(target, async |client| {
             command.run(client, target, output).await
         })),

@@ -10,7 +10,7 @@ use capsid_error::Result;
 use capsid_model::SharedAddressId;
 
 // Longer than another edge takes to get a floating address and to report it.
-const TAKEOVER: Duration = Duration::from_secs(15);
+const TAKEOVER_GRACE: Duration = Duration::from_secs(15);
 
 // When this leader last saw an edge have each shared address.
 #[derive(Default)]
@@ -33,7 +33,7 @@ impl Addresses {
             } else if self
                 .announced
                 .get(&address.id)
-                .is_some_and(|seen| context.now.saturating_duration_since(*seen) > TAKEOVER)
+                .is_some_and(|seen| context.now.saturating_duration_since(*seen) > TAKEOVER_GRACE)
             {
                 self.announced.remove(&address.id);
                 diagnostic::warning!(

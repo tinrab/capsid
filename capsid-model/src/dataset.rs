@@ -5,7 +5,7 @@ use std::{
 
 use capsid_core::{
     is_default,
-    units::{GIB, MIB},
+    units::{MIB, TIB, bytes_usize},
 };
 use capsid_protocol::{ContentDigest, path};
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ use crate::{
     time::UnixMillis,
 };
 
-pub const MAX_DATASETS: u64 = 4_096;
+pub(crate) const MAX_DATASETS: u64 = 4_096;
 
 pub const MAX_MOUNTS: usize = 8;
 
@@ -26,16 +26,14 @@ pub const MAX_VERSIONS: u64 = 1_000;
 pub const MAX_ENTRIES: usize = 20_000;
 
 // A manifest with the most entries and paths of usual length.
-pub const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_MANIFEST_BYTES: usize = bytes_usize(16 * MIB);
 
-pub const MAX_FILE_BYTES: u64 = 1024 * GIB;
+pub const MAX_FILE_BYTES: u64 = TIB;
 
 // What one request of an upload carries of a file.
 pub const CHUNK_BYTES: u64 = 8 * MIB;
 
 const MAX_PATH_BYTES: usize = 1_024;
-
-const RESERVED: [&str; 4] = ["/dev", "/proc", "/sys", "/run/capsid"];
 
 const NEWEST: &str = "newest";
 
@@ -143,7 +141,9 @@ impl Validate for Manifest {
                 Entry::Directory => {}
                 Entry::File { digest, bytes, .. } => {
                     if *bytes > MAX_FILE_BYTES {
-                        return Err(Error::invalid(format!("{name} is larger than 1 TiB")));
+                        return Err(Error::invalid(format!(
+                            "{name} is larger than {MAX_FILE_BYTES} bytes"
+                        )));
                     }
                     if *sizes.entry(digest).or_insert(*bytes) != *bytes {
                         return Err(Error::invalid("one content has two sizes"));
@@ -366,6 +366,7 @@ pub struct Pinned {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "DatasetContent"))]
 #[serde(deny_unknown_fields)]
 pub struct Content {
     pub number: u32,
@@ -379,6 +380,7 @@ pub struct Content {
 // `:rw` after the target makes a version writable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "DatasetMount"))]
 #[serde(deny_unknown_fields)]
 pub struct Mount {
     pub dataset: Name,
@@ -404,7 +406,7 @@ impl Mount {
 
     // Whether `target` lies inside a writable version of `mounts`, where a new
     // version may be written.
-    pub fn inside_writable(mounts: &[Self], target: &str) -> bool {
+    fn inside_writable(mounts: &[Self], target: &str) -> bool {
         mounts.iter().any(|mount| {
             mount.writable && mount.target != target && path::within(&mount.target, target)
         })
@@ -436,7 +438,7 @@ impl Mount {
         let mut nested_targets: Vec<&str> = Vec::new();
         let mut written = BTreeSet::new();
         for mount in mounts {
-            if !path::is_guest_target(&mount.target, &RESERVED) {
+            if !path::is_guest_target(&mount.target) {
                 return Err(Error::invalid("invalid or reserved dataset target"));
             }
 

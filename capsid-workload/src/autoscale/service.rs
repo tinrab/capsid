@@ -52,10 +52,7 @@ impl Service {
 
             service.updating |= replica.revision != workload.revision
                 || replica.generation != workload.template_generation
-                || replica
-                    .rollout
-                    .as_ref()
-                    .is_some_and(|rollout| !rollout.phase.terminal());
+                || replica.active_rollout().is_some();
             let State::Bound { instance } = replica.state else {
                 service.unready += 1;
                 if let Some(blocked) = &replica.blocked {

@@ -1,4 +1,5 @@
 use std::{
+    array,
     collections::{BTreeSet, HashSet},
     future,
     sync::Arc,
@@ -28,7 +29,7 @@ use capsid_supervisor::snapshot;
 use capsid_transfer::{Retention, Step};
 use capsid_volume::{backup as volume_backup, transfer as volumes};
 use capsid_worker_journal::WorkerJournal;
-use futures_util::{StreamExt as _, stream::FuturesUnordered};
+use futures_util::{FutureExt as _, StreamExt as _, future::BoxFuture, stream::FuturesUnordered};
 use tokio::{
     sync::Mutex as AsyncMutex,
     task::{self, JoinSet},
@@ -38,12 +39,11 @@ use tokio::{
 use crate::{
     artifacts,
     checkpoint_reads::HolderReads,
-    delivery::{Loop, RETRY_INTERVAL, Status, TransferOptions},
+    delivery::{Handles, Loop, RETRY_INTERVAL, Status, TransferOptions},
     dispatch::{
         Artifact, Asset, BundleChunk, CheckpointChunk, DatasetChunk, DatasetStep, DatasetUpload,
         Image, ImageRequest, Subject, Upload, VolumeChunk,
     },
-    enrolled::Signals,
     polling::SessionWork,
     private_services::RouteTable,
 };
@@ -52,13 +52,61 @@ use crate::{
 // now exported it, is noticed this late.
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-// One kind of transfer, which runs one at a time. Kinds have lanes of their
-// own, so an upload never waits for a download that waits for another worker.
+// The kinds of transfers. Each has a lane of its own, so an upload never waits
+// for a download that waits for another worker.
+#[derive(Debug, Clone, Copy)]
+enum Kind {
+    Image,
+    Bundle,
+    // Versions of datasets that instances here read.
+    Dataset,
+    // New versions that they wrote.
+    Output,
+    // Checkpoints that instances here restore from.
+    Restore,
+    // Checkpoints that others restore from.
+    Export,
+    Volume,
+}
+
+impl Kind {
+    const ALL: [Self; 7] = [
+        Self::Image,
+        Self::Bundle,
+        Self::Dataset,
+        Self::Output,
+        Self::Restore,
+        Self::Export,
+        Self::Volume,
+    ];
+}
+
+struct Transfer {
+    // The instance a download is for; it stops once the instance isn't wanted.
+    wanted: Option<InstanceId>,
+
+    work: BoxFuture<'static, Result<()>>,
+}
+
+impl Transfer {
+    fn new(
+        wanted: Option<InstanceId>,
+        work: impl Future<Output = Result<()>> + Send + 'static,
+    ) -> Self {
+        Self {
+            wanted,
+            work: work.boxed(),
+        }
+    }
+}
+
+// Runs the transfers of one kind, one at a time.
 #[derive(Default)]
 struct Lane {
     running: JoinSet<Result<()>>,
-    // The instance a download is for; it stops once the instance isn't wanted.
+
     wanted: Option<InstanceId>,
+
     error: Option<String>,
 }
 
@@ -72,22 +120,18 @@ impl Lane {
     async fn join(&mut self) {
         if let Some(result) = self.running.join_next().await {
             self.wanted = None;
-            self.fail(result.map_err(Error::from).flatten().err());
+            self.error = result
+                .map_err(Error::from)
+                .flatten()
+                .err()
+                .map(|error| error.report().to_string());
         }
     }
 
-    fn fail(&mut self, error: Option<Error>) {
-        self.error = error.map(|error| error.report().to_string());
-    }
-
-    fn start(
-        &mut self,
-        wanted: Option<InstanceId>,
-        work: impl Future<Output = Result<()>> + Send + 'static,
-    ) {
-        self.wanted = wanted;
+    fn start(&mut self, transfer: Transfer) {
+        self.wanted = transfer.wanted;
         self.running.spawn(async move {
-            let result = work.await;
+            let result = transfer.work.await;
             if result.is_err() {
                 time::sleep(RETRY_INTERVAL).await;
             }
@@ -99,288 +143,199 @@ impl Lane {
         self.running.shutdown().await;
         self.wanted = None;
     }
-
-    // Stops a download whose instance is no longer wanted.
-    async fn prune(&mut self, root: &StateRoot) {
-        let Some(instance) = self.wanted else {
-            return;
-        };
-        let wanted = WorkerJournal::open(&root.worker_db())
-            .map_err(Error::from)
-            .and_then(|journal| wanted(&journal, instance));
-        if !matches!(wanted, Ok(true)) {
-            self.stop().await;
-            self.error = None;
-        }
-    }
 }
 
 // Copies the files that instances here need or that others need from here.
 pub(crate) struct Transfers {
-    root: StateRoot,
-    link: MemberLink,
-    signals: Signals,
+    handles: Handles,
+
     status: Status,
-    // The controller on this host keeps bundles that no instance here uses,
-    // and sweeps them itself.
-    beside_controller: bool,
-    restores_lazily: bool,
+
+    options: TransferOptions,
+
     swept: Every,
-    images: Lane,
-    bundles: Lane,
-    // Versions of datasets that instances here read.
-    datasets: Lane,
-    // New versions that they wrote, and the one tried last.
-    outputs: Lane,
+
+    lanes: [Lane; Kind::ALL.len()],
+
+    // The new version and the checkpoint tried last.
     sent: Option<Output>,
-    // Checkpoints that instances here restore from, and the one tried last.
-    restores: Lane,
+
     restored: Option<CheckpointId>,
-    // Checkpoints that others restore from.
-    exports: Lane,
-    volumes: Lane,
 }
 
 impl Transfers {
-    pub(crate) fn new(
-        root: StateRoot,
-        link: MemberLink,
-        signals: Signals,
-        status: Status,
-        options: TransferOptions,
-    ) -> Self {
+    pub(crate) fn new(handles: Handles, status: Status, options: TransferOptions) -> Self {
         Self {
-            root,
-            link,
-            signals,
+            handles,
             status,
-            beside_controller: options.beside_controller,
-            restores_lazily: options.restores_lazily,
+            options,
             swept: Every::new(bundle::SWEEP_INTERVAL),
-            images: Lane::default(),
-            bundles: Lane::default(),
-            datasets: Lane::default(),
-            outputs: Lane::default(),
+            lanes: array::from_fn(|_| Lane::default()),
             sent: None,
-            restores: Lane::default(),
             restored: None,
-            exports: Lane::default(),
-            volumes: Lane::default(),
         }
-    }
-
-    fn lanes(&mut self) -> [&mut Lane; 7] {
-        [
-            &mut self.images,
-            &mut self.bundles,
-            &mut self.datasets,
-            &mut self.outputs,
-            &mut self.restores,
-            &mut self.exports,
-            &mut self.volumes,
-        ]
     }
 
     fn leader(&self, session: WorkerSession) -> Leader {
         Leader {
-            root: self.root.clone(),
-            link: self.link.clone(),
+            root: self.handles.root.clone(),
+            link: self.handles.link.clone(),
             session,
-            beside_controller: self.beside_controller,
-            restores_lazily: self.restores_lazily,
+            options: self.options,
         }
     }
 
-    fn fetch_image(&mut self, session: WorkerSession) -> Result<()> {
-        let journal = WorkerJournal::open(&self.root.worker_db())?;
-        if let Some(instance) = missing_image(&self.root, &journal)? {
-            let leader = self.leader(session);
-            self.images.start(
-                Some(instance),
-                async move { leader.fetch_image(instance).await },
-            );
+    // What to transfer next of `kind`, if there is something.
+    fn next(
+        &mut self,
+        kind: Kind,
+        journal: &WorkerJournal,
+        leader: Leader,
+    ) -> Result<Option<Transfer>> {
+        let root = &self.handles.root;
+        Ok(match kind {
+            Kind::Image => missing_image(root, journal)?.map(|instance| {
+                Transfer::new(
+                    Some(instance),
+                    async move { leader.fetch_image(instance).await },
+                )
+            }),
+            Kind::Bundle => missing_bundle(root, journal)?.map(|(instance, id)| {
+                Transfer::new(Some(instance), async move {
+                    leader.fetch_bundle(instance, &id).await
+                })
+            }),
+            Kind::Dataset => missing_dataset(root, journal)?.map(|(instance, mib, key)| {
+                Transfer::new(Some(instance), async move {
+                    leader.fetch_dataset(instance, mib, &key).await
+                })
+            }),
+            // One that the controller refuses, such as for a full project, is
+            // tried again after the others.
+            Kind::Output => {
+                let mut outputs = dataset::outputs(root)?;
+                outputs.retain(|output| output.wanted);
+                let output = after(&outputs, |output| Some(output) == self.sent.as_ref()).cloned();
+                self.sent.clone_from(&output);
+                output.map(|output| {
+                    Transfer::new(None, async move { leader.send_output(&output).await })
+                })
+            }
+            // One whose source has not exported it yet is tried again after
+            // the others.
+            Kind::Restore => {
+                let missing = missing_checkpoints(root, journal)?;
+                let next = after(&missing, |(_, id)| Some(*id) == self.restored).copied();
+                if let Some((instance, id)) = next {
+                    self.restored = Some(id);
+                    let lazily = self.options.restores_lazily;
+                    Some(Transfer::new(Some(instance), async move {
+                        leader.fetch_checkpoint(id, lazily).await
+                    }))
+                } else {
+                    // A sandbox wakes sooner than another one's copy is needed.
+                    unfinished_copy(root)?.map(|id| {
+                        Transfer::new(None, async move { leader.copy_checkpoint(id).await })
+                    })
+                }
+            }
+            Kind::Export => {
+                let next = journal.list_checkpoint_exports()?.into_iter().next();
+                next.map(|record| {
+                    Transfer::new(None, async move { leader.export(record.id).await })
+                })
+            }
+            Kind::Volume => {
+                if let Some(volume) = journal.list_volume_exports()?.into_iter().next() {
+                    Some(Transfer::new(None, async move {
+                        leader.export_volume(&volume).await
+                    }))
+                } else if let Some(volume) = journal.list_volume_imports()?.into_iter().next() {
+                    Some(Transfer::new(None, async move {
+                        leader.import_volume(&volume).await
+                    }))
+                } else {
+                    let next = journal.list_volume_backups()?.into_iter().next();
+                    next.map(|volume| {
+                        Transfer::new(None, async move { leader.back_up_volume(&volume).await })
+                    })
+                }
+            }
+        })
+    }
+
+    // Stops the downloads whose instances are no longer wanted.
+    async fn prune(&mut self) -> Result<()> {
+        for lane in &mut self.lanes {
+            let Some(instance) = lane.wanted else {
+                continue;
+            };
+            if !still_wanted(&self.handles.root, instance)? {
+                lane.stop().await;
+                lane.error = None;
+            }
         }
         Ok(())
     }
 
-    fn fetch_bundle(&mut self, session: WorkerSession) -> Result<()> {
-        if let Some((instance, id)) = missing_bundle(&self.root)? {
-            let leader = self.leader(session);
-            self.bundles.start(Some(instance), async move {
-                leader.fetch_bundle(instance, &id).await
-            });
+    fn start_idle(&mut self, session: WorkerSession) -> Result<()> {
+        let journal = WorkerJournal::open(&self.handles.root.worker_db())?;
+        for kind in Kind::ALL {
+            if !self.lanes[kind as usize].idle() {
+                continue;
+            }
+
+            let next = self.next(kind, &journal, self.leader(session));
+            let lane = &mut self.lanes[kind as usize];
+            match next {
+                Ok(Some(transfer)) => lane.start(transfer),
+                Ok(None) => lane.error = None,
+                Err(error) => lane.error = Some(error.report().to_string()),
+            }
+        }
+
+        if self.swept.due() {
+            self.sweep(&journal)?;
         }
         Ok(())
     }
 
-    fn fetch_dataset(&mut self, session: WorkerSession) -> Result<()> {
-        let journal = WorkerJournal::open(&self.root.worker_db())?;
-        if let Some((instance, mib, key)) = missing_dataset(&self.root, &journal)? {
-            let leader = self.leader(session);
-            self.datasets.start(Some(instance), async move {
-                leader.fetch_dataset(instance, mib, &key).await
-            });
-        }
-        Ok(())
-    }
-
-    // One that the controller refuses, such as for a full project, is tried again
-    // after the others.
-    fn send_output(&mut self, session: WorkerSession) -> Result<()> {
-        let mut outputs = dataset::outputs(&self.root)?;
-        outputs.retain(|output| output.wanted);
-        let after = outputs
-            .iter()
-            .position(|output| Some(output) == self.sent.as_ref())
-            .map_or(0, |last| last + 1);
-        if let Some(output) = outputs.get(after).or_else(|| outputs.first()).cloned() {
-            self.sent = Some(output.clone());
-            let leader = self.leader(session);
-            self.outputs
-                .start(None, async move { leader.send_output(&output).await });
-        }
-        Ok(())
-    }
-
-    // One whose source has not exported it yet is tried again after the others.
-    fn restore(&mut self, session: WorkerSession) -> Result<()> {
-        let missing = missing_checkpoints(&self.root)?;
-        let after = missing
-            .iter()
-            .position(|(_, id)| Some(*id) == self.restored)
-            .map_or(0, |last| last + 1);
-        if let Some((instance, id)) = missing.get(after).or_else(|| missing.first()).copied() {
-            self.restored = Some(id);
-            let leader = self.leader(session);
-            self.restores.start(Some(instance), async move {
-                leader.fetch_checkpoint(id, leader.restores_lazily).await
-            });
-            return Ok(());
-        }
-
-        // A sandbox wakes sooner than another one's copy is needed.
-        if let Some(id) = unfinished_copy(&self.root)? {
-            let leader = self.leader(session);
-            self.restores
-                .start(None, async move { leader.copy_checkpoint(id).await });
-        }
-        Ok(())
-    }
-
-    fn export(&mut self, session: WorkerSession) -> Result<()> {
-        let exports = WorkerJournal::open(&self.root.worker_db())?.list_checkpoint_exports()?;
-        if let Some(record) = exports.into_iter().next() {
-            let leader = self.leader(session);
-            self.exports
-                .start(None, async move { leader.export(record.id).await });
-        }
-        Ok(())
-    }
-
-    fn move_volume(&mut self, session: WorkerSession) -> Result<()> {
-        let journal = WorkerJournal::open(&self.root.worker_db())?;
-        let leader = self.leader(session);
-        if let Some(volume) = journal.list_volume_exports()?.into_iter().next() {
-            self.volumes
-                .start(None, async move { leader.export_volume(&volume).await });
-        } else if let Some(volume) = journal.list_volume_imports()?.into_iter().next() {
-            self.volumes
-                .start(None, async move { leader.import_volume(&volume).await });
-        } else if let Some(volume) = journal.list_volume_backups()?.into_iter().next() {
-            self.volumes
-                .start(None, async move { leader.back_up_volume(&volume).await });
-        }
-        Ok(())
-    }
-
-    fn sweep(&mut self) -> Result<()> {
-        if !self.swept.due() {
-            return Ok(());
-        }
-
-        let journal = WorkerJournal::open(&self.root.worker_db())?;
-        if !self.beside_controller {
-            let referenced = journal
-                .list_execution_instances()?
+    fn sweep(&self, journal: &WorkerJournal) -> Result<()> {
+        let root = &self.handles.root;
+        let instances = journal.list_execution_instances()?;
+        let attempts = instances.iter().map(|instance| instance.attempt).collect();
+        if !self.options.beside_controller {
+            let referenced = instances
                 .into_iter()
                 .flat_map(|instance| instance.spec.bundles)
                 .map(|mount| mount.bundle)
                 .collect();
-            bundle::sweep(&self.root, &referenced)?;
+            bundle::sweep(root, &referenced)?;
         }
 
-        let attempts = journal
-            .list_execution_instances()?
-            .into_iter()
-            .map(|instance| instance.attempt)
-            .collect();
-        dataset::retain(&self.root, &attempts)?;
+        dataset::retain(root, &attempts)?;
 
         // Without routes, nobody can tell which copies are still wanted.
-        if let Some(copies) = kept_copies(&self.root)? {
+        if let Some(copies) = kept_copies(root)? {
             let restores = journal
                 .list_restore_sources()?
                 .into_iter()
                 .map(|(_, source)| source.checkpoint)
                 .chain(copies)
                 .collect();
-            checkpoints::sweep(&self.root, &restores)?;
+            checkpoints::sweep(root, &restores)?;
         }
 
-        opened::sweep(&self.root)?;
-        snapshot::sweep(&self.root)?;
+        opened::sweep(root)?;
+        snapshot::sweep(root)?;
         Ok(())
-    }
-
-    fn start_idle(&mut self, session: WorkerSession) {
-        if self.images.idle()
-            && let Err(error) = self.fetch_image(session)
-        {
-            self.images.fail(Some(error));
-        }
-
-        if self.bundles.idle()
-            && let Err(error) = self.fetch_bundle(session)
-        {
-            self.bundles.fail(Some(error));
-        }
-
-        if self.datasets.idle()
-            && let Err(error) = self.fetch_dataset(session)
-        {
-            self.datasets.fail(Some(error));
-        }
-
-        if self.outputs.idle()
-            && let Err(error) = self.send_output(session)
-        {
-            self.outputs.fail(Some(error));
-        }
-
-        if self.restores.idle()
-            && let Err(error) = self.restore(session)
-        {
-            self.restores.fail(Some(error));
-        }
-
-        if self.exports.idle()
-            && let Err(error) = self.export(session)
-        {
-            self.exports.fail(Some(error));
-        }
-
-        if self.volumes.idle()
-            && let Err(error) = self.move_volume(session)
-        {
-            self.volumes.fail(Some(error));
-        }
     }
 
     // Waits until a transfer ends.
     async fn finished(&mut self) {
         let mut waiting: FuturesUnordered<_> = self
-            .lanes()
-            .into_iter()
+            .lanes
+            .iter_mut()
             .filter(|lane| !lane.idle())
             .map(Lane::join)
             .collect();
@@ -392,18 +347,15 @@ impl Transfers {
 
 impl SessionWork<WorkerSession> for Transfers {
     async fn poll(&mut self, session: WorkerSession) {
-        let accepted = self.signals.watch_accepted();
-        self.start_idle(session);
-        let root = self.root.clone();
-        for lane in self.lanes() {
-            lane.prune(&root).await;
-        }
-
-        if let Err(error) = self.sweep() {
-            self.bundles.fail(Some(error));
-        }
-
-        let error = self.lanes().into_iter().find_map(|lane| lane.error.clone());
+        let accepted = self.handles.signals.watch_accepted();
+        let started = match self.prune().await {
+            Ok(()) => self.start_idle(session),
+            failed => failed,
+        };
+        let error = started
+            .err()
+            .map(|error| error.report().to_string())
+            .or_else(|| self.lanes.iter().find_map(|lane| lane.error.clone()));
         self.status.set(Loop::Transfers, error);
         tokio::select! {
             () = accepted.wait() => {}
@@ -413,10 +365,16 @@ impl SessionWork<WorkerSession> for Transfers {
     }
 
     async fn reset(&mut self) {
-        for lane in self.lanes() {
+        for lane in &mut self.lanes {
             lane.stop().await;
         }
     }
+}
+
+// The one after the last that was tried, or the first one again.
+fn after<T>(items: &[T], tried: impl Fn(&T) -> bool) -> Option<&T> {
+    let next = items.iter().position(tried).map_or(0, |last| last + 1);
+    items.get(next).or_else(|| items.first())
 }
 
 fn prepared(root: &StateRoot, image: &ContentDigest) -> bool {
@@ -443,8 +401,10 @@ fn missing_image(root: &StateRoot, journal: &WorkerJournal) -> Result<Option<Ins
         .map(|instance| instance.id))
 }
 
-fn missing_bundle(root: &StateRoot) -> Result<Option<(InstanceId, ContentDigest)>> {
-    let journal = WorkerJournal::open(&root.worker_db())?;
+fn missing_bundle(
+    root: &StateRoot,
+    journal: &WorkerJournal,
+) -> Result<Option<(InstanceId, ContentDigest)>> {
     Ok(journal
         .list_execution_instances()?
         .into_iter()
@@ -495,7 +455,7 @@ fn used_datasets(root: &StateRoot, journal: &WorkerJournal) -> Result<BTreeSet<K
 // The worker that holds checkpoint `id` for this one to read, when its
 // routes name one and a way to reach it.
 fn holder(root: &StateRoot, id: CheckpointId) -> Result<Option<NodeId>> {
-    let here = load_membership(root, Role::Worker)?.certificate.member.node;
+    let here = load_membership(root, Role::Worker)?.node();
     Ok(RouteTable::load(root)?.and_then(|table| {
         table
             .checkpoints
@@ -508,7 +468,7 @@ fn holder(root: &StateRoot, id: CheckpointId) -> Result<Option<NodeId>> {
 
 // The routes of the checkpoints that this worker copies or has a copy of.
 fn copies(root: &StateRoot) -> Result<Option<Vec<CheckpointRoute>>> {
-    let here = load_membership(root, Role::Worker)?.certificate.member.node;
+    let here = load_membership(root, Role::Worker)?.node();
     Ok(RouteTable::load(root)?.map(|table| {
         table
             .checkpoints
@@ -530,8 +490,10 @@ fn unfinished_copy(root: &StateRoot) -> Result<Option<CheckpointId>> {
         .map(|route| route.checkpoint))
 }
 
-fn missing_checkpoints(root: &StateRoot) -> Result<Vec<(InstanceId, CheckpointId)>> {
-    let journal = WorkerJournal::open(&root.worker_db())?;
+fn missing_checkpoints(
+    root: &StateRoot,
+    journal: &WorkerJournal,
+) -> Result<Vec<(InstanceId, CheckpointId)>> {
     Ok(journal
         .list_restore_sources()?
         .into_iter()
@@ -549,10 +511,12 @@ fn missing_checkpoints(root: &StateRoot) -> Result<Vec<(InstanceId, CheckpointId
 // The leader of one session, as transfers see it.
 struct Leader {
     root: StateRoot,
+
     link: MemberLink,
+
     session: WorkerSession,
-    beside_controller: bool,
-    restores_lazily: bool,
+
+    options: TransferOptions,
 }
 
 impl Leader {
@@ -568,7 +532,7 @@ impl Leader {
         let journal = WorkerJournal::open(&self.root.worker_db())?;
         check_image_ownership(&journal, &image)?;
         // A controller on this host prunes the cache they share.
-        if !self.beside_controller {
+        if !self.options.beside_controller {
             let objects = transfer_objects(&image.id, &image.manifest)?;
             let keep = used_images(&journal)?;
             let cache = ArtifactCache::open(&self.root);
@@ -606,7 +570,7 @@ impl Leader {
 
     fn make_room(&self, bytes: u64) -> Result<()> {
         // A controller on this host keeps every version anyway.
-        if self.beside_controller {
+        if self.options.beside_controller {
             return Ok(());
         }
 
@@ -653,11 +617,13 @@ impl Leader {
                 self.make_room(0)
             }
             // The dataset or the instance is gone. Any other refusal may pass, such
-            // as that of a stale session or a full project, but not forever.
+            // as that of a stale session, a full project, or a full disk, but not forever.
             Err(error)
-                if error.category() == Category::NotFound
-                    || (error.category() == Category::QuotaExceeded
-                        && dataset::expired(&self.root, output)?) =>
+                if error.is_not_found()
+                    || (matches!(
+                        error.category(),
+                        Category::QuotaExceeded | Category::StorageFull
+                    ) && dataset::expired(&self.root, output)?) =>
             {
                 dataset::discard(&self.root, output)?;
                 Err(error)
@@ -762,7 +728,7 @@ impl Leader {
             Ok(()) => {
                 volume_backup::upload(root, volume, backup, |step| self.upload(subject, step)).await
             }
-            Err(error) if error.category() == Category::Busy => Err(error),
+            Err(error) if error.is_busy() => Err(error),
             Err(error) => {
                 let reason = reason::of(&error);
                 self.upload(subject, Step::Fail { reason }).await?;
@@ -796,7 +762,7 @@ impl Leader {
     // Data that isn't there yet is no failure, and is asked for again later.
     async fn unless_busy(&self, result: Result<()>) -> Result<()> {
         match result {
-            Err(error) if error.category() == Category::Busy => {
+            Err(error) if error.is_busy() => {
                 time::sleep(RETRY_INTERVAL).await;
                 Ok(())
             }
@@ -835,10 +801,21 @@ fn wanted(journal: &WorkerJournal, instance: InstanceId) -> Result<bool> {
     Ok(journal.find_execution_instance(instance)?.desired == DesiredState::Running)
 }
 
+// An instance that the journal no longer has isn't wanted; one that it can't
+// tell about may be.
+fn still_wanted(root: &StateRoot, instance: InstanceId) -> Result<bool> {
+    let journal = WorkerJournal::open(&root.worker_db())?;
+    match wanted(&journal, instance) {
+        Err(error) if error.is_not_found() => Ok(false),
+        found => found,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
-        fs, num,
+        fs,
+        num::NonZeroU64,
         sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
@@ -847,8 +824,20 @@ mod tests {
 
     use capsid_artifact::{image, testing};
     use capsid_core::testing::Result;
+    use capsid_model::ClusterId;
 
     use super::*;
+    use crate::testing::tag;
+
+    #[test]
+    fn test_a_download_goes_on_while_the_journal_cannot_tell_about_its_instance() -> Result {
+        let directory = tempfile::tempdir()?;
+        let root = StateRoot::new(directory.path());
+        assert!(!still_wanted(&root, InstanceId::new())?);
+        fs::write(root.worker_db(), "damaged")?;
+        assert!(still_wanted(&root, InstanceId::new()).is_err());
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn test_cached_image_verification_allows_heartbeats_on_a_single_executor_worker() -> Result
@@ -890,16 +879,15 @@ mod tests {
             let leader = Leader {
                 link: MemberLink::new(directory.clone(), Role::Worker),
                 root: directory,
-                beside_controller: false,
-                restores_lazily: false,
+                options: TransferOptions {
+                    beside_controller: false,
+                    restores_lazily: false,
+                },
                 session: WorkerSession {
-                    cluster: capsid_model::ClusterId::new(),
+                    cluster: ClusterId::new(),
                     node: NodeId::new(),
-                    agent: capsid_model::AgentTag {
-                        id: capsid_model::AgentId::new(),
-                        generation: num::NonZeroU64::MIN,
-                    },
-                    controller_epoch: num::NonZeroU64::MIN,
+                    agent: tag(1)?,
+                    controller_epoch: NonZeroU64::MIN,
                 },
             };
             leader.install(&image).await?;

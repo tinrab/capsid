@@ -7,7 +7,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::sync::lock;
+use capsid_core::{
+    sync::lock,
+    units::{KIB, bytes_usize},
+};
 use capsid_protocol::stream::RESUME_TIMEOUT;
 use rustix::{
     event::{self, EventfdFlags, PollFd, PollFlags, Timespec},
@@ -17,13 +20,13 @@ use socket2::Socket;
 
 use crate::{WORKER_STACK_BYTES, invalid, retry, stream::link::Link};
 
-const CHUNK_BYTES: usize = 16 * 1024;
+const CHUNK_BYTES: usize = bytes_usize(16 * KIB);
 
 // How soon the side that opened an idle stream notices that its connection was
 // cut.
-const PING_EVERY: Duration = Duration::from_secs(1);
+const PING_INTERVAL: Duration = Duration::from_secs(1);
 
-const RECONNECT_PAUSE: Duration = Duration::from_millis(50);
+const RECONNECT_DELAY: Duration = Duration::from_millis(50);
 
 // Connects to the other side and tells it which stream the connection is for.
 pub(crate) type Connect = Box<dyn Fn() -> io::Result<Socket> + Send>;
@@ -134,7 +137,7 @@ impl Pump {
             }
 
             if self.wire.is_none() && !self.reconnect()? {
-                thread::sleep(RECONNECT_PAUSE);
+                thread::sleep(RECONNECT_DELAY);
                 continue;
             }
 
@@ -177,7 +180,7 @@ impl Pump {
         if self.cut.is_none() {
             self.cut = Some(Instant::now());
         } else if self.connect.is_some() {
-            thread::sleep(RECONNECT_PAUSE);
+            thread::sleep(RECONNECT_DELAY);
         }
     }
 
@@ -203,7 +206,7 @@ impl Pump {
         let pings = self.connect.is_some() && self.wire.is_some();
         let mut timeout = deadline.map(|at| at.saturating_duration_since(Instant::now()));
         if pings {
-            timeout = Some(timeout.map_or(PING_EVERY, |timeout| timeout.min(PING_EVERY)));
+            timeout = Some(timeout.map_or(PING_INTERVAL, |timeout| timeout.min(PING_INTERVAL)));
         }
 
         let timeout = timeout

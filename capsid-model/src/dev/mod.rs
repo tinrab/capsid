@@ -1,19 +1,25 @@
-use std::{collections::BTreeMap, num::NonZeroU16, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU16,
+    path::Path,
+};
 
 use capsid_core::{
     is_default,
-    units::{KIB, MIB, MINUTE_MS},
+    units::{KIB, MIB, MIB_PER_GIB, MINUTE_MS},
 };
 use capsid_protocol::{ContentDigest, path::is_guest_target, validate_process_input};
 use serde::{Deserialize, Serialize};
-use url::Url;
 
 use crate::{
-    Error, Name, Result, Runtime, Standby, Validate,
+    Error, Name, Result, Runtime, Validate,
     image::steps::{Step, validate_steps},
     private_network::{Import, MAX_IMPORTS},
     secrets::{SecretBindings, validate_secret_bindings},
     spec::validate_sleep_after,
+    standby::Standby,
+    valid::parse_file,
+    web_url::{HTTP_OR_HTTPS, web_url},
     workload::Spec,
 };
 
@@ -56,7 +62,7 @@ const DEFAULT_VCPUS: u8 = 2;
 
 const DEFAULT_MEMORY_MIB: u32 = 4096;
 
-const DEFAULT_WRITABLE_MIB: u32 = 16 * 1024;
+const DEFAULT_WRITABLE_MIB: u32 = 16 * MIB_PER_GIB;
 
 // `capsid.toml`: what a repository's code needs to run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -245,19 +251,8 @@ impl Default for Nix {
 }
 
 impl File {
-    // Parses the text of `path`; an error names the file, and the line where
-    // the TOML is wrong.
     pub fn parse(path: &Path, text: &str) -> Result<Self> {
-        let file: Self = toml::from_str(text).map_err(|error| {
-            Error::invalid(format!(
-                "{}: {}",
-                path.display(),
-                error.to_string().trim_end()
-            ))
-        })?;
-        file.validate()
-            .map_err(|error| Error::invalid(format!("{}: {error}", path.display())))?;
-        Ok(file)
+        parse_file(path, text)
     }
 
     // Whether the file keeps a service awake with `sleep_after_ms = 0`.
@@ -289,11 +284,12 @@ impl File {
 
         table.insert("name".to_owned(), name.to_string().into());
         table.insert("kind".to_owned(), "service".into());
+        let invalid = || Error::invalid(format!("services.{name} is not valid"));
         let spec: Spec = toml::Value::Table(table)
             .try_into()
-            .map_err(|error| Error::invalid(format!("services.{name}: {error}")))?;
+            .map_err(|error| invalid().with_source(error))?;
         spec.validate()
-            .map_err(|error| Error::invalid(format!("services.{name}: {error}")))?;
+            .map_err(|error| invalid().with_source(error))?;
         Ok(spec)
     }
 
@@ -320,74 +316,62 @@ impl File {
 
 impl Validate for File {
     fn validate(&self) -> Result<()> {
-        let environment = &self.environment;
-        if environment.image.trim().is_empty() {
+        self.environment.validate()?;
+        self.sync.validate()?;
+        self.dev.validate()?;
+        if self.services.len() > MAX_SERVICES {
+            return Err(Error::invalid(format!(
+                "a file declares at most {MAX_SERVICES} services"
+            )));
+        }
+
+        for name in self.services.keys() {
+            if name == BOX {
+                return Err(Error::invalid(format!(
+                    "services.{BOX} is the environment's own box"
+                )));
+            }
+
+            self.service(name)?;
+        }
+
+        for import in &self.dev.import {
+            if self.services.contains_key(import.service.as_str()) {
+                return Err(Error::invalid(format!(
+                    "dev.import: the file's services already provide {}",
+                    import.service
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Validate for Environment {
+    fn validate(&self) -> Result<()> {
+        if self.image.trim().is_empty() {
             return Err(Error::invalid("environment.image names the base image"));
         }
 
-        if environment.packages.len() > MAX_PACKAGES {
+        if self.packages.len() > MAX_PACKAGES {
             return Err(Error::invalid(format!(
                 "environment.packages takes at most {MAX_PACKAGES} packages"
             )));
         }
 
-        for package in &environment.packages {
-            let valid = !package.is_empty()
-                && package.split('.').all(|part| {
-                    !part.is_empty()
-                        && part
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '\''))
-                });
-            if !valid {
+        for package in &self.packages {
+            if !is_attribute_path(package) {
                 return Err(Error::invalid(format!(
                     "package {package:?} is not an attribute path of nixpkgs, such as python313Packages.numpy"
                 )));
             }
         }
 
-        let nix = &environment.nix;
-        if nix.nixpkgs.is_empty()
-            || !nix
-                .nixpkgs
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/'))
-        {
-            return Err(Error::invalid(
-                "environment.nix.nixpkgs is a branch, a tag, or a commit of NixOS/nixpkgs",
-            ));
-        }
-
-        if nix.caches.len() > MAX_CACHES {
-            return Err(Error::invalid(format!(
-                "environment.nix.caches takes at most {MAX_CACHES} caches"
-            )));
-        }
-
-        for cache in &nix.caches {
-            if !Url::parse(&cache.url).is_ok_and(|url| matches!(url.scheme(), "http" | "https")) {
-                return Err(Error::invalid(format!(
-                    "cache {} is not an HTTP URL",
-                    cache.url
-                )));
-            }
-
-            if !cache
-                .key
-                .split_once(':')
-                .is_some_and(|(name, key)| !name.is_empty() && !key.is_empty())
-            {
-                return Err(Error::invalid(format!(
-                    "the key of cache {} is NAME:BASE64",
-                    cache.url
-                )));
-            }
-        }
-
-        validate_steps(&environment.steps)?;
-        validate_process_input(&[], &environment.variables)?;
-        validate_secret_bindings(&environment.secrets, &environment.variables)?;
-        for name in environment.variables.keys() {
+        self.nix.validate()?;
+        validate_steps(&self.steps)?;
+        validate_process_input(&[], &self.variables)?;
+        validate_secret_bindings(&self.secrets, &self.variables)?;
+        for name in self.variables.keys() {
             let valid = name.chars().next().is_some_and(|c| !c.is_ascii_digit())
                 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
             if !valid {
@@ -397,87 +381,118 @@ impl Validate for File {
             }
         }
 
-        if !is_guest_target(&environment.working_directory, &[]) {
+        if !is_guest_target(&self.working_directory) {
             return Err(Error::invalid(
                 "environment.working_directory is an absolute path below /",
             ));
         }
 
-        if environment.vcpus == 0 || environment.memory_mib == 0 || environment.writable_mib == 0 {
+        if self.vcpus == 0 || self.memory_mib == 0 || self.writable_mib == 0 {
             return Err(Error::invalid(
                 "environment's vcpus, memory_mib, and writable_mib are positive",
             ));
         }
+        Ok(())
+    }
+}
 
-        if self.dev.sleep_after_ms != NEVER_SLEEP {
-            validate_sleep_after(self.dev.sleep_after_ms)?;
+fn is_attribute_path(package: &str) -> bool {
+    package.split('.').all(|part| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '\''))
+    })
+}
+
+impl Validate for Nix {
+    fn validate(&self) -> Result<()> {
+        if self.nixpkgs.is_empty()
+            || !self
+                .nixpkgs
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/'))
+        {
+            return Err(Error::invalid(
+                "environment.nix.nixpkgs is a branch, a tag, or a commit of NixOS/nixpkgs",
+            ));
         }
 
-        self.dev.standby.validate(self.dev.standby_every_ms)?;
+        if self.caches.len() > MAX_CACHES {
+            return Err(Error::invalid(format!(
+                "environment.nix.caches takes at most {MAX_CACHES} caches"
+            )));
+        }
 
-        if self.sync.exclude.len() > MAX_EXCLUDES {
+        for cache in &self.caches {
+            cache.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl Validate for Cache {
+    fn validate(&self) -> Result<()> {
+        web_url("the URL of a cache", &self.url, HTTP_OR_HTTPS)?;
+        if !self
+            .key
+            .split_once(':')
+            .is_some_and(|(name, key)| !name.is_empty() && !key.is_empty())
+        {
+            return Err(Error::invalid(format!(
+                "the key of cache {} is NAME:BASE64",
+                self.url
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl Validate for Sync {
+    fn validate(&self) -> Result<()> {
+        if self.exclude.len() > MAX_EXCLUDES {
             return Err(Error::invalid(format!(
                 "sync.exclude takes at most {MAX_EXCLUDES} patterns"
             )));
         }
+        Ok(())
+    }
+}
 
-        if self.services.len() > MAX_SERVICES {
-            return Err(Error::invalid(format!(
-                "a file declares at most {MAX_SERVICES} services"
-            )));
+impl Validate for Dev {
+    fn validate(&self) -> Result<()> {
+        if self.sleep_after_ms != NEVER_SLEEP {
+            validate_sleep_after(self.sleep_after_ms)?;
         }
 
-        for name in self.services.keys() {
-            if name.as_str() == BOX {
-                return Err(Error::invalid(format!(
-                    "services.{BOX} is the environment's own box"
-                )));
-            }
-
-            self.service(name)?;
-        }
-
-        if self.dev.forward.len() > MAX_FORWARDS {
+        self.standby.check(self.standby_every_ms)?;
+        if self.forward.len() > MAX_FORWARDS {
             return Err(Error::invalid(format!(
                 "dev.forward takes at most {MAX_FORWARDS} ports"
             )));
         }
 
-        if self.dev.prebuild.len() > MAX_PREBUILD {
+        if self.prebuild.len() > MAX_PREBUILD {
             return Err(Error::invalid(format!(
                 "dev.prebuild takes at most {MAX_PREBUILD} commands"
             )));
         }
 
-        if self.dev.import.len() > MAX_IMPORTS {
+        if self.import.len() > MAX_IMPORTS {
             return Err(Error::invalid(format!(
                 "dev.import takes at most {MAX_IMPORTS} services"
             )));
         }
 
-        for (index, import) in self.dev.import.iter().enumerate() {
-            if self.dev.import[..index]
-                .iter()
-                .any(|other| other.service == import.service)
-            {
+        let mut services = BTreeSet::new();
+        for import in &self.import {
+            if !services.insert(import.service.as_str()) {
                 return Err(Error::invalid(format!(
                     "dev.import names service {} twice",
                     import.service
                 )));
             }
-
-            if self
-                .services
-                .keys()
-                .any(|name| name.as_str() == import.service.as_str())
-            {
-                return Err(Error::invalid(format!(
-                    "dev.import: the file's services already provide {}",
-                    import.service
-                )));
-            }
         }
-
         Ok(())
     }
 }
@@ -553,13 +568,7 @@ pub struct LockedPath {
 
 impl Lock {
     pub fn parse(path: &Path, text: &str) -> Result<Self> {
-        toml::from_str(text).map_err(|error| {
-            Error::invalid(format!(
-                "{}: {}",
-                path.display(),
-                error.to_string().trim_end()
-            ))
-        })
+        parse_file(path, text)
     }
 
     pub fn write(&self) -> Result<String> {
@@ -596,6 +605,24 @@ impl Lock {
             .flat_map(|nix| &nix.packages)
             .map(|package| format!("{}/bin", package.path))
             .collect()
+    }
+}
+
+impl Validate for Lock {
+    fn validate(&self) -> Result<()> {
+        let Some(nix) = &self.nix else {
+            return Ok(());
+        };
+        let paths: BTreeSet<&str> = nix.paths.iter().map(|path| path.path.as_str()).collect();
+        for package in &nix.packages {
+            if !paths.contains(package.path.as_str()) {
+                return Err(Error::invalid(format!(
+                    "the locked paths miss {}, which package {} needs",
+                    package.path, package.attribute
+                )));
+            }
+        }
+        Ok(())
     }
 }
 

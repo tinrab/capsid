@@ -1,14 +1,18 @@
 use std::{fs, iter, path::Path};
 
-use capsid_core::len_u64;
 use capsid_oci_spec::{
-    DescriptorSize, Digest,
     image::{Descriptor, History, ImageConfiguration, ImageManifest, MediaType},
     json,
 };
 use capsid_protocol::ContentDigest;
 
-use crate::{Error, Result, blob_path, layout::Layout, layout_files, selection};
+use crate::{
+    Error, Result, blob_path,
+    layout::Layout,
+    layout_files,
+    oci_layout::{self, adapt_layer, write_blob},
+    selection,
+};
 
 const HISTORY: &str = "capsid commit";
 
@@ -49,10 +53,10 @@ pub fn extend(
     let descriptor = selected(&layout, reference, manifest)?;
     let mut base: ImageManifest = selection::decode(&layout, &descriptor)?;
     let mut configuration: ImageConfiguration = selection::decode(&layout, &base.config)?;
-    let diff_id = oci_digest(layer.digest)?;
+    let added = oci_layout::descriptor(MediaType::ImageLayer, layer.digest, layer.bytes)?;
 
     fs::rename(layer.path, blob_path(&layout.root, layer.digest))?;
-    configuration.rootfs.diff_ids.push(diff_id.clone());
+    configuration.rootfs.diff_ids.push(added.digest.clone());
     configuration
         .history
         .get_or_insert_with(Vec::new)
@@ -77,27 +81,25 @@ pub fn extend(
         config.stop_signal = Some(process.stop_signal.clone());
     }
 
-    let configuration = write_blob(&layout.root, &json::to_vec(&configuration)?)?;
     base.media_type = Some(MediaType::ImageManifest);
-    base.config = Descriptor::new(MediaType::ImageConfig, configuration.0, configuration.1);
-    for existing in &mut base.layers {
-        if existing.media_type == MediaType::DockerLayerGzip {
-            existing.media_type = MediaType::ImageLayerGzip;
-        }
-    }
+    base.config = write_blob(
+        &layout.root,
+        MediaType::ImageConfig,
+        &json::to_vec(&configuration)?,
+    )?;
+    base.layers.iter_mut().for_each(adapt_layer);
+    base.layers.push(added);
 
-    base.layers.push(Descriptor::new(
-        MediaType::ImageLayer,
-        diff_id,
-        size(layer.bytes)?,
-    ));
-
-    let (digest, size) = write_blob(&layout.root, &json::to_vec(&base)?)?;
-    let committed = ContentDigest::try_from(&digest)?;
-    for (name, bytes) in layout_files(Descriptor::new(MediaType::ImageManifest, digest, size))? {
+    let committed = write_blob(
+        &layout.root,
+        MediaType::ImageManifest,
+        &json::to_vec(&base)?,
+    )?;
+    let digest = ContentDigest::try_from(&committed.digest)?;
+    for (name, bytes) in layout_files(committed)? {
         fs::write(layout.root.join(name), bytes)?;
     }
-    Ok(committed)
+    Ok(digest)
 }
 
 // The manifest an image is pushed as, and the blobs it names: its
@@ -147,21 +149,4 @@ fn selected(
     }
 
     Ok(descriptor)
-}
-
-fn write_blob(root: &Path, bytes: &[u8]) -> Result<(Digest, DescriptorSize)> {
-    let digest = ContentDigest::of(bytes);
-    fs::write(blob_path(root, &digest), bytes)?;
-    Ok((oci_digest(&digest)?, size(len_u64(bytes.len()))?))
-}
-
-fn oci_digest(digest: &ContentDigest) -> Result<Digest> {
-    Ok(digest
-        .to_string()
-        .parse::<Digest>()
-        .map_err(capsid_oci_spec::Error::from)?)
-}
-
-fn size(bytes: u64) -> Result<DescriptorSize> {
-    Ok(DescriptorSize::try_from(bytes).map_err(capsid_oci_spec::Error::from)?)
 }

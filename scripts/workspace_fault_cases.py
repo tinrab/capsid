@@ -19,9 +19,6 @@ PROC_COMMAND = (
 class WorkspaceFaults:
     def __init__(self, session, root, report):
         self.session, self.root, self.report = session, root, report
-        self.flags = root / "faults"
-        self.flags.mkdir(exist_ok=True, mode=0o700)
-        self.armed = []
 
     def execute(self, name, *argv, expected=0):
         return self.session.command("exec", name, "--", *argv, expected=expected)
@@ -39,7 +36,7 @@ class WorkspaceFaults:
         return self.session.wait(
             lambda: (
                 current
-                if (current := self.attachment(value))["execution"]["mount"]["kind"]
+                if (current := self.attachment(value))["execution"]["mount"]
                 == "mounted"
                 and (fresh is None or current["execution"]["id"] != fresh)
                 else None
@@ -47,27 +44,12 @@ class WorkspaceFaults:
             timeout=40,
         )
 
-    def arm(self, name, *, hold=False):
-        flag = self.flags / name
-        flag.with_suffix(".reached").unlink(missing_ok=True)
-        flag.touch(mode=0o600)
-        if hold:
-            flag.with_suffix(".hold").touch(mode=0o600)
-        self.armed.append(flag)
-        return flag
-
     def reached(self, flag):
-        record = self.session.wait(
-            lambda: json.loads(flag.with_suffix(".reached").read_text()), timeout=12
-        )
+        record = self.session.reached(flag, 12)
         self.report.setdefault("lost_reply_checkpoints", []).append(
             {"name": flag.name, **record}
         )
         return record
-
-    def release(self, flag):
-        flag.unlink(missing_ok=True)
-        flag.with_suffix(".hold").unlink(missing_ok=True)
 
     def attach(
         self, workspace, instance, target, *, write=False, request=None, wait=True
@@ -94,7 +76,7 @@ class WorkspaceFaults:
         return self.session.wait(
             lambda: (
                 current
-                if (current := self.attachment(value))["execution"]["mount"]["kind"]
+                if (current := self.attachment(value))["execution"]["mount"]
                 == "detached"
                 and current["execution"]["grant"]["kind"] == "revoked"
                 else None
@@ -110,7 +92,7 @@ class WorkspaceFaults:
         )
 
     def rpc_recovery(self, reader, writer):
-        create_flag = self.arm("workspace_create_reply")
+        create_flag = self.session.pause("workspace_create_reply")
         request = str(uuid.uuid4())
         create = (
             "workspace",
@@ -140,12 +122,12 @@ class WorkspaceFaults:
             request,
             expected=FAILURE,
         )
-        self.release(create_flag)
+        self.session.resume(create_flag)
         self.session.wait(
             lambda: self.workspace(value["id"])["state"]["kind"] == "ready", timeout=20
         )
 
-        grant_flag = self.arm("workspace_grant_reply")
+        grant_flag = self.session.pause("workspace_grant_reply")
         nonce = str(uuid.uuid4())
         attached = self.attach(
             "fault-io", "parent", "/workspaces/fault", request=nonce, wait=False
@@ -158,10 +140,12 @@ class WorkspaceFaults:
             )["id"]
             == attached["id"]
         )
-        mount_flag = self.arm(f"workspace_mount_reply-{grant}", hold=True)
-        self.release(grant_flag)
+        mount_flag = self.session.pause(
+            f"workspace_mount_reply-{grant}", hold_reply=True
+        )
+        self.session.resume(grant_flag)
         assert self.reached(mount_flag)["binding"] == grant
-        assert self.attachment(attached)["execution"]["mount"]["kind"] == "mounting"
+        assert self.attachment(attached)["execution"]["mount"] == "mounting"
         self.session.wait(
             lambda: (
                 self.shell(
@@ -177,13 +161,13 @@ class WorkspaceFaults:
         }
         identities = [
             json.loads((self.root / "attempts" / attempt / "status.json").read_text())[
-                "vmm"
+                "runtime"
             ]["process"]
             for attempt in attempts.values()
         ]
         self.session.crash_daemon()
         assert all(process(identity) for identity in identities)
-        self.release(mount_flag)
+        self.session.resume(mount_flag)
         self.session.start()
         reader = self.mounted(reader, fresh=reader["execution"]["id"])
         writer = self.mounted(writer, fresh=writer["execution"]["id"])
@@ -199,14 +183,14 @@ class WorkspaceFaults:
             attached["id"],
             grant,
         )
-        assert self.execute("parent", "cat", "/workspaces/alpha/result") == "first"
         self.report.check(
-            "lost create and grant replies replay original identities; controller crash during a dispatched mount preserves all three VMs and rejects stale authority"
+            "a crash of the controller during a mount keeps the three VMs, and the old grant is refused",
+            self.execute("parent", "cat", "/workspaces/alpha/result") == "first",
         )
 
         grant = attached["execution"]["id"]
-        unmount_flag = self.arm(f"workspace_unmount_reply-{grant}")
-        revoke_flag = self.arm(f"workspace_revoke_reply-{grant}")
+        unmount_flag = self.session.pause(f"workspace_unmount_reply-{grant}")
+        revoke_flag = self.session.pause(f"workspace_revoke_reply-{grant}")
         nonce = str(uuid.uuid4())
         command = ("workspace", "detach", attached["id"], "--request-id", nonce)
         self.session.command(*command)
@@ -214,10 +198,10 @@ class WorkspaceFaults:
         assert self.attachment(attached)["execution"]["grant"]["kind"] == "active"
         self.session.command(*command)
         self.session.command(*command, "--revoke", expected=FAILURE)
-        self.release(unmount_flag)
+        self.session.resume(unmount_flag)
         assert self.reached(revoke_flag)["binding"] == grant
         assert self.attachment(attached)["execution"]["grant"]["kind"] == "revoking"
-        self.release(revoke_flag)
+        self.session.resume(revoke_flag)
         self.session.wait(
             lambda: (
                 self.attachment(attached)["execution"]["grant"]["kind"] == "revoked"
@@ -225,10 +209,10 @@ class WorkspaceFaults:
             timeout=20,
         )
         self.report.check(
-            "lost unmount and revoke responses retain pending ownership until acknowledged replay and conflicting receipt reuse is rejected"
+            "a detach whose replies were lost stays pending until a replay confirms it"
         )
 
-        delete_flag = self.arm("workspace_delete_reply")
+        delete_flag = self.session.pause("workspace_delete_reply")
         removal = str(uuid.uuid4())
         remove = ("workspace", "rm", value["id"], "--request-id", removal)
         self.session.command(*remove)
@@ -236,7 +220,7 @@ class WorkspaceFaults:
         assert self.workspace(value["id"])["state"]["kind"] == "deleting"
         self.shell("storage", f"test ! -e /storage/workspaces/{value['id']}")
         self.session.command(*remove)
-        self.release(delete_flag)
+        self.session.resume(delete_flag)
         self.session.wait(
             lambda: self.workspace(value["id"])["state"]["kind"] == "removed",
             timeout=20,
@@ -261,7 +245,7 @@ class WorkspaceFaults:
         )
         self.remove(replacement)
         self.report.check(
-            "lost deletion response cannot release or reuse identity early; old creation replay cannot resurrect data or retarget a reused name"
+            "a deletion whose reply was lost stays pending, and a replayed creation doesn't undo it"
         )
         return reader, writer
 
@@ -356,7 +340,7 @@ class WorkspaceFaults:
         self.shell("child", "echo private > /state/child-private")
         self.shell("parent", "test ! -e /state/child-private")
         self.report.check(
-            "flushed atomic file replacement and manifest-last multi-file publication are visible on reader reopen while private child files remain inaccessible"
+            "a reader that opens a file again sees each complete replacement, and never the writer's private files"
         )
 
     def helper_crash(self, reader, writer):
@@ -368,7 +352,9 @@ class WorkspaceFaults:
             grant = writer["execution"]["id"]
             # Hold the server's fencing response so guest cleanup cannot hide
             # the failed mount before we observe it. The RPC deadline still applies.
-            flag = self.arm(f"workspace_revoke_reply-{grant}", hold=True)
+            flag = self.session.pause(
+                f"workspace_revoke_reply-{grant}", hold_reply=True
+            )
             listing = self.shell("child", PROC_COMMAND)
             self.report.setdefault("helper_process_listings", []).append(listing)
             pids = [
@@ -396,15 +382,15 @@ class WorkspaceFaults:
                 "forbidden",
                 expected=1,
             )
-            self.release(flag)
+            self.session.resume(flag)
             writer = self.mounted(writer, fresh=grant)
             assert self.execute("parent", "cat", "/workspaces/alpha/result") == "first"
-        assert all(
-            self.session.inspect(name)["attempt"] == attempt
-            for name, attempt in attempts.items()
-        )
         self.report.check(
-            "independent mount-helper SIGKILL leaves failed FUSE I/O and a non-writable target until fenced cleanup; three recoveries preserve VM attempts and files"
+            "after its helper is killed, a mount fails without exposing the directory below, and comes back",
+            all(
+                self.session.inspect(name)["attempt"] == attempt
+                for name, attempt in attempts.items()
+            ),
         )
         return reader, writer
 
@@ -426,7 +412,7 @@ class WorkspaceFaults:
         pid, ticks = int(owned["pid"]), int(owned["start_ticks"])
         assert pid > 1 and ticks > 0
         ready, release = f"/state/open-ready-{grant}", f"/state/open-release-{grant}"
-        flag = self.arm(f"workspace_revoke_reply-{grant}", hold=True)
+        flag = self.session.pause(f"workspace_revoke_reply-{grant}", hold_reply=True)
         with ThreadPoolExecutor(max_workers=1) as executor:
             pending = executor.submit(
                 self.execute,
@@ -487,7 +473,7 @@ class WorkspaceFaults:
             finally:
                 self.execute("child", "touch", release)
             pending.result(timeout=5)
-        self.release(flag)
+        self.session.resume(flag)
         writer = self.mounted(writer, fresh=grant)
         assert self.mounted(reader)["execution"]["id"] == reader["execution"]["id"]
         assert all(
@@ -501,7 +487,7 @@ class WorkspaceFaults:
             "scope": "SIGKILL of one identity-checked SFTP session; service control and the other data session remain live; an already-open file returns failed I/O",
         }
         self.report.check(
-            "data-session loss preserves independent storage control and the reader; open and reopened writer handles fail until fencing and cleanup without a writable underlay"
+            "a lost data session fails only its own client's files until the mount comes back"
         )
         return reader, writer
 
@@ -605,7 +591,7 @@ class WorkspaceFaults:
             "rejected_request_succeeds_after_cleanup": request,
         }
         self.report.check(
-            "byte, inode and metadata-reservation admission limits preserve another workspace and allow revoke, deletion and new admission after cleanup"
+            "a full workspace and a full volume leave the other workspaces alone, and removal makes room"
         )
 
     def reuse_snapshot(self):
@@ -652,6 +638,13 @@ class WorkspaceFaults:
             assert self.execute("parent", "cat", "/workspaces/cycle/result") == "first"
             self.detach(reader)
             self.session.command("workspace", "attachment", reader["id"])
+        descriptors = before["controller"]["descriptors"] + 2
+        # The host keeps the stream of a client that is gone for 30 s, in case
+        # its guest was only captured.
+        self.session.wait(
+            lambda: resources(self.session.daemon.pid)["descriptors"] <= descriptors,
+            timeout=60,
+        )
         after = self.reuse_snapshot()
         self.report["resource_reuse"] = {
             "cycles": 20,
@@ -668,10 +661,6 @@ class WorkspaceFaults:
         assert after["retained_grants"] == before["retained_grants"] + 20
         assert after["logical_attachments"] == before["logical_attachments"] + 20
         assert after["storage_references"] == before["storage_references"]
-        assert (
-            after["controller"]["descriptors"]
-            <= before["controller"]["descriptors"] + 2
-        )
         assert (
             after["controller"]["rss_kib"]
             <= before["controller"]["rss_kib"] + 64 * 1024
@@ -690,7 +679,7 @@ class WorkspaceFaults:
                 <= before["guests"][name]["agent_descriptors"] + 2
             )
         self.report.check(
-            "twenty attach/read/detach cycles reuse a target with stable live sessions, active grants and bounded descriptors and memory; terminal receipts are accounted separately"
+            "twenty attachments in turn leave no session, grant, or descriptor behind"
         )
 
     def service_restart(self, reader, writer):
@@ -710,7 +699,7 @@ class WorkspaceFaults:
         assert self.session.inspect("storage")["attempt"] == attempt
         assert self.execute("parent", "cat", "/workspaces/alpha/result") == "first"
         self.report.check(
-            "storage service process restart within the same VM fences old grants, restores mounts and retains files"
+            "mounts come back after the storage service restarts in its VM"
         )
         return reader, writer
 
@@ -821,9 +810,9 @@ class WorkspaceFaults:
         evidence["reader_reopens"] = len(reads)
         evidence["read_generations"] = sorted(set(reads))
         evidence["parent_attempts"] = [old_parent["attempt"], new_parent["attempt"]]
-        assert self.execute("parent", "cat", "/workspaces/alpha/result") == "first"
         self.report.check(
-            "inspect, detach, revoke and termination-confirmed stop complete within measured deadlines while filesystem traffic continues"
+            "inspect, detach, revoke, and stop finish while files are being written",
+            self.execute("parent", "cat", "/workspaces/alpha/result") == "first",
         )
         return reader, writer
 
@@ -838,5 +827,4 @@ class WorkspaceFaults:
             reader, writer = self.control_load(reader, writer)
             return self.service_restart(reader, writer)
         finally:
-            for flag in self.armed:
-                self.release(flag)
+            self.session.release_faults()

@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 
+use capsid_core::units::{MIB, bytes_usize};
 use capsid_error::Error as CapsidError;
 use capsid_p2p::{Error, GossipMessage, Incoming, LocalServer, Result, Runtime, Validator};
 use capsid_protocol::ContentDigest;
@@ -21,7 +22,7 @@ const OBJECT_RESPONSE: &[u8] = b"capsid-object-v1\0";
 
 const MAX_OBJECTS: usize = 16;
 
-const MAX_OBJECT_BYTES: usize = 1024 * 1024;
+const MAX_OBJECT_BYTES: usize = bytes_usize(MIB);
 
 #[derive(Clone, Copy)]
 #[repr(u8)]

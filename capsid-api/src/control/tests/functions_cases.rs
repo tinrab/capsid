@@ -48,7 +48,10 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             functions::Rollback {
                 target: target(),
-                revision: None,
+                request: function::RollbackRequest {
+                    request_id: RequestId::new(),
+                    revision: None,
+                },
             },
             &mut world.core,
         ),

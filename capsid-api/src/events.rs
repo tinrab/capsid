@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use axum::{Json, extract::Query, routing::get};
-use capsid_authority::MAX_READ_WAIT;
+use capsid_authority::READ_WAIT_TIMEOUT;
 use capsid_error::Result;
 use capsid_model::{
     api::route,
@@ -16,10 +16,10 @@ use crate::{
 };
 
 // A long poll: with `wait_ms`, an empty page waits for the next commit that
-// adds a matching event, for at most `MAX_READ_WAIT`.
+// adds a matching event, for at most `READ_WAIT_TIMEOUT`.
 async fn list(state: ApiState, Query(mut query): Query<EventQuery>) -> Result<Json<Page>> {
     let caller = state.caller()?.clone();
-    let wait = Duration::from_millis(query.wait_ms.unwrap_or_default()).min(MAX_READ_WAIT);
+    let wait = Duration::from_millis(query.wait_ms.unwrap_or_default()).min(READ_WAIT_TIMEOUT);
     let deadline = Instant::now() + wait;
     loop {
         let mut changes = state.commits.changes();

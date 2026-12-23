@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-publication/badge.svg)](https://docs.rs/capsid-publication)
 ![License](https://img.shields.io/crates/l/capsid-publication.svg)
 
-Publishes Capsid guest ports on the host, with HTTP and TCP forwarders into the guest.
+Publishes Capsid guest ports on the host, with TCP forwarders into the guest.

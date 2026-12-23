@@ -14,7 +14,7 @@ use crate::{
 };
 
 // The sandboxes that hold room on a worker, each with what it belongs to.
-const RESIDENTS: &str = concat!(
+const LIST_RESIDENTS: &str = concat!(
     "
     SELECT i.record,
         CASE
@@ -67,13 +67,13 @@ impl ControllerStore {
     pub fn resident_groups(
         &self,
         gpus: &BTreeMap<InstanceId, Gpus>,
-        now: Instant,
-        wall: UnixMillis,
+        now: UnixMillis,
+        instant: Instant,
     ) -> Result<Vec<Group>> {
         let mut groups = Groups::default();
         let residents = records::rows(
             &self.connection,
-            RESIDENTS,
+            LIST_RESIDENTS,
             [self.scope.glob()],
             |row| -> rusqlite::Result<(String, Kind, String)> {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -81,7 +81,7 @@ impl ControllerStore {
         )?;
         let commits = self.commits();
         for (record, kind, name) in residents {
-            let instance: Instance = serde_json::from_str(&record)?;
+            let instance: Instance = records::decode(&record)?;
             let running = matches!(instance.observed, ObservedState::Running { .. });
             let resources = &instance.spec.resources;
             let held = Held {
@@ -91,7 +91,7 @@ impl ControllerStore {
                 memory_mib: resources.memory_mib.into(),
                 used: commits
                     .loads()
-                    .usage(instance.worker, instance.attempt, now)
+                    .usage(instance.worker, instance.attempt, instant)
                     .unwrap_or_default(),
                 gpus: gpus.get(&instance.id).copied().unwrap_or_default(),
             };
@@ -103,9 +103,10 @@ impl ControllerStore {
                 .add(&held);
         }
 
-        for waiting in self.pending(wall)? {
+        for waiting in self.pending(now)? {
             let name = if waiting.kind == Kind::Job
-                && let Some(workload) = workloads::launched(&self.connection, waiting.request)?
+                && let Some(workload) =
+                    workloads::get_launched(&self.connection, waiting.request_id)?
                 && let Some(member) = job_groups::membership(&self.connection, workload.id)?
             {
                 job_groups::find(&self.connection, member.group)?

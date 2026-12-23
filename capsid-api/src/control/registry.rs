@@ -20,22 +20,14 @@ impl Request for Access {
     type Reply = RegistryAccess;
 
     fn run(self, context: Context<'_>) -> Result<RegistryAccess> {
-        access(&context, &self.reference)
+        Ok(RegistryAccess {
+            client: context.pulls.client(),
+            credentials: registry_login(
+                context.store,
+                context.keyring,
+                context.store.project(),
+                &self.reference,
+            )?,
+        })
     }
-}
-
-// The client and the login of the request's project for `reference`.
-pub(crate) fn access(
-    context: &Context<'_>,
-    reference: &RegistryReference,
-) -> Result<RegistryAccess> {
-    Ok(RegistryAccess {
-        client: context.pulls.client(),
-        credentials: registry_login(
-            context.store,
-            context.keyring,
-            context.store.project(),
-            reference,
-        )?,
-    })
 }

@@ -3,11 +3,11 @@ use std::{collections::BTreeMap, process::ExitCode};
 use capsid_client::Client;
 use capsid_error::Result;
 use capsid_model::{
-    IdempotentRequest, Selector, Validate,
+    Selector, Validate,
     api::route,
     private_network::{
-        Attachment, Caller, CreateRequest, DnsLabel, HolderName, HttpRule, Import, Inspection,
-        Network, NetworkSpec, OrdinalNames, ServicePort, ShareRequest,
+        CreateRequest, DnsLabel, HolderName, Import, Inspection, Network, NetworkSpec,
+        OrdinalNames, ServicePort, ShareRequest,
     },
 };
 use clap::Subcommand;
@@ -15,15 +15,16 @@ use clap::Subcommand;
 use crate::{
     cli::{RequestArgs, TargetArgs},
     dataset::Audience,
-    output::Output,
+    output::{Output, Table, joined},
 };
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Create a network from the services its members provide")]
     Create {
         name: DnsLabel,
 
-        #[arg(long = "service", required_unless_present_any = ["like", "imports"])]
+        #[arg(long = "service", required_unless_present_any = ["like", "imports"], value_name = "NAME:PORT", help = "A service that members may provide; repeat for several")]
         services: Vec<ServicePort>,
 
         #[arg(
@@ -56,16 +57,14 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "List the networks")]
     Ls,
 
+    #[command(about = "Show a network with its members")]
     Inspect(TargetArgs),
 
-    Rm {
-        target: Selector,
-
-        #[command(flatten)]
-        request: RequestArgs,
-    },
+    #[command(about = "Remove a network")]
+    Rm(TargetArgs),
 
     #[command(
         about = "Let networks in the projects below import a service of a network, or no longer"
@@ -73,10 +72,14 @@ pub(crate) enum Command {
     Share {
         target: Selector,
 
-        #[arg(long)]
+        #[arg(long, help = "The service to share")]
         service: DnsLabel,
 
-        #[arg(long, value_enum)]
+        #[arg(
+            long,
+            value_enum,
+            help = "Who may import the service beside its own project"
+        )]
         with: Audience,
     },
 }
@@ -94,8 +97,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         } => {
             let spec = match like {
                 Some(source) => {
-                    let source: Network = client.get(&route::network(&source)).await?;
-                    NetworkSpec::like(name, &source)
+                    let source: Inspection = client.get(&route::network(&source)).await?;
+                    NetworkSpec::like(name, &source.network)
                 }
                 None => NetworkSpec {
                     name,
@@ -113,7 +116,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 },
             };
             let request = CreateRequest {
-                request_id: request.announce("network", output),
+                request_id: request.announce("network creation", output),
                 spec,
             };
             request.spec.validate()?;
@@ -121,11 +124,20 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Ls => {
             let networks: Vec<Network> = client.get(route::NETWORKS).await?;
-            output.describe(&networks)?;
+            let mut table = Table::listing(client, "NAME\tSERVICES").await?;
+            for network in &networks {
+                let services = network.services.iter().map(|service| service.name.as_str());
+                table.project_row(
+                    network.project,
+                    format_args!("{}\t{}", network.name, joined(services)),
+                );
+            }
+
+            output.table(&networks, table)?;
             return Ok(ExitCode::SUCCESS);
         }
         Command::Inspect(args) => {
-            let path = route::network_status(&args.target);
+            let path = route::network(&args.target);
             let network: Inspection = client.get(&path).await?;
             output.describe(&network)?;
             return Ok(ExitCode::SUCCESS);
@@ -143,37 +155,12 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .post(&route::network_share(&target), &request)
                 .await?
         }
-        Command::Rm { target, request } => {
-            let path = route::network_remove(&target);
-            let request = IdempotentRequest {
-                request_id: request.announce("network removal", output),
-            };
-            client.post(&path, &request).await?
+        Command::Rm(args) => {
+            client
+                .post_empty(&route::network_remove(&args.target))
+                .await?
         }
     };
-    output.describe(&network)?;
+    output.line(&network, &network.name)?;
     Ok(ExitCode::SUCCESS)
-}
-
-pub(crate) async fn attachment(
-    client: &Client,
-    target: Option<Selector>,
-    provide: Vec<ServicePort>,
-    allow: Vec<ServicePort>,
-    callers: Vec<Caller>,
-    http: Vec<HttpRule>,
-) -> Result<Option<Attachment>> {
-    let Some(target) = target else {
-        return Ok(None);
-    };
-    let network: Network = client.get(&route::network(&target)).await?;
-    let attachment = Attachment {
-        network: network.id,
-        provide,
-        allow,
-        callers,
-        http,
-    };
-    network.validate_attachment(&attachment)?;
-    Ok(Some(attachment))
 }

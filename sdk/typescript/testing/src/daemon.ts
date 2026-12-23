@@ -5,6 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 
+import {
+  EXEC_PROTOCOL,
+  GUEST_PROTOCOL_VERSION,
+  MAX_FRAME_BYTES,
+  encodeFrame,
+  readFrames,
+} from '@capsidjs/sdk/protocol';
+
 type Json = Record<string, unknown>;
 
 // What a command run in a fake sandbox gives back.
@@ -105,10 +113,7 @@ function payload(value: unknown): Json {
 }
 
 function frame(value: unknown): Buffer {
-  const body = Buffer.from(JSON.stringify(value));
-  const length = Buffer.alloc(4);
-  length.writeUInt32BE(body.byteLength);
-  return Buffer.concat([length, body]);
+  return encodeFrame(Buffer.from(JSON.stringify(value)));
 }
 
 function normalize(path: string): string {
@@ -331,7 +336,7 @@ export class FakeDaemon {
           return {
             kind: 'logs',
             offset,
-            next_offset: offset + bytes.byteLength,
+            next: offset + bytes.byteLength,
             truncated: false,
             bytes: bytes.toString('base64'),
           };
@@ -479,7 +484,7 @@ export class FakeDaemon {
           env: (overrides.environment ?? {}) as Json,
           stdin: options?.stdin === true,
         });
-        return { kind: 'exec_session', version: 11 };
+        return { kind: 'exec_session', version: GUEST_PROTOCOL_VERSION };
       }
       case 'fs':
         return this.fs(sandbox, (body.operation ?? {}) as Json);
@@ -505,7 +510,7 @@ export class FakeDaemon {
         mode: data === undefined ? 0o755 : 0o644,
         uid: 0,
         gid: 0,
-        modified_ms: Date.now(),
+        modified_at: Date.now(),
       };
     };
     switch (operation.op) {
@@ -754,12 +759,12 @@ export class FakeDaemon {
       return;
     }
     const session = sandbox.sessions.get(parts[3] ?? '');
-    if (session === undefined || request.headers.upgrade !== 'capsid-exec-v1') {
+    if (session === undefined || request.headers.upgrade !== EXEC_PROTOCOL) {
       socket.end('HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n');
       return;
     }
     socket.write(
-      'HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: capsid-exec-v1\r\n\r\n',
+      `HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: ${EXEC_PROTOCOL}\r\n\r\n`,
     );
     const stdin = session.stdin ? await readInput(socket, head) : Buffer.alloc(0);
     const ran = await (this.options.exec ?? defaultCommand)(session.argv, stdin, sandbox.files);
@@ -781,25 +786,15 @@ export class FakeDaemon {
 
 // The data frames a client sends until its `eof`.
 async function readInput(socket: Duplex, head: Buffer): Promise<Buffer> {
-  let buffer = head;
   const input: Buffer[] = [];
-  const chunks = socket[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
-  while (true) {
-    while (buffer.byteLength >= 4 && buffer.byteLength >= 4 + buffer.readUInt32BE(0)) {
-      const length = buffer.readUInt32BE(0);
-      const event = JSON.parse(buffer.subarray(4, 4 + length).toString()) as Json;
-      buffer = buffer.subarray(4 + length);
-      if (event.kind === 'eof') {
-        return Buffer.concat(input);
-      }
-      if (event.kind === 'data') {
-        input.push(Buffer.from(String(event.bytes), 'base64'));
-      }
+  for await (const body of readFrames(head, socket, MAX_FRAME_BYTES)) {
+    const event = JSON.parse(body.toString()) as Json;
+    if (event.kind === 'eof') {
+      break;
     }
-    const next = await chunks.next();
-    if (next.done) {
-      return Buffer.concat(input);
+    if (event.kind === 'data') {
+      input.push(Buffer.from(String(event.bytes), 'base64'));
     }
-    buffer = Buffer.concat([buffer, next.value]);
   }
+  return Buffer.concat(input);
 }

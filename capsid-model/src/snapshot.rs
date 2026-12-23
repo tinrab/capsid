@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{ClusterId, NodeId, time::UnixMillis};
+use crate::{AuthorityEpoch, ClusterId, NodeId, time::UnixMillis};
 
 pub const SNAPSHOT_FORMAT: u32 = 1;
 
@@ -18,7 +18,7 @@ pub struct SnapshotHeader {
     pub cluster: ClusterId,
 
     // The authority history the snapshot belongs to; a restore keeps it.
-    pub authority: Uuid,
+    pub authority: AuthorityEpoch,
 
     // The controller that made it, and its member number in the group.
     pub controller: NodeId,

@@ -53,7 +53,7 @@ pub struct InitRequest {
 pub struct TokenRequest {
     pub role: Role,
 
-    pub ttl_seconds: u32,
+    pub ttl_ms: u64,
 }
 
 #[derive(Serialize, Deserialize)]

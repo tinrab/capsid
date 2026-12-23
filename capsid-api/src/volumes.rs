@@ -52,12 +52,7 @@ async fn remove(
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Volume>> {
-    state
-        .reply(control::Remove {
-            target,
-            request_id: request.request_id,
-        })
-        .await
+    state.reply(control::Remove { target, request }).await
 }
 
 async fn relocate(
@@ -116,12 +111,7 @@ async fn remove_backup(
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Backup>> {
-    state
-        .reply(control::RemoveBackup {
-            target,
-            request_id: request.request_id,
-        })
-        .await
+    state.reply(control::RemoveBackup { target, request }).await
 }
 
 async fn restore(

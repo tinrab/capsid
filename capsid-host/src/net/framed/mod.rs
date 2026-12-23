@@ -27,13 +27,21 @@ use crate::{
 // the underlying writer.
 pub struct Framed<R, W> {
     reader: R,
+
     writer: W,
+
     header: [u8; DATA_HEADER_BYTES],
+
     header_read: usize,
+
     remaining: usize,
+
     read_closed: bool,
+
     outgoing: Vec<u8>,
+
     written: usize,
+
     write_closed: bool,
 }
 

@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeSet,
     io,
     net::Ipv4Addr,
     os::{
@@ -14,13 +13,14 @@ use ipnet::Ipv4Net;
 
 use crate::{
     command::{self, Namespace, Route},
-    policy::{LEASE_SET, PROTECTED_SET, TABLE_PREFIX},
+    policy::{LEASE_SET, TABLE_PREFIX},
 };
 
 pub(crate) const SLOTS: u16 = 16384;
 
 const LEASE_NETWORK: Ipv4Addr = Ipv4Addr::new(100, 127, 0, 0);
-const SUBNET_PREFIX: u8 = 30;
+
+pub(crate) const SUBNET_PREFIX: u8 = 30;
 
 pub(crate) fn address(slot: u16, suffix: u8) -> Ipv4Addr {
     let offset = u32::from(slot) * 4 + u32::from(suffix);
@@ -31,6 +31,7 @@ pub(crate) fn address(slot: u16, suffix: u8) -> Ipv4Addr {
 // supervisor lives.
 pub(crate) struct Slot {
     pub number: u16,
+
     pub reservation: UnixListener,
 }
 
@@ -95,23 +96,13 @@ fn occupied_subnets() -> Result<Vec<Ipv4Net>> {
         })
         .collect();
     // Node tables outlive a dead namespace and pin its source address until
-    // collection removes NAT state. Prefer the exact lease set on new tables.
+    // collection removes NAT state.
     let ruleset = command::nft_list(Namespace::Current, &["sets"])?;
-    let sets: Vec<_> = ruleset
+    let leased = ruleset
         .sets()
-        .filter(|set| set.table.starts_with(TABLE_PREFIX))
-        .collect();
-    let exact: BTreeSet<&str> = sets
-        .iter()
-        .filter(|set| set.name == LEASE_SET)
-        .map(|set| set.table.as_str())
-        .collect();
-    for set in sets {
-        let pinned = set.name == LEASE_SET
-            || set.name == PROTECTED_SET && !exact.contains(set.table.as_str());
-        if pinned {
-            occupied.extend(set.addresses().map(Ipv4Net::from));
-        }
+        .filter(|set| set.table.starts_with(TABLE_PREFIX) && set.name == LEASE_SET);
+    for set in leased {
+        occupied.extend(set.addresses().map(Ipv4Net::from));
     }
     Ok(occupied)
 }

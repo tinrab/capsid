@@ -20,7 +20,7 @@ use capsid_protocol::ContentDigest;
 use tar::EntryType;
 
 use super::*;
-use crate::files::adopt;
+use crate::{archive::read_tree, files::adopt};
 
 // Small pieces, so that a file takes several.
 const PIECE: usize = 4;
@@ -207,6 +207,33 @@ fn test_room_comes_from_the_version_unused_the_longest() -> Result {
     limit(&root, Some(100 * 1024))?;
     assert!(make_room(&root, &used, 64 * 1024).is_err());
     assert!(holds(&root, &keys[0]));
+    Ok(())
+}
+
+#[test]
+fn test_making_room_leaves_what_another_transfer_wrote() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = root(directory.path(), "host");
+    let old = adopt(
+        &root,
+        ProjectId::DEFAULT,
+        &model(directory.path(), &"a".repeat(64 * 1024))?,
+    )?;
+    let content = b"in two pieces";
+    let mut file = Missing {
+        digest: ContentDigest::of(content),
+        bytes: u64::try_from(content.len())?,
+        offset: 0,
+    };
+    let (first, rest) = content.split_at(PIECE);
+    file.offset = receive(&root, ProjectId::DEFAULT, &file, first, None)?;
+    limit(&root, Some(64 * 1024))?;
+    make_room(&root, &BTreeSet::new(), 32 * 1024)?;
+    assert!(!holds(&root, &old));
+    assert_eq!(
+        receive(&root, ProjectId::DEFAULT, &file, rest, None)?,
+        file.bytes
+    );
     Ok(())
 }
 

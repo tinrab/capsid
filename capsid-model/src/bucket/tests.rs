@@ -13,7 +13,7 @@ fn object(content: &[u8]) -> Object {
         content_type: DEFAULT_CONTENT_TYPE.to_owned(),
         metadata: BTreeMap::new(),
         written_at: UnixMillis::from_ms(0),
-        request: None,
+        request_id: None,
     }
 }
 

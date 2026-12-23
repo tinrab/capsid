@@ -1,11 +1,9 @@
 use capsid_controller::{Context, Request};
-use capsid_error::{Error, Result};
+use capsid_error::Result;
 use capsid_model::{
     RelocationId, RequestId,
     relocation::{MoveRequest, Relocation},
-    workload::State,
 };
-use capsid_store::PoolAccess;
 
 pub(crate) struct Move {
     pub target: String,
@@ -21,18 +19,9 @@ impl Request for Move {
     }
 
     fn run(self, context: Context<'_>) -> Result<Relocation> {
-        let instance = context.store.find_instance(&self.target)?;
-        context
-            .store
-            .pool_access(instance.id, PoolAccess::Lifecycle)?;
-        if context.store.management_busy(instance.id)? {
-            return Err(Error::conflict(
-                "instance is owned by a file-management operation",
-            ));
-        }
         Ok(context
             .store
-            .create_relocation(&self.target, &self.request, None)?)
+            .move_instance(&self.target, &self.request, context.wall)?)
     }
 }
 
@@ -50,25 +39,9 @@ impl Request for MoveService {
     }
 
     fn run(self, context: Context<'_>) -> Result<Relocation> {
-        if let Some(record) = context
-            .store
-            .get_relocation_request(self.request.request_id)?
-        {
-            return Ok(record);
-        }
-
-        let workload = context.store.find_workload(self.target.as_str())?;
-        let instance = workload
-            .replicas
-            .iter()
-            .find_map(|replica| match replica.state {
-                State::Bound { instance } => Some(instance),
-                _ => None,
-            })
-            .ok_or_else(|| Error::conflict("the service has no serving replica to move"))?;
         Ok(context
             .store
-            .create_relocation(instance, &self.request, None)?)
+            .move_workload(&self.target, &self.request, context.wall)?)
     }
 }
 

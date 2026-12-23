@@ -9,22 +9,27 @@ mod grants;
 mod inspection;
 mod membership;
 mod names;
+mod params;
 mod pem;
 pub mod project_ca;
 pub mod ssh;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod tls;
 pub mod workload;
 
-pub use authority::{Issued, SigningRequest, bootstrap, issue_grant, sign, whole_seconds};
+pub use authority::{Issued, SigningRequest, bootstrap, issue_grant, sign};
 pub use cluster::{CERT_TTL, Certificate, ControlTransport, Identity, Info, MemberInfo};
 pub use credentials::private_read;
 pub use digest::PeerDigest;
 pub use error::{Error, Result};
-pub use grants::{CertificateGrant, GRANT_CLOCK_SKEW, ScopedGrant, field, grant_live};
+pub use grants::{ScopedGrant, field, grant_live};
 pub use inspection::{Inspection, SubjectName, inspect, member_node, serves_worker_name};
 pub use membership::{Connectivity, Membership};
-pub use names::{
-    LOCAL_CONTROLLER, controller_name, grant_uri, member_uri, proxy_name, server_name, worker_name,
-};
+pub use names::{LOCAL_CONTROLLER, controller_name, proxy_name, server_name, worker_name};
+pub use params::whole_seconds;
 pub use pem::{certificates, key};
-pub use tls::{Credentials, api_client, api_server, client, node_server, public_client, server};
+pub use tls::{
+    Credentials, api_client, api_server, client, node_server, peer_certificate, public_client,
+    server, server_builder,
+};

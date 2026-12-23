@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 // A moment on this host's clock, which counts from its boot. Another host
 // can't compare it with its own, so replicated records hold `UnixMillis`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BootTime {
     pub boot_id: BootId,
 
@@ -13,7 +14,7 @@ pub struct BootTime {
 impl BootTime {
     pub fn after(&self, delay_ms: u64) -> Self {
         Self {
-            boot_id: self.boot_id.clone(),
+            boot_id: self.boot_id,
             ms: self.ms.saturating_add(delay_ms),
         }
     }
@@ -36,14 +37,14 @@ mod tests {
     #[test]
     fn test_a_deadline_ends_with_its_boot() {
         let boot = BootTime {
-            boot_id: "one".into(),
+            boot_id: BootId::new(),
             ms: 1000,
         };
         let due = boot.after(1000);
         assert!(!due.expired_by(&boot));
         assert!(due.expired_by(&boot.after(1000)));
         assert!(due.expired_by(&BootTime {
-            boot_id: "two".into(),
+            boot_id: BootId::new(),
             ms: 1
         }));
     }

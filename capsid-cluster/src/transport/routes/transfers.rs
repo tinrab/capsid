@@ -3,39 +3,23 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use capsid_cluster_protocol::Route;
 use capsid_core::sync;
 use capsid_dataset as dataset;
 use capsid_error::{Error, Result};
-use capsid_identity::PeerDigest;
 use capsid_transfer::Step;
-use hyper::{body::Incoming, http::Request};
 
 use crate::{
     dispatch::{
         Artifact, DatasetCheck, DatasetChecked, DatasetStep, DatasetUpload, Progress, Subject,
         Upload, UploadCheck, UploadTarget,
     },
-    transport::{
-        Connection,
-        routes::{body, parse, submit, worker},
-    },
+    transport::routes::{Received, submit, worker},
 };
 
 // Files are read and written here, so the control loop only checks requests.
-pub(crate) async fn artifact(
-    request: Request<Incoming>,
-    peer: Option<PeerDigest>,
-    connection: &Connection,
-) -> Result<Vec<u8>> {
-    let source = worker::<Artifact>(
-        request,
-        Route::Artifact,
-        peer,
-        connection,
-        "invalid artifact request",
-    )
-    .await?;
+pub(crate) async fn artifact(received: Received<'_>) -> Result<Vec<u8>> {
+    let connection = received.connection;
+    let source = worker::<Artifact>(received).await?;
     let root = Arc::clone(&connection.root);
     connection
         .operations
@@ -47,6 +31,7 @@ pub(crate) async fn artifact(
 // for the first to end.
 struct Writing {
     uploads: Arc<Mutex<HashSet<Subject>>>,
+
     subject: Subject,
 }
 
@@ -70,20 +55,14 @@ impl Drop for Writing {
     }
 }
 
-pub(crate) async fn upload(
-    request: Request<Incoming>,
-    peer: Option<PeerDigest>,
-    connection: &Connection,
-) -> Result<bool> {
-    let peer = connection.admit(Route::Upload, peer).await?;
+pub(crate) async fn upload(received: Received<'_>) -> Result<bool> {
+    let connection = received.connection;
+    let (peer, upload) = received.admit().await?;
     let Upload {
         session,
         subject,
         step,
-    } = parse(
-        &body(request, Route::Upload).await?,
-        "invalid upload request",
-    )?;
+    } = upload;
     let check = |progress| {
         let check = UploadCheck {
             session,
@@ -117,20 +96,14 @@ pub(crate) async fn upload(
     Ok(complete)
 }
 
-pub(crate) async fn upload_dataset(
-    request: Request<Incoming>,
-    peer: Option<PeerDigest>,
-    connection: &Connection,
-) -> Result<u64> {
-    let peer = connection.admit(Route::DatasetUpload, peer).await?;
+pub(crate) async fn upload_dataset(received: Received<'_>) -> Result<u64> {
+    let connection = received.connection;
+    let (peer, upload) = received.admit().await?;
     let DatasetUpload {
         session,
         output,
         step,
-    } = parse(
-        &body(request, Route::DatasetUpload).await?,
-        "invalid dataset upload",
-    )?;
+    } = upload;
     let check = |step| {
         let check = DatasetCheck {
             session,

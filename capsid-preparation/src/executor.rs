@@ -3,7 +3,7 @@ use std::{
     io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{self, Child, Command, ExitStatus, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
 };
 
@@ -17,7 +17,7 @@ use capsid_core::{
 use capsid_disk::{self as disk, Ext4};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{PreparationDir, StateRoot, output};
+use capsid_host::{PreparationDir, ProcessOnBoot, StateRoot, output};
 use capsid_image::{ImageLimits, VerifiedImage};
 use capsid_model::{
     AttemptId, PreparationId, ProcessIdentity, Runtime, RuntimeMode, TransferId,
@@ -40,10 +40,10 @@ use capsid_protocol::{
     write_frame,
 };
 use capsid_runtime::{
-    Artifact, Channel, DeadlineStream, Firecracker,
+    Artifact, Channel, DeadlineStream,
     firecracker::{
-        APPLICATION_DISK, CONFIG, Drive, JAIL_ROOT, KERNEL, RUNTIME_DISK, VSOCK_SOCKET, VmConfig,
-        VmmFiles, guest_path,
+        APPLICATION_DISK, CONFIG, Drive, Firecracker, JAIL_ROOT, KERNEL, RUNTIME_DISK,
+        VSOCK_SOCKET, VmConfig, VmmFiles, guest_path,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -56,9 +56,9 @@ use crate::{
     guard,
 };
 
-const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
+const FORMAT_TIMEOUT: Duration = Duration::from_mins(1);
 
-const PREPARATION_TIMEOUT: Duration = Duration::from_secs(180);
+const PREPARATION_TIMEOUT: Duration = Duration::from_mins(3);
 
 // The builder reads and unpacks every byte of its input disk. On a loaded host,
 // such as the test VM booting several guests, a large image like Postgres
@@ -82,30 +82,82 @@ const WORK_DISK: &str = "work.ext4";
 const WORK_BYTES_PER_INODE: u32 = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     pub id: PreparationId,
+
     pub attempt: AttemptId,
+
     pub request: ImportRequest,
+
     pub assets: Assets,
+
     pub mode: RuntimeMode,
+
     pub firecracker: Option<Firecracker>,
+
     pub host_boot_id: BootId,
-    pub storage_version: u32,
+
+    pub schema_version: u32,
+}
+
+impl Config {
+    pub(crate) fn load(root: &StateRoot, id: PreparationId) -> Result<Self> {
+        let config: Self = capsid_host::read_record(&root.preparation(id).config())?;
+        if config.id != id {
+            return Err(Error::corrupt(
+                "the preparation's configuration names another preparation",
+            ));
+        }
+        Ok(config)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Snapshot {
+    pub schema_version: u32,
+
     pub id: PreparationId,
+
     pub attempt: AttemptId,
-    pub host_boot_id: BootId,
-    pub supervisor: ProcessIdentity,
+
+    pub supervisor: ProcessOnBoot,
+
     pub runtime: ProcessState,
+
     pub formatter: ProcessState,
+
     pub state: ExecutionState,
+
     pub resolution: Option<ResolvedSource>,
 }
 
+capsid_host::versioned!(
+    Config => versions::PREPARATION_STORAGE,
+    Snapshot => versions::PREPARATION_STORAGE
+);
+
 impl Snapshot {
+    // What the executor of a preparation wrote last, or nothing before its
+    // first report.
+    pub(crate) fn load(
+        root: &StateRoot,
+        id: PreparationId,
+        attempt: AttemptId,
+    ) -> Result<Option<Self>> {
+        let path = root.preparation(id).status();
+        let Some(snapshot) = capsid_host::read_record_optional::<Self>(&path)? else {
+            return Ok(None);
+        };
+        if snapshot.id != id || snapshot.attempt != attempt {
+            return Err(Error::corrupt(
+                "the preparation snapshot names another preparation",
+            ));
+        }
+        Ok(Some(snapshot))
+    }
+
     fn save(&self, directory: &PreparationDir) -> Result<()> {
         Ok(capsid_host::atomic_json(&directory.status(), self)?)
     }
@@ -117,7 +169,7 @@ impl Snapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ExecutionState {
     Preparing {
         stage: Stage,
@@ -138,16 +190,30 @@ pub(crate) enum ExecutionState {
 
 struct Completed {
     image: PreparedRecord,
+
     cache_hit: bool,
+
     conversion: Option<Conversion>,
+
     publication: Option<Writer>,
+}
+
+struct Build<'a> {
+    root: &'a StateRoot,
+
+    directory: &'a PreparationDir,
+
+    config: &'a Config,
 }
 
 // The source the builder resolved and the conversion claimed for it.
 struct Negotiated {
     key: ConversionKey,
+
     resolution: Resolution,
+
     conversion: Conversion,
+
     cached: Option<PreparedRecord>,
 }
 
@@ -161,12 +227,10 @@ pub(crate) fn runtime_dir(root: &StateRoot, config: &Config) -> PathBuf {
 pub fn run_executor(root: &StateRoot, id: PreparationId, owner: ProcessIdentity) -> Result<()> {
     let authorized_attempt = guard::authorize_worker(root, id, &owner)?;
     let directory = root.preparation(id);
-    let config: Config = capsid_host::read_json(&directory.config())?;
-    if config.storage_version != versions::PREPARATION_STORAGE
-        || config.id != id
-        || config.attempt != authorized_attempt
+    let config = Config::load(root, id)?;
+    if config.attempt != authorized_attempt
         || config.host_boot_id != capsid_host::boot_id()?
-        || directory.status().exists()
+        || directory.status().try_exists()?
     {
         return Err(Error::internal(
             "preparation identity is stale or already claimed",
@@ -174,10 +238,10 @@ pub fn run_executor(root: &StateRoot, id: PreparationId, owner: ProcessIdentity)
     }
 
     let mut snapshot = Snapshot {
+        schema_version: versions::PREPARATION_STORAGE,
         id,
         attempt: config.attempt,
-        host_boot_id: config.host_boot_id.clone(),
-        supervisor: capsid_host::process_identity(process::id())?,
+        supervisor: ProcessOnBoot::current()?,
         runtime: ProcessState::NotStarted,
         formatter: ProcessState::NotStarted,
         state: ExecutionState::Preparing {
@@ -187,10 +251,15 @@ pub fn run_executor(root: &StateRoot, id: PreparationId, owner: ProcessIdentity)
     };
     snapshot.save(&directory)?;
     fault::point(root, "builder_preparation", config.attempt)?;
+    let build = Build {
+        root,
+        directory: &directory,
+        config: &config,
+    };
     let result = match config.request.runtime {
-        Runtime::Firecracker => execute(root, &directory, &config, &mut snapshot),
+        Runtime::Firecracker => execute(&build, &mut snapshot),
         Runtime::Gvisor | Runtime::Docker | Runtime::Host => {
-            prepare_container(root, &directory, &config, &mut snapshot)
+            prepare_container(&build, &mut snapshot)
         }
     };
     if matches!(snapshot.runtime, ProcessState::NotStarted) && snapshot.formatter.settled() {
@@ -232,16 +301,11 @@ pub fn run_executor(root: &StateRoot, id: PreparationId, owner: ProcessIdentity)
     Ok(())
 }
 
-fn execute(
-    root: &StateRoot,
-    directory: &PreparationDir,
-    config: &Config,
-    snapshot: &mut Snapshot,
-) -> Result<Completed> {
-    let vm = runtime_dir(root, config);
-    stage_vm(root, directory, config, snapshot, &vm)?;
-    let (status, selection) = run_builder(root, directory, config, snapshot, &vm)?;
-    let result = builder_report(directory, config, status)?;
+fn execute(build: &Build<'_>, snapshot: &mut Snapshot) -> Result<Completed> {
+    let vm = runtime_dir(build.root, build.config);
+    stage_vm(build, snapshot, &vm)?;
+    let (status, selection) = run_builder(build, snapshot, &vm)?;
+    let result = builder_report(build.directory, build.config, status)?;
     let selected = selection
         .ok_or_else(|| Error::internal("builder committed without a source resolution"))?;
     if selected.resolution.manifest != result.resolution.manifest
@@ -252,8 +316,8 @@ fn execute(
         ));
     }
 
-    snapshot.enter(directory, Stage::Publishing)?;
-    fault::point(root, "builder_publication", config.attempt)?;
+    snapshot.enter(build.directory, Stage::Publishing)?;
+    fault::point(build.root, "builder_publication", build.config.attempt)?;
     match (result.outcome, selected.cached) {
         (Outcome::Reused, Some(image)) => Ok(Completed {
             image,
@@ -262,8 +326,7 @@ fn execute(
             publication: None,
         }),
         (Outcome::Materialized { output_bytes, .. }, None) => publish_output(
-            root,
-            config,
+            build,
             &vm,
             output_bytes,
             result.resolution,
@@ -276,13 +339,12 @@ fn execute(
     }
 }
 
-fn stage_vm(
-    root: &StateRoot,
-    directory: &PreparationDir,
-    config: &Config,
-    snapshot: &mut Snapshot,
-    vm: &Path,
-) -> Result<()> {
+fn stage_vm(build: &Build<'_>, snapshot: &mut Snapshot, vm: &Path) -> Result<()> {
+    let Build {
+        root,
+        directory,
+        config,
+    } = *build;
     files::private_directory(vm)?;
     Channel::in_directory(vm).check()?;
     for (asset, name) in [
@@ -312,9 +374,7 @@ fn stage_vm(
     let disks = Disks::for_archive(source.metadata()?.len());
     let input_disk = vm.join(INPUT_DISK);
     format_disk(
-        root,
-        directory,
-        config,
+        build,
         snapshot,
         &input_disk,
         disks.input_mib,
@@ -325,9 +385,7 @@ fn stage_vm(
     )?;
     let work_disk = vm.join(WORK_DISK);
     format_disk(
-        root,
-        directory,
-        config,
+        build,
         snapshot,
         &work_disk,
         disks.work_mib,
@@ -400,12 +458,15 @@ fn builder_command(root: &StateRoot, config: &Config, vm: &Path) -> Result<Comma
 // Runs the builder VM to exit and returns its status with the source
 // resolution it negotiated.
 fn run_builder(
-    root: &StateRoot,
-    directory: &PreparationDir,
-    config: &Config,
+    build: &Build<'_>,
     snapshot: &mut Snapshot,
     vm: &Path,
 ) -> Result<(ExitStatus, Option<Negotiated>)> {
+    let Build {
+        root,
+        directory,
+        config,
+    } = *build;
     let mut child = match builder_command(root, config, vm)?.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -431,7 +492,7 @@ fn run_builder(
             .take()
             .ok_or_else(|| Error::internal("missing builder stderr"))?;
         capture = Some(output::capture(stdout, stderr, directory.serial()));
-        selection = negotiate(root, directory, config, snapshot, &mut child, deadline)?;
+        selection = negotiate(build, snapshot, &mut child, deadline)?;
         wait(&mut child, deadline, "image preparation")
     })();
     let status = capsid_host::reap(&mut child)?;
@@ -505,14 +566,14 @@ fn builder_report(
 }
 
 fn publish_output(
-    root: &StateRoot,
-    config: &Config,
+    build: &Build<'_>,
     vm: &Path,
     output_bytes: u64,
     resolution: Resolution,
     key: ConversionKey,
     conversion: Conversion,
 ) -> Result<Completed> {
+    let Build { root, config, .. } = *build;
     let application = OpenOptions::new()
         .write(true)
         .open(vm.join(APPLICATION_DISK))?;
@@ -542,19 +603,11 @@ fn publish_output(
         resolution.defaults.environment.clone(),
         process,
     )?;
-    let id = ContentDigest::of(&manifest);
-    let (objects, metadata) = image::manifest_requirements(&id, &manifest)?;
-    let publication = ArtifactCache::open(root).reserve(
-        TransferId::new(),
-        objects.clone(),
-        Some(metadata),
-        WriterKind::Preparation,
+    let (id, publication) = publish_image(
+        root,
+        &manifest,
+        &[&kernel.path, &runtime.path, &application.path],
     )?;
-    for (object, source) in objects.iter().zip([kernel, runtime, &application]) {
-        publication.publish(object, &source.path)?;
-    }
-
-    image::import_manifest(root, &id, &manifest, &publication)?;
     let image = PreparedRecord {
         id,
         manifest: resolution.manifest,
@@ -573,12 +626,35 @@ fn publish_output(
     })
 }
 
-fn prepare_container(
+// Puts a prepared image in the cache: its manifest and the objects that the
+// manifest names, in its order, from `sources`.
+fn publish_image(
     root: &StateRoot,
-    directory: &PreparationDir,
-    config: &Config,
-    snapshot: &mut Snapshot,
-) -> Result<Completed> {
+    manifest: &[u8],
+    sources: &[&Path],
+) -> Result<(ContentDigest, Writer)> {
+    let id = ContentDigest::of(manifest);
+    let (objects, metadata) = image::manifest_requirements(&id, manifest)?;
+    let publication = ArtifactCache::open(root).reserve(
+        TransferId::new(),
+        objects.clone(),
+        Some(metadata),
+        WriterKind::Preparation,
+    )?;
+    for (object, source) in objects.iter().zip(sources) {
+        publication.publish(object, source)?;
+    }
+
+    image::import_manifest(root, &id, manifest, &publication)?;
+    Ok((id, publication))
+}
+
+fn prepare_container(build: &Build<'_>, snapshot: &mut Snapshot) -> Result<Completed> {
+    let Build {
+        root,
+        directory,
+        config,
+    } = *build;
     let limits = ImageLimits::DIRECTORY;
     let archive = root.artifact(&config.request.archive);
     let size_bytes = check_source(&archive, config.request.runtime)?;
@@ -593,19 +669,7 @@ fn prepare_container(
         &resolved.manifest,
         &Artifact::cached(config.request.archive.clone(), size_bytes),
     )?;
-    let id = ContentDigest::of(&manifest);
-    let (objects, metadata) = image::manifest_requirements(&id, &manifest)?;
-    let publication = ArtifactCache::open(root).reserve(
-        TransferId::new(),
-        objects.clone(),
-        Some(metadata),
-        WriterKind::Preparation,
-    )?;
-    for object in &objects {
-        publication.publish(object, &archive)?;
-    }
-
-    image::import_manifest(root, &id, &manifest, &publication)?;
+    let (id, publication) = publish_image(root, &manifest, &[&archive])?;
     Ok(Completed {
         image: PreparedRecord {
             id,
@@ -624,13 +688,16 @@ fn prepare_container(
 }
 
 fn negotiate(
-    root: &StateRoot,
-    directory: &PreparationDir,
-    config: &Config,
+    build: &Build<'_>,
     snapshot: &mut Snapshot,
     child: &mut Child,
     deadline: Instant,
 ) -> Result<Option<Negotiated>> {
+    let Build {
+        root,
+        directory,
+        config,
+    } = *build;
     let channel = Channel::in_directory(&runtime_dir(root, config));
     let Some(mut stream) = connect_builder(&channel, child, deadline)? else {
         return Ok(None);
@@ -672,7 +739,7 @@ fn negotiate(
         .as_ref()
         .is_some_and(|image| image.defaults != resolution.defaults)
     {
-        return Err(Error::internal(
+        return Err(Error::corrupt(
             "cached conversion has different process defaults",
         ));
     }
@@ -779,8 +846,9 @@ fn wait(child: &mut Child, deadline: Instant, what: &str) -> Result<()> {
     .ok_or_else(|| Error::timed_out(format!("{what} timed out")))
 }
 
+// The disks that a builder VM gets, which take all of their size at once.
 #[derive(Debug, PartialEq, Eq)]
-struct Disks {
+pub(crate) struct Disks {
     input_mib: u64,
 
     work_mib: u64,
@@ -796,7 +864,7 @@ impl Disks {
     // so this only bounds the scratch space.
     const EXPANSION: u64 = 8;
 
-    fn for_archive(bytes: u64) -> Self {
+    pub(crate) fn for_archive(bytes: u64) -> Self {
         let archive = bytes.div_ceil(MIB);
         let expanded = archive
             .saturating_mul(Self::EXPANSION)
@@ -807,24 +875,34 @@ impl Disks {
             output_mib: (expanded + expanded / 8 + 64).clamp(512, MAX_OUTPUT_MIB),
         }
     }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        mib(self
+            .input_mib
+            .saturating_add(self.work_mib)
+            .saturating_add(self.output_mib))
+    }
 }
 
 fn format_disk(
-    root: &StateRoot,
-    directory: &PreparationDir,
-    config: &Config,
+    build: &Build<'_>,
     snapshot: &mut Snapshot,
     path: &Path,
     size_mib: u64,
     format: Ext4<'_>,
 ) -> Result<()> {
+    let Build {
+        root,
+        directory,
+        config,
+    } = *build;
     disk::allocate(path, mib(size_mib))?;
     let mut command = format.mkfs(path);
     command.stdin(Stdio::null());
     snapshot.state = ExecutionState::Preparing {
         stage: Stage::Formatting,
     };
-    let status = run_recorded(
+    run_recorded(
         &mut command,
         "builder scratch filesystem formatting",
         FORMAT_TIMEOUT,
@@ -844,11 +922,6 @@ fn format_disk(
         },
         |_| Ok(()),
     )?;
-    if !status.success() {
-        return Err(Error::internal(
-            "builder scratch filesystem formatting failed",
-        ));
-    }
     Ok(File::open(path)?.sync_all()?)
 }
 
@@ -872,6 +945,7 @@ mod tests {
         assert!(browser.input_mib >= 344 + 64);
         assert!(browser.work_mib >= 344 + 4 * 344);
         assert!(browser.output_mib >= 4 * 344);
+        assert!(browser.bytes() > mib(7 * 1024));
         let huge = Disks::for_archive(mib(4096));
         assert_eq!(huge.output_mib, MAX_OUTPUT_MIB);
     }

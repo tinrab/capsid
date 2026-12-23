@@ -5,8 +5,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use capsid_database::{AuthorityEpoch, Result, StoreError, schema, sql::Transactions};
+use capsid_database::{Result, StoreError, schema, sql::Transactions};
 use capsid_host::StateRoot;
+use capsid_model::AuthorityEpoch;
 use capsid_raft::{BasicNode, LogStore, MemberId, Request, Response, Transport, applied_index};
 use rusqlite::Connection as Sqlite;
 use tokio::sync::watch;
@@ -23,15 +24,21 @@ pub const FIRST_MEMBER: MemberId = 1;
 
 pub(crate) struct Replica {
     pub(crate) member: MemberId,
+
     pub(crate) group: Group,
+
     pub(crate) epoch: AuthorityEpoch,
+
     pub(crate) paths: BTreeMap<Database, PathBuf>,
+
     pub(crate) writers: BTreeMap<Database, Mutex<()>>,
+
     // Set once a write may or may not have been accepted, after which this
     // replica's databases can't be trusted until the process starts again.
     pub(crate) poisoned: watch::Sender<bool>,
 
     pub(crate) commits: Arc<Commits>,
+
     _ephemeral: Option<tempfile::TempDir>,
 }
 
@@ -103,12 +110,7 @@ impl Authority {
 impl Replica {
     #[cfg(test)]
     pub(crate) fn purged_index(&self) -> Option<u64> {
-        self.group
-            .raft
-            .metrics()
-            .borrow()
-            .purged
-            .map(|log_id| log_id.index)
+        self.group.metrics().purged.map(|log_id| log_id.index)
     }
 
     pub(crate) fn leader(&self) -> bool {
@@ -127,22 +129,12 @@ impl Replica {
     }
 
     fn leader_member(&self) -> Option<MemberId> {
-        let leader = self.group.raft.metrics().borrow().current_leader?;
+        let leader = self.group.metrics().current_leader?;
         (leader != self.member).then_some(leader)
     }
 
     fn leader_address(&self) -> Option<String> {
-        let metrics = self.group.raft.metrics().borrow().clone();
-        let leader = metrics.current_leader?;
-        (leader != self.member)
-            .then(|| {
-                metrics
-                    .membership_config
-                    .membership()
-                    .get_node(&leader)
-                    .map(|node| node.addr.clone())
-            })
-            .flatten()
+        self.group.address(self.leader_member()?)
     }
 }
 
@@ -211,7 +203,9 @@ fn start(
             .label(MEMBER_LABEL)?
             .map(|value| value.parse::<MemberId>())
             .transpose()
-            .map_err(|_| StoreError::authority("invalid controller member label"))?
+            .map_err(|error| {
+                StoreError::authority("invalid controller member label").with_source(error)
+            })?
             .unwrap_or(FIRST_MEMBER);
         (member, labels.label(JOINING_LABEL)?.is_some())
     };
@@ -232,7 +226,7 @@ fn start(
         Database::Registry,
     )?);
     let epoch = if fresh {
-        let epoch = AuthorityEpoch::generate();
+        let epoch = AuthorityEpoch::new();
         LogStore::open(&log)?.put_label(EPOCH_LABEL, &epoch.to_string())?;
         epoch
     } else {

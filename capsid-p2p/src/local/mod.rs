@@ -11,7 +11,12 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{ErrorReport, IgnoreNotFound, encoding};
+use capsid_core::{
+    ErrorReport, IgnoreNotFound,
+    diagnostic::Repeated,
+    encoding,
+    units::{MIB, bytes_usize},
+};
 use rustix::{
     event::{self, PollFd, PollFlags, Timespec},
     process,
@@ -19,7 +24,7 @@ use rustix::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    net::{UnixListener, UnixStream, unix::SocketAddr},
+    net::{UnixListener, UnixStream},
     task::JoinSet,
     time::{self, error::Elapsed},
 };
@@ -31,22 +36,27 @@ use crate::{
     VERSION, config::StreamClass, frame,
 };
 
-pub(crate) const MAX_LOCAL_FRAME_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_LOCAL_FRAME_BYTES: usize = bytes_usize(8 * MIB);
 
 const APPLICATION_SOCKET: &str = "peer.sock";
 
 const CONTROL_SOCKET: &str = "control.sock";
 
+const ACCEPT: &str = "peer socket: accept";
+
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 const CLIENT_GRACE: Duration = Duration::from_secs(1);
 
-const HANGUP_POLL: Duration = Duration::from_millis(20);
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+const HANGUP_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope<T> {
     version: u32,
+
     body: T,
 }
 
@@ -87,7 +97,7 @@ pub enum LocalRequest {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LocalReply {
     Inspected(Box<Inspection>),
 
@@ -117,6 +127,7 @@ pub enum LocalReply {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Inspection {
     pub capability_version: u32,
 
@@ -150,6 +161,7 @@ impl Access {
 
 pub struct LocalServer {
     endpoint: Endpoint,
+
     handle: Handle,
 }
 
@@ -161,7 +173,7 @@ impl LocalServer {
         })
     }
 
-    pub async fn run(self, cancellation: CancellationToken) -> Result<()> {
+    pub async fn run(mut self, cancellation: CancellationToken) -> Result<()> {
         let limits = self.handle.status().limits;
         let deadline = limits.operation_timeout().saturating_add(CLIENT_GRACE);
         let mut application = Clients::new(Access::Application, limits.commands);
@@ -169,11 +181,11 @@ impl LocalServer {
         let result = loop {
             let step = tokio::select! {
                 () = cancellation.cancelled() => break Ok(()),
-                accepted = self.endpoint.application.listener.accept() => {
-                    application.admit(accepted, &self.handle, deadline)
+                stream = self.endpoint.application.accept() => {
+                    application.admit(stream, &self.handle, deadline)
                 }
-                accepted = accept_control(self.endpoint.control.as_ref()) => {
-                    control.admit(accepted, &self.handle, deadline)
+                stream = accept_control(self.endpoint.control.as_mut()) => {
+                    control.admit(stream, &self.handle, deadline)
                 }
                 Some(result) = application.tasks.join_next(), if !application.tasks.is_empty() => {
                     result.map(drop).map_err(Error::from)
@@ -188,7 +200,7 @@ impl LocalServer {
         };
         application.tasks.shutdown().await;
         control.tasks.shutdown().await;
-        let cleanup = self.endpoint.close().map_err(Error::Io);
+        let cleanup = self.endpoint.close();
         if let Err(error) = &cleanup {
             self.handle.record_failure(error);
         }
@@ -200,7 +212,9 @@ type ClientResult = result::Result<Result<()>, Elapsed>;
 
 struct Clients {
     access: Access,
+
     limit: usize,
+
     tasks: JoinSet<ClientResult>,
 }
 
@@ -216,13 +230,7 @@ impl Clients {
     // Client failures are returned on that client's socket. Task panics stop
     // the server. Completed handlers are reaped before testing capacity so
     // stale task records cannot reject a newly admitted request.
-    fn admit(
-        &mut self,
-        accepted: io::Result<(UnixStream, SocketAddr)>,
-        handle: &Handle,
-        deadline: Duration,
-    ) -> Result<()> {
-        let (stream, _) = accepted?;
+    fn admit(&mut self, stream: UnixStream, handle: &Handle, deadline: Duration) -> Result<()> {
         while let Some(result) = self.tasks.try_join_next() {
             let _ = result?;
         }
@@ -242,8 +250,7 @@ impl Clients {
 async fn client(mut stream: UnixStream, handle: Handle, access: Access) -> Result<()> {
     let request: LocalRequest = time::timeout(REQUEST_TIMEOUT, receive_local(&mut stream))
         .await
-        .map_err(|_| Error::Timeout)
-        .and_then(|result| result)
+        .unwrap_or_else(|elapsed| Err(elapsed.into()))
         .inspect_err(|error| handle.record_failure(error))?;
     let result = if access.permits(&request, &handle) {
         let descriptor = stream.as_fd().try_clone_to_owned()?;
@@ -289,7 +296,7 @@ async fn client_closed(descriptor: OwnedFd) -> Result<()> {
             return Ok(());
         }
 
-        time::sleep(HANGUP_POLL).await;
+        time::sleep(HANGUP_POLL_INTERVAL).await;
     }
 }
 
@@ -349,10 +356,9 @@ async fn subscribe(stream: &mut UnixStream, handle: &Handle, topic: String) -> R
     )
     .await?;
     loop {
-        let event = events
-            .recv()
-            .await
-            .map_err(|_| Error::internal("subscriber lagged or runtime closed"))?;
+        let event = events.recv().await.map_err(|error| {
+            Error::internal("the subscription lost messages").with_source(error)
+        })?;
         if let Event::Gossip(message) = event
             && message.topic == topic
         {
@@ -406,20 +412,28 @@ pub async fn receive_local<T: DeserializeOwned>(
 
 struct Endpoint {
     application: Socket,
+
     control: Option<Socket>,
+
     _lock: IdentityStore,
 }
 
 struct Socket {
     listener: UnixListener,
+
     path: PathBuf,
+
     device: u64,
+
     inode: u64,
+
     removed: bool,
+
+    failures: Repeated,
 }
 
 impl Endpoint {
-    fn close(mut self) -> io::Result<()> {
+    fn close(mut self) -> Result<()> {
         let application = self.application.remove();
         let control = match &mut self.control {
             Some(socket) => socket.remove(),
@@ -450,17 +464,12 @@ impl Endpoint {
 }
 
 impl Socket {
-    fn bind(path: PathBuf, user: u32) -> io::Result<Self> {
+    fn bind(path: PathBuf, user: u32) -> Result<Self> {
         match fs::symlink_metadata(&path).ignore_not_found()? {
             Some(metadata) if metadata.file_type().is_socket() && metadata.uid() == user => {
                 fs::remove_file(&path)?;
             }
-            Some(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    Error::SocketNotOwned,
-                ));
-            }
+            Some(_) => return Err(Error::SocketNotOwned),
             None => {}
         }
 
@@ -472,12 +481,31 @@ impl Socket {
             device: metadata.dev(),
             inode: metadata.ino(),
             removed: false,
+            failures: Repeated::default(),
         };
         fs::set_permissions(&socket.path, fs::Permissions::from_mode(0o600))?;
         Ok(socket)
     }
 
-    fn remove(&mut self) -> io::Result<()> {
+    // A failed accept, such as one out of descriptors, is logged, and tried
+    // again after a pause.
+    async fn accept(&mut self) -> UnixStream {
+        loop {
+            match self.listener.accept().await {
+                Ok((stream, _)) => {
+                    self.failures.update(ACCEPT, None);
+                    return stream;
+                }
+                Err(error) => self
+                    .failures
+                    .update(ACCEPT, Some(error.report().to_string())),
+            }
+
+            time::sleep(ACCEPT_RETRY_DELAY).await;
+        }
+    }
+
+    fn remove(&mut self) -> Result<()> {
         let Some(metadata) = fs::symlink_metadata(&self.path).ignore_not_found()? else {
             self.removed = true;
             return Ok(());
@@ -486,10 +514,7 @@ impl Socket {
             || metadata.dev() != self.device
             || metadata.ino() != self.inode
         {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                Error::SocketReplaced,
-            ));
+            return Err(Error::SocketReplaced);
         }
 
         fs::remove_file(&self.path)?;
@@ -513,9 +538,9 @@ fn same_user(stream: &UnixStream) -> bool {
         .is_ok_and(|credentials| credentials.uid() == process::getuid().as_raw())
 }
 
-async fn accept_control(socket: Option<&Socket>) -> io::Result<(UnixStream, SocketAddr)> {
+async fn accept_control(socket: Option<&mut Socket>) -> UnixStream {
     match socket {
-        Some(socket) => socket.listener.accept().await,
+        Some(socket) => socket.accept().await,
         None => future::pending().await,
     }
 }

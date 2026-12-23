@@ -5,9 +5,10 @@ use axum::{
 };
 use capsid_error::Result;
 use capsid_model::{
+    Name,
     access::ObjectKind,
     api::route,
-    issuer::{Credential, Issuer, IssuerInspection, PutIssuer},
+    issuer::{Credential, Issuer, IssuerInspection, PutIssuerRequest},
 };
 
 use crate::{
@@ -18,26 +19,21 @@ use crate::{
 
 async fn put(
     state: ApiState,
-    Path(name): Path<String>,
-    Json(request): Json<PutIssuer>,
+    Path(name): Path<Name>,
+    Json(request): Json<PutIssuerRequest>,
 ) -> Result<Json<Issuer>> {
-    state
-        .reply(control::Put {
-            name,
-            spec: request.spec,
-        })
-        .await
+    state.reply(control::Put { name, request }).await
 }
 
 async fn list(state: ApiState) -> Result<Json<Vec<Issuer>>> {
     state.reply(control::List).await
 }
 
-async fn inspect(state: ApiState, Path(name): Path<String>) -> Result<Json<IssuerInspection>> {
-    state.reply(control::Inspect { name }).await
+async fn inspect(state: ApiState, Path(name): Path<Name>) -> Result<Json<IssuerInspection>> {
+    state.reply(control::Get { name }).await
 }
 
-async fn remove(state: ApiState, Path(name): Path<String>) -> Result<Json<Issuer>> {
+async fn remove(state: ApiState, Path(name): Path<Name>) -> Result<Json<Issuer>> {
     state.reply(control::Remove { name }).await
 }
 

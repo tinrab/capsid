@@ -5,7 +5,6 @@ use axum::{
 };
 use capsid_error::Result;
 use capsid_model::{
-    IdempotentRequest,
     access::ObjectKind,
     api::route,
     private_network::{CreateRequest, Inspection, Network, ShareRequest},
@@ -18,37 +17,19 @@ use crate::{
 };
 
 async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Network>> {
-    state
-        .reply(control::Create {
-            request_id: request.request_id,
-            spec: request.spec,
-        })
-        .await
+    state.reply(control::Create { request }).await
 }
 
 async fn list(state: ApiState) -> Result<Json<Vec<Network>>> {
     state.reply(control::List).await
 }
 
-async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Network>> {
+async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Inspection>> {
     state.reply(control::Get { target }).await
 }
 
-async fn status(state: ApiState, Path(target): Path<String>) -> Result<Json<Inspection>> {
-    state.reply(control::Status { target }).await
-}
-
-async fn remove(
-    state: ApiState,
-    Path(target): Path<String>,
-    Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Network>> {
-    state
-        .reply(control::Remove {
-            target,
-            request_id: request.request_id,
-        })
-        .await
+async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Network>> {
+    state.reply(control::Remove { target }).await
 }
 
 async fn share(
@@ -67,11 +48,6 @@ pub(crate) fn routes() -> Routes {
             get(list).post(create),
         )
         .route(route::NETWORK, record(ObjectKind::Network), get(inspect))
-        .route(
-            route::NETWORK_STATUS,
-            record(ObjectKind::Network),
-            get(status),
-        )
         .route(
             route::NETWORK_REMOVE,
             record(ObjectKind::Network),

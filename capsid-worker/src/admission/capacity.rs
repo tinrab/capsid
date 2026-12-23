@@ -1,13 +1,12 @@
-use std::fs;
-
-use capsid_core::{IgnoreNotFound, units::mib};
+use capsid_core::units::mib;
+use capsid_disk::allocated_bytes;
 use capsid_error::{Error, Result};
 use capsid_model::{
     Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, StartupStage,
+    time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_placement::reservation::{self, EGRESS_AUTHORITY_MEMORY_MIB, Reservations};
-use rustix::fs::MetadataExt;
 
 use crate::{Worker, admission::reserved_memory_mib, budget::Share, retention::admit_metadata};
 
@@ -52,10 +51,10 @@ impl Worker {
         instances.map(|_| ())
     }
 
-    pub fn holds_reservation(&self, instance: &Instance) -> Result<bool> {
-        if let Some(record) = self.journal.get(instance.attempt)? {
-            if record.instance != instance.id || record.attempt != instance.attempt {
-                return Err(Error::internal(
+    pub(crate) fn holds_reservation(&self, instance: &Instance) -> Result<bool> {
+        if let Some(record) = self.journal.get_attempt(instance.attempt)? {
+            if record.instance != instance.id {
+                return Err(Error::corrupt(
                     "resource reservation changed instance owner",
                 ));
             }
@@ -81,12 +80,9 @@ impl Worker {
         Ok(true)
     }
 
-    pub fn reserve_attempt(&mut self, instance: &Instance) -> Result<()> {
-        if let Some(record) = self.journal.get(instance.attempt)? {
-            if record.instance != instance.id
-                || record.attempt != instance.attempt
-                || record.cleanup != CleanupState::Pending
-            {
+    pub(crate) fn reserve_attempt(&mut self, instance: &Instance) -> Result<()> {
+        if let Some(record) = self.journal.get_attempt(instance.attempt)? {
+            if record.instance != instance.id || record.cleanup != CleanupState::Pending {
                 return Err(Error::internal(
                     "terminated or foreign attempt cannot acquire resources",
                 ));
@@ -94,18 +90,39 @@ impl Worker {
             return Ok(());
         }
         self.journal
-            .put(&WorkerRecord {
-                instance: instance.id,
-                attempt: instance.attempt,
-                host_boot_id: self.boot.clone(),
-                supervisor: None,
-                observed: ObservedState::Pending {
-                    stage: StartupStage::Preparation,
-                    reason: None,
+            .put_attempt(
+                &WorkerRecord {
+                    instance: instance.id,
+                    attempt: instance.attempt,
+                    host_boot_id: self.boot,
+                    supervisor: None,
+                    observed: ObservedState::Pending {
+                        stage: StartupStage::Preparation,
+                        reason: None,
+                    },
+                    cleanup: CleanupState::Pending,
                 },
-                cleanup: CleanupState::Pending,
-            })
+                UnixMillis::now(),
+            )
             .map_err(Error::from)
+    }
+
+    // The instances whose resources are held, but for `exclude`.
+    fn reserving<'a>(
+        &self,
+        instances: &'a [Instance],
+        exclude: Option<InstanceId>,
+    ) -> Result<Vec<&'a Instance>> {
+        let mut reserving = Vec::new();
+        for instance in instances {
+            if Some(instance.id) != exclude
+                && instance.observed != ObservedState::Removed
+                && self.holds_reservation(instance)?
+            {
+                reserving.push(instance);
+            }
+        }
+        Ok(reserving)
     }
 
     pub fn reservations(
@@ -114,25 +131,9 @@ impl Worker {
         exclude: Option<InstanceId>,
     ) -> Result<Reservations> {
         let mut resources = Reservations::default();
-        for instance in instances {
-            if Some(instance.id) == exclude || matches!(instance.observed, ObservedState::Removed) {
-                continue;
-            }
-
-            if !self.holds_reservation(instance)? {
-                continue;
-            }
-
+        for instance in self.reserving(instances, exclude)? {
             let path = self.root.instance(instance.id).private_disk();
-            let allocated = match fs::symlink_metadata(path).ignore_not_found()? {
-                Some(metadata) if metadata.is_file() => metadata.blocks().saturating_mul(512),
-                Some(_) => {
-                    return Err(Error::internal(
-                        "instance writable backing is not a regular file",
-                    ));
-                }
-                None => 0,
-            };
+            let allocated = allocated_bytes(&[path])?;
             resources += Reservations {
                 memory_mib: reserved_memory_mib(&instance.spec)?,
                 disk_bytes: mib(u64::from(instance.spec.resources.writable_mib))
@@ -142,23 +143,19 @@ impl Worker {
         Ok(resources)
     }
 
-    pub fn reserved_cpus(&self, all: &[Instance], exclude: Option<InstanceId>) -> Result<u64> {
+    pub(crate) fn reserved_cpus(
+        &self,
+        all: &[Instance],
+        exclude: Option<InstanceId>,
+    ) -> Result<u64> {
         let mut cpus = 0u64;
-        for instance in all {
-            if Some(instance.id) == exclude || instance.observed == ObservedState::Removed {
-                continue;
-            }
-
-            if !self.holds_reservation(instance)? {
-                continue;
-            }
-
+        for instance in self.reserving(all, exclude)? {
             cpus = cpus.saturating_add(u64::from(instance.spec.resources.vcpus));
         }
         Ok(cpus)
     }
 
-    pub fn admit_cpus(
+    pub(crate) fn admit_cpus(
         &self,
         resources: &Resources,
         all: &[Instance],
@@ -188,7 +185,7 @@ impl Worker {
         )
     }
 
-    pub fn admit_management(
+    pub(crate) fn admit_management(
         &self,
         spec: &InstanceSpec,
         all: &[Instance],
@@ -197,15 +194,16 @@ impl Worker {
         self.admit_resources(spec, self.reservations(all, None)?, temporary_mib)
     }
 
-    pub fn instance_terminated(&self, instance: &Instance) -> Result<bool> {
-        Ok(self.journal.get(instance.attempt)?.is_some_and(|record| {
-            record.instance == instance.id
-                && record.attempt == instance.attempt
-                && record.cleanup != CleanupState::Pending
-        }))
+    pub(crate) fn instance_terminated(&self, instance: &Instance) -> Result<bool> {
+        Ok(self
+            .journal
+            .get_attempt(instance.attempt)?
+            .is_some_and(|record| {
+                record.instance == instance.id && record.cleanup != CleanupState::Pending
+            }))
     }
 
-    pub fn admit_resources(
+    pub(crate) fn admit_resources(
         &self,
         spec: &InstanceSpec,
         reserved: Reservations,
@@ -222,7 +220,12 @@ impl Worker {
         )
     }
 
-    pub fn admit_capacity(&self, needed: u64, reserved: Reservations, disk_mib: u64) -> Result<()> {
+    pub(crate) fn admit_capacity(
+        &self,
+        needed: u64,
+        reserved: Reservations,
+        disk_mib: u64,
+    ) -> Result<()> {
         let held = self
             .held(reserved)
             .ok_or_else(|| Error::from(PendingReason::ReservationsUnavailable))?;

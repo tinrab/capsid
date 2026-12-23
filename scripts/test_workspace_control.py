@@ -1,53 +1,46 @@
 #!/usr/bin/env python3
-"""Qualify CLI-driven storage materialization and deletion with a real storage VM."""
+"""Check a workspace's life on one worker through the CLI: accepted requests that
+wait for storage, their replays, and the files and volume behind them.
+
+Mounts in client sandboxes are `test_workspace_workflow.py`'s.
+"""
 
 import json
-import shutil
 import uuid
 
 from acceptance_arguments import WORKSPACE_IMAGE, suite_parser
 from acceptance_process import process
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
-from guest_images import digest
 from node_observer import NodeObserver
+
+# The service starts only once `/state/serve` exists, so that a request can be
+# seen while it waits. The file stays through a restart of the sandbox.
+STORAGE = (
+    "until test -e /state/serve; do /bin/busybox sleep 0.1; done; "
+    "exec /bin/capsid-workspace serve /storage /bin/sftp-server"
+)
+
+
+def pending(record):
+    """A workspace without its message about what it waits for, which may change
+    while the rest stays."""
+    message = record["blocked"]
+    assert isinstance(message, str) and 0 < len(message.encode()) <= 1024, record
+    return {key: value for key, value in record.items() if key != "blocked"}
 
 
 def main():
-    parser = suite_parser(
-        __doc__,
-        "capsid",
-        "assets",
-        workspace_image=WORKSPACE_IMAGE,
-    )
-    args = parser.parse_args()
-    assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
-    with suite(
-        args,
-        "capsid-ws-control-",
-        scope="controller/CLI storage RPCs on one local worker; client mounts and remote worker routing remain separate",
-        workspace_image_sha256=digest(args.workspace_image),
-    ) as report:
-        root = report.root
+    args = suite_parser(
+        __doc__, "capsid", "assets", workspace_image=WORKSPACE_IMAGE
+    ).parse_args()
+    with suite(args, free_disk_gib=23) as report:
+        root = report.state()
         session = CliSession(args.capsid, root, report.directory, args.assets)
         observer = NodeObserver(session)
-
-        @report.defer
-        def stop_processes():
-            identities = observer.stop()
-            report["process_identities"] = identities
-            report["live_processes"] = [
-                identity for identity in identities if process(identity)
-            ]
-            assert not report["live_processes"], report["live_processes"]
-
+        report.defer(observer.close)
         report.defer(session.stop_daemon)
-
-        @report.defer
-        def stop_instances():
-            if session.daemon is not None and session.daemon.poll() is None:
-                for instance in session.json("ps"):
-                    session.command("stop", instance["id"])
+        report.defer(session.remove_everything)
 
         def workspace(target):
             return session.json("workspace", "inspect", target)["workspace"]
@@ -62,106 +55,118 @@ def main():
                 timeout=20,
             )
 
+        def running_vm(instance):
+            path = root / "attempts" / instance["attempt"] / "status.json"
+            return json.loads(path.read_bytes())["runtime"]["process"]
+
         session.start()
         session.import_image(args.workspace_image, "workspace")
-        session.command(
-            "volume", "create", "data", "--size", "128MiB", "--filesystem", "ext4_quota"
+        quota = ("--filesystem", "ext4_quota")
+        session.execute(
+            *("volume", "create", "small", "--size", "32MiB", *quota), expected=FAILURE
+        )
+        assert session.json("volume", "ls") == []
+        volume = session.json("volume", "create", "data", "--size", "128MiB", *quota)
+        report.check(
+            "a quota volume too small for its metadata is refused",
+            volume["spec"]["filesystem"] == "ext4_quota",
         )
         session.command(
-            "run",
-            "-d",
-            "--name",
-            "storage",
-            "workspace",
-            "--memory-mib",
-            512,
-            "--mount",
-            "volume=data,target=/storage",
-            "--",
-            "/bin/capsid-workspace",
-            "serve",
-            "/storage",
-            "/bin/sftp-server",
+            *("run", "-d", "--name", "storage", "--memory-mib", 512),
+            *("--mount", "volume=data,target=/storage"),
+            *("workspace", "--", "/bin/sh", "-c", STORAGE),
         )
         storage = session.inspect("storage")
-        status_path = root / "attempts" / storage["attempt"] / "status.json"
-        original = json.loads(status_path.read_bytes())["runtime"]["process"]
+        original = running_vm(storage)
         request = str(uuid.uuid4())
-        command = (
-            "workspace",
-            "create",
-            "result",
-            "--storage",
-            "storage",
-            "--request-id",
-            request,
+        create = (
+            *("workspace", "create", "result", "--storage", "storage"),
+            *("--request-id", request),
         )
-        accepted = session.json(*command)
-        ready = wait_workspace(accepted["id"], "ready")
-        assert ready["id"] == accepted["id"] and ready["blocked"] is None
-        path = f"/storage/workspaces/{ready['id']}/data"
-        assert session.command(
-            "exec", "storage", "--", "/bin/busybox", "stat", "-c", "%u", path
-        ).strip() == str(ready["uid"])
-        session.command(
-            "exec", "storage", "--", "/bin/sh", "-c", f"echo retained > {path}/result"
-        )
+        accepted = session.json(*create)
+        assert accepted["state"] == {"kind": "creating"}, accepted
+        assert accepted["storage"] == storage["id"], accepted
+        assert accepted["volume"] == volume["id"], accepted
+        assert pending(session.json(*create)) == pending(accepted)
+        inspection = session.json("workspace", "inspect", "result")
+        assert inspection["attachments"] == [], inspection
         report.check(
-            "CLI creation becomes ready only after matching storage materialization"
+            "a workspace whose storage doesn't answer is reported as creating",
+            pending(inspection["workspace"]) == pending(accepted),
         )
         session.crash_daemon()
         session.start()
-        replay = session.json(*command)
-        assert replay == ready
-        assert (
-            process(original)
-            and json.loads(status_path.read_bytes())["runtime"]["process"] == original
+        assert pending(session.json(*create)) == pending(accepted)
+        report.check(
+            "a creation that waits survives a crash of the controller",
+            process(original) and running_vm(storage) == original,
         )
-        assert (
-            session.command("exec", "storage", "--", "cat", f"{path}/result")
-            == "retained\n"
+
+        session.command("exec", "storage", "--", "touch", "/state/serve")
+        ready = wait_workspace(accepted["id"], "ready")
+        assert ready["blocked"] is None, ready
+        path = f"/storage/workspaces/{ready['id']}/data"
+        owner = session.command(
+            "exec", "storage", "--", "/bin/busybox", "stat", "-c", "%u", path
         )
         report.check(
-            "controller crash preserves the storage VM, materialized identity, and original receipt"
+            "a workspace is ready once its directory exists under its own user ID",
+            owner.strip() == str(ready["uid"]),
         )
+        session.command(
+            "exec", "storage", "--", "/bin/sh", "-c", f"echo retained > {path}/result"
+        )
+        session.crash_daemon()
+        session.start()
+        assert session.json(*create) == ready
+        assert process(original) and running_vm(storage) == original
+        report.check(
+            "a crash of the controller keeps the storage VM, its files, and the creation's receipt",
+            session.command("exec", "storage", "--", "cat", f"{path}/result")
+            == "retained\n",
+        )
+
         session.command("stop", "storage")
         session.wait(lambda: not process(original), timeout=15)
-        session.execute("rm", "storage", expected=FAILURE)
-        session.execute("volume", "rm", "data", expected=FAILURE)
         deletion = str(uuid.uuid4())
-        removing = session.json(
-            "workspace", "rm", ready["id"], "--request-id", deletion
-        )
-        assert removing["state"] == {"kind": "deleting", "request": deletion}
-        assert workspace(ready["id"])["state"]["kind"] == "deleting"
+        remove = ("workspace", "rm", ready["id"], "--request-id", deletion)
+        removing = session.json(*remove)
+        assert removing["state"] == {"kind": "deleting", "request_id": deletion}
+        assert pending(session.json(*remove)) == pending(removing)
+        assert session.json(*create)["id"] == ready["id"]
+        assert session.json("volume", "inspect", "data")["workspaces"] == [ready["id"]]
+        session.execute("rm", "storage", expected=FAILURE)
+        session.execute("volume", "rm", "--yes", "data", expected=FAILURE)
         report.check(
-            "stopped storage leaves deletion pending and keeps the backing volume protected"
+            "a deletion waits for stopped storage, whose sandbox and volume can't be removed meanwhile",
+            workspace(ready["id"])["state"]["kind"] == "deleting",
         )
+
         session.command("start", "storage")
         removed = wait_workspace(ready["id"], "removed")
         replacement = session.inspect("storage")
         assert replacement["attempt"] != storage["attempt"]
-        assert removed["state"] == {"kind": "removed", "request": deletion}
+        assert removed["state"] == {"kind": "removed", "request_id": deletion}
         session.command("exec", "storage", "--", "/bin/sh", "-c", f"test ! -e {path}")
-        assert session.json(*command) == removed
         report.check(
-            "replacement storage execution resumes deletion without resurrecting the old creation"
+            "restarted storage finishes the deletion, and a replayed creation doesn't undo it",
+            session.json(*create) == removed,
         )
         second = session.json("workspace", "create", "result", "--storage", "storage")
         second = wait_workspace(second["id"], "ready")
-        assert second["id"] != ready["id"] and second["uid"] > ready["uid"]
+        assert second["id"] != ready["id"]
+        report.check(
+            "a workspace that reuses a name gets a user ID of its own",
+            second["uid"] > ready["uid"],
+        )
         session.command("workspace", "rm", second["id"])
         wait_workspace(second["id"], "removed")
-        replacement_process = json.loads(
-            (root / "attempts" / replacement["attempt"] / "status.json").read_bytes()
-        )["runtime"]["process"]
+        restarted = running_vm(replacement)
         session.command("stop", "storage")
-        session.wait(lambda: not process(replacement_process), timeout=15)
+        session.wait(lambda: not process(restarted), timeout=15)
         session.command("rm", "storage")
-        session.command("volume", "rm", "data")
-        report.check(
-            "explicit deletion releases storage references; name reuse preserves UID lineage"
-        )
+        session.command("volume", "rm", "--yes", "data")
+        report.check("storage without workspaces can be removed with its volume")
         report.succeed()
 
 

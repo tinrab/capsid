@@ -28,18 +28,15 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess
 
-from acceptance_arguments import PYTHON_LAYOUT, suite_parser
-from acceptance_suite import REPO, suite
-from cli_session import CliSession
-from cluster_fixture import Cluster, free_endpoint
+from acceptance_arguments import PYTHON_LAYOUT, S3_CLIENTS, suite_parser
+from acceptance_suite import suite
+from cli_session import FAILURE, CliSession
+from cluster_fixture import Cluster, Controllers
 from host_prerequisites import runsc
+from repository import REPO
 
 MIB = 1024 * 1024
-
-# boto3, and Litestream in `bin/`.
-S3_CLIENTS = REPO / "fixtures/s3-clients"
 
 # A sandbox reaches the guest API here; the S3 form is at its root.
 ENDPOINT = "http://127.0.0.1:7377"
@@ -205,25 +202,11 @@ def digest(data):
 
 def raw(session, *argv, input=None, expected=0):
     """A command whose input or output is bytes rather than text."""
-    result = subprocess.run(
-        [str(session.capsid), "--socket", str(session.socket_path), *map(str, argv)],
-        input=input,
-        capture_output=True,
-        timeout=300,
-        check=False,
-        env=session.environment,
-    )
-    if expected is not None and result.returncode != expected:
-        raise AssertionError(
-            f"capsid {' '.join(map(str, argv))} exited {result.returncode}: {result.stderr!r}"
-        )
-    return result
+    return session.execute(*argv, input=input, expected=expected, text=False)
 
 
 def fails(session, *argv, input=None):
-    result = session.execute(*argv, expected=None, timeout=300, input=input)
-    assert result.returncode != 0, f"capsid {' '.join(map(str, argv))} succeeded"
-    return result.stderr
+    return session.execute(*argv, expected=FAILURE, input=input).stderr
 
 
 def blob(node, project, data):
@@ -246,6 +229,7 @@ def objects_and_cli(report, session, root):
     put = session.wait(
         lambda: session.json(
             "bucket",
+            "object",
             "put",
             "reports",
             "data/small",
@@ -266,7 +250,9 @@ def objects_and_cli(report, session, root):
     )
     stored = blob(session, project, small)
     inode = stored.stat().st_ino
-    again = session.json("bucket", "put", "reports", "data/again", root / "small")
+    again = session.json(
+        "bucket", "object", "put", "reports", "data/again", root / "small"
+    )
     report.check(
         "a put of bytes a worker holds sends nothing again",
         again["digest"] == put["digest"] and stored.stat().st_ino == inode,
@@ -274,22 +260,44 @@ def objects_and_cli(report, session, root):
 
     big = os.urandom(20 * MIB)
     written = raw(
-        session, "--json", "bucket", "put", "reports", "data/big", "-", input=big
+        session,
+        "--json",
+        "bucket",
+        "object",
+        "put",
+        "reports",
+        "data/big",
+        "-",
+        input=big,
     )
     report.check(
         "a put from standard input takes 20 MiB in pieces",
         json.loads(written.stdout)["digest"] == f"sha256:{digest(big)}",
     )
 
-    session.command(
-        "bucket", "get", "reports", "data/big", root / "big.out", timeout=120
-    )
-    whole = raw(session, "bucket", "get", "reports", "data/small", "-").stdout
+    session.command("bucket", "object", "get", "reports", "data/big", root / "big.out")
+    whole = raw(session, "bucket", "object", "get", "reports", "data/small", "-").stdout
     ranged = raw(
-        session, "bucket", "get", "reports", "data/big", "-", "--range", "bytes=100-199"
+        session,
+        "bucket",
+        "object",
+        "get",
+        "reports",
+        "data/big",
+        "-",
+        "--range",
+        "bytes=100-199",
     ).stdout
     suffix = raw(
-        session, "bucket", "get", "reports", "data/big", "-", "--range", "bytes=-10"
+        session,
+        "bucket",
+        "object",
+        "get",
+        "reports",
+        "data/big",
+        "-",
+        "--range",
+        "bytes=-10",
     ).stdout
     report.check(
         "an object reads back whole, into a file, and by range",
@@ -299,26 +307,35 @@ def objects_and_cli(report, session, root):
         and suffix == big[-10:],
     )
 
-    head = session.json("bucket", "head", "reports", "data/small")
+    head = session.json("bucket", "object", "inspect", "reports", "data/small")
     report.check(
         "head shows the content type and metadata",
         head["content_type"] == "application/x-test"
         and head["metadata"] == {"run": "7"},
     )
 
-    copied = session.json("bucket", "cp", "reports", "data/small", "data/copy")
+    copied = session.json(
+        "bucket", "object", "cp", "reports", "data/small", "data/copy"
+    )
     report.check("a copy names the same blob", copied["digest"] == put["digest"])
 
     etag = f'"{digest(small)}"'
     exists = fails(
-        session, "bucket", "put", "reports", "data/small", root / "small", "--if-absent"
+        session,
+        "bucket",
+        "object",
+        "put",
+        "reports",
+        "data/small",
+        root / "small",
+        "--if-absent",
     )
     replaced = session.json(
-        "bucket", "put", "reports", "data/small", "-", "--if-match", etag,
+        "bucket", "object", "put", "reports", "data/small", "-", "--if-match", etag,
         input="replaced",
     )  # fmt: skip
     stale = fails(
-        session, "bucket", "put", "reports", "data/small", root / "small",
+        session, "bucket", "object", "put", "reports", "data/small", root / "small",
         "--if-match", etag,
     )  # fmt: skip
     report.check(
@@ -332,26 +349,29 @@ def objects_and_cli(report, session, root):
     refused = fails(
         session,
         "bucket",
-        "delete",
+        "object",
+        "rm",
         "reports",
         "data/copy",
         "--if-match",
         wrong,
     )
-    session.command("bucket", "delete", "reports", "data/copy", "--if-match", etag)
-    missing = fails(session, "bucket", "head", "reports", "data/copy")
+    session.command(
+        "bucket", "object", "rm", "reports", "data/copy", "--if-match", etag
+    )
+    missing = fails(session, "bucket", "object", "inspect", "reports", "data/copy")
     report.check(
         "a delete holds its condition, and a deleted object is gone",
         "If-Match" in refused and "not found" in missing.lower(),
     )
 
     for key in ("logs/1", "logs/2", "logs/3", "logs/sub/a", "logs/sub/b", "top"):
-        session.command("bucket", "put", "reports", key, "-", input=key)
+        session.command("bucket", "object", "put", "reports", key, "-", input=key)
     grouped = session.json(
-        "bucket", "objects", "reports", "--prefix", "logs/", "--delimiter", "/"
+        "bucket", "object", "ls", "reports", "--prefix", "logs/", "--delimiter", "/"
     )
     first = session.json(
-        "bucket", "objects", "reports", "--prefix", "logs/", "--limit", "2"
+        "bucket", "object", "ls", "reports", "--prefix", "logs/", "--limit", "2"
     )
     report.check(
         "a listing groups keys by a delimiter and stops at its limit",
@@ -362,7 +382,7 @@ def objects_and_cli(report, session, root):
     )
 
     session.command(
-        "profile", "set", "small-plan", "--buckets", "1", "--bucket-size", "2MiB",
+        "profile", "put", "small-plan", "--buckets", "1", "--bucket-size", "2MiB",
         "--ceiling", "object_mib=1",
     )  # fmt: skip
     session.command("project", "create", "beta", "--profile", "small-plan")
@@ -370,15 +390,25 @@ def objects_and_cli(report, session, root):
     session.command(*beta, "bucket", "create", "limited")
     count = fails(session, *beta, "bucket", "create", "second")
     (root / "two").write_bytes(os.urandom(2 * MIB))
-    ceiling = fails(session, *beta, "bucket", "put", "limited", "two", root / "two")
-    session.command(
-        *beta, "bucket", "put", "limited", "one", "-", input="x" * (MIB - 1)
+    ceiling = fails(
+        session, *beta, "bucket", "object", "put", "limited", "two", root / "two"
     )
     session.command(
-        *beta, "bucket", "put", "limited", "other", "-", input="y" * (MIB - 1)
+        *beta, "bucket", "object", "put", "limited", "one", "-", input="x" * (MIB - 1)
+    )
+    session.command(
+        *beta, "bucket", "object", "put", "limited", "other", "-", input="y" * (MIB - 1)
     )
     quota = fails(
-        session, *beta, "bucket", "put", "limited", "third", "-", input="z" * (MIB - 1)
+        session,
+        *beta,
+        "bucket",
+        "object",
+        "put",
+        "limited",
+        "third",
+        "-",
+        input="z" * (MIB - 1),
     )
     report.check(
         "the bucket count, the object ceiling, and the stored size are bounded",
@@ -388,16 +418,13 @@ def objects_and_cli(report, session, root):
 
 
 def python_and_packages(session, root, args):
-    """The gVisor Python image and the dataset of boto3 and the SDK."""
-    session.command(
-        "image", "import", "--runtime", "gvisor", args.python_layout.resolve(),
-        "--name", "python", timeout=600,
-    )  # fmt: skip
+    """The gVisor Python image, and the dataset of boto3, Litestream, and the SDK."""
+    session.import_image(args.python_layout, "python", runtime="gvisor")  # fmt: skip
     packages = root / "packages"
     shutil.copytree(S3_CLIENTS, packages, symlinks=True)
     shutil.copytree(REPO / "sdk/python/capsid", packages / "capsid")
     session.command("dataset", "create", "packages")
-    session.command("dataset", "put", "packages", packages, timeout=300)
+    session.command("dataset", "put", "packages", packages)
 
 
 def sandboxes(report, session, root, args):
@@ -409,12 +436,12 @@ def sandboxes(report, session, root, args):
             "run", "--rm", "--runtime", "gvisor", "--memory-mib", "512",
             "--writable-mib", "256", "--dataset", "packages=/packages",
             "--env", "PYTHONPATH=/packages", *binding, "python", "--",
-            "python3", "-c", script, expected=expected, timeout=300,
+            "python3", "-c", script, expected=expected,
         )  # fmt: skip
 
     written = json.loads(python(WRITER, "--bucket", "reports").stdout)
     read = json.loads(python(READER, "--bucket", "reports:read").stdout)
-    head = session.json("bucket", "head", "reports", "sandbox/note.txt")
+    head = session.json("bucket", "object", "inspect", "reports", "sandbox/note.txt")
     report.check(
         "a sandbox writes through the SDK and another reads through a read binding",
         written["buckets"] == ["reports"]
@@ -423,7 +450,7 @@ def sandboxes(report, session, root, args):
     )
 
     tools = json.loads(python(BOTO3, "--bucket", "reports").stdout)
-    big = raw(session, "bucket", "get", "reports", "s3/big.bin", "-").stdout
+    big = raw(session, "bucket", "object", "get", "reports", "s3/big.bin", "-").stdout
     report.check(
         "boto3 uploads in parts, reads ranges, lists, copies, and deletes",
         big == bytes(range(256)) * (20 * 4096)
@@ -447,32 +474,26 @@ def sandboxes(report, session, root, args):
         "run", "-d", "--name", "holder", "--runtime", "gvisor", "--memory-mib", "256",
         "--bucket", "held", "python", "--", "sleep", "600",
     )  # fmt: skip
-    bound = fails(session, "bucket", "rm", "held")
-    session.command("stop", "holder", timeout=120)
-    session.command("rm", "holder", timeout=120)
-    session.command("bucket", "rm", "held")
+    bound = fails(session, "bucket", "rm", "held", "--yes")
+    session.command("stop", "holder")
+    session.command("rm", "holder")
+    session.command("bucket", "rm", "held", "--yes")
     report.check(
         "a bucket that a retained sandbox binds is not removed",
-        "binds" in bound or "bound" in bound,
+        "still used by instances holder" in bound,
     )
 
 
 def single(args):
-    with suite(args, "capsid-bk-", requires=runsc) as report:
+    with suite(args, requires=runsc) as report:
         root = report.root
-        (root / "state").mkdir(mode=0o700)
-        session = CliSession(
-            args.capsid.resolve(),
-            root / "state",
-            report.directory,
-            args.assets.resolve(),
-        )
+        session = CliSession(args.capsid, report.state(), report.directory, args.assets)
         report.defer(session.stop_daemon)
         session.start()
         objects_and_cli(report, session, root)
         sandboxes(report, session, root, args)
 
-        session.command("project", "rm", "beta", "--purge", "--wait", timeout=120)
+        session.command("project", "rm", "beta", "--purge", "--yes")
         report.check(
             "a project purge removes its buckets",
             all(bucket["name"] != "limited" for bucket in session.json("bucket", "ls")),
@@ -481,96 +502,29 @@ def single(args):
 
 
 def cluster(args):
-    with suite(args, "capsid-bkc-", requires=runsc) as report:
-        root = report.root
-        seal = root / "seal.key"
-        subprocess.run(
-            [args.capsid, "keyring", "keygen", "--output", seal],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+    with suite(args, requires=runsc) as report:
         # Each controller keeps its own worker, without an ingress, through
         # which its API reaches the workers that hold blobs.
-        controllers = []
-        for index in range(3):
-            state = root / f"c{index}"
-            state.mkdir(mode=0o700)
-            logs = args.report_dir / f"c{index}"
-            logs.mkdir(mode=0o700)
-            controller = CliSession(
-                args.capsid,
-                state,
-                logs,
-                args.assets,
-                daemon_args=(("--seal-file", seal) if index == 0 else ()),
-            )
-            controller.address = free_endpoint()
-            controller.api = free_endpoint()
-            controllers.append(controller)
-            report.defer(controller.stop_daemon)
-        first = controllers[0]
-        first.start()
-        first.command(
-            "cluster", "init", "--endpoint", first.address, "--api-listen", first.api
-        )
-        for controller in controllers[1:]:
-            enrollment = root / f"{controller.root.name}.json"
-            first.command(
-                "cluster", "token", "--role", "controller", "--output", enrollment
-            )
-            joined = subprocess.run(
-                [
-                    controller.capsid, "node", "join-controller",
-                    "--state-dir", controller.root,
-                    "--enrollment-file", enrollment,
-                    "--address", controller.address,
-                    "--api-listen", controller.api,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=30,
-                env=controller.environment,
-            )  # fmt: skip
-            if joined.returncode != 0:
-                raise RuntimeError(f"join-controller failed: {joined.stderr}")
-            controller.start()
-
-        def running(controller):
-            return controller.daemon is not None and controller.daemon.poll() is None
-
-        def leader():
-            def find():
-                for controller in controllers:
-                    if not running(controller):
-                        continue
-                    status = controller.execute(
-                        "--json", "cluster", "controllers", expected=None
-                    )
-                    if (
-                        status.returncode == 0
-                        and json.loads(status.stdout)["role"] == "leader"
-                    ):
-                        return controller
-                return None
-
-            return first.wait(find, 120, description="a leader", daemon=False)
-
-        first.wait(
-            lambda: len(first.json("cluster", "controllers")["voters"]) == 3, 120
-        )
+        controllers = Controllers(report, args.capsid, args.assets, seal=True)
+        first = controllers.up()
         cluster = Cluster(report, first, 4, cpus=None)
-        for index in range(4):
-            cluster.join(index)
         # The last worker runs the sandbox of the multipart upload.
-        for index in range(4):
-            cluster.start(index, ["pool=s3"] if index == 3 else ())
+        cluster.up([{}, {}, {}, {"labels": ["pool=s3"]}])
 
-        current = leader()
+        current = controllers.leader()
         current.command("bucket", "create", "shared")
         project = current.json("bucket", "inspect", "shared")["bucket"]["project"]
         data = os.urandom(3 * MIB)
-        raw(current, "bucket", "put", "shared", "one", "-", input=data)
+
+        def written():
+            result = raw(
+                current, "bucket", "object", "put", "shared", "one", "-",
+                input=data, expected=None,
+            )  # fmt: skip
+            return result.returncode == 0
+
+        # The leader gets its routes to workers that just joined a moment later.
+        current.wait(written, 30, description="a write once the workers have routes")
         # The controllers' own workers hold blobs too: other hosts reach them
         # through their controller's address.
         nodes = [*controllers, *cluster.workers]
@@ -589,11 +543,11 @@ def cluster(args):
         )
         report.check("a write lands on three workers", len(holders) == 3)
 
-        follower = next(c for c in controllers if c is not current)
-        read = raw(follower, "bucket", "get", "shared", "one", "-").stdout
+        follower = controllers.followers()[0]
+        read = raw(follower, "bucket", "object", "get", "shared", "one", "-").stdout
         report.check("a follower reads an object put through the leader", read == data)
 
-        python_and_packages(current, root, args)
+        python_and_packages(current, report.root, args)
         current.command(
             "run", "-d", "--name", "uploader", "--runtime", "gvisor",
             "--label", "pool=s3", "--memory-mib", "512", "--writable-mib", "256",
@@ -603,44 +557,42 @@ def cluster(args):
 
         def uploader(session, script, *argv):
             output = session.command(
-                "exec", "uploader", "--", "python3", "-c", script, *argv, timeout=300
+                "exec", "uploader", "--", "python3", "-c", script, *argv
             )
             return json.loads(output.strip().splitlines()[-1])
 
         started = uploader(current, MULTIPART_START)
         current.stop_daemon()
-        successor = leader()
+        successor = controllers.leader()
         finished = uploader(
             successor, MULTIPART_FINISH, started["upload"], started["etag"]
         )
-        read = raw(successor, "bucket", "get", "shared", "multi", "-").stdout
+        read = raw(successor, "bucket", "object", "get", "shared", "multi", "-").stdout
         report.check(
             "a multipart upload started before a leader change completes after it",
             finished == {"done": True} and read == MULTIPART,
         )
-        read = raw(successor, "bucket", "get", "shared", "one", "-").stdout
+        read = raw(successor, "bucket", "object", "get", "shared", "one", "-").stdout
         report.check(
             "a new leader reads the object after the old one stops", read == data
         )
 
-        # The old leader's worker stopped with it; at least one of the three
-        # holders is gone once a worker that holds the object is killed too.
-        killed = [w for w in cluster.workers if w in holders]
+        # The old leader's worker stopped with it. Of the holders that still run,
+        # one has to live, since nothing else has the object yet.
+        running = [holder for holder in holders if holder.running]
+        killed = [w for w in cluster.workers if w in running]
+        if len(killed) == len(running):
+            killed.pop()
         for worker in killed:
             cluster.kill(cluster.workers.index(worker))
         report.check("a holder is lost", bool(killed) or current in holders)
-        read = raw(successor, "bucket", "get", "shared", "one", "-").stdout
+        read = raw(successor, "bucket", "object", "get", "shared", "one", "-").stdout
         report.check(
             "an object reads after the workers that hold it are lost", read == data
         )
 
-        def alive(node):
-            if node in controllers:
-                return running(node)
-            return node.daemon is not None and node.daemon.poll() is None
-
         successor.wait(
-            lambda: len(holding(alive)) >= 3,
+            lambda: len(holding(lambda node: node.running)) >= 3,
             300,
             description="three running workers that hold the object",
         )
@@ -649,9 +601,9 @@ def cluster(args):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", python_layout=PYTHON_LAYOUT)
-    parser.add_argument("--cluster", action="store_true")
-    args = parser.parse_args()
+    args = suite_parser(
+        __doc__, "capsid", "assets", "cluster", python_layout=PYTHON_LAYOUT
+    ).parse_args()
     if args.cluster:
         cluster(args)
     else:

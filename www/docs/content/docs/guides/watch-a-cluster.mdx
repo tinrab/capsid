@@ -75,14 +75,14 @@ It speaks OTLP over HTTP with JSON, which the OpenTelemetry Collector and most l
 
 ```sh
 printf %s "$KEY" | capsid secret put otel-key
-capsid log-sink set https://otel.example/v1/logs --header x-api-key=otel-key
+capsid log-sink put https://otel.example/v1/logs --header x-api-key=otel-key
 ```
 
 `--header` takes the name of a secret, not the value.
 The secret holds the whole header, so for `authorization` it has to start with `Bearer `.
 
 The sink is for the project and for all projects below it that have none of their own.
-`capsid log-sink show` prints where logs go, and `capsid log-sink rm` stops it.
+`capsid log-sink inspect` prints where logs go, and `capsid log-sink rm` stops it.
 
 Each line becomes a record with these attributes:
 
@@ -102,7 +102,7 @@ The worker that runs an instance sends its logs.
 So the address has to be reachable from every worker, and the project's profile has to allow it:
 
 ```sh
-capsid profile set customer --destination otel.example:443
+capsid profile put customer --destination otel.example:443
 ```
 
 While the address doesn't answer, or answers 429 or 5xx, the worker tries again, up to a minute apart.
@@ -205,6 +205,6 @@ Make a new one before that.
 - **The age of your last [snapshot](/docs/guides/back-up-the-controllers).** `capsid cluster snapshot inspect` prints it.
 - **Failed requests.** Look at `capsid_api_requests_total` with a status of 500 or higher.
 - **Durables that fail over or break.** `capsid events --kind durable_shard` shows shards that changed owner and why, and `capsid_durable_resets_total` counts script objects that were reset.
-- **Ledgers that move or wait.** `capsid events --kind ledger_segment` shows each move and its reason, and `capsid ledger inspect NAME` says under `waiting` why a ledger can't move yet.
+- **Ledgers that move or wait.** `capsid events --kind ledger` shows each move and its reason beside ledgers that were created or removed, and `capsid ledger inspect NAME` says under `waiting` why a ledger can't move yet.
 
 `capsid activity` shows who changed what, and `capsid usage` who uses how much.

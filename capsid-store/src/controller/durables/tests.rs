@@ -14,8 +14,11 @@ use capsid_protocol::{ContentDigest, guest::DURABLE_KEY_VARIABLE};
 
 use crate::{
     ControllerStore,
-    controller::durables::{ClassSource, WorkerContact, durable_routes},
-    testing::{candidate, image_id, new_instance, node, store, valid_name, workers::Workers},
+    controller::durables::{ClassSource, durable_routes},
+    testing::{
+        candidate, contact, image_id, new_instance, node, silent, store, valid_name,
+        workers::Workers,
+    },
 };
 
 const IDLE_MS: u64 = 5000;
@@ -124,6 +127,7 @@ impl Fixture {
                 readiness: None,
                 sidecars: Vec::new(),
             },
+            UnixMillis::now(),
         )?;
         Ok(())
     }
@@ -131,26 +135,6 @@ impl Fixture {
 
 fn other_node() -> NodeId {
     NodeId::from_uuid(uuid::Uuid::from_u128(2))
-}
-
-fn silent(node: NodeId) -> WorkerContact {
-    WorkerContact {
-        node,
-        online: false,
-        silent_ms: 3_600_000,
-        labels: Default::default(),
-        ingress: true,
-    }
-}
-
-fn online(node: NodeId) -> WorkerContact {
-    WorkerContact {
-        node,
-        online: true,
-        silent_ms: 0,
-        labels: Default::default(),
-        ingress: true,
-    }
 }
 
 #[test]
@@ -178,9 +162,11 @@ fn test_a_sandbox_starts_on_activation_and_stops_when_idle() -> Result {
     assert_eq!(stopping.durable.state, State::Stopping);
     let stopped_instance = fixture.store.find_instance(instance.id)?;
     assert_eq!(stopped_instance.desired, DesiredState::Stopped);
-    fixture
-        .store
-        .end_attempt(&stopped_instance, ObservedState::Stopped { outcome: None })?;
+    fixture.store.end_attempt(
+        &stopped_instance,
+        ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
+    )?;
     assert_eq!(
         fixture.advance(IDLE_MS + 2010)?.durable.state,
         State::Stopped
@@ -199,9 +185,12 @@ fn test_a_sandbox_starts_on_activation_and_stops_when_idle() -> Result {
 
     // An operator's stop leaves it stopped until the next request.
     let operator = fixture.store.find_instance(instance.id)?;
-    fixture
-        .store
-        .request_operation(operator.id, RequestId::new(), OperationKind::Stop)?;
+    fixture.store.request_operation(
+        operator.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert_eq!(fixture.advance(20_020)?.durable.state, State::Stopped);
     Ok(())
 }
@@ -280,6 +269,7 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
         RequestId::new(),
         Valid::create(other)?,
         Some(Fixture::source()?),
+        UnixMillis::from_ms(1),
     )?;
     assert_eq!(updated.revision, 1);
     assert_eq!(updated.spec.idle_ms(), 9000);
@@ -291,6 +281,7 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
         RequestId::new(),
         Valid::create(resized)?,
         Some(Fixture::source()?),
+        UnixMillis::from_ms(1),
     )?;
     assert_eq!(updated.revision, 2);
     let volume = Fixture::spec(serde_json::json!({
@@ -303,7 +294,8 @@ fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
                 "notes",
                 RequestId::new(),
                 Valid::create(volume)?,
-                Some(Fixture::source()?)
+                Some(Fixture::source()?),
+                UnixMillis::from_ms(1)
             )
             .is_err()
     );
@@ -318,7 +310,9 @@ fn test_a_class_is_removed_only_without_sandboxes() -> Result {
 
     // A sandbox whose run is still pending goes once the run is cancelled,
     // and gives up its key.
-    fixture.store.remove_durable("chat", "room-1")?;
+    fixture
+        .store
+        .remove_durable("chat", "room-1", UnixMillis::from_ms(1))?;
     assert_eq!(fixture.advance(10)?.durable.state, State::Removing);
     fixture
         .store
@@ -357,12 +351,18 @@ fn test_an_idle_checkpoint_resumes_the_sandbox_once_and_is_then_discarded() -> R
 
     // Plays the worker: the capture finishes and the instance stops.
     record.state = checkpoint::State::Captured;
-    fixture.store.observe_checkpoint(&record)?;
     fixture
         .store
-        .end_attempt(&instance, ObservedState::Stopped { outcome: None })?;
+        .observe_checkpoint(&record, UnixMillis::from_ms(1))?;
+    fixture.store.end_attempt(
+        &instance,
+        ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
+    )?;
     record.state = checkpoint::State::Ready;
-    fixture.store.observe_checkpoint(&record)?;
+    fixture
+        .store
+        .observe_checkpoint(&record, UnixMillis::from_ms(1))?;
     let stopped = fixture.advance(IDLE_MS + 20)?;
     assert_eq!(stopped.durable.state, State::Stopped);
     assert_eq!(stopped.durable.checkpoint, Some(id));
@@ -380,7 +380,9 @@ fn test_an_idle_checkpoint_resumes_the_sandbox_once_and_is_then_discarded() -> R
     fixture.ready(&restored)?;
     let mut record = fixture.store.find_checkpoint(id)?;
     record.state = checkpoint::State::Ready;
-    fixture.store.observe_checkpoint(&record)?;
+    fixture
+        .store
+        .observe_checkpoint(&record, UnixMillis::from_ms(1))?;
 
     // A used checkpoint is discarded while the sandbox runs on.
     let running = fixture.advance(20_010)?;
@@ -388,7 +390,9 @@ fn test_an_idle_checkpoint_resumes_the_sandbox_once_and_is_then_discarded() -> R
     let mut record = fixture.store.find_checkpoint(id)?;
     assert_eq!(record.state, checkpoint::State::Deleting);
     record.state = checkpoint::State::Deleted;
-    fixture.store.observe_checkpoint(&record)?;
+    fixture
+        .store
+        .observe_checkpoint(&record, UnixMillis::from_ms(1))?;
     let settled = fixture.advance(20_020)?;
     assert_eq!(settled.durable.checkpoint, None);
     assert_eq!(settled.durable.checkpoint_error, None);
@@ -409,7 +413,9 @@ fn moved(
         node: Some(to),
         force: false,
     };
-    let record = fixture.store.create_relocation(id, &request, None)?;
+    let record = fixture
+        .store
+        .move_instance(id, &request, UnixMillis::now())?;
     if wake {
         fixture.store.sleep_instance(
             id,
@@ -422,7 +428,7 @@ fn moved(
     let instance = fixture.store.find_instance(id)?;
     let checkpoint = fixture
         .store
-        .resumable_checkpoint(&instance)?
+        .get_resumable_checkpoint(&instance)?
         .ok_or("nothing to resume from")?;
     let next = Relocation {
         node: Some(to),
@@ -432,17 +438,24 @@ fn moved(
         ..record.clone()
     };
     assert!(fixture.store.advance_relocation(&record, &next)?);
-    let next = fixture.store.copy_for_relocation(&next)?;
+    let next = fixture
+        .store
+        .copy_for_relocation(&next, UnixMillis::now())?;
     Workers::run_copies(&mut fixture.store, to)?;
     // Nothing happens to the durable on the way.
     let before = fixture.store.inspect_durable("chat", "room-1")?.durable;
     assert_eq!(fixture.advance(MOVING_MS)?.durable.state, before.state);
     let next = fixture
         .store
-        .hand_over_relocation(&next, &[candidate(to)])?;
+        .hand_over_relocation(&next, &[candidate(to)], UnixMillis::now())?;
     if wake {
         workers.run(&mut fixture.store, to)?;
-        assert!(fixture.store.land_relocation(&next)?.is_some());
+        assert!(
+            fixture
+                .store
+                .land_relocation(&next, UnixMillis::now())?
+                .is_some()
+        );
     }
     Ok(to)
 }
@@ -535,16 +548,13 @@ fn test_a_sandbox_with_storage_starts_elsewhere_when_its_worker_is_gone() -> Res
     assert_eq!(fixture.advance(10)?.durable.generation, 1);
 
     // The worker's routes seat the key's sandbox, in the key's shard.
-    let (_, _, seats) = durable_routes(&fixture.store.connection, node())?;
+    let seats = durable_routes(&fixture.store.connection, node())?.seats;
     assert_eq!(seats.len(), 1);
     assert_eq!(seats[0].instance, instance.id);
     assert_eq!(seats[0].shard, Some(durable::shard_of("room-1", 4)));
 
     // A worker out of contact for less than its lease keeps the sandbox.
-    let briefly = WorkerContact {
-        silent_ms: 1000,
-        ..silent(node())
-    };
+    let briefly = silent(node(), 1000);
     fixture.store.advance_durables(
         UnixMillis::from_ms(20),
         &[candidate(other_node())],
@@ -562,7 +572,7 @@ fn test_a_sandbox_with_storage_starts_elsewhere_when_its_worker_is_gone() -> Res
     fixture.store.advance_durables(
         UnixMillis::from_ms(30),
         &[candidate(other_node())],
-        &[silent(node())],
+        &[silent(node(), 3_600_000)],
     )?;
     let old = fixture.store.find_instance(instance.id)?;
     assert!(
@@ -580,7 +590,7 @@ fn test_a_sandbox_with_storage_starts_elsewhere_when_its_worker_is_gone() -> Res
     assert_eq!(current.worker, other_node());
     assert_eq!(moved.durable.generation, 2);
     assert_eq!(moved.durable.state, State::Starting);
-    let (_, _, seats) = durable_routes(&fixture.store.connection, node())?;
+    let seats = durable_routes(&fixture.store.connection, node())?.seats;
     assert_eq!(seats, [] as [Seat; 0]);
 
     // The old instance stops when its worker is back, and is then removed.
@@ -590,15 +600,19 @@ fn test_a_sandbox_with_storage_starts_elsewhere_when_its_worker_is_gone() -> Res
         old.id,
         old.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     fixture.advance(50)?;
     assert_eq!(
         fixture.store.find_instance(old.id)?.desired,
         DesiredState::Absent
     );
-    fixture
-        .store
-        .observe_instance(old.id, old.attempt, ObservedState::Removed)?;
+    fixture.store.observe_instance(
+        old.id,
+        old.attempt,
+        ObservedState::Removed,
+        UnixMillis::now(),
+    )?;
     assert_eq!(
         fixture.advance(60)?.durable.abandoned,
         [] as [InstanceId; 0]
@@ -615,7 +629,7 @@ fn test_an_idle_sandbox_on_a_gone_worker_waits_for_its_next_request() -> Result 
     fixture.store.advance_durables(
         UnixMillis::from_ms(IDLE_MS + 10),
         &[candidate(other_node())],
-        &[silent(node())],
+        &[silent(node(), 3_600_000)],
     )?;
     let stopped = fixture.store.inspect_durable("chat", "room-1")?;
     assert_eq!(stopped.durable.state, State::Stopped);
@@ -703,9 +717,11 @@ fn test_reports_keep_a_sandbox_up_and_its_alarm_wakes_it() -> Result {
     // It stops when idle, and starts again when its alarm is due.
     fixture.advance(4000 + IDLE_MS + 10)?;
     let stopping = fixture.store.find_instance(instance.id)?;
-    fixture
-        .store
-        .end_attempt(&stopping, ObservedState::Stopped { outcome: None })?;
+    fixture.store.end_attempt(
+        &stopping,
+        ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
+    )?;
     assert_eq!(fixture.advance(20_000)?.durable.state, State::Stopped);
     let woken = fixture.advance(30_000)?;
     assert_eq!(woken.durable.state, State::Starting);
@@ -719,7 +735,9 @@ fn test_a_key_made_again_starts_past_the_generations_of_the_removed_one() -> Res
     let first = fixture.activate("room-1", 0)?;
     fixture.launch(&first)?;
     assert_eq!(fixture.advance(10)?.durable.since, 1);
-    fixture.store.remove_durable("chat", "room-1")?;
+    fixture
+        .store
+        .remove_durable("chat", "room-1", UnixMillis::from_ms(1))?;
     for now in [20, 30, 40, 50] {
         fixture
             .store
@@ -733,9 +751,12 @@ fn test_a_key_made_again_starts_past_the_generations_of_the_removed_one() -> Res
                 DesiredState::Absent => ObservedState::Removed,
                 _ => ObservedState::Stopped { outcome: None },
             };
-            fixture
-                .store
-                .observe_instance(instance.id, instance.attempt, state)?;
+            fixture.store.observe_instance(
+                instance.id,
+                instance.attempt,
+                state,
+                UnixMillis::now(),
+            )?;
         }
     }
     assert_eq!(fixture.store.list_durables("chat")?, []);
@@ -754,7 +775,7 @@ fn test_the_shards_of_a_class_with_storage_get_replicas_and_no_owner() -> Result
     let mut fixture = Fixture::with(serde_json::json!({"storage_mib": 8, "shards": 2}))?;
     let [a, b, c, d] = [1, 2, 3, 4].map(|id| NodeId::from_uuid(uuid::Uuid::from_u128(id)));
     let store = &mut fixture.store;
-    store.assign_durable_shards(UnixMillis::from_ms(10), &[a, b, c].map(online))?;
+    store.assign_durable_shards(UnixMillis::from_ms(10), &[a, b, c].map(contact))?;
     for shard in store.list_durable_shards("chat")? {
         assert_eq!(shard.owner, None);
         assert_eq!(shard.replicas, vec![a, b, c]);
@@ -771,7 +792,7 @@ fn test_the_shards_of_a_class_with_storage_get_replicas_and_no_owner() -> Result
 
     // The first replica's worker is gone: the second keeps the shard, and
     // copies it to a new worker from the replicas before.
-    let contacts = [silent(a), online(b), online(c), online(d)];
+    let contacts = [silent(a, 3_600_000), contact(b), contact(c), contact(d)];
     store.assign_durable_shards(UnixMillis::from_ms(20), &contacts)?;
     let shards = store.list_durable_shards("chat")?;
     for shard in &shards {

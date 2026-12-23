@@ -1,6 +1,6 @@
 use std::slice;
 
-use capsid_core::{files, testing::Result};
+use capsid_core::{Category, files, len_u64, testing::Result};
 use capsid_host::StateRoot;
 
 use super::*;
@@ -42,7 +42,7 @@ fn test_registry_batch_reserves_every_object_and_keeps_upload_limits() -> Result
             let bytes = format!("source-object-{index}");
             Ok(ObjectSpec {
                 digest: ContentDigest::read(bytes.as_bytes())?,
-                bytes: capsid_core::len_u64(bytes.len()),
+                bytes: len_u64(bytes.len()),
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
@@ -117,8 +117,8 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
     let directory = writer.staging()?.to_owned();
     let path = directory.join(LEASE_RECORD);
     let mut lease: CacheLease = capsid_host::read_json(&path)?;
-    if let LeaseState::Writing { deadline, .. } = &mut lease.state {
-        *deadline = UnixMillis::from_ms(0);
+    if let LeaseState::Writing { deadline_at, .. } = &mut lease.state {
+        *deadline_at = UnixMillis::from_ms(0);
     }
     {
         let guard = cache.lock()?;
@@ -127,7 +127,7 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
         assert_eq!(guard.usage()?.reserved_bytes, 4096);
         assert!(directory.exists());
         if let LeaseState::Writing { owner, .. } = &mut lease.state {
-            owner.start_ticks += 1;
+            owner.process.start_ticks += 1;
         }
         capsid_host::atomic_json(&path, &lease)?;
         guard.reap()?;
@@ -275,7 +275,7 @@ fn test_an_interrupted_copy_is_resumed_and_counted_until_it_is_old() -> Result {
     writer.finish()?;
 
     let stale = cache.root.cache().partial().join("a".repeat(64));
-    let old = SystemTime::now() - 2 * PARTIAL_RETENTION;
+    let old = SystemTime::now() - 2 * PARTIAL_GRACE;
     File::create(&stale)?.set_modified(old)?;
     cache.lock()?.reap()?;
     assert!(!stale.exists());
@@ -288,10 +288,7 @@ fn test_room_comes_from_the_images_unused_for_the_longest() -> Result {
     let root = StateRoot::new(directory.path());
     let cache = configure(&root, Some(8 * 4096))?;
     let store = |content: &[u8], age: u64| -> Result<(ContentDigest, ContentDigest)> {
-        let (digest, length) = (
-            ContentDigest::of(content),
-            capsid_core::len_u64(content.len()),
-        );
+        let (digest, length) = (ContentDigest::of(content), len_u64(content.len()));
         fs::write(root.artifact(&digest), content)?;
         let manifest = testing::manifest(digest.hex(), &digest, length, "/bin/true")?;
         let id = ContentDigest::of(&manifest);

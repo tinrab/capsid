@@ -73,19 +73,31 @@
 //   the new replicas, as an owner does, before the leader drops `previous`
 //   and sandboxes commit again. The argument above holds per object: two
 //   majorities of one replica set meet, and a new sandbox's claim sees every
-//   commit its predecessor's majority acknowledged.
+//   commit its predecessor's majority acknowledged. A whole copy sent for a
+//   commit is fenced like the commit itself.
+// - Why a sandbox's claims are numbered. A sandbox whose commit failed claims
+//   its object again at the same generation. The failed commit may sit on one
+//   replica that the claim didn't reach, and the sandbox then writes another
+//   commit of the same sequence. If both were one version, that replica would
+//   count as holding the second commit, and a later claim could take the
+//   first in its place. So a version also carries the number of its writer's
+//   claim, which each claim raises, and a claim stamps what it serves with
+//   it. An owner's worker keeps each commit itself before it sends it, so its
+//   claims need no number.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
 use capsid_error::{Error, Result};
-use capsid_model::{DurableClassId, NodeId, private_network::Fencing};
+use capsid_model::{DurableClassId, NodeId, cluster::majority, private_network::Fencing};
 use capsid_protocol::durable::Commit;
+use capsid_quorum::{ClaimAnswers, Fence, Quorum, fence};
 use serde::{Deserialize, Serialize};
 
-use crate::shard::{Applied, Fence, ObjectFile, ShardStore, Version, object_name};
+use crate::shard::{Applied, ObjectFile, ShardStore, Version, Writer, object_name};
 
 // One request from the owner's worker to a replica of one of its shards,
 // or, for a key-fenced shard, from the worker of a key's sandbox or the
@@ -103,19 +115,23 @@ pub enum Request {
     },
 
     // Apply a commit, at the shard's `generation`, to the object whose
-    // version is `base`.
+    // version is `base`; `claim` is its writer's.
     Apply {
         generation: u64,
+        claim: u64,
         base: Option<Version>,
         commit: Arc<Commit>,
     },
 
-    // Take a whole copy of an object.
+    // Take a whole copy of an object. In a key-fenced shard the object must
+    // still accept `writer`, whose commit or claim counts the copy; the
+    // keeper's copies to new replicas name none.
     Install {
         class: DurableClassId,
         shard: u16,
         generation: u64,
         name: String,
+        writer: Option<Writer>,
         copy: Arc<ObjectFile>,
     },
 
@@ -148,13 +164,13 @@ impl Request {
     }
 }
 
-// The key whose object a key's sandbox claims, at the key's generation.
+// The key whose object a key's sandbox claims, with the claim's own number.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectClaim {
     pub key: String,
 
-    pub generation: u64,
+    pub writer: Writer,
 }
 
 // What a replica's own routes say of a shard: its generation, the worker
@@ -168,9 +184,14 @@ pub(crate) struct Routed {
     pub(crate) fencing: Fencing,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
-    Claimed { objects: BTreeMap<String, Version> },
+    // The objects follow the header as JSON, since a shard may hold many.
+    Claimed {
+        #[serde(skip)]
+        objects: BTreeMap<String, Version>,
+    },
 
     Applied,
 
@@ -180,18 +201,20 @@ pub enum Reply {
 
     Installed,
 
-    Fetched { copy: Option<ObjectFile> },
+    Fetched {
+        copy: Option<ObjectFile>,
+    },
 
     // The replica accepted, or is routed at, a newer generation.
-    Refused { generation: u64 },
+    Refused {
+        generation: u64,
+    },
 
     // The replica's routes are older than the request; it may take it once
     // they catch up.
-    Stale { generation: u64 },
-}
-
-pub(crate) fn majority(replicas: usize) -> usize {
-    replicas / 2 + 1
+    Stale {
+        generation: u64,
+    },
 }
 
 // Answers a request from worker `from` for a shard that this worker keeps,
@@ -200,9 +223,9 @@ pub(crate) fn majority(replicas: usize) -> usize {
 // A shard fenced by its owner takes every request at its current generation
 // only from the owner's worker. A key-fenced shard takes commits, copies,
 // and claims of one object from any worker, since each key's sandbox writes
-// from its own; each object then refuses a writer at an older generation of
-// its key than it accepted. Only the whole-shard claim that copies the
-// shard to new replicas is the keeper's.
+// from its own; each object then refuses a writer older than one it
+// accepted. Only the whole-shard claim that copies the shard to new replicas
+// is the keeper's.
 pub(crate) fn serve(
     store: &mut ShardStore,
     routed: Routed,
@@ -219,8 +242,8 @@ pub(crate) fn serve(
         )));
     }
 
-    match store.fence(generation, routed.generation)? {
-        Fence::Accepted => {}
+    match fence(store.accepted(), routed.generation, generation) {
+        Fence::Accepted => store.accept(generation)?,
         Fence::Refused { generation } => return Ok(Reply::Refused { generation }),
         Fence::Stale { generation } => return Ok(Reply::Stale { generation }),
     }
@@ -240,8 +263,10 @@ pub(crate) fn serve(
             }
 
             let name = object_name(&object.key);
-            if let Some(newer) = store.fence_key(&name, object.generation)? {
-                return Ok(Reply::Refused { generation: newer });
+            if let Some(newer) = store.fence_key(&name, object.writer)? {
+                return Ok(Reply::Refused {
+                    generation: newer.generation,
+                });
             }
 
             Reply::Claimed {
@@ -254,6 +279,7 @@ pub(crate) fn serve(
         }
         Request::Apply {
             generation,
+            claim,
             base,
             commit,
         } => {
@@ -266,19 +292,32 @@ pub(crate) fn serve(
                 }
                 Fencing::Shard => {}
                 Fencing::Key => {
-                    let name = object_name(&commit.key);
-                    if let Some(newer) = store.fence_key(&name, commit.generation)? {
-                        return Ok(Reply::Refused { generation: newer });
+                    let writer = Version::of(commit, *claim).writer();
+                    if let Some(newer) = store.fence_key(&object_name(&commit.key), writer)? {
+                        return Ok(Reply::Refused {
+                            generation: newer.generation,
+                        });
                     }
                 }
             }
 
-            match store.apply(commit, *generation, *base, limit_bytes)? {
+            match store.apply(commit, *claim, *generation, *base, limit_bytes)? {
                 Applied::Applied => Reply::Applied,
                 Applied::Behind => Reply::Behind,
             }
         }
-        Request::Install { name, copy, .. } => {
+        Request::Install {
+            name, writer, copy, ..
+        } => {
+            if routed.fencing == Fencing::Key
+                && let Some(writer) = writer
+                && let Some(newer) = store.fence_key(name, *writer)?
+            {
+                return Ok(Reply::Refused {
+                    generation: newer.generation,
+                });
+            }
+
             store.install(name, copy, limit_bytes, routed.fencing)?;
             Reply::Installed
         }
@@ -288,15 +327,12 @@ pub(crate) fn serve(
     })
 }
 
-// What the owner's worker does next for one commit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Next {
-    Wait,
+// A whole copy of an object that `target` takes from `source`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CopyStep {
+    pub(crate) source: NodeId,
 
-    // Send the replica the object's whole file, since it is behind.
-    Copy(NodeId),
-
-    Done(Outcome),
+    pub(crate) target: NodeId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -337,6 +373,10 @@ pub(crate) struct CommitRound {
 
     pending: BTreeSet<NodeId>,
 
+    // The pending replicas that answered they are behind, until each gets a
+    // copy.
+    behind: BTreeSet<NodeId>,
+
     refused: Option<u64>,
 
     done: bool,
@@ -349,32 +389,45 @@ impl CommitRound {
             replicas: replicas.to_vec(),
             holders: BTreeSet::new(),
             pending: replicas.iter().copied().collect(),
+            behind: BTreeSet::new(),
             refused: None,
             done: false,
         }
     }
 
-    // The replicas to send the commit to, this worker's first.
+    // The replicas to send the commit to.
     pub(crate) fn targets(&self) -> Vec<NodeId> {
-        let mut targets: Vec<NodeId> = self.local.into_iter().collect();
-        targets.extend(
-            self.replicas
-                .iter()
-                .filter(|node| Some(**node) != self.local),
-        );
-        targets
+        self.replicas
+            .iter()
+            .copied()
+            .filter(|node| self.pending.contains(node))
+            .collect()
     }
 
-    // A replica that holds the commit, to copy the object from.
-    pub(crate) fn holder(&self) -> Option<NodeId> {
-        self.holders.first().copied()
+    // Where a replica that is behind copies the object from: the owner's
+    // worker, or for a key's sandbox a replica that took the commit.
+    fn source(&self) -> Option<NodeId> {
+        self.local.or_else(|| self.holders.first().copied())
     }
 
-    // Takes a replica's answer, or `None` when it could not be reached. A
-    // replica that is behind gets its copy even after the commit is durable.
-    pub(crate) fn receive(&mut self, from: NodeId, reply: Option<&Reply>) -> Next {
+    // The next replica to send a copy, even after the commit is durable. One
+    // that is behind waits here until a replica can give the copy.
+    pub(crate) fn next_copy(&mut self) -> Option<CopyStep> {
+        let source = self.source()?;
+        let target = self.behind.pop_first()?;
+        Some(CopyStep { source, target })
+    }
+
+    // Whether a replica still has to answer.
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.pending != self.behind
+    }
+
+    // Takes a replica's answer, or `None` when it could not be reached, and
+    // returns the outcome once.
+    pub(crate) fn receive(&mut self, from: NodeId, reply: Option<&Reply>) -> Option<Outcome> {
         if !self.pending.contains(&from) {
-            return Next::Wait;
+            return None;
         }
 
         match reply {
@@ -382,9 +435,11 @@ impl CommitRound {
                 self.holders.insert(from);
                 self.pending.remove(&from);
             }
-            Some(Reply::Behind) if Some(from) != self.local => return Next::Copy(from),
+            Some(Reply::Behind) if Some(from) != self.local => {
+                self.behind.insert(from);
+            }
             Some(Reply::Refused { generation }) => {
-                self.refused = Some(self.refused.unwrap_or_default().max(*generation));
+                self.refused = self.refused.max(Some(*generation));
                 self.pending.remove(&from);
             }
             _ => {
@@ -392,19 +447,18 @@ impl CommitRound {
             }
         }
 
-        if self.done {
-            return Next::Wait;
-        }
-        self.settle()
+        if self.done { None } else { self.settle() }
     }
 
-    fn settle(&mut self) -> Next {
+    fn settle(&mut self) -> Option<Outcome> {
         let needed = majority(self.replicas.len());
         let anchored = self.local.is_none_or(|local| self.holders.contains(&local));
+        // Replicas that are behind can still take the commit from a source.
+        let undecided = self.is_waiting() || !self.behind.is_empty() && self.source().is_some();
         let outcome = if anchored && self.holders.len() >= needed {
             Outcome::Durable
-        } else if !self.pending.is_empty() {
-            return Next::Wait;
+        } else if undecided {
+            return None;
         } else if let Some(generation) = self.refused {
             Outcome::Fenced { generation }
         } else {
@@ -414,7 +468,7 @@ impl CommitRound {
             }
         };
         self.done = true;
-        Next::Done(outcome)
+        Some(outcome)
     }
 }
 
@@ -427,8 +481,8 @@ pub(crate) struct Transfer {
     // The version `source` holds.
     pub(crate) version: Version,
 
-    // The newest version stamped with the claim's generation, which the
-    // copies carry.
+    // The newest version stamped with the claim's writer, which the copies
+    // carry.
     pub(crate) stamped: Version,
 
     // A replica that holds the newest version, stamped or not, this worker
@@ -469,47 +523,45 @@ impl Transfer {
 pub(crate) struct ClaimRound {
     local: Option<NodeId>,
 
-    // The generation the claim stamps the newest versions with.
-    generation: u64,
+    // The writer the claim stamps the newest versions with.
+    writer: Writer,
 
     // Versions of an older generation than this are a removed key's and are
     // left as they are.
     floor: u64,
 
-    replicas: Vec<NodeId>,
-
-    previous: Vec<NodeId>,
-
-    answers: BTreeMap<NodeId, BTreeMap<String, Version>>,
+    claim: ClaimAnswers<BTreeMap<String, Version>>,
 
     pending: BTreeSet<NodeId>,
-
-    refused: Option<u64>,
 }
 
 impl ClaimRound {
     pub(crate) fn new(
         local: Option<NodeId>,
-        generation: u64,
+        writer: Writer,
         floor: u64,
         replicas: &[NodeId],
         previous: &[NodeId],
     ) -> Self {
-        let pending = replicas.iter().chain(previous).copied().collect();
-        Self {
-            local,
-            generation,
-            floor,
+        let quorum = Quorum {
             replicas: replicas.to_vec(),
             previous: previous.to_vec(),
-            answers: BTreeMap::new(),
-            pending,
-            refused: None,
+        };
+        Self {
+            local,
+            writer,
+            floor,
+            pending: quorum.members(),
+            claim: ClaimAnswers::new(quorum),
         }
     }
 
+    pub(crate) fn writer(&self) -> Writer {
+        self.writer
+    }
+
     pub(crate) fn replicas(&self) -> &[NodeId] {
-        &self.replicas
+        self.claim.replicas()
     }
 
     // Every replica and previous replica, this worker first.
@@ -526,14 +578,13 @@ impl ClaimRound {
     // The newest version of the object `name` among the answers, with the
     // replicas that hold it.
     pub(crate) fn newest(&self, name: &str) -> Option<(Version, BTreeSet<NodeId>)> {
-        let version = self
-            .answers
+        let answers = self.claim.answers();
+        let version = answers
             .values()
             .filter_map(|objects| objects.get(name))
             .max()
             .copied()?;
-        let holders = self
-            .answers
+        let holders = answers
             .iter()
             .filter(|(_, objects)| objects.get(name) == Some(&version))
             .map(|(node, _)| *node)
@@ -546,56 +597,47 @@ impl ClaimRound {
         if version.generation < self.floor {
             return version;
         }
+
+        let writer = version.writer().max(self.writer);
         Version {
-            generation: version.generation.max(self.generation),
+            generation: writer.generation,
+            claim: writer.claim,
             sequence: version.sequence,
         }
     }
 
-    pub(crate) fn receive(&mut self, from: NodeId, reply: Option<&Reply>) {
+    // Takes a replica's answer, or why it gave none.
+    pub(crate) fn receive(&mut self, from: NodeId, reply: Result<Reply>) {
         if !self.pending.remove(&from) {
             return;
         }
 
         match reply {
-            Some(Reply::Claimed { objects }) => {
-                self.answers.insert(from, objects.clone());
-            }
-            Some(Reply::Refused { generation }) => {
-                self.refused = Some(self.refused.unwrap_or_default().max(*generation));
-            }
-            _ => {}
+            Ok(Reply::Claimed { objects }) => self.claim.answered(from, objects),
+            Ok(Reply::Refused { generation }) => self.claim.refused(generation),
+            Ok(Reply::Stale { generation }) => self.claim.missed(
+                from,
+                &Error::busy(format!("its routes name generation {generation} still")),
+            ),
+            Ok(_) => self
+                .claim
+                .missed(from, &Error::unexpected_reply("a replica")),
+            Err(error) => self.claim.missed(from, &error),
         }
     }
 
-    // Once every replica answered or failed: each object whose newest
-    // version a majority of the replicas don't hold yet, with where to copy
-    // it from and to. Fails when too few replicas answered, or this worker
-    // must be one and is not.
+    pub(crate) fn is_decided(&self) -> bool {
+        self.claim.is_decided()
+    }
+
+    // Each object whose newest version a majority of the replicas don't hold
+    // yet, with where to copy it from and to. Fails when too few replicas
+    // answered, or this worker must be one and is not.
     pub(crate) fn plan(&self) -> Result<Vec<Transfer>> {
-        if let Some(generation) = self.refused {
-            return Err(Error::conflict(format!(
-                "the claim was refused: the shard moved to generation {generation}"
-            )));
-        }
-
-        let answered = |set: &[NodeId]| {
-            set.iter()
-                .filter(|node| self.answers.contains_key(node))
-                .count()
-        };
-        for set in [&self.replicas, &self.previous] {
-            let needed = majority(set.len());
-            if !set.is_empty() && answered(set) < needed {
-                return Err(Error::busy(format!(
-                    "the claim reached {} of the {needed} replicas it needs",
-                    answered(set)
-                )));
-            }
-        }
-
+        self.claim.check("the shard")?;
+        let (answers, replicas) = (self.claim.answers(), self.replicas());
         if let Some(local) = self.local
-            && (!self.replicas.contains(&local) || !self.answers.contains_key(&local))
+            && (!replicas.contains(&local) || !answers.contains_key(&local))
         {
             return Err(Error::conflict(
                 "the owner's worker is not one of the shard's replicas",
@@ -603,7 +645,7 @@ impl ClaimRound {
         }
 
         let mut newest: BTreeMap<&str, Version> = BTreeMap::new();
-        for objects in self.answers.values() {
+        for objects in answers.values() {
             for (name, version) in objects {
                 let entry = newest.entry(name).or_insert(*version);
                 *entry = (*entry).max(*version);
@@ -617,9 +659,8 @@ impl ClaimRound {
             }
 
             let stamped = self.stamp(version);
-            let held = |node: &NodeId| self.answers.get(node).and_then(|objects| objects.get(name));
-            let holders: BTreeSet<NodeId> = self
-                .answers
+            let held = |node: &NodeId| answers.get(node).and_then(|objects| objects.get(name));
+            let holders: BTreeSet<NodeId> = answers
                 .keys()
                 .copied()
                 .filter(|node| held(node) == Some(&stamped))
@@ -631,7 +672,7 @@ impl ClaimRound {
                 _ => {
                     let Some(source) = holders
                         .first()
-                        .or_else(|| self.answers.keys().find(|node| newest_at(node)))
+                        .or_else(|| answers.keys().find(|node| newest_at(node)))
                     else {
                         continue;
                     };
@@ -641,11 +682,10 @@ impl ClaimRound {
             let Some(source_version) = held(&source).copied() else {
                 continue;
             };
-            let mut targets: Vec<NodeId> = self
-                .replicas
+            let mut targets: Vec<NodeId> = replicas
                 .iter()
                 .copied()
-                .filter(|node| self.answers.contains_key(node) && !holders.contains(node))
+                .filter(|node| answers.contains_key(node) && !holders.contains(node))
                 .collect();
             targets.sort_by_key(|node| Some(*node) != self.local);
             if targets.is_empty() {
@@ -666,10 +706,11 @@ impl ClaimRound {
 }
 
 // The first line of an encoded request; a commit's encoding or a file's
-// bytes follow it.
+// bytes follow it, which may be longer than a frame of
+// `capsid_protocol::entries`.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum RequestHeader {
+enum RequestHeader<'a> {
     Claim {
         class: DurableClassId,
         shard: u16,
@@ -679,6 +720,7 @@ enum RequestHeader {
     },
     Apply {
         generation: u64,
+        claim: u64,
         base: Option<Version>,
     },
     Install {
@@ -686,7 +728,9 @@ enum RequestHeader {
         shard: u16,
         generation: u64,
         name: String,
-        copy: CopyHeader,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        writer: Option<Writer>,
+        copy: Cow<'a, ObjectFile>,
     },
     Fetch {
         class: DurableClassId,
@@ -694,51 +738,6 @@ enum RequestHeader {
         generation: u64,
         name: String,
     },
-}
-
-// What describes a whole copy of an object; its bytes follow the header.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CopyHeader {
-    version: Version,
-    page_size: u32,
-    key: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    alarm_at_ms: Option<u64>,
-}
-
-impl CopyHeader {
-    fn of(copy: &ObjectFile) -> Self {
-        Self {
-            version: copy.version,
-            page_size: copy.page_size,
-            key: copy.key.clone(),
-            alarm_at_ms: copy.alarm_at_ms,
-        }
-    }
-
-    fn with(self, data: &[u8]) -> ObjectFile {
-        ObjectFile {
-            version: self.version,
-            page_size: self.page_size,
-            key: self.key,
-            alarm_at_ms: self.alarm_at_ms,
-            data: data.to_vec(),
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum ReplyHeader {
-    // The objects follow as JSON, since a shard may hold many.
-    Claimed,
-    Applied,
-    Behind,
-    Installed,
-    Fetched { copy: Option<CopyHeader> },
-    Refused { generation: u64 },
-    Stale { generation: u64 },
 }
 
 fn join(header: &impl Serialize, body: &[u8]) -> Result<Vec<u8>> {
@@ -776,11 +775,13 @@ impl Request {
             ),
             Self::Apply {
                 generation,
+                claim,
                 base,
                 commit,
             } => join(
                 &RequestHeader::Apply {
                     generation: *generation,
+                    claim: *claim,
                     base: *base,
                 },
                 &commit.encode()?,
@@ -790,6 +791,7 @@ impl Request {
                 shard,
                 generation,
                 name,
+                writer,
                 copy,
             } => join(
                 &RequestHeader::Install {
@@ -797,7 +799,8 @@ impl Request {
                     shard: *shard,
                     generation: *generation,
                     name: name.clone(),
-                    copy: CopyHeader::of(copy),
+                    writer: *writer,
+                    copy: Cow::Borrowed(copy),
                 },
                 &copy.data,
             ),
@@ -832,8 +835,13 @@ impl Request {
                 generation,
                 object,
             },
-            RequestHeader::Apply { generation, base } => Self::Apply {
+            RequestHeader::Apply {
                 generation,
+                claim,
+                base,
+            } => Self::Apply {
+                generation,
+                claim,
                 base,
                 commit: Arc::new(Commit::decode(body)?),
             },
@@ -842,13 +850,18 @@ impl Request {
                 shard,
                 generation,
                 name,
+                writer,
                 copy,
             } => Self::Install {
                 class,
                 shard,
                 generation,
                 name,
-                copy: Arc::new(copy.with(body)),
+                writer,
+                copy: Arc::new(ObjectFile {
+                    data: body.to_vec(),
+                    ..copy.into_owned()
+                }),
             },
             RequestHeader::Fetch {
                 class,
@@ -868,46 +881,20 @@ impl Request {
 impl Reply {
     pub fn encode(&self) -> Result<Vec<u8>> {
         match self {
-            Self::Claimed { objects } => join(&ReplyHeader::Claimed, &serde_json::to_vec(objects)?),
-            Self::Applied => join(&ReplyHeader::Applied, &[]),
-            Self::Behind => join(&ReplyHeader::Behind, &[]),
-            Self::Installed => join(&ReplyHeader::Installed, &[]),
-            Self::Fetched { copy } => join(
-                &ReplyHeader::Fetched {
-                    copy: copy.as_ref().map(CopyHeader::of),
-                },
-                copy.as_ref().map_or(&[][..], |copy| &copy.data),
-            ),
-            Self::Refused { generation } => join(
-                &ReplyHeader::Refused {
-                    generation: *generation,
-                },
-                &[],
-            ),
-            Self::Stale { generation } => join(
-                &ReplyHeader::Stale {
-                    generation: *generation,
-                },
-                &[],
-            ),
+            Self::Claimed { objects } => join(self, &serde_json::to_vec(objects)?),
+            Self::Fetched { copy: Some(copy) } => join(self, &copy.data),
+            _ => join(self, &[]),
         }
     }
 
     pub fn decode(encoded: &[u8]) -> Result<Self> {
-        let (header, body) = split(encoded)?;
-        Ok(match header {
-            ReplyHeader::Claimed => Self::Claimed {
-                objects: serde_json::from_slice(body)?,
-            },
-            ReplyHeader::Applied => Self::Applied,
-            ReplyHeader::Behind => Self::Behind,
-            ReplyHeader::Installed => Self::Installed,
-            ReplyHeader::Fetched { copy } => Self::Fetched {
-                copy: copy.map(|copy| copy.with(body)),
-            },
-            ReplyHeader::Refused { generation } => Self::Refused { generation },
-            ReplyHeader::Stale { generation } => Self::Stale { generation },
-        })
+        let (mut reply, body) = split(encoded)?;
+        match &mut reply {
+            Self::Claimed { objects } => *objects = serde_json::from_slice(body)?,
+            Self::Fetched { copy: Some(copy) } => copy.data = body.to_vec(),
+            _ => {}
+        }
+        Ok(reply)
     }
 }
 

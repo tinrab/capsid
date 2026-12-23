@@ -13,9 +13,10 @@ categories = ["network-programming"]
 include.workspace = true
 
 [dependencies]
-capsid-core.workspace = true
 capsid-client.workspace = true
+capsid-core.workspace = true
 capsid-host.workspace = true
+capsid-identity.workspace = true
 capsid-model.workspace = true
 capsid-protocol.workspace = true
 futures-util.workspace = true
@@ -25,14 +26,12 @@ hyper = { workspace = true, features = ["client", "server", "http1"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
 ipnet.workspace = true
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
-rustls-native-certs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 tokio-util = { workspace = true, features = ["rt"] }
-uuid = { workspace = true, features = ["v4", "serde"] }
 zeroize.workspace = true
 
 [dev-dependencies]

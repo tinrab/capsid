@@ -1,5 +1,4 @@
 use std::{
-    io::Write as _,
     num::{NonZeroU16, NonZeroU32},
     process::ExitCode,
     time::Duration,
@@ -9,11 +8,11 @@ use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Name, RequestId, Validate as _,
+    Name, Validate as _,
     api::route,
     edge::{
-        Access, ApiKey, CreateKey, CreatedKey, KeyGrant, Limits, PutRoute, Route, RouteSpec,
-        Target,
+        Access, ApiKey, CreateKeyRequest, CreatedKey, KeyGrant, Limits, PutRouteRequest, Route,
+        RouteSpec, Target,
         passes::{OpenRoute, Opened},
     },
     time::UnixMillis,
@@ -22,26 +21,25 @@ use clap::{Args, Subcommand};
 
 use crate::{
     browser,
-    cli::parse,
-    output::{Output, Table},
+    cli::{RequestArgs, TargetArgs, parse},
+    output::{Output, Table, or_dash},
 };
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
     #[command(
-        about = "Creates or changes a route from a host name to a service, a function, a script, a durable class, or the cluster's API"
+        about = "Create or change a route from a host name to a service, a function, a script, a durable class, or the cluster's API"
     )]
     Put(Box<PutArgs>),
 
+    #[command(about = "List the routes")]
     Ls,
 
-    Inspect {
-        route: String,
-    },
+    #[command(about = "Show a route")]
+    Inspect(TargetArgs),
 
-    Rm {
-        route: String,
-    },
+    #[command(about = "Remove a route")]
+    Rm(TargetArgs),
 }
 
 #[derive(Args)]
@@ -52,14 +50,13 @@ pub(crate) struct PutArgs {
         long,
         requires = "port",
         conflicts_with_all = ["function", "script", "durable", "api"],
-        required_unless_present_any = ["function", "script", "durable", "api"]
-    )]
+        required_unless_present_any = ["function", "script", "durable", "api"], help = "The service the route leads to")]
     service: Option<Name>,
 
     #[arg(long, help = "One of the service's `exposed_ports`")]
     port: Option<NonZeroU16>,
 
-    #[arg(long, conflicts_with_all = ["port", "script", "durable", "api"])]
+    #[arg(long, conflicts_with_all = ["port", "script", "durable", "api"], help = "The function the route calls")]
     function: Option<Name>,
 
     #[arg(
@@ -86,7 +83,7 @@ pub(crate) struct PutArgs {
     #[arg(
         long,
         requires = "durable",
-        help = "Takes the durable's key from this header instead of the path, such as x-room"
+        help = "Take the durable's key from this header instead of the path, such as x-room"
     )]
     key_header: Option<String>,
 
@@ -99,7 +96,7 @@ pub(crate) struct PutArgs {
     #[arg(
         long,
         default_value = "/",
-        help = "Takes the requests for this path and those below it"
+        help = "The requests it takes: those for this path and below it"
     )]
     path: String,
 
@@ -112,7 +109,7 @@ pub(crate) struct PutArgs {
 
     #[arg(
         long,
-        help = "Sends requests with the same value of this header to the same replica while it has room"
+        help = "Send requests with the same value of this header to the same replica while it has room"
     )]
     sticky_header: Option<String>,
 
@@ -211,8 +208,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         Command::Put(args) => {
             let path = route::edge_route(&args.name);
             let spec = args.spec()?;
-            let put: Route = client.post(&path, &PutRoute { spec }).await?;
-            output.describe(&put)?;
+            let put: Route = client.post(&path, &PutRouteRequest { spec }).await?;
+            output.line(&put, &put.name)?;
         }
         Command::Ls => {
             let routes: Vec<Route> = client.get(route::ROUTES).await?;
@@ -231,22 +228,22 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                             .unwrap_or_else(|| format!("{}{}", route.host, route.spec.path)),
                         route.spec.target,
                         route.spec.access,
-                        route
-                            .certificate
-                            .map_or_else(|| "-".to_owned(), |state| state.to_string())
+                        or_dash(route.certificate)
                     ),
                 );
             }
 
             output.table(&routes, table)?;
         }
-        Command::Inspect { route } => {
-            let found: Route = client.get(&route::edge_route(&route)).await?;
+        Command::Inspect(args) => {
+            let found: Route = client.get(&route::edge_route(&args.target)).await?;
             output.describe(&found)?;
         }
-        Command::Rm { route } => {
-            let removed: Route = client.post_empty(&route::edge_route_remove(&route)).await?;
-            output.describe(&removed)?;
+        Command::Rm(args) => {
+            let removed: Route = client
+                .post_empty(&route::edge_route_remove(&args.target))
+                .await?;
+            output.line(&removed, &removed.name)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -257,7 +254,7 @@ pub(crate) struct OpenArgs {
     #[arg(help = "The URL of a page behind a route for people")]
     url: String,
 
-    #[arg(long, help = "Only prints the link, for a browser on another machine")]
+    #[arg(long, help = "Only print the link, for a browser on another machine")]
     print: bool,
 }
 
@@ -273,22 +270,22 @@ pub(crate) async fn open_url(
     output: Output,
 ) -> Result<ExitCode> {
     let opened: Opened = client.post(route::ROUTE_PASSES, &OpenRoute { url }).await?;
-    output.show(&opened, |out| writeln!(out, "{}", opened.url))?;
+    output.line(&opened, &opened.url)?;
     if !print && !browser::open(&opened.url).await {
-        eprintln!("no browser could be opened here; follow the link within a minute");
+        output.progress("no browser could be opened here; follow the link within a minute");
     }
     Ok(ExitCode::SUCCESS)
 }
 
 #[derive(Subcommand)]
 pub(crate) enum KeyCommand {
-    #[command(about = "Creates a key for the project's routes and prints its secret, once")]
+    #[command(about = "Create a key for the project's routes and print its secret, once")]
     Create {
         name: Name,
 
         #[arg(
             long = "route",
-            help = "A route that the key opens; repeat for several. Without one, it opens all of the project's"
+            help = "A route that the key opens; repeat for several, or leave it out for all of the project's"
         )]
         routes: Vec<Name>,
 
@@ -301,13 +298,16 @@ pub(crate) enum KeyCommand {
 
         #[arg(long, help = "The most requests a minute at each edge")]
         requests_per_minute: Option<NonZeroU32>,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
+    #[command(about = "List the keys, without their secrets")]
     Ls,
 
-    Rm {
-        key: String,
-    },
+    #[command(about = "Remove a key")]
+    Rm(TargetArgs),
 }
 
 pub(crate) async fn run_key(
@@ -321,6 +321,7 @@ pub(crate) async fn run_key(
             routes,
             ttl,
             requests_per_minute,
+            request,
         } => {
             let grant = KeyGrant {
                 routes: routes.into_iter().collect(),
@@ -328,8 +329,8 @@ pub(crate) async fn run_key(
                 requests_per_minute,
             };
             grant.validate()?;
-            let request = CreateKey {
-                request: RequestId::new(),
+            let request = CreateKeyRequest {
+                request_id: request.announce("key creation", output),
                 name,
                 grant,
             };
@@ -354,9 +355,11 @@ pub(crate) async fn run_key(
 
             output.table(&keys, table)?;
         }
-        KeyCommand::Rm { key } => {
-            let removed: ApiKey = client.post_empty(&route::api_key_remove(&key)).await?;
-            output.describe(&removed)?;
+        KeyCommand::Rm(args) => {
+            let removed: ApiKey = client
+                .post_empty(&route::api_key_remove(&args.target))
+                .await?;
+            output.line(&removed, &removed.name)?;
         }
     }
     Ok(ExitCode::SUCCESS)

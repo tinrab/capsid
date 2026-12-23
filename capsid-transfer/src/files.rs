@@ -5,14 +5,17 @@ use std::{
     path::Path,
 };
 
-use capsid_core::len_u64;
+use capsid_core::{
+    len_u64,
+    units::{KIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 use capsid_host::MANIFEST;
 use capsid_model::checkpoint::{Artifact, Modified};
 use capsid_protocol::Hasher;
 use rustix::fs::{Mode, OFlags, Timespec, Timestamps, UTIME_OMIT, futimens, open};
 
-const READ_BUFFER_BYTES: usize = 64 * 1024;
+const READ_BUFFER_BYTES: usize = bytes_usize(64 * KIB);
 
 // Opens a regular file for reading; a symlink or another kind of file fails.
 pub fn open_file(path: &Path) -> Result<File> {

@@ -4,6 +4,7 @@ mod admission;
 mod authorities;
 mod autoscale;
 mod autoscale_queue;
+mod bindings;
 mod buckets;
 mod bundles;
 mod certificates;
@@ -43,6 +44,7 @@ mod private_network;
 mod profiles;
 mod projects;
 mod publications;
+mod reach;
 mod reaper;
 mod registry_logins;
 mod relocations;
@@ -64,20 +66,21 @@ mod workload_sources;
 mod workloads;
 mod workspaces;
 
-use std::sync::Arc;
+use std::{mem, sync::Arc};
 
 use capsid_authority::{Authority, Commits, ControllerStatus, ReplicatedConnection};
-use capsid_database::{AuthorityEpoch, Result};
-use capsid_model::{ProjectId, access::Principal};
+use capsid_database::Result;
+use capsid_model::{AuthorityEpoch, ProjectId, access::Principal};
 
 pub use access::{Holder, Reach, Resolved};
 pub use activity::Filter;
 pub use admission::PathHook;
 pub use autoscale::Scaled;
+pub use bundles::RemovedBundle;
 pub use certificates::{AcmePlan, Due, Ordered, Renewal};
 pub use children::{Child, ChildDefinition, Parent};
 pub use dispatch::RecoveryOwnership;
-pub use durables::{ClassSource, WorkerContact};
+pub use durables::ClassSource;
 pub use edge::{OPEN_ROUTE, Opener};
 pub use events::EventFilter;
 pub use failure::WorkerPresence;
@@ -85,6 +88,7 @@ pub use functions::{Followed, Interruption, Readable};
 pub use issuers::{CredentialStep, CredentialWork};
 pub use job_groups::{Membership, Observation};
 pub use keyring::NewSeal;
+pub use kinds::Finalizers;
 pub use log_sinks::{LogSource, OpenSink};
 pub use management::ManagementLease;
 pub use measures::{
@@ -94,12 +98,14 @@ pub use measures::{
 pub use oauth::{PendingSignIn, Refreshed, Rotation, SignInKey, SignInStep};
 pub use pools::PoolAccess;
 pub use projects::{Enforced, Spent};
+pub use reach::WorkerContact;
 pub use runs::{NewInstance, Placement};
 pub use saves::leased;
-pub use scripts::HostChange;
+pub use scripts::{HostChange, ScriptSource};
 pub use sleep::Wake;
 pub use ssh_gateway::GatewayKey;
-pub use volumes::VolumeReferences;
+pub use volumes::{ClaimedVolume, VolumeInput, VolumeReferences};
+pub use waiting::GpuWait;
 pub use workloads::{ActionRun, claims::ClaimVolumes};
 pub use workspaces::GrantReport;
 
@@ -122,8 +128,8 @@ pub struct ControllerStore {
 }
 
 impl ControllerStore {
-    pub fn authority_epoch(&self) -> Result<AuthorityEpoch> {
-        Ok(self.connection.epoch().clone())
+    pub(crate) fn authority_epoch(&self) -> AuthorityEpoch {
+        self.connection.epoch()
     }
 
     pub fn is_leader(&self) -> bool {
@@ -168,6 +174,15 @@ impl ControllerStore {
 
     pub fn set_scope(&mut self, scope: Scope) {
         self.scope = scope;
+    }
+
+    // Does `work` in `scope`, and goes back to the request's own scope however
+    // it ends.
+    pub fn in_scope<T>(&mut self, scope: Scope, work: impl FnOnce(&mut Self) -> T) -> T {
+        let own = mem::replace(&mut self.scope, scope);
+        let done = work(self);
+        self.scope = own;
+        done
     }
 
     pub fn scope(&self) -> Scope {

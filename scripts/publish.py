@@ -1,4 +1,5 @@
-"""Lists the workspace crates whose version crates.io does not have, and publishes them with --publish.
+#!/usr/bin/env python3
+"""List the workspace crates whose version crates.io does not have, and publish them with --publish.
 
 --dry-run packages and builds them as crates.io would, without uploading; it catches files a crate's
 `include` leaves out and calls into dependency versions that crates.io lacks.
@@ -42,7 +43,7 @@ def main():
     mode.add_argument(
         "--dry-run", action="store_true", help="run cargo publish --dry-run"
     )
-    arguments = parser.parse_args()
+    args = parser.parse_args()
 
     metadata = json.loads(
         subprocess.run(
@@ -68,7 +69,7 @@ def main():
             print(f"publish {name} {version}")
             pending.append(name)
 
-    if not pending or not (arguments.publish or arguments.dry_run):
+    if not pending or not (args.publish or args.dry_run):
         return
     # Cargo builds every package before it uploads any, then uploads them in
     # dependency order.
@@ -76,7 +77,7 @@ def main():
         "cargo",
         "publish",
         "--locked",
-        *(["--dry-run"] if arguments.dry_run else []),
+        *(["--dry-run"] if args.dry_run else []),
         *(f"--package={name}" for name in pending),
     ]
     sys.exit(subprocess.run(command, check=False).returncode)

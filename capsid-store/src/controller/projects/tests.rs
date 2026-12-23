@@ -2,9 +2,12 @@ use capsid_core::{Category, testing::Result};
 use capsid_database::records;
 use capsid_model::{
     DesiredState, InstanceSpec, ObservedState, OperationKind, ProjectId, RequestId, RevisionId,
-    RunSpec, Valid, VolumeMount, checkpoint, ledger, pool, private_network,
+    RunSpec, Valid, VolumeMount, checkpoint,
+    kms::{KeySpec, KeyType, KmsKey},
+    ledger, pool, private_network,
     profile::{Ceiling, LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project, Suspension, UpdateRequest},
+    registry::RegistryLogin,
     run::RunSource,
     time::UnixMillis,
     volume, workload,
@@ -62,7 +65,7 @@ fn test_projects_are_created_once_and_default_is_fixed() -> Result {
     assert_eq!(names, ["default", "team-a"]);
     assert!(
         store
-            .update_project("default", &UpdateRequest::default())
+            .update_project("default", &UpdateRequest::default(), UnixMillis::from_ms(1))
             .is_err()
     );
     assert!(store.remove_project("default").is_err());
@@ -82,10 +85,14 @@ fn test_a_project_takes_its_profile_and_a_used_profile_stays() -> Result {
         Some("default")
     );
     let missing = UpdateRequest {
-        profile: Some(Some("pro".into())),
+        profile: Some(Some(testing::valid_name("pro"))),
         ..UpdateRequest::default()
     };
-    assert!(store.update_project("team-a", &missing).is_err());
+    assert!(
+        store
+            .update_project("team-a", &missing, UnixMillis::from_ms(1))
+            .is_err()
+    );
 
     let pro = ProfileUpdate {
         limits: LimitsUpdate {
@@ -94,8 +101,8 @@ fn test_a_project_takes_its_profile_and_a_used_profile_stays() -> Result {
         },
         ..ProfileUpdate::default()
     };
-    store.put_profile(None, "pro", &pro)?;
-    store.update_project("team-a", &missing)?;
+    store.put_profile(None, &testing::valid_name("pro"), &pro)?;
+    store.update_project("team-a", &missing, UnixMillis::from_ms(1))?;
     let terms = store.project_terms("team-a")?;
     assert_eq!(terms.limit(Limit::Vcpus), Some(8));
     assert!(matches!(
@@ -103,7 +110,11 @@ fn test_a_project_takes_its_profile_and_a_used_profile_stays() -> Result {
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(store.remove_profile(None, "default").is_err());
-    assert!(store.put_profile(None, "unrestricted", &pro).is_err());
+    assert!(
+        store
+            .put_profile(None, &testing::valid_name("unrestricted"), &pro)
+            .is_err()
+    );
 
     store.remove_project("team-a")?;
     assert!(store.find_project("team-a").is_err());
@@ -128,7 +139,7 @@ fn test_a_restriction_only_lowers_the_profile() -> Result {
         ceilings: vec![(Ceiling::JobAttempts, Some(3))],
         ..LimitsUpdate::default()
     })?;
-    assert_eq!(restricted.restriction.quota.vcpus, Some(2));
+    assert_eq!(restricted.restriction.quota.get(Limit::Vcpus), Some(2));
     let terms = store.project_terms(team.id)?;
     assert_eq!(terms.limit(Limit::Vcpus), Some(2));
     assert_eq!(terms.ceiling(Ceiling::JobAttempts), 3);
@@ -166,11 +177,21 @@ fn test_names_are_unique_per_project_and_lookups_stay_in_scope() -> Result {
         gid: 0,
     };
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
-    let default = store.create_volume(RequestId::new(), Valid::create(spec.clone())?, node())?;
+    let default = store.create_volume(
+        RequestId::new(),
+        Valid::create(spec.clone())?,
+        node(),
+        UnixMillis::now(),
+    )?;
     store.set_scope(Scope::Project(team.id));
-    let owned = store.create_volume(RequestId::new(), Valid::create(spec.clone())?, node())?;
+    let owned = store.create_volume(
+        RequestId::new(),
+        Valid::create(spec.clone())?,
+        node(),
+        UnixMillis::now(),
+    )?;
     assert!(matches!(
-        store.create_volume(RequestId::new(), Valid::create(spec)?, node()),
+        store.create_volume(RequestId::new(), Valid::create(spec)?, node(), UnixMillis::now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.find_volume("data")?.id, owned.id);
@@ -201,23 +222,36 @@ fn test_a_request_id_replayed_from_another_project_conflicts_without_detail() ->
     };
     let reused = RequestId::new();
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
-    let created = store.create_volume(reused, Valid::create(spec.clone())?, node())?;
+    let created = store.create_volume(
+        reused,
+        Valid::create(spec.clone())?,
+        node(),
+        UnixMillis::now(),
+    )?;
     assert_eq!(
         store
-            .create_volume(reused, Valid::create(spec.clone())?, node())?
+            .create_volume(
+                reused,
+                Valid::create(spec.clone())?,
+                node(),
+                UnixMillis::now()
+            )?
             .id,
         created.id
     );
     let mut other = spec.clone();
     other.name = testing::valid_name("other");
-    let Err(different) = store.create_volume(reused, Valid::create(other)?, node()) else {
+    let Err(different) =
+        store.create_volume(reused, Valid::create(other)?, node(), UnixMillis::now())
+    else {
         return Err("a different request under a used ID was accepted".into());
     };
     assert_eq!(different.category(), Category::Conflict);
     let different = different.to_string();
 
     store.set_scope(Scope::Project(team.id));
-    let Err(foreign) = store.create_volume(reused, Valid::create(spec)?, node()) else {
+    let Err(foreign) = store.create_volume(reused, Valid::create(spec)?, node(), UnixMillis::now())
+    else {
         return Err("another project's request ID was replayed".into());
     };
     assert_eq!(foreign.category(), Category::Conflict);
@@ -243,6 +277,7 @@ fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Re
             gid: 0,
         })?,
         node(),
+        UnixMillis::now(),
     )?;
     let network = store.create_private_network(
         RequestId::new(),
@@ -254,6 +289,7 @@ fn test_a_spec_cannot_reference_another_projects_volume_or_network_by_id() -> Re
             addresses: Default::default(),
             imports: Default::default(),
         })?,
+        UnixMillis::now(),
     )?;
 
     store.set_scope(Scope::Project(team.id));
@@ -306,7 +342,7 @@ fn set_limits(
         },
         ..ProfileUpdate::default()
     };
-    store.put_profile(None, name, &update)?;
+    store.put_profile(None, &testing::valid_name(name), &update)?;
     Ok(())
 }
 
@@ -334,9 +370,9 @@ fn test_instances_stop_at_the_quota_and_a_lowered_quota_stops_nothing() -> Resul
         refused(store.create_instance(new_instance(RequestId::new(), testing::small_spec("c"))))?;
     assert_eq!(
         message,
-        "project team-a uses 2 of 2 vCPUs; this needs 1; the provider can raise it with `capsid profile set team-a --vcpus` or give the project another profile"
+        "project team-a uses 2 of 2 vCPUs; this needs 1; the provider can raise it with `capsid profile put team-a --vcpus` or give the project another profile"
     );
-    assert_eq!(store.project_usage(team.id)?.vcpus, 2);
+    assert_eq!(store.project_usage(team.id)?.get(Limit::Vcpus), 2);
 
     // Another project's instances do not count.
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
@@ -346,11 +382,26 @@ fn test_instances_stop_at_the_quota_and_a_lowered_quota_stops_nothing() -> Resul
     store.set_scope(Scope::Project(team.id));
     let a = store.find_instance("a")?;
     assert_eq!(a.desired, DesiredState::Running);
-    store.observe_instance(a.id, a.attempt, ObservedState::Stopped { outcome: None })?;
+    store.observe_instance(
+        a.id,
+        a.attempt,
+        ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
+    )?;
     // The instance still holds its slot and disk, but no compute while stopped.
-    assert_eq!(store.project_usage(team.id)?.vcpus, 1);
-    refused(store.request_operation(a.id, RequestId::new(), OperationKind::Start))?;
-    store.request_operation(a.id, RequestId::new(), OperationKind::Stop)?;
+    assert_eq!(store.project_usage(team.id)?.get(Limit::Vcpus), 1);
+    refused(store.request_operation(
+        a.id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    ))?;
+    store.request_operation(
+        a.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     Ok(())
 }
 
@@ -371,12 +422,27 @@ fn test_volumes_and_backups_count_toward_disk_and_snapshots() -> Result {
         uid: 0,
         gid: 0,
     };
-    let volume = store.create_volume(RequestId::new(), Valid::create(spec("data", 64))?, node())?;
-    refused(store.create_volume(RequestId::new(), Valid::create(spec("more", 64))?, node()))?;
-    store.create_volume(RequestId::new(), Valid::create(spec("small", 36))?, node())?;
-    assert_eq!(store.project_usage(team.id)?.disk_mib, 100);
+    let volume = store.create_volume(
+        RequestId::new(),
+        Valid::create(spec("data", 64))?,
+        node(),
+        UnixMillis::now(),
+    )?;
+    refused(store.create_volume(
+        RequestId::new(),
+        Valid::create(spec("more", 64))?,
+        node(),
+        UnixMillis::now(),
+    ))?;
+    store.create_volume(
+        RequestId::new(),
+        Valid::create(spec("small", 36))?,
+        node(),
+        UnixMillis::now(),
+    )?;
+    assert_eq!(store.project_usage(team.id)?.get(Limit::DiskMib), 100);
 
-    store.observe_volume(volume.id, volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
     let backup = volume::backup::CreateRequest {
         request_id: RequestId::new(),
         name: None,
@@ -423,12 +489,12 @@ fn test_pending_runs_hold_their_place_until_cancelled() -> Result {
             pull_request: RequestId::new(),
         })
     };
-    let first = store.begin_run(RequestId::new(), run("a")?, source("a")?)?;
-    refused(store.begin_run(RequestId::new(), run("b")?, source("b")?))?;
-    assert_eq!(store.project_usage(team.id)?.instances, 1);
-    store.cancel_run(first.request_id)?;
-    assert_eq!(store.project_usage(team.id)?.instances, 0);
-    store.begin_run(RequestId::new(), run("b")?, source("b")?)?;
+    let first = store.begin_run(RequestId::new(), run("a")?, source("a")?, UnixMillis::now())?;
+    refused(store.begin_run(RequestId::new(), run("b")?, source("b")?, UnixMillis::now()))?;
+    assert_eq!(store.project_usage(team.id)?.get(Limit::Instances), 1);
+    store.cancel_run(first.request_id, UnixMillis::now())?;
+    assert_eq!(store.project_usage(team.id)?.get(Limit::Instances), 0);
+    store.begin_run(RequestId::new(), run("b")?, source("b")?, UnixMillis::now())?;
     Ok(())
 }
 
@@ -445,16 +511,16 @@ fn test_a_receipt_written_without_a_scope_belongs_to_default() -> Result {
     let reused = RequestId::new();
     // A cluster admin who selected every project creates in `default`.
     store.set_scope(Scope::All);
-    let created = store.create_ledger(reused, Valid::create(spec())?)?;
+    let created = store.create_ledger(reused, Valid::create(spec())?, UnixMillis::now())?;
     assert_eq!(created.project, ProjectId::DEFAULT);
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
     assert_eq!(
-        store.create_ledger(reused, Valid::create(spec())?)?,
+        store.create_ledger(reused, Valid::create(spec())?, UnixMillis::now())?,
         created
     );
     store.set_scope(Scope::Project(team.id));
     assert!(matches!(
-        store.create_ledger(reused, Valid::create(spec())?),
+        store.create_ledger(reused, Valid::create(spec())?, UnixMillis::now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.list_ledgers()?, []);
@@ -503,13 +569,14 @@ fn test_a_pool_member_runs_in_its_pools_project() -> Result {
     }))?;
     let sandbox = testing::spec("agents");
     let pool = store.deploy_pool(
-        &pool::DeployRequest {
+        Valid::create(pool::DeployRequest {
             request_id: RequestId::new(),
             spec,
             recreate: false,
-        },
+        })?,
         format!("sha256:{}", "c".repeat(64)).parse()?,
         sandbox,
+        UnixMillis::from_ms(1),
     )?;
 
     // The controller loop that fills the pool has no project of its own.
@@ -517,7 +584,7 @@ fn test_a_pool_member_runs_in_its_pools_project() -> Result {
     let member = store
         .allocate_pool_member(pool.id, UnixMillis::now())?
         .ok_or("member allocation refused")?;
-    store.begin_pool_member(&member)?;
+    store.begin_pool_member(&member, UnixMillis::now())?;
     let intent = store
         .get_run_intent(member.run_request)?
         .ok_or("missing member intent")?;
@@ -544,23 +611,29 @@ fn test_a_project_holds_its_default_share_of_a_cluster_limit() -> Result {
         .ok_or("ledgers have no share")?;
     store.set_scope(Scope::Project(team.id));
     for index in 0..share {
-        store.create_ledger(RequestId::new(), ledger(&format!("ledger-{index}"))?)?;
+        store.create_ledger(
+            RequestId::new(),
+            ledger(&format!("ledger-{index}"))?,
+            UnixMillis::now(),
+        )?;
     }
-    let Err(message) = store.create_ledger(RequestId::new(), ledger("one-more")?) else {
+    let Err(message) =
+        store.create_ledger(RequestId::new(), ledger("one-more")?, UnixMillis::now())
+    else {
         return Err("a ledger past the default share was created".into());
     };
     assert_eq!(message.category(), Category::QuotaExceeded);
     let message = message.to_string();
     assert!(message.contains("--ledgers"), "{message}");
-    assert_eq!(store.project_usage(team.id)?.ledgers, share);
+    assert_eq!(store.project_usage(team.id)?.get(Limit::Ledgers), share);
 
     // Another project still has its own share, and a removed ledger frees a
     // place in its project.
     store.set_scope(Scope::Project(other.id));
-    store.create_ledger(RequestId::new(), ledger("ledger-0")?)?;
+    store.create_ledger(RequestId::new(), ledger("ledger-0")?, UnixMillis::now())?;
     store.set_scope(Scope::Project(team.id));
-    store.remove_ledger("ledger-0", RequestId::new())?;
-    store.create_ledger(RequestId::new(), ledger("replacement")?)?;
+    store.remove_ledger("ledger-0", RequestId::new(), UnixMillis::now())?;
+    store.create_ledger(RequestId::new(), ledger("replacement")?, UnixMillis::now())?;
 
     // The provider raises the limit up to the cluster's.
     set_limits(
@@ -568,7 +641,7 @@ fn test_a_project_holds_its_default_share_of_a_cluster_limit() -> Result {
         "team-a",
         vec![(Limit::Ledgers, Some(share + 1))],
     )?;
-    store.create_ledger(RequestId::new(), ledger("one-more")?)?;
+    store.create_ledger(RequestId::new(), ledger("one-more")?, UnixMillis::now())?;
     Ok(())
 }
 
@@ -579,10 +652,15 @@ fn test_default_shares_only_the_cluster_limit() -> Result {
     let cap = Limit::Ledgers.cluster_cap().ok_or("ledgers have no cap")?;
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
     for index in 0..cap {
-        store.create_ledger(RequestId::new(), ledger(&format!("ledger-{index}"))?)?;
+        store.create_ledger(
+            RequestId::new(),
+            ledger(&format!("ledger-{index}"))?,
+            UnixMillis::now(),
+        )?;
     }
     store.set_scope(Scope::Project(team.id));
-    let Err(message) = store.create_ledger(RequestId::new(), ledger("first")?) else {
+    let Err(message) = store.create_ledger(RequestId::new(), ledger("first")?, UnixMillis::now())
+    else {
         return Err("a ledger past the cluster cap was created".into());
     };
     assert_eq!(message.category(), Category::QuotaExceeded);
@@ -610,14 +688,14 @@ fn test_a_shared_queue_keeps_room_for_other_projects() -> Result {
     };
     store.set_scope(Scope::Project(team.id));
     admit(&store, team.id)?;
-    store.create_ledger(RequestId::new(), ledger("queued")?)?;
+    store.create_ledger(RequestId::new(), ledger("queued")?, UnixMillis::now())?;
     assert!(matches!(admit(&store, team.id), Err(ref error) if error.is_busy()));
     admit(&store, other.id)?;
 
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
     for name in ["first", "second", "third"] {
         admit(&store, ProjectId::DEFAULT)?;
-        store.create_ledger(RequestId::new(), ledger(name)?)?;
+        store.create_ledger(RequestId::new(), ledger(name)?, UnixMillis::now())?;
     }
     assert!(matches!(
         admit(&store, ProjectId::DEFAULT),
@@ -633,13 +711,19 @@ fn test_an_expired_receipt_frees_its_request_id_and_its_place_in_the_history() -
     let team = store.create_project(&request("team-a"), UnixMillis::from_ms(1))?;
     store.set_scope(Scope::Project(team.id));
     let reused = RequestId::new();
-    let first = store.create_ledger(reused, ledger("first")?)?;
-    assert!(store.create_ledger(reused, ledger("second")?).is_err());
+    let first = store.create_ledger(reused, ledger("first")?, UnixMillis::now())?;
+    assert!(
+        store
+            .create_ledger(reused, ledger("second")?, UnixMillis::now())
+            .is_err()
+    );
+    let now = UnixMillis::now();
     let count = |store: &ControllerStore, project| {
         receipts::count(
             &store.connection,
             RequestKind::Ledger,
             Scope::Project(project),
+            now,
         )
     };
     assert_eq!(count(&store, team.id)?, 1);
@@ -650,21 +734,32 @@ fn test_an_expired_receipt_frees_its_request_id_and_its_place_in_the_history() -
             RequestKind::Ledger,
             Scope::Project(team.id),
             0,
-            1
+            1,
+            now
         )
         .is_err()
     );
-    receipts::ensure_capacity(&store.connection, RequestKind::Ledger, Scope::All, 0, 1)?;
+    receipts::ensure_capacity(
+        &store.connection,
+        RequestKind::Ledger,
+        Scope::All,
+        0,
+        1,
+        now,
+    )?;
 
     // Age every receipt past the window.
     let tx = store.connection.write()?;
-    tx.execute("UPDATE requests SET created = 0", [])?;
+    tx.execute("UPDATE requests SET created_at = 0", [])?;
     tx.commit()?;
     assert_eq!(count(&store, team.id)?, 0);
-    let second = store.create_ledger(reused, ledger("second")?)?;
+    let tx = store.connection.write()?;
+    receipts::prune(&tx, now)?;
+    tx.commit()?;
+    let second = store.create_ledger(reused, ledger("second")?, UnixMillis::now())?;
     assert_ne!(second.id, first.id);
     let rows = records::count(&store.connection, "SELECT COUNT(*) FROM requests", [])?;
-    assert_eq!(rows, 1, "the insert prunes expired receipts");
+    assert_eq!(rows, 1);
     Ok(())
 }
 
@@ -673,7 +768,7 @@ fn test_a_suspended_project_admits_no_compute_until_resumed() -> Result {
     let mut store = testing::store()?;
     let team = store.create_project(&request("team"), UnixMillis::from_ms(1))?;
     let suspension = Suspension {
-        at: UnixMillis::from_ms(2),
+        suspended_at: UnixMillis::from_ms(2),
         reason: None,
         until: None,
         stopped: Vec::new(),
@@ -707,13 +802,17 @@ fn test_an_unnamed_record_keeps_its_project_from_removal() -> Result {
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
-    let checkpoint = store.create_checkpoint(&checkpoint::CreateRequest {
-        request_id: RequestId::new(),
-        instance: "app".into(),
-        name: None,
-        keep_running: false,
-    })?;
+    let checkpoint = store.create_checkpoint(
+        &checkpoint::CreateRequest {
+            request_id: RequestId::new(),
+            instance: "app".into(),
+            name: None,
+            keep_running: false,
+        },
+        UnixMillis::from_ms(1),
+    )?;
     // The unnamed checkpoint is listed by its ID.
     let refused = store.remove_project(team.id);
     assert!(
@@ -743,6 +842,7 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     let ledger = store.create_ledger(
         RequestId::new(),
@@ -752,6 +852,7 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
             spread: None,
             keep_snapshots: None,
         })?,
+        UnixMillis::now(),
     )?;
     store.create_private_network(
         RequestId::new(),
@@ -763,6 +864,7 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
             addresses: Default::default(),
             imports: Default::default(),
         })?,
+        UnixMillis::now(),
     )?;
     store.set_scope(Scope::All);
 
@@ -795,12 +897,18 @@ fn test_a_purge_stops_and_removes_everything_then_the_project() -> Result {
         app.id,
         app.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     // A second pass by a new leader repeats the same requests.
     assert_eq!(purge_pass(&mut store, 20)?, []);
     assert_eq!(purge_pass(&mut store, 21)?, []);
     assert_eq!(store.find_instance(app.id)?.desired, DesiredState::Absent);
-    store.observe_instance(app.id, app.attempt, ObservedState::Removed)?;
+    store.observe_instance(
+        app.id,
+        app.attempt,
+        ObservedState::Removed,
+        UnixMillis::now(),
+    )?;
     let removed = purge_pass(&mut store, 30)?;
     assert_eq!(removed.len(), 1);
     assert_eq!(removed[0].id, team.id);
@@ -822,6 +930,7 @@ fn test_a_purge_records_what_holds_it_up() -> Result {
             spread: None,
             keep_snapshots: None,
         })?,
+        UnixMillis::now(),
     )?;
     let bound = InstanceSpec {
         ledgers: vec![ledger::Binding {
@@ -852,18 +961,63 @@ fn test_a_purge_records_what_holds_it_up() -> Result {
         reader.id,
         reader.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     purge_pass(&mut store, 20)?;
-    store.observe_instance(reader.id, reader.attempt, ObservedState::Removed)?;
+    store.observe_instance(
+        reader.id,
+        reader.attempt,
+        ObservedState::Removed,
+        UnixMillis::now(),
+    )?;
     // The ledger goes, and with it the last record, so the project goes too.
     assert_eq!(purge_pass(&mut store, 30)?.len(), 1);
     assert!(store.find_project(team.id).is_err());
     Ok(())
 }
 
+#[test]
+fn test_a_project_with_only_keys_is_not_empty_and_a_purge_removes_what_names_secrets() -> Result {
+    let (mut store, keyring, project) = testing::keyed_project()?;
+    store.create_kms_key(
+        &keyring,
+        Valid::create(KeySpec {
+            name: testing::valid_name("orders"),
+            key_type: KeyType::Aes256Gcm,
+            rotate_every_ms: None,
+        })?,
+        UnixMillis::from_ms(1),
+    )?;
+    let refused = store.remove_project(project);
+    assert!(
+        matches!(&refused, Err(error) if error.to_string().contains("KMS keys orders")),
+        "{refused:?}"
+    );
+
+    store.put_secret(
+        RequestId::new(),
+        &keyring,
+        "registry",
+        None,
+        b"password",
+        UnixMillis::from_ms(1),
+    )?;
+    store.put_registry_login(&Valid::create(RegistryLogin {
+        registry: "registry.example".into(),
+        username: "robot".into(),
+        secret: "registry".parse()?,
+    })?)?;
+    store.set_scope(Scope::All);
+    store.begin_project_removal(project, RequestId::new(), UnixMillis::from_ms(2))?;
+    assert_eq!(purge_pass(&mut store, 10)?.len(), 1);
+    assert_eq!(store.list_kms_keys()?, [] as [KmsKey; 0]);
+    assert_eq!(store.list_registry_logins()?, [] as [RegistryLogin; 0]);
+    Ok(())
+}
+
 fn child(store: &mut ControllerStore, path: &str, profile: Option<&str>) -> Result<Project> {
     let request = CreateRequest {
-        profile: profile.map(str::to_owned),
+        profile: profile.map(testing::valid_name),
         ..request(path)
     };
     Ok(store.create_project(&request, UnixMillis::from_ms(1))?)
@@ -954,7 +1108,7 @@ fn test_a_project_sells_profiles_to_its_children_within_its_own_terms() -> Resul
         },
         ..ProfileUpdate::default()
     };
-    store.put_profile(Some(x.id), "small", &small)?;
+    store.put_profile(Some(x.id), &testing::valid_name("small"), &small)?;
     let big = ProfileUpdate {
         limits: LimitsUpdate {
             limits: vec![(Limit::Vcpus, Some(16))],
@@ -962,7 +1116,11 @@ fn test_a_project_sells_profiles_to_its_children_within_its_own_terms() -> Resul
         },
         ..ProfileUpdate::default()
     };
-    assert!(store.put_profile(Some(x.id), "big", &big).is_err());
+    assert!(
+        store
+            .put_profile(Some(x.id), &testing::valid_name("big"), &big)
+            .is_err()
+    );
 
     // A child names a profile of its parent, never one of the cluster's.
     assert!(child(&mut store, "x/acme", Some("x")).is_err());

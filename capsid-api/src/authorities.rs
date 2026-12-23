@@ -5,6 +5,7 @@ use axum::{
 };
 use capsid_error::Result;
 use capsid_model::{
+    IdempotentRequest,
     access::ObjectKind,
     api::route,
     ca::{Authority, AuthoritySpec, AuthorityUpdate, Bundle, SignRequest, Signed},
@@ -26,7 +27,7 @@ async fn list(state: ApiState) -> Result<Json<Vec<Authority>>> {
 }
 
 async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Authority>> {
-    state.reply(control::Inspect { target }).await
+    state.reply(control::Get { target }).await
 }
 
 async fn update(
@@ -37,8 +38,12 @@ async fn update(
     state.reply(control::Update { target, update }).await
 }
 
-async fn rotate(state: ApiState, Path(target): Path<String>) -> Result<Json<Authority>> {
-    state.reply(control::Rotate { target }).await
+async fn rotate(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<IdempotentRequest>,
+) -> Result<Json<Authority>> {
+    state.reply(control::Rotate { target, request }).await
 }
 
 async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Authority>> {

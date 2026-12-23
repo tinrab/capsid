@@ -16,19 +16,19 @@ use crate::{
     scope::{Scope, in_scope},
 };
 
-const ADD: &str = "
+const ADD_TO_COUNTER: &str = "
     INSERT INTO counters (project, counter, object, label, value) VALUES (?1, ?2, ?3, ?4, ?5)
     ON CONFLICT(project, counter, object, label) DO UPDATE SET value = value + excluded.value";
 
-const COUNTERS: &str = concat!(
+const LIST_COUNTERS: &str = concat!(
     "SELECT project, counter, object, label, value FROM counters WHERE (",
     in_scope!("?1"),
     ")"
 );
 
-const FORGET: &str = "DELETE FROM counters WHERE object = ?1";
+const DELETE_COUNTERS: &str = "DELETE FROM counters WHERE object = ?1";
 
-const OLDEST_CALLS: &str = "
+const LIST_OLDEST_CALLS: &str = "
     SELECT function, MIN(json_extract(record, '$.submitted_at')) FROM function_calls
     WHERE state = 'queued' GROUP BY function";
 
@@ -73,7 +73,7 @@ impl Counted<'_> {
         if value > 0 {
             records::execute(
                 self.connection,
-                ADD,
+                ADD_TO_COUNTER,
                 params![self.project, counter.as_str(), self.object, label, value],
             )?;
         }
@@ -90,7 +90,7 @@ impl Counted<'_> {
 }
 
 pub(crate) fn forget(connection: &Connection, object: &str) -> Result<()> {
-    records::execute(connection, FORGET, [object])?;
+    records::execute(connection, DELETE_COUNTERS, [object])?;
     Ok(())
 }
 
@@ -220,7 +220,7 @@ pub struct ShardMeasures {
 type Counters = BTreeMap<(ProjectId, String), BTreeMap<(Counter, String), u64>>;
 
 fn counters(connection: &Connection, scope: Scope) -> Result<Counters> {
-    let rows = records::rows(connection, COUNTERS, [scope.glob()], |row| {
+    let rows = records::rows(connection, LIST_COUNTERS, [scope.glob()], |row| {
         Ok((
             (row.get(0)?, row.get(2)?),
             row.get::<_, String>(1)?,
@@ -310,7 +310,7 @@ impl ControllerStore {
             );
         }
 
-        for instance in instances::live(&tx, scope)? {
+        for instance in instances::list_live(&tx, scope)? {
             if let Some(measures) = by_project.get_mut(&instance.project) {
                 instances_of(measures, &instance);
             }
@@ -322,9 +322,11 @@ impl ControllerStore {
                 .map_or_else(|| project.to_string(), |measures| measures.project.clone())
         };
         let oldest: BTreeMap<String, UnixMillis> =
-            records::rows(&tx, OLDEST_CALLS, [], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .into_iter()
-                .collect();
+            records::rows(&tx, LIST_OLDEST_CALLS, [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .into_iter()
+            .collect();
         let mut called = Vec::new();
         for function in functions::in_scope(&tx, scope)? {
             let id = function.id.to_string();

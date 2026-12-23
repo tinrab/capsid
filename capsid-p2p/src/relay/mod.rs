@@ -22,6 +22,7 @@ use tokio::time::{self, Instant, Sleep};
 use crate::{Error, PeerId, RelayLimits, Result};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RelayTraffic {
     pub bytes_read: u64,
 
@@ -33,6 +34,7 @@ pub struct RelayTraffic {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RelayStatus {
     pub limits: RelayLimits,
 
@@ -98,10 +100,15 @@ impl RelayStatus {
 
 pub(crate) struct Budget {
     traffic: Arc<traffic::Traffic>,
+
     idle: Duration,
+
     read: AtomicU64,
+
     written: AtomicU64,
+
     waits: AtomicU64,
+
     expired: AtomicU64,
 }
 
@@ -135,7 +142,9 @@ fn add(counter: &AtomicU64, value: u64) {
 
 struct Direction {
     idle: Pin<Box<Sleep>>,
+
     allowance: Pin<Box<Sleep>>,
+
     ticket: traffic::Ticket,
 }
 
@@ -151,9 +160,13 @@ impl Direction {
 
 struct Policy {
     budget: Arc<Budget>,
+
     deadline: Instant,
+
     read: Direction,
+
     write: Direction,
+
     expired: bool,
 }
 
@@ -176,7 +189,7 @@ impl Policy {
         }
 
         if self.expired {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, Error::RelayIdle));
+            return Err(Error::RelayIdle.into_io());
         }
 
         // Each half has its own timer registration so split I/O tasks retain
@@ -202,7 +215,7 @@ impl Policy {
         } else {
             &mut self.write
         };
-        let (count, next) = direction.ticket.take(maximum).map_err(io::Error::other)?;
+        let (count, next) = direction.ticket.take(maximum).map_err(Error::into_io)?;
         if count > 0 {
             return Poll::Ready(Ok((count, next)));
         }
@@ -232,6 +245,7 @@ impl Policy {
 
 pub(crate) struct Io<S> {
     inner: S,
+
     policy: Option<Policy>,
 }
 
@@ -242,7 +256,7 @@ impl<S> Io<S> {
             policy: budget
                 .map(Policy::create)
                 .transpose()
-                .map_err(io::Error::other)?,
+                .map_err(Error::into_io)?,
         })
     }
 }

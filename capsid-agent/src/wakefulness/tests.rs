@@ -9,23 +9,24 @@ fn test_events_are_numbered_within_the_boot_and_read_after_a_sequence() {
     let wakefulness = Wakefulness::default();
     assert_eq!(
         wakefulness.page(0, Duration::ZERO),
-        Page {
+        LifecyclePage {
             events: Vec::new(),
             next: 0
         }
     );
-    wakefulness.record(EventKind::Sleeping, None);
-    wakefulness.record(EventKind::Woke, Some(90_000));
+    wakefulness.record(LifecycleEventKind::Sleeping);
+    wakefulness.record(LifecycleEventKind::Woke {
+        slept_ms: Some(90_000),
+    });
     let page = wakefulness.page(0, Duration::ZERO);
     assert_eq!(page.next, 2);
+    assert_eq!(page.events[0].kind, LifecycleEventKind::Sleeping);
     assert_eq!(
-        page.events
-            .iter()
-            .map(|event| event.kind)
-            .collect::<Vec<_>>(),
-        [EventKind::Sleeping, EventKind::Woke]
+        page.events[1].kind,
+        LifecycleEventKind::Woke {
+            slept_ms: Some(90_000)
+        }
     );
-    assert_eq!(page.events[1].slept_ms, Some(90_000));
     let later = wakefulness.page(1, Duration::ZERO);
     assert_eq!(
         (later.events.len(), later.next),
@@ -34,7 +35,7 @@ fn test_events_are_numbered_within_the_boot_and_read_after_a_sequence() {
     );
 
     for _ in 0..MAX_EVENTS {
-        wakefulness.record(EventKind::Forked, None);
+        wakefulness.record(LifecycleEventKind::Forked);
     }
     let kept = wakefulness.page(0, Duration::ZERO);
     assert_eq!(kept.events.len(), MAX_EVENTS);
@@ -42,22 +43,32 @@ fn test_events_are_numbered_within_the_boot_and_read_after_a_sequence() {
 }
 
 #[test]
-fn test_a_stop_is_told_once_with_its_reason_and_deadline() {
+fn test_a_stop_is_told_once_with_its_reason_and_deadline() -> Result {
     let wakefulness = Wakefulness::default();
-    wakefulness.record_stopping("drain".to_owned(), 60_000);
-    wakefulness.record_stopping("drain".to_owned(), 60_000);
+    let deadline_at = UnixMillis::from_ms(60_000);
+    wakefulness.record_stopping("drain".to_owned(), deadline_at);
+    wakefulness.record_stopping("drain".to_owned(), deadline_at);
     let page = wakefulness.page(0, Duration::ZERO);
-    assert_eq!(page.events.len(), 1);
-    assert_eq!(page.events[0].kind, EventKind::Stopping);
-    assert_eq!(page.events[0].reason.as_deref(), Some("drain"));
-    assert_eq!(page.events[0].deadline_ms, Some(60_000));
+    assert_eq!(
+        serde_json::to_value(&page)?,
+        serde_json::json!({
+            "events": [{
+                "sequence": 1,
+                "kind": "stopping",
+                "reason": "drain",
+                "deadline_at": 60_000,
+            }],
+            "next": 1,
+        })
+    );
+    Ok(())
 }
 
 #[test]
 fn test_a_reader_waits_for_the_next_event() -> Result {
     let wakefulness = Arc::new(Wakefulness::default());
     let reader = Arc::clone(&wakefulness);
-    let waiting = thread::spawn(move || reader.page(0, MAX_WAIT));
+    let waiting = thread::spawn(move || reader.page(0, PAGE_TIMEOUT));
     while lock(&wakefulness.state).waiting == 0 {
         thread::yield_now();
     }
@@ -66,19 +77,19 @@ fn test_a_reader_waits_for_the_next_event() -> Result {
     wakefulness.notify_sleeping();
     assert_eq!(lock(&wakefulness.state).waiting, 0);
     let page = waiting.join().map_err(|_| "the reader panicked")?;
-    assert_eq!(page.events[0].kind, EventKind::Sleeping);
+    assert_eq!(page.events[0].kind, LifecycleEventKind::Sleeping);
     Ok(())
 }
 
 #[test]
-fn test_a_hold_lasts_its_seconds_up_to_an_hour_and_zero_lets_go() -> Result {
+fn test_a_hold_lasts_its_time_up_to_an_hour_and_zero_lets_go() -> Result {
     let wakefulness = Wakefulness::default();
     let now = Instant::now();
     assert!(!wakefulness.held(now));
-    wakefulness.hold(60, now)?;
+    wakefulness.hold(60_000, now)?;
     assert!(wakefulness.held(now + Duration::from_secs(59)));
     assert!(!wakefulness.held(now + Duration::from_secs(60)));
-    assert!(wakefulness.hold(MAX_HOLD_SECONDS + 1, now).is_err());
+    assert!(wakefulness.hold(MAX_HOLD_MS + 1, now).is_err());
     assert!(wakefulness.held(now), "a refused hold leaves the last one");
     wakefulness.hold(0, now)?;
     assert!(!wakefulness.held(now));

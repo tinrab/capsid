@@ -2,14 +2,14 @@ use std::{cmp::Reverse, collections::BTreeMap};
 
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, ObservedState, OperationKind, ReplicaId, RequestId,
+    AttemptId, DesiredState, Instance, InstanceId, ObservedState, OperationKind, PublishedPort,
+    ReplicaId, RequestId,
     placement::Blocked,
     restart::Phase,
-    run,
     time::UnixMillis,
     workload::{
         DesiredSelection, FailoverPolicy, Kind, Lifecycle, MAX_OWNED_REPLICAS, MAX_REPLICAS,
-        Replica, RetirementPhase, Selection, State, Template, UpdateStrategy, Workload,
+        Replica, RetirementPhase, Revision, Selection, State, Template, UpdateStrategy, Workload,
     },
 };
 use rusqlite::Connection;
@@ -17,10 +17,10 @@ use rusqlite::Connection;
 use crate::{
     controller::{
         failure,
-        instances::{self, get_intent, update_instance, update_intent},
+        instances::{self, cancel_intent, get_created, update_instance},
         placement, relocations,
         workloads::{
-            budget, cleanup_request, created, handover, manual_stop, progress, revision,
+            budget, cleanup_request, find_revision, handover, manual_stop, progress,
             rollout::{begin_rollout, insert_launch},
         },
     },
@@ -42,6 +42,16 @@ pub(crate) fn increment(value: u64) -> Result<u64> {
         .ok_or_else(|| StoreError::conflict("workload generation exhausted"))
 }
 
+// Volumes and workspace writers belong to one replica at a time.
+fn check_exclusive(count: u16, template: &Template) -> Result<()> {
+    if count > 1 && template.launch.has_exclusive_storage() {
+        return Err(StoreError::conflict(
+            "exclusive volumes and workspace writers permit at most one replica",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_count(count: u16, template: &Template) -> Result<()> {
     if count > MAX_REPLICAS {
         return Err(StoreError::invalid(format!(
@@ -49,12 +59,7 @@ pub(crate) fn validate_count(count: u16, template: &Template) -> Result<()> {
         )));
     }
 
-    if count > 1 && template.launch.has_exclusive_storage() {
-        return Err(StoreError::conflict(
-            "exclusive volumes and workspace writers permit at most one replica",
-        ));
-    }
-
+    check_exclusive(count, template)?;
     if count > 1 && template.sleeps() {
         return Err(StoreError::conflict(
             "a service with sleep_after_ms or a standby has at most one replica",
@@ -86,7 +91,7 @@ pub(crate) fn validate_template_change(
         ));
     }
 
-    if !capsid_model::PublishedPort::same_bindings(
+    if !PublishedPort::same_bindings(
         &current.launch.published_ports,
         &next.launch.published_ports,
     ) {
@@ -101,12 +106,7 @@ pub(crate) fn validate_template_change(
         ));
     }
 
-    if count > 1 && next.launch.has_exclusive_storage() {
-        return Err(StoreError::conflict(
-            "exclusive volumes and workspace writers permit at most one replica",
-        ));
-    }
-
+    check_exclusive(count, next)?;
     // The replicas' volumes already have the old size.
     if next.volumes.iter().any(|(name, claim)| {
         current
@@ -119,12 +119,11 @@ pub(crate) fn validate_template_change(
         ));
     }
 
-    if workload.replicas.iter().any(|replica| {
-        replica
-            .rollout
-            .as_ref()
-            .is_some_and(|rollout| !rollout.phase.terminal())
-    }) {
+    if workload
+        .replicas
+        .iter()
+        .any(|replica| replica.active_rollout().is_some())
+    {
         return Err(StoreError::conflict(
             "another service rollout is in progress",
         ));
@@ -154,22 +153,81 @@ pub(crate) fn validate_template_change(
     Ok(())
 }
 
-pub(crate) fn retire_unavailable(tx: &Connection, workload: &mut Workload) -> Result<()> {
+// What takes the place of a replica on a worker that is out of reach.
+struct Replacement {
+    definition: Revision,
+
+    generation: u64,
+
+    failover: FailoverPolicy,
+}
+
+impl Replacement {
+    // Why `replica`, which runs `instance`, keeps its place for now.
+    fn hindrance(
+        &self,
+        connection: &Connection,
+        replica: &Replica,
+        instance: &Instance,
+    ) -> Result<Option<&'static str>> {
+        let definition = &self.definition;
+        let has_volumes = !instance.spec.mounts.is_empty() || !definition.mounts.is_empty();
+        // A lost worker stopped its executions itself; nothing there can be
+        // retained or waited for.
+        let lost = failure::lost(connection, instance.worker)?;
+        let reason = if relocations::under_way(connection, instance.id)?.is_some() {
+            "worker unavailable: the replica moves to another worker"
+        } else if lost && has_volumes {
+            "worker lost: the replica comes back through a move that restores its volumes"
+        } else if has_volumes {
+            "worker unavailable: local volumes remain pinned to their original node"
+        } else if instance.spec.has_exclusive_storage()
+            || definition.spec.launch.has_exclusive_storage()
+        {
+            "worker unavailable: workspace writer requires confirmed fencing before replacement"
+        } else if !lost && instance.desired != DesiredState::Running
+            || manual_stop(connection, instance)?
+        {
+            "worker unavailable: manually stopped or retained execution is not replaced"
+        } else if definition.spec.launch.placement.node.is_some() {
+            "worker unavailable: the workload is pinned to it"
+        } else if replica.revision != definition.id || replica.generation != self.generation {
+            "worker unavailable: resolve the pending template change before replacement"
+        } else if replica.active_rollout().is_some() {
+            "worker unavailable: existing rollout retains replacement and cleanup ownership"
+        } else if !lost && self.failover == FailoverPolicy::Retain {
+            "worker unavailable: retaining the original execution until it reconnects"
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(reason))
+    }
+}
+
+pub(crate) fn retire_unavailable(
+    connection: &Connection,
+    workload: &mut Workload,
+    now: UnixMillis,
+) -> Result<()> {
     // A system replica belongs to its worker; `reconcile_system` retires it
     // once the worker is lost, and nothing replaces it elsewhere.
     if workload.system {
         return Ok(());
     }
 
-    let definition = revision(tx, workload.revision)?;
+    let replacement = Replacement {
+        definition: find_revision(connection, workload.revision)?,
+        generation: workload.template_generation,
+        failover: workload.failover,
+    };
     let mut room = MAX_OWNED_REPLICAS.saturating_sub(workload.replicas.len());
     for replica in &mut workload.replicas {
         let State::Bound { instance } = replica.state else {
             continue;
         };
-        let instance = instances::find(tx, instance)?;
+        let instance = instances::find(connection, instance)?;
         let node = instance.worker;
-        let Some(cause) = failure::unavailable(tx, node)? else {
+        let Some(cause) = failure::unavailable(connection, node)? else {
             if replica.failure.take().is_some() {
                 replica.blocked = None;
             }
@@ -177,49 +235,18 @@ pub(crate) fn retire_unavailable(tx: &Connection, workload: &mut Workload) -> Re
             continue;
         };
         replica.failure = Some(cause);
-        // A lost worker stopped its executions itself; nothing there can be
-        // retained or waited for.
-        let lost = failure::lost(tx, node)?;
-        let blocked = if relocations::under_way(tx, instance.id)?.is_some() {
-            Some("worker unavailable: the replica moves to another worker")
-        } else if lost && (!instance.spec.mounts.is_empty() || !definition.mounts.is_empty()) {
-            Some("worker lost: the replica comes back through a move that restores its volumes")
-        } else if !instance.spec.mounts.is_empty() || !definition.mounts.is_empty() {
-            Some("worker unavailable: local volumes remain pinned to their original node")
-        } else if instance.spec.has_exclusive_storage()
-            || definition.spec.launch.has_exclusive_storage()
-        {
-            Some(
-                "worker unavailable: workspace writer requires confirmed fencing before replacement",
-            )
-        } else if !lost && instance.desired != DesiredState::Running || manual_stop(tx, &instance)?
-        {
-            Some("worker unavailable: manually stopped or retained execution is not replaced")
-        } else if definition.spec.launch.placement.node.is_some() {
-            Some("worker unavailable: the workload is pinned to it")
-        } else if replica.revision != workload.revision
-            || replica.generation != workload.template_generation
-        {
-            Some("worker unavailable: resolve the pending template change before replacement")
-        } else if replica
-            .rollout
-            .as_ref()
-            .is_some_and(|r| !r.phase.terminal())
-        {
-            Some("worker unavailable: existing rollout retains replacement and cleanup ownership")
-        } else if !lost && workload.failover == FailoverPolicy::Retain {
-            Some("worker unavailable: retaining the original execution until it reconnects")
-        } else if room == 0 {
-            Some("worker unavailable: retained replica cleanup has reached the ownership bound")
-        } else {
-            None
+        let blocked = match replacement.hindrance(connection, replica, &instance)? {
+            None if room == 0 => {
+                Some("worker unavailable: retained replica cleanup has reached the ownership bound")
+            }
+            hindrance => hindrance,
         };
         if let Some(reason) = blocked {
             replica.blocked = Some(Blocked::new(reason, None));
             continue;
         }
 
-        retire(tx, replica, workload.update.drain_timeout_ms)?;
+        retire(connection, replica, workload.update.drain_timeout_ms, now)?;
         replica.blocked = Some(Blocked::new(
             "worker unavailable: replacement proceeds while old execution awaits removal proof",
             None,
@@ -229,33 +256,40 @@ pub(crate) fn retire_unavailable(tx: &Connection, workload: &mut Workload) -> Re
     Ok(())
 }
 
-pub(crate) fn retire(tx: &Connection, replica: &mut Replica, drain_timeout_ms: u64) -> Result<()> {
+pub(crate) fn retire(
+    connection: &Connection,
+    replica: &mut Replica,
+    drain_timeout_ms: u64,
+    now: UnixMillis,
+) -> Result<()> {
     replica.state = State::Retiring {
         stop: RequestId::new(),
         remove: RequestId::new(),
         drain_timeout_ms,
         phase: RetirementPhase::Withdrawing,
     };
-    for (request, stop, _) in replica.retirement_launches() {
-        if let Some(mut instance) = created(tx, request)? {
+    for launch in replica.retirement_launches() {
+        if let Some(mut instance) = get_created(connection, launch.run)? {
             if !instance.spec.restart.is_never() {
                 instance.restart.phase = Phase::Suspended;
-                update_instance(tx, &instance)?;
+                update_instance(connection, &instance, now)?;
             }
             // A sleeping one gives up its checkpoint first (`remove_launch`).
             if instance.desired != DesiredState::Absent
                 && instance.sleep.is_none()
                 && !matches!(instance.observed, ObservedState::Running { .. })
             {
-                cleanup_request(tx, instance.id, stop, OperationKind::Stop)?;
+                cleanup_request(
+                    connection,
+                    instance.id,
+                    launch.stop,
+                    OperationKind::Stop,
+                    now,
+                )?;
             }
         }
-        if let Some(mut intent) = get_intent(tx, request)?
-            && matches!(intent.state, run::State::Pending { .. })
-        {
-            intent.state = run::State::Cancelled;
-            update_intent(tx, &intent)?;
-        }
+
+        cancel_intent(connection, launch.run, now)?;
     }
     Ok(())
 }
@@ -267,18 +301,78 @@ pub(crate) fn active(replica: &Replica) -> bool {
     )
 }
 
+// How much a scale down wants to keep a replica, by the first field that
+// differs.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Preference {
+    // It holds the claim of the workload's ledger.
+    holds: bool,
+
+    // Its worker isn't going away.
+    staying: bool,
+
+    healthy: bool,
+
+    // No rollout of it is under way.
+    settled: bool,
+
+    load: u32,
+
+    ordinal: Reverse<u16>,
+}
+
+// For a stateful workload the ordinals alone decide, and the holder only waits.
+fn preference(
+    connection: &Connection,
+    replica: &Replica,
+    stateful: bool,
+    holder: Option<InstanceId>,
+    busy: &BTreeMap<AttemptId, u32>,
+) -> Result<Preference> {
+    let ordinal = Reverse(replica.ordinal);
+    if stateful {
+        return Ok(Preference {
+            holds: false,
+            staying: true,
+            healthy: true,
+            settled: true,
+            load: 0,
+            ordinal,
+        });
+    }
+
+    let instance = get_created(connection, replica.run_request)?;
+    let staying = match &instance {
+        Some(instance) => !placement::leaving(connection, instance.worker)?,
+        None => true,
+    };
+    Ok(Preference {
+        holds: handover::holds(replica, holder),
+        staying,
+        healthy: instance.as_ref().is_some_and(Instance::serves_traffic),
+        settled: replica.active_rollout().is_none(),
+        load: instance
+            .and_then(|instance| busy.get(&instance.attempt).copied())
+            .unwrap_or_default(),
+        ordinal,
+    })
+}
+
 // Retires the replicas past the desired count: those on workers that are going
 // away first, then unhealthy and unsettled ones, then those that carry the
 // least. For a stateful workload it is the highest ordinals, so that the
 // ordinals left are 0 to N - 1 and keep their volumes. The holder of the
 // workload's ledger goes last, once the others are gone.
 pub(crate) fn retire_excess(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     busy: &BTreeMap<AttemptId, u32>,
+    now: UnixMillis,
 ) -> Result<()> {
-    let stateful = revision(tx, workload.revision)?.spec.stateful();
-    let holder = handover::holder(tx, workload)?;
+    let stateful = find_revision(connection, workload.revision)?
+        .spec
+        .stateful();
+    let holder = handover::holder(connection, workload)?;
     let mut candidates = Vec::new();
     for (index, replica) in workload
         .replicas
@@ -286,31 +380,8 @@ pub(crate) fn retire_excess(
         .enumerate()
         .filter(|(_, replica)| active(replica))
     {
-        let instance = if stateful {
-            None
-        } else {
-            created(tx, replica.run_request)?
-        };
-        let staying = match &instance {
-            Some(instance) => !placement::leaving(tx, instance.worker)?,
-            None => true,
-        };
-        let healthy = stateful || instance.as_ref().is_some_and(Instance::serves_traffic);
-        let load = instance.and_then(|instance| busy.get(&instance.attempt).copied());
-        let stable = stateful
-            || replica
-                .rollout
-                .as_ref()
-                .is_none_or(|rollout| rollout.phase.terminal());
-        // Stateful ordinals decide which replicas go; the holder only waits.
-        let holds = !stateful && handover::holds(replica, holder);
         candidates.push((
-            holds,
-            staying,
-            healthy,
-            stable,
-            load.unwrap_or(0),
-            Reverse(replica.ordinal),
+            preference(connection, replica, stateful, holder, busy)?,
             index,
         ));
     }
@@ -322,7 +393,7 @@ pub(crate) fn retire_excess(
     let mut leaving: Vec<usize> = candidates
         .into_iter()
         .take(excess)
-        .map(|(.., index)| index)
+        .map(|(_, index)| index)
         .collect();
     let others = leaving.len() > 1
         || workload.replicas.iter().any(|replica| {
@@ -337,9 +408,10 @@ pub(crate) fn retire_excess(
 
     for index in leaving {
         retire(
-            tx,
+            connection,
             &mut workload.replicas[index],
             workload.update.drain_timeout_ms,
+            now,
         )?;
     }
     Ok(())
@@ -366,7 +438,7 @@ fn free_ordinal(workload: &Workload) -> Result<u16> {
 
 // Adds a pending replica with `ordinal`, or with the lowest free one.
 pub(crate) fn add_replica(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     run_request: RequestId,
     ordinal: Option<u16>,
@@ -388,7 +460,7 @@ pub(crate) fn add_replica(
         rollout: None,
     };
     insert_launch(
-        tx,
+        connection,
         workload.id,
         &Selection {
             revision: replica.revision,
@@ -399,7 +471,11 @@ pub(crate) fn add_replica(
     Ok(())
 }
 
-pub(crate) fn reconcile_slots(tx: &Connection, workload: &mut Workload) -> Result<()> {
+pub(crate) fn reconcile_slots(
+    connection: &Connection,
+    workload: &mut Workload,
+    now: UnixMillis,
+) -> Result<()> {
     if workload.job.is_none() {
         workload
             .replicas
@@ -410,7 +486,7 @@ pub(crate) fn reconcile_slots(tx: &Connection, workload: &mut Workload) -> Resul
         if matches!(replica.state, State::Pending | State::Failed { .. })
             && replica.generation != workload.template_generation
         {
-            retire(tx, replica, workload.update.drain_timeout_ms)?;
+            retire(connection, replica, workload.update.drain_timeout_ms, now)?;
         }
     }
 
@@ -419,7 +495,7 @@ pub(crate) fn reconcile_slots(tx: &Connection, workload: &mut Workload) -> Resul
         return Ok(());
     }
 
-    retire_excess(tx, workload, &BTreeMap::new())?;
+    retire_excess(connection, workload, &BTreeMap::new(), now)?;
     let count = workload
         .replicas
         .iter()
@@ -433,7 +509,7 @@ pub(crate) fn reconcile_slots(tx: &Connection, workload: &mut Workload) -> Resul
     }
 
     for _ in 0..add {
-        add_replica(tx, workload, RequestId::new(), None)?;
+        add_replica(connection, workload, RequestId::new(), None)?;
     }
     Ok(())
 }
@@ -443,15 +519,15 @@ pub(crate) fn reconcile_slots(tx: &Connection, workload: &mut Workload) -> Resul
 // and no more than the canaries until the update is promoted. A paused,
 // failed, or reverting update starts none.
 pub(crate) fn start_rollout(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
-    wall: UnixMillis,
+    now: UnixMillis,
 ) -> Result<()> {
     if workload.job.is_some() || workload.state != Lifecycle::Active {
         return Ok(());
     }
 
-    progress::track(tx, workload, wall)?;
+    progress::track(connection, workload, now)?;
     let halted = workload
         .update_status
         .as_ref()
@@ -466,9 +542,9 @@ pub(crate) fn start_rollout(
         return Ok(());
     }
 
-    for replica in eligible_for_rollout(tx, workload)? {
+    for replica in eligible_for_rollout(connection, workload)? {
         begin_rollout(
-            tx,
+            connection,
             workload,
             replica,
             Selection {
@@ -476,7 +552,8 @@ pub(crate) fn start_rollout(
                 run_request: RequestId::new(),
             },
             workload.update.clone(),
-            wall,
+            None,
+            now,
         )?;
     }
     Ok(())
@@ -490,12 +567,7 @@ fn rollout_room(workload: &Workload) -> usize {
     let running = workload
         .replicas
         .iter()
-        .filter(|replica| {
-            replica
-                .rollout
-                .as_ref()
-                .is_some_and(|rollout| !rollout.phase.terminal())
-        })
+        .filter(|replica| replica.active_rollout().is_some())
         .count();
     let parallel = match settings.strategy {
         UpdateStrategy::StopBeforeStart if !workload.system => 1,
@@ -521,13 +593,13 @@ fn rollout_room(workload: &Workload) -> usize {
 }
 
 // The bound replicas on an older generation that may roll out now.
-fn eligible_for_rollout(tx: &Connection, workload: &Workload) -> Result<Vec<ReplicaId>> {
+fn eligible_for_rollout(connection: &Connection, workload: &Workload) -> Result<Vec<ReplicaId>> {
     let room = rollout_room(workload);
     // A rollout that stops a ready replica before replacing it spends the
     // workload's disruption budget.
     let mut spare = match workload.update.strategy {
         UpdateStrategy::StopBeforeStart => {
-            budget::allowance(tx, workload)?.map(|allowance| allowance.spare())
+            budget::allowance(connection, workload)?.map(|allowance| allowance.spare())
         }
         UpdateStrategy::Rolling => None,
     };
@@ -535,20 +607,20 @@ fn eligible_for_rollout(tx: &Connection, workload: &Workload) -> Result<Vec<Repl
     // A stateful workload updates its highest ordinal first, and the holder of
     // its ledger goes once every other replica is updated.
     let mut order: Vec<&Replica> = workload.replicas.iter().collect();
-    if revision(tx, workload.revision)?.spec.stateful() {
+    if find_revision(connection, workload.revision)?
+        .spec
+        .stateful()
+    {
         order.sort_by_key(|replica| Reverse(replica.ordinal));
     }
 
-    let holder = handover::holder(tx, workload)?;
+    let holder = handover::holder(connection, workload)?;
     order.sort_by_key(|replica| handover::holds(replica, holder));
     let others_updating = workload.replicas.iter().any(|replica| {
         !handover::holds(replica, holder)
             && active(replica)
             && (!replica.targets(workload.template_generation)
-                || replica
-                    .rollout
-                    .as_ref()
-                    .is_some_and(|rollout| !rollout.phase.terminal()))
+                || replica.active_rollout().is_some())
     });
 
     let mut eligible = Vec::new();
@@ -566,13 +638,13 @@ fn eligible_for_rollout(tx: &Connection, workload: &Workload) -> Result<Vec<Repl
         let State::Bound { instance } = replica.state else {
             continue;
         };
-        let instance = instances::find(tx, instance)?;
-        if instance.desired == DesiredState::Absent || manual_stop(tx, &instance)? {
+        let instance = instances::find(connection, instance)?;
+        if instance.desired == DesiredState::Absent || manual_stop(connection, &instance)? {
             continue;
         }
 
         if let Some(spare) = &mut spare
-            && budget::instance_ready(tx, &instance)?
+            && budget::instance_ready(connection, &instance)?
         {
             if *spare == 0 {
                 continue;

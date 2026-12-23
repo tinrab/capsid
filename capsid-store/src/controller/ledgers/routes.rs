@@ -1,11 +1,11 @@
 use capsid_core::units::{KIB, MIB};
 use capsid_database::{Result, records};
 use capsid_model::{
-    DesiredState, LedgerId, NodeId, ObservedKind,
+    DesiredState, LedgerId, NodeId, ObservedStateKind,
     ledger::{Holder, HolderState, Ledger, Writer},
     private_network::LedgerRoute,
     profile::{Ceiling, Terms},
-    project::Overrun,
+    project::{Limit, Overrun},
     usage::{Meter, hour_of},
 };
 use rusqlite::Connection;
@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use crate::{
     controller::{
         faults, instances,
-        ledgers::{active, segments::settled, storage_full},
+        ledgers::{active, segments::settled, stored_mib},
         metering::{self, prices},
         projects::{self, quota},
     },
@@ -22,7 +22,7 @@ use crate::{
 
 // The ledgers the sandboxes on a worker bind, and those its project's
 // scripts bind for a script host there.
-const NODE_BOUND: &str = "
+const LIST_LEDGERS_BOUND_ON_WORKER: &str = "
     SELECT json_extract(json_each.value, '$.ledger')
     FROM instances, json_each(instances.record, '$.spec.ledgers')
     WHERE instances.state <> 'removed'
@@ -31,7 +31,7 @@ const NODE_BOUND: &str = "
     UNION
     SELECT json_extract(json_each.value, '$.ledger')
     FROM instances
-    JOIN scripts s ON s.project = instances.project AND s.removed_at IS NULL
+    JOIN scripts s ON s.project = instances.project AND s.state <> 'removed'
     JOIN script_versions v ON v.script = s.id,
     json_each(v.record, '$.spec.ledgers')
     WHERE instances.state <> 'removed'
@@ -40,7 +40,7 @@ const NODE_BOUND: &str = "
         AND json_extract(json_each.value, '$.ledger') IS NOT NULL";
 
 // The workers whose sandboxes, or whose script hosts' scripts, bind a ledger.
-const CLIENTS: &str = "
+const LIST_WORKERS_BINDING_LEDGER: &str = "
     SELECT json_extract(instances.record, '$.worker')
     FROM instances, json_each(instances.record, '$.spec.ledgers')
     WHERE instances.state <> 'removed'
@@ -49,7 +49,7 @@ const CLIENTS: &str = "
     UNION
     SELECT json_extract(instances.record, '$.worker')
     FROM instances
-    JOIN scripts s ON s.project = instances.project AND s.removed_at IS NULL
+    JOIN scripts s ON s.project = instances.project AND s.state <> 'removed'
     JOIN script_versions v ON v.script = s.id,
     json_each(v.record, '$.spec.ledgers')
     WHERE instances.state <> 'removed'
@@ -65,7 +65,7 @@ pub(crate) fn ledger_routes(
     connection: &Connection,
     node: NodeId,
 ) -> Result<(Vec<LedgerRoute>, Vec<LedgerId>)> {
-    let bound: Vec<LedgerId> = records::values(connection, NODE_BOUND, [node])?;
+    let bound: Vec<LedgerId> = records::values(connection, LIST_LEDGERS_BOUND_ON_WORKER, [node])?;
     let mut routes = Vec::new();
     let mut held = Vec::new();
     for ledger in active(connection)? {
@@ -97,13 +97,18 @@ fn route(
         sequencer,
         replicas: ledger.replicas.clone(),
         previous: ledger.previous.clone(),
-        clients: records::values(connection, CLIENTS, [ledger.id])?,
+        clients: records::values(connection, LIST_WORKERS_BINDING_LEDGER, [ledger.id])?,
         max_bytes: ledger.max_bytes(),
         batch_bytes: limit(Ceiling::LedgerBatchKib) * KIB,
         append_rate: to_u32(limit(Ceiling::LedgerAppendRate), "ledger append rate")?,
         snapshot_bytes: limit(Ceiling::LedgerSnapshotMib) * MIB,
         keep_snapshots: ledger.keep_snapshots,
-        storage_full: storage_full(connection, ledger.project)?,
+        storage_full: quota::storage_full(
+            connection,
+            ledger.project,
+            Limit::LedgerMib,
+            stored_mib,
+        )?,
         spent,
         holder: holder(connection, ledger)?,
         settled: settled(ledger),
@@ -158,7 +163,7 @@ fn holder(connection: &Connection, ledger: &Ledger) -> Result<Option<Holder>> {
         Writer::Operator => HolderState::Running,
         Writer::Attempt { instance, attempt } => match instances::find(connection, instance) {
             Ok(found) if found.attempt == attempt && found.desired == DesiredState::Running => {
-                if found.observed.kind() == ObservedKind::Unknown {
+                if found.observed.kind() == ObservedStateKind::Unknown {
                     HolderState::Unknown
                 } else {
                     HolderState::Running

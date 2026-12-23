@@ -22,9 +22,9 @@ pub fn service(store: &mut ControllerStore, spec: Spec) -> Result<(Workload, Ins
     let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?, NOW)?;
     let revision = store.find_workload_revision(workload.revision)?;
     if revision.spec.stateful() {
-        store.create_replica_volumes(workload.id, &revision.spec, 0, node())?;
+        store.create_replica_volumes(workload.id, &revision.spec, 0, node(), NOW)?;
         for volume in store.list_volumes()? {
-            store.observe_volume(volume.id, volume::State::Ready)?;
+            store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
         }
     }
 
@@ -65,7 +65,7 @@ pub fn service(store: &mut ControllerStore, spec: Spec) -> Result<(Workload, Ins
         NOW,
     )?;
     store.reconcile_workload(workload.id, NOW)?;
-    Ok((store.find_workload(name)?, instance))
+    Ok((store.find_workload(&name)?, instance))
 }
 
 // Creates the instance of replica `index` of `workload` and binds it, running
@@ -108,6 +108,7 @@ pub fn observe_running(store: &mut ControllerStore, instance: &Instance) -> Resu
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     Ok(store.find_instance(instance.id)?)
 }
@@ -117,14 +118,15 @@ pub fn observe_running(store: &mut ControllerStore, instance: &Instance) -> Resu
 pub fn captured(store: &mut ControllerStore, id: CheckpointId) -> Result<Checkpoint> {
     let mut record = store.find_checkpoint(id)?;
     record.state = CheckpointState::Captured;
-    store.observe_checkpoint(&record)?;
+    store.observe_checkpoint(&record, NOW)?;
     store.observe_instance(
         record.instance,
         record.source_attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     record.state = CheckpointState::Ready;
-    store.observe_checkpoint(&record)?;
+    store.observe_checkpoint(&record, NOW)?;
     Ok(record)
 }
 

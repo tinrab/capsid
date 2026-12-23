@@ -41,13 +41,12 @@ fn vm(root: &StateRoot, name: &str) -> Result<PathBuf> {
 }
 
 fn link_into(root: &StateRoot, manifest: &Manifest, vm: &Path) -> Result<()> {
-    let lock = lock(root, manifest.id)?;
+    let _lock = lock(root, manifest.id)?;
     link(
         &directory(root, manifest.id),
         vm,
         &vm.join(PRIVATE_DISK),
         RuntimeMode::Confined,
-        &lock,
     )?;
     Ok(())
 }

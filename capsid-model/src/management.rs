@@ -1,3 +1,4 @@
+use capsid_core::named_enum;
 use capsid_protocol::{ContentDigest, copy, reason};
 use serde::{Deserialize, Serialize};
 
@@ -17,20 +18,24 @@ pub struct Request {
 
     pub expected_attempt: AttemptId,
 
-    pub request: RequestId,
+    pub request_id: RequestId,
 
     pub action: copy::Action,
-
-    pub now: UnixMillis,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Desired {
-    Open,
+impl Validate for Request {
+    fn validate(&self) -> Result<()> {
+        Ok(self.action.validate()?)
+    }
+}
 
-    Closed,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Desired {
+        Open = "open",
+        Closed = "closed",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,7 +48,7 @@ pub struct Intent {
 
     pub source_attempt: AttemptId,
 
-    pub request: RequestId,
+    pub request_id: RequestId,
 
     pub action_digest: ContentDigest,
 
@@ -152,9 +157,9 @@ impl Intent {
 impl Validate for Intent {
     fn validate(&self) -> Result<()> {
         if self.id == self.source_attempt
-            || self.request.is_internal()
+            || self.request_id.is_internal()
             || self.expires_at <= self.created_at
-            || self.expires_at.duration_since(self.created_at) > copy::DEADLINE
+            || self.expires_at.duration_since(self.created_at) > copy::TRANSFER_TIMEOUT
         {
             return Err(Error::invalid("invalid management identity or expiry"));
         }
@@ -163,7 +168,7 @@ impl Validate for Intent {
 }
 
 impl Observation {
-    pub fn validate(&self, intent: &Intent) -> Result<()> {
+    pub fn check(&self, intent: &Intent) -> Result<()> {
         let result = match &self.state {
             State::Terminated { error, receipt } | State::Released { error, receipt } => {
                 Some((error, receipt))
@@ -176,7 +181,7 @@ impl Observation {
                     .as_ref()
                     .is_some_and(|s| s.chars().count() > reason::MAX_CHARS)
                     || receipt.as_ref().is_some_and(|r| {
-                        r.request_id != intent.request
+                        r.request_id != intent.request_id
                             || r.entries > copy::MAX_ENTRIES
                             || r.bytes > copy::MAX_BYTES
                     })

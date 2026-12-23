@@ -13,8 +13,8 @@ use capsid_client::Attachment;
 use capsid_core::{len_u64, sync::lock, testing::Result};
 use capsid_host::net::{Framed, hop};
 use capsid_identity::{
-    acme::{test_chain, test_key_pem},
     certificates,
+    testing::{self, key_pem},
     workload::{generate_token_key, jwk, sign_pass, sign_token},
 };
 use capsid_model::{
@@ -58,6 +58,7 @@ use tokio_rustls::TlsConnector;
 use super::*;
 use crate::{
     Calling, Challenging, Connected, Connecting, Entering, Managed, Opening, Syncing, Waiting,
+    attempts::RETRY_INTERVAL, refusal::Refusal,
 };
 
 const SECRET: &str = "csk_test";
@@ -66,26 +67,43 @@ const SECRET: &str = "csk_test";
 // `/hold` answers only once `released` is notified.
 struct Fake {
     table: watch::Sender<Arc<Table>>,
+
     replicas: Mutex<HashMap<AttemptId, u32>>,
+
+    connects: AtomicU32,
+
     released: Arc<Notify>,
+
     held: Arc<AtomicU32>,
+
     waiting: Arc<AtomicU32>,
+
     // Replicas whose slots other edges have taken.
     full: Mutex<Vec<AttemptId>>,
+
     // Workers in another region.
     far: Mutex<BTreeSet<NodeId>>,
+
     steps: Mutex<Vec<RouteCall>>,
+
     used: Mutex<HashMap<RouteId, Used>>,
+
     answers: Mutex<BTreeMap<(RouteId, u16), u64>>,
+
     // The requests to durables, with the owners they went to, and the
     // generations whose owners answer that the shard moved.
     durables: Mutex<Vec<(Endpoint, ObjectCall)>>,
+
     moved: Mutex<Vec<u64>>,
+
     // The leader's challenges, and the ACME certificates the edge holds.
     challenges: Mutex<HashMap<String, Vec<u8>>>,
+
     // What tickets are good for, by host and ticket, once.
     tickets: Mutex<HashMap<(String, String), Entered>>,
+
     managed: watch::Sender<Arc<Managed>>,
+
     // The hosts, clients, and origins of the requests to the API.
     apis: Mutex<Vec<(String, IpAddr, String)>>,
 }
@@ -170,6 +188,7 @@ impl Upstream for Fake {
 
     fn connect(&self, backend: Endpoint, _port: NonZeroU16) -> Connecting<'_> {
         Box::pin(async move {
+            self.connects.fetch_add(1, Ordering::SeqCst);
             if lock(&self.full).contains(&backend.attempt) {
                 return Ok(Connected::Full);
             }
@@ -323,7 +342,9 @@ fn api(mut request: Request<Incoming>) -> Response<Full<Bytes>> {
 
 struct World {
     edge: Edge,
+
     fake: Arc<Fake>,
+
     project: ProjectId,
 }
 
@@ -400,6 +421,7 @@ impl World {
         let fake = Arc::new(Fake {
             table: watch::Sender::new(Arc::new(table)),
             replicas: Mutex::new(numbered.collect()),
+            connects: AtomicU32::new(0),
             released: Arc::default(),
             held: Arc::default(),
             waiting: Arc::default(),
@@ -902,6 +924,20 @@ async fn test_a_replica_gets_no_more_than_its_limit_and_the_rest_wait() -> Resul
         [read(first).await?, read(second).await?].map(|answer| answer.contains("replica 0\n"));
     replicas.sort_unstable();
     assert_eq!(replicas, [false, true]);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_a_request_tries_a_full_replica_again_only_after_a_while() -> Result {
+    let world = World::create(1, Limits::default()).await?;
+    world.fill(&[0]);
+    let route = world.fake.table.borrow().routes[0].clone();
+    let patience = RETRY_INTERVAL * 10;
+    let refused = Admission::default()
+        .enter(&*world.fake, &route, None, Some(Instant::now() + patience))
+        .await;
+    assert!(matches!(refused, Err(Refusal::TimedOut)));
+    assert!(world.fake.connects.load(Ordering::SeqCst) <= 11);
     Ok(())
 }
 
@@ -1415,7 +1451,7 @@ async fn presented(world: &World, connector: &TlsConnector, host: &str) -> Resul
 // A chain for `names` signed by a CA of its own, its key, and the CA's
 // certificate.
 fn chain(names: &[&str]) -> Result<(String, Vec<u8>, String)> {
-    let (chain, key) = test_chain(names, UnixMillis::now(), 3600)?;
+    let (chain, key) = testing::chain(names, UnixMillis::now(), Duration::from_hours(1))?;
     let root = chain
         .rfind("-----BEGIN CERTIFICATE-----")
         .and_then(|start| chain.get(start..))
@@ -1484,7 +1520,7 @@ async fn test_the_operators_certificate_wins_over_acme() -> Result {
     let directory = tempfile::tempdir()?;
     let (own, own_key, own_root) = chain(&["web.example"])?;
     fs::write(directory.path().join("site.crt"), own)?;
-    fs::write(directory.path().join("site.key"), test_key_pem(&own_key)?)?;
+    fs::write(directory.path().join("site.key"), key_pem(&own_key)?)?;
     let world = World::listening(
         1,
         Limits::default(),

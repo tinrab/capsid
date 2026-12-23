@@ -1,4 +1,4 @@
-use proc_macro2::TokenStream;
+use proc_macro2::{TokenStream, TokenTree};
 use syn::{
     Attribute, Expr, ExprCall, ExprMethodCall, Field, File, ItemStruct, Lit, LitStr, Macro, Path,
     Stmt, Token, Variant,
@@ -76,6 +76,59 @@ fn argument(tokens: TokenStream, index: usize) -> Option<Expr> {
     .ok()
 }
 
+pub(crate) enum Argument {
+    Next,
+    Index(usize),
+    Name(String),
+}
+
+pub(crate) struct Placeholder {
+    pub argument: Argument,
+
+    pub spec: String,
+}
+
+pub(crate) fn placeholders(format: &str) -> Vec<Placeholder> {
+    let mut found = Vec::new();
+    let mut chars = format.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '{' || chars.next_if_eq(&'{').is_some() {
+            continue;
+        }
+
+        let inner: String = chars.by_ref().take_while(|&ch| ch != '}').collect();
+        let (name, spec) = inner.split_once(':').unwrap_or((&inner, ""));
+        let name = name.trim();
+        let argument = if name.is_empty() {
+            Argument::Next
+        } else if let Ok(index) = name.parse() {
+            Argument::Index(index)
+        } else {
+            Argument::Name(name.to_owned())
+        };
+        found.push(Placeholder {
+            argument,
+            spec: spec.trim().to_owned(),
+        });
+    }
+    found
+}
+
+pub(crate) fn split_commas(tokens: TokenStream) -> Vec<Vec<TokenTree>> {
+    let mut parts = vec![Vec::new()];
+    for token in tokens {
+        match &token {
+            TokenTree::Punct(punct) if punct.as_char() == ',' => parts.push(Vec::new()),
+            _ => {
+                if let Some(part) = parts.last_mut() {
+                    part.push(token);
+                }
+            }
+        }
+    }
+    parts
+}
+
 pub(crate) fn format_macro(mac: &Macro) -> bool {
     matches!(
         path_name(&mac.path).as_str(),
@@ -100,6 +153,7 @@ fn error_macro(mac: &Macro) -> Option<usize> {
 #[derive(Clone)]
 pub(crate) struct Message {
     pub literal: LitStr,
+
     pub formatted: bool,
 }
 

@@ -1,6 +1,5 @@
 use std::{
-    env,
-    fs::{self, OpenOptions},
+    env, fs,
     io::{self, Write},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
@@ -15,14 +14,13 @@ use capsid_model::{
     api::{SshHostKey, route},
     ca::Signed,
     oidc::{CURRENT_SESSION, Session, SignInLine, SignInRequest, SshCertificateRequest},
-    time::UnixMillis,
 };
 use clap::{Args, Subcommand};
 use url::Url;
 
 use crate::{
     browser, context,
-    output::{self, Output, Table},
+    output::{self, Output, Table, or_dash},
 };
 
 #[derive(Args)]
@@ -57,11 +55,11 @@ pub(crate) struct LoginArgs {
 #[derive(Subcommand)]
 pub(crate) enum Command {
     #[command(
-        about = "Your own sessions, or everyone's in the selected project where you hold session.read"
+        about = "List your own sessions, or everyone's in the selected project where you hold session.read"
     )]
     Ls,
 
-    #[command(about = "Ends a session, which stops its bearer at once")]
+    #[command(about = "End a session, which stops its bearer at once")]
     Revoke { id: String },
 }
 
@@ -109,7 +107,7 @@ pub(crate) async fn login(
     credentials.token = Some(bearer);
     context::keep(&name, &credentials)?;
     let key = context::ssh_key(&name)?;
-    if key.exists() {
+    if key.try_exists()? {
         // The session is kept already; a certificate that failed to renew
         // only needs `capsid ssh setup` again.
         match certify(&Client::https(&credentials)?, &key).await {
@@ -218,10 +216,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     session.id,
                     session.person,
                     session.provider_name,
-                    session
-                        .grant
-                        .as_ref()
-                        .map_or("-", |grant| grant.client_name.as_str()),
+                    or_dash(session.grant.as_ref().map(|grant| &grant.client_name)),
                     session.expires_at.timestamp(),
                     session.revoked_at.is_some()
                 ));
@@ -231,7 +226,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Revoke { id } => {
             let session: Session = client.post_empty(&route::session_revoke(&id)).await?;
-            output.describe(&session)?;
+            output.line(&session, session.id)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -261,7 +256,7 @@ pub(crate) async fn setup(
     let (name, _, credentials, _) = context::sign_in_credentials(context)?;
     let client = Client::https(&credentials)?;
     let key = context::ssh_key(&name)?;
-    if !key.exists() {
+    if !key.try_exists()? {
         if let Some(keys) = key.parent() {
             fs::DirBuilder::new()
                 .recursive(true)
@@ -282,16 +277,11 @@ pub(crate) async fn setup(
 
     let signed = certify(&client, &key).await?;
     let host_key: SshHostKey = client.get(route::CLUSTER_SSH_HOST_KEY).await?;
-    // OpenSSH looks a host on another port up as `[host]:port`.
-    let pattern = match args.port {
-        Some(port) if port != SSH_PORT => format!("[{}]:{port}", args.host),
-        _ => args.host.clone(),
-    };
-    trust(&format!("{pattern} {}", host_key.public_key))?;
+    trust(&known_host(&args.host, args.port), &host_key.public_key)?;
     output.progress(format_args!(
         "certified {} until {}",
         key.display(),
-        UnixMillis::from_ms(signed.expires_at_ms).timestamp()
+        signed.expires_at.timestamp()
     ));
     let mut stdout = output::stdout();
     writeln!(stdout, "Host {}", args.host)?;
@@ -331,23 +321,70 @@ async fn certify(client: &Client, key: &Path) -> Result<Signed> {
     Ok(signed)
 }
 
-// Adds `line` to `~/.ssh/known_hosts` unless it is there.
-fn trust(line: &str) -> Result<()> {
+// The name OpenSSH looks a gateway up as: `[host]:port` on another port than 22.
+pub(crate) fn known_host(host: &str, port: Option<u16>) -> String {
+    match port {
+        Some(port) if port != SSH_PORT => format!("[{host}]:{port}"),
+        _ => host.to_owned(),
+    }
+}
+
+// Makes `key` the one key of `host` in `~/.ssh/known_hosts`.
+fn trust(host: &str, key: &str) -> Result<()> {
     let home = env::var_os("HOME").ok_or_else(|| Error::invalid("set HOME to find ~/.ssh"))?;
     let directory = PathBuf::from(home).join(".ssh");
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&directory)?;
-    let path = directory.join("known_hosts");
+    let linked = directory.join("known_hosts");
+    // The replacement goes to the file a symlink points to, not over the link.
+    let path = fs::canonicalize(&linked)
+        .ignore_not_found()?
+        .unwrap_or(linked);
     let known = fs::read_to_string(&path)
         .ignore_not_found()?
         .unwrap_or_default();
-    if known.lines().any(|known| known.trim() == line) {
-        return Ok(());
+    let trusted = with_host_key(&known, host, key);
+    if trusted != known {
+        files::atomic_write(&path, |file| file.write_all(trusted.as_bytes()))?;
+    }
+    Ok(())
+}
+
+// The lines of `known`, with `key` in place of what they held for `host`.
+fn with_host_key(known: &str, host: &str, key: &str) -> String {
+    let mut lines = Vec::new();
+    for line in known.lines() {
+        let Some((hosts, rest)) = line.split_once(' ') else {
+            lines.push(line.to_owned());
+            continue;
+        };
+        let others: Vec<&str> = hosts.split(',').filter(|other| *other != host).collect();
+        if !others.is_empty() {
+            lines.push(format!("{} {rest}", others.join(",")));
+        }
     }
 
-    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
-    writeln!(file, "{line}")?;
-    Ok(())
+    lines.push(format!("{host} {key}"));
+    lines.join("\n") + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_a_new_host_key_replaces_the_old_one() {
+        let known = "# mine\ngit.example ssh-ed25519 AAAA\n[ssh.example]:2222,other.example ssh-ed25519 OLD\n[ssh.example]:2222 ssh-rsa OLD";
+        let trusted = with_host_key(known, "[ssh.example]:2222", "ssh-ed25519 NEW");
+        assert_eq!(
+            trusted,
+            "# mine\ngit.example ssh-ed25519 AAAA\nother.example ssh-ed25519 OLD\n[ssh.example]:2222 ssh-ed25519 NEW\n"
+        );
+        assert_eq!(
+            with_host_key(&trusted, "[ssh.example]:2222", "ssh-ed25519 NEW"),
+            trusted
+        );
+    }
 }

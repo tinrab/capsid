@@ -5,7 +5,7 @@ use capsid_core::{
     units::{DAY_MS, HOUR_MS, MINUTE_MS},
 };
 use capsid_host::secret::Keyring;
-use capsid_identity::acme::test_chain;
+use capsid_identity::testing::chain;
 use capsid_model::{
     ProjectId, RequestId, RouteId, Valid,
     certificate::{AcmeSpec, Binding, CertificateState, EdgeTls},
@@ -22,7 +22,7 @@ const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 
 const DIRECTORY: &str = "https://acme.example/directory";
 
-const LIFETIME_SECS: i64 = 90 * 24 * 60 * 60;
+const CERTIFICATE_TTL: Duration = Duration::from_hours(90 * 24);
 
 fn spec() -> Result<Valid<AcmeSpec>> {
     Ok(Valid::create(AcmeSpec {
@@ -45,10 +45,10 @@ fn acme_edge() -> Vec<EdgeTls> {
 fn store() -> Result<(ControllerStore, Keyring, ProjectId)> {
     let mut store = testing::store()?;
     let keyring = testing::keyring(&mut store)?;
-    store.set_acme_account(&keyring, spec()?, NOW)?;
+    store.put_acme_account(&keyring, spec()?, NOW)?;
     store.put_profile(
         None,
-        "customer",
+        &testing::valid_name("customer"),
         &ProfileUpdate {
             policy: PolicyUpdate {
                 hosts: Some("any".parse()?),
@@ -64,7 +64,7 @@ fn store() -> Result<(ControllerStore, Keyring, ProjectId)> {
                 request_id: RequestId::new(),
                 path: "acme".into(),
                 kind: None,
-                profile: Some("customer".into()),
+                profile: Some(testing::valid_name("customer")),
                 labels: Default::default(),
             },
             NOW,
@@ -91,7 +91,7 @@ fn route(
 
 fn due(store: &mut ControllerStore, keyring: &Keyring, now: UnixMillis) -> Result<Vec<Due>> {
     Ok(store
-        .acme_plan(keyring, &acme_edge(), now)?
+        .plan_acme(keyring, &acme_edge(), now)?
         .ok_or("no plan")?
         .due)
 }
@@ -103,7 +103,7 @@ fn order(host: &str) -> Due {
 }
 
 fn issue(store: &mut ControllerStore, keyring: &Keyring, host: &str, now: UnixMillis) -> Result {
-    let (chain, key) = test_chain(&[host], now, LIFETIME_SECS)?;
+    let (chain, key) = chain(&[host], now, CERTIFICATE_TTL)?;
     store.record_certificate(
         keyring,
         DIRECTORY,
@@ -118,7 +118,7 @@ fn issue(store: &mut ControllerStore, keyring: &Keyring, host: &str, now: UnixMi
 }
 
 fn renewal_id(store: &ControllerStore, host: &str) -> Result<String> {
-    let (stored, _) = stored(&store.connection, host)?.ok_or("no certificate")?;
+    let (stored, _) = get(&store.connection, host)?.ok_or("no certificate")?;
     Ok(stored.renewal_id.ok_or("no renewal ID")?)
 }
 
@@ -127,7 +127,7 @@ fn test_the_account_needs_an_unsealed_keyring_and_keeps_its_keys() -> Result {
     let mut store = testing::store()?;
     assert!(
         store
-            .set_acme_account(&Keyring::default(), spec()?, NOW)
+            .put_acme_account(&Keyring::default(), spec()?, NOW)
             .is_err()
     );
     let keyring = testing::keyring(&mut store)?;
@@ -136,12 +136,12 @@ fn test_the_account_needs_an_unsealed_keyring_and_keeps_its_keys() -> Result {
         key_id: "kid-1".to_owned(),
         hmac_key: "c2VjcmV0".to_owned(),
     });
-    let shown = store.set_acme_account(&keyring, Valid::create(with_binding)?, NOW)?;
+    let shown = store.put_acme_account(&keyring, Valid::create(with_binding)?, NOW)?;
     assert_eq!(shown.binding_key_id.as_deref(), Some("kid-1"));
     assert!(!shown.registered);
     assert_eq!(
         store
-            .acme_account(&Keyring::default(), &acme_edge())?
+            .get_acme_account(&Keyring::default(), &acme_edge())?
             .ok_or("gone")?
             .idle
             .as_deref(),
@@ -149,7 +149,7 @@ fn test_the_account_needs_an_unsealed_keyring_and_keeps_its_keys() -> Result {
     );
     assert_eq!(
         store
-            .acme_account(&keyring, &[])?
+            .get_acme_account(&keyring, &[])?
             .ok_or("gone")?
             .idle
             .as_deref(),
@@ -158,7 +158,7 @@ fn test_the_account_needs_an_unsealed_keyring_and_keeps_its_keys() -> Result {
 
     store.record_registration(&keyring, DIRECTORY, Some("{\"id\":1}"))?;
     let plan = store
-        .acme_plan(&keyring, &acme_edge(), NOW)?
+        .plan_acme(&keyring, &acme_edge(), NOW)?
         .ok_or("no plan")?;
     assert_eq!(
         plan.credentials.as_deref().map(String::as_str),
@@ -172,7 +172,7 @@ fn test_the_account_needs_an_unsealed_keyring_and_keeps_its_keys() -> Result {
     );
     assert!(
         store
-            .acme_account(&keyring, &acme_edge())?
+            .get_acme_account(&keyring, &acme_edge())?
             .ok_or("gone")?
             .registered
     );
@@ -181,14 +181,14 @@ fn test_the_account_needs_an_unsealed_keyring_and_keeps_its_keys() -> Result {
     store.record_registration(&keyring, "https://old.example/directory", None)?;
     assert!(
         store
-            .acme_account(&keyring, &acme_edge())?
+            .get_acme_account(&keyring, &acme_edge())?
             .ok_or("gone")?
             .registered
     );
 
     store.remove_acme_account()?;
-    assert!(store.acme_account(&keyring, &acme_edge())?.is_none());
-    assert!(store.acme_plan(&keyring, &acme_edge(), NOW)?.is_none());
+    assert!(store.get_acme_account(&keyring, &acme_edge())?.is_none());
+    assert!(store.plan_acme(&keyring, &acme_edge(), NOW)?.is_none());
     Ok(())
 }
 
@@ -208,16 +208,16 @@ fn test_routes_name_the_hosts_to_order() -> Result {
             covered: BTreeSet::from(["*.covered.example".to_owned()]),
         },
     ];
-    let plan = store.acme_plan(&keyring, &edges, NOW)?.ok_or("no plan")?;
+    let plan = store.plan_acme(&keyring, &edges, NOW)?.ok_or("no plan")?;
     assert_eq!(plan.due, [order("shop.example.com")]);
     let hosts: Vec<String> = store
-        .certificates()?
+        .list_certificates()?
         .into_iter()
         .map(|certificate| certificate.host)
         .collect();
     assert_eq!(hosts, ["shop.example.com"]);
     assert_eq!(
-        store.certificate_state("shop.example.com")?,
+        store.get_certificate_state("shop.example.com")?,
         Some(CertificateState::Pending)
     );
     Ok(())
@@ -227,10 +227,10 @@ fn test_routes_name_the_hosts_to_order() -> Result {
 fn test_without_an_acme_edge_nothing_is_ordered_and_hosts_say_why() -> Result {
     let (mut store, keyring, project) = store()?;
     route(&mut store, project, "shop", Some("shop.example.com"))?;
-    let plan = store.acme_plan(&keyring, &[], NOW)?.ok_or("no plan")?;
+    let plan = store.plan_acme(&keyring, &[], NOW)?.ok_or("no plan")?;
     assert_eq!(plan.due, []);
     assert_eq!(
-        store.certificate("shop.example.com")?.error.as_deref(),
+        store.find_certificate("shop.example.com")?.error.as_deref(),
         Some(NO_EDGE)
     );
     Ok(())
@@ -243,11 +243,10 @@ fn test_an_issued_certificate_reaches_edges_and_renews_by_lifetime() -> Result {
     assert_eq!(due(&mut store, &keyring, NOW)?, [order("shop.example.com")]);
     issue(&mut store, &keyring, "shop.example.com", NOW)?;
 
-    let certificate = store.certificate("shop.example.com")?;
+    let certificate = store.find_certificate("shop.example.com")?;
     assert_eq!(certificate.state, CertificateState::Ready);
-    let lifetime_ms = u64::try_from(LIFETIME_SECS)? * 1_000;
     let renew_at = certificate.renew_at.ok_or("no renewal time")?;
-    assert_eq!(renew_at, NOW.after(lifetime_ms / 3 * 2));
+    assert_eq!(renew_at, NOW + CERTIFICATE_TTL / 3 * 2);
 
     let digest = store
         .edge_table(NOW)?
@@ -256,13 +255,13 @@ fn test_an_issued_certificate_reaches_edges_and_renews_by_lifetime() -> Result {
         .cloned()
         .ok_or("not served")?;
     let issued = store
-        .edge_certificate(&keyring, "shop.example.com", &digest)?
+        .get_edge_certificate(&keyring, "shop.example.com", &digest)?
         .ok_or("no certificate")?;
     assert!(issued.chain.contains("BEGIN CERTIFICATE"));
     assert_ne!(issued.key, Vec::<u8>::new());
     assert!(
         store
-            .edge_certificate(&keyring, "shop.example.com", "other")?
+            .get_edge_certificate(&keyring, "shop.example.com", "other")?
             .is_none()
     );
 
@@ -282,7 +281,7 @@ fn test_an_issued_certificate_reaches_edges_and_renews_by_lifetime() -> Result {
         }]
     );
     assert_eq!(
-        store.certificate_state("shop.example.com")?,
+        store.get_certificate_state("shop.example.com")?,
         Some(CertificateState::Renewing)
     );
 
@@ -323,7 +322,7 @@ fn test_the_renewal_window_sets_the_renewal_time() -> Result {
     )?;
     store.record_renewal("shop.example.com", "stale", Renewal::Unsupported, NOW)?;
     let renew_at = store
-        .certificate("shop.example.com")?
+        .find_certificate("shop.example.com")?
         .renew_at
         .ok_or("no renewal time")?;
     assert!(window.start <= renew_at && renew_at <= window.end);
@@ -351,9 +350,9 @@ fn test_failed_orders_back_off() -> Result {
             Ordered::Failed("no"),
             now,
         )?;
-        let certificate = store.certificate("shop.example.com")?;
+        let certificate = store.find_certificate("shop.example.com")?;
         assert_eq!(certificate.state, CertificateState::Failed);
-        let next = certificate.next_try.ok_or("no next try")?;
+        let next = certificate.next_try_at.ok_or("no next try")?;
         assert_eq!(due(&mut store, &keyring, next.before(1))?, []);
         waits.push(next.as_ms() - now.as_ms());
         now = next;
@@ -373,7 +372,7 @@ fn test_renewals_go_first() -> Result {
     let renewal_id = renewal_id(&store, "b.example.com")?;
     store.record_renewal("b.example.com", &renewal_id, Renewal::Unsupported, NOW)?;
     let renew_at = store
-        .certificate("b.example.com")?
+        .find_certificate("b.example.com")?
         .renew_at
         .ok_or("no renewal time")?;
     let due = due(&mut store, &keyring, renew_at)?;
@@ -390,11 +389,11 @@ fn test_a_host_without_routes_loses_its_certificate_after_a_week() -> Result {
     let (mut store, keyring, project) = store()?;
     let id = route(&mut store, project, "shop", Some("shop.example.com"))?;
     due(&mut store, &keyring, NOW)?;
-    store.remove_route(id)?;
+    store.remove_route(id, NOW)?;
     due(&mut store, &keyring, NOW.after(DAY_MS))?;
-    assert!(store.certificate("shop.example.com").is_ok());
+    assert!(store.find_certificate("shop.example.com").is_ok());
     due(&mut store, &keyring, NOW.after(UNUSED_MS))?;
-    assert!(store.certificate("shop.example.com").is_err());
+    assert!(store.find_certificate("shop.example.com").is_err());
     Ok(())
 }
 
@@ -409,12 +408,12 @@ fn test_a_new_directory_replaces_what_the_old_ca_issued() -> Result {
     let later = NOW.after(HOUR_MS);
     assert_eq!(due(&mut store, &keyring, later)?, []);
 
-    store.set_acme_account(&keyring, spec()?, later)?;
+    store.put_acme_account(&keyring, spec()?, later)?;
     assert_eq!(due(&mut store, &keyring, later)?, []);
 
     let mut moved = spec()?.into_inner();
     moved.directory = "https://other.example/directory".to_owned();
-    store.set_acme_account(&keyring, Valid::create(moved)?, later)?;
+    store.put_acme_account(&keyring, Valid::create(moved)?, later)?;
     // An order from the old directory that ends now changes nothing.
     store.record_certificate(
         &keyring,
@@ -431,7 +430,7 @@ fn test_a_new_directory_replaces_what_the_old_ca_issued() -> Result {
         }]
     );
     assert_eq!(
-        store.certificate_state("web.example.com")?,
+        store.get_certificate_state("web.example.com")?,
         Some(CertificateState::Renewing)
     );
     assert!(served(&store.connection, later)?.contains_key("web.example.com"));

@@ -50,14 +50,14 @@ pub struct Load {
 }
 
 // What a caller waits for: a replica of a workload, or one sandbox that sleeps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Wakes {
     Workload(WorkloadId),
 
     Instance(InstanceId),
 }
+
+capsid_core::text_serde!(Wakes);
 
 impl FromStr for Wakes {
     type Err = Error;
@@ -78,20 +78,6 @@ impl fmt::Display for Wakes {
             Self::Workload(id) => write!(formatter, "workload/{id}"),
             Self::Instance(id) => write!(formatter, "instance/{id}"),
         }
-    }
-}
-
-impl TryFrom<String> for Wakes {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
-impl From<Wakes> for String {
-    fn from(value: Wakes) -> Self {
-        value.to_string()
     }
 }
 

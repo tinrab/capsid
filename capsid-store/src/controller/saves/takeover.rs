@@ -1,11 +1,10 @@
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId, Standby,
-    StartupStage,
+    DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId, StartupStage,
     checkpoint::{self, Checkpoint},
     relocation::{Relocation, State, VolumeMove},
     restart::Origin,
-    standby::Save,
+    standby::{Save, Standby},
     time::UnixMillis,
 };
 use capsid_placement::Candidate;
@@ -18,9 +17,9 @@ use crate::controller::{
     instances::{self, request_in_transaction, update_instance},
     placement,
     relocations::{self, steps},
-    saves::{self, saved},
+    saves::{self, list_saved},
     sleep::standby,
-    volumes::{self, spares},
+    volumes::{self, references::wanted_elsewhere, spares},
     workloads::{self, moves},
 };
 
@@ -53,31 +52,36 @@ pub(crate) fn lapsed(connection: &Connection, instance: &Instance) -> Result<boo
 }
 
 // Takes an attempt that is over, though no worker says so, for one that failed.
-pub(crate) fn write_off(tx: &Connection, instance: &mut Instance) -> Result<()> {
+pub(crate) fn write_off(
+    connection: &Connection,
+    instance: &mut Instance,
+    now: UnixMillis,
+) -> Result<()> {
     instance.desired = DesiredState::Stopped;
     instance.observed = ObservedState::Failed {
         stage: StartupStage::Application,
         category: None,
         reason: UNREACHABLE.to_owned(),
     };
-    update_instance(tx, instance)
+    update_instance(connection, instance, now)
 }
 
 // Ends what the sandbox was about to do on its old worker: a move that has not
 // taken it away, and a sleep.
-fn cancel_pending(tx: &Connection, instance: &mut Instance) -> Result<()> {
-    if let Some(record) = relocations::moving(tx, instance.id)? {
+fn cancel_pending(connection: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<()> {
+    if let Some(record) = relocations::moving(connection, instance.id)? {
         steps::give_up(
-            tx,
+            connection,
             &record,
             &format!("{UNREACHABLE}; it goes on from a save"),
+            now,
         )?;
     }
 
-    saves::give_way(tx, instance)?;
+    saves::give_way(connection, instance)?;
     if let Some(checkpoint) = instance.sleep.as_ref().map(|sleep| sleep.checkpoint) {
-        standby::discard(tx, instance)?;
-        checkpoints::drop_sleep(tx, checkpoint)?;
+        standby::discard(connection, instance, now)?;
+        checkpoints::drop_sleep(connection, checkpoint)?;
         instance.sleep = None;
     }
     Ok(())
@@ -102,7 +106,7 @@ impl ControllerStore {
     // restarted, or whose worker is gone, and that have a save to go on from.
     pub fn interrupted(&self) -> Result<Vec<Instance>> {
         let mut interrupted = Vec::new();
-        for instance in saved(&self.connection)? {
+        for instance in list_saved(&self.connection)? {
             let moves_on = relocations::moving(&self.connection, instance.id)?
                 .map(|record| self.moves_on(&record))
                 .transpose()?
@@ -140,11 +144,10 @@ impl ControllerStore {
             untried(&instance).ok_or_else(|| StoreError::conflict("the sandbox has no save"))?;
         if failure::unavailable(&self.connection, instance.worker)?.is_some() {
             for mount in &instance.spec.mounts {
-                let volume = self.find_volume(mount.volume)?;
-                if self.volume_wanted_elsewhere(&volume, Some(id))? {
+                if wanted_elsewhere(&self.connection, mount.volume, Some(id))? {
                     return Err(StoreError::conflict(format!(
                         "something else uses volume {}",
-                        volume.spec.name
+                        volumes::find(&self.connection, mount.volume)?.spec.name
                     )));
                 }
             }
@@ -155,19 +158,25 @@ impl ControllerStore {
                 ));
             }
 
-            self.place_relocation(&instance, Some(save.node), true, candidates)?;
+            self.place_relocation(&instance, Some(save.node), true, candidates, now)?;
             return self.take_over(id, save, now);
         }
-        self.restore_here(id, save, candidates)
+        self.restore_here(id, save, candidates, now)
     }
 
-    fn restore_here(&mut self, id: InstanceId, save: Save, candidates: &[Candidate]) -> Result<()> {
+    fn restore_here(
+        &mut self,
+        id: InstanceId,
+        save: Save,
+        candidates: &[Candidate],
+        now: UnixMillis,
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
         if !instance.saves.resuming {
             saves::give_way(&tx, &mut instance)?;
             instance.saves.resuming = true;
-            update_instance(&tx, &instance)?;
+            update_instance(&tx, &instance, now)?;
             request_in_transaction(
                 &tx,
                 self.home,
@@ -175,25 +184,22 @@ impl ControllerStore {
                 RequestId::internal(),
                 OperationKind::Stop,
                 Origin::Rollout,
+                now,
             )?;
             return tx.commit();
         }
 
-        let stopped = matches!(
-            instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        );
-        if !stopped || !terminated(&tx, &instance)? {
+        if !instance.observed.ended() || !terminated(&tx, &instance)? {
             return Ok(());
         }
 
-        placement::admit_restart(&tx, &instance, candidates)?;
+        placement::admit_restart(&tx, &instance, candidates, now)?;
         placement::admit_node(&tx, instance.worker)?;
         instance.saves.resuming = false;
         instance.saves.restored = Some(save.checkpoint);
-        instance.saves.due = None;
+        instance.saves.due_at = None;
         instance.saves.error = None;
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         let record = checkpoints::find(&tx, save.checkpoint)?;
         checkpoints::restore_in(
             &tx,
@@ -201,6 +207,7 @@ impl ControllerStore {
             record,
             RequestId::internal(),
             Origin::Rollout,
+            now,
         )?;
         tx.commit()
     }
@@ -223,14 +230,14 @@ impl ControllerStore {
             return Err(StoreError::conflict("the sandbox's save is gone"));
         }
 
-        if let Some(workload) = workloads::owner(&tx, id)? {
+        if let Some(workload) = workloads::get_owner(&tx, id)? {
             moves::check_bound(&workload, id)?;
         }
 
-        cancel_pending(&tx, &mut instance)?;
-        write_off(&tx, &mut instance)?;
-        let volumes = spares_of(&tx, &instance, &checkpoint, save)?;
-        let mut record = relocations::insert(
+        cancel_pending(&tx, &mut instance, now)?;
+        write_off(&tx, &mut instance, now)?;
+        let volumes = spares_of(&tx, &instance, &checkpoint, save, now)?;
+        let mut record = relocations::insert_relocation(
             &tx,
             &instance,
             RequestId::internal(),
@@ -243,14 +250,14 @@ impl ControllerStore {
         record.saved_at = Some(save.taken_at);
         record.state = State::Landing;
 
-        let mut instance = departures::take_over(&tx, id, save.node)?;
-        steps::change_over(&tx, &record, &mut instance, false)?;
+        let mut instance = departures::take_over(&tx, id, save.node, now)?;
+        steps::change_over(&tx, &record, &mut instance, false, now)?;
         instance.saves.resuming = false;
         instance.saves.restored = Some(save.checkpoint);
-        instance.saves.due = Some(now);
+        instance.saves.due_at = Some(now);
         instance.saves.error = None;
-        update_instance(&tx, &instance)?;
-        checkpoints::restore_filling(&tx, self.home, checkpoint, record.request_id)?;
+        update_instance(&tx, &instance, now)?;
+        checkpoints::restore_filling(&tx, self.home, checkpoint, record.request_id, now)?;
         relocations::update_relocation(&tx, &record)?;
         tx.commit()
     }
@@ -258,16 +265,25 @@ impl ControllerStore {
 
 // New volumes on the save's worker, which the restore fills from it.
 fn spares_of(
-    tx: &Connection,
+    connection: &Connection,
     instance: &Instance,
     checkpoint: &Checkpoint,
     save: Save,
+    now: UnixMillis,
 ) -> Result<Vec<VolumeMove>> {
     let mut moves = Vec::with_capacity(instance.spec.mounts.len());
     for (index, mount) in (0..).zip(&instance.spec.mounts) {
         let request_id = RequestId::internal();
-        let old = volumes::find(tx, mount.volume)?;
-        let spare = spares::from_checkpoint(tx, &old, request_id, save.node, checkpoint.id, index)?;
+        let old = volumes::find(connection, mount.volume)?;
+        let spare = spares::from_checkpoint(
+            connection,
+            &old,
+            request_id,
+            save.node,
+            checkpoint.id,
+            index,
+            now,
+        )?;
         moves.push(VolumeMove {
             from: old.id,
             request_id,

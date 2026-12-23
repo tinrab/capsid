@@ -1,4 +1,7 @@
-use capsid_core::named_enum;
+use capsid_core::{
+    named_enum,
+    units::{MIB, bytes_usize},
+};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
@@ -8,7 +11,7 @@ use crate::{
 };
 
 // Larger outputs belong in a volume or a ledger.
-pub const MAX_RESULT_BYTES: usize = 1024 * 1024;
+pub const MAX_RESULT_BYTES: usize = bytes_usize(MIB);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -49,7 +52,7 @@ named_enum! {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", schemars(rename = "RunState"))]
 pub enum State {
     // `blocked` says why a run waiting for capacity or quota has not started.

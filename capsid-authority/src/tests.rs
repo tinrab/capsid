@@ -12,25 +12,14 @@ use capsid_core::testing::Result;
 use capsid_database::{StoreError, schema};
 use capsid_host::StateRoot;
 use capsid_model::versions;
-use rusqlite::{Connection as Sqlite, backup::Backup};
+use rusqlite::Connection as Sqlite;
 
 use crate::{
-    Authority, ReplicatedConnection, check_recovery_projection, group::SNAPSHOT_ENTRIES, log_path,
+    Authority, ReplicatedConnection, check_recovery_projection,
+    group::SNAPSHOT_ENTRIES,
+    log_path,
+    testing::{restore_database, save_database},
 };
-
-fn save_database(source: &Sqlite, path: &Path) -> Result {
-    let mut destination = Sqlite::open(path)?;
-    Backup::new(source, &mut destination)?.run_to_completion(
-        256,
-        Duration::from_millis(1),
-        None,
-    )?;
-    Ok(())
-}
-
-fn restore_database(saved: &Path, path: &Path) -> Result {
-    save_database(&Sqlite::open(saved)?, path)
-}
 
 // A controller database with one replicated table and no store schema.
 fn probe(path: &Path) -> Result<ReplicatedConnection> {

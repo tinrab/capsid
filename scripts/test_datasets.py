@@ -12,14 +12,13 @@ killed while it copies.
 Requires `runsc` and KVM.
 """
 
+import concurrent.futures
 import hashlib
 import os
-from concurrent.futures import ThreadPoolExecutor
 
 from acceptance_arguments import suite_parser
-from acceptance_http import unused_port
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import FAILURE, CliSession
 from cluster_fixture import Cluster
 from host_prerequisites import runsc
 
@@ -31,19 +30,12 @@ CAP_SYS_ADMIN = 21
 
 def main():
     args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
-    with suite(args, "capsid-ds-", requires=runsc) as report:
+    with suite(args, requires=runsc) as report:
         root = report.root
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "s"
-        state.mkdir(mode=0o700)
-        assets = args.assets.resolve()
         session = CliSession(
-            args.capsid.resolve(), state, report.directory, assets, worker=False
+            args.capsid, report.state(), report.directory, args.assets, worker=False
         )
         cluster = Cluster(report, session, 2, cpus=None)
-
-        def start(index):
-            return cluster.start(index, arguments=["--guest-assets", assets])
 
         def run(*argv, script, project=None, expected=0, timeout=120):
             scope = ["--project", project] if project else []
@@ -59,23 +51,9 @@ def main():
         def trees(index):
             return list((cluster.workers[index].root / "datasets").glob("*/trees/*"))
 
-        session.start()
-        session.command("cluster", "init", "--endpoint", f"127.0.0.1:{unused_port()}")
-        for index in range(2):
-            cluster.join(index)
-            start(index)
-        first, second = cluster.nodes
+        first, second = cluster.up()
         for runtime in ["gvisor", "firecracker"]:
-            session.command(
-                "image",
-                "import",
-                "--runtime",
-                runtime,
-                args.layout.resolve(),
-                "--name",
-                "base",
-                timeout=600,
-            )
+            session.import_image(args.layout, "base", runtime=runtime)
 
         # A model as Hugging Face keeps it: content, and links to it.
         model = root / "model"
@@ -97,7 +75,9 @@ def main():
         assert put["number"] == 1, put
         again = session.json("dataset", "put", "weights", model)
         assert again["number"] == 1, again
-        report.check("an_upload_becomes_a_version_and_the_same_files_do_not_again")
+        report.check(
+            "an upload becomes a version, and the same files don't become another"
+        )
 
         (root / "secret").write_text("not yours")
         (model / "outside").symlink_to("../secret")
@@ -105,7 +85,7 @@ def main():
             "dataset", "put", "weights", model, contains="not in the dataset"
         )
         (model / "outside").unlink()
-        report.check("a_link_that_leads_outside_is_refused")
+        report.check("a link that leads outside is refused")
 
         read = run("--node", first, "--dataset", "weights=/m", script="cat /m/weights")
         assert read.stdout == "first weights\n", read
@@ -120,9 +100,9 @@ def main():
         assert write.returncode != 0, write
         read = run("--node", first, "--dataset", "weights=/m", script="cat /m/weights")
         assert read.stdout == "first weights\n", read
-        report.check("a_sandbox_reads_a_version_and_cannot_change_it")
+        report.check("a sandbox reads a version and can't change it")
 
-        with ThreadPoolExecutor(READERS) as pool:
+        with concurrent.futures.ThreadPoolExecutor(READERS) as pool:
             answers = list(
                 pool.map(
                     lambda _: run(
@@ -134,7 +114,7 @@ def main():
             )  # fmt: skip
         assert answers == ["first weights\n"] * READERS, answers
         assert len(trees(0)) == 1 and not trees(1), (trees(0), trees(1))
-        report.check("many_sandboxes_read_one_copy")
+        report.check("many sandboxes read one copy")
 
         run(
             "--dataset", "weights:new=/out", "--dataset", "weights:1=/in",
@@ -145,7 +125,7 @@ def main():
         assert read.stdout == "first weights\nsecond weights\n", read
         read = run("--dataset", "weights:1=/m", script="cat /m/weights")
         assert read.stdout == "first weights\n", read
-        report.check("a_sandbox_that_ends_well_publishes_what_it_wrote")
+        report.check("a sandbox that ends well publishes what it wrote")
 
         failed = run(
             "--dataset",
@@ -158,19 +138,20 @@ def main():
         session.wait(
             lambda: not any(list(path.glob("*.json")) for path in outputs), timeout=60
         )
-        assert newest("weights") == 2
-        report.check("a_sandbox_that_fails_publishes_nothing")
+        report.check("a sandbox that fails publishes nothing", newest("weights") == 2)
 
         session.command(
             "run", "-d", "--name", "reader", "--runtime", "gvisor", "--memory-mib", "128",
             "--writable-mib", "64", "--dataset", "weights:1=/m", "--entrypoint", "/bin/busybox",
-            "base", "--", "sleep", "3600", timeout=120,
+            "base", "--", "sleep", "3600",
         )  # fmt: skip
-        session.refused("dataset", "rm", "weights", contains="reader")
-        session.refused("dataset", "rm", "weights", "--version", "1", contains="reader")
-        session.command("stop", "reader", timeout=60)
-        session.command("rm", "reader", timeout=60)
-        report.check("a_version_in_use_is_kept")
+        session.refused("dataset", "rm", "weights", "--yes", contains="reader")
+        session.refused(
+            "dataset", "rm", "weights", "--yes", "--version", "1", contains="reader"
+        )
+        session.command("stop", "reader")
+        session.command("rm", "reader")
+        report.check("a version in use is kept")
 
         session.command("project", "create", "team")
         session.command("project", "create", "team/app")
@@ -178,22 +159,18 @@ def main():
         session.command("--project", "team", "dataset", "create", "shared")
         session.command("--project", "team", "dataset", "put", "shared", model)
         mount = ["run", "--runtime", "gvisor", "--dataset", "shared=/m", "base"]
-        before = session.execute("--project", "team/app", *mount, expected=None)
-        assert before.returncode != 0 and "shared" in before.stderr, before
+        session.refused("--project", "team/app", *mount, contains="shared")
         session.command(
             "--project", "team", "dataset", "share", "shared", "--with", "subtree"
         )
         for project, allowed in [("team/app", True), ("other", False)]:
-            found = session.execute(
-                "--project", project, "dataset", "inspect", "shared", expected=None
+            session.execute(
+                "--project", project, "dataset", "inspect", "shared", expected=FAILURE
             )
-            assert found.returncode != 0, (project, found)
-            outcome = session.execute(
-                "--project", project, *mount, expected=None, timeout=120
-            )
+            outcome = session.execute("--project", project, *mount, expected=None)
             told = "shared" in outcome.stderr and "dataset" in outcome.stderr
             assert told != allowed, (project, outcome)
-        report.check("only_projects_below_mount_a_shared_dataset")
+        report.check("only projects below mount a shared dataset")
 
         vm = session.execute(
             "run", "--rm", "--memory-mib", "256", "--dataset", "weights:2=/in",
@@ -202,7 +179,6 @@ def main():
             "cat /in/weights; ! touch /in/x 2>/dev/null && set -- $(ls -ln /in/weights) && echo $3"
             " && mkdir /out/vm && echo third weights > /out/vm/weights"
             " && /bin/busybox ln -s vm/weights /out/weights",
-            timeout=300,
         )  # fmt: skip
         assert vm.stdout == "second weights\n0\n", vm
         session.wait(lambda: newest("weights") == 3, timeout=60)
@@ -214,7 +190,7 @@ def main():
         assert (fetched / "weights").is_symlink()
         again = session.json("dataset", "get", "weights", fetched)
         assert again["fetched"] == 0 and again["kept"] == 1, again
-        report.check("a_vm_reads_a_version_writes_the_next_and_it_downloads")
+        report.check("a VM reads a version and writes the next one, which downloads")
 
         # The agent mounts the overlay with a capability the application lacks.
         writable = run(
@@ -231,7 +207,7 @@ def main():
         assert read.stdout == "third weights\n", read
         read = run("--dataset", "weights:4=/m", script="cat /m/note")
         assert read.stdout == "note\n", read
-        report.check("a_sandbox_changes_a_writable_version_without_changing_it")
+        report.check("a sandbox changes a writable version without changing it")
 
         large = root / "large"
         large.mkdir()
@@ -242,8 +218,8 @@ def main():
                 digest.update(block)
                 file.write(block)
         session.command("dataset", "create", "large")
-        session.command("dataset", "put", "large", large, timeout=300)
-        with ThreadPoolExecutor(1) as pool:
+        session.command("dataset", "put", "large", large)
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
             summed = pool.submit(
                 run, "--node", second, "--dataset", "large=/m",
                 script="/bin/busybox sha256sum /m/weights", timeout=300,
@@ -262,10 +238,10 @@ def main():
             cluster.workers[1].daemon.wait()
             held = partial.stat().st_size
             assert 0 < held < LARGE_MIB * 1024 * 1024, held
-            start(1)
+            cluster.start(1)
             answer = summed.result()
         assert answer.stdout.split()[0] == digest.hexdigest(), answer
-        report.check("a_copy_goes_on_after_its_worker_was_killed")
+        report.check("a copy goes on after its worker was killed")
         report.succeed()
 
 

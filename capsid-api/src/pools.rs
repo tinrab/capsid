@@ -41,7 +41,7 @@ async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Ins
     state.reply(control::Get { target }).await
 }
 
-async fn mutate(
+async fn change(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<ChangeRequest>,
@@ -58,11 +58,11 @@ async fn claim(
 }
 
 async fn inspect_claim(state: ApiState, Path(target): Path<String>) -> Result<Json<Claim>> {
-    state.reply(control::ClaimStatus { target }).await
+    state.reply(control::GetClaim { target }).await
 }
 
 async fn cancel_claim(state: ApiState, Path(target): Path<String>) -> Result<Json<Claim>> {
-    state.reply(control::ClaimCancel { target }).await
+    state.reply(control::CancelClaim { target }).await
 }
 
 async fn renew(
@@ -78,12 +78,7 @@ async fn release(
     Path(target): Path<String>,
     Json(request): Json<ClaimRelease>,
 ) -> Result<Json<Claim>> {
-    state
-        .reply(control::Release {
-            target,
-            attempt: request.expected_attempt,
-        })
-        .await
+    state.reply(control::Release { target, request }).await
 }
 
 pub(crate) fn routes() -> Routes {
@@ -93,8 +88,11 @@ pub(crate) fn routes() -> Routes {
             collection(ObjectKind::Pool),
             get(list).post(deploy),
         )
-        .route(route::POOL, record(ObjectKind::Pool), get(inspect))
-        .route(route::POOL_MUTATE, record(ObjectKind::Pool), post(mutate))
+        .route(
+            route::POOL,
+            record(ObjectKind::Pool),
+            get(inspect).post(change),
+        )
         .route(
             route::POOL_CLAIM,
             record(ObjectKind::Pool).act(),

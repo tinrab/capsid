@@ -5,7 +5,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.hidden(
         &[route::SECRET],
         dispatch(
-            secrets::Inspect {
+            secrets::Get {
                 name: "token".into(),
             },
             &mut world.core,
@@ -25,7 +25,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             secrets::Share {
                 name: "token".into(),
-                shared: true,
+                request: SecretShareRequest { shared: true },
             },
             &mut world.core,
         ),
@@ -45,7 +45,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     let okta = || "okta".to_owned();
     cases.hidden(
         &[route::OIDC_PROVIDER],
-        dispatch(oidc_providers::Inspect { target: okta() }, &mut world.core),
+        dispatch(oidc_providers::Get { target: okta() }, &mut world.core),
     );
     cases.hidden(
         &[route::OIDC_PROVIDER],
@@ -64,7 +64,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     let internal = || "internal".to_owned();
     cases.hidden(
         &[route::AUTHORITY],
-        dispatch(authorities::Inspect { target: internal() }, &mut world.core),
+        dispatch(authorities::Get { target: internal() }, &mut world.core),
     );
     cases.hidden(
         &[route::AUTHORITY],
@@ -78,7 +78,13 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     );
     cases.hidden(
         &[route::AUTHORITY_ROTATE],
-        dispatch(authorities::Rotate { target: internal() }, &mut world.core),
+        dispatch(
+            authorities::Rotate {
+                target: internal(),
+                request: idempotent(),
+            },
+            &mut world.core,
+        ),
     );
     cases.hidden(
         &[route::AUTHORITY_BUNDLE],
@@ -117,11 +123,17 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     let orders = || "orders".to_owned();
     cases.hidden(
         &[route::KMS_KEY],
-        dispatch(kms_keys::Inspect { target: orders() }, &mut world.core),
+        dispatch(kms_keys::Get { target: orders() }, &mut world.core),
     );
     cases.hidden(
         &[route::KMS_KEY_ROTATE],
-        dispatch(kms_keys::Rotate { target: orders() }, &mut world.core),
+        dispatch(
+            kms_keys::Rotate {
+                target: orders(),
+                request: idempotent(),
+            },
+            &mut world.core,
+        ),
     );
     cases.hidden(
         &[route::KMS_KEY],
@@ -184,10 +196,10 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::KIND_OBJECT_REMOVE],
         dispatch(
             kinds::RemoveObject {
+                caller: world.caller.clone(),
                 kind: postgres(),
                 name: "main".into(),
-                force: false,
-                caller: world.caller.clone(),
+                request: kind::RemoveObjectRequest { force: false },
             },
             &mut world.core,
         ),
@@ -201,18 +213,20 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             &mut world.core,
         ),
     );
-    // Setting world.a hook of that name makes one in the world.caller's own project.
+    // Setting a hook of that name makes one in the caller's own project.
     let own = dispatch(
         hooks::Put {
-            name: "policy".into(),
-            spec: HookSpec {
-                target: HookTarget::Script {
-                    script: "policy".into(),
+            name: "policy".parse()?,
+            request: PutHookRequest {
+                spec: HookSpec {
+                    target: HookTarget::Script {
+                        script: "policy".parse()?,
+                    },
+                    operations: [HookOperation::Run].into(),
+                    mode: HookMode::Validate,
+                    timeout_ms: 1_000,
+                    failure: HookFailure::Deny,
                 },
-                operations: [HookOperation::Run].into(),
-                mode: HookMode::Validate,
-                timeout_ms: 1_000,
-                failure: HookFailure::Deny,
             },
         },
         &mut world.core,
@@ -228,8 +242,8 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.hidden(
         &[route::ISSUER],
         dispatch(
-            issuers::Inspect {
-                name: "orders".into(),
+            issuers::Get {
+                name: valid_name("orders"),
             },
             &mut world.core,
         ),
@@ -238,7 +252,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::ISSUER_REMOVE],
         dispatch(
             issuers::Remove {
-                name: "orders".into(),
+                name: valid_name("orders"),
             },
             &mut world.core,
         ),
@@ -254,7 +268,9 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     };
     world.core.store.set_scope(Scope::Project(world.a.id));
     let set = log_sinks::Set {
-        sink: Some(sink("a.example")),
+        request: SetSinkRequest {
+            sink: Some(sink("a.example")),
+        },
     };
     dispatch(set, &mut world.core)?;
     world.core.store.set_scope(scope);
@@ -263,7 +279,9 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         SinkStatus::default()
     );
     let set = log_sinks::Set {
-        sink: Some(sink("b.example")),
+        request: SetSinkRequest {
+            sink: Some(sink("b.example")),
+        },
     };
     dispatch(set, &mut world.core)?;
     world.core.store.set_scope(Scope::Project(world.a.id));
@@ -271,14 +289,17 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     assert_eq!(kept.sink, Some(sink("a.example")));
     world.core.store.set_scope(scope);
     cases.covered.insert(route::LOG_SINK);
-    let logout = dispatch(
-        registry_logins::Remove {
-            registry: "registry.example".into(),
-        },
-        &mut world.core,
-    )?;
-    assert!(!logout.removed);
-    cases.covered.insert(route::REGISTRY_LOGOUT);
+    cases.hidden(
+        &[route::REGISTRY_LOGOUT],
+        dispatch(
+            registry_logins::Remove {
+                request: RegistryLogoutRequest {
+                    registry: "registry.example".into(),
+                },
+            },
+            &mut world.core,
+        ),
+    );
     cases.empty(&[route::LEDGERS], dispatch(ledgers::List, &mut world.core))?;
     cases.empty(&[route::SCRIPTS], dispatch(scripts::List, &mut world.core))?;
     let hello = || "hello".to_owned();
@@ -334,7 +355,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             ledgers::Remove {
                 target: tasks(),
-                request_id: RequestId::new(),
+                request: idempotent(),
             },
             &mut world.core,
         ),
@@ -345,9 +366,9 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::FAULTS],
         dispatch(
             faults::Create {
-                request_id: RequestId::new(),
-                spec: serde_json::from_value(json!({
-                    "kind": "pause", "instance": "app", "duration_ms": 1_000,
+                request: serde_json::from_value(json!({
+                    "request_id": RequestId::new(),
+                    "spec": {"kind": "pause", "instance": "app", "duration_ms": 1_000},
                 }))?,
             },
             &mut world.core,
@@ -356,7 +377,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     let fault = || world.fault.id.to_string();
     cases.hidden(
         &[route::FAULT],
-        dispatch(faults::Inspect { target: fault() }, &mut world.core),
+        dispatch(faults::Get { target: fault() }, &mut world.core),
     );
     cases.hidden(
         &[route::FAULT_REMOVE],
@@ -364,12 +385,12 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     );
     cases.empty(
         &[route::EGRESS],
-        dispatch(egress::List { after: None }, &mut world.core),
+        dispatch(egress::List { after: None }, &mut world.core).map(|page| page.records),
     )?;
     cases.hidden(
         &[route::EGRESS_NAME],
         dispatch(
-            egress::Named {
+            egress::Get {
                 name: "agent".into(),
             },
             &mut world.core,

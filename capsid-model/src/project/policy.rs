@@ -4,13 +4,13 @@ use capsid_core::{is_default, named_enum};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    EgressPolicy, Runtime, Standby,
+    EgressPolicy, Runtime,
     cluster::Labels,
     edge::Hosts,
     error::{Error, Result},
     gpu::Kinds,
     placement::Tolerations,
-    standby::MIN_EVERY_MS,
+    standby::{MIN_EVERY_MS, Standby},
 };
 
 named_enum! {
@@ -55,8 +55,10 @@ impl FromStr for PortRange {
         let invalid = || Error::invalid("a host port range is FIRST-LAST, such as 20000-20999");
         let (first, last) = value.split_once('-').unwrap_or((value, value));
         let range = Self {
-            first: first.parse().map_err(|_| invalid())?,
-            last: last.parse().map_err(|_| invalid())?,
+            first: first
+                .parse()
+                .map_err(|error| invalid().with_source(error))?,
+            last: last.parse().map_err(|error| invalid().with_source(error))?,
         };
         if range.first == 0 || range.first > range.last {
             return Err(invalid());
@@ -114,29 +116,31 @@ pub struct Policy {
 
 pub const DEFAULT_NETWORK_MIB: u32 = 8;
 
-pub const MAX_NETWORK_MIB: u32 = 1024;
+pub(crate) const MAX_NETWORK_MIB: u32 = 1024;
 
-pub const ANY_DESTINATION: &str = "any";
+const ANY_DESTINATION: &str = "any";
 
-pub const PUBLIC_DESTINATION: &str = "public";
+const PUBLIC_DESTINATION: &str = "public";
 
 const MAX_DESTINATIONS: usize = 16;
 
-pub fn validate_destinations(destinations: &BTreeSet<String>) -> Result<()> {
+const MAX_HOST_BYTES: usize = 253;
+
+pub(crate) fn validate_destinations(destinations: &BTreeSet<String>) -> Result<()> {
     let valid = |entry: &str| {
         entry == ANY_DESTINATION
             || entry == PUBLIC_DESTINATION
             || entry.rsplit_once(':').is_some_and(|(host, port)| {
                 !host.is_empty()
-                    && host.len() <= 253
+                    && host.len() <= MAX_HOST_BYTES
                     && !host.contains(|c: char| c.is_whitespace() || c.is_control() || c == '/')
                     && port.parse::<u16>().is_ok_and(|port| port > 0)
             })
     };
     if destinations.len() > MAX_DESTINATIONS || !destinations.iter().all(|entry| valid(entry)) {
-        return Err(Error::invalid(
-            "destinations are at most 16 of any, public, or HOST:PORT",
-        ));
+        return Err(Error::invalid(format!(
+            "destinations are at most {MAX_DESTINATIONS} of {ANY_DESTINATION}, {PUBLIC_DESTINATION}, or HOST:PORT"
+        )));
     }
     Ok(())
 }

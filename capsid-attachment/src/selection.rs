@@ -2,9 +2,7 @@ use capsid_cluster_registry::placement::require_online_worker;
 use capsid_database::target::Target as InstanceTarget;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, ObservedState, logs::LogStream, time::UnixMillis,
-};
+use capsid_model::{AttemptId, Instance, InstanceId, logs::LogStream, time::UnixMillis};
 use capsid_placement::node::Capability;
 use capsid_protocol::{ExecState, GuestResult};
 use capsid_store::{ControllerStore, PoolAccess};
@@ -13,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Access, Target, check_execution};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Selection {
     Worker { target: Target },
     Complete { result: GuestResult },
@@ -21,9 +19,7 @@ pub enum Selection {
 
 pub fn check_expected(instance: &Instance, expected: Option<AttemptId>) -> Result<()> {
     if expected.is_some_and(|attempt| attempt != instance.attempt) {
-        return Err(Error::conflict(
-            "selected VM attempt changed; command was not rerun",
-        ));
+        return Err(Error::conflict("the instance's attempt changed"));
     }
     Ok(())
 }
@@ -58,8 +54,19 @@ pub fn select(
         Purpose::Logs { offset, stream } => {
             select_logs(root, store, &instance, attempt, offset, stream)
         }
-        Purpose::Command => select_command(root, store, &instance, attempt),
-        Purpose::Files => select_files(root, store, &instance, attempt),
+        Purpose::Command => {
+            check_expected(&instance, attempt)?;
+            select_running(root, store, &instance, &[Capability::Attachments])
+        }
+        Purpose::Files => {
+            check_expected(&instance, attempt)?;
+            select_running(
+                root,
+                store,
+                &instance,
+                &[Capability::Attachments, Capability::RemoteCopy],
+            )
+        }
         Purpose::Status => select_status(root, store, &instance, attempt),
         Purpose::Result => {
             let attempt = attempt.unwrap_or(instance.attempt);
@@ -116,53 +123,22 @@ fn on_worker(
     })
 }
 
-fn running(instance: &Instance) -> bool {
-    instance.desired == DesiredState::Running
-        && matches!(instance.observed, ObservedState::Running { .. })
-}
-
-fn select_command(
+fn select_running(
     root: &StateRoot,
     store: &ControllerStore,
     instance: &Instance,
-    expected: Option<AttemptId>,
+    required: &[Capability],
 ) -> Result<Selection> {
-    check_expected(instance, expected)?;
-    if !running(instance) {
+    if !instance.is_running() {
         return Err(Error::conflict(format!(
-            "instance {} is not running",
+            "instance {} is not running; start it with `capsid start`, or copy its files with `capsid cp`",
             instance.spec.name
         )));
     }
 
     let target = Target::of(instance);
     check_execution(store, &target, Access::Application)?;
-    require_online_worker(root, store, target.node, &[Capability::Attachments])?;
-    Ok(Selection::Worker { target })
-}
-
-fn select_files(
-    root: &StateRoot,
-    store: &ControllerStore,
-    instance: &Instance,
-    expected: Option<AttemptId>,
-) -> Result<Selection> {
-    check_expected(instance, expected)?;
-    if !running(instance) {
-        return Err(Error::conflict(format!(
-            "sandbox {} is not running; start it with `capsid start`, or copy its files with `capsid cp`",
-            instance.spec.name
-        )));
-    }
-
-    let target = Target::of(instance);
-    check_execution(store, &target, Access::Application)?;
-    require_online_worker(
-        root,
-        store,
-        target.node,
-        &[Capability::Attachments, Capability::RemoteCopy],
-    )?;
+    require_online_worker(root, store, target.node, required)?;
     Ok(Selection::Worker { target })
 }
 
@@ -173,12 +149,12 @@ fn select_status(
     expected: Option<AttemptId>,
 ) -> Result<Selection> {
     check_expected(instance, expected)?;
-    if !running(instance) {
+    if !instance.is_running() {
         return Ok(Selection::Complete {
             result: GuestResult::Exec {
                 state: ExecState::Unknown,
             },
         });
     }
-    select_command(root, store, instance, expected)
+    select_running(root, store, instance, &[Capability::Attachments])
 }

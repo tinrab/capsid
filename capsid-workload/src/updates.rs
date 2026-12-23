@@ -1,10 +1,10 @@
 use capsid_controller::Context;
-use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
     DesiredState, Instance, InstanceId, ObservedState, OperationKind, RequestId,
     run::State as RunState,
+    time::UnixMillis,
     workload::{Replica, Rollout, UpdatePhase, UpdateStrategy, Workload},
 };
 use capsid_protocol::reason;
@@ -29,7 +29,7 @@ pub fn remove_launch(
         match instance.observed {
             ObservedState::Removed => return Ok(true),
             _ if instance.desired == DesiredState::Absent => {}
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. } => {
+            _ if instance.observed.ended() => {
                 remove_stopped(context, &instance, remove)?;
             }
             _ => {
@@ -45,7 +45,7 @@ pub fn remove_launch(
     if let Some(intent) = context.store.get_run_intent(request)?
         && matches!(intent.state, RunState::Pending { .. })
     {
-        context.store.cancel_run(request)?;
+        context.store.cancel_run(request, context.wall)?;
     }
     Ok(true)
 }
@@ -57,25 +57,30 @@ fn forget_sleep(context: &mut Context<'_>, instance: &Instance) -> Result<bool> 
         return Ok(true);
     }
 
-    match context.store.discard_sleep(instance.id) {
+    match context.store.discard_sleep(instance.id, context.wall) {
         Ok(()) => Ok(true),
-        Err(error) if error.category() == Category::Busy => Ok(false),
+        Err(error) if error.is_busy() => Ok(false),
         Err(error) => Err(error.into()),
     }
 }
 
 fn remove_stopped(context: &mut Context<'_>, instance: &Instance, remove: RequestId) -> Result<()> {
-    if context.store.capture_service_completion(instance)? {
+    if context
+        .store
+        .capture_service_completion(instance, context.wall)?
+    {
         context
             .store
-            .service_request(instance.id, remove, OperationKind::Remove)?;
+            .service_request(instance.id, remove, OperationKind::Remove, context.wall)?;
     }
     Ok(())
 }
 
 struct Update<'a> {
     workload: &'a Workload,
+
     replica: &'a Replica,
+
     rollout: &'a Rollout,
 }
 
@@ -97,24 +102,35 @@ impl Update<'_> {
         Ok(())
     }
 
+    // The candidate can't start yet; written only when the reason changes.
+    fn wait(&self, context: &mut Context<'_>, blocked: Option<String>) -> Result<()> {
+        if matches!(&self.rollout.phase, UpdatePhase::Preparing { blocked: current } if *current == blocked)
+        {
+            return Ok(());
+        }
+        self.enter(context, UpdatePhase::Preparing { blocked }, None)
+    }
+
     fn blocked(&self, context: &Context<'_>, point: &str) -> Result<bool> {
         fault::blocked(context.root, point, self.rollout.selection.run_request)
     }
 
     fn start(&self, context: &mut Context<'_>) -> Result<()> {
-        let deadline = context.wall.after(self.rollout.settings.ready_timeout_ms);
+        let deadline_at = context.wall.after(self.rollout.settings.ready_timeout_ms);
         let phase = UpdatePhase::Starting {
-            deadline,
+            deadline_at,
             ready_since: None,
         };
         self.enter(context, phase, None)
     }
 }
 
-pub fn poll(context: &mut Context<'_>, workload: &Workload, replica: &Replica) -> Result<()> {
-    let Some(rollout) = &replica.rollout else {
-        return Ok(());
-    };
+pub fn poll(
+    context: &mut Context<'_>,
+    workload: &Workload,
+    replica: &Replica,
+    rollout: &Rollout,
+) -> Result<()> {
     let update = Update {
         workload,
         replica,
@@ -128,9 +144,9 @@ pub fn poll(context: &mut Context<'_>, workload: &Workload, replica: &Replica) -
     }
 
     match &rollout.phase {
-        UpdatePhase::Preparing { .. } if error.is_busy() => {
-            let blocked = Some(reason::of(&error));
-            update.enter(context, UpdatePhase::Preparing { blocked }, None)
+        // A surge replica waits for a worker and for room in the project's quota.
+        UpdatePhase::Preparing { .. } if error.is_temporary_refusal() => {
+            update.wait(context, Some(reason::of(&error)))
         }
         UpdatePhase::Retiring | UpdatePhase::Aborting { .. } => Err(error),
         _ => {
@@ -160,66 +176,9 @@ fn advance(context: &mut Context<'_>, update: &Update<'_>) -> Result<()> {
     match &rollout.phase {
         UpdatePhase::Preparing { .. } => prepare(context, update, candidate, &old),
         UpdatePhase::Starting {
-            deadline,
+            deadline_at,
             ready_since,
-        } => {
-            if update.blocked(context, "rollout_created")? {
-                return Ok(());
-            }
-
-            let candidate =
-                candidate.ok_or_else(|| Error::internal("candidate instance disappeared"))?;
-            if ready_since.is_none() && deadline.reached_by(context.wall) {
-                return Err(Error::timed_out(format!(
-                    "candidate startup/readiness deadline expired; {}",
-                    candidate.observed
-                )));
-            }
-
-            let healthy_ms = rollout.settings.min_healthy_ms;
-            if candidate.serves_traffic() {
-                // The candidate takes over only after staying ready this long.
-                match ready_since {
-                    None if healthy_ms > 0 => {
-                        let phase = UpdatePhase::Starting {
-                            deadline: *deadline,
-                            ready_since: Some(context.wall),
-                        };
-                        return update.enter(context, phase, None);
-                    }
-                    Some(since) if !since.after(healthy_ms).reached_by(context.wall) => {
-                        return Ok(());
-                    }
-                    _ => {}
-                }
-
-                if update.blocked(context, "rollout_ready")? {
-                    return Ok(());
-                }
-
-                return update.enter(context, UpdatePhase::Switching, Some(candidate.id));
-            }
-
-            if ready_since.is_some() {
-                return Err(Error::conflict(format!(
-                    "candidate stopped being ready within min_healthy_ms ({healthy_ms} ms): {}",
-                    candidate.observed
-                )));
-            }
-
-            if matches!(
-                candidate.observed,
-                ObservedState::Failed { .. }
-                    | ObservedState::Stopped { .. }
-                    | ObservedState::Unknown { .. }
-            ) {
-                return Err(Error::conflict(format!(
-                    "candidate failed readiness or startup: {}",
-                    candidate.observed
-                )));
-            }
-            Ok(())
-        }
+        } => watch(context, update, candidate, *deadline_at, *ready_since),
         UpdatePhase::Switching | UpdatePhase::Draining { .. } => {
             switch(context, update, candidate, &old)
         }
@@ -278,10 +237,7 @@ fn prepare(
         context
             .store
             .stop_replica(old.id, rollout.stop, context.wall)?;
-        if !matches!(
-            old.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        ) {
+        if !old.observed.ended() {
             return Ok(());
         }
 
@@ -304,35 +260,74 @@ fn prepare(
         return Ok(());
     }
 
-    let launched = match sources::launch(
+    match sources::launch(
         context,
         update.workload,
         &revision,
         update.replica,
         rollout.selection.run_request,
-    ) {
-        Ok(launched) => launched,
-        // A surge replica waits for room in the project's quota.
-        Err(error) if error.category() == Category::QuotaExceeded => {
-            let blocked = Some(reason::of(&error));
-            if matches!(&rollout.phase, UpdatePhase::Preparing { blocked: current } if *current == blocked)
-            {
-                return Ok(());
-            }
-            return update.enter(context, UpdatePhase::Preparing { blocked }, None);
-        }
-        Err(error) => return Err(error),
-    };
-    let blocked = match launched {
-        Launched::Created(_) => return update.start(context),
-        Launched::Waiting(reason) => reason,
-    };
-    if matches!(&rollout.phase, UpdatePhase::Preparing { blocked: current } if *current == blocked)
-    {
-        Ok(())
-    } else {
-        update.enter(context, UpdatePhase::Preparing { blocked }, None)
+    )? {
+        Launched::Created(_) => update.start(context),
+        Launched::Waiting(reason) => update.wait(context, reason),
     }
+}
+
+// Watches the candidate until it takes over, which it does only after staying
+// ready for `min_healthy_ms`.
+fn watch(
+    context: &mut Context<'_>,
+    update: &Update<'_>,
+    candidate: Option<Instance>,
+    deadline_at: UnixMillis,
+    ready_since: Option<UnixMillis>,
+) -> Result<()> {
+    if update.blocked(context, "rollout_created")? {
+        return Ok(());
+    }
+
+    let candidate = candidate.ok_or_else(|| Error::internal("candidate instance disappeared"))?;
+    if ready_since.is_none() && deadline_at.reached_by(context.wall) {
+        return Err(Error::timed_out(format!(
+            "candidate startup/readiness deadline expired; {}",
+            candidate.observed
+        )));
+    }
+
+    let healthy_ms = update.rollout.settings.min_healthy_ms;
+    if candidate.serves_traffic() {
+        match ready_since {
+            None if healthy_ms > 0 => {
+                let phase = UpdatePhase::Starting {
+                    deadline_at,
+                    ready_since: Some(context.wall),
+                };
+                return update.enter(context, phase, None);
+            }
+            Some(since) if !since.after(healthy_ms).reached_by(context.wall) => return Ok(()),
+            _ => {}
+        }
+
+        if update.blocked(context, "rollout_ready")? {
+            return Ok(());
+        }
+
+        return update.enter(context, UpdatePhase::Switching, Some(candidate.id));
+    }
+
+    if ready_since.is_some() {
+        return Err(Error::conflict(format!(
+            "candidate stopped being ready within min_healthy_ms ({healthy_ms} ms): {}",
+            candidate.observed
+        )));
+    }
+
+    if candidate.observed.ended() || matches!(candidate.observed, ObservedState::Unknown { .. }) {
+        return Err(Error::conflict(format!(
+            "candidate failed readiness or startup: {}",
+            candidate.observed
+        )));
+    }
+    Ok(())
 }
 
 fn switch(
@@ -362,8 +357,8 @@ fn switch(
     }
 
     if matches!(rollout.phase, UpdatePhase::Switching) {
-        let deadline = context.wall.after(rollout.settings.drain_timeout_ms);
-        update.enter(context, UpdatePhase::Draining { deadline }, None)
+        let deadline_at = context.wall.after(rollout.settings.drain_timeout_ms);
+        update.enter(context, UpdatePhase::Draining { deadline_at }, None)
     } else {
         update.enter(context, UpdatePhase::Retiring, None)
     }
@@ -379,8 +374,8 @@ fn traffic_moved(
     let revision = context
         .store
         .find_workload_revision(rollout.selection.revision)?;
-    let draining = matches!(&rollout.phase, UpdatePhase::Draining { deadline }
-        if !deadline.reached_by(context.wall));
+    let draining = matches!(&rollout.phase, UpdatePhase::Draining { deadline_at }
+        if !deadline_at.reached_by(context.wall));
     if draining
         && (!private_calls::finished(context.store, old)
             || context.store.instance_owns_durable_shards(old.id)?)

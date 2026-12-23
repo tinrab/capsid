@@ -7,6 +7,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     ObservedState, OperationKind, RequestId, Valid,
     execution::Observation,
+    time::{BootId, UnixMillis},
     volume::{Filesystem, Spec, State},
     worker::{CleanupState, WorkerRecord},
 };
@@ -34,7 +35,12 @@ fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dep
         first.blockers.as_slice(),
         [Blocker::RemoteExecution { .. }]
     ));
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert!(!crate::inspect(&state)?.quiescent);
     let command = store.worker_command(node, None)?.ok_or("no command")?;
     store.worker_command(node, Some(&command.receipt()?))?;
@@ -50,7 +56,7 @@ fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dep
             ownership: Some(WorkerRecord {
                 instance: stopped.id,
                 attempt: stopped.attempt,
-                host_boot_id: "worker-boot".into(),
+                host_boot_id: BootId::new(),
                 supervisor: None,
                 observed: stopped.observed.clone(),
                 cleanup: CleanupState::TerminationConfirmed,
@@ -61,6 +67,7 @@ fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dep
             held: None,
             completion: None,
         },
+        UnixMillis::from_ms(1),
     )?;
     let report = crate::inspect(&state)?;
     assert!(report.quiescent);
@@ -113,9 +120,10 @@ fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_depe
             gid: 0,
         })?,
         node,
+        UnixMillis::now(),
     )?;
     assert!(!crate::inspect(&state_root)?.quiescent);
-    store.observe_volume(volume.id, State::Ready)?;
+    store.observe_volume(volume.id, State::Ready, UnixMillis::now())?;
     let ready = crate::inspect(&state_root)?;
     assert!(ready.quiescent && ready.remote_instances.is_empty() && ready.disks == 0);
     assert_eq!(ready.remote_volumes.len(), 1);
@@ -126,12 +134,12 @@ fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_depe
     let mut local =
         DiskClaims::acquire(&state_root, vec![Disk::Volume(volume.id)], volume.attempt)?;
     local.release()?;
-    store.remove_volume("data", RequestId::new())?;
+    store.remove_volume("data", RequestId::new(), UnixMillis::now())?;
     let deleting = crate::inspect(&state_root)?;
     assert!(!deleting.quiescent);
     assert!(deleting.blockers.iter().any(|blocker| matches!(blocker, Blocker::RemoteVolume { node: owner, volume: id, .. } if *owner == node && *id == volume.id)));
     assert_eq!(deleting.remote_volumes[0].state, State::Deleting);
-    store.observe_volume(volume.id, State::Removed)?;
+    store.observe_volume(volume.id, State::Removed, UnixMillis::now())?;
     let removed = crate::inspect(&state_root)?;
     assert!(removed.quiescent && removed.remote_volumes.is_empty());
     Ok(())
@@ -153,12 +161,14 @@ fn test_remote_failure_requires_cleanup_even_when_controller_local_claim_is_avai
             gid: 0,
         })?,
         NodeId::new(),
+        UnixMillis::now(),
     )?;
     store.observe_volume(
         volume.id,
         State::Failed {
             reason: "formatter result unknown".into(),
         },
+        UnixMillis::now(),
     )?;
     let mut local =
         DiskClaims::acquire(&state_root, vec![Disk::Volume(volume.id)], volume.attempt)?;
@@ -191,8 +201,9 @@ fn test_remote_volume_catalogue_cannot_claim_a_controller_local_directory() -> R
             gid: 0,
         })?,
         NodeId::new(),
+        UnixMillis::now(),
     )?;
-    store.observe_volume(volume.id, State::Ready)?;
+    store.observe_volume(volume.id, State::Ready, UnixMillis::now())?;
     let directory = root.path().join("volumes").join(volume.id.to_string());
     fs::create_dir_all(&directory)?;
     fs::write(directory.join("unrecognized"), b"preserve")?;

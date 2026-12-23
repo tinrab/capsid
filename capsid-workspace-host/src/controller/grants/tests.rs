@@ -1,6 +1,7 @@
 use capsid_core::testing::Result;
 use capsid_model::{
-    RequestId, WorkspaceGrantId,
+    RequestId, Valid, WorkspaceGrantId,
+    time::UnixMillis,
     workspace::{Access, AttachRequest},
 };
 use capsid_protocol::workspace;
@@ -11,7 +12,7 @@ use crate::controller::tests::fixture as workspace_fixture;
 
 fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {
     let (root, mut store, allocation, storage) = workspace_fixture()?;
-    store.observe_workspace_ready(allocation.workspace.id, storage.attempt)?;
+    store.observe_workspace_ready(allocation.workspace.id, storage.attempt, UnixMillis::now())?;
     let mut client_spec = storage.spec.clone();
     client_spec.name = valid_name("client");
     client_spec.mounts.clear();
@@ -20,13 +21,14 @@ fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {
         .instance;
     let value = store.attach_workspace(
         "shared",
-        AttachRequest {
+        Valid::create(AttachRequest {
             request_id: RequestId::new(),
             instance: client.id.to_string(),
             expected_attempt: client.attempt,
             target: "/workspaces/result".into(),
             access: Access::ReadWrite,
-        },
+        })?,
+        UnixMillis::now(),
     )?;
     store.begin_workspace_grant(value.id, value.execution.id, storage.attempt)?;
     let value = store.find_workspace_attachment(value.id)?;

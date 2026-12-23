@@ -1,11 +1,11 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    CustomObjectId, ScriptId,
+    CustomObjectId, Name, RequestId, ScriptId, Valid,
     access::{Action, Object, ObjectKind, Verb},
-    kind::{ApplyObject, CustomObject, Kind, KindSpec, Owned},
+    kind::{self, ApplyObjectRequest, CustomObject, Kind, KindName, Owned, PutKindRequest},
 };
-use capsid_store::ControllerStore;
+use capsid_store::{ControllerStore, Finalizers};
 
 use crate::tokens::Caller;
 
@@ -39,18 +39,17 @@ impl Owner {
 }
 
 pub(crate) struct Put {
-    pub name: String,
+    pub name: KindName,
 
-    pub spec: KindSpec,
+    pub request: PutKindRequest,
 }
 
 impl Request for Put {
     type Reply = Kind;
 
     fn run(self, context: Context<'_>) -> Result<Kind> {
-        Ok(context
-            .store
-            .put_kind(&self.name, self.spec, context.wall)?)
+        let spec = Valid::create(self.request.spec)?;
+        Ok(context.store.put_kind(&self.name, spec, context.wall)?)
     }
 }
 
@@ -91,21 +90,23 @@ impl Request for Remove {
 pub(crate) struct Apply {
     pub kind: String,
 
-    pub name: String,
+    pub name: Name,
 
-    pub request: ApplyObject,
+    pub request: ApplyObjectRequest,
 }
 
 impl Request for Apply {
     type Reply = CustomObject;
 
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
     fn run(self, context: Context<'_>) -> Result<CustomObject> {
-        Ok(context.store.apply_custom_object(
-            &self.kind,
-            &self.name,
-            &self.request,
-            context.wall,
-        )?)
+        let request = Valid::create(self.request)?;
+        Ok(context
+            .store
+            .apply_custom_object(&self.kind, &self.name, request, context.wall)?)
     }
 }
 
@@ -136,13 +137,13 @@ impl Request for ListObjects {
 }
 
 pub(crate) struct RemoveObject {
+    pub caller: Caller,
+
     pub kind: String,
 
     pub name: String,
 
-    pub force: bool,
-
-    pub caller: Caller,
+    pub request: kind::RemoveObjectRequest,
 }
 
 impl Request for RemoveObject {
@@ -151,7 +152,7 @@ impl Request for RemoveObject {
     // Dropping the finalizers is for the platform whose script is gone, so it
     // takes `kind.write` on the kind in the project that declares it.
     fn run(self, context: Context<'_>) -> Result<CustomObject> {
-        if self.force {
+        let finalizers = if self.request.force {
             let kind = context.store.find_kind(&self.kind)?;
             let object = Object {
                 kind: ObjectKind::Kind,
@@ -165,10 +166,12 @@ impl Request for RemoveObject {
                 Some(kind.project),
                 context.wall,
             )?;
-        }
-
+            Finalizers::Drop
+        } else {
+            Finalizers::Await
+        };
         Ok(context
             .store
-            .remove_custom_object(&self.kind, &self.name, self.force, context.wall)?)
+            .remove_custom_object(&self.kind, &self.name, finalizers, context.wall)?)
     }
 }

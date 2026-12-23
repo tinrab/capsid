@@ -9,14 +9,16 @@ use axum::{
     routing::{any, get, post},
 };
 use capsid_attachment::{self as attachment, Operation};
+use capsid_core::units::bytes_usize;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::durables::{self, MAX_REQUEST_BYTES, Sender};
+use capsid_host::net::read_body;
 use capsid_model::{
     access::ObjectKind,
     api::route,
     durable::{
         ClassRequest, DELETE_HEADER, Durable, DurableClass, HEADER_PREFIX, INSPECT_HEADER,
-        Inspected, Inspection, Removed, SHARD_WAIT, Shard, StoredKey,
+        Inspected, Inspection, Removed, SHARD_TIMEOUT, Shard, StoredKey,
     },
     script::CONTROL_PORT,
 };
@@ -32,7 +34,7 @@ use crate::{
 
 // How often an activation checks whether its sandbox became ready, and a
 // request to a script durable whether its shard has an owner.
-const READY_POLL: Duration = Duration::from_millis(100);
+const READY_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 // What the headers that clients send the API start with.
 const API_HEADER_PREFIX: &str = "x-capsid-";
@@ -72,8 +74,8 @@ async fn find_class(state: &ApiState, class: &str) -> Result<DurableClass> {
         .await
 }
 
-async fn shards(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Shard>>> {
-    state.reply(control::Shards { target }).await
+async fn list_shards(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Shard>>> {
+    state.reply(control::ListShards { target }).await
 }
 
 async fn list(state: ApiState, Path(class): Path<String>) -> Result<Json<Vec<Durable>>> {
@@ -94,7 +96,7 @@ async fn inspect(
 
     let body = script_call(&state, &class, &key, Method::GET, INSPECT_HEADER).await?;
     let object = serde_json::from_slice(&body).map_err(|error| {
-        Error::invalid("the durable's host sent an invalid inspection").with_source(error)
+        Error::internal("the durable's host sent an invalid inspection").with_source(error)
     })?;
     Ok(Json(Inspected::Object(object)))
 }
@@ -118,7 +120,7 @@ async fn activate(
             return Err(not_ready(&inspection));
         }
 
-        sleep(READY_POLL).await;
+        sleep(READY_POLL_INTERVAL).await;
         inspection = state
             .call(control::Get {
                 class: class.clone(),
@@ -142,13 +144,14 @@ fn not_ready(inspection: &Inspection) -> Error {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FetchQuery {
     // The path and query of the request to the durable.
-    #[serde(default = "root_path")]
+    #[serde(default = "default_path")]
     path: String,
 }
 
-fn root_path() -> String {
+fn default_path() -> String {
     "/".to_owned()
 }
 
@@ -167,13 +170,12 @@ async fn fetch(
     }
 
     let (mut parts, body) = request.into_parts();
-    let limit = usize::try_from(MAX_REQUEST_BYTES)?;
-    let body = body::to_bytes(body, limit).await.map_err(|error| {
-        Error::invalid(format!(
-            "a request to a durable holds at most {MAX_REQUEST_BYTES} bytes"
-        ))
-        .with_source(error)
-    })?;
+    let body = read_body(
+        body,
+        bytes_usize(MAX_REQUEST_BYTES),
+        "a request to a durable",
+    )
+    .await?;
     parts.uri = query
         .path
         .parse()
@@ -235,7 +237,7 @@ async fn sandbox_fetch(
 }
 
 // Sends the request to the host that owns the shard of `key`, and again,
-// until `SHARD_WAIT` passes, while the shard has no owner or its host answers
+// until `SHARD_TIMEOUT` passes, while the shard has no owner or its host answers
 // that it doesn't hold it. With `marker`, the delete or inspect header, the
 // host answers for the object itself instead of passing the request to its
 // code.
@@ -247,9 +249,9 @@ async fn script_fetch(
     body: Bytes,
     marker: Option<&'static str>,
 ) -> Result<HyperResponse<Incoming>> {
-    let deadline = Instant::now() + SHARD_WAIT;
+    let deadline = Instant::now() + SHARD_TIMEOUT;
     loop {
-        let (id, owner) = state
+        let control::Owned { class: id, owner } = state
             .call(control::ScriptOwner {
                 class: class.to_owned(),
                 key: key.to_owned(),
@@ -282,11 +284,11 @@ async fn script_fetch(
                 }
             }
         };
-        if Instant::now() + READY_POLL > deadline {
+        if Instant::now() + READY_POLL_INTERVAL > deadline {
             return Err(failure);
         }
 
-        sleep(READY_POLL).await;
+        sleep(READY_POLL_INTERVAL).await;
     }
 }
 
@@ -336,10 +338,12 @@ async fn script_call(
         .into_parts();
     let response = script_fetch(state, class, key, parts, Bytes::new(), Some(marker)).await?;
     let status = response.status();
-    let limit = usize::try_from(MAX_REQUEST_BYTES)?;
-    let body = body::to_bytes(Body::new(response.into_body()), limit)
-        .await
-        .map_err(|error| Error::busy("the durable's host broke off").with_source(error))?;
+    let body = body::to_bytes(
+        Body::new(response.into_body()),
+        bytes_usize(MAX_REQUEST_BYTES),
+    )
+    .await
+    .map_err(|error| Error::busy("the durable's host broke off").with_source(error))?;
     if status != StatusCode::OK {
         return Err(Error::response(status, &body));
     }
@@ -357,12 +361,7 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::DURABLE_CLASS,
             record(ObjectKind::Durable),
-            get(inspect_class),
-        )
-        .route(
-            route::DURABLE_CLASS_UPDATE,
-            record(ObjectKind::Durable),
-            post(update_class),
+            get(inspect_class).post(update_class),
         )
         .route(
             route::DURABLE_CLASS_REMOVE,
@@ -372,7 +371,7 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::DURABLE_CLASS_SHARDS,
             record(ObjectKind::Durable),
-            get(shards),
+            get(list_shards),
         )
         .route(route::DURABLES, record(ObjectKind::Durable), get(list))
         .route(route::DURABLE, record(ObjectKind::Durable), get(inspect))

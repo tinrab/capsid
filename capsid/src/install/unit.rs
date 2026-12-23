@@ -9,22 +9,6 @@ use crate::install::layout::{
     WORKER_STATE, WORKER_UNIT,
 };
 
-// The flags that `Setup::command` writes, which `args` can't repeat.
-const WRITTEN_FLAGS: [&str; 12] = [
-    "--state-dir",
-    "--guest-assets",
-    "--seal-file",
-    "--api-listen",
-    "--ssh-listen",
-    "--ingress-endpoint",
-    "--label",
-    "--taint",
-    "--edge",
-    "--edge-acme",
-    "--no-worker",
-    "--socket",
-];
-
 pub(crate) fn unit_name(role: HostRole) -> &'static str {
     match role {
         HostRole::Controller => CONTROLLER_UNIT,
@@ -93,7 +77,7 @@ impl Setup {
             )));
         }
 
-        if let Some(flag) = self.args.iter().find(|arg| written(arg)) {
+        if let Some(flag) = self.args.iter().find(|arg| self.writes(arg)) {
             return Err(Error::invalid(format!(
                 "{flag} is a flag that install writes itself; leave it out of the daemon's flags"
             )));
@@ -101,52 +85,63 @@ impl Setup {
         Ok(())
     }
 
+    // Every flag that install writes, with its values on this host. One that
+    // takes no value has the empty one, and one that isn't set has none.
+    fn flags(&self) -> [(&'static str, Vec<String>); 12] {
+        let controller = self.role == HostRole::Controller;
+        let when = |on: bool, value: &str| {
+            if on {
+                vec![value.to_owned()]
+            } else {
+                Vec::new()
+            }
+        };
+        let address = |listen: Option<SocketAddr>| listen.iter().map(ToString::to_string).collect();
+        let pairs = |labels: &Labels| {
+            labels
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect()
+        };
+        let edge = self.edge.as_ref();
+        [
+            ("--state-dir", when(!controller, WORKER_STATE)),
+            ("--guest-assets", when(true, CURRENT_GUEST_ASSETS)),
+            ("--seal-file", when(controller, SEAL_FILE)),
+            ("--api-listen", address(self.api_listen)),
+            ("--ssh-listen", address(self.ssh_listen)),
+            ("--ingress-endpoint", address(self.ingress)),
+            ("--label", pairs(&self.labels)),
+            ("--taint", pairs(&self.taints)),
+            ("--edge", address(edge.map(|edge| edge.listen))),
+            ("--edge-acme", when(edge.is_some_and(|edge| edge.acme), "")),
+            ("--no-worker", when(controller && !self.worker, "")),
+            // The daemon serves its default socket, where `cluster up` and
+            // the CLI look for it.
+            ("--socket", Vec::new()),
+        ]
+    }
+
+    // Whether an argument sets a flag that install writes, alone or as
+    // `--flag=value`.
+    fn writes(&self, argument: &str) -> bool {
+        let given = argument.split_once('=').map_or(argument, |(flag, _)| flag);
+        self.flags().iter().any(|(flag, _)| *flag == given)
+    }
+
     // The command line of the unit, after the program.
     pub(crate) fn command(&self) -> Vec<String> {
-        let mut command = match self.role {
-            HostRole::Controller => vec!["daemon".to_owned()],
-            HostRole::Worker => vec![
-                "worker".to_owned(),
-                "--state-dir".to_owned(),
-                WORKER_STATE.to_owned(),
-            ],
-        };
-        command.extend(["--guest-assets".to_owned(), CURRENT_GUEST_ASSETS.to_owned()]);
-        let mut flag = |name: &str, value: String| command.extend([name.to_owned(), value]);
-        if self.role == HostRole::Controller {
-            flag("--seal-file", SEAL_FILE.to_owned());
-        }
-
-        if let Some(address) = self.api_listen {
-            flag("--api-listen", address.to_string());
-        }
-
-        if let Some(address) = self.ssh_listen {
-            flag("--ssh-listen", address.to_string());
-        }
-
-        if let Some(address) = self.ingress {
-            flag("--ingress-endpoint", address.to_string());
-        }
-
-        for (key, value) in self.labels.iter() {
-            flag("--label", format!("{key}={value}"));
-        }
-
-        for (key, value) in self.taints.iter() {
-            flag("--taint", format!("{key}={value}"));
-        }
-
-        if let Some(edge) = &self.edge {
-            flag("--edge", edge.listen.to_string());
-        }
-
-        if self.edge.as_ref().is_some_and(|edge| edge.acme) {
-            command.push("--edge-acme".to_owned());
-        }
-
-        if self.role == HostRole::Controller && !self.worker {
-            command.push("--no-worker".to_owned());
+        let mut command = vec![match self.role {
+            HostRole::Controller => "daemon".to_owned(),
+            HostRole::Worker => "worker".to_owned(),
+        }];
+        for (flag, values) in self.flags() {
+            for value in values {
+                command.push(flag.to_owned());
+                if !value.is_empty() {
+                    command.push(value);
+                }
+            }
         }
 
         command.extend(self.args.iter().cloned());
@@ -181,13 +176,6 @@ impl Setup {
              WantedBy=multi-user.target\n"
         )
     }
-}
-
-// Whether an argument sets a flag that `command` writes, alone or as
-// `--flag=value`.
-fn written(argument: &str) -> bool {
-    let flag = argument.split_once('=').map_or(argument, |(flag, _)| flag);
-    WRITTEN_FLAGS.contains(&flag)
 }
 
 // One argument of `ExecStart`, quoted so that systemd reads it back as it

@@ -7,12 +7,13 @@ use capsid_model::{
     Attempt, AttemptId, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId,
     cluster::WorkerSession,
     execution::{Command, Delivery, HISTORY_CAPACITY},
+    time::{BootId, UnixMillis},
     versions,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_store::{
     ControllerStore, NewInstance,
-    testing::{enrolled_journal, image_id, spec, store},
+    testing::{accept_execution, enrolled_journal, image_id, spec, store},
 };
 use capsid_worker_journal::WorkerJournal;
 
@@ -24,12 +25,19 @@ fn source_store(path: &Path) -> capsid_database::Result<ControllerStore> {
 
 struct Fixture {
     root: tempfile::TempDir,
+
     source: ControllerStore,
+
     journal: WorkerJournal,
+
     worker: Worker,
+
     session: WorkerSession,
+
     node: NodeId,
+
     id: InstanceId,
+
     first: Attempt,
 }
 
@@ -46,7 +54,7 @@ impl Fixture {
             ..spec("retained")
         };
         let initial = source
-            .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
+            .create_instance(NewInstance::new(RequestId::new(), spec, UnixMillis::now()).on(node))?
             .instance;
         let first = Attempt {
             id: initial.attempt,
@@ -86,7 +94,8 @@ impl Fixture {
                 .next();
             let idle = command.is_none() && observed.is_none();
             if let Some(observation) = observed {
-                self.source.worker_observation(self.node, &observation)?;
+                self.source
+                    .worker_observation(self.node, &observation, UnixMillis::from_ms(1))?;
                 self.journal.acknowledge_execution(
                     observation.instance.id,
                     observation.instance.attempt,
@@ -94,7 +103,8 @@ impl Fixture {
                 )?;
             }
             if let Some(command) = command {
-                self.journal.accept_execution(&self.delivery(command))?;
+                let delivery = self.delivery(command);
+                accept_execution(&mut self.journal, &delivery)?;
             }
             if idle {
                 return Ok(());
@@ -117,14 +127,17 @@ impl Fixture {
         };
         self.journal
             .observe_execution(self.id, current.attempt, stopped.clone())?;
-        self.journal.put(&WorkerRecord {
-            instance: self.id,
-            attempt: current.attempt,
-            host_boot_id: capsid_host::boot_id()?,
-            supervisor: None,
-            observed: stopped,
-            cleanup: CleanupState::TerminationConfirmed,
-        })?;
+        self.journal.put_attempt(
+            &WorkerRecord {
+                instance: self.id,
+                attempt: current.attempt,
+                host_boot_id: capsid_host::boot_id()?,
+                supervisor: None,
+                observed: stopped,
+                cleanup: CleanupState::TerminationConfirmed,
+            },
+            UnixMillis::now(),
+        )?;
         self.journal.complete_execution(
             self.id,
             current.attempt,
@@ -137,8 +150,12 @@ impl Fixture {
     fn fill(&mut self) -> Result {
         self.finish()?;
         for _ in 0..HISTORY_CAPACITY {
-            self.source
-                .request_operation(self.id, RequestId::new(), OperationKind::Start)?;
+            self.source.request_operation(
+                self.id,
+                RequestId::new(),
+                OperationKind::Start,
+                UnixMillis::now(),
+            )?;
             self.pump()?;
             self.finish()?;
         }
@@ -172,18 +189,20 @@ fn test_cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_r
             .exists()
     );
     let proof = f.journal.list_execution_observations()?.remove(0);
-    f.source.worker_observation(f.node, &proof)?;
+    f.source
+        .worker_observation(f.node, &proof, UnixMillis::from_ms(1))?;
     assert_eq!(f.count()?, 15);
     let old = mem::replace(&mut f.source, store()?);
     drop(old);
     fs::remove_file(f.root.path().join("source.db"))?;
     f.source = source_store(&f.root.path().join("source.db"))?;
-    f.source.worker_observation(f.node, &proof)?;
+    f.source
+        .worker_observation(f.node, &proof, UnixMillis::from_ms(1))?;
     assert_eq!(f.source.find_instance("retained")?.pruned_attempts, 1);
     f.journal
         .acknowledge_execution(f.id, proof.instance.attempt, proof.sequence)?;
     f.pump()?;
-    assert!(f.journal.get(f.first.id)?.is_none());
+    assert!(f.journal.get_attempt(f.first.id)?.is_none());
     let mut command = Command {
         checkpoints: Vec::new(),
         restore: None,
@@ -204,7 +223,8 @@ fn test_cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_r
         attempts: f.journal.list_execution_attempts(f.id)?,
     };
     command.attempts.push(f.first.clone());
-    assert!(f.journal.accept_execution(&f.delivery(command)).is_err());
+    let delivery = f.delivery(command);
+    assert!(accept_execution(&mut f.journal, &delivery).is_err());
     Ok(())
 }
 
@@ -237,11 +257,15 @@ fn test_collection_without_grant_or_for_current_or_predecessor_is_rejected() -> 
             instance: current.clone(),
             attempts: f.journal.list_execution_attempts(f.id)?,
         };
-        assert!(f.journal.accept_execution(&f.delivery(command)).is_err());
+        let delivery = f.delivery(command);
+        assert!(accept_execution(&mut f.journal, &delivery).is_err());
     }
-    let mut record = f.journal.get(current.attempt)?.ok_or("no current")?;
-    record.host_boot_id = "changed-test-observation".into();
-    f.journal.put(&record)?;
+    let mut record = f
+        .journal
+        .get_attempt(current.attempt)?
+        .ok_or("no current")?;
+    record.host_boot_id = BootId::new();
+    f.journal.put_attempt(&record, UnixMillis::now())?;
     let base = f.journal.list_execution_observations()?.remove(0);
     for candidate in [
         current.attempt,
@@ -249,19 +273,30 @@ fn test_collection_without_grant_or_for_current_or_predecessor_is_rejected() -> 
         f.source.list_attempts("retained")?[1].id,
     ] {
         let mut bad = base.clone();
-        let mut proof = f.journal.get(candidate)?.ok_or("no owner")?;
+        let mut proof = f.journal.get_attempt(candidate)?.ok_or("no owner")?;
         proof.cleanup = CleanupState::ResourcesRemoved;
         bad.collected = vec![proof];
-        assert!(f.source.worker_observation(f.node, &bad).is_err());
+        assert!(
+            f.source
+                .worker_observation(f.node, &bad, UnixMillis::from_ms(1))
+                .is_err()
+        );
         assert_eq!(f.count()?, 16);
     }
     let mut bad = base;
-    let mut first = f.journal.get(f.first.id)?.ok_or("no oldest")?;
+    let mut first = f.journal.get_attempt(f.first.id)?.ok_or("no oldest")?;
     first.cleanup = CleanupState::ResourcesRemoved;
-    let mut pinned = f.journal.get(current.attempt)?.ok_or("no current")?;
+    let mut pinned = f
+        .journal
+        .get_attempt(current.attempt)?
+        .ok_or("no current")?;
     pinned.cleanup = CleanupState::ResourcesRemoved;
     bad.collected = vec![first, pinned];
-    assert!(f.source.worker_observation(f.node, &bad).is_err());
+    assert!(
+        f.source
+            .worker_observation(f.node, &bad, UnixMillis::from_ms(1))
+            .is_err()
+    );
     assert_eq!(
         f.count()?,
         16,
@@ -284,7 +319,7 @@ fn test_filesystem_error_holds_the_grant_and_other_history_and_retry_budget_stay
     assert_eq!(f.journal.list_execution_collections(None)?.len(), 1);
     assert!(matches!(
         f.source
-            .request_operation(f.id, RequestId::new(), OperationKind::Start),
+            .request_operation(f.id, RequestId::new(), OperationKind::Start, UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
     fs::remove_file(obstruction)?;
@@ -299,8 +334,12 @@ fn test_repeated_retained_starts_keep_runtime_history_and_files_bounded() -> Res
     let mut f = Fixture::create()?;
     f.finish()?;
     for _ in 0..40 {
-        f.source
-            .request_operation(f.id, RequestId::new(), OperationKind::Start)?;
+        f.source.request_operation(
+            f.id,
+            RequestId::new(),
+            OperationKind::Start,
+            UnixMillis::now(),
+        )?;
         f.pump()?;
         f.finish()?;
         f.worker.collect_history()?;
@@ -327,19 +366,18 @@ fn test_collection_requires_journal_proof_and_process_death_and_keeps_the_curren
     let mut f = Fixture::create()?;
     f.fill()?;
     let directory = f.worker.root.attempt(f.first.id);
-    let mut record = f.journal.get(f.first.id)?.ok_or("no oldest")?;
+    let mut record = f.journal.get_attempt(f.first.id)?.ok_or("no oldest")?;
     record.cleanup = CleanupState::Pending;
-    f.journal.put(&record)?;
+    f.journal.put_attempt(&record, UnixMillis::now())?;
     f.worker.collect_history()?;
     assert!(directory.join("sentinel").exists());
 
     record.cleanup = CleanupState::TerminationConfirmed;
-    f.journal.put(&record)?;
+    f.journal.put_attempt(&record, UnixMillis::now())?;
     let mut snapshot = Snapshot {
         schema_version: versions::STATE_RECORD,
         attempt: f.first.id,
-        host_boot_id: f.worker.boot.clone(),
-        supervisor: capsid_host::process_identity(process::id())?,
+        supervisor: ProcessOnBoot::current()?,
         runtime: ProcessState::NotStarted,
         disk_claims: capsid_attempt::DiskClaimState::Unclaimed,
         observed: ObservedState::Stopped { outcome: None },
@@ -349,7 +387,7 @@ fn test_collection_requires_journal_proof_and_process_death_and_keeps_the_curren
     assert!(directory.join("sentinel").exists());
 
     let mut child = TestProcess(process::Command::new("sleep").arg("30").spawn()?);
-    snapshot.supervisor.start_ticks = 0;
+    snapshot.supervisor.process.start_ticks = 0;
     snapshot.runtime = ProcessState::Running {
         process: capsid_host::process_identity(child.0.id())?,
     };
@@ -362,7 +400,7 @@ fn test_collection_requires_journal_proof_and_process_death_and_keeps_the_curren
     f.worker.collect_history()?;
     f.pump()?;
     assert!(!directory.exists());
-    assert!(f.journal.get(f.first.id)?.is_none());
+    assert!(f.journal.get_attempt(f.first.id)?.is_none());
     assert_eq!(f.source.find_instance("retained")?.pruned_attempts, 1);
     let current = f.journal.find_execution_instance(f.id)?.attempt;
     assert!(f.worker.root.attempt(current).join("sentinel").exists());
@@ -373,20 +411,28 @@ fn test_collection_requires_journal_proof_and_process_death_and_keeps_the_curren
 fn test_removal_covers_the_files_of_every_attempt() -> Result {
     let mut f = Fixture::create()?;
     f.finish()?;
-    f.source
-        .request_operation(f.id, RequestId::new(), OperationKind::Start)?;
+    f.source.request_operation(
+        f.id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     f.pump()?;
     f.finish()?;
     let last = f.journal.find_execution_instance(f.id)?.attempt;
-    f.source
-        .request_operation(f.id, RequestId::new(), OperationKind::Remove)?;
+    f.source.request_operation(
+        f.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
     f.pump()?;
     f.worker.reconcile()?;
     assert_eq!(observed(&f.worker, f.id)?, ObservedState::Removed);
     for attempt in [f.first.id, last] {
         assert!(!f.worker.root.attempt(attempt).exists());
         assert_eq!(
-            f.journal.get(attempt)?.map(|record| record.cleanup),
+            f.journal.get_attempt(attempt)?.map(|record| record.cleanup),
             Some(CleanupState::ResourcesRemoved)
         );
     }

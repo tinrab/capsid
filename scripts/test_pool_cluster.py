@@ -2,16 +2,14 @@
 """Claim warm sandboxes on two workers: spreading, settings, deploys, and drains."""
 
 import json
-import shutil
-import subprocess
 import time
 import uuid
 
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal, wait_until
 from acceptance_suite import suite
-from cli_session import CliSession
-from cluster_fixture import Cluster, free_endpoint
+from cli_session import CliSession, require_fault_injection, seal_key
+from cluster_fixture import Cluster
 from committed_image import commit
 
 # Each worker promises as many CPUs as it is pinned to.
@@ -19,25 +17,16 @@ CPUS = 3
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
-    with suite(args, "pc") as report:
-        root, output = report.root, report.directory
-        shutil.copyfile(__file__, output / "driver.py")
-        state = root / "s"
-        state.mkdir(mode=0o700)
-        seal = root / "seal.key"
-        subprocess.run(
-            [args.capsid.resolve(), "keyring", "keygen", "--output", seal],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
+    with suite(args) as report:
+        require_fault_injection(args.capsid)
+        root = report.root
+        seal = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
-            args.capsid.resolve(),
-            state,
-            output,
-            args.assets.resolve(),
+            args.capsid,
+            report.state(),
+            report.directory,
+            args.assets,
             worker=False,
             daemon_args=("--seal-file", seal),
         )
@@ -89,35 +78,28 @@ def main():
             }
 
         def claim(*options, name="warm"):
-            return session.json("pool", "claim", name, *options, timeout=120)
+            return session.json("pool", "claim", name, *options)
 
         def shell(claimed, command):
             sandbox = claimed["state"]["selection"]["instance"]
             return session.command("exec", sandbox, "--", "/bin/sh", "-c", command)
 
-        session.start()
-        session.command("cluster", "init", "--endpoint", free_endpoint())
-        for index in range(2):
-            cluster.join(index)
-            cluster.start(index)
-        session.command(
-            "image", "import", args.layout.resolve(), "--name", "base", timeout=300
-        )
+        cluster.up()
+        session.import_image(args.layout, "base")
         session.command(
             *("run", "-d", "--name", "source", "--memory-mib", "128"),
             *("--writable-mib", "32", "--entrypoint", "/bin/sh", "base"),
             *("--", "-c", "sleep 3600"),
-            timeout=120,
         )
         commit(session, "source", "prepared")
-        session.command("stop", "source", timeout=60)
-        session.command("rm", "source", timeout=60)
+        session.command("stop", "source")
+        session.command("rm", "source")
 
         session.json("pool", "deploy", definition())
         first = settled(2)
         assert set(members(first, "ready").values()) == set(cluster.nodes), first
         assert len(first["workers"]) == 2 and first["target"] == 2
-        report.check("members_spread_over_the_workers")
+        report.check("members spread over the workers")
 
         session.json("secret", "put", "token", input="only-for-the-claim")
         task = root / "task.json"
@@ -146,13 +128,13 @@ def main():
         assert shell(plain, 'echo "[$TASK$TOKEN]"').strip() == "[]"
         labels = [entry["request"].get("labels") for entry in inspect()["claims"]]
         assert {"user": "u1"} in labels, labels
-        report.check("a_claim_brings_settings_that_no_other_member_has")
+        report.check("a claim brings settings that no other member has")
 
         session.refused(
             *("pool", "claim", "warm", "--secret-env", "TOKEN=missing"),
             contains="missing",
         )
-        report.check("a_claim_with_an_unknown_secret_takes_no_member")
+        report.check("a claim with an unknown secret takes no member")
 
         session.json("pool", "release", dressed["id"])
         session.json("pool", "release", plain["id"])
@@ -170,8 +152,10 @@ def main():
         settled(2)
         assert min(ready) >= 1, ready
         second = claim()
-        assert shell(second, "echo $REVISION").strip() == "two"
-        report.check("a_deploy_replaces_waiting_members_one_at_a_time")
+        report.check(
+            "a deploy replaces waiting members one at a time",
+            shell(second, "echo $REVISION").strip() == "two",
+        )
         kept = settled(2, 1)
         session.json(
             *("pool", "deploy", "--recreate"),
@@ -182,7 +166,7 @@ def main():
         assert members(recreated, "assigned") == members(kept, "assigned")
         session.json("pool", "release", second["id"])
         settled(2)
-        report.check("recreating_spares_the_claimed_member")
+        report.check("recreating spares the claimed member")
 
         session.json("pool", "deploy", definition(name="cold", ready=0, max_total=1))
         session.refused(
@@ -196,7 +180,7 @@ def main():
         session.json("pool", "release", started["id"])
         session.command("pool", "rm", "cold")
         session.wait(lambda: len(session.json("pool", "ls")) == 1, 60)
-        report.check("an_empty_pool_starts_a_member_for_a_claim_and_says_why_it_cannot")
+        report.check("an empty pool starts a member for a claim, or says why it can't")
 
         session.json("pool", "deploy", definition(ready=4))
         settled(4)
@@ -205,7 +189,6 @@ def main():
                 *("run", "-d", "--name", f"work-{index}", "--memory-mib", "128"),
                 *("--writable-mib", "32", "--entrypoint", "/bin/sh", "base"),
                 *("--", "-c", "sleep 3600"),
-                timeout=120,
             )
         running = [
             entry
@@ -226,12 +209,12 @@ def main():
             waiting,
             later,
         )
-        report.check("other_work_takes_the_room_of_waiting_members")
+        report.check("other work takes the room of waiting members")
         for index in range(2 * CPUS):
-            session.command("stop", f"work-{index}", timeout=60)
-            session.command("rm", f"work-{index}", timeout=60)
+            session.command("stop", f"work-{index}")
+            session.command("rm", f"work-{index}")
         settled(4)
-        report.check("the_pool_fills_again_once_there_is_room")
+        report.check("the pool fills again once there is room")
 
         session.json("pool", "deploy", definition())
         settled(2)
@@ -255,25 +238,23 @@ def main():
             lambda: session.json("cluster", "drain-status", node)["phase"] == "drained",
             60,
         )
-        report.check("a_drain_removes_waiting_members_and_waits_for_claimed_ones")
+        report.check("a drain removes waiting members and waits for claimed ones")
         session.json("cluster", "resume", node)
 
         worker = cluster.workers[cluster.nodes.index(other)]
-        unreported = worker.root / "faults/lease_unreported"
-        unreported.parent.mkdir(exist_ok=True)
-        unreported.touch()
+        unreported = session.pause("lease_unreported", root=worker.root)
         request = str(uuid.uuid4())
         lost = session.send(
             "/v1/pools/warm/claim", {"request_id": request, "lease_ms": 60_000}
         )
-        session.wait(unreported.with_suffix(".reached").exists, 30)
+        session.reached(unreported, 30)
         session.crash_daemon()
         lost.close()
         unreported.unlink()
         session.start()
         again = claim("--request-id", request, "--lease", "60s")
         assert again["state"]["kind"] == "active", again
-        report.check("a_retry_after_a_lost_answer_gets_its_claim")
+        report.check("a retry after a lost answer gets its claim")
 
         settled(2, 1)
         session.command("pool", "pause", "warm")
@@ -291,7 +272,7 @@ def main():
         session.crash_daemon()
         assert not stopped()
         wait_until(stopped, 30, description="the end of the lease")
-        report.check("a_worker_ends_a_lease_that_no_controller_can_end")
+        report.check("a worker ends a lease that no controller can end")
         session.start()
         ended = session.wait(
             lambda: (
@@ -303,7 +284,7 @@ def main():
             60,
         )
         assert ended["state"]["reason"] == "expired", ended
-        report.check("the_controller_learns_that_the_lease_expired")
+        report.check("the controller learns that the lease expired")
 
         session.command("pool", "rm", "warm")
         session.wait(lambda: session.json("pool", "ls") == [], 120)

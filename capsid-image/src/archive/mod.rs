@@ -2,30 +2,38 @@ use std::{
     borrow::Cow,
     collections::BTreeSet,
     io::{self, Read},
-    str,
 };
 
-use crate::{Error, conversion::to_usize};
+use capsid_core::units::MIB;
 
-pub(crate) const MAX_HEADER_BYTES: u64 = 1024 * 1024;
+use crate::{Error, Result, conversion::to_usize};
+
+pub(crate) const MAX_HEADER_BYTES: u64 = MIB;
+
 const BLOCK: u64 = 512;
 
 pub(crate) struct Pax<'a> {
     pub key: &'a [u8],
+
     pub value: &'a [u8],
 }
 
 pub(crate) struct Entry<'a> {
     pub header: tar::Header,
+
     pub size: u64,
+
     pub path: Cow<'a, [u8]>,
+
     pub pax: Vec<Pax<'a>>,
 }
 
 #[derive(Default)]
 struct Pending {
     pax: Option<Vec<u8>>,
+
     name: Option<Vec<u8>>,
+
     link: Option<Vec<u8>>,
 }
 
@@ -50,8 +58,8 @@ impl Pending {
 
 pub(crate) fn visit(
     source: &mut impl Read,
-    mut member: impl FnMut(&Entry<'_>, &mut dyn Read) -> Result<(), Error>,
-) -> Result<(), Error> {
+    mut member: impl FnMut(&Entry<'_>, &mut dyn Read) -> Result<()>,
+) -> Result<()> {
     let mut pending = Pending::default();
     let mut offset = 0_u64;
     loop {
@@ -116,7 +124,7 @@ pub(crate) fn visit(
 }
 
 // The header checksum counts its own eight checksum bytes as spaces.
-fn verify_checksum(header: &tar::Header) -> Result<(), Error> {
+fn verify_checksum(header: &tar::Header) -> Result<()> {
     let checksum: u32 = header.as_bytes()[..148]
         .iter()
         .chain(&header.as_bytes()[156..])
@@ -129,7 +137,7 @@ fn verify_checksum(header: &tar::Header) -> Result<(), Error> {
     Ok(())
 }
 
-fn apply_pax(header: &mut tar::Header, pax: &[Pax<'_>], mut size: u64) -> Result<u64, Error> {
+fn apply_pax(header: &mut tar::Header, pax: &[Pax<'_>], mut size: u64) -> Result<u64> {
     for record in pax {
         match record.key {
             b"size" => size = decimal(record.value)?,
@@ -141,7 +149,7 @@ fn apply_pax(header: &mut tar::Header, pax: &[Pax<'_>], mut size: u64) -> Result
     Ok(size)
 }
 
-fn next_offset(offset: u64, size: u64) -> Result<u64, Error> {
+fn next_offset(offset: u64, size: u64) -> Result<u64> {
     let padded = size
         .checked_add(BLOCK - 1)
         .map(|value| value / BLOCK * BLOCK);
@@ -151,7 +159,7 @@ fn next_offset(offset: u64, size: u64) -> Result<u64, Error> {
         .ok_or_else(|| Error::invalid("tar size overflow"))
 }
 
-fn read_header(source: &mut impl Read, bytes: &mut [u8; 512]) -> Result<bool, Error> {
+fn read_header(source: &mut impl Read, bytes: &mut [u8; 512]) -> Result<bool> {
     loop {
         match source.read(&mut bytes[..1]) {
             Ok(0) => return Ok(false),
@@ -165,7 +173,7 @@ fn read_header(source: &mut impl Read, bytes: &mut [u8; 512]) -> Result<bool, Er
     Ok(true)
 }
 
-fn drain(source: &mut impl Read, size: u64) -> Result<(), Error> {
+fn drain(source: &mut impl Read, size: u64) -> Result<()> {
     let copied = io::copy(&mut source.take(size), &mut io::sink()).map_err(Error::input)?;
     if copied != size {
         return Err(Error::invalid("truncated tar member or padding"));
@@ -173,18 +181,19 @@ fn drain(source: &mut impl Read, size: u64) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn decimal(value: &[u8]) -> Result<u64, Error> {
-    let value =
-        str::from_utf8(value).map_err(|_| Error::invalid("invalid numeric OCI PAX metadata"))?;
-    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+pub(crate) fn decimal(value: &[u8]) -> Result<u64> {
+    if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
         return Err(Error::invalid("invalid numeric OCI PAX metadata"));
     }
     value
-        .parse()
-        .map_err(|_| Error::invalid("numeric OCI PAX metadata overflows"))
+        .iter()
+        .try_fold(0_u64, |number, digit| {
+            number.checked_mul(10)?.checked_add(u64::from(digit - b'0'))
+        })
+        .ok_or_else(|| Error::invalid("numeric OCI PAX metadata overflows"))
 }
 
-fn parse_pax(mut bytes: &[u8]) -> Result<Vec<Pax<'_>>, Error> {
+fn parse_pax(mut bytes: &[u8]) -> Result<Vec<Pax<'_>>> {
     let mut records = Vec::new();
     let mut keys = BTreeSet::new();
     while !bytes.is_empty() {

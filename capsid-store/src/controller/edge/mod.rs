@@ -13,6 +13,7 @@ use capsid_model::{
         self, Access, ApiKey, Destination, Exposed, Hosts, KeySource, LOCAL_DOMAIN, Route,
         RouteSpec, Table, TableKey, TableRoute, Target, Traffic,
     },
+    event::{Detail, Kind as EventKind},
     function::Function,
     private_network::{Canary, Endpoint},
     profile::Terms,
@@ -28,14 +29,14 @@ use crate::{
     controller::{
         ControllerStore, certificates,
         durables::shard_routes,
-        events::{self, Routed},
+        events,
         functions::find_callable,
         measures::{self, Counted, Counter},
         metering::{self, Ledger, Owner, prices},
         projects::{self, quota, terms, terms_for},
-        scripts::project_host,
+        scripts::get_project_host,
     },
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
@@ -64,7 +65,7 @@ const STORED_BYTES: &str = concat!(
     )"
 );
 
-const ALL_ROUTES: &str = "SELECT record FROM edge_routes ORDER BY id";
+const LIST_ALL_ROUTES: &str = "SELECT record FROM edge_routes ORDER BY id";
 
 const PUT_ROUTE: &str = "
     INSERT INTO edge_routes (id, project, name, host, path, record)
@@ -81,13 +82,13 @@ const HOST_TAKEN: &str =
 const PATH_TAKEN: &str = "
     SELECT EXISTS(SELECT 1 FROM edge_routes WHERE host = ?1 AND path = ?2 AND id <> ?3)";
 
-const NODES: &str = "SELECT node FROM edge_nodes";
+const LIST_EDGE_NODES: &str = "SELECT node FROM edge_nodes";
 
-const ALLOW_NODE: &str = "INSERT INTO edge_nodes (node) VALUES (?1) ON CONFLICT DO NOTHING";
+const INSERT_EDGE_NODE: &str = "INSERT INTO edge_nodes (node) VALUES (?1) ON CONFLICT DO NOTHING";
 
-const DENY_NODE: &str = "DELETE FROM edge_nodes WHERE node = ?1";
+const DELETE_EDGE_NODE: &str = "DELETE FROM edge_nodes WHERE node = ?1";
 
-const LIST_KEYS: &str = concat!(
+const LIST_API_KEYS: &str = concat!(
     "
     SELECT record FROM api_keys
     WHERE ",
@@ -96,54 +97,27 @@ const LIST_KEYS: &str = concat!(
     ORDER BY name, id"
 );
 
-const ALL_KEYS: &str = "SELECT secret_sha256, record FROM api_keys ORDER BY id";
+const LIST_ALL_API_KEYS: &str = "SELECT secret_sha256, record FROM api_keys ORDER BY id";
 
-const INSERT_KEY: &str =
+const INSERT_API_KEY: &str =
     "INSERT INTO api_keys (id, project, name, secret_sha256, record) VALUES (?1, ?2, ?3, ?4, ?5)";
 
-const KEY_NAME_TAKEN: &str =
-    "SELECT EXISTS(SELECT 1 FROM api_keys WHERE project = ?1 AND name = ?2)";
-
-const DELETE_KEY: &str = "DELETE FROM api_keys WHERE id = ?1";
+const DELETE_API_KEY: &str = "DELETE FROM api_keys WHERE id = ?1";
 
 // A quarter of what an edge holds.
 const MAX_PROJECT_BYTES: u64 = MIB / 2;
 
-impl Named for Route {
-    type Id = RouteId;
+named::named!(Route {
+    id: RouteId,
+    resource: Route,
+    table: "edge_routes"
+});
 
-    const RESOURCE: Resource = Resource::Route;
-
-    const BY_ID: &'static str = concat!(
-        "SELECT record FROM edge_routes WHERE id = ?1 AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "SELECT record FROM edge_routes WHERE name = ?1 AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
-
-impl Named for ApiKey {
-    type Id = ApiKeyId;
-
-    const RESOURCE: Resource = Resource::ApiKey;
-
-    const BY_ID: &'static str = concat!(
-        "SELECT record FROM api_keys WHERE id = ?1 AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "SELECT record FROM api_keys WHERE name = ?1 AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(ApiKey {
+    id: ApiKeyId,
+    resource: ApiKey,
+    table: "api_keys"
+});
 
 // The hosts that a project's routes may have. Each project below a domain gets
 // its own name there, so two with the same profile can't take each other's.
@@ -163,7 +137,7 @@ fn hosts(connection: &Connection, project: ProjectId) -> Result<Hosts> {
 }
 
 fn api_routes(connection: &Connection) -> Result<Vec<Route>> {
-    let mut routes = records::list::<Route>(connection, ALL_ROUTES, [])?;
+    let mut routes = records::list::<Route>(connection, LIST_ALL_ROUTES, [])?;
     routes.retain(|route| route.spec.target == Target::Api);
     Ok(routes)
 }
@@ -195,14 +169,15 @@ fn may_have(connection: &Connection, project: ProjectId, host: &str) -> Result<b
 // A project gives away only what it has. When a domain is taken away, the
 // routes that needed it go too, also those of projects below.
 pub(crate) fn change_domains(
-    tx: &Connection,
+    connection: &Connection,
     project: &Project,
     domains: &BTreeMap<String, bool>,
+    now: UnixMillis,
 ) -> Result<()> {
     for (domain, given) in domains {
         if *given
             && let Some(parent) = project.parent
-            && !may_have(tx, parent, domain)?
+            && !may_have(connection, parent, domain)?
         {
             return Err(StoreError::denied(format!(
                 "the project above doesn't have {domain} itself"
@@ -215,12 +190,12 @@ pub(crate) fn change_domains(
     }
 
     let below = Scope::Subtree(project.id).glob();
-    for route in records::list::<Route>(tx, LIST_ROUTES, [below])? {
+    for route in records::list::<Route>(connection, LIST_ROUTES, [below])? {
         let taken = domains
             .iter()
             .any(|(domain, given)| !given && edge::within(&route.host, domain));
-        if taken && !may_have(tx, route.project, &route.host)? {
-            delete(tx, &route)?;
+        if taken && !may_have(connection, route.project, &route.host)? {
+            delete(connection, &route, now)?;
         }
     }
     Ok(())
@@ -259,22 +234,70 @@ fn host(
             Hosts::Below(domain) => {
                 format!("the project's routes have hosts below {domain}, not {host}")
             }
-            _ => "the project may have no routes; the provider can give it a domain with `capsid profile set PROFILE --hosts DOMAIN`".to_owned(),
+            _ => "the project may have no routes; the provider can give it a domain with `capsid profile put PROFILE --hosts DOMAIN`".to_owned(),
         }));
     }
     Ok(host)
 }
 
+// A route, or what is left of one that was removed.
+struct Routed<'a> {
+    route: &'a Route,
+
+    removed: bool,
+}
+
+impl events::Evented for Routed<'_> {
+    const KIND: EventKind = EventKind::Route;
+
+    fn project(&self) -> ProjectId {
+        self.route.project
+    }
+
+    fn object(&self) -> String {
+        self.route.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.route.name.to_string())
+    }
+
+    // Who may call is what matters most about it.
+    fn state(&self) -> String {
+        if self.removed {
+            events::REMOVED.to_owned()
+        } else {
+            self.route.spec.access.to_string()
+        }
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let place = |routed: &Self| {
+            let route = routed.route;
+            (
+                format!("{}{}", route.host, route.spec.path),
+                route.spec.target.to_string(),
+            )
+        };
+        let (address, target) = place(after);
+        if before.is_some_and(|before| place(before) == (address.clone(), target.clone())) {
+            return Vec::new();
+        }
+        vec![Detail::Route { address, target }]
+    }
+}
+
 // The ready replicas of a service, and the part of them that an update tries.
 struct Serving {
     backends: Vec<Endpoint>,
+
     canary: Option<Canary>,
 }
 
 // The hosts of the routes that edges serve.
 pub(crate) fn served_hosts(connection: &Connection) -> Result<BTreeSet<String>> {
     let mut hosts = BTreeSet::new();
-    for route in records::list::<Route>(connection, ALL_ROUTES, [])? {
+    for route in records::list::<Route>(connection, LIST_ALL_ROUTES, [])? {
         if !hosts.contains(&route.host) && may_have(connection, route.project, &route.host)? {
             hosts.insert(route.host);
         }
@@ -307,11 +330,11 @@ fn check_room(connection: &Connection, project: ProjectId) -> Result<()> {
     Ok(())
 }
 
-fn delete(tx: &Connection, route: &Route) -> Result<()> {
-    records::execute(tx, DELETE_ROUTE, [route.id])?;
-    measures::forget(tx, &route.id.to_string())?;
+fn delete(connection: &Connection, route: &Route, now: UnixMillis) -> Result<()> {
+    records::execute(connection, DELETE_ROUTE, [route.id])?;
+    measures::forget(connection, &route.id.to_string())?;
     let routed = |removed| Routed { route, removed };
-    events::record(tx, Some(&routed(false)), &routed(true), UnixMillis::now())
+    events::record(connection, Some(&routed(false)), &routed(true), now)
 }
 
 impl ControllerStore {
@@ -324,11 +347,7 @@ impl ControllerStore {
         let (home, project) = (self.home, self.project());
         let spec = spec.into_inner();
         let tx = self.connection.write()?;
-        let old: Option<Route> = records::get(
-            &tx,
-            Route::BY_NAME,
-            params![name.as_str(), Scope::Project(project).glob()],
-        )?;
+        let old: Option<Route> = named::get_in(&tx, project, name)?;
         if old.is_none() {
             quota::admit_record(&tx, home, project, Limit::Routes)?;
         }
@@ -339,16 +358,12 @@ impl ControllerStore {
             && !terms_for(&tx, project, home)?.policy().public_routes
         {
             return Err(StoreError::denied(
-                "the project's routes need a key; the provider can allow others with `capsid profile set PROFILE --public-routes true`",
+                "the project's routes need a key; the provider can allow others with `capsid profile put PROFILE --public-routes true`",
             ));
         }
 
         if let Target::Durable { durable, .. } = &spec.target {
-            let found: Option<DurableClass> = records::get(
-                &tx,
-                DurableClass::BY_NAME,
-                params![durable.as_str(), Scope::Project(project).glob()],
-            )?;
+            let found: Option<DurableClass> = named::get_in(&tx, project, durable)?;
             if found.is_some_and(|class| !class.spec.is_script()) {
                 return Err(StoreError::unsupported(format!(
                     "durable class {durable} is backed by an image; routes lead to script classes"
@@ -379,12 +394,12 @@ impl ControllerStore {
             spec,
         };
         // A project that lost the host since makes room for this one.
-        for other in records::list::<Route>(&tx, ALL_ROUTES, [])? {
+        for other in records::list::<Route>(&tx, LIST_ALL_ROUTES, [])? {
             if other.host == route.host
                 && other.project != project
                 && !may_have(&tx, other.project, &other.host)?
             {
-                delete(&tx, &other)?;
+                delete(&tx, &other, now)?;
             }
         }
 
@@ -436,10 +451,14 @@ impl ControllerStore {
         named::find_named(&self.connection, self.scope, target)
     }
 
-    pub fn remove_route(&mut self, target: impl Into<Lookup<RouteId>>) -> Result<Route> {
+    pub fn remove_route(
+        &mut self,
+        target: impl Into<Lookup<RouteId>>,
+        now: UnixMillis,
+    ) -> Result<Route> {
         let tx = self.connection.write()?;
         let route: Route = named::find_named(&tx, self.scope, target)?;
-        delete(&tx, &route)?;
+        delete(&tx, &route, now)?;
         tx.commit()?;
         Ok(route)
     }
@@ -463,25 +482,18 @@ impl ControllerStore {
             )));
         }
 
+        named::ensure_free::<ApiKey>(&tx, key.project, key.name.as_str())?;
         quota::admit_record(&tx, self.home, key.project, Limit::ApiKeys)?;
-        if records::exists(&tx, KEY_NAME_TAKEN, params![key.project, key.name.as_str()])? {
-            return Err(StoreError::conflict("the name of the API key is in use"));
-        }
-
         // A misspelled name would make a key that opens nothing.
         for route in &key.grant.routes {
-            records::find::<Route>(
-                &tx,
-                Route::BY_NAME,
-                params![route.as_str(), Scope::Project(key.project).glob()],
-                Resource::Route,
-                route,
-            )?;
+            if named::get_in::<Route>(&tx, key.project, route)?.is_none() {
+                return Err(StoreError::missing(Resource::Route, route.to_string()));
+            }
         }
 
         records::execute(
             &tx,
-            INSERT_KEY,
+            INSERT_API_KEY,
             params![
                 key.id,
                 key.project,
@@ -490,37 +502,47 @@ impl ControllerStore {
                 records::encode(key)?
             ],
         )?;
-        receipts::insert(&tx, self.scope, RequestKind::ApiKey, request, &key.id)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::ApiKey,
+            request,
+            &key.id,
+            key.created_at,
+        )?;
         check_room(&tx, key.project)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn list_api_keys(&self) -> Result<Vec<ApiKey>> {
-        records::list(&self.connection, LIST_KEYS, [self.scope.glob()])
+        records::list(&self.connection, LIST_API_KEYS, [self.scope.glob()])
     }
 
     pub fn remove_api_key(&mut self, target: impl Into<Lookup<ApiKeyId>>) -> Result<ApiKey> {
         let tx = self.connection.write()?;
         let key: ApiKey = named::find_named(&tx, self.scope, target)?;
-        records::execute(&tx, DELETE_KEY, [key.id])?;
+        records::execute(&tx, DELETE_API_KEY, [key.id])?;
         tx.commit()?;
         Ok(key)
     }
 
     // The workers that may have the routes and keys of every project.
-    pub fn edge_nodes(&self) -> Result<BTreeSet<NodeId>> {
-        Ok(records::values(&self.connection, NODES, [])?
+    pub fn list_edge_nodes(&self) -> Result<BTreeSet<NodeId>> {
+        Ok(records::values(&self.connection, LIST_EDGE_NODES, [])?
             .into_iter()
             .collect())
     }
 
-    pub fn allow_edge(&mut self, node: NodeId, allowed: bool) -> Result<()> {
+    pub fn allow_edge(&mut self, node: NodeId) -> Result<()> {
         let tx = self.connection.write()?;
-        let change = if allowed { ALLOW_NODE } else { DENY_NODE };
-        records::execute(&tx, change, [node])?;
-        tx.commit()?;
-        Ok(())
+        records::execute(&tx, INSERT_EDGE_NODE, [node])?;
+        tx.commit()
+    }
+
+    pub fn deny_edge(&mut self, node: NodeId) -> Result<()> {
+        let tx = self.connection.write()?;
+        records::execute(&tx, DELETE_EDGE_NODE, [node])?;
+        tx.commit()
     }
 
     // Adds what an edge carried to the usage of the routes' projects.
@@ -563,8 +585,7 @@ impl ControllerStore {
             counted.add_times(Counter::AnswerTimes, &answers.times)?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     fn spent(&self, terms: &Terms, now: UnixMillis) -> Result<bool> {
@@ -599,18 +620,20 @@ impl ControllerStore {
 
     // Everything that an edge serves, for every project.
     pub fn edge_table(&self, now: UnixMillis) -> Result<Table> {
+        // What reads through the store below reads in it too.
+        let tx = self.connection.snapshot()?;
         let mut routes = Vec::new();
         let mut projects = BTreeMap::new();
-        for route in records::list::<Route>(&self.connection, ALL_ROUTES, [])? {
+        for route in records::list::<Route>(&tx, LIST_ALL_ROUTES, [])? {
             let (spent, public) = match projects.entry(route.project) {
                 Entry::Occupied(known) => *known.get(),
                 Entry::Vacant(unknown) => {
-                    let terms = terms_for(&self.connection, route.project, self.home)?;
+                    let terms = terms_for(&tx, route.project, self.home)?;
                     *unknown.insert((self.spent(&terms, now)?, terms.policy().public_routes))
                 }
             };
             // The project's terms may have changed since the route was made.
-            if !may_have(&self.connection, route.project, &route.host)? {
+            if !may_have(&tx, route.project, &route.host)? {
                 continue;
             }
 
@@ -636,7 +659,7 @@ impl ControllerStore {
             });
         }
 
-        let rows: Vec<(String, String)> = records::rows(&self.connection, ALL_KEYS, [], |row| {
+        let rows: Vec<(String, String)> = records::rows(&tx, LIST_ALL_API_KEYS, [], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
         let mut keys = BTreeMap::new();
@@ -659,15 +682,16 @@ impl ControllerStore {
             keys,
             identity: self.identity_jwks()?,
             withdrawn: self.withdrawn_passes(now)?,
-            certificates: certificates::served(&self.connection, now)?,
+            certificates: certificates::served(&tx, now)?,
         })
     }
 
     // The ports on one worker that edges may reach. If several routes name a
     // port, the lowest limit holds, since they share the replica.
     pub fn edge_ports(&self, node: NodeId) -> Result<Vec<Exposed>> {
+        let tx = self.connection.snapshot()?;
         let mut ports: BTreeMap<_, Exposed> = BTreeMap::new();
-        for route in records::list::<Route>(&self.connection, ALL_ROUTES, [])? {
+        for route in records::list::<Route>(&tx, LIST_ALL_ROUTES, [])? {
             let Destination::Service { port, backends, .. } = self.destination(&route)? else {
                 continue;
             };
@@ -690,16 +714,12 @@ impl ControllerStore {
 
     // The function that a route leads to now, and the project that calls it.
     pub fn routed_function(&self, id: RouteId) -> Result<(ProjectId, Function)> {
-        let route: Route = named::get_id(&self.connection, &id)?
-            .ok_or_else(|| StoreError::missing(Resource::Route, id.to_string()))?;
+        let tx = self.connection.snapshot()?;
+        let route: Route = named::find_id(&tx, &id)?;
         match &route.spec.target {
             Target::Function { function } => Ok((
                 route.project,
-                find_callable(
-                    &self.connection,
-                    Scope::Project(route.project),
-                    function.as_str(),
-                )?,
+                find_callable(&tx, Scope::Project(route.project), function.as_str())?,
             )),
             Target::Service { .. } => Err(StoreError::denied("the route leads to a service")),
             Target::Script { .. } => Err(StoreError::denied("the route leads to a script")),
@@ -711,8 +731,9 @@ impl ControllerStore {
     // Whether `host` is the host of the route to the API, which the edge
     // table holds while its project may have the host.
     pub fn serves_api(&self, host: &str) -> Result<bool> {
-        for route in api_routes(&self.connection)? {
-            if route.host == host && may_have(&self.connection, route.project, host)? {
+        let tx = self.connection.snapshot()?;
+        for route in api_routes(&tx)? {
+            if route.host == host && may_have(&tx, route.project, host)? {
                 return Ok(true);
             }
         }
@@ -736,11 +757,8 @@ impl ControllerStore {
                 durable,
                 key_header,
             } => {
-                let found: Option<DurableClass> = records::get(
-                    &self.connection,
-                    DurableClass::BY_NAME,
-                    params![durable.as_str(), Scope::Project(route.project).glob()],
-                )?;
+                let found: Option<DurableClass> =
+                    named::get_in(&self.connection, route.project, durable)?;
                 let Some(class) = found
                     .filter(|class| class.state == ClassState::Active && class.spec.is_script())
                 else {
@@ -756,12 +774,8 @@ impl ControllerStore {
                 })
             }
             Target::Script { script } => {
-                let found: Option<Script> = records::get(
-                    &self.connection,
-                    Script::BY_NAME,
-                    params![script.as_str(), Scope::Project(route.project).glob()],
-                )?;
-                let host = project_host(&self.connection, route.project)?
+                let found: Option<Script> = named::get_in(&self.connection, route.project, script)?;
+                let host = get_project_host(&self.connection, route.project)?
                     .filter(|workload| workload.state == Lifecycle::Active);
                 let (Some(_), Some(workload)) = (found, host) else {
                     return Ok(Destination::Missing);
@@ -778,11 +792,8 @@ impl ControllerStore {
                 })
             }
             Target::Service { service, port } => {
-                let found: Option<Workload> = records::get(
-                    &self.connection,
-                    Workload::BY_NAME,
-                    params![service.as_str(), Scope::Project(route.project).glob()],
-                )?;
+                let found: Option<Workload> =
+                    named::get_in(&self.connection, route.project, service)?;
                 let Some(workload) = found else {
                     return Ok(Destination::Missing);
                 };

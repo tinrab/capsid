@@ -16,11 +16,11 @@ include.workspace = true
 testing = ["capsid-runtime/testing"]
 
 [dependencies]
-capsid-core.workspace = true
 capsid-artifact.workspace = true
 capsid-attempt.workspace = true
 capsid-bundle.workspace = true
 capsid-checkpoint.workspace = true
+capsid-core.workspace = true
 capsid-dataset.workspace = true
 capsid-disk.workspace = true
 capsid-egress.workspace = true
@@ -40,7 +40,7 @@ capsid-runtime.workspace = true
 capsid-task.workspace = true
 capsid-volume.workspace = true
 capsid-worker-journal.workspace = true
-rustix = { workspace = true, features = ["fs", "process"] }
+rustix = { workspace = true, features = ["process"] }
 serde.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 tokio-util = { workspace = true, features = ["io", "io-util"] }
@@ -50,15 +50,11 @@ capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-authority.workspace = true
 capsid-database.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }
-# Path only, so that packaging drops this dev-dependency: capsid-recovery
-# depends on this crate.
-capsid-recovery = { path = "../capsid-recovery" }
 capsid-runtime = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
 rusqlite.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-uuid = { workspace = true, features = ["v4"] }
 
 [lints]
 workspace = true

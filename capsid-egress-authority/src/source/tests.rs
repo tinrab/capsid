@@ -1,11 +1,13 @@
 use std::io;
 
 use capsid_core::{Category, sync, testing::Result};
-use capsid_model::{AgentId, AgentTag, NodeId, ObservedState, PendingReason, worker::CleanupState};
+use capsid_model::{
+    AgentId, AgentTag, NodeId, ObservedState, PendingReason, time::BootId, worker::CleanupState,
+};
 
 use super::*;
 
-const PENDING_DEADLINE: Duration = Duration::from_secs(3);
+const PENDING_TIMEOUT: Duration = Duration::from_secs(3);
 
 fn pending_reason(error: &Error) -> Option<PendingReason> {
     error.pending()
@@ -13,7 +15,9 @@ fn pending_reason(error: &Error) -> Option<PendingReason> {
 
 struct Fixture {
     source: Source,
+
     jobs: mpsc::Receiver<Job>,
+
     owner: Scope,
 }
 
@@ -65,7 +69,7 @@ impl Fixture {
             proof: Termination {
                 instance: self.owner.instance,
                 attempt: self.owner.attempt,
-                host_boot_id: "fixture".into(),
+                host_boot_id: BootId::new(),
                 supervisor: None,
                 cleanup: CleanupState::TerminationConfirmed,
             },
@@ -78,7 +82,7 @@ impl Fixture {
         sync::lock(&self.source.shared).pending.insert(
             work.key(),
             Pending {
-                deadline: Instant::now() + PENDING_DEADLINE,
+                deadline: Instant::now() + PENDING_TIMEOUT,
                 reply,
                 stop: CancellationToken::new(),
             },
@@ -192,7 +196,7 @@ fn test_termination_cancels_inflight_launches_without_cancelling_a_newer_attempt
     let proof = WorkerRecord {
         instance: fixture.owner.instance,
         attempt: fixture.owner.attempt,
-        host_boot_id: "fixture".into(),
+        host_boot_id: BootId::new(),
         supervisor: None,
         observed: ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,
@@ -238,7 +242,7 @@ fn test_termination_discards_ready_launch_replies_and_retry_backoff_even_without
     let mut proof = WorkerRecord {
         instance: fixture.owner.instance,
         attempt: fixture.owner.attempt,
-        host_boot_id: "fixture".into(),
+        host_boot_id: BootId::new(),
         supervisor: None,
         observed: ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::Pending,

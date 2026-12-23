@@ -1,14 +1,14 @@
-CREATE TABLE IF NOT EXISTS identity (
+CREATE TABLE IF NOT EXISTS cluster_identity (
     id INTEGER PRIMARY KEY CHECK(id = 1),
     cluster TEXT NOT NULL,
     ca TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS tokens (
-    hash TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS enrollment_tokens (
+    sha256 TEXT PRIMARY KEY,
     role TEXT NOT NULL,
-    expires INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
     node TEXT,
-    csr_hash TEXT,
+    csr_sha256 TEXT,
     certificate TEXT
 );
 CREATE TABLE IF NOT EXISTS nodes (
@@ -16,15 +16,15 @@ CREATE TABLE IF NOT EXISTS nodes (
     role TEXT NOT NULL,
     revoked INTEGER NOT NULL DEFAULT 0,
     forgotten INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (id, role)
+    PRIMARY KEY(id, role)
 );
 CREATE TABLE IF NOT EXISTS certificates (
-    hash TEXT PRIMARY KEY,
+    sha256 TEXT PRIMARY KEY,
     node TEXT NOT NULL,
     role TEXT NOT NULL,
     receipt TEXT UNIQUE NOT NULL,
-    csr_hash TEXT NOT NULL,
-    expires INTEGER NOT NULL,
+    csr_sha256 TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
     record TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS controller_epoch (
@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS worker_sessions (node TEXT PRIMARY KEY, record TEXT N
 CREATE TABLE IF NOT EXISTS credential_recoveries (
     request TEXT PRIMARY KEY,
     node TEXT NOT NULL,
-    csr_hash TEXT NOT NULL,
+    csr_sha256 TEXT NOT NULL,
     record TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS proxy_routes (
@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS proxy_routes (
     workload TEXT NOT NULL,
     record TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS proxy_route_workload ON proxy_routes(workload);
+CREATE INDEX IF NOT EXISTS proxy_routes_workload ON proxy_routes(workload);
 CREATE TABLE IF NOT EXISTS proxy_fences (
     node TEXT PRIMARY KEY,
     request TEXT NOT NULL,
@@ -58,8 +58,8 @@ CREATE TABLE IF NOT EXISTS peer_bindings (
 CREATE TABLE IF NOT EXISTS peer_binding_receipts (
     request TEXT PRIMARY KEY,
     node TEXT NOT NULL,
-    hash TEXT NOT NULL,
-    expires INTEGER NOT NULL,
+    request_sha256 TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
     record TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS retired_peer_keys (peer TEXT PRIMARY KEY, node TEXT NOT NULL);

@@ -8,12 +8,11 @@ picks, so its shares are exact over a run of sequential requests. An edge draws
 each request, so its shares are only near.
 """
 
-import json
-
-from acceptance_arguments import suite_parser
+from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import fetch, fetch_ready, unused_port
-from acceptance_suite import REPO, suite
-from cli_session import FAILURE, CliSession
+from acceptance_suite import suite
+from cli_session import CliSession, details
+from manifest import write_manifest
 from registry_fixture import RegistryFixture
 
 # Serves `VALUE` at /data.
@@ -33,22 +32,12 @@ TOLERANCE = 6
 DRAWN_TOLERANCE = 28
 
 
-def details(events, kind):
-    return [
-        detail
-        for event in events
-        for detail in event.get("details", [])
-        if detail["kind"] == kind
-    ]
-
-
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
-    with suite(args, "capsid-ts-") as report:
-        root = report.root
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
+    with suite(args) as report:
+        root = report.state()
         edge = unused_port()
-        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+        registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
         session = CliSession(
             args.capsid,
@@ -61,32 +50,36 @@ def main():
             ),
         )
         report.defer(session.stop_daemon)
-
-        # Leave no VM behind when a check failed midway.
-        @report.defer
-        def remove_workloads():
-            if not report.passed and session.daemon and session.daemon.poll() is None:
-                for workload in session.json("workload", "ls"):
-                    session.command("workload", "rm", workload["id"], timeout=300)
+        report.defer(session.remove_everything)
 
         def manifest(name, value, port, *, traffic=None):
-            update = "ready_timeout_ms = 15000\ncanary = 1\n"
+            update = {"ready_timeout_ms": 15000, "canary": 1}
             if traffic:
-                update += f"canary_traffic = {traffic}\n"
-            path = root / f"{name}-{value}.toml"
-            path.write_text(
-                f'name = "{name}"\nkind = "service"\n'
-                f'image = "{registry.authority}/test/app:latest"\n'
-                f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(PROGRAM)}]\n'
-                f'published_ports = ["{port}:8080"]\nexposed_ports = [8080]\n'
-                f'user = "0:0"\negress = "none"\nreplicas = 4\n'
-                'readiness = { kind = "http", port = 8080, path = "/data", '
-                "interval_ms = 200, timeout_ms = 100 }\n"
-                f'[environment]\nVALUE = "{value}"\n'
-                "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
-                f"[update]\n{update}"
-            )
-            return path
+                update["canary_traffic"] = traffic
+            readiness = {
+                "kind": "http",
+                "port": 8080,
+                "path": "/data",
+                "interval_ms": 200,
+                "timeout_ms": 100,
+            }
+            spec = {
+                "name": name,
+                "kind": "service",
+                "image": f"{registry.authority}/test/app:latest",
+                "entrypoint": "/bin/sh",
+                "argv": ["-c", PROGRAM],
+                "published_ports": [f"{port}:8080"],
+                "exposed_ports": [8080],
+                "user": "0:0",
+                "egress": "none",
+                "replicas": 4,
+                "readiness": readiness,
+                "environment": {"VALUE": value},
+                "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
+                "update": update,
+            }
+            return write_manifest(root, spec)
 
         def inspect(name):
             return session.json("workload", "inspect", name)
@@ -124,7 +117,7 @@ def main():
             assert abs(drawn - expected) <= DRAWN_TOLERANCE, (drawn, expected)
 
         def split(name, port):
-            session.json("deploy", manifest(name, "one", port), timeout=300)
+            session.json("deploy", manifest(name, "one", port))
             route = ["--service", name, "--port", "8080", "--host", "127.0.0.1"]
             session.command("route", "put", name, *route, "--access", "public")
             session.wait(lambda: fetch_ready(edge) == b"one\n", 60)
@@ -133,7 +126,6 @@ def main():
             paused = session.execute(
                 "deploy",
                 manifest(name, "two", port, traffic=25),
-                timeout=300,
             )
             assert "capsid workload promote" in paused.stderr, paused.stderr
             assert status(name)["state"]["kind"] == "paused"
@@ -143,8 +135,8 @@ def main():
             near(port, 25)
 
             before = generation(name)
-            moved = session.command("workload", "traffic", name, "50")
-            assert "traffic: 50" in moved, moved
+            session.command("workload", "traffic", name, "50")
+            assert status(name)["traffic"] == 50
             session.wait(lambda: generation(name) > before, 30)
             near(port, 50)
             return two
@@ -161,7 +153,7 @@ def main():
         ]
         assert percents[:2] == [25, 50], percents
 
-        session.json("workload", "promote", "web", timeout=300)
+        session.json("workload", "promote", "web")
         session.wait(
             lambda: status("web").get("state", {}).get("kind") == "succeeded", 60
         )
@@ -172,11 +164,10 @@ def main():
             if detail["revision"] == two
         ]
         assert percents[-1] is None, percents
-        refused = session.execute("workload", "traffic", "web", "30", expected=FAILURE)
-        assert "no canary update waiting" in refused.stderr, refused.stderr
+        session.refused(
+            "workload", "traffic", "web", "30", contains="no canary update waiting"
+        )
         report.check("promotion ends the split")
-        session.command("workload", "rm", "web", timeout=300)
-
         report.succeed()
 
 

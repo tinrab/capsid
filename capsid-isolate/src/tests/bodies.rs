@@ -34,7 +34,7 @@ use crate::{
 };
 
 // Long enough to see that something has not happened.
-const QUIET: Duration = Duration::from_millis(150);
+const QUIET_DELAY: Duration = Duration::from_millis(150);
 
 // A host whose control port listens on loopback, and its client.
 struct Served {
@@ -464,7 +464,7 @@ async fn test_a_stream_has_its_own_time() -> Result {
     };
     assert_eq!(streamed("/timely").await??, "xx");
     assert!(streamed("/endless").await?.is_err());
-    time::sleep(QUIET).await;
+    time::sleep(QUIET_DELAY).await;
     assert_eq!(streamed("/finished").await??, "true");
     Ok(())
 }
@@ -475,7 +475,7 @@ async fn test_a_write_waits_for_the_piece_before_it() -> Result {
     writer.write(Bytes::from_static(b"a")).await?;
     let waiting = writer.clone();
     let second = tokio::spawn(async move { waiting.write(Bytes::from_static(b"b")).await });
-    time::sleep(QUIET).await;
+    time::sleep(QUIET_DELAY).await;
     assert!(!second.is_finished());
     let read = tokio::spawn(Body::stream(reader).collect());
     second.await??;

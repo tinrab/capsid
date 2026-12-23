@@ -21,7 +21,7 @@ use clap::{Args, Subcommand};
 use crate::{
     cli::{PlacementArgs, RequestArgs, TargetArgs, parse},
     definition::read_definition,
-    output::Output,
+    output::{Output, Table},
     secret,
 };
 
@@ -44,10 +44,13 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "List the pools")]
     Ls,
 
+    #[command(about = "Show a pool with its members")]
     Inspect(TargetArgs),
 
+    #[command(about = "Start no new sandboxes in a pool")]
     Pause {
         target: Selector,
 
@@ -55,6 +58,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "Fill a paused pool again")]
     Resume {
         target: Selector,
 
@@ -62,34 +66,37 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "Change how many sandboxes wait in a pool and how many it may have")]
     Resize {
         target: Selector,
 
-        #[arg(long)]
+        #[arg(long, help = "How many sandboxes wait for a claim")]
         ready: u16,
 
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "How many sandboxes the pool may have, claimed ones included"
+        )]
         max_total: u16,
 
         #[command(flatten)]
         request: RequestArgs,
     },
 
+    #[command(about = "Remove a pool once its claims ended, or at once with --force")]
     Rm {
         target: Selector,
 
-        #[arg(long)]
+        #[arg(long, help = "Stop the claimed sandboxes too")]
         force: bool,
 
         #[command(flatten)]
         request: RequestArgs,
     },
 
+    #[command(about = "Take a sandbox from a pool under a lease, and print its instance")]
     Claim {
         target: Selector,
-
-        #[command(flatten)]
-        request: RequestArgs,
 
         #[arg(
             long,
@@ -107,6 +114,9 @@ pub(crate) enum Command {
 
         #[command(flatten)]
         settings: Box<SettingsArgs>,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
     #[command(about = "Start a claim's lease anew")]
@@ -122,20 +132,22 @@ pub(crate) enum Command {
         length: Option<Duration>,
     },
 
-    Lease {
-        lease: RequestId,
-    },
+    #[command(about = "Show a claim")]
+    Lease { lease: RequestId },
 
+    #[command(about = "End a claim, which removes its sandbox")]
     Release {
         lease: RequestId,
 
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Release only while the claim's sandbox runs this attempt"
+        )]
         expected_attempt: Option<AttemptId>,
     },
 
-    Cancel {
-        lease: RequestId,
-    },
+    #[command(about = "Cancel a claim, whether or not it has its sandbox yet")]
+    Cancel { lease: RequestId },
 }
 
 // What a claim brings to its sandbox.
@@ -149,18 +161,24 @@ pub(crate) struct SettingsArgs {
     )]
     environment: Vec<String>,
 
-    #[arg(long = "secret-env", help = "ENV=SECRET or ENV=SECRET@REVISION")]
+    #[arg(
+        long = "secret-env",
+        value_name = "ENV=SECRET[@REVISION]",
+        help = "A variable whose value is a secret of the project"
+    )]
     secret_environment: Vec<String>,
 
     #[arg(
         long = "secret-file",
-        help = "FILE=SECRET[@REVISION] under /run/capsid/secrets"
+        value_name = "FILE=SECRET[@REVISION]",
+        help = "A secret as a file under /run/capsid/secrets"
     )]
     secret_files: Vec<String>,
 
     #[arg(
         long = "credential",
-        help = "NAME=ISSUER: a database user the issuer creates for the claim, in /run/capsid/credentials/NAME"
+        value_name = "NAME=ISSUER",
+        help = "A database user the issuer creates for the claim, in /run/capsid/credentials/NAME"
     )]
     credentials: Vec<String>,
 
@@ -188,7 +206,7 @@ pub(crate) struct SettingsArgs {
         long = "label",
         value_name = "KEY=VALUE",
         value_parser = parse::label,
-        help = "Says what the claim is for, in `capsid pool inspect`"
+        help = "Say what the claim is for, in `capsid pool inspect`"
     )]
     labels: Vec<(String, String)>,
 
@@ -211,9 +229,7 @@ impl SettingsArgs {
             .try_into()?;
         request.no_egress = self.no_egress;
         request.settings = Settings {
-            environment: parse::pairs("--env", "NAME=VALUE", self.environment, |value| {
-                Ok(value.to_owned())
-            })?,
+            environment: parse::variables("--env", self.environment)?,
             secrets: secrets::Delivery {
                 environment: secret::parse_bindings("--secret-env", self.secret_environment)?,
                 files: secret::parse_bindings("--secret-file", self.secret_files)?,
@@ -239,8 +255,23 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             request,
         } => deploy(client, file, recreate, placement, request, output).await?,
         Command::Ls => {
-            let result: Vec<Pool> = client.get(route::POOLS).await?;
-            output.describe(&result)?;
+            let pools: Vec<Pool> = client.get(route::POOLS).await?;
+            let mut table = Table::listing(client, "NAME\tSTATE\tREADY\tMAX TOTAL\tIMAGE").await?;
+            for pool in &pools {
+                table.project_row(
+                    pool.project,
+                    format_args!(
+                        "{}\t{}\t{}\t{}\t{}",
+                        pool.spec.name,
+                        pool.state,
+                        pool.spec.ready,
+                        pool.spec.max_total,
+                        pool.sandbox.image,
+                    ),
+                );
+            }
+
+            output.table(&pools, table)?;
         }
         Command::Inspect(args) => {
             let result: Inspection = client.get(&route::pool(&args.target)).await?;
@@ -297,8 +328,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             expected_attempt,
         } => release(client, lease, expected_attempt, output).await?,
         Command::Cancel { lease } => {
-            let result: Claim = client.post_empty(&route::claim_cancel(lease)).await?;
-            output.describe(&result)?;
+            let claim: Claim = client.post_empty(&route::claim_cancel(lease)).await?;
+            output.line(&claim, claim.id)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -319,7 +350,7 @@ async fn release(
         expected_attempt: expected_attempt.unwrap_or(captured.attempt),
     };
     let released: Claim = client.post(&route::claim_release(lease), &release).await?;
-    output.describe(&released)?;
+    output.line(&released, released.id)?;
     Ok(())
 }
 
@@ -336,10 +367,10 @@ async fn deploy(
     let request = DeployRequest {
         spec,
         recreate,
-        request_id: request.announce("pool", output),
+        request_id: request.announce("pool deploy", output),
     };
-    let result: Inspection = client.post(route::POOLS, &request).await?;
-    output.describe(&result)?;
+    let deployed: Inspection = client.post(route::POOLS, &request).await?;
+    output.line(&deployed, &deployed.pool.spec.name)?;
     Ok(())
 }
 
@@ -350,13 +381,16 @@ async fn change(
     change: Change,
     output: Output,
 ) -> Result<()> {
+    let what = match change {
+        Change::Remove { .. } => "pool removal",
+        _ => "pool change",
+    };
     let request = ChangeRequest {
-        request_id: request.announce("pool", output),
+        request_id: request.announce(what, output),
         change,
     };
-    let path = route::pool_mutate(target);
-    let result: Pool = client.post(&path, &request).await?;
-    output.describe(&result)?;
+    let pool: Pool = client.post(&route::pool(target), &request).await?;
+    output.line(&pool, &pool.spec.name)?;
     Ok(())
 }
 

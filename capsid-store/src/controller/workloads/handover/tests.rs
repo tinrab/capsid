@@ -3,6 +3,7 @@ use capsid_model::{
     AttemptId, DesiredState, Instance, LedgerId, NodeId, RequestId, Valid,
     cluster::Labels,
     ledger::{self, LedgerReport, LedgerSettled, LedgerUse, Writer},
+    time::UnixMillis,
     workload::{Handover, Spec, State, StopReason},
 };
 
@@ -40,7 +41,7 @@ fn test_a_retired_replica_stops_once_its_attempt_answers() -> Result {
         told.handover,
         Some(Handover {
             reason: StopReason::Retire,
-            deadline: NOW.after(60_000),
+            deadline_at: NOW.after(60_000),
             answered: false,
         })
     );
@@ -53,14 +54,14 @@ fn test_a_retired_replica_stops_once_its_attempt_answers() -> Result {
     );
     assert!(
         store
-            .answer_handover(instance.id, AttemptId::new())
+            .answer_handover(instance.id, AttemptId::new(), UnixMillis::now())
             .is_err(),
         "another attempt answered"
     );
 
     assert!(
         store
-            .answer_handover(instance.id, instance.attempt)?
+            .answer_handover(instance.id, instance.attempt, UnixMillis::now())?
             .answered
     );
     assert!(
@@ -107,11 +108,11 @@ fn test_a_workload_without_a_handover_and_a_move_without_a_workload_stop_at_once
     assert!(!other.hand_over(moving.id, StopReason::Move, NOW)?);
     assert!(
         store
-            .answer_handover(instance.id, instance.attempt)
+            .answer_handover(instance.id, instance.attempt, UnixMillis::now())
             .is_err(),
         "a replica that was told of no stop answered"
     );
-    other.answer_handover(moving.id, moving.attempt)?;
+    other.answer_handover(moving.id, moving.attempt, UnixMillis::now())?;
     assert!(other.hand_over(moving.id, StopReason::Move, NOW)?);
     Ok(())
 }
@@ -137,6 +138,7 @@ fn hold(store: &mut ControllerStore, ledger: LedgerId, instance: &Instance) -> R
             generation: assigned.generation,
             end: 0,
         }],
+        NOW,
     )?;
     let report = LedgerReport {
         sequence: 1,
@@ -169,7 +171,7 @@ fn test_the_replica_that_holds_the_ledger_retires_after_the_others() -> Result {
         spread: None,
         keep_snapshots: None,
     };
-    let ledger = store.create_ledger(RequestId::new(), Valid::create(spec)?)?;
+    let ledger = store.create_ledger(RequestId::new(), Valid::create(spec)?, NOW)?;
     let spec: Spec = serde_json::from_value(serde_json::json!({
         "name": "kv", "kind": "service", "image": "mutable", "egress": "none",
         "replicas": 2, "ledgers": [{"name": "kv", "access": "append"}],

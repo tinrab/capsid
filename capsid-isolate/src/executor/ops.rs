@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use capsid_core::units::DAY_MS;
+use capsid_core::{ErrorReport as _, units::DAY_MS};
 use capsid_model::script::SCRIPT_HEADER;
 use capsid_protocol::{
     ContentDigest,
@@ -21,7 +21,7 @@ use crate::{
         clients::Client,
         durable_ops,
         failure::{FetchError, NotBytes},
-        state::{Completion, MAX_TIMERS, Settled, Signal, State, Wake},
+        state::{Completion, MAX_TIMERS, Settled, Signal, Sleeping, State, Wake},
     },
     guest,
     invocation::HttpResponse,
@@ -41,7 +41,21 @@ const SKIPPED_HEADERS: [&str; 5] = [
     "transfer-encoding",
 ];
 
+// The guest API's paths a script reaches through `env`: the project API, its
+// sandboxes, and the functions, KMS keys, certificate authorities, and
+// ledgers it binds. The gateway checks each against the script that
+// `SCRIPT_HEADER` names.
+const GUEST_PATHS: [&str; 6] = [
+    "/api/",
+    "/children",
+    "/functions/",
+    "/kms/",
+    "/ca/",
+    "/ledgers/",
+];
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Outbound {
     pub(crate) method: String,
 
@@ -91,15 +105,25 @@ impl Inbound {
 #[derive(Serialize)]
 struct UrlParts {
     href: String,
+
     origin: String,
+
     protocol: String,
+
     username: String,
+
     password: String,
+
     host: String,
+
     hostname: String,
+
     port: String,
+
     pathname: String,
+
     search: String,
+
     hash: String,
 }
 
@@ -114,6 +138,7 @@ pub(crate) fn install<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<
     set(scope, ops, "bucket", bucket)?;
     set(scope, ops, "guest", guest_api)?;
     set(scope, ops, "sleep", sleep)?;
+    set(scope, ops, "wake", wake)?;
     set(scope, ops, "encode", encode)?;
     set(scope, ops, "decode", decode)?;
     set(scope, ops, "random", random)?;
@@ -147,12 +172,23 @@ pub(crate) fn text(scope: &v8::PinScope<'_, '_>, value: v8::Local<v8::Value>) ->
     value.to_rust_string_lossy(scope)
 }
 
+// The argument at `index` as a number that the runtime layer gave: the ID of
+// an invocation, a request, a body, or a timer.
+pub(crate) fn number(
+    scope: &v8::PinScope<'_, '_>,
+    args: &v8::FunctionCallbackArguments,
+    index: i32,
+) -> u32 {
+    args.get(index).uint32_value(scope).unwrap_or_default()
+}
+
 // The bytes of a view argument, or none for null and undefined.
 pub(crate) fn bytes(value: v8::Local<v8::Value>) -> Result<Option<Vec<u8>>, NotBytes> {
     if value.is_null_or_undefined() {
         return Ok(None);
     }
 
+    // no-slop-allow: no-discarded-error -- the failed cast only names the V8 type it expected
     let view = v8::Local::<v8::ArrayBufferView>::try_from(value).map_err(|_| NotBytes)?;
     let mut data = vec![0; view.byte_length()];
     view.copy_contents(&mut data);
@@ -198,7 +234,7 @@ fn log(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::Ret
 // the number of an outlet, or with nothing: `false` says that the body was
 // left out, as for a HEAD request, so its headers may give its length.
 fn respond(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
-    let id = args.get(0).uint32_value(scope).unwrap_or_default();
+    let id = number(scope, &args, 0);
     let status = args
         .get(1)
         .uint32_value(scope)
@@ -217,7 +253,7 @@ fn respond(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8:
             }
             Ok(Some(Argument::Bytes(bytes))) => (Body::Whole(bytes), None),
             Ok(None) => (Body::default(), None),
-            Err(error) => return throw(scope, &error.to_string()),
+            Err(error) => return throw(scope, &error.report().to_string()),
         }
     };
     if let Some(state) = state(scope) {
@@ -234,7 +270,7 @@ fn respond(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8:
 }
 
 fn fail(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
-    let id = args.get(0).uint32_value(scope).unwrap_or_default();
+    let id = number(scope, &args, 0);
     let error = text(scope, args.get(1));
     if let Some(state) = state(scope) {
         state.signals.push(Signal::Fail { id, error });
@@ -242,7 +278,7 @@ fn fail(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::Re
 }
 
 fn done(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
-    let id = args.get(0).uint32_value(scope).unwrap_or_default();
+    let id = number(scope, &args, 0);
     if let Some(state) = state(scope) {
         state.signals.push(Signal::Done { id });
     }
@@ -292,13 +328,16 @@ impl Reporter {
     }
 }
 
+// `sleep(timer, milliseconds)` settles when the time passed, unless
+// `wake(timer)` ends it before.
 fn sleep(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+    let timer = number(scope, &args, 0);
     let milliseconds = args
-        .get(0)
+        .get(1)
         .integer_value(scope)
         .unwrap_or_default()
         .clamp(0, MAX_SLEEP_MS);
-    let full = state(scope).is_some_and(|state| state.timers >= MAX_TIMERS);
+    let full = state(scope).is_some_and(|state| state.timers.len() >= MAX_TIMERS);
     if full {
         return throw(scope, "too many timers are pending");
     }
@@ -306,29 +345,44 @@ fn sleep(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
     let Some((promise, reporter)) = pending(scope) else {
         return;
     };
+    let sleeping = Sleeping {
+        promise: reporter.promise,
+        task: task::spawn_local(async move {
+            time::sleep(Duration::from_millis(milliseconds.unsigned_abs())).await;
+            reporter.complete(Ok(Settled::Slept { timer }));
+        })
+        .abort_handle(),
+    };
     if let Some(state) = state(scope) {
-        state.timers += 1;
+        state.timers.insert(timer, sleeping);
     }
 
-    task::spawn_local(async move {
-        time::sleep(Duration::from_millis(milliseconds.unsigned_abs())).await;
-        reporter.complete(Ok(Settled::Slept));
-    });
     rv.set(promise.into());
+}
+
+// `wake(timer)` drops a timer's sleep, whose promise then never settles.
+fn wake(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
+    let timer = number(scope, &args, 0);
+    if let Some(state) = state(scope)
+        && let Some(sleeping) = state.timers.remove(&timer)
+    {
+        sleeping.task.abort();
+        state.promises.remove(&sleeping.promise);
+    }
 }
 
 // `fetch(number, request, body)` sends request `number` and settles when the
 // head of its response arrives, with the head and either the body's bytes or
 // true, for a body to read by the request's number.
 fn fetch(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let number = args.get(0).uint32_value(scope).unwrap_or_default();
+    let number = number(scope, &args, 0);
     let meta = text(scope, args.get(1));
     let Ok(outbound) = serde_json::from_str::<Outbound>(&meta) else {
         return throw(scope, "invalid fetch request");
     };
     let body = match body_ops::body_argument(scope, args.get(2)) {
         Ok(body) => body,
-        Err(error) => return throw(scope, &error.to_string()),
+        Err(error) => return throw(scope, &error.report().to_string()),
     };
     let Some(state) = state(scope) else {
         return;
@@ -340,19 +394,19 @@ fn fetch(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: 
 }
 
 // A request to a bucket the version binds in `env`, through the guest API,
-// which the gateway checks against the buckets the project's scripts bind.
+// which the gateway checks against the buckets the script binds.
 // `url` is the path under the bucket, such as `/objects?key=a`; the other
 // arguments are those of `fetch`.
 fn bucket(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
     let binding = text(scope, args.get(0));
-    let number = args.get(1).uint32_value(scope).unwrap_or_default();
+    let number = number(scope, &args, 1);
     let meta = text(scope, args.get(2));
     let Ok(mut outbound) = serde_json::from_str::<Outbound>(&meta) else {
         return throw(scope, "invalid bucket request");
     };
     let body = match body_ops::body_argument(scope, args.get(3)) {
         Ok(body) => body,
-        Err(error) => return throw(scope, &error.to_string()),
+        Err(error) => return throw(scope, &error.report().to_string()),
     };
     let Some(state) = state(scope) else {
         return;
@@ -384,19 +438,6 @@ fn bucket(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
     }
 }
 
-// The guest API's paths a script reaches through `env`: the project API, its
-// sandboxes, and the functions, KMS keys, certificate authorities, and
-// ledgers it binds. The gateway checks each against the script that
-// `SCRIPT_HEADER` names.
-const GUEST_PATHS: [&str; 6] = [
-    "/api/",
-    "/children",
-    "/functions/",
-    "/kms/",
-    "/ca/",
-    "/ledgers/",
-];
-
 // A request through the guest API on behalf of the calling script; `url` is
 // the path under `/v1`, such as `/api/projects`, and the arguments are those
 // of `fetch`.
@@ -405,14 +446,14 @@ fn guest_api(
     args: v8::FunctionCallbackArguments,
     mut rv: v8::ReturnValue,
 ) {
-    let number = args.get(0).uint32_value(scope).unwrap_or_default();
+    let number = number(scope, &args, 0);
     let meta = text(scope, args.get(1));
     let Ok(mut outbound) = serde_json::from_str::<Outbound>(&meta) else {
         return throw(scope, "invalid guest API request");
     };
     let body = match body_ops::body_argument(scope, args.get(2)) {
         Ok(body) => body,
-        Err(error) => return throw(scope, &error.to_string()),
+        Err(error) => return throw(scope, &error.report().to_string()),
     };
     let Some(state) = state(scope) else {
         return;
@@ -470,13 +511,9 @@ fn send<'s>(
 ) -> Option<v8::Local<'s, v8::Promise>> {
     let invocation = current(scope);
     let state = state(scope)?;
-    if let Some(invocation) = invocation.and_then(|id| state.invocations.get_mut(&id)) {
-        if invocation.subrequests >= invocation.limits.subrequests {
-            throw(scope, "the script made more subrequests than its limit");
-            return None;
-        }
-
-        invocation.subrequests += 1;
+    if let Err(error) = state.count_subrequest(invocation) {
+        throw(scope, &error.report().to_string());
+        return None;
     }
 
     let cancelled = state.cancelled(number);
@@ -574,7 +611,7 @@ fn encode(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
 fn decode(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
     let data = match bytes(args.get(0)) {
         Ok(data) => data.unwrap_or_default(),
-        Err(error) => return throw(scope, &error.to_string()),
+        Err(error) => return throw(scope, &error.report().to_string()),
     };
     let fatal = args.get(1).boolean_value(scope);
     let text = if fatal {
@@ -591,7 +628,7 @@ fn decode(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
 }
 
 fn random(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let length = args.get(0).uint32_value(scope).unwrap_or_default();
+    let length = number(scope, &args, 0);
     let Some(length) = to_usize(length, "random length")
         .ok()
         .filter(|length| *length <= MAX_RANDOM_BYTES)
@@ -616,7 +653,7 @@ fn digest(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
     let algorithm = text(scope, args.get(0));
     let data = match bytes(args.get(1)) {
         Ok(data) => data.unwrap_or_default(),
-        Err(error) => return throw(scope, &error.to_string()),
+        Err(error) => return throw(scope, &error.report().to_string()),
     };
     let output = match algorithm.as_str() {
         "SHA-256" => Sha256::digest(&data).to_vec(),

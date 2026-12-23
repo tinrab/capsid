@@ -1,6 +1,6 @@
 // Declares UUID identifier newtypes with `new`, `from_uuid`, `as_uuid`,
-// `Display`, `FromStr`, and serde as the UUID text; `sql_text!` adds the
-// column conversions.
+// `Display`, `FromStr`, serde as the UUID text, and the column conversions of
+// `sql_text!`.
 #[macro_export]
 macro_rules! uuid_id {
     ($($name:ident),+ $(,)?) => {$(
@@ -20,6 +20,8 @@ macro_rules! uuid_id {
         pub struct $name($crate::uuid::Uuid);
 
         $crate::schema_string!($name, "uuid");
+
+        $crate::sql_text!($name);
 
         impl $name {
             #[expect(

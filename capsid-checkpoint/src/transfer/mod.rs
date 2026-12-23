@@ -2,7 +2,7 @@ pub mod lazy;
 
 use std::{collections::BTreeSet, future::Future, path::Path};
 
-use capsid_core::Scratch;
+use capsid_core::{Scratch, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
@@ -23,7 +23,7 @@ use crate::{
 
 // The manifest carries the instance spec, whose environment and arguments
 // are bounded by the API's request limits.
-const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_MANIFEST_BYTES: u64 = MIB;
 
 // A checkpoint's manifest as the transfer reads it.
 struct Transferred(Manifest);
@@ -148,7 +148,7 @@ pub fn discard(root: &StateRoot, id: CheckpointId) -> Result<()> {
 
 // Removes fetched checkpoints that no restore names, and staging that a
 // failed transfer left.
-pub fn sweep(root: &StateRoot, referenced: &BTreeSet<CheckpointId>) -> Result<usize> {
+pub fn sweep(root: &StateRoot, referenced: &BTreeSet<CheckpointId>) -> Result<()> {
     sweep_fetched(&root.checkpoints(), referenced)
 }
 

@@ -20,7 +20,9 @@ impl Value {
             .take(len_u64(MAX_SECRET_BYTES) + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() > MAX_SECRET_BYTES {
-            return Err(Error::invalid("secret exceeds 64 KiB"));
+            return Err(Error::invalid(format!(
+                "a secret holds at most {MAX_SECRET_BYTES} bytes"
+            )));
         }
         Ok(Self(bytes))
     }

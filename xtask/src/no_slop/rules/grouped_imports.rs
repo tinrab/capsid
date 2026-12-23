@@ -1,4 +1,6 @@
-use syn::{File, ItemUse, UseTree, spanned::Spanned};
+use std::collections::BTreeSet;
+
+use syn::{File, ItemUse, UseTree, Visibility, spanned::Spanned};
 
 use crate::no_slop::{
     context::Context,
@@ -10,7 +12,9 @@ use crate::no_slop::{
 #[derive(Default)]
 struct Node {
     name: String,
+
     aliases: Vec<(Option<String>, bool)>,
+
     children: Vec<Self>,
 }
 
@@ -79,8 +83,11 @@ impl Node {
 
 struct Group {
     root: String,
+
     absolute: bool,
+
     visibility: Vec<String>,
+
     tree: Node,
 }
 
@@ -196,9 +203,48 @@ fn protected(item: &ItemUse, context: &Context<'_>) -> bool {
     })
 }
 
+fn item_category(item: &ItemUse, context: &Context<'_>) -> Option<u8> {
+    imports::flatten(item, context.source)
+        .first()
+        .map(|leaf| category(leaf.path.first().map_or("*", String::as_str)))
+}
+
+fn is_private(item: &ItemUse) -> bool {
+    matches!(item.vis, Visibility::Inherited)
+}
+
+fn has_blank_line(context: &Context<'_>, previous: &ItemUse, current: &ItemUse) -> bool {
+    context.source[previous.span().byte_range().end..current.span().byte_range().start]
+        .split_inclusive('\n')
+        .enumerate()
+        .any(|(index, line)| index > 0 && line.ends_with('\n') && line.trim().is_empty())
+}
+
+// The private imports of a run that open a second group for their roots, where
+// a re-export or a comment keeps the fix below from seeing both groups.
+fn reopened<'a>(run: &[&'a ItemUse], context: &Context<'_>) -> Vec<&'a ItemUse> {
+    let private: Vec<_> = run
+        .iter()
+        .copied()
+        .filter(|item| is_private(item))
+        .collect();
+    let mut closed = BTreeSet::new();
+    let mut found = Vec::new();
+    for pair in private.windows(2) {
+        if has_blank_line(context, pair[0], pair[1]) {
+            closed.insert(item_category(pair[0], context));
+            if closed.contains(&item_category(pair[1], context)) {
+                found.push(pair[1]);
+            }
+        }
+    }
+    found
+}
+
 pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
-    let mut findings = Vec::new();
+    let mut findings: Vec<Diagnostic> = Vec::new();
     for run in imports::runs(file) {
+        let reopened = reopened(&run, context);
         for run in run
             .split(|item| protected(item, context))
             .filter(|run| !run.is_empty())
@@ -253,26 +299,65 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
                 .map(|item| signature(item, context.source))
                 .collect();
             let separated = run.windows(2).all(|pair| {
-                let left = imports::flatten(pair[0], context.source);
-                let right = imports::flatten(pair[1], context.source);
-                let categories = |leaves: &[Import]| {
-                    leaves
-                        .first()
-                        .map(|leaf| category(leaf.path.first().map_or("*", String::as_str)))
-                };
-                categories(&left) == categories(&right)
-                    || context.source
-                        [pair[0].span().byte_range().end..pair[1].span().byte_range().start]
-                        .split_inclusive('\n')
-                        .enumerate()
-                        .any(|(index, line)| {
-                            index > 0 && line.ends_with('\n') && line.trim().is_empty()
-                        })
+                let apart = has_blank_line(context, pair[0], pair[1]);
+                if item_category(pair[0], context) == item_category(pair[1], context) {
+                    !apart || !is_private(pair[0]) || !is_private(pair[1])
+                } else {
+                    apart
+                }
             });
             if actual != expected || !separated {
                 findings.push(context.report_range("require-grouped-imports", range.clone(), "group imports by written root and separate standard, external, and local roots", "Merge shared import prefixes using braces and separate root categories with a blank line.").with_fix(range.start, range.end, replacement));
             }
         }
+
+        for item in reopened {
+            let start = item.span().byte_range().start;
+            let reported = findings
+                .iter()
+                .any(|finding| (finding.start.byte..finding.end.byte).contains(&start));
+            if !reported {
+                findings.push(context.report(
+                    "require-grouped-imports",
+                    item.span(),
+                    "a second group of imports for the same kind of root",
+                    "Move this import into the first group; name a child module's item from `crate::`.",
+                ));
+            }
+        }
     }
     findings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check;
+    use crate::no_slop::testing::findings;
+
+    #[test]
+    fn test_a_second_group_of_the_same_roots_is_reported() {
+        let split = "use std::fs;\n\nuse serde::Serialize;\n\nuse syn::File;\n";
+        let around_a_re_export =
+            "use serde::Serialize;\n\npub use error::Error;\n\nuse token::Token;\n";
+        let after_a_comment = "use crate::a::A;\n\n// Kept apart.\nuse crate::b::B;\n";
+        for code in [split, around_a_re_export, after_a_comment] {
+            assert_eq!(findings(check, code).len(), 1, "{code}");
+        }
+    }
+
+    #[test]
+    fn test_one_group_for_each_kind_of_root_is_accepted() {
+        let code = r"
+use std::fs;
+
+use serde::Serialize;
+
+pub use uuid;
+
+pub use error::Error;
+
+use crate::token::Token;
+";
+        assert_eq!(findings(check, code), [] as [String; 0]);
+    }
 }

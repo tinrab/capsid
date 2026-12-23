@@ -110,14 +110,7 @@ impl UploadTarget {
 }
 
 pub(crate) fn source(worker: Worker<'_>, request: Artifact) -> Result<ArtifactSource> {
-    let Worker {
-        root,
-        registry,
-        store,
-        peer,
-        epoch,
-        now,
-    } = worker;
+    let root = worker.root;
     let session = match &request {
         Artifact::Image(request) => request.session,
         Artifact::Bundle(request) => request.session,
@@ -126,7 +119,7 @@ pub(crate) fn source(worker: Worker<'_>, request: Artifact) -> Result<ArtifactSo
         Artifact::Volume(request) => request.session,
     };
     let node = session.node;
-    registry.with_execution(peer, session, epoch, now, |_| match request {
+    worker.execute(session, |store, _| match request {
         Artifact::Image(request) => image_object(store, node, request),
         Artifact::Bundle(request) => bundle_chunk(store, node, request),
         Artifact::Dataset(request) => dataset_chunk(store, node, request),
@@ -209,17 +202,10 @@ fn dataset_chunk(
 }
 
 pub(crate) fn dataset_output(worker: Worker<'_>, request: &DatasetCheck) -> Result<Option<u64>> {
-    let Worker {
-        registry,
-        store,
-        peer,
-        epoch,
-        now,
-        ..
-    } = worker;
+    let now = worker.now.wall;
     let node = request.session.node;
     let output = &request.output;
-    registry.with_execution(peer, request.session, epoch, now, |_| {
+    worker.execute(request.session, |store, _| {
         let instance = store.find_instance(output.instance)?;
         if instance.worker != node {
             return Err(Error::denied(
@@ -247,7 +233,7 @@ pub(crate) fn dataset_output(worker: Worker<'_>, request: &DatasetCheck) -> Resu
                     instance: instance.id,
                     workload: None,
                 }));
-                let published = store.publish_dataset(id, dataset.id, manifest, now.wall);
+                let published = store.publish_dataset(id, dataset.id, manifest, now);
                 store.set_actor(None);
                 published?;
                 Ok(None)
@@ -324,24 +310,15 @@ fn volume_chunk(
 // Checks a checkpoint that the worker holding it exports, or the data of a
 // volume or backup it moves, and records it once its files are complete.
 pub(crate) fn upload(worker: Worker<'_>, request: &UploadCheck) -> Result<UploadTarget> {
-    let Worker {
-        registry,
-        store,
-        peer,
-        epoch,
-        now,
-        ..
-    } = worker;
+    let now = worker.now.wall;
     let (node, progress) = (request.session.node, &request.progress);
-    registry.with_execution(peer, request.session, epoch, now, |_| {
-        match request.subject {
-            Subject::Checkpoint { id } => receive_checkpoint(store, node, id, progress),
-            Subject::Volume { id } => receive_volume(store, node, id, progress),
-            Subject::Backup { id } => receive_backup(store, node, id, progress, now.wall),
-            Subject::Copy { id } => {
-                store.finish_checkpoint_copy(id, node)?;
-                Ok(UploadTarget::Finished)
-            }
+    worker.execute(request.session, |store, _| match request.subject {
+        Subject::Checkpoint { id } => receive_checkpoint(store, node, id, progress),
+        Subject::Volume { id } => receive_volume(store, node, id, progress, now),
+        Subject::Backup { id } => receive_backup(store, node, id, progress, now),
+        Subject::Copy { id } => {
+            store.finish_checkpoint_copy(id, node)?;
+            Ok(UploadTarget::Finished)
         }
     })
 }
@@ -384,6 +361,7 @@ fn receive_volume(
     node: NodeId,
     id: VolumeId,
     progress: &Progress,
+    now: UnixMillis,
 ) -> Result<UploadTarget> {
     let record = store.find_volume(id)?;
     if record.worker != node {
@@ -399,7 +377,7 @@ fn receive_volume(
             Ok(UploadTarget::Volume(Box::new(record)))
         }
         (Some(volume::Export::Requested), Progress::Complete) => {
-            store.finish_volume_export(record.id)?;
+            store.finish_volume_export(record.id, now)?;
             Ok(UploadTarget::Finished)
         }
         (Some(volume::Export::Requested), Progress::Failed { reason }) => Err(Error::internal(
@@ -433,23 +411,16 @@ fn receive_backup(
             Ok(UploadTarget::Finished)
         }
         (volume::backup::State::Creating, Progress::Failed { reason }) => {
-            store.fail_backup(id, reason)?;
+            store.fail_backup(id, reason, now)?;
             Ok(UploadTarget::Finished)
         }
     }
 }
 
 pub(crate) fn image(worker: Worker<'_>, request: &ImageRequest) -> Result<Option<Image>> {
-    let Worker {
-        root,
-        registry,
-        store,
-        peer,
-        epoch,
-        now,
-    } = worker;
+    let root = worker.root;
     let node = request.session.node;
-    registry.with_execution(peer, request.session, epoch, now, |_| {
+    worker.execute(request.session, |store, _| {
         instance_image(root, store, node, request.instance)
     })
 }

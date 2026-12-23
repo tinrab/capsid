@@ -16,11 +16,10 @@ include.workspace = true
 testing = []
 
 [dependencies]
-capsid-core.workspace = true
-capsid-attempt.workspace = true
 capsid-client.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-cluster-registry.workspace = true
+capsid-core.workspace = true
 capsid-database.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
@@ -29,7 +28,6 @@ capsid-membership.workspace = true
 capsid-model.workspace = true
 capsid-placement.workspace = true
 capsid-protocol.workspace = true
-capsid-runtime.workspace = true
 capsid-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true

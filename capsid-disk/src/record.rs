@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{AttemptId, InstanceId, ProcessIdentity, VolumeId, time::BootId, versions};
 use serde::{Deserialize, Serialize};
 
@@ -35,34 +35,16 @@ pub enum Holder {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Owner {
     pub(crate) attempt: AttemptId,
-    pub(crate) host_boot_id: BootId,
-    pub(crate) supervisor: ProcessIdentity,
-}
 
-impl Owner {
-    // Whether the supervisor that owns the disks still runs on this boot.
-    pub(crate) fn live(&self, boot: &BootId) -> Result<bool> {
-        Ok(self.host_boot_id == *boot && capsid_host::process_is_live(&self.supervisor)?)
-    }
+    pub(crate) supervisor: ProcessOnBoot,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum State {
     Available,
-    Reserved {
-        owner: Owner,
-    },
-    Starting {
-        owner: Owner,
-    },
-    Running {
-        owner: Owner,
-        process: ProcessIdentity,
-    },
-    Grouped {
-        owner: Owner,
-    },
+    // The owner's group says what runs with the disk.
+    Grouped { owner: Owner },
     Removed,
 }
 
@@ -71,41 +53,8 @@ impl State {
         match self {
             Self::Available => Ok(true),
             Self::Removed => Ok(false),
-            Self::Reserved { owner } => {
-                if owner.host_boot_id != *boot {
-                    return Ok(true);
-                }
-
-                if owner.live(boot)? {
-                    return Ok(false);
-                }
-
-                let final_record = read_record(root, disk)?.ok_or_else(|| {
-                    Error::internal("disk lease disappeared during termination inspection")
-                })?;
-                match &final_record.state {
-                    Self::Reserved { owner: final_owner } if final_owner == owner => Ok(true),
-                    Self::Starting { owner: final_owner }
-                    | Self::Running {
-                        owner: final_owner, ..
-                    }
-                    | Self::Grouped { owner: final_owner }
-                        if final_owner == owner =>
-                    {
-                        final_record.state.available(root, boot, disk)
-                    }
-                    Self::Available | Self::Removed => Ok(true),
-                    _ => Ok(false),
-                }
-            }
-            // A dead parent does not prove that spawn failed. Keep the disk
-            // fenced through this window, even after its OS lock is released.
-            Self::Starting { owner } => Ok(owner.host_boot_id != *boot),
-            Self::Running { owner, process } => {
-                Ok(owner.host_boot_id != *boot || !capsid_host::process_is_live(process)?)
-            }
             Self::Grouped { owner } => {
-                if owner.host_boot_id != *boot {
+                if owner.supervisor.boot != *boot {
                     return Ok(true);
                 }
 
@@ -121,7 +70,9 @@ impl State {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
     pub(crate) schema_version: u32,
+
     pub(crate) disk: Disk,
+
     pub(crate) state: State,
 }
 
@@ -134,24 +85,19 @@ impl Record {
         }
     }
 
-    // Who holds the disk: nobody, a live attempt that runs with it, or
-    // something starting or stopping.
+    // Who holds the disk: nobody, or the attempt whose group it is in.
     pub(crate) fn holder(&self, root: &StateRoot) -> Result<Holder> {
-        let boot = capsid_host::boot_id()?;
-        if matches!(self.state, State::Removed) {
-            return Err(Error::not_found("the disk was removed"));
-        }
-
-        if self.state.available(root, &boot, self.disk)? {
-            return Ok(Holder::Free);
-        }
-
-        Ok(match &self.state {
-            State::Running { owner, .. } | State::Grouped { owner } => {
-                Holder::Attempt(owner.attempt)
+        match &self.state {
+            State::Removed => Err(Error::not_found("the disk was removed")),
+            State::Grouped { owner }
+                if !self
+                    .state
+                    .available(root, &capsid_host::boot_id()?, self.disk)? =>
+            {
+                Ok(Holder::Attempt(owner.attempt))
             }
-            _ => Holder::Changing,
-        })
+            State::Available | State::Grouped { .. } => Ok(Holder::Free),
+        }
     }
 }
 
@@ -191,8 +137,11 @@ pub(crate) enum GroupPhase {
 #[serde(deny_unknown_fields)]
 pub(crate) struct GroupRecord {
     pub(crate) schema_version: u32,
+
     pub(crate) owner: Owner,
+
     pub(crate) disks: Vec<Disk>,
+
     pub(crate) phase: GroupPhase,
 }
 
@@ -212,7 +161,7 @@ impl GroupRecord {
             return Ok(true);
         }
 
-        if capsid_host::process_is_live(&self.owner.supervisor)? {
+        if capsid_host::process_is_live(&self.owner.supervisor.process)? {
             return match &self.phase {
                 GroupPhase::Running { process } => Ok(!capsid_host::process_is_live(process)?),
                 _ => Ok(false),
@@ -243,7 +192,7 @@ pub(crate) fn group_path(root: &StateRoot, owner: &Owner) -> PathBuf {
     // before every disk has durably recorded the replacement owner.
     root.disk_lease_owners().join(format!(
         "{}-{}-{}.json",
-        owner.attempt, owner.supervisor.pid, owner.supervisor.start_ticks
+        owner.attempt, owner.supervisor.process.pid, owner.supervisor.process.start_ticks
     ))
 }
 

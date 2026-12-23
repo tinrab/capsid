@@ -39,6 +39,7 @@ A document whose `token_endpoint_auth_method` is anything but `none` is refused,
 
 A registration lists 1 to 8 redirect URIs and a name of at most 128 bytes.
 A cluster keeps at most 1,024 registrations, and drops one unused for 30 days.
+When it has 1,024, a new registration takes the place of the one that was unused for longest and has no session.
 
 A redirect URI is `https`, or `http` on `localhost`, `127.0.0.1`, or `[::1]`.
 The one a request names must equal one the app listed, except that a loopback address matches on any port.

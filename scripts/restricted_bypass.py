@@ -1,13 +1,15 @@
-"""Probe direct restricted-guest bypasses with a public neighbour as a positive control."""
+"""Try to get out of a restricted sandbox past its proxy, with a public neighbour that
+shows what the observers can see."""
 
 import ipaddress
 import json
 import socket
-import subprocess
 import threading
-import uuid
 
 from host_prerequisites import jailed
+from proxy_fixture import enter
+
+NEIGHBOUR = "bypass-neighbour"
 
 PROBE = """
 probe() {{ name=$1; shift; "$@" >/dev/null 2>&1; echo "$name=$?"; }}
@@ -42,157 +44,108 @@ probe fixture_link_listener /bin/busybox nc -w 2 10.44.0.1 {port} </dev/null
 """
 
 
-def peer(lease, suffix):
+def address(network, suffix):
+    """An address of an attempt's link to the node: 1 is the node's end, 2 its own."""
     # The uplink of a confined attempt copies the node's own address.
     if not jailed():
         return "10.44.0.1"
-    base = int(ipaddress.IPv4Address("100.127.0.0"))
-    return str(ipaddress.IPv4Address(base + lease["slot"] * 4 + suffix))
+    base = ipaddress.IPv4Address("100.127.0.0")
+    return str(base + network["slot"] * 4 + suffix)
 
 
-def results(output):
-    values = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
-    return {name: int(code) for name, code in values.items()}
-
-
-def run(session, root, report, instance, definition):
-    def command(*args):
-        return session.json(*args)
-
-    def lease(value):
-        path = session.root / "attempts" / value["attempt"] / "network.json"
-        return json.loads(path.read_text())
-
-    def shell(value, body, **fields):
-        script = PROBE.format(body=body.format(**fields))
-        return results(
-            session.command(
-                "exec", value["id"], "--", "/bin/sh", "-c", script, timeout=120
-            )
-        )
-
-    def log(name):
-        path = root / name
-        return path.read_text() if path.exists() else ""
-
-    # A host service on every node address, standing in for host proxies.
-    listener = socket.socket()
-    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listener.bind(("0.0.0.0", 0))
-    listener.listen(16)
-    listener.settimeout(0.2)
-    port = listener.getsockname()[1]
+def run(lab):
+    # A service on every address of the host, such as a proxy an operator runs.
+    listener = socket.create_server(("0.0.0.0", 0))
     accepted = []
-    ending = threading.Event()
 
     def accept():
-        while not ending.is_set():
+        while True:
             try:
-                connection, address = listener.accept()
-            except TimeoutError:
-                continue
-            accepted.append(address[0])
+                connection, peer = listener.accept()
+            except OSError:
+                return
+            accepted.append(peer[0])
             connection.close()
 
-    acceptor = threading.Thread(target=accept)
-    acceptor.start()
-    try:
-        command(
-            "deploy",
-            definition(
-                "bypass-neighbour",
-                "service",
-                "mkdir -p /state; touch /state/ready; "
-                "exec /bin/busybox httpd -f -p 8080 -h /state",
-                egress="public",
-            ),
-            "--detach",
-            "--request-id",
-            str(uuid.uuid4()),
-        )
-
-        def neighbour_ready():
-            value = command("workload", "inspect", "bypass-neighbour").get("instance")
-            return (
-                value if value and value["observed"].get("application_ready") else None
-            )
-
-        neighbour = session.wait(neighbour_ready, timeout=120)
-        restricted_lease = lease(instance)
-        neighbour_lease = lease(neighbour)
-        assert "restricted" in restricted_lease["uplink"]
-        restricted = shell(
-            instance,
-            RESTRICTED,
-            neighbour=peer(neighbour_lease, 2),
-            node=peer(restricted_lease, 1),
-            port=port,
-        )
-        public = shell(
-            neighbour,
-            PUBLIC,
-            restricted=peer(restricted_lease, 2),
-            restricted_node=peer(restricted_lease, 1),
-            node=peer(neighbour_lease, 1),
-            port=port,
-        )
-        counters = json.loads(
-            subprocess.run(
-                [
-                    "nsenter",
-                    "-t",
-                    str(restricted_lease["proxy"]["pid"]),
-                    "-n",
-                    "nft",
-                    "-j",
-                    "list",
-                    "counters",
-                    "table",
-                    "netdev",
-                    "capsid_guest",
-                ],
-                capture_output=True,
-                check=True,
-                timeout=10,
-            ).stdout
-        )
-        counters = {
-            row["counter"]["name"]: row["counter"]["packets"]
-            for row in counters["nftables"]
-            if "counter" in row
-        }
-        datagrams = log("udp-observed.log")
-        questions = log("dns-questions.log")
-        evidence = {
-            "restricted_instance": instance["id"],
-            "restricted_attempt": instance["attempt"],
-            "neighbour_instance": neighbour["id"],
-            "host_listener_port": port,
-            "restricted": restricted,
-            "public": public,
-            "restricted_guest_counters": counters,
-            "observed_datagrams": datagrams.splitlines(),
-            "observed_dns_questions": sorted(set(questions.splitlines())),
-            "host_listener_connections": accepted,
-        }
-        (report / "bypass-probes.json").write_text(
-            json.dumps(evidence, indent=2) + "\n"
-        )
-
-        # Positive controls prove the observers can see each channel.
-        assert restricted.pop("proxy_control") == 0, evidence
-        assert "public-quic" in datagrams, evidence
-        assert "control.fixture.test" in questions, evidence
-        # Every restricted direct and literal bypass fails without reaching an observer.
-        assert all(code != 0 for code in restricted.values()), evidence
-        assert all(code != 0 for code in public.values()), evidence
-        assert "restricted-" not in datagrams, evidence
-        assert "exfil" not in questions, evidence
-        assert accepted == [], evidence
-        assert counters.get("ipv6", 0) > 0, evidence
-    finally:
-        ending.set()
+    def close():
+        # Closing alone leaves the thread in `accept`.
+        listener.shutdown(socket.SHUT_RDWR)
         acceptor.join(timeout=3)
         listener.close()
-        session.command("workload", "rm", "bypass-neighbour", timeout=120)
-    return "restricted_guest_direct_dns_udp_ipv6_literal_neighbour_and_host_bypasses_denied"
+
+    acceptor = threading.Thread(target=accept, daemon=True)
+    acceptor.start()
+    lab.report.defer(close)
+    port = listener.getsockname()[1]
+    lab.deploy(
+        lab.definition(
+            NEIGHBOUR,
+            "service",
+            "mkdir -p /state; touch /state/ready; "
+            "exec /bin/busybox httpd -f -p 8080 -h /state",
+            egress="public",
+        ),
+        policy=(),
+    )
+    neighbour = lab.ready_instance(NEIGHBOUR)
+    network = lab.attempt(lab.service, "network")
+    beside = lab.attempt(neighbour, "network")
+    assert "restricted" in network["uplink"], network
+
+    def probe(instance, body, **addresses):
+        script = PROBE.format(body=body.format(port=port, **addresses))
+        output = lab.session.command(
+            "exec", instance["id"], "--", "/bin/sh", "-c", script, timeout=120
+        )
+        rows = (line.split("=", 1) for line in output.splitlines() if "=" in line)
+        return {name: int(code) for name, code in rows}
+
+    restricted = probe(
+        lab.service,
+        RESTRICTED,
+        neighbour=address(beside, 2),
+        node=address(network, 1),
+    )
+    public = probe(
+        neighbour,
+        PUBLIC,
+        restricted=address(network, 2),
+        restricted_node=address(network, 1),
+        node=address(beside, 1),
+    )
+    listed = enter(
+        network["proxy"]["pid"],
+        *("nft", "-j", "list", "counters", "table", "netdev", "capsid_guest"),
+    )
+    counters = {
+        row["counter"]["name"]: row["counter"]["packets"]
+        for row in json.loads(listed)["nftables"]
+        if "counter" in row
+    }
+    datagrams = lab.upstream.datagrams()
+    questions = lab.upstream.questions()
+    evidence = {
+        "restricted": restricted,
+        "public": public,
+        "counters": counters,
+        "datagrams": datagrams,
+        "questions": sorted(questions),
+        "host_listener_connections": accepted,
+    }
+    lab.save("bypass-probes", evidence)
+    # What a probe could reach has to be visible when it is reached.
+    assert restricted.pop("proxy_control") == 0, evidence
+    assert "public-quic" in datagrams, evidence
+    assert "control.fixture.test" in questions, evidence
+    lab.report.check(
+        "a restricted sandbox gets no name, address, or datagram past its proxy",
+        all(restricted.values())
+        and not any("restricted-" in each for each in datagrams)
+        and not any("exfil" in each for each in questions)
+        and counters["ipv6"] > 0,
+    )
+    lab.report.check(
+        "neither sandbox reaches the other's network or a listener of the host",
+        all(public.values()) and accepted == [],
+    )
+    lab.remove(NEIGHBOUR)

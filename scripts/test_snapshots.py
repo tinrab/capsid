@@ -10,18 +10,13 @@ boot.
 """
 
 import json
-import sys
 import time
 
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import CliSession
 from committed_image import commit
-
-sys.path.insert(0, str(REPO / "sdk/python"))
-
-from capsid.options import DEFAULT_IMAGE  # noqa: E402
 
 PROBE = (
     "import json, os, time;"
@@ -34,21 +29,19 @@ PROBE = (
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--image", default=DEFAULT_IMAGE)
-    args = parser.parse_args()
-    with suite(args, "csn", image=args.image, runs={}) as report:
-        root = report.root
+    args = suite_parser(__doc__, "capsid", "assets", "image").parse_args()
+    with suite(args, image=args.image, runs={}) as report:
+        root = report.state()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
             report.directory,
-            args.assets.resolve(),
+            args.assets,
         )
         report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
 
         def run(name, *options, memory=256, source=None):
-            started = time.monotonic()
             result = session.command(
                 "run",
                 "--name",
@@ -65,9 +58,7 @@ def main():
                 "python3",
                 "-c",
                 PROBE,
-                timeout=180,
             )
-            seconds = time.monotonic() - started
             host_time = time.time()
             instance = session.inspect(name)
             attempt = instance["attempt"]
@@ -76,7 +67,6 @@ def main():
             )
             probe = json.loads(result.strip().splitlines()[-1])
             seen = {
-                "seconds": round(seconds, 3),
                 "snapshot": timeline.get("snapshot", {}),
                 "random": probe["random"],
                 "clock_skew": abs(host_time - probe["time"]),
@@ -160,11 +150,10 @@ def main():
             "sh",
             "-c",
             "echo prepared > /root/state; sleep 600",
-            timeout=180,
         )
         # The source writes its state as it starts; commit once it has.
         commit(session, "source", "prepared", written="/root/state")
-        session.command("stop", "source", timeout=120)
+        session.command("stop", "source")
         cold = run("committed-cold", source=["prepared"])
         warm = run("committed-warm", source=["prepared"])
         report.check(
@@ -178,20 +167,9 @@ def main():
             and warm["machine"]
             and cold["machine"] != warm["machine"],
         )
-        report["restore_seconds"] = [
-            seen["seconds"]
-            for seen in report["runs"].values()
-            if kind(seen) == "restored"
-        ]
-        report["boot_seconds"] = [
-            seen["seconds"]
-            for seen in report["runs"].values()
-            if kind(seen) == "captured"
-        ]
-
         for name in report["runs"]:
-            session.command("rm", name, timeout=60)
-        session.command("rm", "source", timeout=60)
+            session.command("rm", name)
+        session.command("rm", "source")
         session.wait(lambda: session.json("ps") == [], 120)
         session.wait(lambda: terminal(root), 60)
         report.check("no instance outlives its run")

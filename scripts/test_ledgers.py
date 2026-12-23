@@ -25,7 +25,7 @@ import time
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import CliSession
-from cluster_fixture import Cluster, free_endpoint
+from cluster_fixture import Cluster
 
 # How long a new ledger may take to get a sequencer that serves.
 SETTLE_TIMEOUT = 60
@@ -64,7 +64,6 @@ class Writer:
                 "--epoch",
                 self.epoch,
                 expected=None,
-                timeout=90,
             )
             if result.returncode == 0:
                 start = json.loads(result.stdout)["start"]
@@ -93,19 +92,14 @@ class Writer:
 
 
 def single(args):
-    with suite(args, "cl") as report:
-        root = report.root
-        session = CliSession(
-            args.capsid.resolve(),
-            root,
-            report.directory,
-            args.assets.resolve(),
-        )
+    with suite(args) as report:
+        root = report.state()
+        session = CliSession(args.capsid, root, report.directory, args.assets)
         report.defer(session.stop_daemon)
         session.start()
 
         def ledger(*argv, input=None):
-            return session.json("ledger", *argv, input=input, timeout=90)
+            return session.json("ledger", *argv, input=input)
 
         def entries(*argv):
             output = session.command("--json", "ledger", "read", "events", *argv)
@@ -113,12 +107,9 @@ def single(args):
 
         session.command(
             "profile",
-            "set",
+            "put",
             "beta-plan",
-            "--ledger-size",
-            "1MiB",
-            "--ceiling",
-            "ledger_append_rate=2",
+            *("--ledger-size", "1MiB", "--ceiling", "ledger_append_rate=2"),
         )
         session.command("project", "create", "beta", "--profile", "beta-plan")
         for name, size in (("small", ["--max-size", "1MiB"]), ("other", [])):
@@ -149,20 +140,8 @@ def single(args):
             (appended["start"], appended["end"]) == (1, 3),
         )
         binary = bytes(range(256))
-        result = subprocess.run(
-            [
-                str(args.capsid.resolve()),
-                "--socket",
-                str(session.socket_path),
-                "--json",
-                "ledger",
-                "append",
-                "events",
-            ],
-            input=binary,
-            capture_output=True,
-            timeout=90,
-            check=True,
+        result = session.execute(
+            *("--json", "ledger", "append", "events"), input=binary, text=False
         )
         report.check(
             "binary data is one entry",
@@ -182,18 +161,8 @@ def single(args):
             [entry["index"] for entry in entries("--from", 2, "--limit", 2)] == [2, 3],
         )
 
-        follower = subprocess.Popen(
-            [
-                str(args.capsid.resolve()),
-                "--socket",
-                str(session.socket_path),
-                "ledger",
-                "read",
-                "events",
-                "--from",
-                "5",
-                "--follow",
-            ],
+        follower = session.spawn(
+            *("ledger", "read", "events", "--from", 5, "--follow"),
             stdout=subprocess.PIPE,
             text=True,
         )
@@ -310,24 +279,13 @@ def single(args):
                 "append",
                 *argv,
                 expected=None,
-                timeout=90,
                 input=input,
             )
 
         # Four appends at once against a rate of two a second.
         racing = [
-            subprocess.Popen(
-                [
-                    str(session.capsid),
-                    "--socket",
-                    str(session.socket_path),
-                    "--project",
-                    "beta",
-                    "ledger",
-                    "append",
-                    "other",
-                    f"race-{number}",
-                ],
+            session.spawn(
+                *("--project", "beta", "ledger", "append", "other", f"race-{number}"),
                 stderr=subprocess.PIPE,
                 text=True,
             )
@@ -380,7 +338,7 @@ def single(args):
         )
         report.check("appends and what ledgers store are metered", True)
 
-        removed = ledger("rm", "events")
+        removed = ledger("rm", "events", "--yes")
         listed = ledger("ls")
         report.check(
             "a removed ledger leaves the list",
@@ -393,49 +351,20 @@ def single(args):
         report.succeed()
 
 
-def cluster_suite(args):
-    with suite(args, "clc") as report:
-        root, output = report.root, report.directory
-        state = root / "state"
-        state.mkdir(mode=0o700)
-        session = CliSession(
-            args.capsid.resolve(),
-            state,
-            output,
-            args.assets.resolve(),
-        )
+def cluster(args):
+    with suite(args) as report:
+        output = report.directory
+        session = CliSession(args.capsid, report.state(), output, args.assets)
         cluster = Cluster(report, session, 3, cpus=None)
 
         def ledger(*argv):
-            return session.json("ledger", *argv, timeout=90)
+            return session.json("ledger", *argv)
 
-        @report.defer
-        def diagnose():
-            if report.passed or session.daemon is None or session.daemon.poll():
-                return
-            for key, argv in (
-                ("ledger", ("--json", "ledger", "inspect", "events")),
-                ("nodes", ("cluster", "nodes")),
-            ):
-                result = session.execute(*argv, expected=None)
-                report[key] = result.stdout + result.stderr
+        report.diagnose(session, {"ledger": ("ledger", "inspect", "events")})
 
-        session.start()
-        session.command("cluster", "init", "--endpoint", free_endpoint())
-        nodes = [cluster.join(index) for index in range(3)]
-        labels = {
-            node: [f"zone={zone}"] for node, zone in zip(nodes, ZONES, strict=True)
-        }
-        for index, node in enumerate(nodes):
-            cluster.start(index, labels[node])
-        # The controller's own worker has no ingress that the others reach,
-        # so it drains, and keeps no replica.
-        controller = next(
-            node["id"]
-            for node in session.json("cluster", "nodes")
-            if node["id"] not in nodes
-        )
-        session.command("cluster", "drain", controller, "--timeout", "1s", "-d")
+        # The controller's own worker keeps no replica.
+        zones = [{"labels": [f"zone={zone}"]} for zone in ZONES]
+        nodes = cluster.up(zones, drain_controller=True)
 
         ledger("create", "events", "--spread", "zone")
 
@@ -489,7 +418,7 @@ def cluster_suite(args):
             and sequencer not in moved["replicas"],
         )
 
-        cluster.start(nodes.index(sequencer), labels[sequencer])
+        cluster.start(nodes.index(sequencer), **zones[nodes.index(sequencer)])
         back = session.wait(
             lambda: settled(lambda record: sequencer in record["replicas"]),
             timeout=120,
@@ -512,7 +441,7 @@ def cluster_suite(args):
             again["generation"] > back["generation"],
         )
 
-        cluster.start(nodes.index(second), labels[second])
+        cluster.start(nodes.index(second), **zones[nodes.index(second)])
         session.wait(
             lambda: settled(lambda record: second in record["replicas"]),
             timeout=120,
@@ -557,7 +486,7 @@ def cluster_suite(args):
         )
 
         # Without --limit, a read pages on to the ledger's end.
-        page = session.command("--json", "ledger", "read", "events", timeout=90)
+        page = session.command("--json", "ledger", "read", "events")
         lines = [json.loads(line) for line in page.splitlines() if line.strip()]
         entries = [line for line in lines if "index" in line]
         written = [entry.get("data") for entry in entries if entry["kind"] == "data"]
@@ -586,7 +515,7 @@ def cluster_suite(args):
             if path.is_file()
         ]
         found = [
-            str(path.relative_to(root))
+            str(path.relative_to(report.root))
             for path in files
             if marker.encode() in path.read_bytes()
             or b"state through" in path.read_bytes()
@@ -598,13 +527,13 @@ def cluster_suite(args):
             and any(path.parent.name == "snapshots" for path in files)
             and not found,
         )
-        ledger("rm", "events")
+        ledger("rm", "events", "--yes")
         report.succeed()
 
 
 def read_all(session, name):
     """Every line of `ledger read NAME --json`: a snapshot line, then entries."""
-    page = session.command("--json", "ledger", "read", name, timeout=90)
+    page = session.command("--json", "ledger", "read", name)
     return [json.loads(line) for line in page.splitlines() if line.strip()]
 
 
@@ -658,19 +587,13 @@ def check_fork(report, session, ledger, entries, epoch, output):
         and after["next"] == before["next"]
         and after["epoch"] == before["epoch"],
     )
-    ledger("rm", "events-copy")
+    ledger("rm", "events-copy", "--yes")
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument(
-        "--cluster",
-        action="store_true",
-        help="run a controller and three workers, lose and drain the ledger's workers",
-    )
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "cluster").parse_args()
     if args.cluster:
-        cluster_suite(args)
+        cluster(args)
     else:
         single(args)
 

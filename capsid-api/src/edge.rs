@@ -10,14 +10,14 @@ use capsid_model::{
     api::route,
     certificate::{AcmeAccount, AcmeSpec, Certificate},
     edge::{
-        ApiKey, CreateKey, CreatedKey, Entrance, PutRoute, Route,
+        ApiKey, CreateKeyRequest, CreatedKey, Entrance, PutRouteRequest, Route,
         passes::{Address, ENTER_PATH, OpenRoute, Opened, TICKET_PARAMETER},
     },
 };
 
 use crate::{
     ApiState,
-    access::{Access, CLUSTER_WIDE, Routes, collection},
+    access::{Access, CLUSTER_WIDE, Routes, collection, record},
     control::edge as control,
 };
 
@@ -44,11 +44,15 @@ async fn located(state: &ApiState, mut route: Route) -> Route {
 async fn put(
     state: ApiState,
     Path(name): Path<Name>,
-    Json(request): Json<PutRoute>,
+    Json(request): Json<PutRouteRequest>,
 ) -> Result<Json<Route>> {
-    let spec = request.spec;
     let caller = state.caller()?.clone();
-    let put = state.call(control::Put { caller, name, spec }).await?;
+    let put = control::Put {
+        caller,
+        name,
+        request,
+    };
+    let put = state.call(put).await?;
     Ok(Json(located(&state, put).await))
 }
 
@@ -61,13 +65,13 @@ async fn list(state: ApiState) -> Result<Json<Vec<Route>>> {
     Ok(Json(routes))
 }
 
-async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Route>> {
-    let found = state.call(control::Get { target }).await?;
+async fn inspect(state: ApiState, Path(name): Path<String>) -> Result<Json<Route>> {
+    let found = state.call(control::Get { name }).await?;
     Ok(Json(located(&state, found).await))
 }
 
-async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Route>> {
-    state.reply(control::Remove { target }).await
+async fn remove(state: ApiState, Path(name): Path<String>) -> Result<Json<Route>> {
+    state.reply(control::Remove { name }).await
 }
 
 // The link leads to the edge that the cluster reports, never to the port that
@@ -91,53 +95,59 @@ async fn list_keys(state: ApiState) -> Result<Json<Vec<ApiKey>>> {
     state.reply(control::ListKeys).await
 }
 
-async fn create_key(state: ApiState, Json(request): Json<CreateKey>) -> Result<Json<CreatedKey>> {
+async fn create_key(
+    state: ApiState,
+    Json(request): Json<CreateKeyRequest>,
+) -> Result<Json<CreatedKey>> {
     state.reply(control::CreateKey { request }).await
 }
 
-async fn remove_key(state: ApiState, Path(target): Path<String>) -> Result<Json<ApiKey>> {
-    state.reply(control::RemoveKey { target }).await
+async fn remove_key(state: ApiState, Path(name): Path<String>) -> Result<Json<ApiKey>> {
+    state.reply(control::RemoveKey { name }).await
 }
 
-async fn set_acme(state: ApiState, Json(spec): Json<AcmeSpec>) -> Result<Json<AcmeAccount>> {
-    state.reply(control::SetAcme { spec }).await
+async fn put_acme(state: ApiState, Json(spec): Json<AcmeSpec>) -> Result<Json<AcmeAccount>> {
+    state.reply(control::PutAcme { spec }).await
 }
 
-async fn show_acme(state: ApiState) -> Result<Json<AcmeAccount>> {
-    state.reply(control::ShowAcme).await
+async fn inspect_acme(state: ApiState) -> Result<Json<AcmeAccount>> {
+    state.reply(control::GetAcme).await
 }
 
 async fn remove_acme(state: ApiState) -> Result<Json<AcmeAccount>> {
     state.reply(control::RemoveAcme).await
 }
 
-async fn certificates(state: ApiState) -> Result<Json<Vec<Certificate>>> {
-    state.reply(control::Certificates).await
+async fn list_certificates(state: ApiState) -> Result<Json<Vec<Certificate>>> {
+    state.reply(control::ListCertificates).await
 }
 
-async fn certificate(state: ApiState, Path(host): Path<String>) -> Result<Json<Certificate>> {
-    state.reply(control::ShowCertificate { host }).await
+async fn inspect_certificate(
+    state: ApiState,
+    Path(host): Path<String>,
+) -> Result<Json<Certificate>> {
+    state.reply(control::GetCertificate { host }).await
 }
 
 pub(crate) fn routes() -> Routes {
     Routes::new()
-        .route(route::CERTIFICATES, CLUSTER_WIDE, get(certificates))
+        .route(route::CERTIFICATES, CLUSTER_WIDE, get(list_certificates))
         .route(
             route::ACME_ACCOUNT,
             CLUSTER_WIDE,
-            get(show_acme).post(set_acme),
+            get(inspect_acme).post(put_acme),
         )
         .route(route::ACME_ACCOUNT_REMOVE, CLUSTER_WIDE, post(remove_acme))
-        .route(route::CERTIFICATE, CLUSTER_WIDE, get(certificate))
+        .route(route::CERTIFICATE, CLUSTER_WIDE, get(inspect_certificate))
         .route(route::ROUTES, collection(ObjectKind::Route), get(list))
         .route(
             route::EDGE_ROUTE,
-            collection(ObjectKind::Route),
+            record(ObjectKind::Route),
             get(inspect).post(put),
         )
         .route(
             route::EDGE_ROUTE_REMOVE,
-            collection(ObjectKind::Route),
+            record(ObjectKind::Route),
             post(remove),
         )
         .route(route::ROUTE_PASSES, Access::Authenticated, post(open))
@@ -148,7 +158,7 @@ pub(crate) fn routes() -> Routes {
         )
         .route(
             route::API_KEY_REMOVE,
-            collection(ObjectKind::ApiKey),
+            record(ObjectKind::ApiKey),
             post(remove_key),
         )
 }

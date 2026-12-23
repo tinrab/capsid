@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    RequestId, Validate,
+    Name, RequestId, Valid,
     access::{
         AccessQuery, Action, GrantRequest, Object, ObjectKind, ObjectTarget, PutRoleRequest,
         Relationship, RevokeRequest, Role, SubjectTarget, Verb,
@@ -69,12 +69,12 @@ impl Request for Grant {
 
     fn run(self, context: Context<'_>) -> Result<Relationship> {
         let Self { caller, request } = self;
-        request.validate()?;
+        let request = Valid::create(request)?.into_inner();
         let store = context.store;
         let now = context.wall;
         let resolved = resolve(store, &caller, &request.object, now)?;
         let (subject, subject_name) = store.resolve_subject(&request.subject)?;
-        granted(store, &caller, &resolved, &request.role, now)?;
+        granted(store, &caller, &resolved, request.role.as_str(), now)?;
         let relationship = Relationship {
             object: resolved.object,
             project: resolved.project,
@@ -105,8 +105,8 @@ impl Request for Revoke {
         let now = context.wall;
         let resolved = resolve(store, &caller, &request.object, now)?;
         let (subject, _) = store.resolve_subject(&request.subject)?;
-        granted(store, &caller, &resolved, &request.role, now)?;
-        Ok(store.revoke(&resolved.object, &request.role, &subject, now)?)
+        granted(store, &caller, &resolved, request.role.as_str(), now)?;
+        Ok(store.revoke(&resolved.object, request.role.as_str(), &subject, now)?)
     }
 }
 
@@ -130,7 +130,7 @@ impl Request for List {
             let target: ObjectTarget = target.parse()?;
             let resolved = resolve(store, &caller, &target, now)?;
             caller.require(store, READ, &resolved.object, resolved.project, now)?;
-            return Ok(store.relationships_on(&resolved.object, now)?);
+            return Ok(store.list_relationships_on(&resolved.object, now)?);
         }
 
         if let Some(target) = &query.subject {
@@ -140,7 +140,7 @@ impl Request for List {
                 return Err(caller.denied(READ, &Object::scope(caller.acting())));
             }
 
-            let mut held = store.relationships_of(&subject, now)?;
+            let mut held = store.list_relationships_of(&subject, now)?;
             if caller.subject.as_ref() != Some(&subject) {
                 let mut visible = Vec::with_capacity(held.len());
                 for relationship in held {
@@ -161,7 +161,7 @@ impl Request for List {
         if !caller.holds_here(store, READ, now)? {
             return Err(caller.denied(READ, &Object::scope(caller.acting())));
         }
-        Ok(store.relationships(caller.scope, now)?)
+        Ok(store.list_relationships(caller.scope, now)?)
     }
 }
 
@@ -169,18 +169,18 @@ const ROLE_WRITE: Action = Action::new(ObjectKind::Role, Verb::Write);
 
 // The roles grants in the owner may name: its own, those of the projects
 // above it, the cluster's, and the built-in ones.
-pub(crate) struct Roles {
+pub(crate) struct ListRoles {
     pub caller: Caller,
 
     pub owner: Option<String>,
 }
 
-impl Request for Roles {
+impl Request for ListRoles {
     type Reply = Vec<Role>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<Role>> {
         let owner = owner(&context, &self.caller, self.owner.as_deref())?;
-        Ok(context.store.roles(owner)?)
+        Ok(context.store.list_roles(owner)?)
     }
 }
 
@@ -189,7 +189,7 @@ pub(crate) struct GetRole {
 
     pub owner: Option<String>,
 
-    pub name: String,
+    pub name: Name,
 }
 
 impl Request for GetRole {
@@ -197,7 +197,7 @@ impl Request for GetRole {
 
     fn run(self, context: Context<'_>) -> Result<Role> {
         let owner = owner(&context, &self.caller, self.owner.as_deref())?;
-        Ok(context.store.find_role(owner, &self.name)?)
+        Ok(context.store.find_role(owner, self.name.as_str())?)
     }
 }
 
@@ -206,6 +206,8 @@ pub(crate) struct PutRole {
 
     pub owner: Option<String>,
 
+    pub name: Name,
+
     pub request: PutRoleRequest,
 }
 
@@ -213,12 +215,12 @@ impl Request for PutRole {
     type Reply = Role;
 
     fn run(self, context: Context<'_>) -> Result<Role> {
-        self.request.validate()?;
+        let request = Valid::create(self.request)?.into_inner();
         let owner = owner_for(&context, &self.caller, self.owner.as_deref(), ROLE_WRITE)?;
         let role = Role {
-            name: self.request.name,
+            name: self.name,
             owner,
-            actions: self.request.actions,
+            actions: request.actions,
             built_in: false,
         };
         Ok(context.store.put_role(owner, &role)?)
@@ -230,7 +232,7 @@ pub(crate) struct RemoveRole {
 
     pub owner: Option<String>,
 
-    pub name: String,
+    pub name: Name,
 }
 
 impl Request for RemoveRole {
@@ -238,6 +240,6 @@ impl Request for RemoveRole {
 
     fn run(self, context: Context<'_>) -> Result<Role> {
         let owner = owner_for(&context, &self.caller, self.owner.as_deref(), ROLE_WRITE)?;
-        Ok(context.store.remove_role(owner, &self.name)?)
+        Ok(context.store.remove_role(owner, self.name.as_str())?)
     }
 }

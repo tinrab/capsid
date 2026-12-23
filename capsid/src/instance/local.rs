@@ -23,7 +23,8 @@ use tokio::{
 };
 
 use crate::{
-    exit, image,
+    exit, home,
+    image::{self, PREPARATION_TIMEOUT},
     instance::{
         Change, change,
         create::{self, RunArgs},
@@ -50,7 +51,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(90);
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
-const POLL: Duration = Duration::from_millis(200);
+const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 // Runs an image on this machine, in a Firecracker VM unless the run asks for
 // another runtime. A daemon of its own serves the run from a state directory
@@ -71,11 +72,7 @@ pub(crate) async fn run(mut args: RunArgs, output: Output) -> Result<ExitCode> {
         None => Name::create(format!("local-{}", RequestId::new()))?,
     };
     args.name = Some(name.clone());
-    let assets = args.guest_assets.take().ok_or_else(|| {
-        Error::invalid(
-            "--local needs the guest asset bundle: set --guest-assets or CAPSID_GUEST_ASSETS",
-        )
-    })?;
+    let assets = guest_assets(args.guest_assets.take())?;
     let state = state_directory()?;
     files::private_directory(&state)?;
     // The daemon is in a process group of its own, so a Ctrl-C reaches only
@@ -90,29 +87,47 @@ pub(crate) async fn run(mut args: RunArgs, output: Output) -> Result<ExitCode> {
     Ok(code)
 }
 
+pub(crate) fn guest_assets(given: Option<PathBuf>) -> Result<PathBuf> {
+    given.ok_or_else(|| {
+        Error::invalid(
+            "--local needs the guest asset bundle: set --guest-assets or CAPSID_GUEST_ASSETS",
+        )
+    })
+}
+
 // Starts the local daemon, does `work` with a client of its project, and
 // stops the daemon, for commands other than `run` that work locally.
-pub(crate) async fn with_daemon<T>(
+pub(crate) async fn with_daemon(
     assets: &Path,
-    work: impl AsyncFnOnce(&Client) -> Result<T>,
-) -> Result<T> {
+    work: impl AsyncFnOnce(&Client) -> Result<ExitCode>,
+) -> Result<ExitCode> {
     let state = state_directory()?;
     files::private_directory(&state)?;
     // As in `run`: the daemon is in a process group of its own, so a Ctrl-C
     // reaches only this process; listening before it starts keeps one from
     // ending this process and leaving the daemon behind.
-    let _interrupts = signal(SignalKind::interrupt())?;
+    let mut interrupts = signal(SignalKind::interrupt())?;
     let daemon = Daemon::start(&state, assets).await?;
-    let result = async {
+    let work = async {
         let admin = daemon.client();
         prepare_project(&admin).await?;
         work(&admin.in_project(Some(PROJECT.to_owned()))).await
-    }
-    .await;
+    };
+    let result = tokio::select! {
+        result = work => result,
+        () = given_up(&mut interrupts) => Ok(ExitCode::from(exit::INTERRUPTED)),
+    };
     let stopped = daemon.stop().await;
-    let value = result?;
+    let code = result?;
     stopped?;
-    Ok(value)
+    Ok(code)
+}
+
+// The work ends itself at the first Ctrl-C, such as by stopping its instance;
+// a second one gives up on it.
+async fn given_up(interrupts: &mut Interrupts) {
+    interrupts.recv().await;
+    interrupts.recv().await;
 }
 
 async fn serve(
@@ -133,19 +148,15 @@ async fn serve(
             name: image,
             reference: None,
             runtime: args.runtime.unwrap_or(Runtime::Firecracker),
+            timeout: PREPARATION_TIMEOUT,
         };
         image::import(&client, import, output).await?;
     }
 
     let keep = args.keep;
-    // The run stops the instance at the first Ctrl-C once it follows its
-    // output; a second one gives up on it.
     let (result, interrupted) = tokio::select! {
         result = create::run(args, &client, output) => (result, false),
-        _ = async {
-            interrupts.recv().await;
-            interrupts.recv().await
-        } => (Ok(ExitCode::from(exit::INTERRUPTED)), true),
+        () = given_up(interrupts) => (Ok(ExitCode::from(exit::INTERRUPTED)), true),
     };
     // An interrupted or failed run may leave the instance behind; the daemon
     // is about to stop, so stop it and, without --keep, remove it. This is
@@ -181,24 +192,18 @@ async fn prepare_project(client: &Client) -> Result<()> {
         defaults: Vec::new(),
     };
     let _: Profile = client.post(&route::profile(PROFILE), &update).await?;
-    let existing: Result<Inspection, _> = client
-        .get(&route::project(route::project_target(PROJECT)))
-        .await;
-    match existing {
-        Ok(_) => Ok(()),
-        Err(error) if error.is_not_found() => {
-            let request = CreateRequest {
-                request_id: RequestId::new(),
-                path: PROJECT.to_owned(),
-                kind: None,
-                profile: Some(PROFILE.to_owned()),
-                labels: Default::default(),
-            };
-            let _: Project = client.post(route::PROJECTS, &request).await?;
-            Ok(())
-        }
-        Err(error) => Err(error.into()),
+    let existing: Option<Inspection> = client.find(&route::project(PROJECT)).await?;
+    if existing.is_none() {
+        let request = CreateRequest {
+            request_id: RequestId::new(),
+            path: PROJECT.to_owned(),
+            kind: None,
+            profile: Some(Name::built_in(PROFILE)),
+            labels: Default::default(),
+        };
+        let _: Project = client.post(route::PROJECTS, &request).await?;
     }
+    Ok(())
 }
 
 // `$CAPSID_LOCAL_STATE`, or `capsid` under the user's state directory. Guest
@@ -208,21 +213,17 @@ fn state_directory() -> Result<PathBuf> {
         return Ok(PathBuf::from(path));
     }
 
-    let base = match env::var_os("XDG_STATE_HOME") {
-        Some(path) => PathBuf::from(path),
-        None => PathBuf::from(
-            env::var_os("HOME")
-                .ok_or_else(|| Error::invalid("--local needs HOME or CAPSID_LOCAL_STATE"))?,
-        )
-        .join(".local/state"),
-    };
+    let base = home::directory("XDG_STATE_HOME", ".local/state")
+        .ok_or_else(|| Error::invalid("--local needs HOME or CAPSID_LOCAL_STATE"))?;
     fs::create_dir_all(&base)?;
     Ok(base.join("capsid"))
 }
 
 struct Daemon {
     child: Child,
+
     socket: PathBuf,
+
     pid: NonZeroU32,
 }
 
@@ -293,7 +294,7 @@ impl Daemon {
                 )));
             }
 
-            time::sleep(POLL).await;
+            time::sleep(POLL_INTERVAL).await;
         }
     }
 
@@ -307,7 +308,7 @@ impl Daemon {
                 break;
             }
 
-            time::sleep(POLL).await;
+            time::sleep(POLL_INTERVAL).await;
         }
         Ok(())
     }

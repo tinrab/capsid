@@ -1,4 +1,4 @@
-use capsid_core::testing::Result;
+use capsid_core::{ErrorReport, testing::Result};
 
 use super::*;
 
@@ -56,8 +56,11 @@ fn test_a_file_parses_with_its_defaults_and_services_become_manifests() -> Resul
 fn test_a_wrong_file_names_itself_and_what_is_wrong() -> Result {
     let unknown = "[environment]\nname = \"art\"\nimage = \"debian\"\ncolor = 1\n";
     let error = parse(unknown).err().ok_or("an unknown field must fail")?;
-    let message = error.to_string();
-    assert!(message.starts_with("capsid.toml: "), "{message}");
+    let message = error.report().to_string();
+    assert!(
+        message.starts_with("capsid.toml is not valid: "),
+        "{message}"
+    );
     assert!(message.contains("line 4"), "{message}");
 
     let base = "[environment]\nname = \"art\"\nimage = \"debian\"\n";
@@ -74,13 +77,14 @@ fn test_a_wrong_file_names_itself_and_what_is_wrong() -> Result {
         ("\n[dev]\nforward = [0]\n", "nonzero"),
         (
             "\n[environment.nix]\ncaches = [{ url = \"ftp://x\", key = \"a:b\" }]\n",
-            "HTTP",
+            "http or https",
         ),
     ] {
         let error = parse(&format!("{base}{extra}"))
             .err()
             .ok_or_else(|| format!("{extra:?} must fail"))?;
-        assert!(error.to_string().contains(expected), "{extra:?}: {error}");
+        let message = error.report().to_string();
+        assert!(message.contains(expected), "{extra:?}: {message}");
     }
     Ok(())
 }
@@ -159,7 +163,10 @@ fn test_imports_and_secrets_parse_and_neither_may_collide() -> Result {
     );
     let file = parse(&text)?;
     assert_eq!(file.dev.import, vec!["team/cache".parse()?]);
-    assert_eq!(file.environment.secrets["API_KEY"].secret, "api-key");
+    assert_eq!(
+        file.environment.secrets["API_KEY"].secret.as_str(),
+        "api-key"
+    );
 
     for (from, to) in [
         (

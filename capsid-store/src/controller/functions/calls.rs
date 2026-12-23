@@ -3,27 +3,27 @@ use std::collections::BTreeSet;
 use capsid_core::{len_u64, millis, units::SECOND_MS};
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, CallId, FunctionId, Instance, ProjectId,
+    AttemptId, CallId, FunctionId, Instance, ProjectId, RequestId,
     access::Principal,
     function::{
         Call, CallState, Content, Counts, DEFAULT_KEEP_MS, EXPIRED_RETENTION_MS, Function,
         MAX_LOSSES, MAX_START_FAILURES, MAX_UNFINISHED_CALLS, NewCall, Next, Outcome, Pace,
-        Parameters, Place, Report, Revision, Runner, RunnerState, State, Stored, StreamRequest,
+        Parameters, Place, Report, Revision, Runner, RunnerState, Stored, StreamRequest,
         SubmitRequest, Submitted, Verdict, Work,
     },
     metrics::Times,
     profile::Terms,
     project::{Measure, queue_refusal, queue_share},
-    time::{Backoff, UnixMillis},
+    time::{RetryPolicy, UnixMillis},
     usage::{MILLI, Meter},
 };
 use capsid_protocol::ContentDigest;
-use rusqlite::{Connection, OptionalExtension as _, params};
+use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
         ControllerStore,
-        functions::{find, find_callable, retire, revision, runners, steps, update},
+        functions::{ensure_active, find, find_callable, retire, revision, runners, steps, update},
         measures::{Counted, Counter},
         metering::{Ledger, Owner},
         projects::{quota, terms_for},
@@ -35,12 +35,12 @@ use crate::{
 // it. This is how much longer it may take to say so.
 const TIMEOUT_MARGIN_MS: u64 = 2 * SECOND_MS;
 
-const RETRY: Backoff = Backoff {
+const RETRY: RetryPolicy = RetryPolicy {
     initial_ms: 100,
     max_ms: 30_000,
 };
 
-const CALL: &str = concat!(
+const CALL_BY_ID: &str = concat!(
     "
     SELECT record FROM function_calls
     WHERE id = ?1
@@ -49,44 +49,44 @@ const CALL: &str = concat!(
     ")"
 );
 
-const INSERT: &str = "
+const INSERT_CALL: &str = "
     INSERT INTO function_calls
-        (id, function, project, revision, position, state, due, input, record, batch, parameters)
+        (id, function, project, revision, position, state, due_at, input, record, batch, parameters)
     VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(position), 0) + 1 FROM function_calls),
         'queued', 0, ?5, ?6, ?7, ?8)";
 
-const UPDATE: &str = "
+const UPDATE_CALL: &str = "
     UPDATE function_calls
-    SET state = ?2, due = ?3, runner = ?4, input = ?5, result = ?6, record = ?7
+    SET state = ?2, due_at = ?3, runner = ?4, input = ?5, result = ?6, record = ?7
     WHERE id = ?1";
 
-const COUNTS: &str = "
+const COUNT_UNFINISHED_CALLS: &str = "
     SELECT COALESCE(SUM(state = 'queued'), 0), COALESCE(SUM(state = 'running'), 0)
     FROM function_calls WHERE function = ?1 AND state IN ('queued', 'running')";
 
-const QUEUED: &str = "
+const LIST_QUEUED_GROUPS: &str = "
     SELECT revision, parameters, COUNT(*),
-        MIN(MAX(due, json_extract(record, '$.submitted_at')))
+        MIN(MAX(due_at, json_extract(record, '$.submitted_at')))
     FROM function_calls
-    WHERE function = ?1 AND state = 'queued' AND due <= ?2
+    WHERE function = ?1 AND state = 'queued' AND due_at <= ?2
     GROUP BY revision, parameters
     ORDER BY revision, MIN(position)";
 
-const AWAITED: &str = "
+const COUNT_AWAITED_CALLS: &str = "
     SELECT COUNT(*) FROM function_calls
     WHERE function = ?1 AND state = 'queued' AND revision = ?2 AND parameters = ?4
-        AND batch = 0 AND due <= ?3";
+        AND batch = 0 AND due_at <= ?3";
 
-const RUNNING: &str = "
+const COUNT_RUNNING_CALLS: &str = "
     SELECT COUNT(*) FROM function_calls
     WHERE function = ?1 AND state = 'running' AND revision = ?2 AND parameters = ?3";
 
-const UNFINISHED_FROM: &str = "
+const COUNT_UNFINISHED_CALLS_FROM: &str = "
     SELECT COUNT(*) FROM function_calls
     WHERE project = ?1 AND state IN ('queued', 'running')
         AND json_extract(record, '$.from') = ?2";
 
-const UNFINISHED: &str = concat!(
+const COUNT_UNFINISHED_CALLS_IN_SCOPE: &str = concat!(
     "
     SELECT COUNT(*) FROM function_calls
     WHERE state IN ('queued', 'running')
@@ -95,36 +95,43 @@ const UNFINISHED: &str = concat!(
     ")"
 );
 
-const NEXT: &str = "
+const NEXT_CALL: &str = "
     SELECT record FROM function_calls
-    WHERE function = ?1 AND state = 'queued' AND revision = ?2 AND parameters = ?4 AND due <= ?3
+    WHERE function = ?1 AND state = 'queued' AND revision = ?2 AND parameters = ?4 AND due_at <= ?3
     ORDER BY batch, position LIMIT 1";
 
-const ON_RUNNER: &str = "SELECT record FROM function_calls WHERE runner = ?1 ORDER BY position";
+const LIST_CALLS_ON_RUNNER: &str =
+    "SELECT record FROM function_calls WHERE runner = ?1 ORDER BY position";
 
-const OF_FUNCTION: &str = "
+const LIST_UNFINISHED_CALLS: &str = "
     SELECT record FROM function_calls
     WHERE function = ?1 AND state IN ('queued', 'running') ORDER BY position";
 
-const SCHEDULED: &str = "
+const LIST_SCHEDULED_CALLS: &str = "
     SELECT record FROM function_calls
     WHERE function = ?1 AND state IN ('queued', 'running')
         AND json_extract(record, '$.scheduled') = 1";
 
-const LATEST: &str = "
-    SELECT record FROM function_calls WHERE function = ?1 ORDER BY position DESC LIMIT 100";
+const MAX_LATEST_CALLS: u32 = 100;
 
-const TIMED_OUT: &str = "
-    SELECT record FROM function_calls WHERE function = ?1 AND state = 'running' AND due <= ?2";
+const LIST_LATEST_CALLS: &str = "
+    SELECT record FROM function_calls WHERE function = ?1 ORDER BY position DESC LIMIT ?2";
 
-const EXPIRED: &str = "
-    SELECT record FROM function_calls WHERE state = 'finished' AND due <= ?1 LIMIT 500";
+const LIST_TIMED_OUT_CALLS: &str = "
+    SELECT record FROM function_calls WHERE function = ?1 AND state = 'running' AND due_at <= ?2";
 
-const DELETE_EXPIRED: &str = "DELETE FROM function_calls WHERE state = 'expired' AND due <= ?1";
+const LIST_EXPIRED_CALLS: &str = "
+    SELECT record FROM function_calls WHERE state = 'finished' AND due_at <= ?1 LIMIT ?2";
 
-const DELETE: &str = "DELETE FROM function_calls WHERE id = ?1";
+// What one pass expires, so that its transaction stays short.
+const MAX_EXPIRED_CALLS: usize = 500;
 
-const FILES: &str = "
+const DELETE_EXPIRED_CALLS: &str =
+    "DELETE FROM function_calls WHERE state = 'expired' AND due_at <= ?1";
+
+const DELETE_CALL: &str = "DELETE FROM function_calls WHERE id = ?1";
+
+const LIST_FILES: &str = "
     SELECT input FROM function_calls WHERE input IS NOT NULL
     UNION
     SELECT result FROM function_calls WHERE result IS NOT NULL";
@@ -143,7 +150,7 @@ pub enum Interruption {
 fn find_call(connection: &Connection, scope: Scope, id: CallId) -> Result<Call> {
     records::find(
         connection,
-        CALL,
+        CALL_BY_ID,
         params![id, scope.glob()],
         Resource::Call,
         id,
@@ -180,7 +187,7 @@ fn parts(stored: &Stored) -> usize {
     }
 }
 
-pub(crate) fn save(connection: &Connection, call: &Call, timeout_ms: u64) -> Result<()> {
+pub(crate) fn update_call(connection: &Connection, call: &Call, timeout_ms: u64) -> Result<()> {
     let (due, runner, result) = match &call.state {
         CallState::Queued { not_before } => (not_before.unwrap_or_default(), None, None),
         CallState::Running { started_at } => (
@@ -200,7 +207,7 @@ pub(crate) fn save(connection: &Connection, call: &Call, timeout_ms: u64) -> Res
     };
     records::update(
         connection,
-        UPDATE,
+        UPDATE_CALL,
         params![
             call.id,
             call.state.kind().as_str(),
@@ -215,17 +222,22 @@ pub(crate) fn save(connection: &Connection, call: &Call, timeout_ms: u64) -> Res
     )
 }
 
-fn counted(tx: &Connection, function: FunctionId, project: ProjectId) -> Counted<'_> {
+fn counted(connection: &Connection, function: FunctionId, project: ProjectId) -> Counted<'_> {
     Counted {
-        connection: tx,
+        connection,
         project,
         object: function.to_string(),
     }
 }
 
-fn finish(tx: &Connection, mut call: Call, outcome: Outcome, now: UnixMillis) -> Result<()> {
-    let counted = counted(tx, call.function, call.project);
-    counted.add(Counter::Calls, outcome.kind(), 1)?;
+fn finish(
+    connection: &Connection,
+    mut call: Call,
+    outcome: Outcome,
+    now: UnixMillis,
+) -> Result<()> {
+    let counted = counted(connection, call.function, call.project);
+    counted.add(Counter::Calls, outcome.kind().as_str(), 1)?;
     if let CallState::Running { started_at } = call.state {
         let took = Times::of(now.duration_since(started_at));
         counted.add_times(Counter::CallTimes, &took)?;
@@ -236,15 +248,15 @@ fn finish(tx: &Connection, mut call: Call, outcome: Outcome, now: UnixMillis) ->
         finished_at: now,
         outcome,
     };
-    save(tx, &call, 0)
+    update_call(connection, &call, 0)
 }
 
-fn requeue(tx: &Connection, mut call: Call, now: UnixMillis) -> Result<()> {
+fn requeue(connection: &Connection, mut call: Call, now: UnixMillis) -> Result<()> {
     let attempts = u32::from(call.errors) + u32::from(call.losses);
     call.state = CallState::Queued {
         not_before: Some(now.after(RETRY.delay_ms(attempts.max(1)))),
     };
-    save(tx, &call, 0)
+    update_call(connection, &call, 0)
 }
 
 // What a caller that reads a stream finds.
@@ -306,8 +318,8 @@ impl Readable {
     }
 }
 
-pub(crate) fn insert(
-    tx: &Connection,
+pub(crate) fn insert_call(
+    connection: &Connection,
     function: &Function,
     new: &NewCall<Stored>,
     keep_ms: Option<u64>,
@@ -342,8 +354,8 @@ pub(crate) fn insert(
         input: Some(new.input.clone()),
     };
     records::execute(
-        tx,
-        INSERT,
+        connection,
+        INSERT_CALL,
         params![
             call.id,
             call.function,
@@ -359,9 +371,10 @@ pub(crate) fn insert(
 }
 
 pub(crate) fn counts(connection: &Connection, function: FunctionId) -> Result<Counts> {
-    let (queued, running) = records::one_row(connection, COUNTS, [function], |row| {
-        Ok((row.get(0)?, row.get(1)?))
-    })?;
+    let (queued, running) =
+        records::one_row(connection, COUNT_UNFINISHED_CALLS, [function], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
     Ok(Counts {
         queued,
         running,
@@ -375,13 +388,18 @@ pub(crate) fn queued(
     function: FunctionId,
     now: UnixMillis,
 ) -> Result<Vec<(Group, Queue)>> {
-    let rows = records::rows(connection, QUEUED, params![function, now], |row| {
-        let queue = Queue {
-            calls: row.get(2)?,
-            since: row.get(3)?,
-        };
-        Ok((row.get(0)?, row.get::<_, String>(1)?, queue))
-    })?;
+    let rows = records::rows(
+        connection,
+        LIST_QUEUED_GROUPS,
+        params![function, now],
+        |row| {
+            let queue = Queue {
+                calls: row.get(2)?,
+                since: row.get(3)?,
+            };
+            Ok((row.get(0)?, row.get::<_, String>(1)?, queue))
+        },
+    )?;
     rows.into_iter()
         .map(|(revision, parameters, queue)| {
             let parameters = records::decode(&parameters)?;
@@ -406,7 +424,7 @@ pub(crate) fn awaited(
     let parameters = records::encode(&group.parameters)?;
     records::one(
         connection,
-        AWAITED,
+        COUNT_AWAITED_CALLS,
         params![function, group.revision, now, parameters],
     )
 }
@@ -419,54 +437,111 @@ pub(crate) fn running(
     let parameters = records::encode(&group.parameters)?;
     records::one(
         connection,
-        RUNNING,
+        COUNT_RUNNING_CALLS,
         params![function, group.revision, parameters],
     )
 }
 
 pub(crate) fn latest(connection: &Connection, function: FunctionId) -> Result<Vec<Call>> {
-    records::list(connection, LATEST, [function])
+    records::list(
+        connection,
+        LIST_LATEST_CALLS,
+        params![function, MAX_LATEST_CALLS],
+    )
 }
 
 pub(crate) fn scheduled(connection: &Connection, function: FunctionId) -> Result<Vec<Call>> {
-    records::list(connection, SCHEDULED, [function])
+    records::list(connection, LIST_SCHEDULED_CALLS, [function])
 }
 
 // A running call ends with its sandbox, unless that has other calls as well.
-pub(crate) fn cancel(tx: &Connection, calls: &[Call], now: UnixMillis) -> Result<()> {
+pub(crate) fn end(
+    connection: &Connection,
+    calls: &[Call],
+    outcome: &Outcome,
+    now: UnixMillis,
+) -> Result<()> {
     for call in calls {
         if !call.state.unfinished() {
             continue;
         }
 
-        finish(tx, call.clone(), Outcome::Cancelled, now)?;
+        finish(connection, call.clone(), outcome.clone(), now)?;
         if let (CallState::Running { .. }, Some(place)) = (&call.state, call.place)
-            && let Some(runner) = runners::owning_runner(tx, place.instance)?
+            && let Some(runner) = runners::owning_runner(connection, place.instance)?
             && runner.live()
-            && on_runner(tx, place.attempt)?.is_empty()
+            && on_runner(connection, place.attempt)?.is_empty()
         {
-            retire(tx, &runner)?;
+            retire(connection, &runner)?;
         }
     }
     Ok(())
 }
 
-pub(crate) fn cancel_all(tx: &Connection, function: FunctionId, now: UnixMillis) -> Result<()> {
-    cancel(tx, &records::list(tx, OF_FUNCTION, [function])?, now)
+pub(crate) fn cancel_all(
+    connection: &Connection,
+    function: FunctionId,
+    now: UnixMillis,
+) -> Result<()> {
+    let calls: Vec<Call> = records::list(connection, LIST_UNFINISHED_CALLS, [function])?;
+    end(connection, &calls, &Outcome::Cancelled, now)
 }
 
 fn on_runner(connection: &Connection, attempt: AttemptId) -> Result<Vec<Call>> {
-    records::list(connection, ON_RUNNER, [attempt])
+    records::list(connection, LIST_CALLS_ON_RUNNER, [attempt])
 }
 
-fn admit(tx: &Connection, project: ProjectId, from: ProjectId, new: u64) -> Result<()> {
+// A call that the sandbox runs and does not know of, because the answer that
+// gave it one was lost.
+fn undelivered(
+    connection: &Connection,
+    attempt: AttemptId,
+    holding: &BTreeSet<CallId>,
+) -> Result<Option<Call>> {
+    Ok(on_runner(connection, attempt)?
+        .into_iter()
+        .find(|call| !holding.contains(&call.id)))
+}
+
+fn next_queued(connection: &Connection, runner: &Runner, now: UnixMillis) -> Result<Option<Call>> {
+    let parameters = records::encode(&runner.parameters)?;
+    records::get(
+        connection,
+        NEXT_CALL,
+        params![runner.function, runner.revision, now, parameters],
+    )
+}
+
+// A sandbox that asks for its first call has finished its setup.
+fn set_ready(connection: &Connection, runner: &mut Runner, now: UnixMillis) -> Result<()> {
+    let mut function = find(connection, runner.function)?;
+    runner.state = RunnerState::Idle;
+    runner.ready_at = Some(now);
+    runner.idle_since = Some(now);
+    runners::update(connection, runner)?;
+    if let Some(placed) = runner.placed_at {
+        let took = now.duration_since(placed);
+        counted(connection, function.id, function.project)
+            .add_times(Counter::SetupTimes, &Times::of(took))?;
+        function.pace.setup_ms = Pace::smooth(function.pace.setup_ms, millis(took));
+    }
+
+    function.clear_failures();
+    update(connection, &function, now)
+}
+
+fn admit(connection: &Connection, project: ProjectId, from: ProjectId, new: u64) -> Result<()> {
     if new == 0 {
         return Ok(());
     }
 
     // One customer of a shared function leaves room in its queue for others.
     if from != project
-        && records::count(tx, UNFINISHED_FROM, params![project, from])? + new
+        && records::count(
+            connection,
+            COUNT_UNFINISHED_CALLS_FROM,
+            params![project, from],
+        )? + new
             > queue_share(queue_share(MAX_UNFINISHED_CALLS))
     {
         return Err(StoreError::busy(
@@ -474,8 +549,16 @@ fn admit(tx: &Connection, project: ProjectId, from: ProjectId, new: u64) -> Resu
         ));
     }
 
-    let held = records::count(tx, UNFINISHED, [Scope::Project(project).glob()])?;
-    let all = records::count(tx, UNFINISHED, [Scope::All.glob()])?;
+    let held = records::count(
+        connection,
+        COUNT_UNFINISHED_CALLS_IN_SCOPE,
+        [Scope::Project(project).glob()],
+    )?;
+    let all = records::count(
+        connection,
+        COUNT_UNFINISHED_CALLS_IN_SCOPE,
+        [Scope::All.glob()],
+    )?;
     match queue_refusal(
         "queue of function calls",
         MAX_UNFINISHED_CALLS,
@@ -490,7 +573,7 @@ fn admit(tx: &Connection, project: ProjectId, from: ProjectId, new: u64) -> Resu
 
 // Adds accepted calls to the usage of the function, whose project pays.
 pub(crate) fn meter_calls(
-    tx: &Connection,
+    connection: &Connection,
     function: &Function,
     calls: u64,
     now: UnixMillis,
@@ -499,50 +582,53 @@ pub(crate) fn meter_calls(
         return Ok(());
     }
 
-    let tags = &revision(tx, function.id, function.revision)?
+    let tags = &revision(connection, function.id, function.revision)?
         .spec
         .launch
         .tags;
     let (project, name) = (function.project, &function.name);
     let owner = Owner::new(project, "function", function.id, name, tags);
-    let mut ledger = Ledger::open(tx)?;
+    let mut ledger = Ledger::open(connection)?;
     ledger.add(
         &owner,
         Meter::FunctionCalls.into(),
         now,
         calls.saturating_mul(MILLI),
     )?;
-    ledger.write(tx)
+    ledger.write(connection)
 }
 
 // Enough open calls to keep every sandbox busy.
 fn window(function: &Function, revision: &Revision) -> usize {
     const PER_SLOT: usize = 4;
+
     const LEAST: usize = 16;
+
     const MOST: usize = 1000;
+
     (PER_SLOT * usize::from(function.max_sandboxes) * usize::from(revision.spec.calls_per_sandbox))
         .clamp(LEAST, MOST)
 }
 
 // What the runner does once one of its calls ended.
 fn release(
-    tx: &Connection,
+    connection: &Connection,
     mut runner: Runner,
     revision: &Revision,
     attempt: AttemptId,
     now: UnixMillis,
 ) -> Result<()> {
-    if !runner.live() || !on_runner(tx, attempt)?.is_empty() {
+    if !runner.live() || !on_runner(connection, attempt)?.is_empty() {
         return Ok(());
     }
 
     if !revision.spec.reuse {
-        return retire(tx, &runner);
+        return retire(connection, &runner);
     }
 
     runner.state = RunnerState::Idle;
     runner.idle_since = Some(now);
-    runners::update(tx, &runner)
+    runners::update(connection, &runner)
 }
 
 // Whether the function takes calls from the project at all.
@@ -564,11 +650,12 @@ fn callable(
 impl ControllerStore {
     // Whether a part of a large input may come, before the call that names it.
     pub fn admit_part(&self, target: impl Into<Target<FunctionId>>) -> Result<()> {
-        let function = find_callable(&self.connection, self.scope, target)?;
+        let tx = self.connection.snapshot()?;
+        let function = find_callable(&tx, self.scope, target)?;
         let from = self.scope.project().unwrap_or(function.project);
-        let terms = callable(&self.connection, self.home, &function, from)?;
+        let terms = callable(&tx, self.home, &function, from)?;
         terms.check_function_value(1)?;
-        admit(&self.connection, function.project, from, 1)
+        admit(&tx, function.project, from, 1)
     }
 
     pub fn submit_calls(
@@ -579,10 +666,7 @@ impl ControllerStore {
     ) -> Result<Submitted> {
         let tx = self.connection.write()?;
         let mut function = find_callable(&tx, self.scope, target)?;
-        if function.state != State::Active {
-            return Err(StoreError::conflict("the function is being removed"));
-        }
-
+        ensure_active(&function)?;
         let from = self.scope.project().unwrap_or(function.project);
         let sender = Sender::Caller {
             caller: self.actor.clone(),
@@ -591,7 +675,7 @@ impl ControllerStore {
         };
         let mut new = Vec::new();
         for call in &request.calls {
-            match records::get::<Call>(&tx, CALL, params![call.id, Scope::All.glob()])? {
+            match records::get::<Call>(&tx, CALL_BY_ID, params![call.id, Scope::All.glob()])? {
                 None => new.push(call),
                 Some(old) if old.function == function.id => {}
                 Some(_) => {
@@ -612,15 +696,13 @@ impl ControllerStore {
         admit(&tx, function.project, from, len_u64(new.len()))?;
         meter_calls(&tx, &function, len_u64(new.len()), now)?;
         for call in &new {
-            insert(&tx, &function, call, request.keep_ms, &sender, now)?;
+            insert_call(&tx, &function, call, request.keep_ms, &sender, now)?;
         }
 
         // Someone asks again, so the sandboxes get another chance to start.
         if !new.is_empty() && function.failures >= MAX_START_FAILURES {
-            function.failures = 0;
-            function.retry_at = None;
-            function.blocked = None;
-            update(&tx, &function)?;
+            function.clear_failures();
+            update(&tx, &function, now)?;
         }
 
         let submitted = Submitted {
@@ -649,7 +731,7 @@ impl ControllerStore {
     ) -> Result<Followed> {
         let tx = self.connection.write()?;
         let found: Option<Call> =
-            records::get(&tx, CALL, params![request.call, Scope::All.glob()])?;
+            records::get(&tx, CALL_BY_ID, params![request.call, Scope::All.glob()])?;
         let Some(mut call) =
             found.filter(|call| call.function == function && readable.includes(call))
         else {
@@ -668,22 +750,15 @@ impl ControllerStore {
             .filter(|_| matches!(call.state, CallState::Running { .. }));
         if request.offset > 0 {
             if place.map(|place| place.attempt) != request.attempt {
-                let outcome = broken("its sandbox was lost");
-                cancel(&tx, &[call.clone()], now)?;
-                finish(&tx, call, outcome, now)?;
+                end(&tx, &[call], &broken("its sandbox was lost"), now)?;
+                let ended = find_any(&tx, request.call)?;
                 tx.commit()?;
-                let ended = records::get(
-                    &self.connection,
-                    CALL,
-                    params![request.call, Scope::All.glob()],
-                )?;
-                return Ok(Followed::Ended(ended.map(Box::new)));
+                return Ok(Followed::Ended(Some(Box::new(ended))));
             }
 
             if !call.read {
                 call.read = true;
-                let timeout_ms = revision(&tx, call.function, call.revision)?.spec.timeout_ms;
-                save(&tx, &call, timeout_ms)?;
+                update_call(&tx, &call, timeout_ms(&tx, &call)?)?;
                 tx.commit()?;
             }
         }
@@ -701,7 +776,7 @@ impl ControllerStore {
         let tx = self.connection.snapshot()?;
         let mut ended = Vec::new();
         for &id in ids {
-            let call = records::get::<Call>(&tx, CALL, params![id, Scope::All.glob()])?
+            let call = records::get::<Call>(&tx, CALL_BY_ID, params![id, Scope::All.glob()])?
                 .filter(|call| call.function == function && readable.includes(call));
             if !call.as_ref().is_some_and(|call| call.state.unfinished()) {
                 ended.push((id, call));
@@ -723,12 +798,12 @@ impl ControllerStore {
 
         let tx = self.connection.write()?;
         for &id in ids {
-            let call: Option<Call> = records::get(&tx, CALL, params![id, Scope::All.glob()])?;
+            let call: Option<Call> = records::get(&tx, CALL_BY_ID, params![id, Scope::All.glob()])?;
             if call.is_some_and(|call| {
                 call.function == function && readable.includes(&call) && !call.state.unfinished()
             }) {
-                records::execute(&tx, DELETE, [id])?;
                 steps::forget(&tx, id)?;
+                records::execute(&tx, DELETE_CALL, [id])?;
             }
         }
         tx.commit()
@@ -745,13 +820,28 @@ impl ControllerStore {
         let mut calls = Vec::new();
         for &id in ids {
             calls.extend(
-                records::get::<Call>(&tx, CALL, params![id, Scope::All.glob()])?
+                records::get::<Call>(&tx, CALL_BY_ID, params![id, Scope::All.glob()])?
                     .filter(|call| call.function == function && readable.includes(call)),
             );
         }
 
-        cancel(&tx, &calls, now)?;
+        end(&tx, &calls, &Outcome::Cancelled, now)?;
         tx.commit()
+    }
+
+    // Whether a sandbox makes room between two calls, since one that takes call
+    // after call would keep its place forever.
+    fn makes_room(&self, instance: &Instance, runner: &Runner, now: UnixMillis) -> Result<bool> {
+        if runner.state != RunnerState::Starting {
+            let stopping = runners::list(&self.connection, runner.function)?
+                .iter()
+                .filter(|runner| !runner.live())
+                .count();
+            if self.gives_way(instance, stopping, now)? {
+                return Ok(true);
+            }
+        }
+        runners::replaced(&self.connection, runner, now)
     }
 
     // The next call for the sandbox that asks. `holding` names the calls that it
@@ -763,105 +853,72 @@ impl ControllerStore {
         output_from: u64,
         now: UnixMillis,
     ) -> Result<Next<Stored>> {
-        let runner = runners::owning_runner(&self.connection, instance.id)?.ok_or_else(|| {
-            StoreError::denied("only the sandboxes of a function get calls from it")
-        })?;
+        // Most sandboxes that ask have nothing to do, which takes no write.
+        let leaving = {
+            let tx = self.connection.snapshot()?;
+            let runner = runners::find_owning(&tx, instance.id)?;
+            if !runner.live() {
+                return Ok(Next::Stop);
+            }
+
+            let leaving = self.makes_room(instance, &runner, now)?;
+            if !leaving
+                && runner.state != RunnerState::Starting
+                && undelivered(&tx, instance.attempt, holding)?.is_none()
+                && next_queued(&tx, &runner, now)?.is_none()
+            {
+                return Ok(Next::Wait);
+            }
+            leaving
+        };
+
+        let tx = self.connection.write()?;
+        let mut runner = runners::find_owning(&tx, instance.id)?;
         if !runner.live() {
             return Ok(Next::Stop);
         }
 
-        let crowded = runner.state != RunnerState::Starting && {
-            let stopping = runners::list(&self.connection, runner.function)?
-                .iter()
-                .filter(|runner| !runner.live())
-                .count();
-            self.gives_way(instance, stopping, now)?
-        };
-        let parameters = records::encode(&runner.parameters)?;
-        let waiting = self.connection.query_row(
-            NEXT,
-            params![runner.function, runner.revision, now, parameters],
-            |_| Ok(()),
-        );
-        let undelivered = on_runner(&self.connection, instance.attempt)?
-            .into_iter()
-            .any(|call| !holding.contains(&call.id));
-        // A sandbox that takes one call after another would keep its place
-        // forever, so it makes room between two calls.
-        let old = crowded || runners::replaced(&self.connection, &runner, now)?;
-        if runner.state != RunnerState::Starting
-            && !undelivered
-            && !old
-            && waiting.optional()?.is_none()
-        {
-            return Ok(Next::Wait);
+        let spec = revision(&tx, runner.function, runner.revision)?.spec;
+        if let Some(call) = undelivered(&tx, instance.attempt, holding)? {
+            return Ok(Next::Call(work(&call, spec.timeout_ms)?));
         }
 
-        let tx = self.connection.write()?;
-        let Some(mut runner) = runners::owning_runner(&tx, instance.id)?.filter(Runner::live)
-        else {
-            return Ok(Next::Stop);
-        };
-        let mut function = find(&tx, runner.function)?;
-        let current = revision(&tx, runner.function, runner.revision)?;
-        let timeout_ms = current.spec.timeout_ms;
-        let held = on_runner(&tx, instance.attempt)?;
-        if let Some(call) = held.iter().find(|call| !holding.contains(&call.id)) {
-            return Ok(Next::Call(work(call, timeout_ms)?));
-        }
-
+        let held = on_runner(&tx, instance.attempt)?.len();
         if runner.state == RunnerState::Starting {
-            runner.state = RunnerState::Idle;
-            runner.ready_at = Some(now);
-            runner.idle_since = Some(now);
-            runners::update(&tx, &runner)?;
-            if let Some(placed) = runner.placed_at {
-                let took = now.duration_since(placed);
-                counted(&tx, function.id, function.project)
-                    .add_times(Counter::SetupTimes, &Times::of(took))?;
-                function.pace.setup_ms = Pace::smooth(function.pace.setup_ms, millis(took));
+            set_ready(&tx, &mut runner, now)?;
+        } else if leaving {
+            if held > 0 {
+                return Ok(Next::Wait);
             }
 
-            function.failures = 0;
-            function.retry_at = None;
-            function.blocked = None;
-            update(&tx, &function)?;
-        } else if old {
-            if held.is_empty() {
-                retire(&tx, &runner)?;
-                tx.commit()?;
-                return Ok(Next::Stop);
-            }
-            return Ok(Next::Wait);
+            retire(&tx, &runner)?;
+            tx.commit()?;
+            return Ok(Next::Stop);
         }
 
-        let room = held.len() < usize::from(current.spec.calls_per_sandbox);
-        let next: Option<Call> = if room {
-            records::get(
-                &tx,
-                NEXT,
-                params![function.id, runner.revision, now, parameters],
-            )?
+        let call = if held < usize::from(spec.calls_per_sandbox) {
+            next_queued(&tx, &runner, now)?
         } else {
             None
         };
-        let Some(mut call) = next else {
-            tx.commit()?;
-            return Ok(Next::Wait);
+        let next = match call {
+            None => Next::Wait,
+            Some(mut call) => {
+                call.state = CallState::Running { started_at: now };
+                call.waiting = None;
+                call.place = Some(Place {
+                    instance: instance.id,
+                    attempt: instance.attempt,
+                    output_from,
+                    output_to: None,
+                });
+                update_call(&tx, &call, spec.timeout_ms)?;
+                runner.state = RunnerState::Busy;
+                runner.idle_since = None;
+                runners::update(&tx, &runner)?;
+                Next::Call(work(&call, spec.timeout_ms)?)
+            }
         };
-        call.state = CallState::Running { started_at: now };
-        call.waiting = None;
-        call.place = Some(Place {
-            instance: instance.id,
-            attempt: instance.attempt,
-            output_from,
-            output_to: None,
-        });
-        save(&tx, &call, timeout_ms)?;
-        runner.state = RunnerState::Busy;
-        runner.idle_since = None;
-        runners::update(&tx, &runner)?;
-        let next = Next::Call(work(&call, timeout_ms)?);
         tx.commit()?;
         Ok(next)
     }
@@ -901,7 +958,7 @@ impl ControllerStore {
                 );
                 if pace != function.pace.call_ms {
                     function.pace.call_ms = pace;
-                    update(&tx, &function)?;
+                    update(&tx, &function, now)?;
                 }
 
                 finish(&tx, call, Outcome::Returned { value: payload }, now)?;
@@ -912,7 +969,7 @@ impl ControllerStore {
                 call.state = CallState::Queued {
                     not_before: Some(due),
                 };
-                save(&tx, &call, 0)?;
+                update_call(&tx, &call, 0)?;
             }
             Verdict::HandedBack => {
                 let cause = Interruption::Lost("its sandbox was stopped".to_owned());
@@ -935,7 +992,7 @@ impl ControllerStore {
     }
 
     // A call that the sandbox runs.
-    pub fn held_call(&self, attempt: AttemptId, id: CallId) -> Result<Call> {
+    pub fn find_held_call(&self, attempt: AttemptId, id: CallId) -> Result<Call> {
         on_runner(&self.connection, attempt)?
             .into_iter()
             .find(|call| call.id == id)
@@ -950,29 +1007,38 @@ impl ControllerStore {
     // Ends what a sandbox that is gone was running, and retires it.
     pub fn interrupt_runner(
         &mut self,
-        runner: &Runner,
+        request: RequestId,
         attempt: AttemptId,
         cause: &Interruption,
         now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
+        let runner = runners::find(&tx, request)?;
         for call in on_runner(&tx, attempt)? {
             interrupt(&tx, call, cause, now)?;
         }
 
-        retire(&tx, runner)?;
+        if runner.live() {
+            retire(&tx, &runner)?;
+        }
         tx.commit()
     }
 
     // A call that runs too long takes its sandbox with it, since nothing else
     // ends it there. Others in the same sandbox start again elsewhere.
     pub fn time_out_calls(&mut self, function: FunctionId, now: UnixMillis) -> Result<()> {
-        if records::get::<Call>(&self.connection, TIMED_OUT, params![function, now])?.is_none() {
+        if records::get::<Call>(
+            &self.connection,
+            LIST_TIMED_OUT_CALLS,
+            params![function, now],
+        )?
+        .is_none()
+        {
             return Ok(());
         }
 
         let tx = self.connection.write()?;
-        let late: Vec<Call> = records::list(&tx, TIMED_OUT, params![function, now])?;
+        let late: Vec<Call> = records::list(&tx, LIST_TIMED_OUT_CALLS, params![function, now])?;
         let places: Vec<Place> = late.iter().filter_map(|call| call.place).collect();
         for call in late {
             interrupt(&tx, call, &Interruption::TimedOut, now)?;
@@ -1001,7 +1067,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        for call in records::list::<Call>(&tx, OF_FUNCTION, [function])? {
+        for call in records::list::<Call>(&tx, LIST_UNFINISHED_CALLS, [function])? {
             if matches!(call.state, CallState::Queued { .. }) {
                 let outcome = Outcome::Failed {
                     reason: reason.to_owned(),
@@ -1037,11 +1103,13 @@ impl ControllerStore {
     // Drops the results that were kept for long enough.
     pub fn expire_calls(&mut self, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut changed = records::execute(&tx, DELETE_EXPIRED, [now])?;
-        for mut call in records::list::<Call>(&tx, EXPIRED, [now])? {
+        let mut changed = records::execute(&tx, DELETE_EXPIRED_CALLS, [now])?;
+        let expired: Vec<Call> =
+            records::list(&tx, LIST_EXPIRED_CALLS, params![now, MAX_EXPIRED_CALLS])?;
+        for mut call in expired {
             steps::forget(&tx, call.id)?;
             call.state = CallState::Expired { expired_at: now };
-            save(&tx, &call, 0)?;
+            update_call(&tx, &call, 0)?;
             changed += 1;
         }
 
@@ -1053,17 +1121,18 @@ impl ControllerStore {
 
     // The files that hold an input or a result.
     pub fn call_files(&self) -> Result<BTreeSet<ContentDigest>> {
-        let mut files = records::values::<String>(&self.connection, FILES, [])?;
-        files.extend(records::values::<String>(
-            &self.connection,
-            steps::FILES,
-            [],
-        )?);
-        Ok(files
+        let tx = self.connection.snapshot()?;
+        let mut files = records::values::<String>(&tx, LIST_FILES, [])?;
+        files.extend(records::values::<String>(&tx, steps::LIST_FILES, [])?);
+        files
             .iter()
             .flat_map(|files| files.split(' '))
-            .filter_map(|digest| digest.parse().ok())
-            .collect())
+            .map(|digest| {
+                digest.parse().map_err(|error| {
+                    StoreError::corrupt("a call names a file that is no digest").with_source(error)
+                })
+            })
+            .collect()
     }
 }
 
@@ -1080,8 +1149,13 @@ fn work(call: &Call, timeout_ms: u64) -> Result<Work<Stored>> {
     })
 }
 
-fn interrupt(tx: &Connection, mut call: Call, cause: &Interruption, now: UnixMillis) -> Result<()> {
-    let spec = revision(tx, call.function, call.revision)?.spec;
+fn interrupt(
+    connection: &Connection,
+    mut call: Call,
+    cause: &Interruption,
+    now: UnixMillis,
+) -> Result<()> {
+    let spec = revision(connection, call.function, call.revision)?.spec;
     let outcome = match cause {
         Interruption::Lost(reason) => {
             call.losses += 1;
@@ -1106,15 +1180,15 @@ fn interrupt(tx: &Connection, mut call: Call, cause: &Interruption, now: UnixMil
         }
     };
     match outcome {
-        Some(outcome) => finish(tx, call, outcome, now),
+        Some(outcome) => finish(connection, call, outcome, now),
         None if call.read => {
             let reason = match cause {
                 Interruption::Lost(reason) | Interruption::Crashed(reason) => reason.clone(),
                 Interruption::TimedOut => "it took too long".to_owned(),
             };
-            finish(tx, call, broken(&reason), now)
+            finish(connection, call, broken(&reason), now)
         }
-        None => requeue(tx, call, now),
+        None => requeue(connection, call, now),
     }
 }
 

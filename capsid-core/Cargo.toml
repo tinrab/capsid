@@ -23,6 +23,7 @@ rustix = { workspace = true, features = ["fs", "param", "process"] }
 schemars = { workspace = true, optional = true }
 serde.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }
+zeroize.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -7,13 +7,13 @@ use serde::de::DeserializeOwned;
 
 use crate::ManagementLease;
 
-const ATTEMPT_HISTORY: &str = "SELECT id, record FROM attempt_history";
+const LIST_ATTEMPT_HISTORY: &str = "SELECT id, record FROM attempt_history";
 
-const INSTANCES: &str = "SELECT id, record FROM instances ORDER BY id";
+const LIST_INSTANCES: &str = "SELECT id, record FROM instances ORDER BY id";
 
-const VOLUMES: &str = "SELECT id, record FROM volumes";
+const LIST_VOLUMES: &str = "SELECT id, record FROM volumes";
 
-const REMOTE_MANAGEMENT: &str = "SELECT id, record FROM remote_management ORDER BY id";
+const LIST_REMOTE_MANAGEMENT: &str = "SELECT id, record FROM remote_management ORDER BY id";
 
 const OWNED_LAUNCH: &str = "
     SELECT i.record FROM workload_launches l JOIN instances i ON
@@ -36,19 +36,21 @@ impl OfflineDatabase {
     }
 
     pub fn attempt_history(&self) -> Result<Vec<Attempt>> {
-        self.keyed(ATTEMPT_HISTORY, |attempt: &Attempt| attempt.id)
+        self.keyed(LIST_ATTEMPT_HISTORY, |attempt: &Attempt| attempt.id)
     }
 
     pub fn instances(&self) -> Result<Vec<Instance>> {
-        self.keyed(INSTANCES, |instance: &Instance| instance.id)
+        self.keyed(LIST_INSTANCES, |instance: &Instance| instance.id)
     }
 
     pub fn volumes(&self) -> Result<Vec<Volume>> {
-        self.keyed(VOLUMES, |volume: &Volume| volume.id)
+        self.keyed(LIST_VOLUMES, |volume: &Volume| volume.id)
     }
 
     pub fn remote_management(&self) -> Result<Vec<ManagementLease>> {
-        self.keyed(REMOTE_MANAGEMENT, |lease: &ManagementLease| lease.intent.id)
+        self.keyed(LIST_REMOTE_MANAGEMENT, |lease: &ManagementLease| {
+            lease.intent.id
+        })
     }
 
     // The instance a workload launched for `target`, read without the

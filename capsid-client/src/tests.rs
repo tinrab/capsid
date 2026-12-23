@@ -1,10 +1,16 @@
-use std::{io, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
 use capsid_core::testing::Result;
-use hyper::{Request, StatusCode, body::Bytes, header::UPGRADE, upgrade};
+use capsid_host::net::{self, Upgrade, body, hop::Switch};
+use hyper::{
+    Request,
+    body::{Bytes, Incoming},
+    server::conn::http1,
+    service::service_fn,
+};
 use hyper_util::rt::TokioIo;
 use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    io::{AsyncReadExt as _, AsyncWriteExt as _, duplex},
     net::UnixListener,
     time,
 };
@@ -129,15 +135,37 @@ async fn test_a_forwarded_upgrade_joins_the_callers_connection_to_the_daemons() 
         peer.write_all(&bytes).await?;
         Ok::<_, io::Error>(headers)
     };
-    let forwarder = Forwarder::new(Client::new(socket));
+    let forwarder = Arc::new(Forwarder::new(Client::new(socket)));
+    let service = service_fn(move |mut request: Request<Incoming>| {
+        let forwarder = Arc::clone(&forwarder);
+        async move {
+            let switch = Switch::take(&mut request)
+                .ok_or_else(|| Error::invalid("the request asks for no upgrade"))?;
+            let (parts, _) = request.into_parts();
+            let (response, switched) = forwarder
+                .upgrade(&Request::from_parts(parts, Bytes::new()), switch)
+                .await?;
+            let switched =
+                switched.ok_or_else(|| Error::internal("the daemon switched no protocols"))?;
+            tokio::spawn(switched.relay());
+            Ok::<_, Error>(response)
+        }
+    });
+    let (near, far) = duplex(1024);
+    tokio::spawn(
+        http1::Builder::new()
+            .serve_connection(TokioIo::new(far), service)
+            .with_upgrades(),
+    );
     let caller = async {
-        let request = Request::builder()
+        let request = net::upgrade_request(Request::builder(), "echo")
             .uri("/v1/instances/box/exec")
-            .header(UPGRADE, "echo")
-            .body(Bytes::new())?;
-        let mut response = forwarder.upgrade(&request).await?;
-        assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
-        let mut upgraded = TokioIo::new(upgrade::on(&mut response).await?);
+            .body(body::empty())?;
+        let mut sender = net::handshake(near).await?;
+        let Upgrade::Switched(mut upgraded) = net::upgrade(&mut sender, request, "echo").await?
+        else {
+            return Err("the forwarder refused the upgrade".into());
+        };
         upgraded.write_all(b"ping").await?;
         let mut bytes = [0; 4];
         upgraded.read_exact(&mut bytes).await?;

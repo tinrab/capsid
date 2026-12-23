@@ -82,12 +82,10 @@ pub(crate) fn mark(connection: &Connection, workload: &mut Workload) -> Result<(
 // The template generation a stop-first update moves replicas to, when the
 // budget is all it waits on: no rollout is under way and it is not halted.
 fn waiting_update(workload: &Workload) -> Option<u64> {
-    let under_way = workload.replicas.iter().any(|replica| {
-        replica
-            .rollout
-            .as_ref()
-            .is_some_and(|rollout| !rollout.phase.terminal())
-    });
+    let under_way = workload
+        .replicas
+        .iter()
+        .any(|replica| replica.active_rollout().is_some());
     let halted = workload
         .update_status
         .as_ref()
@@ -123,9 +121,10 @@ fn replica_ready(connection: &Connection, replica: &Replica) -> Result<bool> {
     let State::Bound { instance } = replica.state else {
         return Ok(false);
     };
-    if replica.rollout.as_ref().is_some_and(|rollout| {
-        !rollout.phase.terminal() && rollout.settings.strategy == UpdateStrategy::StopBeforeStart
-    }) {
+    if replica
+        .active_rollout()
+        .is_some_and(|rollout| rollout.settings.strategy == UpdateStrategy::StopBeforeStart)
+    {
         return Ok(false);
     }
     instance_ready(connection, &instances::find(connection, instance)?)

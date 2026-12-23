@@ -16,8 +16,8 @@ include.workspace = true
 testing = []
 
 [dependencies]
-capsid-core.workspace = true
 aws-lc-rs.workspace = true
+capsid-core.workspace = true
 capsid-model.workspace = true
 capsid-protocol.workspace = true
 http-body-util.workspace = true
@@ -38,11 +38,11 @@ tokio = { workspace = true, features = [
     "time",
 ] }
 tokio-util = { workspace = true, features = ["rt"] }
-toml = { workspace = true, features = ["parse", "serde", "std"] }
 uuid = { workspace = true, features = ["v4"] }
 zeroize.workspace = true
 
 [dev-dependencies]
+capsid-model = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 

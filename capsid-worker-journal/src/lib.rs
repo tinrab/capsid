@@ -1,11 +1,13 @@
 mod agent;
 mod execution;
+#[cfg(test)]
+mod fixture;
 mod gpu;
 mod held;
 mod management;
 mod node;
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod volumes;
 
 use std::{num::NonZeroU64, path::Path};
@@ -26,7 +28,7 @@ pub use volumes::compatible;
 
 const SCHEMA: &str = include_str!("journal.sql");
 
-const FORGET_REMOVED: &str = "
+const DELETE_REMOVED_ATTEMPT: &str = "
     DELETE FROM attempts
     WHERE id = ?1 AND json_extract(record, '$.cleanup') = 'resources_removed'";
 
@@ -34,16 +36,17 @@ const ATTEMPT_BY_ID: &str = "SELECT record FROM attempts WHERE id = ?1";
 
 const LIST_ATTEMPTS: &str = "SELECT record FROM attempts ORDER BY id";
 
-const KEYED_ATTEMPTS: &str = "SELECT id, record FROM attempts";
+const LIST_KEYED_ATTEMPTS: &str = "SELECT id, record FROM attempts";
 
 const PUT_ATTEMPT: &str = "
-    INSERT INTO attempts (id, record, held_from, held_seen) VALUES (?1, ?2, ?3, ?3)
+    INSERT INTO attempts (id, record, taken_at, seen_at) VALUES (?1, ?2, ?3, ?3)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
-const RETIRED_ATTEMPT: &str =
+const IS_RETIRED: &str =
     "SELECT EXISTS(SELECT 1 FROM execution_retired_attempts WHERE attempt = ?1)";
 
-const RETIRE_ATTEMPT: &str = "INSERT OR IGNORE INTO execution_retired_attempts VALUES (?1, ?2)";
+const INSERT_RETIRED_ATTEMPT: &str = "
+    INSERT OR IGNORE INTO execution_retired_attempts (attempt, instance) VALUES (?1, ?2)";
 
 fn validate(connection: &Connection) -> Result<()> {
     node::find_identity(connection)?;
@@ -80,7 +83,7 @@ impl WorkerJournal {
         Ok(Self { connection })
     }
 
-    pub fn put(&mut self, record: &WorkerRecord) -> Result<()> {
+    pub fn put_attempt(&mut self, record: &WorkerRecord, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let bytes = records::encode(record)?;
         let previous: Option<String> = records::value(&tx, ATTEMPT_BY_ID, [record.attempt])?;
@@ -90,13 +93,12 @@ impl WorkerJournal {
 
         // A command that brought the instance back meanwhile has forgotten it,
         // and a record of it would have no owner.
-        if previous.is_none() && records::exists(&tx, RETIRED_ATTEMPT, [record.attempt])? {
+        if previous.is_none() && records::exists(&tx, IS_RETIRED, [record.attempt])? {
             return Err(StoreError::conflict("the attempt was retired"));
         }
 
         // An attempt holds its resources from its first record until its end is
         // confirmed.
-        let now = UnixMillis::now();
         let holds = record.cleanup == CleanupState::Pending;
         let from = holds.then_some(now);
         records::execute(&tx, PUT_ATTEMPT, params![record.attempt, bytes, from])?;
@@ -105,15 +107,14 @@ impl WorkerJournal {
         }
 
         execution::ownership_changed(&tx, record)?;
-        tx.commit()?;
-        Ok(())
+        Ok(tx.commit()?)
     }
 
-    pub fn get(&self, id: AttemptId) -> Result<Option<WorkerRecord>> {
+    pub fn get_attempt(&self, id: AttemptId) -> Result<Option<WorkerRecord>> {
         get_attempt(&self.connection, id)
     }
 
-    pub fn list(&self) -> Result<Vec<WorkerRecord>> {
+    pub fn list_attempts(&self) -> Result<Vec<WorkerRecord>> {
         records::list(&self.connection, LIST_ATTEMPTS, [])
     }
 }
@@ -126,7 +127,7 @@ pub fn offline_node(path: &Path) -> Result<NodeId> {
 // The attempts of a stopped worker, for recovery.
 pub fn offline_attempts(path: &Path) -> Result<Vec<WorkerRecord>> {
     let connection = schema::open_offline(path)?;
-    records::keyed(&connection, KEYED_ATTEMPTS, |record: &WorkerRecord| {
+    records::keyed(&connection, LIST_KEYED_ATTEMPTS, |record: &WorkerRecord| {
         record.attempt
     })
 }
@@ -136,7 +137,7 @@ pub(crate) fn get_attempt(connection: &Connection, id: AttemptId) -> Result<Opti
 }
 
 pub(crate) fn forget_removed(connection: &Connection, id: AttemptId) -> Result<()> {
-    records::execute(connection, FORGET_REMOVED, [id])?;
+    records::execute(connection, DELETE_REMOVED_ATTEMPT, [id])?;
     Ok(())
 }
 
@@ -147,7 +148,11 @@ pub(crate) fn retire_attempt(
     attempt: AttemptId,
     instance: InstanceId,
 ) -> Result<()> {
-    records::execute(connection, RETIRE_ATTEMPT, params![attempt, instance])?;
+    records::execute(
+        connection,
+        INSERT_RETIRED_ATTEMPT,
+        params![attempt, instance],
+    )?;
     Ok(())
 }
 

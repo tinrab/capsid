@@ -14,6 +14,7 @@ import shutil
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import CliSession
+from node_observer import NodeObserver
 from registry_fixture import RegistryFixture
 
 DOCKERFILE = """FROM scratch
@@ -36,20 +37,19 @@ def main():
     busybox = os.environ.get("CAPSID_GUEST_BUSYBOX")
     if not busybox:
         parser.error("enter nix develop to select the pinned static BusyBox")
-    with suite(args, "capsid-b-") as report:
-        base = report.root
-        root = base / "s"
-        root.mkdir(mode=0o700)
+    with suite(args) as report:
         registry = RegistryFixture(args.layout)
         report.defer(registry.close)
         session = CliSession(
             args.capsid,
-            root,
+            report.state(),
             report.directory,
             args.assets,
-            daemon_args=["--registry-http-loopback", registry.authority],
+            daemon_args=("--registry-http-loopback", registry.authority),
         )
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
 
         def builds():
             return [
@@ -59,7 +59,7 @@ def main():
                 and instance["observed"]["kind"] != "removed"
             ]
 
-        context = base / "context"
+        context = report.root / "context"
         context.mkdir()
         shutil.copyfile(busybox, context / "busybox")
         (context / "busybox").chmod(0o755)
@@ -78,7 +78,6 @@ def main():
         ran = session.execute(
             "run", "--rm", "--memory-mib", 128, "--writable-mib", 64,
             "--egress", "none", "built",
-            timeout=300,
         )  # fmt: skip
         report.check(
             "a FROM scratch build runs its steps and imports an image that runs",

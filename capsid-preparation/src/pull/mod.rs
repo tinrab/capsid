@@ -4,7 +4,7 @@ mod controller;
 use std::{fs::File, io, path::PathBuf};
 
 use capsid_artifact::Roots;
-use capsid_core::units::MIB;
+use capsid_core::units::{GIB, KIB, MIB};
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_image_catalog::PullJournal;
@@ -32,13 +32,13 @@ const MAX_PENDING_EVENTS: usize = 2;
 
 const MAX_ROOT_CERTIFICATES: usize = 16;
 
-const MAX_ROOT_CERTIFICATE_BYTES: u64 = 64 * 1024;
+const MAX_ROOT_CERTIFICATE_BYTES: u64 = 64 * KIB;
 
 // What a pull may take before its image is known; a larger image is checked
 // against the free disk once it is.
 pub const ACQUISITION_RESERVATION: Reservations = Reservations {
     memory_mib: 256,
-    disk_bytes: 16 * 1024 * MIB,
+    disk_bytes: 16 * GIB,
 };
 
 pub fn registry_options(
@@ -78,7 +78,7 @@ pub fn registry_login(
 
 pub fn find(journal: &PullJournal, id: RequestId) -> Result<PullOperation> {
     journal
-        .get(id)?
+        .get_pull(id)?
         .ok_or_else(|| Error::not_found("registry pull not found"))
 }
 
@@ -88,7 +88,7 @@ pub(crate) fn protect(root: &StateRoot, images: &Controller, roots: &mut Roots) 
         return Ok(());
     };
     for job in journal
-        .pending::<PullOperation>()?
+        .list_pending_pulls::<PullOperation>()?
         .into_iter()
         .filter(PullOperation::pending)
     {

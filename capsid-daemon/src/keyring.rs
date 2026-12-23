@@ -26,10 +26,15 @@ const KMS_ROTATION_INTERVAL: Duration = Duration::from_secs(60);
 
 pub(crate) struct Sealing {
     attempted: Every,
+
     rewrapped: Every,
+
     identity: Every,
+
     kms: Every,
+
     ssh_gateway_keys: Every,
+
     reported: Repeated,
 }
 
@@ -58,19 +63,23 @@ impl Sealing {
             return;
         }
 
-        if leading && self.rewrapped.due() {
+        if !leading {
+            return;
+        }
+
+        if self.rewrapped.due() {
             report("keyring rewrap", rewrap(store, keyring));
         }
 
-        if leading && self.identity.due() {
+        if self.identity.due() {
             report("workload identity keys", maintain_identity(store, keyring));
         }
 
-        if leading && self.ssh_gateway_keys.due() {
+        if self.ssh_gateway_keys.due() {
             report("SSH gateway keys", ensure_ssh_gateway_keys(store, keyring));
         }
 
-        if leading && self.kms.due() {
+        if self.kms.due() {
             report(
                 "KMS key rotation",
                 store.rotate_due_kms_keys(keyring, UnixMillis::now()),

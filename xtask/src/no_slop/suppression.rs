@@ -9,6 +9,7 @@ use super::{
 
 struct Suppression<'a> {
     rule: &'a str,
+
     range: Range<usize>,
 }
 

@@ -3,14 +3,15 @@ use std::{fmt, sync::Arc};
 use aws_lc_rs::{
     aead::{AES_256_GCM_SIV, Aad, LessSafeKey, Nonce, UnboundKey},
     cipher::{AES_256, EncryptingKey, EncryptionContext, UnboundCipherKey},
-    hkdf::{HKDF_SHA256, KeyType, Salt},
     iv::FixedLength,
+    rand,
 };
 use zeroize::Zeroizing;
 
 use crate::{
+    conversion::{to_u32, to_usize},
     error::{Error, Result},
-    secret::{KEY_BYTES, SealingKey, TAG_BYTES, random::random_bytes},
+    secret::{KEY_BYTES, SealingKey, TAG_BYTES, expand},
 };
 
 // What sets the two keys of a ledger apart from each other and from other
@@ -49,38 +50,26 @@ impl fmt::Debug for LedgerCipher {
 
 impl LedgerCipher {
     pub fn create(key: &SealingKey) -> Result<Self> {
-        let entries = expand(key, ENTRY_INFO)?;
-        let snapshots = expand(key, SNAPSHOT_INFO)?;
-        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
-        let entries = UnboundKey::new(&AES_256_GCM_SIV, entries.as_ref())
-            .map_err(|_| Error::internal("invalid ledger entry key"))?;
-        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
-        let snapshots = UnboundCipherKey::new(&AES_256, snapshots.as_ref())
-            .and_then(EncryptingKey::ctr)
-            .map_err(|_| Error::internal("invalid ledger snapshot key"))?;
+        let entries = expand::<KEY_BYTES>(key, ENTRY_INFO)?;
+        let snapshots = expand::<KEY_BYTES>(key, SNAPSHOT_INFO)?;
         Ok(Self(Arc::new(Keys {
-            entries: LessSafeKey::new(entries),
-            snapshots,
+            entries: LessSafeKey::new(UnboundKey::new(&AES_256_GCM_SIV, entries.as_ref())?),
+            snapshots: EncryptingKey::ctr(UnboundCipherKey::new(&AES_256, snapshots.as_ref())?)?,
         })))
     }
 
     pub fn seal_entry(&self, index: u64, generation: u64, data: &[u8]) -> Result<Vec<u8>> {
         let mut sealed = Vec::with_capacity(data.len() + ENTRY_OVERHEAD);
         sealed.extend_from_slice(data);
-        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
-        self.0
-            .entries
-            .seal_in_place_append_tag(
-                nonce(index, generation)?,
-                Aad::from(aad(index, generation)),
-                &mut sealed,
-            )
-            .map_err(|_| Error::internal("ledger entry encryption failed"))?;
+        self.0.entries.seal_in_place_append_tag(
+            nonce(index, generation)?,
+            Aad::from(aad(index, generation)),
+            &mut sealed,
+        )?;
         Ok(sealed)
     }
 
     pub fn open_entry(&self, index: u64, generation: u64, mut sealed: Vec<u8>) -> Result<Vec<u8>> {
-        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
         let length = self
             .0
             .entries
@@ -89,10 +78,11 @@ impl LedgerCipher {
                 Aad::from(aad(index, generation)),
                 &mut sealed,
             )
-            .map_err(|_| {
-                Error::invalid(format!(
-                    "ledger entry {index} of generation {generation} failed authentication"
+            .map_err(|error| {
+                Error::corrupt(format!(
+                    "ledger entry {index} of generation {generation} does not open under its key"
                 ))
+                .with_source(error)
             })?
             .len();
         sealed.truncate(length);
@@ -102,7 +92,7 @@ impl LedgerCipher {
     // A new snapshot's counter block.
     pub fn snapshot_iv() -> Result<[u8; SNAPSHOT_IV_BYTES]> {
         let mut iv = [0; SNAPSHOT_IV_BYTES];
-        iv.copy_from_slice(&random_bytes(SNAPSHOT_IV_BYTES)?);
+        rand::fill(&mut iv)?;
         Ok(iv)
     }
 
@@ -119,18 +109,14 @@ impl LedgerCipher {
         }
 
         let block = offset / BLOCK_BYTES;
-        let skip = usize::try_from(offset % BLOCK_BYTES)?;
+        let skip = to_usize(offset % BLOCK_BYTES, "snapshot offset")?;
         let counter = u128::from_be_bytes(*iv).wrapping_add(u128::from(block));
         let mut buffer = Zeroizing::new(vec![0; skip + data.len()]);
         buffer[skip..].copy_from_slice(data);
-        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
-        self.0
-            .snapshots
-            .less_safe_encrypt(
-                &mut buffer,
-                EncryptionContext::Iv128(FixedLength::from(counter.to_be_bytes())),
-            )
-            .map_err(|_| Error::internal("ledger snapshot encryption failed"))?;
+        self.0.snapshots.less_safe_encrypt(
+            &mut buffer,
+            EncryptionContext::Iv128(FixedLength::from(counter.to_be_bytes())),
+        )?;
         data.copy_from_slice(&buffer[skip..]);
         Ok(())
     }
@@ -139,7 +125,7 @@ impl LedgerCipher {
 fn nonce(index: u64, generation: u64) -> Result<Nonce> {
     let mut nonce = [0; 12];
     nonce[..8].copy_from_slice(&index.to_be_bytes());
-    nonce[8..].copy_from_slice(&u32::try_from(generation)?.to_be_bytes());
+    nonce[8..].copy_from_slice(&to_u32(generation, "ledger generation")?.to_be_bytes());
     Ok(Nonce::assume_unique_for_key(nonce))
 }
 
@@ -148,25 +134,6 @@ fn aad(index: u64, generation: u64) -> [u8; 16] {
     aad[..8].copy_from_slice(&index.to_be_bytes());
     aad[8..].copy_from_slice(&generation.to_be_bytes());
     aad
-}
-
-fn expand(key: &SealingKey, info: &[u8]) -> Result<Zeroizing<[u8; KEY_BYTES]>> {
-    let mut expanded = Zeroizing::new([0; KEY_BYTES]);
-    // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
-    Salt::new(HKDF_SHA256, &[])
-        .extract(key.expose())
-        .expand(&[info], KeyLength)
-        .and_then(|okm| okm.fill(expanded.as_mut()))
-        .map_err(|_| Error::internal("ledger key expansion failed"))?;
-    Ok(expanded)
-}
-
-struct KeyLength;
-
-impl KeyType for KeyLength {
-    fn len(&self) -> usize {
-        KEY_BYTES
-    }
 }
 
 #[cfg(test)]

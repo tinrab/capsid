@@ -1,4 +1,4 @@
-use capsid_core::{named_enum, range};
+use capsid_core::{named_enum, range, units::MIB_PER_TIB};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -21,24 +21,31 @@ named_enum! {
     }
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(Runtime);
 
 // What a launch or an instance asks of its runtime.
-pub struct Demand<'a> {
-    pub egress: EgressPolicy,
-    pub private_network: bool,
-    pub volumes: bool,
-    pub workspaces: bool,
-    pub datasets: &'a [dataset::Mount],
-    pub vcpus: u8,
-    pub gpus: bool,
-    pub shared_memory: bool,
-    pub published_ports: &'a [PublishedPort],
+pub(crate) struct Demand<'a> {
+    pub(crate) egress: EgressPolicy,
+
+    pub(crate) private_network: bool,
+
+    pub(crate) volumes: bool,
+
+    pub(crate) workspaces: bool,
+
+    pub(crate) datasets: &'a [dataset::Mount],
+
+    pub(crate) vcpus: u8,
+
+    pub(crate) gpus: bool,
+
+    pub(crate) shared_memory: bool,
+
+    pub(crate) published_ports: &'a [PublishedPort],
 }
 
 impl Runtime {
-    pub fn validate(self, demand: &Demand<'_>) -> Result<()> {
+    pub(crate) fn check(self, demand: &Demand<'_>) -> Result<()> {
         let missing = match self {
             Self::Host => return validate_host(demand),
             Self::Firecracker if demand.gpus => Some("gpus"),
@@ -139,11 +146,11 @@ const MAX_VM_VCPUS: u8 = 32;
 
 pub(crate) const MIN_MEMORY_MIB: u32 = 128;
 
-pub(crate) const MAX_MEMORY_MIB: u32 = 16 * 1024 * 1024;
+pub(crate) const MAX_MEMORY_MIB: u32 = 16 * MIB_PER_TIB;
 
 pub(crate) const MIN_WRITABLE_MIB: u32 = 32;
 
-pub(crate) const MAX_WRITABLE_MIB: u32 = 16 * 1024 * 1024;
+pub(crate) const MAX_WRITABLE_MIB: u32 = 16 * MIB_PER_TIB;
 
 const DEFAULT_SHM_MIB: u32 = 64;
 

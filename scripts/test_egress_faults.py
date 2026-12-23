@@ -1,22 +1,17 @@
 #!/usr/bin/env python3
-"""Kill actual supervisors at network boundaries and verify cleanup through the CLI."""
+"""Kill supervisors at each step of a network's setup and cleanup, and check that
+the worker finishes the cleanup and leaves alone what isn't its own."""
 
-import argparse
 import errno
 import json
-import os
 import socket
-import sqlite3
-import subprocess
-import time
-import traceback
 import uuid
 
 from acceptance_arguments import suite_parser
-from acceptance_network import command, host_namespace, namespaced
-from acceptance_process import kill, process
+from acceptance_network import command, links, node_names, reenter_namespace, tables
+from acceptance_process import journal, kill, process, stop
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession
+from cli_session import FAILURE, CliSession, require_fault_injection
 from host_prerequisites import jailed
 
 SETUP = (
@@ -35,6 +30,8 @@ CLEANUP = (
     "network_conntrack_deleted",
     "network_table_deleted",
 )
+# The points at which the node has the attempt's interface.
+LINKED = (*SETUP[4:], CLEANUP[0])
 # A confined attempt has no veth or table on the node; its uplink is a pasta
 # that the supervisor starts before it leaves the node's namespaces.
 CONFINED_SETUP = (
@@ -45,394 +42,235 @@ CONFINED_SETUP = (
     "network_dns_ready",
 )
 CONFINED_CLEANUP = ("network_dns_stopped",)
+ENDED = {"kind": "code", "value": 0}
 
 
-def stop_request(session, target):
-    session.request(
-        "POST", f"/v1/instances/{target}/stop", {"request_id": str(uuid.uuid4())}
+def table(name):
+    return json.loads(command("nft", "-json", "list", "table", "inet", name))
+
+
+def add_table(name, witness):
+    command(
+        *("nft", "-f", "-"),
+        input=f'table inet {name} {{ comment "of the suite"; counter witness {{ {witness} }}\n}}\n',
     )
 
 
-def worker_record(session, root, attempt):
-    # Two sequential actor replies bracket a reconciliation after the first.
-    session.command("--json", "ps")
-    session.command("--json", "ps")
-    with sqlite3.connect(root / "worker.db") as journal:
-        return json.loads(
-            journal.execute(
-                "SELECT record FROM attempts WHERE id=?", (attempt,)
-            ).fetchone()[0]
+def slot_free(lease):
+    """Whether the subnet that a jailed attempt reserved is free."""
+    with socket.socket(socket.AF_UNIX) as reserve:
+        try:
+            reserve.bind(f"\0capsid-egress-slot-{lease['slot']}")
+        except OSError as error:
+            assert error.errno == errno.EADDRINUSE, error
+            return False
+    return True
+
+
+class Attempt:
+    """An instance whose supervisor waits at the fault point `point`."""
+
+    def __init__(self, lab, name, point, argv):
+        self.session = session = lab.session
+        self.name = name
+        self.launch = (
+            *("run", "-d", "--name", name, "--request-id", uuid.uuid4()),
+            *("--memory-mib", 128, "--writable-mib", 64, "--egress", "public"),
+            *("--entrypoint", "/bin/busybox", "hello", "--", *argv),
+        )
+        self.flag = session.pause(point)
+        with (lab.report.directory / f"client-{name}.log").open("wb") as log:
+            self.client = session.spawn(*self.launch, stdout=log, stderr=log)
+        lab.report.defer(stop, self.client)
+        reached = session.reached(self.flag, 15)
+        self.instance = session.inspect(name)
+        self.id = self.instance["attempt"]
+        self.directory = lab.root / "attempts" / self.id
+        self.status = self.record("status")
+        self.interface, self.table = node_names(self.id)
+        assert reached["attempt"] == self.id
+        assert reached["process"] == self.status["supervisor"]
+
+    def record(self, name):
+        return json.loads((self.directory / f"{name}.json").read_bytes())
+
+    def link(self):
+        """The attempt's interface on the node, or None."""
+        return links().get(self.interface)
+
+    def observed(self):
+        return self.session.inspect(self.name)["observed"]
+
+    def kill_supervisor(self):
+        assert kill(self.status["supervisor"])
+        self.flag.unlink()
+        self.session.wait(lambda: not process(self.status["supervisor"]))
+
+    def journal(self):
+        # The first of two answers may come from before a reconciliation that is
+        # under way.
+        self.session.command("ps")
+        self.session.command("ps")
+        return journal(self.session.root, self.id)
+
+    def ask_to_stop(self):
+        self.session.request(
+            "POST",
+            f"/v1/instances/{self.name}/stop",
+            {"request_id": str(uuid.uuid4())},
         )
 
+    def stopped(self):
+        self.session.wait(lambda: self.observed()["kind"] == "stopped")
 
-def lab(args):
-    original = host_namespace()
-    if not original or original == os.readlink("/proc/self/ns/net"):
-        raise RuntimeError("network fault tests require a disposable node namespace")
-    assert {
-        v["ifname"] for v in json.loads(command("ip", "-json", "link", "show"))
-    } == {"lo"}
-    confined = not jailed()
-    setup, cleanup = (
-        (CONFINED_SETUP, CONFINED_CLEANUP) if confined else (SETUP, CLEANUP)
-    )
-    cases = args.cases or setup + cleanup
-    if unknown := set(cases) - set(setup + cleanup):
-        raise RuntimeError(f"no such boundary in this mode: {sorted(unknown)}")
-    with suite(args, "capsid-ef-", cases=[], confined=confined) as report:
-        root = report.root
-        report["guest_assets"] = json.loads(args.assets.read_bytes())
-        session = CliSession(
-            args.capsid, root, report.directory, args.assets, default_egress=None
+    def remove(self):
+        self.session.command("rm", self.name)
+        self.client.wait(timeout=5)
+        assert not any(name.startswith("ce") for name in links())
+        assert not any(name.startswith("capsid_") for name in tables())
+
+
+class Lab:
+    def __init__(self, args, report):
+        require_fault_injection(args.capsid)
+        self.report = report
+        self.root = report.state()
+        self.session = CliSession(
+            args.capsid, self.root, report.directory, args.assets, default_egress=None
         )
-        report.defer(session.stop_daemon)
-        faults = root / "faults"
-        faults.mkdir(mode=0o700)
-        clients = []
-
-        @report.defer
-        def release():
-            if session.daemon is not None and session.daemon.poll() is None:
-                for instance in session.json("ps"):
-                    if instance["observed"]["kind"] != "removed":
-                        stop_request(session, instance["id"])
-            for flag in faults.iterdir():
-                if flag.is_file() and not flag.name.endswith(".reached"):
-                    flag.unlink()
-            for client in clients:
-                if client.poll() is None:
-                    client.terminate()
-                    client.wait(timeout=5)
-
+        report.defer(self.session.stop_daemon)
+        report.defer(self.session.remove_everything)
+        report.defer(self.session.release_faults)
+        assert links().keys() == {"lo"}
         command("ip", "link", "set", "lo", "up")
         command("ip", "link", "add", "wan0", "type", "dummy")
         command("ip", "addr", "add", "192.0.2.1/24", "dev", "wan0")
         command("ip", "link", "set", "wan0", "up")
         command("ip", "route", "add", "default", "dev", "wan0")
         command("sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
-        command(
-            "nft",
-            "-f",
-            "-",
-            input='table inet foreign_keep { comment "fixture sentinel"; counter witness { packets 7 bytes 777; }\n}\n',
+        self.session.start()
+        self.session.import_image(args.layout, "hello")
+
+    def crash(self, point, setup):
+        """The supervisor dies at `point`, during setup or during cleanup."""
+        session = self.session
+        name = point.replace("_", "-")
+        attempt = Attempt(self, name, point, ["sleep", "3600"] if setup else ["true"])
+        lease = attempt.record("network")
+        helper = lease.get("uplink_helper")
+        if jailed():
+            link = attempt.link()
+            if point in LINKED:
+                boot = lease["supervisor"]["boot"]
+                assert link["ifalias"] == f"capsid:{boot}:{attempt.id}", link
+            else:
+                assert link is None, link
+            assert not slot_free(lease)
+        else:
+            # The uplink starts right after the reservation.
+            assert "slot" not in lease, lease
+            assert (helper is None) == (point == "network_reserved"), lease
+        # The daemon answers while the supervisor hangs.
+        assert session.health()
+        session.command("ps")
+        before = attempt.status
+        if setup:
+            assert before["runtime"]["kind"] == "not_started"
+        else:
+            assert before["observed"] == {"kind": "stopped", "outcome": ENDED}
+
+        attempt.kill_supervisor()
+        saved = attempt.journal()
+        if setup:
+            retried = session.execute(*attempt.launch, expected=FAILURE, timeout=5)
+            assert "creation outcome is unknown" in retried.stderr, retried.stderr
+        else:
+            assert saved["observed"] == before["observed"], saved
+            session.wait(lambda: attempt.observed().get("outcome") == ENDED, 30)
+            session.command(*attempt.launch)
+        assert session.inspect(name)["attempt"] == attempt.id
+        attempt.ask_to_stop()
+        attempt.stopped()
+        attempt.remove()
+        removed = session.inspect(attempt.instance["id"])
+        assert removed["observed"]["kind"] == "removed"
+        if jailed():
+            assert slot_free(lease)
+        elif helper is not None:
+            # The uplink dies with its supervisor, or the worker collects it.
+            session.wait(lambda: not process(helper))
+        self.report.check(
+            f"a supervisor lost at {point} leaves nothing behind and starts nothing again"
         )
-        session.start()
-        session.command("image", "import", args.layout, "--name", "hello")
-        for index, point in enumerate(cases):
-            flag = faults / point
-            flag.with_suffix(".reached").unlink(missing_ok=True)
-            flag.touch(mode=0o600)
-            name, request = f"fault-{index}", str(uuid.uuid4())
-            argv = [
-                str(session.capsid),
-                "--socket",
-                str(session.socket_path),
-                "run",
-                "-d",
-                "--name",
-                name,
-                "--request-id",
-                request,
-                "--memory-mib",
-                "128",
-                "--writable-mib",
-                "64",
-                "--egress",
-                "public",
-                "--entrypoint",
-                "/bin/busybox",
-                "hello",
-                "--",
-                *(["sleep", "3600"] if point in setup else ["true"]),
-            ]
-            with (args.report_dir / f"client-{index}.log").open("wb") as log:
-                client = subprocess.Popen(argv, stdout=log, stderr=log)
-            clients.append(client)
-            reached = session.wait(
-                lambda: json.loads(flag.with_suffix(".reached").read_text()), timeout=15
-            )
-            instance = session.inspect(name)
-            directory = root / "attempts" / instance["attempt"]
-            snapshot = json.loads((directory / "status.json").read_bytes())
-            lease = json.loads((directory / "network.json").read_bytes())
-            case = {"point": point, "snapshot": snapshot, "lease": lease}
-            report["cases"].append(case)
-            helper = lease.get("uplink_helper")
-            if confined:
-                # The uplink starts right after the reservation.
-                assert "slot" not in lease, lease
-                assert (helper is None) == (point == "network_reserved"), lease
-            else:
-                interface = "ce" + instance["attempt"].replace("-", "")[:12]
-                node_link = [
-                    row
-                    for row in json.loads(command("ip", "-json", "link", "show"))
-                    if row["ifname"] == interface
-                ]
-                if point in SETUP[:4] or point in CLEANUP[1:]:
-                    assert not node_link, node_link
-                else:
-                    assert (
-                        len(node_link) == 1
-                        and node_link[0].get("ifalias")
-                        == f"capsid:{lease['host_boot_id']}:{instance['attempt']}"
-                    ), node_link
-                case["node_interface_at_boundary"] = node_link
-            assert reached["attempt"] == instance["attempt"]
-            assert reached["process"] == snapshot["supervisor"]
-            assert session.health()
-            session.command("--json", "ps")
-            if not confined:
-                with socket.socket(socket.AF_UNIX) as reserve:
-                    try:
-                        reserve.bind("\0" + f"capsid-egress-slot-{lease['slot']}")
-                        raise AssertionError(
-                            "live supervisor did not retain its subnet reservation"
-                        )
-                    except OSError as error:
-                        assert error.errno == errno.EADDRINUSE
-            if point in setup:
-                assert snapshot["runtime"]["kind"] == "not_started"
-            else:
-                assert snapshot["observed"]["kind"] == "stopped" and snapshot[
-                    "observed"
-                ]["outcome"] == {"kind": "code", "value": 0}
-            assert kill(reached["process"])
-            flag.unlink()
-            session.wait(lambda: not process(reached["process"]))
-            saved = worker_record(session, root, instance["attempt"])
-            case["worker_after_death"] = saved
-            if point in cleanup:
-                assert saved["observed"] == snapshot["observed"], saved
-                session.wait(
-                    lambda: (
-                        session.inspect(name)["observed"].get("outcome")
-                        == {"kind": "code", "value": 0}
-                    ),
-                    30,
-                )
-                session.command(*argv[3:])
-            else:
-                started = time.monotonic()
-                retry = session.execute(*argv[3:], expected=FAILURE)
-                case["retry_seconds"] = time.monotonic() - started
-                assert (
-                    case["retry_seconds"] < 2
-                    and "creation outcome is unknown" in retry.stderr
-                ), retry.stderr
-            assert session.inspect(name)["attempt"] == instance["attempt"]
-            stop_request(session, name)
-            session.wait(
-                lambda: session.inspect(name)["observed"]["kind"] == "stopped",
-                timeout=4,
-            )
-            session.command("rm", name)
-            client.wait(timeout=5)
-            case["after"] = session.inspect(instance["id"])
-            assert case["after"]["observed"]["kind"] == "removed"
-            if confined:
-                # The uplink dies with its supervisor, or the worker collects it.
-                if helper is not None:
-                    session.wait(lambda: not process(helper))
-            else:
-                with socket.socket(socket.AF_UNIX) as reserve:
-                    reserve.bind("\0" + f"capsid-egress-slot-{lease['slot']}")
-            assert not any(
-                v["ifname"].startswith("ce")
-                for v in json.loads(command("ip", "-json", "link", "show"))
-            )
-            tables = json.loads(command("nft", "-json", "list", "tables"))
-            assert not any(
-                v.get("table", {}).get("name", "").startswith("capsid_")
-                for v in tables["nftables"]
-            )
-            report.check(point + "_crash_recovers_without_replay_or_resource_leak")
-        if not args.boundaries_only:
-            # A confined attempt owns nothing on the node that a foreign interface
-            # or table could take the place of.
-            actions = (
-                ("cancel",)
-                if confined
-                else ("cancel", "foreign_interface", "foreign_table")
-            )
-            for action in actions:
-                point = "network_dns_ready"
-                flag = faults / point
-                flag.with_suffix(".reached").unlink(missing_ok=True)
-                flag.touch(mode=0o600)
-                name = action.replace("_", "-")
-                argv = [
-                    str(session.capsid),
-                    "--socket",
-                    str(session.socket_path),
-                    "run",
-                    "-d",
-                    "--name",
-                    name,
-                    "--memory-mib",
-                    "128",
-                    "--writable-mib",
-                    "64",
-                    "--egress",
-                    "public",
-                    "--entrypoint",
-                    "/bin/busybox",
-                    "hello",
-                    "--",
-                    "sleep",
-                    "3600",
-                ]
-                with (args.report_dir / f"{action}.log").open("wb") as log:
-                    client = subprocess.Popen(argv, stdout=log, stderr=log)
-                clients.append(client)
-                reached = session.wait(
-                    lambda: json.loads(flag.with_suffix(".reached").read_text()),
-                    timeout=15,
-                )
-                instance = session.inspect(name)
-                directory = root / "attempts" / instance["attempt"]
-                snapshot = json.loads((directory / "status.json").read_bytes())
-                assert snapshot["runtime"]["kind"] == "not_started"
-                interface = "ce" + instance["attempt"].replace("-", "")[:12]
-                table = "capsid_" + instance["attempt"].replace("-", "")
-                case = {"action": action, "snapshot": snapshot}
-                report["cases"].append(case)
-                if action == "cancel":
-                    stop_request(session, name)
-                    session.wait(lambda: (directory / "stop.json").exists())
-                    flag.unlink()
-                    session.wait(
-                        lambda: session.inspect(name)["observed"]["kind"] == "stopped"
-                    )
-                    assert not (directory / "vm/api.sock").exists(), (
-                        "a canceled network setup spawned Firecracker"
-                    )
-                    case["final_snapshot"] = json.loads(
-                        (directory / "status.json").read_bytes()
-                    )
-                    assert case["final_snapshot"]["runtime"] == {
-                        "kind": "exited",
-                        "code": None,
-                    }
-                    assert case["final_snapshot"]["observed"] == {
-                        "kind": "stopped",
-                        "outcome": None,
-                    }
-                else:
-                    assert kill(reached["process"])
-                    flag.unlink()
-                    session.wait(lambda: not process(reached["process"]))
-                    session.wait(
-                        lambda: all(
-                            v["ifname"] != interface
-                            for v in json.loads(command("ip", "-json", "link", "show"))
-                        )
-                    )
-                    if action == "foreign_interface":
-                        command("ip", "link", "add", interface, "type", "dummy")
-                        command(
-                            "ip",
-                            "link",
-                            "set",
-                            interface,
-                            "alias",
-                            "fixture foreign interface",
-                        )
-                        before = json.loads(
-                            command("ip", "-json", "link", "show", interface)
-                        )
-                    else:
-                        command("nft", "delete", "table", "inet", table)
-                        command(
-                            "nft",
-                            "-f",
-                            "-",
-                            input=f'table inet {table} {{ comment "fixture foreign table"; counter witness {{ packets 8 bytes 888; }}\n}}\n',
-                        )
-                        before = json.loads(
-                            command("nft", "-json", "list", "table", "inet", table)
-                        )
-                    stop_request(session, name)
-                    saved = worker_record(session, root, instance["attempt"])
-                    assert saved["cleanup"] == "pending"
-                    assert session.inspect(name)["observed"]["kind"] == "unknown"
-                    if action == "foreign_interface":
-                        assert (
-                            json.loads(
-                                command("ip", "-json", "link", "show", interface)
-                            )
-                            == before
-                        )
-                        command("ip", "link", "set", interface, "name", "foreign0")
-                    else:
-                        assert (
-                            json.loads(
-                                command("nft", "-json", "list", "table", "inet", table)
-                            )
-                            == before
-                        )
-                        command("nft", "delete", "table", "inet", table)
-                    case["foreign_unchanged_while_blocked"] = before
-                    session.wait(
-                        lambda: session.inspect(name)["observed"]["kind"] == "stopped"
-                    )
-                session.command("rm", name)
-                client.wait(timeout=5)
-                assert not any(
-                    v["ifname"].startswith("ce")
-                    for v in json.loads(command("ip", "-json", "link", "show"))
-                )
-                report.check(action + "_preserves_ownership_and_converges")
-            if not confined:
-                foreign = json.loads(command("ip", "-json", "link", "show", "foreign0"))
-                assert foreign[0]["ifalias"] == "fixture foreign interface"
-        sentinel = json.loads(
-            command("nft", "-json", "list", "table", "inet", "foreign_keep")
+
+    def cancel(self):
+        attempt = Attempt(self, "cancel", "network_dns_ready", ["sleep", "3600"])
+        attempt.ask_to_stop()
+        self.session.wait((attempt.directory / "stop.json").exists)
+        attempt.flag.unlink()
+        attempt.stopped()
+        assert not (attempt.directory / "vm/api.sock").exists()
+        final = attempt.record("status")
+        assert final["runtime"] == {"kind": "exited", "code": None}, final
+        assert final["observed"] == {"kind": "stopped", "outcome": None}, final
+        attempt.remove()
+        self.report.check("a stop during the network's setup starts no VM")
+
+    def replaced(self, kind):
+        """Something of the suite takes the name of the attempt's interface or
+        table, and blocks the cleanup until it goes."""
+        attempt = Attempt(self, kind, "network_dns_ready", ["sleep", "3600"])
+        attempt.kill_supervisor()
+        self.session.wait(lambda: attempt.link() is None)
+        if kind == "interface":
+            command("ip", "link", "add", attempt.interface, "type", "dummy")
+            command("ip", "link", "set", attempt.interface, "alias", "of the suite")
+        else:
+            command("nft", "delete", "table", "inet", attempt.table)
+            add_table(attempt.table, "packets 8 bytes 888;")
+
+        def foreign():
+            return attempt.link() if kind == "interface" else table(attempt.table)
+
+        before = foreign()
+        attempt.ask_to_stop()
+        assert attempt.journal()["cleanup"] == "pending"
+        assert attempt.observed()["kind"] == "unknown"
+        assert foreign() == before
+        if kind == "interface":
+            command("ip", "link", "set", attempt.interface, "name", "foreign0")
+        else:
+            command("nft", "delete", "table", "inet", attempt.table)
+        attempt.stopped()
+        attempt.remove()
+        self.report.check(
+            f"the cleanup leaves a foreign {kind} alone and waits until it goes"
         )
-        counter = [v["counter"] for v in sentinel["nftables"] if "counter" in v][0]
-        assert counter["packets"] == 7 and counter["bytes"] == 777
-        report.check("unrelated_host_rules_and_counters_are_unchanged")
-        print(f"PASS: {len(report.checks)} network crash recovery checks")
-        report.succeed()
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    parser.add_argument(
-        "--cases",
-        nargs="+",
-        choices=sorted(set(SETUP + CLEANUP + CONFINED_SETUP)),
-        help="the boundaries to cross; every one of the daemon's mode by default",
-    )
-    parser.add_argument("--boundaries-only", action="store_true")
-    parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
-    args = parser.parse_args()
-    args.report_dir = args.report_dir.resolve()
-    if not args.inside:
-        argv, env = namespaced(
-            __file__,
-            [
-                "--inside",
-                "--capsid",
-                args.capsid.resolve(),
-                "--assets",
-                args.assets.resolve(),
-                "--layout",
-                args.layout.resolve(),
-                "--report-dir",
-                args.report_dir,
-                *(["--boundaries-only"] if args.boundaries_only else []),
-                *(["--cases", *args.cases] if args.cases else []),
-            ],
-            map_root=not jailed(),
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
+    reenter_namespace()
+    with suite(args, jailed=jailed()) as report:
+        lab = Lab(args, report)
+        add_table("foreign_keep", "packets 7 bytes 777;")
+        kept = table("foreign_keep")
+        for point in SETUP if jailed() else CONFINED_SETUP:
+            lab.crash(point, setup=True)
+        for point in CLEANUP if jailed() else CONFINED_CLEANUP:
+            lab.crash(point, setup=False)
+        lab.cancel()
+        # A confined attempt owns nothing on the node that a foreign interface
+        # or table could take the place of.
+        if jailed():
+            lab.replaced("interface")
+            lab.replaced("table")
+        report.check(
+            "other rules and counters of the host stay as they were",
+            table("foreign_keep") == kept,
         )
-        return subprocess.run(argv, env=env).returncode
-    return lab(args)
+        report.succeed()
 
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except (Exception, KeyboardInterrupt):
-        traceback.print_exc()
-        raise SystemExit(1) from None
+    main()

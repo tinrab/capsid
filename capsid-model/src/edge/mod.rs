@@ -29,9 +29,9 @@ use crate::{
 };
 
 // Across every project.
-pub const MAX_ROUTES: u64 = 4096;
+pub(crate) const MAX_ROUTES: u64 = 4096;
 
-pub const MAX_API_KEYS: u64 = 16_384;
+pub(crate) const MAX_API_KEYS: u64 = 16_384;
 
 // Sets a key apart from an API token and from an identity token.
 pub const KEY_PREFIX: &str = "csk_";
@@ -302,9 +302,7 @@ fn validate_path(path: &str) -> Result<()> {
 }
 
 // The host names that a project may give to its routes.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Hosts {
     #[default]
     None,
@@ -314,6 +312,8 @@ pub enum Hosts {
     // This domain and the names below it.
     Below(String),
 }
+
+capsid_core::text_serde!(Hosts);
 
 impl Hosts {
     // What both allow. A level can take a domain below its parent's, and no
@@ -347,12 +347,6 @@ impl fmt::Display for Hosts {
     }
 }
 
-impl From<Hosts> for String {
-    fn from(hosts: Hosts) -> Self {
-        hosts.to_string()
-    }
-}
-
 impl FromStr for Hosts {
     type Err = Error;
 
@@ -365,14 +359,6 @@ impl FromStr for Hosts {
                 Ok(Self::Below(domain.to_owned()))
             }
         }
-    }
-}
-
-impl TryFrom<String> for Hosts {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
     }
 }
 
@@ -420,7 +406,7 @@ pub struct Route {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct PutRoute {
+pub struct PutRouteRequest {
     pub spec: RouteSpec,
 }
 
@@ -441,6 +427,7 @@ pub struct ApiKey {
     pub created_at: UnixMillis,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `#[serde(flatten)]` embeds it in the types of an API key
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct KeyGrant {
@@ -458,7 +445,7 @@ pub struct KeyGrant {
 
 impl KeyGrant {
     pub fn usable(&self, now: UnixMillis) -> bool {
-        self.expires_at.is_none_or(|expires| expires > now)
+        self.expires_at.is_none_or(|expires| now < expires)
     }
 
     pub fn opens(&self, route: &Name) -> bool {
@@ -487,8 +474,8 @@ impl Validate for KeyGrant {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct CreateKey {
-    pub request: RequestId,
+pub struct CreateKeyRequest {
+    pub request_id: RequestId,
 
     pub name: Name,
 

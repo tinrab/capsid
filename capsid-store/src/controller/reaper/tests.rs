@@ -1,7 +1,7 @@
 use capsid_core::testing::Result;
 use capsid_database::records;
 use capsid_model::{
-    Instance, ObservedState, OperationKind, ProjectId, RequestId, Valid, ledger::Spec,
+    EgressId, Instance, ObservedState, OperationKind, ProjectId, RequestId, Valid, ledger::Spec,
 };
 
 use super::*;
@@ -21,10 +21,21 @@ fn removed(store: &mut ControllerStore, name: &str) -> Result<(Instance, Request
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     let request = RequestId::new();
-    store.request_operation(instance.id, request, OperationKind::Remove)?;
-    store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
+    store.request_operation(
+        instance.id,
+        request,
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
+    store.observe_instance(
+        instance.id,
+        instance.attempt,
+        ObservedState::Removed,
+        UnixMillis::now(),
+    )?;
     Ok((store.find_instance(instance.id)?, request))
 }
 
@@ -33,7 +44,7 @@ fn test_a_removed_instance_stays_a_day_then_goes_with_its_operations() -> Result
     let mut store = testing::store()?;
     let (instance, request) = removed(&mut store, "app")?;
     let operation = store.find_operation(instance.operation)?;
-    assert_eq!(operation.request, request);
+    assert_eq!(operation.request_id, request);
     assert_eq!(store.reap_removed(at(0))?, 0);
     assert_eq!(store.reap_removed(at(REMOVED_RETENTION_MS - 1))?, 0);
     assert_eq!(store.find_instance(instance.id)?.id, instance.id);
@@ -55,11 +66,17 @@ fn test_a_live_instance_keeps_its_latest_operation() -> Result {
     let instance = store
         .create_instance(new_instance(RequestId::new(), testing::spec("app")))?
         .instance;
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     let current = store.find_instance(instance.id)?.operation;
     store.reap_removed(at(0))?;
@@ -77,8 +94,8 @@ fn test_a_removed_ledger_is_deleted_after_a_day() -> Result {
         spread: None,
         keep_snapshots: None,
     };
-    let ledger = store.create_ledger(RequestId::new(), Valid::create(spec)?)?;
-    store.remove_ledger(ledger.id, RequestId::new())?;
+    let ledger = store.create_ledger(RequestId::new(), Valid::create(spec)?, at(0))?;
+    store.remove_ledger(ledger.id, RequestId::new(), at(0))?;
     let rows = |store: &ControllerStore| {
         records::count(
             &store.connection,
@@ -189,5 +206,54 @@ fn test_a_removed_job_group_member_leaves_its_live_group_after_a_day() -> Result
     assert_eq!(count(&store, "SELECT COUNT(*) FROM job_group_members")?, 0);
     assert_eq!(count(&store, "SELECT COUNT(*) FROM workloads")?, 0);
     assert_eq!(count(&store, "SELECT COUNT(*) FROM job_groups")?, 1);
+    Ok(())
+}
+
+#[test]
+fn test_a_removed_network_entry_stays_while_a_pool_or_a_policy_names_it() -> Result {
+    let mut store = testing::store()?;
+    let [policy, route, idle] = [(); 3].map(|()| EgressId::new().to_string());
+    let tx = store.connection.write()?;
+    for id in [&policy, &route, &idle] {
+        tx.execute(
+            "INSERT INTO egress_catalog (id, project, name, revision) VALUES (?1, ?2, NULL, 1)",
+            params![id, ProjectId::DEFAULT],
+        )?;
+    }
+
+    tx.execute(
+        "INSERT INTO egress_revisions (id, revision, record) VALUES (?1, 1, json_object(
+            'definition', json_object('spec', json_object(
+                'brokers', json_object('api', json_object('id', ?2, 'revision', 1))))))",
+        [&policy, &route],
+    )?;
+    tx.execute(
+        "INSERT INTO sandbox_pools (id, name, record, project) VALUES ('p', 'agents', json_object(
+            'spec', json_object(
+                'egress', json_object('restricted', json_object('id', ?1, 'revision', 1)))), ?2)",
+        params![policy, ProjectId::DEFAULT],
+    )?;
+    tx.commit()?;
+    let kept = |store: &ControllerStore| -> Result<Vec<String>> {
+        Ok(records::values(
+            &store.connection,
+            "SELECT id FROM egress_catalog ORDER BY id",
+            [],
+        )?)
+    };
+
+    store.reap_removed(at(0))?;
+    store.reap_removed(at(REMOVED_RETENTION_MS))?;
+    let mut named = [policy, route];
+    named.sort();
+    assert_eq!(kept(&store)?, named);
+
+    let tx = store.connection.write()?;
+    tx.execute("DELETE FROM sandbox_pools", [])?;
+    tx.commit()?;
+    // The route goes once no policy names it any more.
+    store.reap_removed(at(REMOVED_RETENTION_MS))?;
+    store.reap_removed(at(REMOVED_RETENTION_MS))?;
+    assert_eq!(kept(&store)?, [] as [String; 0]);
     Ok(())
 }

@@ -5,10 +5,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use capsid_core::{
-    Categorized, Category, ErrorReport, Failure, find, io_category, range::OutOfRange,
-    thread::Panicked,
-};
+use capsid_core::{Categorized, Category, ErrorReport, Failure, find, io_category};
 use capsid_database::StoreError;
 use capsid_model::{
     PendingReason,
@@ -56,7 +53,7 @@ pub enum Error {
     Image(#[from] ImageError),
 
     #[error(transparent)]
-    Registry(#[from] capsid_registry::Error),
+    Registry(capsid_registry::Error),
 
     #[error(transparent)]
     Protocol(#[from] capsid_protocol::Error),
@@ -65,13 +62,13 @@ pub enum Error {
     Digest(#[from] DigestError),
 
     #[error(transparent)]
-    Files(#[from] capsid_file::Error),
+    Files(capsid_file::Error),
 
     #[error(transparent)]
     Raft(#[from] capsid_raft::Error),
 
     #[error(transparent)]
-    Peer(#[from] capsid_p2p::Error),
+    Peer(capsid_p2p::Error),
 
     #[error(transparent)]
     Client(capsid_client::Error),
@@ -98,54 +95,9 @@ pub enum Error {
     Nix(capsid_nix::Error),
 }
 
-impl From<capsid_nix::Error> for Error {
-    fn from(error: capsid_nix::Error) -> Self {
-        match error {
-            capsid_nix::Error::Io(error) => Self::Io(error),
-            error @ capsid_nix::Error::Failure(_) => Self::Nix(error),
-        }
-    }
-}
-
-impl From<capsid_identity::Error> for Error {
-    fn from(error: capsid_identity::Error) -> Self {
-        match error {
-            capsid_identity::Error::Io(error) => Self::Io(error),
-            error => Self::Identity(error),
-        }
-    }
-}
-
-impl From<capsid_runtime::Error> for Error {
-    fn from(error: capsid_runtime::Error) -> Self {
-        match error {
-            capsid_runtime::Error::Io(error) => Self::Io(error),
-            error => Self::Runtime(error),
-        }
-    }
-}
-
 impl From<ArtifactError> for Error {
     fn from(error: ArtifactError) -> Self {
         Self::Image(error.into())
-    }
-}
-
-impl From<capsid_egress::Error> for Error {
-    fn from(error: capsid_egress::Error) -> Self {
-        match error {
-            capsid_egress::Error::Io(error) => Self::Io(error),
-            error => Self::Egress(error),
-        }
-    }
-}
-
-impl From<capsid_client::Error> for Error {
-    fn from(error: capsid_client::Error) -> Self {
-        match error {
-            capsid_client::Error::Io(error) => Self::Io(error),
-            error => Self::Client(error),
-        }
     }
 }
 
@@ -157,15 +109,6 @@ impl From<Error> for capsid_egress::Error {
             Error::Io(error) => Self::Io(error),
             Error::Egress(error) => error,
             error => Self::Failure(Failure::wrap(error)),
-        }
-    }
-}
-
-impl From<capsid_host::Error> for Error {
-    fn from(error: capsid_host::Error) -> Self {
-        match error {
-            capsid_host::Error::Io(error) => Self::Io(error),
-            error => Self::Host(error),
         }
     }
 }
@@ -193,14 +136,6 @@ impl Error {
 
     pub fn not_leader(leader: Option<String>) -> Self {
         Self::NotLeader { leader }
-    }
-
-    pub fn into_io(self) -> io::Error {
-        match self {
-            Self::Io(error) => error,
-            Self::Failure(failure) => failure.into_io(),
-            error => Failure::wrap(error).into_io(),
-        }
     }
 
     // Why the work this error holds back waits, with the workers that refused
@@ -430,22 +365,18 @@ impl Serialize for Error {
     }
 }
 
-impl From<capsid_core::UnknownName> for Error {
-    fn from(error: capsid_core::UnknownName) -> Self {
-        Self::Model(error.into())
-    }
-}
+capsid_core::wrapped_errors!(Error {
+    Registry(capsid_registry),
+    Files(capsid_file),
+    Peer(capsid_p2p),
+    Client(capsid_client),
+    Host(capsid_host),
+    Egress(capsid_egress),
+    Runtime(capsid_runtime),
+    Identity(capsid_identity),
+    Nix(capsid_nix),
+});
 
-impl From<Panicked> for Error {
-    fn from(error: Panicked) -> Self {
-        Self::internal(error.to_string())
-    }
-}
-
-impl From<OutOfRange> for Error {
-    fn from(error: OutOfRange) -> Self {
-        Self::invalid(error.to_string())
-    }
-}
+capsid_core::failure_conversions!(Error);
 
 capsid_core::errno_conversion!(Error);

@@ -3,9 +3,9 @@ use std::{io::Write, process::ExitCode};
 use capsid_client::Client;
 use capsid_error::Result;
 use capsid_model::{
-    Validate as _,
+    SecretName, Validate as _,
     api::route,
-    logs::{SetSink, Sink, SinkStatus},
+    logs::{SetSinkRequest, Sink, SinkStatus},
 };
 use clap::Subcommand;
 
@@ -14,41 +14,46 @@ use crate::{cli::parse, output::Output};
 #[derive(Subcommand)]
 pub(crate) enum Command {
     #[command(
-        about = "Sends the logs of the project, and of those below that have no sink, to an address"
+        about = "Send the logs of the project, and of those below that have no sink, to an address"
     )]
-    Set {
-        #[arg(help = "Takes OTLP over HTTP with JSON, such as https://otel.example/v1/logs")]
+    Put {
+        #[arg(
+            help = "An address that takes OTLP over HTTP with JSON, such as https://otel.example/v1/logs"
+        )]
         url: String,
 
         #[arg(
             long = "header",
             value_name = "NAME=SECRET",
-            value_parser = parse::label,
             help = "A header whose value is a secret of the project; repeat for several"
         )]
-        headers: Vec<(String, String)>,
+        headers: Vec<String>,
     },
 
-    Show,
+    #[command(about = "Show the project's sink")]
+    Inspect,
 
+    #[command(about = "Remove the project's sink")]
     Rm,
 }
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     let status: SinkStatus = match command {
-        Command::Set { url, headers } => {
+        Command::Put { url, headers } => {
             let sink = Sink {
                 url,
-                headers: headers.into_iter().collect(),
+                headers: parse::pairs("--header", "NAME=SECRET", headers, |secret| {
+                    Ok(SecretName::create(secret)?)
+                })?,
             };
             sink.validate()?;
-            let request = SetSink { sink: Some(sink) };
+            let request = SetSinkRequest { sink: Some(sink) };
             client.post(route::LOG_SINK, &request).await?
         }
-        Command::Show => client.get(route::LOG_SINK).await?,
+        Command::Inspect => client.get(route::LOG_SINK).await?,
         Command::Rm => {
             client
-                .post(route::LOG_SINK, &SetSink { sink: None })
+                .post(route::LOG_SINK, &SetSinkRequest { sink: None })
                 .await?
         }
     };

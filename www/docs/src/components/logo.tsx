@@ -1,7 +1,7 @@
 import logoTextDark from '@assets/logo-text-dark.svg?url';
 import logoTextLight from '@assets/logo-text-light.svg?url';
+import { cn } from 'cn';
 
-import { cn } from '@/lib/cn';
 import { appName } from '@/lib/shared';
 
 // The logo with its name, dark on the light theme and white on the dark one.

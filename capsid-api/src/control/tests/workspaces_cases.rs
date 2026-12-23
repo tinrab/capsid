@@ -71,7 +71,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             workspaces::Remove {
                 target: files(),
-                request_id: RequestId::new(),
+                request: idempotent(),
             },
             &mut world.core,
         ),

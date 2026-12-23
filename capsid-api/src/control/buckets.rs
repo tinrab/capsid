@@ -1,10 +1,10 @@
 use capsid_controller::{Context, Request};
-use capsid_error::Result;
+use capsid_error::{Error, Result};
 use capsid_model::{
-    NodeId, RequestId,
+    NodeId, ProjectId, RequestId, Valid,
     bucket::{
-        Bucket, Conditions, CopyObject, CreateRequest, Inspection, ListQuery, Listing, Object,
-        Write,
+        Bucket, Conditions, CopyRequest, CreateRequest, HOLDERS, Inspection, ListQuery, Listing,
+        Object, PutRequest,
     },
     kind::Owned,
 };
@@ -46,11 +46,11 @@ impl Request for List {
     }
 }
 
-pub(crate) struct Inspect {
+pub(crate) struct Get {
     pub target: String,
 }
 
-impl Request for Inspect {
+impl Request for Get {
     type Reply = Inspection;
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
@@ -60,21 +60,20 @@ impl Request for Inspect {
 
 pub(crate) struct Remove {
     pub target: String,
-
-    pub request_id: RequestId,
 }
 
 impl Request for Remove {
     type Reply = Bucket;
 
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
-    }
-
     fn run(self, context: Context<'_>) -> Result<Bucket> {
-        Ok(context.store.remove_bucket(&self.target, self.request_id)?)
+        Ok(context.store.remove_bucket(&self.target)?)
     }
 }
+
+// The workers that a write asks for its bytes. A worker that joins between
+// the upload and the write takes the place of another, which may be the one
+// that has them, so those next in line are asked too.
+const RANKED: usize = 2 * HOLDERS;
 
 // Whether the project may write an object of these bytes, before they are
 // sent, and the workers to send them to.
@@ -86,28 +85,38 @@ pub(crate) struct Admit {
     pub bytes: u64,
 }
 
-impl Request for Admit {
-    type Reply = (Bucket, Vec<NodeId>);
+// Where the blob of an object goes, once the quota allows it.
+pub(crate) struct Admitted {
+    pub project: ProjectId,
 
-    fn run(self, context: Context<'_>) -> Result<(Bucket, Vec<NodeId>)> {
+    // The workers that are to hold it, then those next in line.
+    pub ranked: Vec<NodeId>,
+}
+
+impl Request for Admit {
+    type Reply = Admitted;
+
+    fn run(self, context: Context<'_>) -> Result<Admitted> {
         let (bucket, _) = context.store.admit_bucket_object(
             &self.target,
             Some(&self.digest),
             Some(self.bytes),
         )?;
-        let holders = context
-            .store
-            .blob_holders(bucket.project, Some(&self.digest), None)?;
-        Ok((bucket, holders))
+        let ranked =
+            context
+                .store
+                .blob_holders(bucket.project, Some(&self.digest), None, RANKED)?;
+        Ok(Admitted {
+            project: bucket.project,
+            ranked,
+        })
     }
 }
 
 pub(crate) struct Put {
     pub target: String,
 
-    pub request_id: Option<RequestId>,
-
-    pub write: Write,
+    pub request: PutRequest,
 
     pub holders: Vec<NodeId>,
 }
@@ -115,12 +124,17 @@ pub(crate) struct Put {
 impl Request for Put {
     type Reply = Object;
 
+    fn request_id(&self) -> Option<RequestId> {
+        self.request.request_id
+    }
+
     fn run(self, context: Context<'_>) -> Result<Object> {
+        let PutRequest { request_id, write } = self.request;
         Ok(context.store.put_object(
             &self.target,
-            &self.write,
+            Valid::create(write)?,
             &self.holders,
-            self.request_id,
+            request_id,
             context.wall,
         )?)
     }
@@ -129,37 +143,52 @@ impl Request for Put {
 pub(crate) struct Duplicate {
     pub target: String,
 
-    pub request_id: Option<RequestId>,
-
-    pub copy: CopyObject,
+    pub request: CopyRequest,
 }
 
 impl Request for Duplicate {
     type Reply = Object;
 
+    fn request_id(&self) -> Option<RequestId> {
+        self.request.request_id
+    }
+
     fn run(self, context: Context<'_>) -> Result<Object> {
+        let CopyRequest { request_id, copy } = self.request;
+        let copy = Valid::create(copy)?;
         Ok(context
             .store
-            .copy_object(&self.target, &self.copy, self.request_id, context.wall)?)
+            .copy_object(&self.target, copy, request_id, context.wall)?)
     }
 }
 
-// The object with its bucket, whose project holds the blob.
 pub(crate) struct Head {
     pub target: String,
 
     pub key: String,
 }
 
-impl Request for Head {
-    // With the workers that hold the object's blob.
-    type Reply = (Bucket, Object, Vec<NodeId>);
+// An object, with the project and the workers that hold its blob.
+pub(crate) struct Located {
+    pub project: ProjectId,
 
-    fn run(self, context: Context<'_>) -> Result<(Bucket, Object, Vec<NodeId>)> {
+    pub object: Object,
+
+    pub holders: Vec<NodeId>,
+}
+
+impl Request for Head {
+    type Reply = Located;
+
+    fn run(self, context: Context<'_>) -> Result<Located> {
         let bucket = context.store.find_bucket(&self.target)?;
         let object = context.store.find_object(bucket.id, &self.key)?;
-        let sources = context.store.blob_sources(bucket.project, &object.digest)?;
-        Ok((bucket, object, sources))
+        let holders = context.store.blob_sources(bucket.project, &object.digest)?;
+        Ok(Located {
+            project: bucket.project,
+            object,
+            holders,
+        })
     }
 }
 
@@ -172,12 +201,13 @@ pub(crate) struct Delete {
 }
 
 impl Request for Delete {
-    type Reply = Option<Object>;
+    type Reply = Object;
 
-    fn run(self, context: Context<'_>) -> Result<Option<Object>> {
-        Ok(context
+    fn run(self, context: Context<'_>) -> Result<Object> {
+        context
             .store
-            .delete_object(&self.target, &self.key, &self.conditions)?)
+            .delete_object(&self.target, &self.key, &self.conditions)?
+            .ok_or_else(|| Error::not_found(format!("object {} not found", self.key)))
     }
 }
 
@@ -191,6 +221,7 @@ impl Request for ListObjects {
     type Reply = Listing;
 
     fn run(self, context: Context<'_>) -> Result<Listing> {
-        Ok(context.store.list_objects(&self.target, &self.query)?)
+        let query = Valid::create(self.query)?;
+        Ok(context.store.list_objects(&self.target, &query)?)
     }
 }

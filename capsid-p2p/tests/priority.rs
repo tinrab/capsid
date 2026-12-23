@@ -726,9 +726,7 @@ async fn test_local_shutdown_reports_replaced_socket_without_deleting_its_replac
     let cancellation = CancellationToken::new();
     cancellation.cancel();
     let result = server.run(cancellation).await;
-    assert!(
-        matches!(result, Err(Error::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists)
-    );
+    assert!(matches!(result, Err(Error::SocketReplaced)));
     assert!(!directory.join("peer.sock").exists());
     assert_eq!(
         fs::read(directory.join("control.sock"))?,

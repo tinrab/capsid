@@ -19,27 +19,19 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             images::Share {
                 caller: world.caller.clone(),
-                name: "local".into(),
-                share: project::Share::Subtree,
+                request: ShareRequest {
+                    name: "local".into(),
+                    share: project::Share::Subtree,
+                },
             },
             &mut world.core,
         ),
     );
     cases.hidden(
-        &[route::IMAGE_ARCHIVE],
+        &[route::IMAGE_ARCHIVE, route::IMAGE_PUSHES],
         dispatch(
             images::Archive {
                 name: "local".into(),
-            },
-            &mut world.core,
-        ),
-    );
-    cases.hidden(
-        &[route::IMAGE_PUSHES],
-        dispatch(
-            images::Push {
-                name: "local".into(),
-                reference: "registry.example/team/app:1".parse()?,
             },
             &mut world.core,
         ),
@@ -76,10 +68,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::IMAGE_PULLS],
         dispatch(
             images::Pull {
-                request: PullRequest {
-                    project: Some(world.b.id),
-                    ..world.pull.clone()
-                },
+                request: world.pull.clone(),
             },
             &mut world.core,
         ),

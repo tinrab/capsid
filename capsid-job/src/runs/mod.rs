@@ -8,6 +8,7 @@ use capsid_model::{
     api::Creation,
     placement::Blocked,
     run::{RunIntent, RunResponse, RunSource, RunStage, State},
+    time::UnixMillis,
 };
 use capsid_preparation::acquisition::{self, Progress, Selection};
 use capsid_protocol::reason;
@@ -24,14 +25,18 @@ pub fn status(store: &ControllerStore, request: RequestId) -> Result<RunResponse
     Ok(RunResponse::Pending(Box::new(intent)))
 }
 
-pub fn cancel(store: &mut ControllerStore, request: RequestId) -> Result<RunIntent> {
+pub fn cancel(
+    store: &mut ControllerStore,
+    request: RequestId,
+    now: UnixMillis,
+) -> Result<RunIntent> {
     if let Some(creation) = store.get_creation(request)? {
         return Err(Error::conflict(format!(
             "run request already created instance {}; use stop on that instance",
             creation.instance.id
         )));
     }
-    Ok(store.cancel_run(request)?)
+    Ok(store.cancel_run(request, now)?)
 }
 
 enum Attempt {
@@ -56,7 +61,7 @@ fn try_create(
         )));
     }
 
-    match context.create_instance(NewInstance::new(request, spec).run(input)) {
+    match context.create_instance(NewInstance::new(request, spec, context.wall).run(input)) {
         Ok(creation) => Ok(Attempt::Created(Box::new(creation))),
         Err(error) if error.is_busy() && context.store.get_creation(request)?.is_none() => {
             Ok(Attempt::Waiting(error.blocked()))
@@ -91,9 +96,12 @@ pub fn start(context: &mut Context<'_>, request: RequestId, run: RunSpec) -> Res
     let (image, preparation) = match selection {
         Selection::Ready { preparation, image } => (image, preparation),
         Selection::Pending(source) => {
-            return Ok(RunResponse::Pending(Box::new(
-                context.store.begin_run(request, run, source)?,
-            )));
+            return Ok(RunResponse::Pending(Box::new(context.store.begin_run(
+                request,
+                run,
+                source,
+                context.wall,
+            )?)));
         }
     };
     let mut spec = run.resolve(&image)?;
@@ -107,10 +115,15 @@ pub fn start(context: &mut Context<'_>, request: RequestId, run: RunSpec) -> Res
         Attempt::Waiting(blocked) => blocked,
     };
 
-    context
+    context.store.begin_run(
+        request,
+        run,
+        RunSource::Preparation { preparation },
+        context.wall,
+    )?;
+    let intent = context
         .store
-        .begin_run(request, run, RunSource::Preparation { preparation })?;
-    let intent = context.store.advance_run(request, waiting(blocked))?;
+        .advance_run(request, waiting(blocked), context.wall)?;
     Ok(RunResponse::Pending(Box::new(intent)))
 }
 
@@ -162,13 +175,15 @@ pub fn poll(context: &mut Context<'_>, room: bool) -> Result<()> {
             continue;
         }
 
-        if context.store.workload_launch(intent.request_id)? {
+        if context.store.is_workload_launch(intent.request_id)? {
             continue;
         }
         match advance(context, &intent) {
             Ok(Some(state)) => {
                 if intent.state != state {
-                    context.store.advance_run(intent.request_id, state)?;
+                    context
+                        .store
+                        .advance_run(intent.request_id, state, context.wall)?;
                 }
             }
             Ok(None) => {}
@@ -181,7 +196,9 @@ pub fn poll(context: &mut Context<'_>, room: bool) -> Result<()> {
                     blocked: Some(error.blocked()),
                 };
                 if intent.state != waiting {
-                    context.store.advance_run(intent.request_id, waiting)?;
+                    context
+                        .store
+                        .advance_run(intent.request_id, waiting, context.wall)?;
                 }
             }
             Err(error) => {
@@ -190,6 +207,7 @@ pub fn poll(context: &mut Context<'_>, room: bool) -> Result<()> {
                     State::Failed {
                         reason: reason::of(&error),
                     },
+                    context.wall,
                 )?;
             }
         }

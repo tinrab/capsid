@@ -8,6 +8,8 @@ use std::{
 use capsid_model::edge::addresses::{Bgp, BgpPassword, BgpSession, Community, Peer};
 use ipnet::IpNet;
 
+use crate::host::name_part;
+
 // What BIRD says of a session that is up.
 pub(crate) const ESTABLISHED: &str = "Established";
 
@@ -15,24 +17,33 @@ pub(crate) const ESTABLISHED: &str = "Established";
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Session {
     local: IpAddr,
+
     settings: Settings,
+
     prefixes: BTreeMap<IpNet, BTreeSet<Community>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Settings {
     asn: NonZeroU32,
+
     peer_asn: NonZeroU32,
+
     multihop: Option<u8>,
+
     hold_seconds: u16,
+
     bfd: bool,
+
     password: Option<BgpPassword>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Config {
     router_id: Ipv4Addr,
+
     sessions: BTreeMap<IpAddr, Session>,
+
     // The prefixes that the edge serves now.
     routes: BTreeSet<IpNet>,
 }
@@ -93,31 +104,34 @@ impl Config {
 }
 
 impl fmt::Display for Config {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(out, "log stderr {{ warning, error, auth, fatal, bug }};")?;
-        writeln!(out, "router id {};", self.router_id)?;
-        writeln!(out, "protocol device {{}}")?;
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(
+            formatter,
+            "log stderr {{ warning, error, auth, fatal, bug }};"
+        )?;
+        writeln!(formatter, "router id {};", self.router_id)?;
+        writeln!(formatter, "protocol device {{}}")?;
         if self.sessions.values().any(|session| session.settings.bfd) {
-            writeln!(out, "protocol bfd {{}}")?;
+            writeln!(formatter, "protocol bfd {{}}")?;
         }
 
         for ipv4 in [true, false] {
             let family = family(ipv4);
-            writeln!(out, "protocol static shared_{family} {{")?;
-            writeln!(out, "  {family};")?;
+            writeln!(formatter, "protocol static shared_{family} {{")?;
+            writeln!(formatter, "  {family};")?;
             for route in self
                 .routes
                 .iter()
                 .filter(|route| route.addr().is_ipv4() == ipv4)
             {
-                writeln!(out, "  route {route} unreachable;")?;
+                writeln!(formatter, "  route {route} unreachable;")?;
             }
 
-            writeln!(out, "}}")?;
+            writeln!(formatter, "}}")?;
         }
 
         for (peer, session) in &self.sessions {
-            session.write(out, *peer)?;
+            session.write(formatter, *peer)?;
         }
         Ok(())
     }
@@ -128,7 +142,7 @@ fn family(ipv4: bool) -> &'static str {
 }
 
 impl Session {
-    fn write(&self, out: &mut fmt::Formatter<'_>, peer: IpAddr) -> fmt::Result {
+    fn write(&self, formatter: &mut fmt::Formatter<'_>, peer: IpAddr) -> fmt::Result {
         let Settings {
             asn,
             peer_asn,
@@ -137,62 +151,71 @@ impl Session {
             bfd,
             password,
         } = &self.settings;
-        writeln!(out, "protocol bgp {} {{", protocol(peer))?;
-        writeln!(out, "  local {} as {asn};", self.local)?;
-        writeln!(out, "  neighbor {peer} as {peer_asn};")?;
+        writeln!(formatter, "protocol bgp {} {{", protocol(peer))?;
+        writeln!(formatter, "  local {} as {asn};", self.local)?;
+        writeln!(formatter, "  neighbor {peer} as {peer_asn};")?;
         match multihop {
-            Some(hops) => writeln!(out, "  multihop {hops};")?,
-            None => writeln!(out, "  direct;")?,
+            Some(hops) => writeln!(formatter, "  multihop {hops};")?,
+            None => writeln!(formatter, "  direct;")?,
         }
 
         // Without this, BIRD listens for sessions on every address of the host.
-        writeln!(out, "  strict bind;")?;
+        writeln!(formatter, "  strict bind;")?;
         // A router that keeps the routes of an edge which stopped would send
         // clients to it.
-        writeln!(out, "  graceful restart off;")?;
-        writeln!(out, "  hold time {hold_seconds};")?;
-        writeln!(out, "  keepalive time {};", hold_seconds / 3)?;
-        writeln!(out, "  connect delay time 1;")?;
-        writeln!(out, "  connect retry time 5;")?;
-        writeln!(out, "  error wait time 2, 30;")?;
+        writeln!(formatter, "  graceful restart off;")?;
+        writeln!(formatter, "  hold time {hold_seconds};")?;
+        writeln!(formatter, "  keepalive time {};", hold_seconds / 3)?;
+        writeln!(formatter, "  connect delay time 1;")?;
+        writeln!(formatter, "  connect retry time 5;")?;
+        writeln!(formatter, "  error wait time 2, 30;")?;
         if *bfd {
-            writeln!(out, "  bfd;")?;
+            writeln!(formatter, "  bfd;")?;
         }
 
         if let Some(password) = password {
-            writeln!(out, "  password \"{}\";", password.as_str())?;
+            writeln!(formatter, "  password \"{}\";", password.as_str())?;
         }
 
-        writeln!(out, "  {} {{", family(peer.is_ipv4()))?;
-        writeln!(out, "    import none;")?;
-        writeln!(out, "    export filter {{")?;
+        writeln!(formatter, "  {} {{", family(peer.is_ipv4()))?;
+        writeln!(formatter, "    import none;")?;
+        writeln!(formatter, "    export filter {{")?;
         for (prefix, communities) in &self.prefixes {
-            writeln!(out, "      if net = {prefix} then {{")?;
+            writeln!(formatter, "      if net = {prefix} then {{")?;
             for community in communities {
                 match community {
                     Community::Standard(asn, value) => {
-                        writeln!(out, "        bgp_community.add(({asn}, {value}));")?;
+                        writeln!(formatter, "        bgp_community.add(({asn}, {value}));")?;
                     }
                     Community::Large(asn, first, second) => writeln!(
-                        out,
+                        formatter,
                         "        bgp_large_community.add(({asn}, {first}, {second}));"
                     )?,
                 }
             }
 
-            writeln!(out, "        accept;")?;
-            writeln!(out, "      }}")?;
+            writeln!(formatter, "        accept;")?;
+            writeln!(formatter, "      }}")?;
         }
 
-        writeln!(out, "      reject;")?;
-        writeln!(out, "    }};")?;
-        writeln!(out, "  }};")?;
-        writeln!(out, "}}")
+        writeln!(formatter, "      reject;")?;
+        writeln!(formatter, "    }};")?;
+        writeln!(formatter, "  }};")?;
+        writeln!(formatter, "}}")
     }
 }
 
 fn protocol(peer: IpAddr) -> String {
-    format!("peer_{}", peer.to_string().replace(['.', ':'], "_"))
+    format!("peer_{}", name_part(peer))
+}
+
+// Whether `birdc configure` says that BIRD follows its file now, or will once an
+// earlier change is through.
+pub(crate) fn reconfigured(answer: &str) -> bool {
+    answer.lines().any(|line| {
+        line.starts_with("Reconfigured")
+            || line.starts_with("Reconfiguration") && !line.contains("ignored")
+    })
 }
 
 // The state of the session with each peer, from `birdc show protocols`: a line
@@ -279,6 +302,27 @@ mod tests {
         config.serve(web);
         assert_eq!(config.to_string(), include_str!("testdata/bird.conf"));
         Ok(())
+    }
+
+    #[test]
+    fn test_bird_says_whether_it_follows_its_file() {
+        let read = "BIRD 2.19.4 ready.\nReading configuration from bird.conf\n";
+        for (answer, followed) in [
+            ("Reconfigured", true),
+            ("Reconfiguration in progress", true),
+            (
+                "Reconfiguration already in progress, queueing new config",
+                true,
+            ),
+            ("Reconfiguration ignored, shutting down", false),
+            ("bird.conf:7:3 syntax error, unexpected '}'", false),
+        ] {
+            assert_eq!(
+                reconfigured(&format!("{read}{answer}\n")),
+                followed,
+                "{answer}"
+            );
+        }
     }
 
     #[test]

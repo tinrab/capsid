@@ -85,9 +85,10 @@ impl NarInfo {
                     let (name, encoded) = value
                         .split_once(':')
                         .ok_or_else(|| Error::invalid(format!("signature {value:?}")))?;
-                    let signature = STANDARD
-                        .decode(encoded)
-                        .map_err(|error| Error::invalid(format!("signature {name}: {error}")))?;
+                    let signature = STANDARD.decode(encoded).map_err(|error| {
+                        Error::invalid(format!("the signature by {name} is not base64"))
+                            .with_source(error)
+                    })?;
                     signatures.push((name.to_owned(), signature));
                 }
                 _ => {}
@@ -131,10 +132,11 @@ impl NarInfo {
         let mut names = Vec::new();
         for (name, signature) in &self.signatures {
             if let Some(key) = keys.iter().find(|key| &key.name == name) {
-                // no-slop-allow: no-discarded-error -- the library's error says only that it failed
                 return UnparsedPublicKey::new(&ED25519, &key.key)
                     .verify(fingerprint.as_bytes(), signature)
-                    .map_err(|_| refused(format!("the signature by {name} does not hold")));
+                    .map_err(|error| {
+                        refused(format!("the signature by {name} does not hold")).with_source(error)
+                    });
             }
 
             names.push(name.as_str());
@@ -149,7 +151,7 @@ impl NarInfo {
 fn number(value: &str) -> Result<u64> {
     value
         .parse()
-        .map_err(|error| Error::invalid(format!("{value:?} is not a size: {error}")))
+        .map_err(|error| Error::invalid(format!("{value:?} is not a size")).with_source(error))
 }
 
 #[cfg(test)]

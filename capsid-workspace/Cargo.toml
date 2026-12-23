@@ -17,17 +17,8 @@ capsid-guest.workspace = true
 capsid-protocol.workspace = true
 capsid-relay.workspace = true
 clap.workspace = true
-nix = { workspace = true, features = [
-    "fs",
-    "process",
-    "signal",
-    "user",
-    "quota",
-    "resource",
-    "mount",
-    "sched",
-] }
-rustix = { workspace = true, features = ["fs", "process"] }
+nix = { workspace = true, features = ["quota", "sched", "signal"] }
+rustix = { workspace = true, features = ["fs", "mount", "process", "stdio", "thread"] }
 serde.workspace = true
 serde_json.workspace = true
 uuid = { workspace = true, features = ["v4"] }

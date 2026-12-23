@@ -2,62 +2,24 @@
 """Prove finite job results, bounded retry, uncertainty, and recovery with real KVM."""
 
 import json
-import shutil
 import uuid
 
-from acceptance_arguments import suite_parser
-from acceptance_process import kill, process, remember
-from acceptance_suite import REPO, suite
-from cli_session import FAILURE, CliSession
+from acceptance_arguments import IDENTITY_LAYOUT, LAYOUT, suite_parser
+from acceptance_process import kill, process
+from acceptance_suite import suite
+from cli_session import FAILURE, CliSession, fault_injection
+from patched_text import patched
 from registry_fixture import RegistryFixture
-
-COUNTER = 'n=0; if [ -e /tmp/count ]; then n=$(cat /tmp/count); fi; n=$((n+1)); echo "$n" > /tmp/count; echo "attempt-$n"; '
-LOOP = "while :; do sleep 1; done"
+from service_programs import COUNTER, LOOP
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument(
-        "--faults",
-        action="store_true",
-        help="requires a CLI built with --features fault-injection",
-    )
-    parser.add_argument(
-        "--recovery-only",
-        action="store_true",
-        help="run only the live-job controller-loss proof",
-    )
-    parser.add_argument(
-        "--defer-persistent-storage",
-        action="store_true",
-        help="omit the named-volume case and report partial qualification",
-    )
-    args = parser.parse_args()
-    identities, results = {}, {}
-    # A run with deferred checks passes only partially; `deferred_checks` says which.
-    with suite(
-        args,
-        "capsid-jobs-",
-        runs=results,
-        faults_injected=args.faults,
-        deferred_checks=["named_volume_persistence"]
-        if args.defer_persistent_storage
-        else [],
-    ) as report:
-        root = report.root
-        shutil.copyfile(__file__, report.directory / "driver.py")
-        report["guest_assets"] = json.loads(args.assets.read_bytes())
-
-        @report.defer
-        def observed():
-            report["observed_processes"] = list(identities.values())
-            assert not any(process(record) for record in identities.values()), (
-                "an observed process outlived the suite"
-            )
-
-        registry = RegistryFixture(
-            REPO / "fixtures/oci/hello", REPO / "fixtures/oci/identity"
-        )
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
+    results = {}
+    faults = fault_injection(args.capsid)
+    with suite(args, runs=results, faults_injected=faults) as report:
+        root = report.state()
+        registry = RegistryFixture(LAYOUT, IDENTITY_LAYOUT)
         report.defer(registry.close)
         session = CliSession(
             args.capsid,
@@ -66,20 +28,10 @@ def main():
             args.assets,
             daemon_args=("--registry-http-loopback", registry.authority),
         )
+        report.defer(session.processes_gone)
         report.defer(session.stop_daemon)
-        faults = root / "faults"
-        faults.mkdir(mode=0o700)
-
-        @report.defer
-        def remove_workloads():
-            for flag in faults.iterdir():
-                if not flag.name.endswith(".reached"):
-                    flag.unlink()
-            if session.daemon is None or session.daemon.poll() is not None:
-                session.start()
-            remember(root, identities, ("attempts",))
-            for workload in session.json("workload", "ls"):
-                session.command("workload", "rm", workload["id"])
+        report.defer(session.remove_everything)
+        report.defer(session.release_faults)
 
         def definition(name, command, *, settings="", extra="", volume=None):
             path = root / f"{name}.toml"
@@ -124,17 +76,11 @@ def main():
                 expected=expected,
             )
             results[name] = value
-            remember(root, identities, ("attempts",))
+            session.remember("attempts")
             return value
 
-        def pause(name):
-            flag = faults / name
-            flag.with_suffix(".reached").unlink(missing_ok=True)
-            flag.touch()
-            return flag
-
         def remove(name):
-            remember(root, identities, ("attempts",))
+            session.remember("attempts")
             session.command("workload", "rm", name)
 
         session.start()
@@ -151,7 +97,9 @@ def main():
             )
         assert session.json("workload", "ls") == []
         assert not registry.records
-        report.check("invalid_job_policies_fail_before_acquisition_or_declaration")
+        report.check(
+            "invalid job settings are refused before anything is pulled or declared"
+        )
 
         path = definition(
             "survivor", COUNTER + "while [ ! -e /tmp/finish ]; do sleep 1; done; exit 0"
@@ -160,7 +108,7 @@ def main():
         live = session.wait(lambda: running("survivor"), timeout=60)
         instance = live["instance"]
         session.wait(lambda: "attempt-1" in session.command("logs", instance["id"]))
-        remember(root, identities, ("attempts",))
+        session.remember("attempts")
         lost_request = str(uuid.uuid4())
         connection = session.send(
             "/v1/workloads",
@@ -184,14 +132,8 @@ def main():
         assert completed["job_submission"]["attempts"] == 1
         remove("survivor")
         report.check(
-            "live_job_survives_controller_loss_and_lost_response_with_one_attempt_and_no_duplicate_execution"
+            "a running job outlives a daemon crash and a lost reply, and runs once"
         )
-        if args.recovery_only:
-            session.wait(
-                lambda: all(not process(record) for record in identities.values())
-            )
-            report.succeed()
-            return
         path = definition("once", COUNTER + "sleep 1; exit 0")
         original_path = root / "original-once.toml"
         original_path.write_text(path.read_text())
@@ -202,10 +144,7 @@ def main():
         assert job["attempts"] == 1
         instance = first["instance"]
         assert "attempt-1" in session.command("logs", instance["id"])
-        assert (
-            "finite job"
-            in session.execute("start", instance["id"], expected=FAILURE).stderr
-        )
+        session.refused("start", instance["id"], contains="finite job")
         requests_before = len(registry.records)
         session.crash_daemon()
         session.start()
@@ -214,13 +153,11 @@ def main():
         assert again["instance"]["attempt"] == instance["attempt"]
         assert len(registry.records) == requests_before
         report.check(
-            "successful_job_retains_exit_logs_and_identity_across_reapply_and_controller_loss"
+            "a finished job keeps its exit code, logs, and ID through another deploy and a crash"
         )
 
         changed = definition("once", "exit 1")
-        assert (
-            "immutable" in session.execute("deploy", changed, expected=FAILURE).stderr
-        )
+        session.refused("deploy", changed, contains="immutable")
         session.execute(
             "workload", "rollback", "once", first["revision"]["id"], expected=FAILURE
         )
@@ -249,7 +186,7 @@ def main():
             == retried["job_submission"]
         )
         report.check(
-            "explicit_retry_retains_private_disk_and_pinned_image_with_separate_replayable_run_results"
+            "a retry keeps the job's disk and image, and each run has a result of its own"
         )
         remove("once")
         replacement = deploy(definition("once", "exit 41"), expected=41)
@@ -260,7 +197,7 @@ def main():
         assert inspect("once")["job"] == replacement["job_submission"]
         remove("once")
         report.check(
-            "old_deploy_receipt_returns_original_result_without_retargeting_a_reused_name"
+            "an old deploy request returns its own result, not that of a new job with the same name"
         )
 
         for name, command, code in [
@@ -273,13 +210,14 @@ def main():
             wait_job(name, expected=code)
             remove(name)
         report.check(
-            "foreground_deploy_and_later_wait_preserve_nonzero_and_signal_exit_results"
+            "a deploy that waits and a later wait both exit as the job did, also after a signal"
         )
 
         missing = definition("startup", "unused")
         missing.write_text(
-            missing.read_text().replace(
-                'entrypoint = "/bin/sh"', 'entrypoint = "/missing-job-command"'
+            patched(
+                missing.read_text(),
+                {'entrypoint = "/bin/sh"': 'entrypoint = "/missing-job-command"'},
             )
         )
         failed = deploy(missing, expected=125)
@@ -289,7 +227,7 @@ def main():
         wait_job("startup", expected=125)
         remove("startup")
         report.check(
-            "failed_process_creation_is_retained_as_failure_without_inventing_an_application_exit"
+            "a process that can't start is recorded as a failure without an exit code"
         )
 
         settings = 'retry = "on_failure"\nmax_attempts = 3\nbackoff_ms = 100'
@@ -299,9 +237,7 @@ def main():
         assert value["job_submission"]["attempts"] == 3
         assert "attempt-3" in session.command("logs", value["instance"]["id"])
         assert len(session.json("attempts", value["instance"]["id"])) == 3
-        report.check(
-            "known_failures_retry_to_success_with_bounded_attempts_and_retained_writable_state"
-        )
+        report.check("a failing job runs again until it succeeds, on the same disk")
         remove("eventual")
 
         exhausted = deploy(
@@ -313,13 +249,13 @@ def main():
             == exhausted["job_submission"]
         )
         remove("exhausted")
-        report.check("exhausted_retry_budget_is_terminal_and_reapply_never_resets_it")
+        report.check("a job out of attempts stays failed, also after another deploy")
 
         timed = deploy(
             definition("timed", LOOP, settings="timeout_ms = 2000"), expected=124
         )
         assert timed["job_submission"]["state"]["result"]["kind"] == "timed_out"
-        remember(root, identities, ("attempts",))
+        session.remember("attempts")
         assert timed["instance"]["observed"]["kind"] in ("stopped", "failed")
         snapshot = json.loads(
             (
@@ -328,7 +264,7 @@ def main():
         )
         assert snapshot["runtime"]["kind"] != "running"
         remove("timed")
-        report.check("attempt_timeout_reports_124_only_after_actual_vm_termination")
+        report.check("a job over its time reports 124 once its VM has ended")
 
         definition_path = definition("uncertain", COUNTER + LOOP, settings=settings)
         deploy(definition_path, "-d")
@@ -337,7 +273,7 @@ def main():
             lambda: "attempt-1" in session.command("logs", live["instance"]["id"])
         )
         session.command("exec", live["instance"]["id"], "--", "/bin/busybox", "sync")
-        remember(root, identities, ("attempts",))
+        session.remember("attempts")
         snapshot = json.loads(
             (
                 root / "attempts" / live["instance"]["attempt"] / "status.json"
@@ -366,12 +302,7 @@ def main():
         assert (
             inspect("uncertain")["instance"]["attempt"] == live["instance"]["attempt"]
         )
-        assert (
-            "allow-unknown"
-            in session.execute(
-                "workload", "retry", "uncertain", expected=FAILURE
-            ).stderr
-        )
+        session.refused("workload", "retry", "uncertain", contains="allow-unknown")
         retried = session.json(
             "workload", "retry", "uncertain", "--allow-unknown", "-d"
         )
@@ -401,47 +332,42 @@ def main():
         wait_job("uncertain", expected=130)
         remove("uncertain")
         report.check(
-            "unknown_never_autoretries_stops_orphaned_vm_and_acknowledged_retry_retains_uncertainty"
+            "an unknown attempt isn't retried by itself, its VM is stopped, and a retry by hand keeps its outcome"
         )
 
-        if args.defer_persistent_storage:
-            print("DEFERRED: persistent named-volume acceptance", flush=True)
-        else:
-            session.command("volume", "create", "results", "--size", "32MiB")
-            value = deploy(
-                definition(
-                    "writer",
-                    "echo committed > /data/result; /bin/busybox sync",
-                    volume="results",
-                )
+        session.command("volume", "create", "results", "--size", "32MiB")
+        deploy(
+            definition(
+                "writer",
+                "echo committed > /data/result; /bin/busybox sync",
+                volume="results",
             )
-            remove("writer")
-            value = deploy(
-                definition(
-                    "reader", 'test "$(cat /data/result)" = committed', volume="results"
-                )
+        )
+        remove("writer")
+        deploy(
+            definition(
+                "reader", 'test "$(cat /data/result)" = committed', volume="results"
             )
-            remove("reader")
-            session.command("volume", "rm", "results")
-            report.check(
-                "finite_job_named_volume_result_survives_instance_removal_and_is_readable_by_another_job"
-            )
+        )
+        remove("reader")
+        session.command("volume", "rm", "results", "--yes")
+        report.check("a volume keeps what a removed job wrote for the next job")
 
-        if args.faults:
-            scheduled = pause("job_retry_scheduled")
+        if faults:
+            scheduled = session.pause("job_retry_scheduled")
             deploy(definition("paused", COUNTER + "exit 19", settings=settings), "-d")
-            session.wait(lambda: scheduled.with_suffix(".reached").exists())
+            session.reached(scheduled)
             paused = inspect("paused")
-            remember(root, identities, ("attempts",))
+            session.remember("attempts")
             session.crash_daemon()
             session.start()
             assert inspect("paused")["job"]["state"] == paused["job"]["state"]
             session.command("stop", paused["instance"]["id"])
             wait_job("paused", expected=130)
             scheduled.unlink()
-            capacity = pause("job_capacity")
+            capacity = session.pause("job_capacity")
             retry = session.json("workload", "retry", "paused", "-d")
-            session.wait(lambda: capacity.with_suffix(".reached").exists())
+            session.reached(capacity)
             assert (
                 inspect("paused")["instance"]["attempt"]
                 == paused["instance"]["attempt"]
@@ -455,43 +381,31 @@ def main():
             assert retry["job_submission"]["id"] == inspect("paused")["job"]["id"]
             remove("paused")
             report.check(
-                "durable_backoff_manual_stop_and_capacity_wait_survive_controller_loss_without_spending_attempts"
+                "a backoff, a stop, and a wait for room outlive a crash and spend no attempt"
             )
 
-            finished = deploy(definition("storage", COUNTER + "exit 0"))
-            ready = pause("job_retry_ready")
-            session.command("workload", "retry", "storage", "-d")
-            session.wait(lambda: ready.with_suffix(".reached").exists())
-            private = root / "instances" / finished["instance"]["id"] / "private.ext4"
-            saved = private.with_suffix(".saved")
-            private.rename(saved)
-            session.wait(
-                lambda: (
-                    "writable disk is missing"
-                    in (inspect("storage")["job"]["state"].get("blocked") or "")
-                )
-            )
-            ready.unlink()
-            assert (
-                inspect("storage")["instance"]["attempt"]
-                == finished["instance"]["attempt"]
-            )
-            assert not private.exists()
-            control = deploy(definition("control", "exit 0"))
-            assert control["job_submission"]["state"]["result"]["outcome"]["value"] == 0
-            remove("control")
-            saved.rename(private)
-            wait_job("storage")
-            assert "attempt-2" in session.command("logs", finished["instance"]["id"])
-            remove("storage")
-            report.check(
-                "missing_retained_disk_blocks_only_its_job_without_recreating_empty_storage_or_starving_other_jobs"
-            )
+        finished = deploy(definition("storage", COUNTER + "exit 0"))
+        instance = finished["instance"]["id"]
+        private = root / "instances" / instance / "private.ext4"
+        saved = private.with_suffix(".saved")
+        private.rename(saved)
+        failed = session.json("workload", "retry", "storage", expected=125)
+        assert failed["job_submission"]["state"]["result"]["kind"] == "failed", failed
+        reason = session.inspect(instance)["observed"]["reason"]
+        assert "writable disk is missing" in reason, reason
+        assert not private.exists()
+        saved.rename(private)
+        session.command("workload", "retry", "storage")
+        assert "attempt-2" in session.command("logs", instance)
+        remove("storage")
+        report.check(
+            "a missing retained disk fails the retry, and no empty disk takes its place"
+        )
 
         assert session.json("workload", "ls") == []
         assert session.json("ps") == []
-        session.wait(lambda: all(not process(record) for record in identities.values()))
-        report.check("all_owned_instances_and_observed_processes_are_removed")
+        session.processes_gone()
+        report.check("every instance is removed, and no process is left")
         report.succeed()
 
 

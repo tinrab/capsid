@@ -17,6 +17,6 @@ pub fn attached(event: Event) -> Result<()> {
         Event::Rejected {
             reason: Rejection::OffsetAhead,
         } => Err(Error::invalid("output offset is ahead of the command")),
-        _ => Err(Error::internal("unexpected guest attachment response")),
+        _ => Err(Error::unexpected_reply("the guest agent")),
     }
 }

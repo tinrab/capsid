@@ -10,19 +10,15 @@ its status, and removes the sandbox. It prints what it saw as JSON.
 """
 
 import json
-import os
-import shutil
 import subprocess
-import sys
 
 from acceptance_arguments import suite_parser
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import CliSession
-from host_prerequisites import prerequisites
-
-sys.path.insert(0, str(REPO / "sdk/python"))
-
-from capsid.options import DEFAULT_IMAGE  # noqa: E402
+from host_prerequisites import prerequisites, tools
+from node_observer import NodeObserver
+from repository import REPO
+from sdk_project import SdkProject
 
 SDK = REPO / "sdk/typescript/sdk/src/index.ts"
 
@@ -77,7 +73,7 @@ await box.fs.write('/root/note.txt', 'from typescript');
 seen.cat = text((await box.exec(['cat', '/root/note.txt'])).stdout);
 await box.exec(['sh', '-c', 'echo from the shell > /root/shell.txt']);
 seen.read = text(await box.fs.read('/root/shell.txt'));
-seen.listed = (await box.fs.list('/root')).map((entry) => entry.name).sort();
+seen.listed = (await Array.fromAsync(box.fs.list('/root'))).map((entry) => entry.name).sort();
 
 const shell = await box.shell(['sh']);
 shell.write('echo interactive\\nexit 5\\n');
@@ -110,65 +106,49 @@ while (Date.now() < deadline) {
 await counters.remove('one');
 
 await box.remove();
-seen.left = (await client.sandboxes())
+seen.left = (await Array.fromAsync(client.sandboxes()))
   .map((instance) => instance.spec.name)
   .filter((name) => name.startsWith('ts-box') || name.startsWith('ts-fork'));
 console.log(JSON.stringify(seen));
 """
 
 
-def requires():
-    if shutil.which("node") is None:
-        return "node is not on the path"
-    return prerequisites()
-
-
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--image", default=DEFAULT_IMAGE)
-    args = parser.parse_args()
-    with suite(args, "cts", requires=requires, image=args.image) as report:
-        root, output = report.root, report.directory
-        session = CliSession(args.capsid.resolve(), root, output, args.assets.resolve())
+    args = suite_parser(__doc__, "capsid", "assets", "image").parse_args()
+    with suite(
+        args, requires=lambda: tools("node") or prerequisites(), image=args.image
+    ) as report:
+        session = CliSession(args.capsid, report.state(), report.directory, args.assets)
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
         session.start()
         session.command("pull", args.image, timeout=900)
-        environment = {
-            **os.environ,
-            "CAPSID": str(session.capsid),
-            "PYTHONPATH": str(REPO / "sdk/python"),
-            "TEST_CAPSID_SOCKET": str(session.socket_path),
-            "TEST_IMAGE": args.image,
-        }
+        driver = DRIVER.replace("__SDK__", str(SDK))
+        project = SdkProject(
+            report, session, args.image, {"app.py": APP, "driver.mjs": driver}
+        )
+        project.run("app.py")
 
-        # The SDK bundles the directory of the app's file.
-        app = root / "app" / "app.py"
-        app.parent.mkdir()
-        app.write_text(APP)
-        subprocess.run([sys.executable, app], env=environment, check=True, timeout=600)
-
-        reconciler = root / "tscounter"
+        reconciler = report.root / "tscounter"
         reconciler.mkdir()
         (reconciler / "script.toml").write_text('name = "tscounter"\n')
         (reconciler / "index.js").write_text(RECONCILER)
-        session.command(
-            "script", "deploy", reconciler, "--timeout", "300s", timeout=360
-        )
-        kind = root / "tscounter.toml"
+        session.command("script", "deploy", reconciler, "--timeout", "300s")
+        kind = report.root / "tscounter.toml"
         kind.write_text(KIND)
         session.command("kind", "deploy", kind)
 
-        driver = root / "driver.mjs"
-        driver.write_text(DRIVER.replace("__SDK__", str(SDK)))
         ran = subprocess.run(
-            ["node", driver],
-            env=environment,
+            ["node", "driver.mjs"],
+            cwd=project.root,
+            env=project.environment,
             capture_output=True,
             text=True,
             timeout=1200,
             check=False,
         )
-        (output / "driver.log").write_text(ran.stdout + ran.stderr)
+        (report.directory / "driver.log").write_text(ran.stdout + ran.stderr)
         assert ran.returncode == 0, ran.stderr[-4000:]
         seen = json.loads(ran.stdout.strip().splitlines()[-1])
         report["seen"] = seen

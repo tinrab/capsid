@@ -12,7 +12,7 @@ use crate::{
 
 const MAX_PENDING_ACQUISITIONS: u64 = 1024;
 
-const PENDING: &str = concat!(
+const COUNT_PENDING: &str = concat!(
     "
     SELECT COUNT(*) FROM workload_sources s
     JOIN workload_revisions r ON r.id = s.revision
@@ -24,34 +24,32 @@ const PENDING: &str = concat!(
     ")"
 );
 
-const LIVE: &str = "
+const LIST_LIVE: &str = "
     SELECT s.record FROM workload_sources s
     JOIN workload_revisions r ON r.id = s.revision
     JOIN workloads w ON w.id = r.workload
     WHERE w.name IS NOT NULL
     ORDER BY s.rowid";
 
-const ACQUIRING: &str = "
+const LIST_ACQUIRING: &str = "
     SELECT s.record FROM workload_sources s
     JOIN workload_revisions r ON r.id = s.revision
     JOIN workloads w ON w.id = r.workload
     WHERE w.state = 'active' AND s.state IN ('queued', 'acquiring')
     ORDER BY s.rowid";
 
-const WORKLOAD_SOURCE_BY_REVISION: &str = "SELECT record FROM workload_sources WHERE revision = ?1";
+const SOURCE_BY_REVISION: &str = "SELECT record FROM workload_sources WHERE revision = ?1";
 
-const UPDATE_WORKLOAD_SOURCE: &str = "
-    UPDATE workload_sources SET state = json_extract(?1, '$.state.kind'), record = ?1
-    WHERE revision = ?2";
+const UPDATE_SOURCE: &str =
+    "UPDATE workload_sources SET state = ?2, record = ?3 WHERE revision = ?1";
 
-const INSERT_WORKLOAD_SOURCE: &str = "
-    INSERT INTO workload_sources (revision, state, record)
-    VALUES (?1, json_extract(?2, '$.state.kind'), ?2)";
+const INSERT_SOURCE: &str =
+    "INSERT INTO workload_sources (revision, state, record) VALUES (?1, ?2, ?3)";
 
 pub(crate) fn find(connection: &Connection, revision: RevisionId) -> Result<Acquisition> {
     records::find(
         connection,
-        WORKLOAD_SOURCE_BY_REVISION,
+        SOURCE_BY_REVISION,
         [revision],
         Resource::Revision,
         revision,
@@ -59,12 +57,17 @@ pub(crate) fn find(connection: &Connection, revision: RevisionId) -> Result<Acqu
 }
 
 fn update_source(connection: &Connection, source: &Acquisition) -> Result<()> {
-    records::execute(
+    records::update(
         connection,
-        UPDATE_WORKLOAD_SOURCE,
-        params![records::encode(source)?, source.revision],
-    )?;
-    Ok(())
+        UPDATE_SOURCE,
+        params![
+            source.revision,
+            source.state.kind().as_str(),
+            records::encode(source)?
+        ],
+        Resource::Revision,
+        source.revision,
+    )
 }
 
 // Gives `next`, a new revision of the same spec, the source `previous`
@@ -94,10 +97,19 @@ pub(crate) fn insert(connection: &Connection, revision: RevisionId) -> Result<()
     };
     records::execute(
         connection,
-        INSERT_WORKLOAD_SOURCE,
-        params![revision, records::encode(&source)?],
+        INSERT_SOURCE,
+        params![
+            revision,
+            source.state.kind().as_str(),
+            records::encode(&source)?
+        ],
     )?;
     Ok(())
+}
+
+// The sources of the revisions of every workload that is not removed.
+pub(crate) fn list_live(connection: &Connection) -> Result<Vec<Acquisition>> {
+    records::list(connection, LIST_LIVE, [])
 }
 
 impl ControllerStore {
@@ -109,13 +121,13 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let mut source = find(&tx, revision)?;
         if source.state == AcquisitionState::Deferred {
-            let definition = workloads::revision(&tx, revision)?;
+            let definition = workloads::find_revision(&tx, revision)?;
             let workload = workloads::find(&tx, definition.workload)?;
             if workload.state == Lifecycle::Active {
                 quota::admit_queued(
                     &tx,
                     workload.project,
-                    PENDING,
+                    COUNT_PENDING,
                     MAX_PENDING_ACQUISITIONS,
                     "revision acquisition queue",
                 )?;
@@ -135,7 +147,7 @@ impl ControllerStore {
         state: AcquisitionState,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let revision = workloads::revision(&tx, expected.revision)?;
+        let revision = workloads::find_revision(&tx, expected.revision)?;
         let workload = workloads::find(&tx, revision.workload)?;
         if let AcquisitionState::Ready { resolved, .. } = &state
             && resolved.egress != revision.spec.launch.egress
@@ -157,17 +169,16 @@ impl ControllerStore {
             update_source(&tx, &current)?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // The sources whose image still has to be pulled or prepared.
     pub fn list_acquiring_sources(&self) -> Result<Vec<Acquisition>> {
-        records::list(&self.connection, ACQUIRING, [])
+        records::list(&self.connection, LIST_ACQUIRING, [])
     }
 
     pub fn list_revision_sources(&self) -> Result<Vec<Acquisition>> {
-        records::list(&self.connection, LIVE, [])
+        list_live(&self.connection)
     }
 }
 

@@ -11,7 +11,11 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{ErrorReport, len_u64, thread::JoinExt as _};
+use capsid_core::{
+    ErrorReport, diagnostic, len_u64,
+    thread::JoinExt as _,
+    units::{KIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 use capsid_host::{
     NOBODY, net,
@@ -36,15 +40,19 @@ const ACCEPT_INTERVAL: Duration = Duration::from_millis(5);
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
-const MAX_HANDSHAKE_BYTES: usize = 64 * 1024;
+const MAX_HANDSHAKE_BYTES: usize = bytes_usize(64 * KIB);
 
 // A region of guest memory as Firecracker's handshake describes it: where it
 // is in the VMM, and where its bytes start in the memory file.
+// no-slop-allow: require-deny-unknown-fields -- Firecracker writes it, and may say more
 #[derive(Debug, Clone, Copy, Deserialize)]
 struct Region {
     base_host_virt_addr: u64,
+
     size: u64,
+
     offset: u64,
+
     page_size: u64,
 }
 
@@ -96,12 +104,13 @@ fn run(listener: &UnixListener, vmm: u32, mut pieces: Pieces) -> Result<()> {
     }
 
     match pidfd_send_signal(&process, Signal::KILL) {
-        Ok(()) | Err(Errno::SRCH) => Err(error),
-        Err(kill) => Err(Error::internal(format!(
-            "the page server failed and could not kill its VMM ({kill}): {}",
-            error.report()
-        ))),
+        Ok(()) | Err(Errno::SRCH) => {}
+        Err(kill) => {
+            diagnostic::error!("the page server could not kill its VMM: {}", kill.report());
+        }
     }
+
+    Err(error)
 }
 
 // The VMM's connection, from a process of the VMM's user, and a pidfd of that
@@ -176,6 +185,7 @@ fn handshake(stream: &UnixStream) -> Result<(Vec<Region>, OwnedFd)> {
 // on `arrivals` before it is read; the answer comes once it has arrived.
 pub struct Pieces {
     sealed: SealedFile,
+
     arrivals: Option<UnixStream>,
 }
 
@@ -206,6 +216,7 @@ impl Pieces {
 #[derive(Debug)]
 struct Placement {
     regions: Vec<Region>,
+
     length: u64,
 }
 
@@ -213,8 +224,11 @@ struct Placement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Span {
     address: u64,
+
     start: usize,
+
     end: usize,
+
     page: u64,
 }
 

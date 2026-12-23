@@ -1,6 +1,7 @@
-// Writes src/generated/api.ts from schema/api.json, which `cargo xtask
+// Writes both src/generated/api.ts files from schema/api.json, which `cargo xtask
 // api-schema` writes from the Rust model: one exported type for each
-// definition.
+// definition. The script package, which depends on nothing, gets its own file
+// with the few it shares.
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
@@ -89,6 +90,10 @@ function type(schema: Schema, indent = ''): string {
               {
                 ...base,
                 ...option,
+                required: [
+                  ...((base.required ?? []) as string[]),
+                  ...((option.required ?? []) as string[]),
+                ],
                 properties: {
                   ...(base.properties as object),
                   ...((option.properties ?? {}) as object),
@@ -129,18 +134,53 @@ function wrap(text: string): string {
   return text.startsWith('{') || !/ [|&] /.test(text) ? text : `(${text})`;
 }
 
-const lines = ["// Written by scripts/generate.ts from schema/api.json; don't edit by hand.", ''];
-for (const [definition, schema] of Object.entries(input.$defs)) {
-  lines.push(`export type ${definition} = ${type(schema)};`, '');
+// The definitions that `names` reach, or all of them.
+function reached(names: string[]): Set<string> {
+  const found = new Set<string>();
+  const visit = (definition: string): void => {
+    if (found.has(definition)) {
+      return;
+    }
+    found.add(definition);
+    for (const [, next] of JSON.stringify(input.$defs[definition]).matchAll(/#\/\$defs\/(\w+)/g)) {
+      visit(next);
+    }
+  };
+  names.forEach(visit);
+  return found;
 }
-const output = new URL('src/generated/api.ts', root);
-const text = lines.join('\n');
-// With `--check`, fails when the written types differ from the schema.
-if (process.argv.includes('--check')) {
-  if (!existsSync(output) || readFileSync(output, 'utf8') !== text) {
-    console.error('src/generated/api.ts differs from schema/api.json; run `pnpm generate`');
-    process.exit(1);
+
+function written(names: Set<string>, source: string): string {
+  const lines = [`// Written by ${source}; don't edit by hand.`, ''];
+  for (const [definition, schema] of Object.entries(input.$defs)) {
+    if (names.has(definition)) {
+      lines.push(`export type ${definition} = ${type(schema)};`, '');
+    }
   }
-} else {
-  writeFileSync(output, text);
+  return lines.join('\n');
+}
+
+const SCRIPT_TYPES = ['Appended', 'SnapshotObject', 'SnapshotRef', 'Tail', 'Writer'];
+
+const outputs = {
+  'src/generated/api.ts': written(
+    new Set(Object.keys(input.$defs)),
+    'scripts/generate.ts from schema/api.json',
+  ),
+  '../script/src/generated/api.ts': written(
+    reached(SCRIPT_TYPES),
+    "the SDK's scripts/generate.ts from its schema/api.json",
+  ),
+};
+
+// With `--check`, fails when the written types differ from the schema.
+const check = process.argv.includes('--check');
+for (const [path, text] of Object.entries(outputs)) {
+  const output = new URL(path, root);
+  if (!check) {
+    writeFileSync(output, text);
+  } else if (!existsSync(output) || readFileSync(output, 'utf8') !== text) {
+    console.error(`${path} differs from schema/api.json; run \`pnpm generate\``);
+    process.exitCode = 1;
+  }
 }

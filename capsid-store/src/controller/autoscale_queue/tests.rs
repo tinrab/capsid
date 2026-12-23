@@ -25,8 +25,7 @@ fn setup() -> Result<(tempfile::TempDir, ControllerStore, Workload, Authority)> 
         "name":"workers", "kind":"service", "image":"fixture", "egress":"none", "replicas":2,
         "autoscale":{"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":5000,"idle_timeout_ms":10000}}
     }))?;
-    let workload =
-        store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
+    let workload = store.deploy_workload(RequestId::new(), Valid::create(spec)?, time(0))?;
     let registered = store.put_autoscale_queue(
         "workers",
         &Mutation {
@@ -65,6 +64,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, index: usize) -> Resul
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     store.observe_replica(
         workload.id,
@@ -172,7 +172,7 @@ fn test_acknowledged_lower_ordinal_retires_without_stopping_busy_sibling() -> Re
     assert!(scale(&mut store, time(2)).is_err());
     store.begin_queue_retirement(&control, &workload, &target(&workload, &idle), time(2))?;
     let retirement = store
-        .autoscale_queue(workload.id)?
+        .find_autoscale_queue(workload.id)?
         .retirement
         .ok_or("missing retirement")?;
     let mut wrong = target(&workload, &idle);
@@ -206,7 +206,7 @@ fn test_acknowledged_lower_ordinal_retires_without_stopping_busy_sibling() -> Re
     )?)?;
     assert_eq!(
         store
-            .autoscale_queue(workload.id)?
+            .find_autoscale_queue(workload.id)?
             .retirement
             .ok_or("missing retirement")?
             .id,
@@ -260,6 +260,7 @@ fn test_timeout_and_pause_preserve_worker_until_fenced_cancellation() -> Result 
             request_id: RequestId::new(),
             action: Action::Pause,
         },
+        time(10002),
     )?;
     let replace = Mutation {
         request_id: RequestId::new(),
@@ -328,7 +329,12 @@ fn test_report_rejects_inconsistent_counts_duplicate_workers_and_stale_attempts(
                 .is_err(),
             "accepted invalid report {index}"
         );
-        assert!(store.autoscale_queue(workload.id)?.observation.is_none());
+        assert!(
+            store
+                .find_autoscale_queue(workload.id)?
+                .observation
+                .is_none()
+        );
     }
     store.report_autoscale_queue("workers", &valid, time(1))?;
     Ok(())
@@ -349,29 +355,25 @@ fn test_queue_mutation_receipt_cannot_take_over_a_reused_workload_name() -> Resu
         "name":"workers", "kind":"service", "image":"fixture", "egress":"none", "replicas":2,
         "autoscale":{"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":5000,"idle_timeout_ms":10000}}
     }))?;
-    let removed = store.remove_workload("workers", RequestId::new(), false, UnixMillis::now())?;
+    let removed = store.remove_workload("workers", RequestId::new(), false, time(1))?;
     for replica in &removed.replicas {
         store.observe_replica(
             workload.id,
             replica.id,
             &replica.state,
             ReplicaState::Removed,
-            UnixMillis::now(),
+            time(1),
         )?;
     }
-    store.finish_workload_removal(workload.id, UnixMillis::now())?;
+    store.finish_workload_removal(workload.id, time(1))?;
     specification.replicas = 1;
-    let next = store.deploy_workload(
-        RequestId::new(),
-        Valid::create(specification)?,
-        UnixMillis::now(),
-    )?;
+    let next = store.deploy_workload(RequestId::new(), Valid::create(specification)?, time(1))?;
     assert_ne!(next.id, workload.id);
     assert_eq!(
         store.put_autoscale_queue("workers", &replacement, time(2))?,
         accepted
     );
-    assert!(store.autoscale_queue(next.id)?.authority.is_none());
+    assert!(store.find_autoscale_queue(next.id)?.authority.is_none());
     let conflicting = Mutation {
         operation: Operation::Register {
             reporter: ReporterId::new(),
@@ -408,7 +410,7 @@ fn test_policy_removal_retains_cancellation_and_accepts_original_reporter_ack() 
     assert!(store.get_autoscale(workload.id)?.is_none());
     store.reconcile_queue_retirements(time(2))?;
     let retirement = store
-        .autoscale_queue(workload.id)?
+        .find_autoscale_queue(workload.id)?
         .retirement
         .ok_or("missing retained cancellation")?;
     assert!(matches!(retirement.phase, Phase::Cancelling { .. }));

@@ -7,7 +7,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use capsid_core::{IgnoreNotFound, Scratch, frame, sync::lock};
+use capsid_core::{
+    IgnoreNotFound, Scratch, frame,
+    sync::lock,
+    units::{MIB, bytes_usize},
+};
 use openraft::SnapshotMeta;
 use tokio::{fs::File as AsyncFile, io::AsyncWriteExt};
 
@@ -15,7 +19,7 @@ use crate::{BasicNode, Error, MemberId, Result};
 
 type Meta = SnapshotMeta<MemberId, BasicNode>;
 
-const MAX_META_BYTES: usize = 16 * 1024 * 1024;
+const MAX_META_BYTES: usize = bytes_usize(16 * MIB);
 
 #[derive(Clone)]
 pub(crate) struct Files {
@@ -41,20 +45,7 @@ impl Files {
     }
 
     pub(crate) fn clean(&self) -> Result<()> {
-        let (Some(directory), Some(name)) = (self.current.parent(), self.current.file_name())
-        else {
-            return Ok(());
-        };
-        let prefix = format!("{}.", name.to_string_lossy());
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let file = entry.file_name();
-            let file = file.to_string_lossy();
-            if file.starts_with(&prefix) && file.ends_with(".partial") {
-                fs::remove_file(entry.path())?;
-            }
-        }
-        Ok(())
+        remove_beside(&self.current, ".")
     }
 
     pub(crate) fn build(
@@ -136,6 +127,27 @@ impl Files {
         file.seek(SeekFrom::Start(0))?;
         Ok(Some((meta, file)))
     }
+}
+
+// Removes the files that a crash left beside `path`: those whose names go on
+// from its own with `suffix`.
+pub(crate) fn remove_beside(path: &Path, suffix: &str) -> Result<()> {
+    let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(());
+    };
+    let mut prefix = name.to_owned();
+    prefix.push(suffix);
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name
+            .as_encoded_bytes()
+            .starts_with(prefix.as_encoded_bytes())
+        {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 fn write_meta(file: &mut File, meta: &Meta) -> Result<()> {

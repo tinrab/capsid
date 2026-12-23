@@ -8,6 +8,7 @@ mod monitor;
 mod outputs;
 pub mod snapshot;
 mod startup;
+mod unpacking;
 
 pub use boot::run;
 

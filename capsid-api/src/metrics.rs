@@ -128,7 +128,7 @@ impl Text {
             let (labels, times) = of(item);
             let mut count = 0;
             let ends = BOUNDS_MS
-                .map(seconds)
+                .map(decimal)
                 .into_iter()
                 .chain(["+Inf".to_owned()]);
             for (end, more) in ends.zip(times.counts) {
@@ -138,7 +138,7 @@ impl Text {
                 self.sample(&format!("{name}_bucket"), &labels, count);
             }
 
-            self.sample(&format!("{name}_sum"), &labels, seconds(times.sum_ms));
+            self.sample(&format!("{name}_sum"), &labels, decimal(times.sum_ms));
             self.sample(&format!("{name}_count"), &labels, count);
         }
     }
@@ -153,10 +153,6 @@ fn decimal(thousandths: u64) -> String {
     format!("{whole}.{rest:03}")
         .trim_end_matches('0')
         .to_owned()
-}
-
-fn seconds(ms: u64) -> String {
-    decimal(ms)
 }
 
 fn each<'a, K: ToString + 'a>(
@@ -508,8 +504,12 @@ fn render_cluster(
         "gauge",
         "Instances that wait for a worker, by the kinds of GPU they ask for.",
     );
-    for (kinds, (count, _)) in &gauges.gpu_waits {
-        text.sample("capsid_gpu_waiting", &vec![("kinds", kinds.clone())], count);
+    for (kinds, wait) in &gauges.gpu_waits {
+        text.sample(
+            "capsid_gpu_waiting",
+            &vec![("kinds", kinds.clone())],
+            wait.requests,
+        );
     }
 
     text.family(
@@ -517,11 +517,11 @@ fn render_cluster(
         "gauge",
         "How long the first of them has waited.",
     );
-    for (kinds, (_, since)) in &gauges.gpu_waits {
+    for (kinds, wait) in &gauges.gpu_waits {
         text.sample(
             "capsid_gpu_oldest_wait_seconds",
             &vec![("kinds", kinds.clone())],
-            now.duration_since(*since).as_secs(),
+            now.duration_since(wait.since).as_secs(),
         );
     }
 
@@ -578,6 +578,7 @@ mod tests {
     use std::time::Duration;
 
     use capsid_model::{testing, usage::Meter};
+    use capsid_store::GpuWait;
 
     use super::*;
 
@@ -636,7 +637,14 @@ mod tests {
             workers: [(NodeId::new(), true)].into(),
             addresses: Vec::new(),
             gpus: vec![(NodeId::new(), gpu)],
-            gpu_waits: [("any".to_owned(), (4, UnixMillis::from_secs(5)))].into(),
+            gpu_waits: [(
+                "any".to_owned(),
+                GpuWait {
+                    requests: 4,
+                    since: UnixMillis::from_secs(5),
+                },
+            )]
+            .into(),
         };
         let requests = BTreeMap::from([((route::INSTANCES.to_owned(), 200), 3)]);
         let (mut text, now) = (Text::default(), UnixMillis::from_secs(25));

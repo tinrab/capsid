@@ -19,6 +19,7 @@ const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct Authority {
     local_generation: u64,
+
     remote: Option<Binding>,
 }
 

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use capsid_core::{Category, units::SECOND_MS};
+use capsid_core::{Category, ErrorReport as _, units::SECOND_MS};
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
     FunctionId, Instance, InstanceId, Name, RequestId,
@@ -18,9 +18,9 @@ use crate::controller::{
     ControllerStore,
     functions::{
         calls::{self, Group, Queue},
-        find, revision,
+        revision,
     },
-    instances::{INSTANCE_BY_CREATION, get_intent},
+    instances::{get_created, get_intent},
     placement,
     projects::policy,
     runs::OwnedLaunch,
@@ -34,11 +34,11 @@ const RANDOM_PART: usize = 16;
 // How long a function whose project may not run it waits to look again.
 const REFUSED_MS: u64 = 30 * SECOND_MS;
 
-const LIST: &str = "SELECT record FROM function_runners WHERE function = ?1 ORDER BY rowid";
+const LIST_RUNNERS: &str = "SELECT record FROM function_runners WHERE function = ?1 ORDER BY rowid";
 
-const RUNNER: &str = "SELECT record FROM function_runners WHERE request = ?1";
+const RUNNER_BY_REQUEST: &str = "SELECT record FROM function_runners WHERE request = ?1";
 
-const OWNING: &str = "
+const OWNING_RUNNER: &str = "
     SELECT r.record FROM function_runners r
     JOIN instances i ON i.creation_request = r.request
     WHERE i.id = ?1";
@@ -47,29 +47,40 @@ const STOP_REQUESTED: &str = "
     SELECT EXISTS(SELECT 1 FROM operations
         WHERE instance = ?1 AND json_extract(record, '$.action') IN ('stop', 'remove'))";
 
-const INSERT: &str = "
+const INSERT_RUNNER: &str = "
     INSERT INTO function_runners (request, function, revision, state, record, parameters)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
-const UPDATE: &str = "UPDATE function_runners SET state = ?2, record = ?3 WHERE request = ?1";
+const UPDATE_RUNNER: &str =
+    "UPDATE function_runners SET state = ?2, record = ?3 WHERE request = ?1";
 
-const DELETE: &str = "DELETE FROM function_runners WHERE request = ?1";
+const DELETE_RUNNER: &str = "DELETE FROM function_runners WHERE request = ?1";
 
 pub(crate) fn list(connection: &Connection, function: FunctionId) -> Result<Vec<Runner>> {
-    records::list(connection, LIST, [function])
+    records::list(connection, LIST_RUNNERS, [function])
+}
+
+pub(crate) fn find(connection: &Connection, request: RequestId) -> Result<Runner> {
+    records::find(
+        connection,
+        RUNNER_BY_REQUEST,
+        [request],
+        Resource::Run,
+        request,
+    )
 }
 
 pub(crate) fn update(connection: &Connection, runner: &Runner) -> Result<()> {
     records::update(
         connection,
-        UPDATE,
+        UPDATE_RUNNER,
         params![
             runner.run_request,
             runner.state.as_str(),
             records::encode(runner)?
         ],
-        Resource::Function,
-        runner.function,
+        Resource::Run,
+        runner.run_request,
     )
 }
 
@@ -87,7 +98,12 @@ pub(crate) fn owning_runner(
     connection: &Connection,
     instance: InstanceId,
 ) -> Result<Option<Runner>> {
-    records::get(connection, OWNING, [instance])
+    records::get(connection, OWNING_RUNNER, [instance])
+}
+
+pub(crate) fn find_owning(connection: &Connection, instance: InstanceId) -> Result<Runner> {
+    owning_runner(connection, instance)?
+        .ok_or_else(|| StoreError::denied("only the sandboxes of a function may ask for its calls"))
 }
 
 // The runner that an instance is, if it waits for a call and so gives way to
@@ -103,7 +119,7 @@ pub(crate) fn starting(
     request: RequestId,
     now: UnixMillis,
 ) -> Result<Option<(String, Class)>> {
-    let Some(runner) = records::get::<Runner>(connection, RUNNER, [request])? else {
+    let Some(runner) = records::get::<Runner>(connection, RUNNER_BY_REQUEST, [request])? else {
         return Ok(None);
     };
     let awaited = calls::awaited(connection, runner.function, &group(&runner), now)?;
@@ -120,14 +136,14 @@ pub(crate) fn starting(
     } else {
         Class::Batch
     };
-    let function = find(connection, runner.function)?;
+    let function = super::find(connection, runner.function)?;
     Ok(Some((function.name.to_string(), class)))
 }
 
 // Whether an idle sandbox is one of those that its function keeps for later
 // calls. The others only stay for a while.
 pub(crate) fn warm(connection: &Connection, runner: &Runner) -> Result<bool> {
-    let function = find(connection, runner.function)?;
+    let function = super::find(connection, runner.function)?;
     if function.state != State::Active || group(runner).revision != function.revision {
         return Ok(false);
     }
@@ -144,7 +160,7 @@ pub(crate) fn warm(connection: &Connection, runner: &Runner) -> Result<bool> {
 }
 
 pub(crate) fn instance(connection: &Connection, runner: &Runner) -> Result<Option<Instance>> {
-    records::get(connection, INSTANCE_BY_CREATION, [runner.run_request])
+    get_created(connection, runner.run_request)
 }
 
 // Why the runner's sandbox has not started.
@@ -166,10 +182,10 @@ pub(crate) fn launch_source(
     connection: &Connection,
     request: RequestId,
 ) -> Result<Option<OwnedLaunch>> {
-    let Some(runner) = records::get::<Runner>(connection, RUNNER, [request])? else {
+    let Some(runner) = records::get::<Runner>(connection, RUNNER_BY_REQUEST, [request])? else {
         return Ok(None);
     };
-    let function = find(connection, runner.function)?;
+    let function = super::find(connection, runner.function)?;
     let Revision {
         spec,
         manifest,
@@ -237,7 +253,7 @@ pub(crate) fn replaced(connection: &Connection, runner: &Runner, now: UnixMillis
     let Some(expired) = expires_at(runner, &spec).filter(|at| at.reached_by(now)) else {
         return Ok(false);
     };
-    let function = find(connection, runner.function)?;
+    let function = super::find(connection, runner.function)?;
     let all = list(connection, runner.function)?;
     let live = all.iter().filter(|other| other.live()).count();
     let mut full = live >= usize::from(function.max_sandboxes);
@@ -264,9 +280,12 @@ pub(crate) fn replaced(connection: &Connection, runner: &Runner, now: UnixMillis
 // The sandboxes that one group of calls has and needs.
 struct Supply {
     starting: Vec<Runner>,
+
     idle: Vec<Runner>,
+
     // How many more should wait for calls.
     missing: usize,
+
     excess: usize,
 }
 
@@ -348,14 +367,16 @@ impl Supply {
 #[derive(Default)]
 struct Pass {
     retired: usize,
+
     added: Vec<Runner>,
+
     refusal: Option<String>,
 }
 
 // Retires the sandboxes that are too many, and the old ones that were replaced.
 // Those without a sandbox go at once, and the others after a while.
 fn give_up(
-    tx: &Connection,
+    connection: &Connection,
     supply: &Supply,
     spec: &Spec,
     at_once: bool,
@@ -364,23 +385,23 @@ fn give_up(
     let mut excess = supply.excess;
     let mut retired = 0;
     for runner in supply.starting.iter().rev() {
-        if excess > 0 && instance(tx, runner)?.is_none() {
-            retire(tx, runner)?;
+        if excess > 0 && instance(connection, runner)?.is_none() {
+            retire(connection, runner)?;
             excess -= 1;
             retired += 1;
         }
     }
 
     for runner in &supply.idle {
-        let leaving = match instance(tx, runner)? {
-            Some(instance) => placement::leaving(tx, instance.worker)?,
+        let leaving = match instance(connection, runner)? {
+            Some(instance) => placement::leaving(connection, instance.worker)?,
             None => false,
         };
         let rested = runner
             .idle_since
             .is_some_and(|since| since.after(spec.idle_ms).reached_by(now));
-        if leaving || replaced(tx, runner, now)? || excess > 0 && (at_once || rested) {
-            retire(tx, runner)?;
+        if leaving || replaced(connection, runner, now)? || excess > 0 && (at_once || rested) {
+            retire(connection, runner)?;
             excess = excess.saturating_sub(1);
             retired += 1;
         }
@@ -388,7 +409,7 @@ fn give_up(
     Ok(retired)
 }
 
-fn add(tx: &Connection, function: FunctionId, group: &Group) -> Result<Runner> {
+fn add(connection: &Connection, function: FunctionId, group: &Group) -> Result<Runner> {
     let runner = Runner {
         function,
         revision: group.revision,
@@ -400,11 +421,11 @@ fn add(tx: &Connection, function: FunctionId, group: &Group) -> Result<Runner> {
         placed_at: None,
         ready_at: None,
         idle_since: None,
-        start_deadline: None,
+        start_deadline_at: None,
     };
     records::execute(
-        tx,
-        INSERT,
+        connection,
+        INSERT_RUNNER,
         params![
             runner.run_request,
             function,
@@ -418,7 +439,7 @@ fn add(tx: &Connection, function: FunctionId, group: &Group) -> Result<Runner> {
 }
 
 impl ControllerStore {
-    pub fn function_runners(&self, function: FunctionId) -> Result<Vec<Runner>> {
+    pub fn list_function_runners(&self, function: FunctionId) -> Result<Vec<Runner>> {
         list(&self.connection, function)
     }
 
@@ -426,7 +447,7 @@ impl ControllerStore {
     // and retires those that it doesn't need.
     pub fn size_function(&mut self, id: FunctionId, now: UnixMillis) -> Result<Vec<Runner>> {
         let tx = self.connection.write()?;
-        let function = find(&tx, id)?;
+        let function = super::find(&tx, id)?;
         if function.state != State::Active {
             return Ok(Vec::new());
         }
@@ -483,7 +504,7 @@ impl ControllerStore {
             // wait until they allow the sandbox again.
             match policy::check(&tx, None, function.project, &current.sandbox) {
                 Err(error) if error.category() == Category::PermissionDenied => {
-                    pass.refusal = Some(error.to_string());
+                    pass.refusal = Some(error.report().to_string());
                     continue;
                 }
                 checked => checked?,
@@ -512,6 +533,7 @@ impl ControllerStore {
                     retry_at: Some(now.after(REFUSED_MS)),
                     ..function
                 },
+                now,
             )?;
         }
 
@@ -521,84 +543,82 @@ impl ControllerStore {
         Ok(pass.added)
     }
 
-    pub fn begin_runner(&mut self, runner: &Runner) -> Result<()> {
-        let OwnedLaunch { run, source, .. } = launch_source(&self.connection, runner.run_request)?
-            .ok_or_else(|| StoreError::missing(Resource::Run, runner.run_request.to_string()))?;
-        self.begin_run(runner.run_request, run, source)?;
+    pub fn begin_runner(&mut self, request: RequestId, now: UnixMillis) -> Result<()> {
+        let OwnedLaunch { run, source, .. } = launch_source(&self.connection, request)?
+            .ok_or_else(|| StoreError::missing(Resource::Run, request.to_string()))?;
+        self.begin_run(request, run, source, now)?;
         Ok(())
     }
 
     // Notes when a sandbox got its worker and, once its program runs, until when it
     // must ask for a call.
-    pub fn await_runner(&mut self, runner: &Runner, running: bool, now: UnixMillis) -> Result<()> {
+    pub fn await_runner(
+        &mut self,
+        request: RequestId,
+        running: bool,
+        now: UnixMillis,
+    ) -> Result<()> {
         let tx = self.connection.write()?;
-        let Some(mut current) = records::get::<Runner>(&tx, RUNNER, [runner.run_request])? else {
-            return Ok(());
-        };
-        if current.state != RunnerState::Starting
-            || current.placed_at.is_some() && (!running || current.start_deadline.is_some())
+        let mut runner = find(&tx, request)?;
+        if runner.state != RunnerState::Starting
+            || runner.placed_at.is_some() && (!running || runner.start_deadline_at.is_some())
         {
             return Ok(());
         }
 
-        current.placed_at.get_or_insert(now);
+        runner.placed_at.get_or_insert(now);
         if running {
-            let spec = revision(&tx, current.function, current.revision)?.spec;
-            current.start_deadline = Some(now.after(spec.setup_timeout_ms));
+            let spec = revision(&tx, runner.function, runner.revision)?.spec;
+            runner.start_deadline_at = Some(now.after(spec.setup_timeout_ms));
         }
 
-        update(&tx, &current)?;
+        update(&tx, &runner)?;
         tx.commit()
     }
 
-    pub fn runner_of(&self, instance: InstanceId) -> Result<Runner> {
-        owning_runner(&self.connection, instance)?
-            .ok_or_else(|| StoreError::denied("only the sandboxes of a function are set up for it"))
+    pub fn find_owning_runner(&self, instance: InstanceId) -> Result<Runner> {
+        find_owning(&self.connection, instance)
     }
 
-    pub fn retire_runner(&mut self, runner: &Runner) -> Result<()> {
+    pub fn retire_runner(&mut self, request: RequestId) -> Result<()> {
         let tx = self.connection.write()?;
-        if let Some(current) = records::get::<Runner>(&tx, RUNNER, [runner.run_request])?
-            && current.live()
-        {
-            retire(&tx, &current)?;
-            tx.commit()?;
+        let runner = find(&tx, request)?;
+        if !runner.live() {
+            return Ok(());
         }
-        Ok(())
+
+        retire(&tx, &runner)?;
+        tx.commit()
     }
 
     // Records that a sandbox never asked for a call, and counts it when the
     // sandbox itself is to blame.
     pub fn fail_runner(
         &mut self,
-        runner: &Runner,
+        request: RequestId,
         reason: &str,
         retry_at: impl FnOnce(u32) -> UnixMillis,
+        now: UnixMillis,
     ) -> Result<Function> {
         let tx = self.connection.write()?;
-        let mut function = find(&tx, runner.function)?;
+        let runner = find(&tx, request)?;
+        let mut function = super::find(&tx, runner.function)?;
         function.failures = function.failures.saturating_add(1);
         function.retry_at = Some(retry_at(function.failures));
         function.blocked = Some(reason.to_owned());
-        super::update(&tx, &function)?;
-        retire(&tx, runner)?;
+        super::update(&tx, &function, now)?;
+        retire(&tx, &runner)?;
         tx.commit()?;
         Ok(function)
     }
 
-    pub fn forget_runner(&mut self, runner: &Runner) -> Result<()> {
+    pub fn forget_runner(&mut self, request: RequestId) -> Result<()> {
         let tx = self.connection.write()?;
-        records::execute(&tx, DELETE, [runner.run_request])?;
+        records::execute(&tx, DELETE_RUNNER, [request])?;
         tx.commit()
     }
 
-    pub fn function_of(&self, instance: InstanceId) -> Result<FunctionId> {
-        owning_runner(&self.connection, instance)?
-            .map(|runner| runner.function)
-            .ok_or_else(|| StoreError::denied("only the sandboxes of a function get calls from it"))
-    }
-
-    pub fn runner_instance(&self, runner: &Runner) -> Result<Option<Instance>> {
+    pub fn get_runner_instance(&self, runner: &Runner) -> Result<Option<Instance>> {
         instance(&self.connection, runner)
     }
 

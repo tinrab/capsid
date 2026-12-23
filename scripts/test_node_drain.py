@@ -3,13 +3,11 @@
 
 import http.client
 import json
-import os
-import shutil
 import uuid
 
 from acceptance_arguments import suite_parser
+from acceptance_http import close_all, unused_port
 from acceptance_http import fetch_ready as fetch
-from acceptance_http import unused_port
 from acceptance_process import process
 from acceptance_suite import suite
 from cli_session import EXIT_CODES, FAILURE, CliSession
@@ -19,34 +17,21 @@ from service_programs import SERVER
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
-    with suite(
-        args,
-        "cdrain",
-        actual_separate_machine=False,
-        scope="one Linux kernel; two actual worker agents, mTLS ingress and Firecracker; confined",
-    ) as report:
-        root, output = report.root, report.directory
-        shutil.copyfile(__file__, output / "driver.py")
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "s"
-        state.mkdir(mode=0o700)
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
+    with suite(args) as report:
+        root = report.root
+        state = report.state()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             state,
-            output,
-            args.assets.resolve(),
+            report.directory,
+            args.assets,
             worker=False,
         )
-        report["guest_assets"] = json.loads(session.guest_assets.read_bytes())
         cluster = Cluster(report, session, 2, shared=True)
         streams = []
 
-        @report.defer
-        def close_streams():
-            for stream in streams:
-                stream.close()
+        report.defer(close_all, streams)
 
         def workload(name="web"):
             return session.json("workload", "inspect", name)
@@ -54,24 +39,13 @@ def main():
         def status(node=None):
             return session.json("cluster", "drain-status", node or nodes[0])
 
-        def serving_on(node, name="web"):
-            current = workload(name)
-            instance = current["instance"]
-            return (
-                current
-                if instance
-                and instance["worker"] == node
-                and instance["observed"]["kind"] == "running"
-                else None
-            )
-
         def shell(name, command):
             return session.command(
                 "exec", name, "--", "/bin/busybox", "sh", "-c", command
             )
 
-        # Says that the guest still runs, rather than booted again.
         def boot(name):
+            """What says that the guest still runs, rather than booted again."""
             return shell(name, "/bin/busybox cat /proc/sys/kernel/random/boot_id")
 
         def definition(name, kind="service", port=None, host=None, volume=None):
@@ -97,58 +71,32 @@ def main():
             return path
 
         def direct(name, expected=0, mount=False, label=False):
+            # One pinned to a worker would stay there in a drain.
+            free = mount or label
+            place = ("--label", "pool=compute") if free else ("--node", nodes[0])
+            volume = ("--mount", "volume=data,target=/data") if mount else ()
             return session.execute(
-                "run",
-                "-d",
-                # One pinned to a worker would stay there in a drain.
-                *(
-                    ["--label", "pool=compute"]
-                    if mount or label
-                    else ["--node", nodes[0]]
-                ),
-                "--name",
-                name,
-                "--memory-mib",
-                "128",
-                "--writable-mib",
-                "32",
-                *(["--mount", "volume=data,target=/data"] if mount else []),
-                "--entrypoint",
-                "/bin/busybox",
-                "base",
-                "--",
-                "sleep",
-                "3600",
+                *("run", "-d", *place, "--name", name, *volume),
+                *("--memory-mib", "128", "--writable-mib", "32"),
+                *("--entrypoint", "/bin/busybox", "base", "--", "sleep", "3600"),
                 expected=expected,
             )
 
         session.start()
-        session.command("cluster", "init", "--endpoint", f"127.0.0.1:{unused_port()}")
+        session.initialize_cluster()
         nodes = [cluster.join(index) for index in range(2)]
         cluster.start(0, ["pool=compute", "host=source"])
-        session.command(
-            "image",
-            "import",
-            args.layout.resolve(),
-            "--name",
-            "base",
-        )
+        session.import_image(args.layout, "base")
         volume = session.json(
-            "volume",
-            "create",
-            "data",
-            "--node",
-            nodes[0],
-            "--size",
-            "32MiB",
+            "volume", "create", "data", "--node", nodes[0], "--size", "32MiB"
         )
         direct("held", mount=True)
-        held = session.json("inspect", "held")
+        held = session.inspect("held")
         shell("held", "echo retained-data > /data/marker; /bin/busybox sync")
         held_boot = boot("held")
         port = unused_port()
         session.command("deploy", definition("web", port=port))
-        original = session.wait(lambda: serving_on(nodes[0]), timeout=90)
+        original = session.wait(lambda: cluster.serving_on(nodes[0], "web"), timeout=90)
         session.wait(lambda: fetch(port) == b"drain\n", timeout=90)
         publisher_path = (
             state / "publishers" / original["workload"]["id"] / "status.json"
@@ -169,14 +117,8 @@ def main():
 
         request = str(uuid.uuid4())
         drain = (
-            "cluster",
-            "drain",
-            nodes[0],
-            "--request-id",
-            request,
-            "--timeout",
-            "300s",
-            "-d",
+            *("cluster", "drain", nodes[0], "--request-id", request),
+            *("--timeout", "300s", "-d"),
         )
         initial = session.json(*drain)
         assert initial["phase"] == "blocked"
@@ -188,25 +130,18 @@ def main():
         assert candidate["migration"]["request_id"] == request
         assert session.json(*drain)["policy"] == initial["policy"]
         assert "draining" in direct("refused", expected=FAILURE).stderr
-        refused = session.execute(
-            "volume",
-            "create",
-            "refused",
-            "--node",
-            nodes[0],
-            "--size",
-            "32MiB",
-            expected=FAILURE,
+        session.refused(
+            *("volume", "create", "refused", "--node", nodes[0], "--size", "32MiB"),
+            contains="draining",
         )
-        assert "draining" in refused.stderr
         session.command("deploy", definition("waiting"), "-d")
         session.wait(
             lambda: workload("waiting")["replicas"][0]["replica"].get("blocked"),
             timeout=90,
         )
-        assert workload("waiting")["instance"] is None
         report.check(
-            "drain_disables_explicit_and_scheduled_admission_and_exposes_retained_volume_and_instance"
+            "a draining worker takes no work, and the drain names the volume and the instance that stay",
+            workload("waiting")["instance"] is None,
         )
 
         session.crash_daemon()
@@ -220,16 +155,16 @@ def main():
         assert json.loads(publisher_path.read_bytes())["process"] == publisher
         # With no other worker online the sandbox that mounts the volume has
         # nowhere to go, so it keeps running.
-        assert session.json("inspect", "held")["attempt"] == held["attempt"]
+        assert session.inspect("held")["attempt"] == held["attempt"]
         report.check(
-            "controller_loss_preserves_drain_receipt_candidate_identity_publisher_and_captured_stream"
+            "a drain, its candidate, the publisher, and an open stream outlive a daemon crash"
         )
 
         # The target worker has two CPUs: one for the service, one for the
         # sandbox that moves with its volume.
         session.command("workload", "rm", "waiting")
         cluster.start(1, ["pool=compute", "host=target"])
-        moved = session.wait(lambda: serving_on(nodes[1]), timeout=90)
+        moved = session.wait(lambda: cluster.serving_on(nodes[1], "web"), timeout=90)
         assert moved["revision"]["id"] == original["revision"]["id"]
         assert moved["workload"]["generation"] == original["workload"]["generation"]
         assert moved["instance"]["id"] != original["instance"]["id"]
@@ -247,15 +182,14 @@ def main():
         session.wait(lambda: fetch(port) == b"drain\n", timeout=90)
         assert json.loads(publisher_path.read_bytes())["process"] == publisher
         assert (
-            session.json("inspect", original["instance"]["id"])["observed"]["kind"]
-            == "removed"
+            session.inspect(original["instance"]["id"])["observed"]["kind"] == "removed"
         )
         assert not process(original_vmm)
 
         # The drain puts the sandbox to sleep, copies its volume, and wakes it
         # on the other worker.
         def held_moved():
-            current = session.json("inspect", "held")
+            current = session.inspect("held")
             return (
                 current
                 if current["worker"] == nodes[1]
@@ -273,19 +207,15 @@ def main():
         assert moved_held["spec"]["mounts"][0]["volume"] == moved_volume["id"]
         # The move is over once its memory has arrived.
         session.wait(
-            lambda: (
-                any(
-                    entry["instance"] == held["id"]
-                    and entry["state"]["kind"] == "moved"
-                    for entry in session.json("moves")
-                )
-                or None
+            lambda: any(
+                entry["instance"] == held["id"] and entry["state"]["kind"] == "moved"
+                for entry in session.json("moves")
             ),
             timeout=90,
         )
         session.wait(lambda: status()["phase"] == "drained", timeout=120)
         report.check(
-            "drain_moves_the_service_and_the_sandbox_with_its_volume_and_keeps_listener_stream_and_data"
+            "a drain moves the service, and the sandbox with its volume, and keeps the port, the stream, and the data"
         )
 
         resume = str(uuid.uuid4())
@@ -294,7 +224,7 @@ def main():
         assert json.loads(replay.stdout)["phase"] == "enabled"
         assert status()["phase"] == "enabled"
         session.command("deploy", definition("job", kind="job", host="source"), "-d")
-        session.wait(lambda: serving_on(nodes[0], "job"), timeout=90)
+        session.wait(lambda: cluster.serving_on(nodes[0], "job"), timeout=90)
         job = workload("job")["instance"]
         session.command("--json", "cluster", "drain", nodes[0], "--timeout", "1s", "-d")
         session.wait(lambda: status()["phase"] == "deadline_exceeded", timeout=90)
@@ -303,7 +233,7 @@ def main():
         assert workload("job")["instance"]["observed"]["kind"] == "running"
         assert "retained-data" in shell("held", "/bin/busybox cat /data/marker")
         report.check(
-            "old_drain_replay_cannot_undo_resume_and_deadline_expiry_never_discards_jobs_or_volume_data"
+            "an old drain request doesn't undo a resume, and a drain past its deadline drops no job or volume"
         )
 
         session.command("workload", "rm", "job")
@@ -316,13 +246,13 @@ def main():
         session.command("stop", "resumed")
         session.command("rm", "resumed")
         report.check(
-            "drained_requires_worker_removal_proof_and_only_explicit_resume_reenables_admission"
+            "a worker is drained once it confirms its removals, and takes work again only after a resume"
         )
 
         # An explicit move takes the sandbox and its volume back, and then
         # the detached volume moves on its own.
         session.command("move", "held", "--node", nodes[0], timeout=700)
-        returned = session.json("inspect", "held")
+        returned = session.inspect("held")
         assert returned["worker"] == nodes[0]
         assert returned["id"] == held["id"] and boot("held") == held_boot
         assert "retained-data" in shell("held", "/bin/busybox cat /data/marker")
@@ -331,14 +261,12 @@ def main():
         assert back["id"] not in (volume["id"], moved_volume["id"])
         session.command("stop", "held")
         session.command("rm", "held")
-        detached = session.json(
-            "volume", "move", "data", "--node", nodes[1], timeout=300
-        )
+        detached = session.json("volume", "move", "data", "--node", nodes[1])
         assert detached["worker"] == nodes[1]
-        session.command("volume", "rm", "data")
+        session.command("volume", "rm", "data", "--yes")
         session.command("workload", "rm", "web")
         report.check(
-            "capsid_move_takes_a_sandbox_and_its_volume_back_and_moves_a_detached_volume"
+            "`capsid move` takes a sandbox back with its volume, and moves a detached volume"
         )
 
         # The replica of a service with a volume moves as a sandbox does, and
@@ -348,7 +276,9 @@ def main():
             "volume", "create", "state", "--node", nodes[0], "--size", "32MiB"
         )
         session.command("deploy", definition("stateful", volume="state"))
-        first = session.wait(lambda: serving_on(nodes[0], "stateful"), timeout=90)
+        first = session.wait(
+            lambda: cluster.serving_on(nodes[0], "stateful"), timeout=90
+        )
         shell(
             first["instance"]["id"],
             "echo service-data > /data/marker; /bin/busybox sync",
@@ -357,15 +287,17 @@ def main():
         direct("napper", label=True)
         shell("napper", "echo private-data > /private")
         napper_boot = boot("napper")
-        session.command("sleep", "napper", timeout=120)
-        if session.json("inspect", "napper")["worker"] != nodes[0]:
+        session.command("sleep", "napper")
+        if session.inspect("napper")["worker"] != nodes[0]:
             session.command("move", "napper", "--node", nodes[0], timeout=700)
-        napper = session.json("inspect", "napper")
+        napper = session.inspect("napper")
         assert napper["worker"] == nodes[0] and napper["sleep"], napper
         session.command(
             "--json", "cluster", "drain", nodes[0], "--timeout", "300s", "-d"
         )
-        second = session.wait(lambda: serving_on(nodes[1], "stateful"), timeout=400)
+        second = session.wait(
+            lambda: cluster.serving_on(nodes[1], "stateful"), timeout=400
+        )
         assert second["revision"]["id"] == first["revision"]["id"]
         assert second["instance"]["id"] == first["instance"]["id"]
         assert boot(second["instance"]["id"]) == service_boot
@@ -377,26 +309,28 @@ def main():
         )
         session.wait(lambda: status()["phase"] == "drained", timeout=120)
         session.command("cluster", "resume", nodes[0])
-        asleep = session.json("inspect", "napper")
+        asleep = session.inspect("napper")
         assert asleep["worker"] == nodes[1]
         assert asleep["sleep"] == napper["sleep"]
         assert asleep["attempt"] == napper["attempt"]
         assert "private-data" in shell("napper", "/bin/busybox cat /private")
         assert boot("napper") == napper_boot
-        assert session.json("inspect", "napper")["id"] == napper["id"]
-        session.command("stop", "napper", timeout=120)
-        session.command("rm", "napper", timeout=120)
-        report.check("a_drain_moves_a_sleeping_sandbox_without_waking_it")
+        assert session.inspect("napper")["id"] == napper["id"]
+        session.command("stop", "napper")
+        session.command("rm", "napper")
+        report.check("a drain moves a sleeping sandbox without waking it")
         session.command("workload", "move", "stateful", "--node", nodes[0], timeout=700)
-        third = session.wait(lambda: serving_on(nodes[0], "stateful"), timeout=120)
+        third = session.wait(
+            lambda: cluster.serving_on(nodes[0], "stateful"), timeout=120
+        )
         assert "service-data" in shell(
             third["instance"]["id"], "/bin/busybox cat /data/marker"
         )
         assert boot(third["instance"]["id"]) == service_boot
         session.command("workload", "rm", "stateful")
-        session.command("volume", "rm", "state")
+        session.command("volume", "rm", "state", "--yes")
         report.check(
-            "drain_and_workload_move_take_a_service_with_its_volume_and_memory"
+            "a drain and `workload move` take a service with its volume and its memory"
         )
 
         # A drain moves a durable sandbox with its volume, and the next request
@@ -405,8 +339,8 @@ def main():
         # from a sandbox whose command is busybox rather than the base's echo.
         direct("source")
         commit(session, "source", "busybox")
-        session.command("stop", "source", timeout=120)
-        session.command("rm", "source", timeout=120)
+        session.command("stop", "source")
+        session.command("rm", "source")
         rooms = root / "rooms.toml"
         rooms.write_text(
             'name = "rooms"\nimage = "busybox"\nport = 8080\nidle_ms = 600000\n'
@@ -416,7 +350,7 @@ def main():
             '[volume]\nsize_mib = 32\npath = "/data"\n'
         )
         session.json("durable", "class", "create", rooms)
-        before = session.json("durable", "activate", "rooms/r1", timeout=300)
+        before = session.json("durable", "activate", "rooms/r1")
         source = before["instance"]["worker"]
         target = next(node for node in nodes if node != source)
         sandbox = before["durable"]["instance_name"]
@@ -442,15 +376,15 @@ def main():
         assert after["durable"]["generation"] == before["durable"]["generation"]
         assert boot(sandbox) == sandbox_boot
         assert "durable-data" in shell(sandbox, "/bin/busybox cat /data/marker")
-        again = session.json("durable", "activate", "rooms/r1", timeout=300)
+        again = session.json("durable", "activate", "rooms/r1")
         assert again["instance"]["id"] == after["instance"]["id"], again
         session.wait(lambda: status(source)["phase"] == "drained", timeout=120)
         session.command("cluster", "resume", source)
-        session.json("durable", "rm", "rooms/r1")
+        session.json("durable", "rm", "rooms/r1", "--yes")
         session.wait(lambda: session.json("durable", "ls", "rooms") == [], timeout=180)
         session.json("durable", "class", "rm", "rooms")
         report.check(
-            "drain_moves_a_durable_sandbox_with_its_volume_and_keeps_its_generation"
+            "a drain moves a durable sandbox with its volume and keeps its generation"
         )
         report.succeed()
 

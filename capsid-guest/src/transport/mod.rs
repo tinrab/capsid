@@ -25,6 +25,8 @@ use rustix::{
 use socket2::Socket;
 use vsock::{VMADDR_CID_ANY, VMADDR_CID_HOST, VsockListener, VsockStream};
 
+use crate::files::not_ready;
+
 const RELISTEN_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 #[derive(Debug, Clone)]
@@ -125,7 +127,7 @@ impl Listener {
     pub fn accept_within(&self, timeout: Duration) -> io::Result<Option<Stream>> {
         let mut descriptor = [PollFd::new(self, PollFlags::IN)];
         let timeout = Timespec::try_from(timeout)
-            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         match event::poll(&mut descriptor, Some(&timeout)) {
             Ok(0) | Err(Errno::INTR) => return Ok(None),
             Ok(_) => {}
@@ -138,14 +140,7 @@ impl Listener {
         };
         match accepted {
             Ok(stream) => Ok(Some(stream)),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) =>
-            {
-                Ok(None)
-            }
+            Err(error) if not_ready(&error) => Ok(None),
             Err(error) => Err(error),
         }
     }

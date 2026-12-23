@@ -2,7 +2,6 @@ mod directory;
 mod keyring;
 mod launch;
 mod ledger;
-mod private;
 mod random;
 mod sealed;
 mod sealed_file;
@@ -24,6 +23,10 @@ use aws_lc_rs::{
     rand,
 };
 use capsid_core::len_u64;
+use capsid_model::{
+    AuthorityEpoch, AuthorityId, CheckpointId, CredentialId, KmsKeyId, LedgerId, OidcId, ProjectId,
+    SecretId, SharedAddressId, VolumeKeyId,
+};
 use rustix::{
     fs::{AtFlags, Mode, OFlags, linkat, open, openat, unlinkat},
     process,
@@ -31,12 +34,12 @@ use rustix::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+pub use capsid_core::files::{read_private, read_private_at};
 pub use capsid_protocol::secrets::MAX_SECRET_BYTES;
 pub use directory::{KeyDirectory, MEMORY};
 pub use keyring::Keyring;
 pub use launch::LaunchEnvironment;
 pub use ledger::{ENTRY_OVERHEAD, LedgerCipher, SNAPSHOT_IV_BYTES};
-pub use private::{read_private, read_private_at};
 pub use random::{random_bytes, random_hex};
 pub use sealed::{SealedReader, SealedWriter, StreamBinding};
 pub use sealed_file::{
@@ -49,15 +52,18 @@ pub use value::Value;
 use crate::error::{Error, Result};
 
 const HEADER: &[u8; 8] = b"CAPSIDK1";
+
 const NONCE_BYTES: usize = 12;
+
 pub(crate) const TAG_BYTES: usize = 16;
 
 // What `SealingKey::seal` adds to its plaintext.
 pub(crate) const ENVELOPE_OVERHEAD: usize = HEADER.len() + NONCE_BYTES + TAG_BYTES;
+
 pub(crate) const KEY_BYTES: usize = 32;
 
 // The key of dm-crypt's AES-XTS with AES-256: two keys of 256 bits.
-pub const VOLUME_CIPHER_BYTES: usize = 64;
+const VOLUME_CIPHER_BYTES: usize = 64;
 
 // What sets a volume's cipher key apart from other keys that HKDF could
 // expand from the same data key.
@@ -93,61 +99,59 @@ enum Purpose {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Context {
     purpose: Purpose,
-    authority: Uuid,
+
+    authority: AuthorityEpoch,
+
     project: Uuid,
+
     secret: Uuid,
+
     numbers: [u64; 2],
 }
 
 impl Context {
     // The root key, sealed by a seal file.
-    pub fn root(authority: Uuid) -> Result<Self> {
-        Self::create(Purpose::Root, authority, Uuid::nil(), Uuid::nil(), [0, 0])
+    pub fn root(authority: AuthorityEpoch) -> Result<Self> {
+        Self::create(Purpose::Root, authority, None, None, [0, 0])
     }
 
     // A keyring term, sealed by the root key.
-    pub fn term(authority: Uuid, term: u64) -> Result<Self> {
+    pub fn term(authority: AuthorityEpoch, term: u64) -> Result<Self> {
         nonzero(term)?;
-        Self::create(
-            Purpose::Term,
-            authority,
-            Uuid::nil(),
-            Uuid::nil(),
-            [term, 0],
-        )
+        Self::create(Purpose::Term, authority, None, None, [term, 0])
     }
 
     // A project's data key of one generation, sealed by a keyring term.
-    pub fn project_key(authority: Uuid, project: Uuid, generation: u64, term: u64) -> Result<Self> {
+    pub fn project_key(
+        authority: AuthorityEpoch,
+        project: ProjectId,
+        generation: u64,
+        term: u64,
+    ) -> Result<Self> {
         nonzero(generation)?;
         nonzero(term)?;
-        identity(project)?;
         Self::create(
             Purpose::ProjectKey,
             authority,
-            project,
-            Uuid::nil(),
+            Some(project),
+            None,
             [generation, term],
         )
     }
 
     // A secret's value at one revision, sealed by a project data key.
     pub fn value(
-        authority: Uuid,
-        project: Uuid,
-        secret: Uuid,
+        authority: AuthorityEpoch,
+        project: ProjectId,
+        secret: SecretId,
         revision: u64,
         generation: u64,
     ) -> Result<Self> {
-        nonzero(revision)?;
-        nonzero(generation)?;
-        identity(project)?;
-        identity(secret)?;
-        Self::create(
+        Self::versioned(
             Purpose::Value,
             authority,
             project,
-            secret,
+            secret.as_uuid(),
             [revision, generation],
         )
     }
@@ -155,105 +159,73 @@ impl Context {
     // The password of a credential issued for one attempt, sealed by a
     // project data key.
     pub fn credential(
-        authority: Uuid,
-        project: Uuid,
-        credential: Uuid,
+        authority: AuthorityEpoch,
+        project: ProjectId,
+        credential: CredentialId,
         generation: u64,
     ) -> Result<Self> {
-        nonzero(generation)?;
-        identity(project)?;
-        identity(credential)?;
-        Self::create(
+        Self::data_key(
             Purpose::Credential,
             authority,
             project,
-            credential,
-            [generation, 0],
+            credential.as_uuid(),
+            generation,
         )
     }
 
     // A workload identity signing key, sealed by the root key.
-    pub fn identity_key(authority: Uuid, key: Uuid) -> Result<Self> {
-        identity(key)?;
-        Self::create(Purpose::IdentityKey, authority, Uuid::nil(), key, [0, 0])
+    pub fn identity_key(authority: AuthorityEpoch, key: Uuid) -> Result<Self> {
+        Self::of_cluster(Purpose::IdentityKey, authority, key)
     }
 
     // The cluster's ACME account, its key and external binding, sealed by the
     // root key.
-    pub fn acme_account(authority: Uuid, account: Uuid) -> Result<Self> {
-        identity(account)?;
-        Self::create(
-            Purpose::AcmeAccount,
-            authority,
-            Uuid::nil(),
-            account,
-            [0, 0],
-        )
+    pub fn acme_account(authority: AuthorityEpoch, account: Uuid) -> Result<Self> {
+        Self::of_cluster(Purpose::AcmeAccount, authority, account)
     }
 
     // The private key of one certificate that edges serve, sealed by the root
     // key.
-    pub fn tls_key(authority: Uuid, key: Uuid) -> Result<Self> {
-        identity(key)?;
-        Self::create(Purpose::TlsKey, authority, Uuid::nil(), key, [0, 0])
+    pub fn tls_key(authority: AuthorityEpoch, key: Uuid) -> Result<Self> {
+        Self::of_cluster(Purpose::TlsKey, authority, key)
     }
 
     // The SSH gateway's host key, which every controller presents, sealed by
     // the root key.
-    pub fn ssh_host_key(authority: Uuid, key: Uuid) -> Result<Self> {
-        identity(key)?;
-        Self::create(Purpose::SshHostKey, authority, Uuid::nil(), key, [0, 0])
+    pub fn ssh_host_key(authority: AuthorityEpoch, key: Uuid) -> Result<Self> {
+        Self::of_cluster(Purpose::SshHostKey, authority, key)
     }
 
     // An OpenID Connect provider's client secret, sealed by the root key.
-    pub fn oidc_client_secret(authority: Uuid, provider: Uuid) -> Result<Self> {
-        identity(provider)?;
-        Self::create(
-            Purpose::OidcClientSecret,
-            authority,
-            Uuid::nil(),
-            provider,
-            [0, 0],
-        )
+    pub fn oidc_client_secret(authority: AuthorityEpoch, provider: OidcId) -> Result<Self> {
+        Self::of_cluster(Purpose::OidcClientSecret, authority, provider.as_uuid())
     }
 
     // The password of a shared address's BGP sessions, sealed by the root key.
-    pub fn bgp_password(authority: Uuid, address: Uuid) -> Result<Self> {
-        identity(address)?;
-        Self::create(
-            Purpose::BgpPassword,
-            authority,
-            Uuid::nil(),
-            address,
-            [0, 0],
-        )
+    pub fn bgp_password(authority: AuthorityEpoch, address: SharedAddressId) -> Result<Self> {
+        Self::of_cluster(Purpose::BgpPassword, authority, address.as_uuid())
     }
 
     // The key that signs SSH certificates for sessions, sealed by the root
     // key.
-    pub fn sign_in_ssh_key(authority: Uuid, key: Uuid) -> Result<Self> {
-        identity(key)?;
-        Self::create(Purpose::SignInSshKey, authority, Uuid::nil(), key, [0, 0])
+    pub fn sign_in_ssh_key(authority: AuthorityEpoch, key: Uuid) -> Result<Self> {
+        Self::of_cluster(Purpose::SignInSshKey, authority, key)
     }
 
     // One version of a project's KMS key, sealed by the project's data key of
     // `generation`.
     pub fn kms_key(
-        authority: Uuid,
-        project: Uuid,
-        key: Uuid,
+        authority: AuthorityEpoch,
+        project: ProjectId,
+        key: KmsKeyId,
         version: u64,
         generation: u64,
     ) -> Result<Self> {
-        nonzero(version)?;
-        nonzero(generation)?;
-        identity(project)?;
-        identity(key)?;
-        Self::create(
+        Self::versioned(
             Purpose::KmsKey,
             authority,
             project,
-            key,
+            key.as_uuid(),
             [version, generation],
         )
     }
@@ -261,40 +233,39 @@ impl Context {
     // Root `root` of a project's certificate authority `ca`, sealed by the
     // project's data key of `generation`.
     pub fn ca_key(
-        authority: Uuid,
-        project: Uuid,
-        ca: Uuid,
+        authority: AuthorityEpoch,
+        project: ProjectId,
+        ca: AuthorityId,
         root: u64,
         generation: u64,
     ) -> Result<Self> {
-        nonzero(root)?;
-        nonzero(generation)?;
-        identity(project)?;
-        identity(ca)?;
-        Self::create(Purpose::CaKey, authority, project, ca, [root, generation])
+        Self::versioned(
+            Purpose::CaKey,
+            authority,
+            project,
+            ca.as_uuid(),
+            [root, generation],
+        )
     }
 
     // The key of one snapshot file's payload, sealed by the root key.
-    pub fn snapshot_key(authority: Uuid, snapshot: Uuid) -> Result<Self> {
-        identity(snapshot)?;
-        Self::create(
-            Purpose::SnapshotKey,
-            authority,
-            Uuid::nil(),
-            snapshot,
-            [0, 0],
-        )
+    pub fn snapshot_key(authority: AuthorityEpoch, snapshot: Uuid) -> Result<Self> {
+        Self::of_cluster(Purpose::SnapshotKey, authority, snapshot)
     }
 
     // One chunk of a snapshot file's payload, sealed by its key. The index
     // and the last flag keep chunks from being reordered or cut off.
-    pub fn snapshot_chunk(authority: Uuid, snapshot: Uuid, index: u64, last: bool) -> Result<Self> {
-        identity(snapshot)?;
+    pub fn snapshot_chunk(
+        authority: AuthorityEpoch,
+        snapshot: Uuid,
+        index: u64,
+        last: bool,
+    ) -> Result<Self> {
         Self::create(
             Purpose::SnapshotChunk,
             authority,
-            Uuid::nil(),
-            snapshot,
+            None,
+            Some(snapshot),
             [index, u64::from(last)],
         )
     }
@@ -302,60 +273,51 @@ impl Context {
     // The data key of one checkpoint, sealed by its project's data key of
     // `generation`.
     pub fn checkpoint_key(
-        authority: Uuid,
-        project: Uuid,
-        checkpoint: Uuid,
+        authority: AuthorityEpoch,
+        project: ProjectId,
+        checkpoint: CheckpointId,
         generation: u64,
     ) -> Result<Self> {
-        nonzero(generation)?;
-        identity(project)?;
-        identity(checkpoint)?;
-        Self::create(
+        Self::data_key(
             Purpose::CheckpointKey,
             authority,
             project,
-            checkpoint,
-            [generation, 0],
+            checkpoint.as_uuid(),
+            generation,
         )
     }
 
     // The data key of one volume, sealed by its project's data key of
     // `generation`.
     pub fn volume_key(
-        authority: Uuid,
-        project: Uuid,
-        volume: Uuid,
+        authority: AuthorityEpoch,
+        project: ProjectId,
+        volume: VolumeKeyId,
         generation: u64,
     ) -> Result<Self> {
-        nonzero(generation)?;
-        identity(project)?;
-        identity(volume)?;
-        Self::create(
+        Self::data_key(
             Purpose::VolumeKey,
             authority,
             project,
-            volume,
-            [generation, 0],
+            volume.as_uuid(),
+            generation,
         )
     }
 
     // The data key of one ledger, sealed by its project's data key of
     // `generation`.
     pub fn ledger_key(
-        authority: Uuid,
-        project: Uuid,
-        ledger: Uuid,
+        authority: AuthorityEpoch,
+        project: ProjectId,
+        ledger: LedgerId,
         generation: u64,
     ) -> Result<Self> {
-        nonzero(generation)?;
-        identity(project)?;
-        identity(ledger)?;
-        Self::create(
+        Self::data_key(
             Purpose::LedgerKey,
             authority,
             project,
-            ledger,
-            [generation, 0],
+            ledger.as_uuid(),
+            generation,
         )
     }
 
@@ -381,26 +343,70 @@ impl Context {
 
         Ok(Self {
             purpose,
-            authority: Uuid::nil(),
+            authority: AuthorityEpoch::from_uuid(Uuid::nil()),
             project: Uuid::nil(),
             secret: artifact,
             numbers: [u64::from(file) << 56 | index, length],
         })
     }
 
-    fn create(
+    // What the root key seals for the whole cluster.
+    fn of_cluster(purpose: Purpose, authority: AuthorityEpoch, secret: Uuid) -> Result<Self> {
+        Self::create(purpose, authority, None, Some(secret), [0, 0])
+    }
+
+    // What a project's data key of `generation` seals once.
+    fn data_key(
         purpose: Purpose,
-        authority: Uuid,
-        project: Uuid,
+        authority: AuthorityEpoch,
+        project: ProjectId,
+        secret: Uuid,
+        generation: u64,
+    ) -> Result<Self> {
+        nonzero(generation)?;
+        Self::create(
+            purpose,
+            authority,
+            Some(project),
+            Some(secret),
+            [generation, 0],
+        )
+    }
+
+    // What a project's data key seals a version of; `numbers` are the version
+    // and the generation of that key.
+    fn versioned(
+        purpose: Purpose,
+        authority: AuthorityEpoch,
+        project: ProjectId,
         secret: Uuid,
         numbers: [u64; 2],
     ) -> Result<Self> {
-        identity(authority)?;
+        for number in numbers {
+            nonzero(number)?;
+        }
+        Self::create(purpose, authority, Some(project), Some(secret), numbers)
+    }
+
+    fn create(
+        purpose: Purpose,
+        authority: AuthorityEpoch,
+        project: Option<ProjectId>,
+        secret: Option<Uuid>,
+        numbers: [u64; 2],
+    ) -> Result<Self> {
+        let project = project.map(|project| project.as_uuid());
+        for id in [Some(authority.as_uuid()), project, secret]
+            .into_iter()
+            .flatten()
+        {
+            identity(id)?;
+        }
         Ok(Self {
             purpose,
             authority,
-            project,
-            secret,
+            project: project.unwrap_or_default(),
+            secret: secret.unwrap_or_default(),
             numbers,
         })
     }
@@ -409,7 +415,7 @@ impl Context {
         let mut aad = [0; 73];
         aad[..8].copy_from_slice(HEADER);
         aad[8] = self.purpose as u8;
-        aad[9..25].copy_from_slice(self.authority.as_bytes());
+        aad[9..25].copy_from_slice(self.authority.as_uuid().as_bytes());
         aad[25..41].copy_from_slice(self.project.as_bytes());
         aad[41..57].copy_from_slice(self.secret.as_bytes());
         aad[57..65].copy_from_slice(&self.numbers[0].to_be_bytes());
@@ -446,8 +452,7 @@ impl fmt::Debug for SealingKey {
 impl SealingKey {
     pub fn random() -> Result<Self> {
         let mut bytes = Zeroizing::new([0; KEY_BYTES]);
-        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
-        rand::fill(bytes.as_mut()).map_err(|_| Error::internal("key generation failed"))?;
+        rand::fill(bytes.as_mut())?;
         Ok(Self(bytes))
     }
 
@@ -483,15 +488,14 @@ impl SealingKey {
 
     pub fn load(path: &Path) -> Result<Self> {
         let (directory, name) = key_parent(path)?;
-        let bytes = read_private_at(&directory, Path::new(&name), len_u64(KEY_BYTES))?;
+        let bytes = read_private_at(&directory, &name, len_u64(KEY_BYTES))?;
         Self::from_bytes(&bytes)
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        // no-slop-allow: no-discarded-error -- the slice error says only that the length differs, which the message states
         let bytes: [u8; KEY_BYTES] = bytes
             .try_into()
-            .map_err(|_| Error::invalid("a sealing key must be 32 bytes"))?;
+            .map_err(|error| Error::invalid("a sealing key must be 32 bytes").with_source(error))?;
         Ok(Self(Zeroizing::new(bytes)))
     }
 
@@ -502,22 +506,20 @@ impl SealingKey {
     }
 
     fn aead(&self) -> Result<RandomizedNonceKey> {
-        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
-        RandomizedNonceKey::new(&AES_256_GCM, self.0.as_ref())
-            .map_err(|_| Error::invalid("invalid sealing key"))
+        Ok(RandomizedNonceKey::new(&AES_256_GCM, self.0.as_ref())?)
     }
 
     pub fn seal(&self, context: Context, plaintext: &[u8]) -> Result<Vec<u8>> {
         if plaintext.len() > MAX_SECRET_BYTES {
-            return Err(Error::invalid("secret exceeds 64 KiB"));
+            return Err(Error::invalid(format!(
+                "a secret holds at most {MAX_SECRET_BYTES} bytes"
+            )));
         }
 
         let mut ciphertext = Zeroizing::new(plaintext.to_vec());
-        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
         let nonce = self
             .aead()?
-            .seal_in_place_append_tag(Aad::from(context.aad()), &mut *ciphertext)
-            .map_err(|_| Error::internal("secret encryption failed"))?;
+            .seal_in_place_append_tag(Aad::from(context.aad()), &mut *ciphertext)?;
         let mut envelope = Vec::with_capacity(HEADER.len() + NONCE_BYTES + ciphertext.len());
         envelope.extend_from_slice(HEADER);
         envelope.extend_from_slice(nonce.as_ref());
@@ -530,19 +532,18 @@ impl SealingKey {
         if !(overhead..=overhead + MAX_SECRET_BYTES).contains(&envelope.len())
             || &envelope[..HEADER.len()] != HEADER
         {
-            return Err(Error::invalid("invalid secret envelope"));
+            return Err(Error::corrupt("a sealed secret is damaged"));
         }
 
-        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
         let nonce =
-            Nonce::try_assume_unique_for_key(&envelope[HEADER.len()..HEADER.len() + NONCE_BYTES])
-                .map_err(|_| Error::invalid("invalid secret envelope"))?;
+            Nonce::try_assume_unique_for_key(&envelope[HEADER.len()..HEADER.len() + NONCE_BYTES])?;
         let mut plaintext = Zeroizing::new(envelope[HEADER.len() + NONCE_BYTES..].to_vec());
-        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
         let length = self
             .aead()?
             .open_in_place(nonce, Aad::from(context.aad()), &mut plaintext)
-            .map_err(|_| Error::invalid("secret authentication failed"))?
+            .map_err(|error| {
+                Error::corrupt("a sealed secret does not open under its key").with_source(error)
+            })?
             .len();
         plaintext.truncate(length);
         Ok(Value::new(plaintext))
@@ -560,22 +561,25 @@ impl SealingKey {
     // The 512-bit key that dm-crypt encrypts a volume with, expanded from
     // this one, the volume's data key, with HKDF-SHA256.
     pub fn volume_cipher_key(&self) -> Result<Zeroizing<[u8; VOLUME_CIPHER_BYTES]>> {
-        let mut key = Zeroizing::new([0; VOLUME_CIPHER_BYTES]);
-        // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
-        Salt::new(HKDF_SHA256, &[])
-            .extract(self.0.as_ref())
-            .expand(&[VOLUME_CIPHER_INFO], CipherLength)
-            .and_then(|okm| okm.fill(key.as_mut()))
-            .map_err(|_| Error::internal("volume key expansion failed"))?;
-        Ok(key)
+        expand(self, VOLUME_CIPHER_INFO)
     }
 }
 
-struct CipherLength;
+// Another key from `key`, set apart from the others by `info`.
+fn expand<const N: usize>(key: &SealingKey, info: &[u8]) -> Result<Zeroizing<[u8; N]>> {
+    let mut expanded = Zeroizing::new([0; N]);
+    Salt::new(HKDF_SHA256, &[])
+        .extract(key.expose())
+        .expand(&[info], KeyBytes(N))?
+        .fill(expanded.as_mut())?;
+    Ok(expanded)
+}
 
-impl KeyType for CipherLength {
+struct KeyBytes(usize);
+
+impl KeyType for KeyBytes {
     fn len(&self) -> usize {
-        VOLUME_CIPHER_BYTES
+        self.0
     }
 }
 

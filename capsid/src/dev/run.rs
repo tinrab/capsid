@@ -11,13 +11,13 @@ use capsid_client::Client;
 use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, IdempotentRequest, InstanceId, Launch, RequestId, RunSpec, Selector, Standby,
+    EgressPolicy, IdempotentRequest, InstanceId, Launch, RequestId, Selector,
     access::Principal,
     api::route,
     dataset::{Entry, Inspection as DatasetInspection, Mount, Selected, Version},
     gpu,
     job::{
-        RetryPolicy, Settings, State as JobState,
+        Retry, Settings, State as JobState,
         group::{
             CreateRequest, Inspection, MAX_CONCURRENCY, MAX_MEMBERS, Member, Progress,
             Spec as GroupSpec, SubmitRequest,
@@ -46,7 +46,7 @@ use crate::{
 };
 
 // How often a fanned-out run looks at its group.
-const POLL: Duration = Duration::from_secs(2);
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 // How long a finished run's output may take to be published.
 const OUTPUT_TIMEOUT: Duration = Duration::from_mins(2);
@@ -146,11 +146,7 @@ pub(crate) async fn run(
     }
 
     if args.local {
-        let assets = args.guest_assets.clone().ok_or_else(|| {
-            Error::invalid(
-                "--local needs the guest asset bundle: set --guest-assets or CAPSID_GUEST_ASSETS",
-            )
-        })?;
+        let assets = local::guest_assets(args.guest_assets.clone())?;
         return local::with_daemon(&assets, async |client| {
             once(client, found, &args, output).await
         })
@@ -232,27 +228,20 @@ fn command(launch: &mut Launch, argv: &[String]) -> Result<()> {
     Ok(())
 }
 
-// The name of a run, or of a fanned-out run's group.
-fn run_name(found: &Found) -> String {
-    format!(
-        "dev-{}-{}",
-        found.name(),
-        &RequestId::new().to_string()[..8]
-    )
+// How the name of a run, or of a fanned-out run's group, starts.
+fn run_prefix(found: &Found) -> String {
+    format!("dev-{}", found.name())
 }
 
 // One run in the foreground: a run is urgent, since someone waits for it.
 async fn once(client: &Client, found: &Found, args: &RunArgs, output: Output) -> Result<ExitCode> {
-    let mut prepared = prepare(client, found, args, output).await?;
-    command(&mut prepared.launch, &args.command)?;
-    let run = RunSpec {
-        name: run_name(found).parse()?,
-        auto_remove: true,
-        sleep_after_ms: None,
-        standby: Standby::None,
-        standby_every_ms: None,
-        launch: prepared.launch,
+    let mut interrupts = signal(SignalKind::interrupt())?;
+    let mut prepared = tokio::select! {
+        prepared = prepare(client, found, args, output) => prepared?,
+        _ = interrupts.recv() => return Ok(ExitCode::from(INTERRUPTED)),
     };
+    command(&mut prepared.launch, &args.command)?;
+    let run = create::throwaway(&run_prefix(found), prepared.launch)?;
     let (instance, code) = create::foreground(client, run, output).await?;
     if let Some(out) = &args.out
         && code == ExitCode::SUCCESS
@@ -344,7 +333,7 @@ impl Downloader {
                     return Ok::<_, Error>(());
                 }
 
-                time::sleep(POLL).await;
+                time::sleep(POLL_INTERVAL).await;
             }
         })
         .await
@@ -472,7 +461,7 @@ async fn fan_out(
 ) -> Result<ExitCode> {
     let prepared = prepare(client, found, args, output).await?;
     let jobs = jobs(args, &prepared.snapshot_entries)?;
-    let name = run_name(found);
+    let name = create::unique_name(&run_prefix(found));
     if u64::try_from(jobs.len()).is_ok_and(|jobs| jobs > MAX_MEMBERS) {
         return Err(Error::quota_exceeded(format!(
             "a fanned-out run has at most {MAX_MEMBERS} jobs, and this one has {}",
@@ -518,15 +507,15 @@ async fn fan_out(
             .insert("CAPSID_COUNT".to_owned(), count.clone());
         let settings = Settings {
             retry: if args.retries > 0 {
-                RetryPolicy::OnFailure
+                Retry::OnFailure
             } else {
-                RetryPolicy::Never
+                Retry::Never
             },
             max_attempts: args.retries.saturating_add(1),
             ..Settings::default()
         };
         let spec = workload_spec(
-            &format!("{name}-{}", job.index),
+            format!("{name}-{}", job.index).parse()?,
             Kind::Job,
             Some(settings),
             launch,
@@ -553,7 +542,7 @@ async fn fan_out(
                         waiting = true;
                     }
 
-                    time::sleep(POLL).await;
+                    time::sleep(POLL_INTERVAL).await;
                 }
                 Err(error) => return Err(error.into()),
             }
@@ -580,7 +569,7 @@ async fn follow(
         let inspection: Inspection = client.get(&route::job_group(group)).await?;
         let status = status(&inspection);
         if status != previous {
-            eprintln!("{}: {status}", inspection.group.spec.name);
+            output.progress(format_args!("{}: {status}", inspection.group.spec.name));
             previous = status;
         }
 
@@ -603,8 +592,13 @@ async fn follow(
                 .collect();
             for member in &failed {
                 match member.instance {
-                    Some(instance) => eprintln!("{} failed: capsid logs {instance}", member.name),
-                    None => eprintln!("{} failed before it started", member.name),
+                    Some(instance) => output.progress(format_args!(
+                        "{} failed: capsid logs {instance}",
+                        member.name
+                    )),
+                    None => {
+                        output.progress(format_args!("{} failed before it started", member.name));
+                    }
                 }
             }
 
@@ -627,12 +621,14 @@ async fn follow(
         }
 
         tokio::select! {
-            () = time::sleep(POLL) => {}
+            () = time::sleep(POLL_INTERVAL) => {}
             _ = interrupts.recv() => {
                 if cancel(client, group).await? {
-                    eprintln!("cancelling {group}");
+                    output.progress(format_args!("cancelling {group}"));
                 } else {
-                    eprintln!("{group} goes on; `capsid dev run --attach {group}` follows it again");
+                    output.progress(format_args!(
+                        "{group} goes on; `capsid dev run --attach {group}` follows it again"
+                    ));
                     return Ok(ExitCode::from(INTERRUPTED));
                 }
             }

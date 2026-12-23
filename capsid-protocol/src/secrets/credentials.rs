@@ -5,8 +5,10 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::{
+    Name,
     error::{Error, Result},
-    secrets::validate_file_name,
+    name::FILE_NAME,
+    time::UnixMillis,
 };
 
 // Where the guest agent writes each credential's parts, in a directory named
@@ -16,9 +18,7 @@ pub const DIRECTORY: &str = "/run/capsid/credentials";
 // The guest API path that returns the attempt's issued credentials.
 pub const PATH: &str = "/credentials";
 
-pub const MAX_CREDENTIALS: usize = 4;
-
-const MAX_ISSUER_NAME_BYTES: usize = 128;
+const MAX_CREDENTIALS: usize = 4;
 
 named_enum! {
     // What an issuer hands an attempt, each written to a file of this name.
@@ -39,7 +39,7 @@ named_enum! {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CredentialBinding {
-    pub issuer: String,
+    pub issuer: Name,
 
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub environment: BTreeMap<String, Part>,
@@ -47,20 +47,13 @@ pub struct CredentialBinding {
 
 pub(crate) fn validate(credentials: &BTreeMap<String, CredentialBinding>) -> Result<()> {
     if credentials.len() > MAX_CREDENTIALS {
-        return Err(Error::invalid("an attempt takes at most 4 credentials"));
+        return Err(Error::invalid(format!(
+            "an attempt takes at most {MAX_CREDENTIALS} credentials"
+        )));
     }
 
-    for (name, binding) in credentials {
-        validate_file_name(name)?;
-        let issuer = &binding.issuer;
-        if issuer.is_empty()
-            || issuer.len() > MAX_ISSUER_NAME_BYTES
-            || issuer.contains(|c: char| c.is_whitespace() || c.is_control() || c == '/')
-        {
-            return Err(Error::invalid(
-                "a credential names an issuer of the project",
-            ));
-        }
+    for name in credentials.keys() {
+        FILE_NAME.validate(name)?;
     }
     Ok(())
 }
@@ -98,7 +91,7 @@ pub struct CredentialValue {
 
     pub url: String,
 
-    pub valid_until_ms: u64,
+    pub expires_at: UnixMillis,
 }
 
 impl CredentialValue {
@@ -117,7 +110,7 @@ impl fmt::Debug for CredentialValue {
         formatter
             .debug_struct("CredentialValue")
             .field("username", &self.username)
-            .field("valid_until_ms", &self.valid_until_ms)
+            .field("expires_at", &self.expires_at)
             .finish_non_exhaustive()
     }
 }

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     mem,
     path::{Path, PathBuf},
     pin::Pin,
@@ -14,7 +14,9 @@ use std::{
 
 use capsid_database::{Result, StoreError};
 use capsid_host::FileLock;
-use capsid_raft::{BasicNode, Command, MemberId, Outcome, Raft, ServerState, Timing, Transport};
+use capsid_raft::{
+    BasicNode, Command, MemberId, Metrics, Outcome, Raft, ServerState, Timing, Transport,
+};
 use tokio::{
     runtime,
     sync::watch,
@@ -23,17 +25,17 @@ use tokio::{
 
 use crate::log::lock_path;
 
-const STARTUP: Duration = Duration::from_secs(30);
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 
-const CONFIRM: Duration = Duration::from_secs(10);
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
 
-const PROPOSE: Duration = Duration::from_secs(30);
+const PROPOSE_TIMEOUT: Duration = Duration::from_secs(30);
 
 // What a stopping controller has left for its writes together, and then for
 // each. Without a quorum none of them can finish.
-const STOPPING: Duration = Duration::from_secs(3);
+const STOPPING_GRACE: Duration = Duration::from_secs(3);
 
-const STOPPING_EACH: Duration = Duration::from_millis(500);
+const STOPPING_WRITE_GRACE: Duration = Duration::from_millis(500);
 
 #[cfg(not(any(test, feature = "testing")))]
 const SNAPSHOT_ENTRIES: u64 = 1024;
@@ -60,10 +62,21 @@ pub(crate) enum Mode {
     Joining,
 }
 
+fn voters(metrics: &Metrics) -> BTreeSet<MemberId> {
+    metrics.membership_config.membership().voter_ids().collect()
+}
+
+// The term in which the member leads, as far as it knows.
+fn leading_term(metrics: &Metrics, member: MemberId) -> Option<u64> {
+    (metrics.current_leader == Some(member) && metrics.state == ServerState::Leader)
+        .then_some(metrics.current_term)
+}
+
 type ReadIndex = Pin<Box<dyn Future<Output = capsid_raft::Result<()>> + Send>>;
 
 pub(crate) struct Group {
     runtime: Option<runtime::Runtime>,
+
     pub raft: Raft,
 
     // Holds the transport the raft was started with, whose type `start` erases.
@@ -75,6 +88,7 @@ pub(crate) struct Group {
 
     // When a controller that stops no longer waits for others.
     stopping: watch::Sender<Option<Instant>>,
+
     // One member per log: a second owner would be a second writer.
     _lock: FileLock,
 }
@@ -88,6 +102,11 @@ pub(crate) fn runtime() -> Result<runtime::Runtime> {
         .build()?)
 }
 
+// Without a source, since callers retry only what `StoreError::Authority` holds.
+fn runtime_stopped() -> StoreError {
+    StoreError::authority("controller consensus runtime stopped")
+}
+
 pub(crate) fn wait<T: Send + 'static>(
     runtime: &runtime::Runtime,
     future: impl Future<Output = T> + Send + 'static,
@@ -96,9 +115,7 @@ pub(crate) fn wait<T: Send + 'static>(
     runtime.spawn(async move {
         let _ = sender.send(future.await);
     });
-    receiver
-        .recv()
-        .map_err(|_| StoreError::authority("controller consensus runtime stopped"))
+    receiver.recv().ok().ok_or_else(runtime_stopped)
 }
 
 impl Group {
@@ -125,32 +142,16 @@ impl Group {
             // log always holds a membership, so wait for it before asking
             // whether this member is the only voter.
             if mode == Mode::Existing {
-                raft.wait(Some(STARTUP))
+                raft.wait(Some(STARTUP_TIMEOUT))
                     .metrics(
-                        |metrics| {
-                            metrics
-                                .membership_config
-                                .membership()
-                                .voter_ids()
-                                .next()
-                                .is_some()
-                        },
+                        |metrics| !voters(metrics).is_empty(),
                         "controller membership",
                     )
                     .await
                     .map_err(capsid_raft::Error::Wait)?;
             }
 
-            let sole = || {
-                let voters: Vec<_> = raft
-                    .metrics()
-                    .borrow()
-                    .membership_config
-                    .membership()
-                    .voter_ids()
-                    .collect();
-                voters == [member]
-            };
+            let sole = || voters(&raft.metrics().borrow()) == BTreeSet::from([member]);
             match mode {
                 Mode::Fresh => {
                     capsid_raft::initialize(
@@ -169,7 +170,7 @@ impl Group {
                 Mode::Existing | Mode::Joining => return Ok::<_, StoreError>(raft),
             }
 
-            raft.wait(Some(STARTUP))
+            raft.wait(Some(STARTUP_TIMEOUT))
                 .current_leader(member, "controller leadership")
                 .await
                 .map_err(capsid_raft::Error::Wait)?;
@@ -201,22 +202,39 @@ impl Group {
         })
     }
 
+    pub(crate) fn metrics(&self) -> Metrics {
+        self.raft.metrics().borrow().clone()
+    }
+
+    pub(crate) fn voters(&self) -> BTreeSet<MemberId> {
+        voters(&self.raft.metrics().borrow())
+    }
+
+    // The address the other members reach the member at.
+    pub(crate) fn address(&self, member: MemberId) -> Option<String> {
+        self.raft
+            .metrics()
+            .borrow()
+            .membership_config
+            .membership()
+            .get_node(&member)
+            .map(|node| node.addr.clone())
+    }
+
     pub(crate) fn leading(&self) -> watch::Receiver<bool> {
         self.leading.clone()
     }
 
     pub(crate) fn stop(&self) {
-        self.stopping.send_replace(Some(Instant::now() + STOPPING));
+        self.stopping
+            .send_replace(Some(Instant::now() + STOPPING_GRACE));
     }
 
     pub(crate) fn run<T: Send + 'static>(
         &self,
         future: impl Future<Output = T> + Send + 'static,
     ) -> Result<T> {
-        let runtime = self
-            .runtime
-            .as_ref()
-            .ok_or_else(|| StoreError::authority("controller consensus runtime stopped"))?;
+        let runtime = self.runtime.as_ref().ok_or_else(runtime_stopped)?;
         wait(runtime, future)
     }
 
@@ -226,7 +244,7 @@ impl Group {
             database: database.to_owned(),
             changeset,
         };
-        let limit = expiry(self.stopping.subscribe(), PROPOSE);
+        let limit = expiry(self.stopping.subscribe(), PROPOSE_TIMEOUT);
         let proposal = self.run(async move {
             tokio::select! {
                 biased;
@@ -248,27 +266,19 @@ impl Group {
     // Runs on the consensus runtime, whose tasks own the raft's connections,
     // and may be awaited from any other runtime.
     pub(crate) async fn read_index(&self) -> Result<()> {
-        let runtime = self
-            .runtime
-            .as_ref()
-            .ok_or_else(|| StoreError::authority("controller consensus runtime stopped"))?;
-        let read = runtime.spawn(time::timeout(CONFIRM, (self.read_index)()));
+        let runtime = self.runtime.as_ref().ok_or_else(runtime_stopped)?;
+        let read = runtime.spawn(time::timeout(CONFIRM_TIMEOUT, (self.read_index)()));
         match read.await {
             Ok(Ok(result)) => Ok(result?),
             Ok(Err(_)) => Err(StoreError::busy(
                 "the leader's latest changes were not applied in time",
             )),
-            Err(_) => Err(StoreError::authority(
-                "controller consensus runtime stopped",
-            )),
+            Err(_) => Err(runtime_stopped()),
         }
     }
 
     pub(crate) fn claimed_term(&self, member: MemberId) -> Option<u64> {
-        let metrics = self.raft.metrics();
-        let metrics = metrics.borrow();
-        (metrics.current_leader == Some(member) && metrics.state == ServerState::Leader)
-            .then_some(metrics.current_term)
+        leading_term(&self.raft.metrics().borrow(), member)
     }
 
     pub(crate) fn confirm(&self, term: u64) -> bool {
@@ -277,7 +287,7 @@ impl Group {
         }
 
         let raft = self.raft.clone();
-        let limit = expiry(self.stopping.subscribe(), CONFIRM);
+        let limit = expiry(self.stopping.subscribe(), CONFIRM_TIMEOUT);
         let confirmed = self
             .run(async move {
                 tokio::select! {
@@ -303,7 +313,7 @@ async fn expiry(mut stopping: watch::Receiver<Option<Instant>>, limit: Duration)
             .await
             .ok()
             .and_then(|until| *until);
-        let each = Instant::now() + STOPPING_EACH;
+        let each = Instant::now() + STOPPING_WRITE_GRACE;
         time::sleep_until(until.map_or(each, |until| until.max(each))).await;
     };
     tokio::select! {
@@ -328,7 +338,7 @@ impl Drop for Group {
         // before the files can be reopened. A helper thread may block even when
         // this store is dropped inside another runtime.
         if let Some(runtime) = self.runtime.take() {
-            let _ = thread::spawn(move || runtime.shutdown_timeout(STARTUP)).join();
+            let _ = thread::spawn(move || runtime.shutdown_timeout(STARTUP_TIMEOUT)).join();
         }
     }
 }
@@ -341,15 +351,11 @@ async fn follow(
 ) {
     let mut metrics = raft.metrics();
     loop {
-        let claimed = {
-            let metrics = metrics.borrow_and_update();
-            (metrics.current_leader == Some(member) && metrics.state == ServerState::Leader)
-                .then_some(metrics.current_term)
-        };
+        let claimed = leading_term(&metrics.borrow_and_update(), member);
         let value = match claimed {
             Some(term) if confirmed.load(Ordering::Acquire) == term => true,
             Some(term) => {
-                let ok = time::timeout(CONFIRM, raft.ensure_linearizable())
+                let ok = time::timeout(CONFIRM_TIMEOUT, raft.ensure_linearizable())
                     .await
                     .is_ok_and(|result| result.is_ok());
                 if ok {
@@ -367,7 +373,7 @@ async fn follow(
                 }
             }
             // An unconfirmed claim is retried even without a metrics change.
-            () = time::sleep(CONFIRM), if claimed.is_some() && !value => {}
+            () = time::sleep(CONFIRM_TIMEOUT), if claimed.is_some() && !value => {}
             () = leading.closed() => return,
         }
     }

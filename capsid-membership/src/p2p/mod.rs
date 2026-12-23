@@ -5,16 +5,16 @@ use std::{collections::BTreeSet, future, io, mem, time::Duration};
 pub use authority::{Origin, with_authority};
 use capsid_client::Attachment;
 use capsid_cluster_protocol::{
-    BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, connect_destination,
+    BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, WorkerProtocol, connect_destination,
 };
-use capsid_core::{diagnostic, procfs};
+use capsid_core::{ErrorReport, diagnostic, len_u64, procfs, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, present};
-use capsid_identity::{Identity as ClusterIdentity, Info, private_read};
-use capsid_model::{ClusterId, versions};
+use capsid_identity::{Credentials, Identity as ClusterIdentity, Info, private_read};
+use capsid_model::{ClusterId, NodeId, versions};
 use capsid_network::protection;
 use capsid_p2p::{
-    Config, Identity, Incoming, LocalReply, LocalRequest, LocalServer, Management,
+    Config, Identity, Incoming, Inspection, LocalReply, LocalRequest, LocalServer, Management,
     MemoryReservation, PeerId, Runtime, Status,
 };
 use capsid_placement::{node::Ingress, reservation::Reservations};
@@ -26,7 +26,11 @@ use crate::peers::check_activation;
 // A new controller's profile names this domain until its cluster exists.
 const AUTO_DOMAIN: &str = "auto";
 
-const MAX_PROFILE_BYTES: usize = 64 * 1024;
+const MAX_PROFILE_BYTES: u64 = 64 * KIB;
+
+const INSPECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+const DATA_UNAVAILABLE: &str = "peer ingress requires its data protocol, controller permission, and at least three management stream permits";
 
 pub fn configured(root: &StateRoot) -> Result<bool> {
     Ok(present(&root.peer().config())?)
@@ -55,9 +59,20 @@ pub async fn connect_data(root: &StateRoot, ingress: Ingress) -> Result<Attachme
     }
 }
 
-const LOCAL_TIMEOUT: Duration = Duration::from_secs(3);
-
-const DATA_UNAVAILABLE: &str = "peer ingress requires its data protocol, controller permission, and at least three management stream permits";
+// Connects to worker `node` over its ingress, for `protocol`.
+pub async fn connect_worker(
+    root: &StateRoot,
+    cluster: &Info,
+    credentials: Credentials<'_>,
+    (node, ingress): (NodeId, Ingress),
+    protocol: WorkerProtocol,
+) -> Result<Attachment> {
+    let transport = connect_data(root, ingress).await?;
+    let stream =
+        capsid_cluster_protocol::connect_worker(cluster, credentials, node, protocol, transport)
+            .await?;
+    Ok(Box::new(stream))
+}
 
 pub fn normalize_peer_profile(config: &Config) -> Result<Config> {
     let mut config = config.clone();
@@ -94,7 +109,7 @@ pub fn normalize_peer_profile(config: &Config) -> Result<Config> {
         }
     };
     config.validate()?;
-    if serde_json::to_vec(&config)?.len() > MAX_PROFILE_BYTES {
+    if len_u64(serde_json::to_vec(&config)?.len()) > MAX_PROFILE_BYTES {
         return Err(Error::invalid(
             "capsid peer profile exceeds its persistent size limit",
         ));
@@ -226,7 +241,19 @@ pub fn peer_memory_reservation(root: &StateRoot) -> Result<Option<MemoryReservat
     Ok(Some(config.memory_reservation()?))
 }
 
-pub(crate) fn runtime_belongs_to(status: &Status, peer: PeerId, cluster: ClusterId) -> bool {
+// What the libp2p runtime of this host says of itself.
+pub async fn inspect(root: &StateRoot) -> Result<Box<Inspection>> {
+    let query = async {
+        let mut stream = capsid_p2p::connect_control(&root.peer(), &LocalRequest::Inspect).await?;
+        match capsid_p2p::receive_local(&mut stream).await? {
+            LocalReply::Inspected(inspection) => Ok(inspection),
+            _ => Err(Error::unexpected_reply("the local peer runtime")),
+        }
+    };
+    capsid_host::with_deadline(INSPECT_TIMEOUT, "local peer runtime inspection", query).await?
+}
+
+pub fn runtime_belongs_to(status: &Status, peer: PeerId, cluster: ClusterId) -> bool {
     status.peer == peer
         && status
             .management
@@ -236,9 +263,13 @@ pub(crate) fn runtime_belongs_to(status: &Status, peer: PeerId, cluster: Cluster
 
 pub struct Network {
     data_streams: Option<usize>,
+
     pub runtime: Option<Runtime>,
+
     pub incoming: mpsc::Receiver<Incoming>,
+
     pub api: JoinSet<Result<()>>,
+
     stop: CancellationToken,
 }
 
@@ -281,25 +312,9 @@ impl Network {
             return Ok(None);
         }
 
-        let directory = root.peer();
-        let identity = Identity::load(&directory)?;
-        let connection = capsid_host::with_deadline(
-            LOCAL_TIMEOUT,
-            "local peer runtime connection",
-            capsid_p2p::connect_control(&directory, &LocalRequest::Inspect),
-        )
-        .await?;
-        match connection {
-            Ok(mut stream) => {
-                let reply: LocalReply = capsid_host::with_deadline(
-                    LOCAL_TIMEOUT,
-                    "local peer runtime inspection",
-                    capsid_p2p::receive_local(&mut stream),
-                )
-                .await??;
-                let LocalReply::Inspected(inspection) = reply else {
-                    return Err(Error::internal("local peer runtime rejected inspection"));
-                };
+        let identity = Identity::load(&root.peer())?;
+        match inspect(root).await {
+            Ok(inspection) => {
                 if !runtime_belongs_to(&inspection.status, identity.peer_id(), cluster.id)
                     || inspection.status.stopped
                 {
@@ -309,7 +324,7 @@ impl Network {
                 }
                 Ok(None)
             }
-            Err(capsid_p2p::Error::Io(error))
+            Err(Error::Io(error))
                 if matches!(
                     error.kind(),
                     io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
@@ -317,7 +332,7 @@ impl Network {
             {
                 Self::start(root, cluster, PeerTraffic::Control)
             }
-            Err(error) => Err(error.into()),
+            Err(error) => Err(error),
         }
     }
 
@@ -329,8 +344,8 @@ impl Network {
         match result {
             Ok(value) => cleanup.map(|()| value),
             Err(error) => {
-                if cleanup.is_err() {
-                    diagnostic::error!("peer runtime cleanup also failed");
+                if let Err(failed) = cleanup {
+                    diagnostic::error!("peer runtime cleanup also failed: {}", failed.report());
                 }
                 Err(error)
             }

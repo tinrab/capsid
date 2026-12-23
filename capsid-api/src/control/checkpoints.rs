@@ -1,11 +1,12 @@
 use capsid_cluster_registry::placement::restore_candidates;
 use capsid_controller::{Context, Request};
+use capsid_core::range;
+use capsid_database::records::Page;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    DesiredState, IdempotentRequest, InstanceSpec, ObservedState, OperationKind, RequestId,
-    Validate,
+    DesiredState, IdempotentRequest, InstanceSpec, ObservedState, OperationKind, RequestId, Valid,
     api::Creation,
-    checkpoint::{self, Checkpoint, ForkRequest, Purpose, RestoreReply, State},
+    checkpoint::{self, Checkpoint, ForkRequest, RestoreReply, State},
     private_network::Attachment,
 };
 use capsid_store::{ControllerStore, NewInstance, PoolAccess};
@@ -35,22 +36,19 @@ impl Request for Create {
                 "instance is owned by a file-management operation",
             ));
         }
-        Ok(store.create_checkpoint(&self.request)?)
+        Ok(store.create_checkpoint(&self.request, context.wall)?)
     }
 }
 
-pub(crate) struct List;
+pub(crate) struct List {
+    pub after: Option<String>,
+}
 
 impl Request for List {
-    type Reply = Vec<Checkpoint>;
+    type Reply = Page<Checkpoint>;
 
-    fn run(self, context: Context<'_>) -> Result<Vec<Checkpoint>> {
-        Ok(context
-            .store
-            .list_checkpoints()?
-            .into_iter()
-            .filter(|record| record.state != State::Deleted && record.purpose != Purpose::Save)
-            .collect())
+    fn run(self, context: Context<'_>) -> Result<Page<Checkpoint>> {
+        Ok(context.store.page_checkpoints(self.after.as_deref())?)
     }
 }
 
@@ -90,7 +88,9 @@ impl Request for Restore {
                 .store
                 .get_operation_for_request(request, instance.id, OperationKind::Start)?
         {
-            let checkpoint = context.store.restore_checkpoint(&target, request)?;
+            let checkpoint = context
+                .store
+                .restore_checkpoint(&target, request, context.wall)?;
             return Ok(RestoreReply {
                 checkpoint,
                 operation,
@@ -111,7 +111,9 @@ impl Request for Restore {
             ));
         }
 
-        let checkpoint = context.store.restore_checkpoint(&target, request)?;
+        let checkpoint = context
+            .store
+            .restore_checkpoint(&target, request, context.wall)?;
         let operation = context
             .store
             .get_operation_for_request(request, instance.id, OperationKind::Start)?
@@ -148,12 +150,11 @@ impl Request for Fork {
             placement,
             network,
         } = self.request;
-        if !(1..=MAX_FORKS).contains(&names.len()) {
-            return Err(Error::invalid(format!(
-                "one request starts 1..{MAX_FORKS} forks"
-            )));
-        }
-
+        range::check(
+            "the number of forks in a request",
+            names.len(),
+            1..=MAX_FORKS,
+        )?;
         let record = context.store.find_forkable_checkpoint(&self.target)?;
         let manifest = record
             .manifest
@@ -162,8 +163,7 @@ impl Request for Fork {
         let mut template = manifest.spec.clone();
         let placed = placement.is_some();
         if let Some(rules) = placement {
-            rules.validate()?;
-            template.placement = rules;
+            template.placement = Valid::create(rules)?.into_inner();
         }
 
         template.private_network = attachment(context.store, &template, network.as_deref())?;
@@ -201,10 +201,11 @@ impl Request for Fork {
 
         // Forks stay beside the checkpoint's files unless placed elsewhere.
         let holder = record.holder;
+        let now = context.wall;
         Ok(context
             .store
             .create_instances(forks.into_iter().map(|(request, spec)| {
-                let new = NewInstance::new(request, spec).fork(record.id);
+                let new = NewInstance::new(request, spec, now).fork(record.id);
                 if placed {
                     new.scheduled(&candidates)
                 } else {
@@ -245,14 +246,16 @@ fn attachment(
 pub(crate) struct Share {
     pub target: String,
 
-    pub shared: bool,
+    pub request: checkpoint::ShareRequest,
 }
 
 impl Request for Share {
     type Reply = Checkpoint;
 
     fn run(self, context: Context<'_>) -> Result<Checkpoint> {
-        Ok(context.store.share_checkpoint(&self.target, self.shared)?)
+        Ok(context
+            .store
+            .share_checkpoint(&self.target, self.request.shared)?)
     }
 }
 
@@ -288,7 +291,7 @@ impl Request for Remove {
         // A restore or fork clones the checkpoint's files while it starts; once
         // its VMM runs from the clones, the checkpoint can go.
         if !matches!(record.state, State::Deleted) {
-            for instance in context.store.all_instances()? {
+            for instance in context.store.list_all_instances()? {
                 if record.restores.contains(&instance.attempt)
                     && matches!(instance.observed, ObservedState::Pending { .. })
                     && !context.store.restart_ready(&instance)?
@@ -301,7 +304,7 @@ impl Request for Remove {
         }
         Ok(context
             .store
-            .remove_checkpoint(&self.target, self.request.request_id)?)
+            .remove_checkpoint(&self.target, self.request.request_id, context.wall)?)
     }
 }
 
@@ -311,6 +314,7 @@ mod tests {
     use capsid_model::{
         Valid,
         private_network::{NetworkSpec, ServicePort},
+        time::UnixMillis,
     };
     use capsid_store::testing;
 
@@ -343,11 +347,21 @@ mod tests {
                 imports: Default::default(),
             })?)
         };
-        let source = store
-            .create_private_network(RequestId::new(), spec("app", &["db:5432", "cache:6379"])?)?;
-        store
-            .create_private_network(RequestId::new(), spec("copy", &["db:5432", "cache:6379"])?)?;
-        store.create_private_network(RequestId::new(), spec("small", &["cache:6379"])?)?;
+        let source = store.create_private_network(
+            RequestId::new(),
+            spec("app", &["db:5432", "cache:6379"])?,
+            UnixMillis::now(),
+        )?;
+        store.create_private_network(
+            RequestId::new(),
+            spec("copy", &["db:5432", "cache:6379"])?,
+            UnixMillis::now(),
+        )?;
+        store.create_private_network(
+            RequestId::new(),
+            spec("small", &["cache:6379"])?,
+            UnixMillis::now(),
+        )?;
         let template = template(source.id)?;
 
         let Some(caller) = attachment(&store, &template, None)? else {

@@ -6,7 +6,7 @@ use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
     NodeId, RequestId, Valid,
     drain::{Blocker, DrainRequest},
-    edge::addresses::{AddressState, AddressStatus, BgpPassword, PutAddress, SharedAddress},
+    edge::addresses::{AddressState, AddressStatus, BgpPassword, PutAddressRequest, SharedAddress},
     time::UnixMillis,
 };
 use capsid_store::{ControllerStore, testing};
@@ -23,7 +23,9 @@ const NOW: UnixMillis = UnixMillis::from_ms(1_000);
 
 struct World {
     store: ControllerStore,
+
     keyring: Keyring,
+
     nodes: Vec<Node>,
 }
 
@@ -37,7 +39,7 @@ impl World {
             .collect();
         nodes.sort_by_key(|node| node.id);
         for node in &mut nodes {
-            store.allow_edge(node.id, true)?;
+            store.allow_edge(node.id)?;
             if let Some(report) = &mut node.report {
                 report.edge_addresses = Some(Default::default());
             }
@@ -60,7 +62,7 @@ impl World {
             "edges": edges,
             "bgp": {"asn": 65512, "peers": [{"address": "gateway", "asn": 65512}]},
         }))?;
-        let wanted = Valid::create(PutAddress {
+        let wanted = Valid::create(PutAddressRequest {
             spec,
             password: password.map(BgpPassword::create).transpose()?,
         })?;
@@ -123,7 +125,7 @@ impl World {
                 request_id,
                 timeout_ms: 60_000,
             };
-            self.store.drain_node(node, request, NOW)?;
+            self.store.drain_node(node, Valid::create(request)?, NOW)?;
         } else {
             self.store.resume_node(node, request_id, NOW)?;
         }
@@ -185,7 +187,7 @@ fn test_labels_give_an_address_to_edges_that_may_have_it() -> Result {
     world.nodes[1].availability = Availability::Offline;
     assert!(reason(&world, 1)?.is_some_and(|reason| reason.contains("offline")));
     world.nodes[1].availability = Availability::Online;
-    world.store.allow_edge(world.id(1), false)?;
+    world.store.deny_edge(world.id(1))?;
     assert_eq!(world.orders(1)?, []);
     assert_eq!(reason(&world, 1)?, None);
     Ok(())

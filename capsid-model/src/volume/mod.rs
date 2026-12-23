@@ -3,7 +3,7 @@ pub mod remote;
 
 use std::fmt;
 
-use capsid_core::{is_default, named_enum};
+use capsid_core::{is_default, named_enum, range, units::MIB};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -40,6 +40,7 @@ pub struct CreateRequest {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Inspection {
     pub volume: Volume,
 
@@ -66,7 +67,7 @@ pub struct Inspection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Ownership {
     Available,
 
@@ -81,12 +82,16 @@ pub enum Ownership {
     Removed,
 }
 
-pub const MIN_SIZE_MIB: u64 = 32;
+const MIN_SIZE_MIB: u64 = 32;
 
-pub const MAX_SIZE_MIB: u64 = 1024 * 1024;
+// 1 TiB.
+const MAX_SIZE_MIB: u64 = MIB;
+
+const MIN_QUOTA_SIZE_MIB: u64 = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "VolumeSpec"))]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     pub name: Name,
@@ -203,10 +208,9 @@ impl Claim {
 
 impl Validate for Claim {
     fn validate(&self) -> Result<()> {
-        if !(MIN_SIZE_MIB..=MAX_SIZE_MIB).contains(&self.size_mib) || !self.path.starts_with('/') {
-            return Err(Error::invalid(
-                "a volume claim needs 32 MiB to 1 TiB and an absolute path",
-            ));
+        check_size_mib(self.size_mib)?;
+        if !self.path.starts_with('/') {
+            return Err(Error::invalid("a volume claim's path is absolute"));
         }
 
         if let Some(backups) = &self.backups {
@@ -232,7 +236,10 @@ pub struct Owner {
 impl Owner {
     // The name of the owned volume: `WORKLOAD-CLAIM-ORDINAL`.
     pub fn volume_name(&self) -> Result<Name> {
-        Name::create(format!("{}-{}-{}", self.workload, self.claim, self.ordinal))
+        Ok(Name::create(format!(
+            "{}-{}-{}",
+            self.workload, self.claim, self.ordinal
+        ))?)
     }
 }
 
@@ -265,34 +272,34 @@ pub struct Moving {
     pub purpose: Purpose,
 }
 
-// What a new allocation of a volume is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Purpose {
-    // It takes over the name, and the old allocation goes.
-    Move,
-
-    // The same, filled from a backup: the stopped instances that mount the old
-    // allocation mount the new one once it is ready.
-    Restore,
-
-    // A spare that takes over only when the sandbox that mounts the volume is
-    // handed over to its worker.
-    Spare,
+named_enum! {
+    // What a new allocation of a volume is for.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Purpose {
+        // It takes over the name, and the old allocation goes.
+        Move = "move",
+        // The same, filled from a backup: the stopped instances that mount the old
+        // allocation mount the new one once it is ready.
+        Restore = "restore",
+        // A spare that takes over only when the sandbox that mounts the volume is
+        // handed over to its worker.
+        Spare = "spare",
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Export {
-    Requested,
-
-    Ready,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Export {
+        Requested = "requested",
+        Ready = "ready",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Volume {
     // Who asked for it; `None` for what the controller creates on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -340,6 +347,14 @@ pub struct Volume {
 
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
+        check_size_mib(self.size_mib)?;
+        if self.uid == u32::MAX || self.gid == u32::MAX {
+            return Err(Error::invalid(format!(
+                "a volume's uid and gid are below {}",
+                u32::MAX
+            )));
+        }
+
         if self.runtime == Runtime::Host {
             return Err(Error::unsupported(
                 "the host runtime has no block devices for volumes",
@@ -355,31 +370,25 @@ impl Validate for Spec {
         }
 
         if self.filesystem == Filesystem::Ext4Quota
-            && (self.uid != 0 || self.gid != 0 || self.size_mib < 128)
+            && (self.uid != 0 || self.gid != 0 || self.size_mib < MIN_QUOTA_SIZE_MIB)
         {
-            return Err(Error::invalid(
-                "quota storage requires at least 128 MiB and root ownership",
-            ));
-        }
-
-        if !(MIN_SIZE_MIB..=MAX_SIZE_MIB).contains(&self.size_mib)
-            || self.uid == u32::MAX
-            || self.gid == u32::MAX
-        {
-            return Err(Error::invalid(
-                "volume requires 32 MiB to 1 TiB and valid numeric uid/gid",
-            ));
+            return Err(Error::invalid(format!(
+                "quota storage requires at least {MIN_QUOTA_SIZE_MIB} MiB and root ownership"
+            )));
         }
         Ok(())
     }
 }
 
+fn check_size_mib(size_mib: u64) -> Result<()> {
+    range::check("size_mib", size_mib, MIN_SIZE_MIB..=MAX_SIZE_MIB)?;
+    Ok(())
+}
+
 // A volume size, written as a quota size is.
 pub fn parse_size(value: &str) -> Result<u64> {
     let size = parse_mib(value)?;
-    if !(MIN_SIZE_MIB..=MAX_SIZE_MIB).contains(&size) {
-        return Err(Error::invalid("a volume size is between 32MiB and 1TiB"));
-    }
+    check_size_mib(size)?;
     Ok(size)
 }
 

@@ -2,7 +2,7 @@ pub mod group;
 pub mod schedule;
 
 use capsid_core::{
-    Category, named_enum, range,
+    Category, is_default, named_enum, range,
     units::{DAY_MS, MINUTE_MS},
 };
 use capsid_protocol::{ExitOutcome, reason};
@@ -14,32 +14,36 @@ use crate::{
     error::{Error, Result},
     failure::Uncertainty,
     placement::Blocked,
-    time::{Backoff, UnixMillis},
+    time::{RetryPolicy, UnixMillis},
 };
+
+const MIN_BACKOFF_MS: u64 = 100;
+
+const MAX_BACKOFF_MS: u64 = MINUTE_MS;
 
 const MAX_RETRY_DELAY_MS: u64 = MINUTE_MS;
 
 pub const MAX_ATTEMPTS: u16 = 16;
 
-pub const MIN_TIMEOUT_MS: u64 = 100;
+pub(crate) const MIN_TIMEOUT_MS: u64 = 100;
 
-pub const MAX_TIMEOUT_MS: u64 = DAY_MS;
+pub(crate) const MAX_TIMEOUT_MS: u64 = DAY_MS;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum RetryPolicy {
-    #[default]
-    Never,
-
-    OnFailure,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Retry {
+        #[default]
+        Never = "never",
+        OnFailure = "on_failure",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
-    pub retry: RetryPolicy,
+    pub retry: Retry,
 
     pub max_attempts: u16,
 
@@ -53,14 +57,14 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
 
-    #[serde(skip_serializing_if = "schedule::Concurrency::is_skip")]
+    #[serde(skip_serializing_if = "is_default")]
     pub concurrency: schedule::Concurrency,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            retry: RetryPolicy::Never,
+            retry: Retry::Never,
             max_attempts: 1,
             backoff_ms: 1000,
             timeout_ms: None,
@@ -80,14 +84,14 @@ impl Settings {
     }
 
     pub fn permits_retry(&self, result: &Outcome, attempts: u16) -> bool {
-        self.retry == RetryPolicy::OnFailure
+        self.retry == Retry::OnFailure
             && attempts < self.max_attempts
             && result.failed()
             && !matches!(result, Outcome::Failed {category: Some(category), ..} if category.is_terminal_startup_rejection())
     }
 
     pub fn delay_ms(&self, attempts: u16) -> u64 {
-        Backoff {
+        RetryPolicy {
             initial_ms: self.backoff_ms,
             max_ms: MAX_RETRY_DELAY_MS,
         }
@@ -98,16 +102,22 @@ impl Settings {
 impl Validate for Settings {
     fn validate(&self) -> Result<()> {
         range::check("max_attempts", self.max_attempts, 1..=MAX_ATTEMPTS)?;
-        range::check("backoff_ms", self.backoff_ms, 100..=60_000)?;
+        range::check(
+            "backoff_ms",
+            self.backoff_ms,
+            MIN_BACKOFF_MS..=MAX_BACKOFF_MS,
+        )?;
         if let Some(timeout_ms) = self.timeout_ms {
             range::check("timeout_ms", timeout_ms, MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS)?;
         }
 
-        if self.retry == RetryPolicy::Never && self.max_attempts != 1 {
+        if self.retry == Retry::Never && self.max_attempts != 1 {
             return Err(Error::invalid("retry='never' requires max_attempts = 1"));
         }
 
-        if self.schedule.is_none() && (self.timezone.is_some() || !self.concurrency.is_skip()) {
+        if self.schedule.is_none()
+            && (self.timezone.is_some() || self.concurrency != schedule::Concurrency::Skip)
+        {
             return Err(Error::invalid(
                 "job timezone and concurrency apply only with a schedule",
             ));
@@ -120,7 +130,8 @@ impl Validate for Settings {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", schemars(rename = "JobOutcome"))]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Outcome {
     Exited {
         attempt: AttemptId,
@@ -162,6 +173,7 @@ impl Outcome {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct RetryPlan {
     pub attempt: AttemptId,
 
@@ -178,7 +190,8 @@ pub struct RetryPlan {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", schemars(rename = "JobState"))]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum State {
     Pending,
 
@@ -189,7 +202,7 @@ pub enum State {
     Watching {
         attempt: AttemptId,
 
-        started: UnixMillis,
+        started_at: UnixMillis,
     },
 
     Unknown {
@@ -197,7 +210,7 @@ pub enum State {
 
         reason: String,
 
-        started: UnixMillis,
+        started_at: UnixMillis,
     },
 
     Stopping {
@@ -249,6 +262,7 @@ impl State {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Run {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailability: Option<Uncertainty>,
@@ -304,7 +318,7 @@ mod tests {
     #[test]
     fn test_explicit_startup_rejections_do_not_spend_the_remaining_retry_budget() {
         let settings = Settings {
-            retry: RetryPolicy::OnFailure,
+            retry: Retry::OnFailure,
             max_attempts: 3,
             ..Settings::default()
         };
@@ -331,7 +345,7 @@ mod tests {
     #[test]
     fn test_retries_stop_at_the_run_budget_and_never_retry_success_or_cancellation() {
         let settings = Settings {
-            retry: RetryPolicy::OnFailure,
+            retry: Retry::OnFailure,
             max_attempts: 3,
             ..Settings::default()
         };

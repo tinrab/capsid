@@ -31,7 +31,7 @@ If you run untrusted code next to your own in one sandbox, it can read the same 
 | Request                         | Does                                                                                         |
 | ------------------------------- | -------------------------------------------------------------------------------------------- |
 | `GET /v1/self`                  | Returns the instance, attempt, name, workload, replica, node, resources, and what it may use |
-| `POST /v1/identity`             | Returns a signed token for `audience`, optionally with `lifetime_seconds`                    |
+| `POST /v1/identity`             | Returns a signed token for `audience`, optionally with `lifetime_ms`                         |
 | `POST /v1/identity/certificate` | Returns a certificate, its key, and the CA certificates                                      |
 | `POST /v1/secrets`              | Returns the secrets bound to the sandbox                                                     |
 | `POST /v1/credentials`          | Returns the database users issued for it                                                     |
@@ -61,7 +61,7 @@ The guest agent answers these itself, for the sandbox it runs in.
 | Request                                | Does                                                                                 |
 | -------------------------------------- | ------------------------------------------------------------------------------------ |
 | `GET /v1/self/events?after=N&wait_ms=` | Returns the sandbox's own `events` after sequence `N`, and `next` to pass as `after` |
-| `POST /v1/self/hold`                   | Keeps the sandbox awake for `seconds`, at most 3,600; `0` lets it go                 |
+| `POST /v1/self/hold`                   | Keeps the sandbox awake for `hold_ms`, at most 3,600,000; `0` lets it go             |
 | `POST /v1/self/stop`                   | Answers a `stopping` event: the stop goes on now                                     |
 
 An event has a `sequence`, numbered from 1 since the sandbox booted, and a `kind`:
@@ -73,7 +73,7 @@ An event has a `sequence`, numbered from 1 since the sandbox booted, and a `kind
 | `forked`   | It's a fork that just started from a checkpoint                                                                                   |
 | `resumed`  | A checkpoint was taken and the sandbox went on without stopping                                                                   |
 | `restored` | It went back to its [last save](/docs/guides/survive-the-loss-of-a-host), with `lost_ms`, how long before that the save was taken |
-| `stopping` | Capsid will stop the sandbox, with the `reason` and `deadline_ms`, when it stops it anyway; see below                             |
+| `stopping` | Capsid will stop the sandbox, with the `reason` and `deadline_at`, when it stops it anyway; see below                             |
 
 The agent keeps the newest 64 events.
 Saves of a sandbox with `--standby always` cause no events of their own.
@@ -81,15 +81,15 @@ A program waiting for events when the sandbox is about to be captured gets `slee
 After a wake, the clock is set from the host and the kernel's random pool gets fresh bytes from the host.
 
 A replica of a workload with [`handover_ms`](/docs/reference/manifest#disruption) gets `stopping` before Capsid stops it for a scale-down or a preemption (`retire`), an `update`, a `drain`, or a `move`.
-`deadline_ms` is milliseconds since the epoch.
+`deadline_at` is milliseconds since the epoch.
 The replica keeps running and serving; it hands its work over, such as releasing a ledger's claim, then answers with `POST /v1/self/stop`, which the guest gateway takes to the controller.
-`POST /v1/self/stop` answers with the stop's `reason`, `deadline`, and `answered`, and with 409 when Capsid is stopping nothing.
+`POST /v1/self/stop` answers with the stop's `reason`, `deadline_at`, and `answered`, and with 409 when Capsid is stopping nothing.
 
 A hold counts as use, so a sandbox with [`--sleep-after`](/docs/guides/let-idle-sandboxes-sleep) doesn't sleep while it lasts.
 Renew it before it runs out to hold longer: a program that crashes then can't keep the sandbox awake.
 
 ```sh
-curl -s http://127.0.0.1:7377/v1/self/hold -H 'content-type: application/json' -d '{"seconds": 600}'
+curl -s http://127.0.0.1:7377/v1/self/hold -H 'content-type: application/json' -d '{"hold_ms": 600000}'
 curl -s 'http://127.0.0.1:7377/v1/self/events?after=0&wait_ms=30000'
 ```
 
@@ -131,7 +131,7 @@ The first is JSON: `next`, the index to read from next, `tail`, `snapshot` when 
 One frame follows for each entry, with its bytes.
 With `follow=true`, pages keep coming as entries are appended, until the sandbox closes the connection.
 
-An entry's header has its `index`, `generation`, `epoch`, `kind` (`data`, `claim`, or `release`), `writer` (an instance and attempt, or the operator), `request` ID, `committed_ms`, and `size_bytes`.
+An entry's header has its `index`, `generation`, `epoch`, `kind` (`data`, `claim`, or `release`), `writer` (an instance and attempt, or the operator), `request_id`, `committed_at`, and `size_bytes`.
 Claims and releases are entries of their own, so a reader sees them in order with the data.
 
 ### Snapshots
@@ -181,15 +181,15 @@ They write as the operator, which follows the same claim rules: after `capsid le
 A sandbox reads and writes the objects of the [buckets](/docs/concepts/buckets) in its `buckets` setting; a `read` binding can't write.
 A key travels as the `key` query parameter, because it may contain `/`, `?`, and `..`.
 
-| Request                                 | Does                                                                                                       |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `GET /v1/buckets`                       | Lists the sandbox's buckets                                                                                |
-| `PUT /v1/buckets/NAME/objects?key=K`    | Writes the body as the object and returns it, once two of the three workers that keep it hold its bytes    |
-| `GET /v1/buckets/NAME/objects?key=K`    | Returns the object's bytes. Takes `range`, `if-match`, and `if-none-match`                                 |
-| `DELETE /v1/buckets/NAME/objects?key=K` | Deletes the object and returns it, or `null`. Takes `if_match` in the query or `if-match`                  |
-| `GET /v1/buckets/NAME/head?key=K`       | Returns the object without its bytes                                                                       |
-| `POST /v1/buckets/NAME/copy`            | Writes `source_key` of `source_bucket` under `key`; no bytes move                                          |
-| `GET /v1/buckets/NAME/list`             | Returns `objects`, `prefixes`, and `next`. Takes `prefix`, `delimiter`, `after`, and `limit` (up to 1,000) |
+| Request                                 | Does                                                                                                                        |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/buckets`                       | Lists the sandbox's buckets                                                                                                 |
+| `PUT /v1/buckets/NAME/objects?key=K`    | Writes the body as the object and returns it, once two of the three workers that keep it hold its bytes                     |
+| `GET /v1/buckets/NAME/objects?key=K`    | Returns the object's bytes. Takes `range`, `if-match`, and `if-none-match`                                                  |
+| `DELETE /v1/buckets/NAME/objects?key=K` | Deletes the object and returns it; a missing one is a 404 that names the `key`. Takes `if_match` in the query or `if-match` |
+| `GET /v1/buckets/NAME/head?key=K`       | Returns the object without its bytes                                                                                        |
+| `POST /v1/buckets/NAME/copy`            | Writes `source_key` of `source_bucket` under `key`; no bytes move                                                           |
+| `GET /v1/buckets/NAME/list`             | Returns `objects`, `prefixes`, and `next`. Takes `prefix`, `delimiter`, `after`, and `limit` (up to 1,000)                  |
 
 An object is `key`, `digest`, `bytes`, `content_type`, `metadata`, and `written_at`.
 A put takes `content-type`, metadata as `x-capsid-meta-NAME` headers, `if-match: ETAG` to replace only that object, and `if-none-match: *` to write only a key that has none; a condition that fails gets 412.
@@ -239,11 +239,11 @@ curl --unix-socket /run/capsid/capsid.sock http://capsid/v1/kms/orders \
 
 A sandbox issues certificates from the [authorities](/docs/reference/ca) in its `ca` setting, and from those its `[[identity.certificates]]` name, for the names listed there.
 
-| Request                      | Does                                                                                                                                                                            |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/ca/NAME/issue`     | Takes `names`, or `csr` in PEM, and optionally `lifetime_seconds`. Returns `certificate`, `key` (without a CSR), `bundle`, and `expires_at_ms`                                  |
-| `POST /v1/ca/NAME/sign-host` | For an SSH authority: takes `public_key`, an `authorized_keys` line, `principals`, the host names, and optionally `lifetime_seconds`. Returns `certificate` and `expires_at_ms` |
-| `GET /v1/ca/NAME/bundle`     | Returns `bundle`, the roots in PEM                                                                                                                                              |
+| Request                      | Does                                                                                                                                                                    |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/ca/NAME/issue`     | Takes `names`, or `csr` in PEM, and optionally `lifetime_ms`. Returns `certificate`, `key` (without a CSR), `bundle`, and `expires_at`                                  |
+| `POST /v1/ca/NAME/sign-host` | For an SSH authority: takes `public_key`, an `authorized_keys` line, `principals`, the host names, and optionally `lifetime_ms`. Returns `certificate` and `expires_at` |
+| `GET /v1/ca/NAME/bundle`     | Returns `bundle`, the roots in PEM                                                                                                                                      |
 
 A `trust` binding gets 403 for `issue`.
 
@@ -261,6 +261,7 @@ It sends calls to a function by name, and the answer names the function's ID, wh
 
 An `input` has a `format`, which is `json` or `pickle`, and `data` in base64.
 With `json`, the data is an object with `args` and `kwargs`.
+`cancel` and `messages` answer 204.
 
 The sandboxes of a function use these:
 
@@ -273,6 +274,8 @@ The sandboxes of a function use these:
 | `GET /v1/calls/ID/input/N`    | Returns a part of an input that has `parts`                                                                                                                                                                                                         |
 | `POST /v1/calls/setup-failed` | Says in `error` why the program can't take calls                                                                                                                                                                                                    |
 
+The report of a call and `calls/setup-failed` answer 204.
+
 A call that the sandbox runs keeps [steps](/docs/reference/function#steps) under names, which go in the path with percent-encoding:
 
 | Request                           | Does                                                                                                                                                  |
@@ -282,6 +285,7 @@ A call that the sandbox runs keeps [steps](/docs/reference/function#steps) under
 | `POST /v1/calls/ID/sleeps/NAME`   | Starts a sleep of `ms` the first time, and returns its end, `until`, and whether it's `done`                                                          |
 | `POST /v1/calls/ID/messages/NAME` | Waits for the message for up to `timeout_ms` from the first time; returns `{"kind": "message", "value": ...}`, `timed_out`, or `waiting` with `until` |
 
+Recording a step's result answers 204.
 When a sleep isn't `done` or a wait is `waiting`, report the call with the verdict `suspended`: it comes back from `calls/next` once the time is over or the message is there, and runs from the start.
 
 Names have 1 to 256 bytes without control characters, `ms` and `timeout_ms` are at most 30 days, and a call has at most 1,000 steps, sleeps, and waits; the [function reference](/docs/reference/function#steps) has the profile ceilings that lower them.
@@ -330,6 +334,7 @@ curl -s http://127.0.0.1:7377/v1/storage/sql -d '{"statements": [
 Each result has `columns` and `rows`.
 A parameter or a value is a JSON null, number, or string, or `{"blob": BASE64}` for a blob; true and false are stored as 1 and 0.
 If a statement fails, the transaction rolls back and the answer is 400.
+The statements of one batch run for at most 30 seconds in all; past that, the transaction rolls back and the answer is 504.
 SQL can't name the tables whose names start with `_capsid_`, attach databases, open its own transactions, or change pragmas.
 A request carries a `content-length` and at most 8 MiB, and a batch 1 to 1,024 statements; one transaction can write at most 32 MiB of pages.
 A key of `/v1/storage/kv` has 1 to 2,048 bytes.

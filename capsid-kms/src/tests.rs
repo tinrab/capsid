@@ -5,8 +5,8 @@ use super::*;
 
 fn scope(context: &[u8]) -> Scope<'_> {
     Scope {
-        project: Uuid::from_u128(1),
-        key: Uuid::from_u128(2),
+        project: ProjectId::from_uuid(Uuid::from_u128(1)),
+        key: KmsKeyId::from_uuid(Uuid::from_u128(2)),
         context,
     }
 }
@@ -24,7 +24,7 @@ fn test_a_ciphertext_opens_only_under_its_key_version_and_context() -> Result {
 
     assert!(decrypt(&material, &scope(b"order-8"), &ciphertext).is_err());
     let other = Scope {
-        key: Uuid::from_u128(9),
+        key: KmsKeyId::from_uuid(Uuid::from_u128(9)),
         ..scope(b"order-7")
     };
     assert!(decrypt(&material, &other, &ciphertext).is_err());

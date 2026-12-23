@@ -3,6 +3,7 @@ pub mod activity;
 pub mod admission;
 pub mod api;
 pub mod autoscale;
+mod binding;
 pub mod bucket;
 pub mod bundle;
 pub mod ca;
@@ -16,14 +17,16 @@ pub mod dev;
 pub mod drain;
 pub mod durable;
 pub mod edge;
-mod egress;
+pub mod egress;
 mod error;
 pub mod event;
 pub mod execution;
 pub mod failure;
 pub mod fault;
+pub mod files;
 pub mod function;
 pub mod gpu;
+pub mod guest_api;
 pub mod identity;
 mod ids;
 pub mod image;
@@ -39,7 +42,6 @@ pub mod logs;
 pub mod management;
 pub mod metrics;
 mod mounts;
-mod name;
 pub mod oauth;
 pub mod oidc;
 mod operation;
@@ -51,7 +53,7 @@ pub mod private_network;
 pub mod profile;
 pub mod project;
 pub mod publication;
-mod reference;
+pub mod registry;
 pub mod release;
 pub mod relocation;
 pub mod restart;
@@ -71,6 +73,7 @@ pub mod usage;
 mod valid;
 pub mod versions;
 pub mod volume;
+mod web_url;
 pub mod worker;
 pub mod workload;
 pub mod workspace;
@@ -78,37 +81,35 @@ pub mod workspace;
 use serde::{Deserialize, Serialize};
 
 pub use capsid_protocol::{
-    AttemptId, CheckpointId, DurableClassId, InstanceId, RequestId, WorkspaceAttachmentId,
-    WorkspaceGrantId, WorkspaceId,
+    AttemptId, CheckpointId, DurableClassId, InstanceId, Name, RequestId, SecretId, SecretName,
+    Selector, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    name::{DURABLE_KEY, IMAGE_ALIAS, NAME, SECRET_NAME, SELECTOR},
 };
 pub use egress::{EgressPolicy, EgressSelector, PolicyReference};
 pub use error::{Error, Result};
 pub use ids::{
-    AgentId, AgentTag, ApiKeyId, AuthorityId, BackupId, BucketId, CallId, ClusterId, CredentialId,
-    CustomObjectId, DatasetId, DiskStagingId, DurableId, EgressGrantId, FaultId, FunctionId,
-    HookId, IssuerId, JobGroupId, JobRunId, KindId, KmsKeyId, LeaseId, LeaseToken, LedgerId,
-    NetworkId, NodeId, OidcId, OperationId, PassId, PoolId, PreparationId, ProjectId, RelocationId,
-    ReplicaId, ReporterEpoch, ReporterId, RevisionId, RouteId, ScriptId, ServiceId, SessionId,
-    SharedAddressId, TicketId, TokenId, TransferId, UploadId, VolumeId, VolumeKeyId, WorkloadId,
+    AgentId, AgentTag, ApiKeyId, AuthorityEpoch, AuthorityId, BackupId, BucketId, CallId,
+    ClusterId, CredentialId, CustomObjectId, DatasetId, DiskStagingId, DurableId, EgressGrantId,
+    EgressId, FaultId, FunctionId, HookId, IssuerId, JobGroupId, JobRunId, KindId, KmsKeyId,
+    LeaseId, LeaseToken, LedgerId, NetworkId, NodeId, OidcId, OperationId, PassId, PoolId,
+    PreparationId, ProjectId, RelocationId, ReplicaId, ReporterEpoch, ReporterId, RevisionId,
+    RouteId, ScriptId, ServiceId, SessionId, SharedAddressId, TicketId, TokenId, TransferId,
+    UploadId, VolumeId, VolumeKeyId, WorkloadId,
 };
 pub use instance::{
-    Attempt, Completion, DesiredState, Instance, ObservedKind, ObservedState, PendingReason, Sleep,
-    SleepCopy, SleepReason, StartupStage,
+    Attempt, Completion, DesiredState, Instance, ObservedState, ObservedStateKind, PendingReason,
+    Sleep, SleepCopy, SleepReason, StartupStage,
 };
 pub use mounts::{VolumeMount, VolumeMountRequest, WorkspaceMount, WorkspaceMountRequest};
-pub use name::{DURABLE_KEY, IMAGE_ALIAS, NAME, Name, SECRET_NAME, SELECTOR, SecretName, Selector};
 pub use operation::{Operation, OperationKind, OperationSource, OperationState};
 pub use ports::PublishedPort;
-pub use reference::RegistryReference;
-pub use runtime::{ARCHITECTURE, Demand, OPERATING_SYSTEM, Resources, Runtime, RuntimeMode};
-pub use secrets::{
-    SecretBindings, SecretReference, restarts_on_change, validate_secret_bindings, validate_secrets,
-};
+pub use registry::RegistryReference;
+pub use runtime::{ARCHITECTURE, OPERATING_SYSTEM, Resources, Runtime, RuntimeMode};
+pub use secrets::{SecretBindings, SecretReference, restarts_on_change, validate_secret_bindings};
 pub use spec::{
     ChildBudget, InstanceSpec, Launch, NamedCreation, PullPolicy, RunSpec, WAKE_WAIT_MS,
     process_defaults,
 };
-pub use standby::Standby;
 pub use valid::{Valid, Validate};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +119,7 @@ pub struct IdempotentRequest {
     pub request_id: RequestId,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `#[serde(flatten)]` embeds it in `ProcessOnBoot`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ProcessIdentity {

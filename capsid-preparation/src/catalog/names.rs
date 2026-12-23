@@ -14,14 +14,16 @@ use capsid_store::ControllerStore;
 
 use crate::catalog::Controller;
 
-const INTERVAL: Duration = Duration::from_millis(250);
+const SYNC_INTERVAL: Duration = Duration::from_millis(250);
 
 // Keeps the image names of the leader's catalog and of the cluster's store the
 // same. A controller works from its own catalog, and one that starts to lead
 // first takes over what the last leader published.
 pub(crate) struct NameSync {
     due: Every,
+
     led_since: Option<Instant>,
+
     // The names that this lead has seen in both, so one that is missing in the
     // catalog was removed here.
     known: BTreeSet<NameKey>,
@@ -30,7 +32,7 @@ pub(crate) struct NameSync {
 impl Default for NameSync {
     fn default() -> Self {
         Self {
-            due: Every::new(INTERVAL),
+            due: Every::new(SYNC_INTERVAL),
             led_since: None,
             known: BTreeSet::new(),
         }
@@ -53,12 +55,12 @@ impl Controller {
         }
 
         let mut shared: BTreeMap<NameKey, NamedImage> = store
-            .named_images()?
+            .list_named_images()?
             .into_iter()
             .map(|named| (named.key.clone(), named))
             .collect();
         let mut put = Vec::new();
-        for local in self.catalog.names::<Preparation>()? {
+        for local in self.catalog.list_names::<Preparation>()? {
             let known = self.names.known.contains(&local.key);
             match shared.remove(&local.key) {
                 Some(named) if same(&local, &named) => {
@@ -71,7 +73,12 @@ impl Controller {
                 Some(named) if !known && local.published => {
                     shared.insert(named.key.clone(), named);
                 }
-                None if !known && local.published => self.catalog.remove_name(&local.key)?,
+                // A removed project takes its names with it.
+                None if !store.project_exists(local.key.project)? => {
+                    self.names.known.remove(&local.key);
+                    self.catalog.delete_name(&local.key)?;
+                }
+                None if !known && local.published => self.catalog.delete_name(&local.key)?,
                 // New here, so it replaces what is in the store once it is ready.
                 _ => put.extend(finished(local)),
             }
@@ -81,10 +88,10 @@ impl Controller {
         for (key, mut named) in shared {
             if self.names.known.remove(&key) {
                 removed.push(key);
-            } else if self.root.image(&named.image).manifest().exists() {
+            } else if self.root.image(&named.image).manifest().try_exists()? {
                 // What the builder left is on the controller that ran it.
                 named.preparation.cleanup = CleanupState::ResourcesRemoved;
-                self.catalog.adopt(&named)?;
+                self.catalog.adopt_name(&named)?;
                 self.names.known.insert(key);
             }
         }

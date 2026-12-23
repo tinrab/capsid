@@ -35,8 +35,11 @@ const CPU_FIELDS: [&str; 10] = [
 #[serde(deny_unknown_fields)]
 pub struct CaptureFailure {
     pub schema_version: u32,
+
     pub checkpoint: CheckpointId,
+
     pub source_resumed: bool,
+
     pub error: String,
 
     // The guest was busy again, so an idle capture didn't start.
@@ -47,8 +50,11 @@ pub struct CaptureFailure {
 #[serde(deny_unknown_fields)]
 pub struct CaptureIntent {
     pub schema_version: u32,
+
     pub id: CheckpointId,
+
     pub instance: InstanceId,
+
     pub source_attempt: AttemptId,
 
     pub purpose: checkpoint::Purpose,
@@ -62,8 +68,15 @@ pub struct CaptureIntent {
 #[serde(deny_unknown_fields)]
 pub struct CaptureDone {
     pub schema_version: u32,
+
     pub checkpoint: CheckpointId,
 }
+
+capsid_host::versioned!(
+    CaptureFailure => versions::STATE_RECORD,
+    CaptureIntent => versions::STATE_RECORD,
+    CaptureDone => versions::STATE_RECORD,
+);
 
 // Checks that this host can restore the checkpoint `manifest` describes from
 // the files in `directory`. They are not hashed: each piece's seal binds the
@@ -85,7 +98,7 @@ pub fn verify_manifest(
 
     for (file, expected) in files(manifest) {
         if fs::metadata(directory.join(&file))?.len() != expected.size_bytes {
-            return Err(Error::invalid(format!(
+            return Err(Error::corrupt(format!(
                 "the checkpoint's {file} file is not the size its manifest records"
             )));
         }
@@ -99,7 +112,7 @@ pub fn verify_manifest(
         (&prepared.application, &manifest.application),
     ] {
         if prepared.digest != captured.digest || prepared.size_bytes != captured.size_bytes {
-            return Err(Error::invalid(
+            return Err(Error::corrupt(
                 "the checkpoint was captured from another prepared image",
             ));
         }

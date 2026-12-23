@@ -1,8 +1,11 @@
 use std::time::Instant;
 
-use capsid_core::{rates::Buckets, units::SECOND_MS};
+use capsid_core::{
+    rates::{Buckets, Empty},
+    units::SECOND_MS,
+};
 use capsid_error::{Error, Result};
-use capsid_model::{ProjectId, TokenId, access::Principal};
+use capsid_model::{ProjectId, TokenId, access::Principal, profile::RequestRate};
 
 use crate::tokens::Caller;
 
@@ -29,23 +32,25 @@ impl Rates {
         };
 
         let mut wanted: Vec<(Key, u32, String)> = terms
-            .rates(false)
+            .rates(RequestRate::Project)
             .map(|(index, rate)| {
                 let level = &terms.levels[index];
                 (Key::Project(level.project), rate, level.label())
             })
             .collect();
         if let Principal::Token { id, name } = &caller.principal
-            && let Some(rate) = terms.rates(true).map(|(_, rate)| rate).min()
+            && let Some(rate) = terms.lowest_rate(RequestRate::Token)
         {
             wanted.push((Key::Token(*id), rate, format!("token {name}")));
         }
 
         let keys: Vec<(Key, u32)> = wanted.iter().map(|(key, rate, _)| (*key, *rate)).collect();
-        self.0.take(&keys, Instant::now()).map_err(|(index, wait)| {
-            let (_, rate, who) = &wanted[index];
-            over(who, *rate, wait)
-        })
+        self.0
+            .take(&keys, Instant::now())
+            .map_err(|Empty { index, wait_ms }| {
+                let (_, rate, who) = &wanted[index];
+                over(who, *rate, wait_ms)
+            })
     }
 }
 

@@ -7,37 +7,40 @@ use std::{
 };
 
 use capsid_cluster_protocol::{
-    CLUSTER_HOST, CONTROLLER_BODY_LIMIT, Controller, HttpError, Route, Traffic, connect_tls,
+    CLUSTER_HOST, Controller, HttpError, MAX_CONTROLLER_BODY_BYTES, Route, Traffic, connect_tls,
 };
-use capsid_core::sync;
+use capsid_core::{len_u64, sync, units::bytes_usize};
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{
+    StateRoot,
+    net::{self, body},
+};
 use capsid_identity::{Identity, SigningRequest};
 use capsid_model::{cluster::Role, time::UnixMillis};
 use capsid_raft::{BasicNode, MemberId, Request as RaftRequest, Response as RaftResponse};
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::{BodyExt, Limited};
 use hyper::{
     body::Bytes,
-    client::conn::http1::{self, SendRequest},
+    client::conn::http1::SendRequest,
     http::{
         Request, StatusCode,
         header::{CONTENT_TYPE, HOST},
     },
 };
-use hyper_util::rt::TokioIo;
 use serde::Serialize;
 
 use crate::controllers::{controller_address, peer_info};
 
-type Sender = SendRequest<Full<Bytes>>;
+type Sender = SendRequest<body::Body>;
 
 // Controller client certificates outlive many Raft messages; reissue one shortly
 // before it expires.
-const CREDENTIAL_REFRESH: Duration = Duration::from_secs(60);
+const CREDENTIAL_REFRESH_MARGIN: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 struct Cached {
     expires_at: UnixMillis,
+
     issued: capsid_identity::Issued,
 }
 
@@ -60,7 +63,9 @@ impl capsid_raft::Transport for RaftPeers {
 
 pub struct ControllerConnections {
     root: StateRoot,
+
     credentials: Mutex<Option<Cached>>,
+
     idle: Mutex<BTreeMap<SocketAddr, Sender>>,
 }
 
@@ -73,7 +78,7 @@ impl ControllerConnections {
         }
     }
 
-    pub async fn raft(&self, address: &str, request: RaftRequest) -> Result<RaftResponse> {
+    pub(crate) async fn raft(&self, address: &str, request: RaftRequest) -> Result<RaftResponse> {
         let address = controller_address(address)?;
         let identity = Identity::load(&self.root)?;
         let bytes = self
@@ -83,11 +88,11 @@ impl ControllerConnections {
     }
 
     #[cfg(test)]
-    pub fn idle(&self) -> usize {
+    pub(crate) fn idle(&self) -> usize {
         sync::lock(&self.idle).len()
     }
 
-    pub async fn request(
+    pub(crate) async fn request(
         &self,
         identity: &Identity,
         address: SocketAddr,
@@ -95,7 +100,7 @@ impl ControllerConnections {
         body: &impl Serialize,
     ) -> Result<Vec<u8>> {
         let body = Bytes::from(serde_json::to_vec(body)?);
-        if body.len() > CONTROLLER_BODY_LIMIT {
+        if len_u64(body.len()) > MAX_CONTROLLER_BODY_BYTES {
             return Err(Error::invalid("controller request exceeds its size limit"));
         }
 
@@ -140,24 +145,19 @@ impl ControllerConnections {
             &[],
         )
         .await?;
-        let (sender, connection) = http1::handshake(TokioIo::new(stream))
-            .await
-            .map_err(HttpError::from)?;
-        // Ends when either side closes the connection or drops its sender.
-        tokio::spawn(connection);
-        Ok(sender)
+        Ok(net::handshake(stream).await?)
     }
 
     fn credentials(&self, identity: &Identity) -> Result<capsid_identity::Issued> {
-        let current = UnixMillis::now();
+        let now = UnixMillis::now();
         let mut cached = sync::lock(&self.credentials);
         if let Some(cached) = cached.as_ref()
-            && cached.expires_at > current + CREDENTIAL_REFRESH
+            && cached.expires_at > now + CREDENTIAL_REFRESH_MARGIN
         {
             return Ok(cached.issued.clone());
         }
 
-        let issued = issue(identity, current)?;
+        let issued = issue(identity, now)?;
         *cached = Some(issued.clone());
         Ok(issued.issued)
     }
@@ -196,14 +196,14 @@ async fn exchange(
                 .uri(route.path())
                 .header(HOST, CLUSTER_HOST)
                 .header(CONTENT_TYPE, "application/json")
-                .body(Full::new(body))
+                .body(body::full(body))
                 .map_err(HttpError::from)?;
             let response = sender
                 .send_request(request)
                 .await
                 .map_err(HttpError::from)?;
             let status = response.status();
-            let bytes = Limited::new(response.into_body(), route.response_limit())
+            let bytes = Limited::new(response.into_body(), bytes_usize(route.max_reply_bytes()))
                 .collect()
                 .await
                 .map_err(HttpError::Body)?

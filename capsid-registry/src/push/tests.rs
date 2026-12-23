@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use capsid_core::len_u64;
+use capsid_core::{len_u64, testing::Result};
 use capsid_model::RegistryReference;
 use capsid_oci_spec::image::MediaType;
 use capsid_protocol::ContentDigest;
@@ -15,15 +15,18 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 
-use crate::{RegistryClient, RegistryOptions, testing::Result};
+use crate::{RegistryClient, RegistryOptions};
 
 const TOKEN: &str = "push-token";
 
 #[derive(Debug, Clone)]
 struct Seen {
     method: String,
+
     target: String,
+
     authorized: bool,
+
     body: Vec<u8>,
 }
 
@@ -31,6 +34,7 @@ struct Seen {
 // uploads and manifests that it keeps.
 struct Registry {
     present: HashSet<String>,
+
     seen: Vec<Seen>,
 }
 

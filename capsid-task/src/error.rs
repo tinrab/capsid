@@ -11,7 +11,7 @@ pub enum Error {
 pub type Result<T, E = Error> = result::Result<T, E>;
 
 impl Error {
-    capsid_core::failure_constructors!();
+    capsid_core::failure_constructors!(no Io);
 
     pub fn category(&self) -> Category {
         match self {

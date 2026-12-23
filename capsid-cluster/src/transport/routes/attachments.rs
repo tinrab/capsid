@@ -1,51 +1,28 @@
 use std::sync::Arc;
 
 use capsid_attachment::{Access, Claimed, Destination, PREPARE_TTL, direct::Handshake};
-use capsid_cluster_protocol::{ATTACHMENT_PROTOCOL, Claim, Route};
+use capsid_cluster_protocol::{ATTACHMENT_PROTOCOL, Claim};
 use capsid_cluster_registry::Moment;
 use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
-use capsid_host::net::{self, hop, read_frame};
+use capsid_host::net::{self, read_frame};
 use capsid_identity::PeerDigest;
 use capsid_model::cluster::WorkerSession;
-use http_body_util::Full;
-use hyper::{
-    body::{Bytes, Incoming},
-    http::{Request, Response},
-    upgrade::{self, OnUpgrade, Upgraded},
-};
+use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
-use tokio::{
-    io::{self, DuplexStream},
-    time,
-};
+use tokio::{io, time};
 
 use crate::{
     dispatch::AttachmentCheck,
     transport::{
         Connection,
-        routes::{CHECK_INTERVAL, UPGRADE_TIMEOUT, body, parse},
+        routes::{CHECK_INTERVAL, Received, Reply, UPGRADE_TIMEOUT},
     },
 };
 
-pub(crate) async fn serve(
-    mut request: Request<Incoming>,
-    peer: Option<PeerDigest>,
-    connection: Connection,
-) -> Result<Response<Full<Bytes>>> {
-    let peer = connection.admit(Route::Attachment, peer).await?;
-    let upgrade = upgrade::on(&mut request);
-    let upgrading = hop::requests_upgrade(request.headers(), ATTACHMENT_PROTOCOL);
-    let claim: Claim = parse(
-        &body(request, Route::Attachment).await?,
-        "invalid attachment claim",
-    )?;
-    if !upgrading {
-        return Err(Error::invalid(
-            "attachment requires the worker upgrade protocol",
-        ));
-    }
-
+pub(crate) async fn serve(received: Received<'_>) -> Result<Reply> {
+    let connection = received.connection.clone();
+    let (peer, claim, upgrade) = received.admit_upgrade::<Claim>(ATTACHMENT_PROTOCOL).await?;
     let session = claim.session;
     let (certificate, broker, epoch) = (
         peer.clone(),
@@ -71,7 +48,9 @@ pub(crate) async fn serve(
 
 struct Attachment {
     connection: Connection,
+
     peer: PeerDigest,
+
     session: WorkerSession,
 }
 
@@ -129,7 +108,7 @@ impl Attachment {
         let result = tokio::select! {
             () = cancel.cancelled() => Ok(()),
             result = self.monitor(&target, access) => result,
-            result = relay_wire(&mut wire, &mut relay) => result,
+            result = net::copy(&mut wire, &mut relay) => result.map(drop).map_err(Error::from),
         };
         if let Err(error) = result {
             cancel.cancel();
@@ -161,9 +140,4 @@ impl Attachment {
             time::sleep(CHECK_INTERVAL).await;
         }
     }
-}
-
-async fn relay_wire(wire: &mut TokioIo<Upgraded>, relay: &mut DuplexStream) -> Result<()> {
-    net::copy(wire, relay).await?;
-    Ok(())
 }

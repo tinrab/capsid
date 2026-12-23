@@ -1,4 +1,4 @@
-use capsid_model::Standby;
+use capsid_model::standby::Standby;
 
 use super::*;
 
@@ -129,7 +129,10 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     );
     cases.hidden(
         &[route::INSTANCE_ATTEMPTS],
-        dispatch(instances::Attempts { target: target() }, &mut world.core),
+        dispatch(
+            instances::ListAttempts { target: target() },
+            &mut world.core,
+        ),
     );
     cases.hidden(
         &[route::INSTANCE_CREDENTIALS],

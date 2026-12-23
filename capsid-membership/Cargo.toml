@@ -16,9 +16,9 @@ include.workspace = true
 testing = []
 
 [dependencies]
-capsid-core.workspace = true
 capsid-client.workspace = true
 capsid-cluster-protocol.workspace = true
+capsid-core.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
 capsid-identity.workspace = true
@@ -28,6 +28,8 @@ capsid-p2p.workspace = true
 capsid-placement.workspace = true
 capsid-protocol.workspace = true
 capsid-worker-journal.workspace = true
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }

@@ -16,6 +16,7 @@ use std::{
 
 use capsid_client::DEFAULT_SOCKET;
 use capsid_core::{IgnoreNotFound as _, files::atomic_write_at};
+use capsid_daemon::doctor::{CheckStatus, DoctorReport, STORAGE_CHECK};
 use capsid_error::{Error, Result};
 use capsid_identity::private_read;
 use capsid_model::{
@@ -29,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use crate::{
-    cli::parse,
+    cli::{ConfirmArgs, parse},
     install::{
         layout::{
             COMMAND_LINK, CONTROLLER_STATE, CONTROLLER_UNIT, CURRENT_BIN, CURRENT_CAPSID,
@@ -54,9 +55,6 @@ const ATTEMPT_UNITS: &str = "capsid-vm-*.service";
 const PUBLISHER_UNITS: &str = "capsid-publisher-*.service";
 
 const EVERY_UNIT: &str = "capsid*.service";
-
-// The check of `capsid doctor` for free disk space.
-const STORAGE_CHECK: &str = "storage";
 
 // The arguments that say what the host runs.
 const SETUP_FLAGS: [&str; 9] = [
@@ -86,7 +84,7 @@ pub(crate) struct InstallArgs {
         hide = true,
         conflicts_with_all = SETUP_FLAGS,
         conflicts_with_all = ["receive", "upgrade"],
-        help = "Read what to install from standard input, as capsid cluster up sends it"
+        help = "Read what to install from standard input, as `capsid cluster up` sends it"
     )]
     request: bool,
 
@@ -100,7 +98,7 @@ pub(crate) struct InstallArgs {
     #[arg(
         long,
         value_name = "FILE",
-        help = "Join a cluster with an enrollment file from capsid cluster token, as the worker or the controller the file is for"
+        help = "Join a cluster with an enrollment file from `capsid cluster token`, as the worker or the controller the file is for"
     )]
     join: Option<PathBuf>,
 
@@ -159,7 +157,7 @@ pub(crate) struct InstallArgs {
     #[arg(
         last = true,
         value_name = "DAEMON_FLAGS",
-        help = "More flags for capsid daemon, such as --runsc PATH or --docker-socket PATH, after --"
+        help = "More flags for `capsid daemon`, such as --runsc PATH or --docker-socket PATH, after --"
     )]
     args: Vec<String>,
 }
@@ -170,12 +168,7 @@ impl InstallArgs {
         if self.upgrade {
             let record =
                 installed.ok_or_else(|| Error::not_found("no Capsid is installed on this host"))?;
-            return Ok(Request {
-                setup: record.setup,
-                seal: None,
-                join: None,
-                upgrade: true,
-            });
+            return Ok(Request::upgrade(record.setup));
         }
 
         let join = match &self.join {
@@ -193,7 +186,7 @@ impl InstallArgs {
             Some(Role::Worker) => HostRole::Worker,
             Some(Role::Proxy) => {
                 return Err(Error::invalid(
-                    "the enrollment file is for a proxy, which capsid proxy join takes",
+                    "the enrollment file is for a proxy, which `capsid proxy join` takes",
                 ));
             }
         };
@@ -212,10 +205,8 @@ impl InstallArgs {
             args: self.args,
         };
         Ok(Request {
-            setup,
-            seal: None,
             join,
-            upgrade: false,
+            ..Request::new(setup)
         })
     }
 }
@@ -224,23 +215,28 @@ impl InstallArgs {
 pub(crate) struct UninstallArgs {
     #[arg(
         long,
-        requires = "yes",
         help = "Also stop every sandbox, and remove the state, the seal file, and the releases"
     )]
     purge: bool,
 
-    #[arg(long, help = "Confirm --purge, which can't be undone")]
-    yes: bool,
+    #[command(flatten)]
+    confirm: ConfirmArgs,
 }
 
-#[derive(Serialize)]
-struct Installed {
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Installed {
     version: String,
+
     role: HostRole,
-    unit: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    node: Option<NodeId>,
-    packages: Vec<&'static str>,
+
+    unit: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) node: Option<NodeId>,
+
+    packages: Vec<String>,
+
     restarted: bool,
 }
 
@@ -252,31 +248,19 @@ struct Received<'a> {
 #[derive(Serialize)]
 struct Uninstalled {
     units: Vec<&'static str>,
+
     purged: bool,
-}
-
-// What `capsid doctor` reports, as far as install reads it.
-#[derive(Deserialize)]
-struct DoctorReport {
-    checks: Vec<DoctorCheck>,
-}
-
-#[derive(Deserialize)]
-struct DoctorCheck {
-    name: String,
-    status: String,
-    detail: String,
 }
 
 pub(crate) async fn install(args: InstallArgs, output: Output) -> Result<ExitCode> {
     packages::require_root()?;
     if args.receive {
         let release = release::receive(io::stdin().lock(), Path::new(RELEASES))?;
-        output.show(
+        output.line(
             &Received {
                 version: &release.version,
             },
-            |out| writeln!(out, "received Capsid {}", release.version),
+            format_args!("received Capsid {}", release.version),
         )?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -287,13 +271,10 @@ pub(crate) async fn install(args: InstallArgs, output: Output) -> Result<ExitCod
         args.request()?
     };
     let installed = apply(request, output).await?;
-    output.show(&installed, |out| {
-        writeln!(
-            out,
-            "Capsid {} runs as {}",
-            installed.version, installed.unit
-        )
-    })?;
+    output.line(
+        &installed,
+        format_args!("Capsid {} runs as {}", installed.version, installed.unit),
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -310,7 +291,7 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
     {
         if !request.upgrade {
             return Err(Error::conflict(format!(
-                "Capsid {current} is installed on this host; capsid install --upgrade replaces it with {}",
+                "Capsid {current} is installed on this host; `capsid install --upgrade` replaces it with {}",
                 release.version
             )));
         }
@@ -323,7 +304,7 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
         && record.setup.role != role
     {
         return Err(Error::conflict(format!(
-            "this host runs {}; remove it with capsid uninstall before it runs {}",
+            "this host runs {}; remove it with `capsid uninstall` before it runs {}",
             unit_name(record.setup.role),
             unit_name(role)
         )));
@@ -374,19 +355,24 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
     Ok(Installed {
         version: release.version,
         role,
-        unit: name,
+        unit: name.to_owned(),
         node,
-        packages,
+        packages: packages.into_iter().map(str::to_owned).collect(),
         restarted,
     })
 }
 
 pub(crate) async fn uninstall(args: UninstallArgs, output: Output) -> Result<ExitCode> {
+    if args.purge {
+        args.confirm
+            .require("every sandbox and volume on this host, and its keys")?;
+    }
+
     packages::require_root()?;
     let mut units = Vec::new();
     for unit in [CONTROLLER_UNIT, WORKER_UNIT] {
         let path = Path::new(UNITS).join(unit);
-        if !path.exists() {
+        if !path.try_exists()? {
             continue;
         }
 
@@ -412,16 +398,14 @@ pub(crate) async fn uninstall(args: UninstallArgs, output: Output) -> Result<Exi
         units,
         purged: args.purge,
     };
-    output.show(&uninstalled, |out| {
+    output.line(
+        &uninstalled,
         if uninstalled.purged {
-            writeln!(out, "removed Capsid and its state from this host")
+            "removed Capsid and its state from this host"
         } else {
-            writeln!(
-                out,
-                "stopped Capsid; its state, seal file, and releases stay until capsid uninstall --purge --yes"
-            )
-        }
-    })?;
+            "stopped Capsid; its state, seal file, and releases stay until capsid uninstall --purge --yes"
+        },
+    )?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -433,7 +417,7 @@ fn purge() -> Result<()> {
     let mounts = fs::read_to_string("/proc/self/mountinfo")?;
     if let Some(mount) = mounts_under(&mounts, &states).first() {
         return Err(Error::precondition_failed(format!(
-            "{mount} is still mounted; unmount it, then run capsid uninstall --purge --yes again"
+            "{mount} is still mounted; unmount it, then run `capsid uninstall --purge --yes` again"
         )));
     }
 
@@ -516,7 +500,7 @@ async fn doctor(installed: bool, output: Output) -> Result<()> {
     })?;
     let mut failed = Vec::new();
     for check in report.checks {
-        if check.status != "failed" {
+        if check.status == CheckStatus::Passed {
             continue;
         }
 

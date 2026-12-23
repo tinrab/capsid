@@ -13,7 +13,7 @@ pub enum ImageError {
     #[error("prepared image artifact path must equal its content identity")]
     Uncached,
 
-    #[error("prepared image manifest exceeds 64 KiB")]
+    #[error("prepared image manifest is too large")]
     TooLarge,
 
     #[error("prepared image manifest content ID does not match")]
@@ -33,6 +33,12 @@ pub enum ImageError {
 
     #[error("invalid prepared image manifest")]
     Json(#[from] serde_json::Error),
+
+    #[error("the prepared image manifest {path} does not parse")]
+    Damaged {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
 
     #[error("invalid prepared image digest")]
     Digest(#[from] DigestError),
@@ -59,6 +65,7 @@ impl ImageError {
             Self::Io { source, .. } | Self::Artifact(ArtifactError::Io { source, .. }) => {
                 io_category(source)
             }
+            Self::Damaged { .. } => Category::Internal,
             Self::Model(error) => error.category(),
             Self::Archive(error) => error.category(),
             Self::Failure(failure) => Category::from(failure.category),

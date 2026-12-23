@@ -1,6 +1,6 @@
-use capsid_database::{Result, StoreError, records};
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    DesiredState, Instance, JobRunId, ObservedState,
+    DesiredState, Instance, JobRunId,
     job::{
         Run, State as JobState,
         group::{self, Group, State},
@@ -11,15 +11,30 @@ use capsid_model::{
 use rusqlite::{Connection, params};
 
 use crate::controller::{
-    ControllerStore,
-    job_groups::{Membership, members, membership, next_order, update_group},
+    ControllerStore, instances,
+    job_groups::{Membership, member_run, members, membership, requeue, update},
     jobs, workloads,
 };
 
+const COUNT_OCCUPIED_SLOTS: &str =
+    "SELECT COUNT(*) FROM job_group_members WHERE group_id = ?1 AND slot_run IS NOT NULL";
+
+const LIST_LIVE_JOB_GROUPS: &str = "SELECT record FROM job_groups WHERE name IS NOT NULL";
+
+const UPDATE_RELEASED_SLOT: &str =
+    "UPDATE job_group_members SET slot_run = NULL, slot_order = NULL WHERE workload = ?1";
+
+const UPDATE_OCCUPIED_SLOT: &str = "
+    UPDATE job_group_members SET slot_run = ?2, slot_order = ?3
+    WHERE workload = ?1 AND slot_run IS NULL";
+
 pub struct Observation {
     pub member: Membership,
+
     pub run: Run,
+
     pub instance: Option<Instance>,
+
     pub terminated: bool,
 }
 
@@ -37,20 +52,6 @@ fn same_instance(left: Option<&Instance>, right: Option<&Instance>) -> bool {
     }
 }
 
-const OCCUPIED: &str =
-    "SELECT COUNT(*) FROM job_group_members WHERE group_id = ?1 AND slot_run IS NOT NULL";
-
-const LIVE_GROUPS: &str = "SELECT record FROM job_groups WHERE name IS NOT NULL";
-
-const REQUEUE: &str = "UPDATE job_group_members SET queue_order = ?1 WHERE workload = ?2";
-
-const RELEASE: &str =
-    "UPDATE job_group_members SET slot_run = NULL, slot_order = NULL WHERE workload = ?1";
-
-const ADMIT: &str = "
-    UPDATE job_group_members SET slot_run = ?1, slot_order = ?2
-    WHERE workload = ?3 AND slot_run IS NULL";
-
 struct Eligible {
     member: Membership,
 
@@ -58,11 +59,11 @@ struct Eligible {
 }
 
 fn observe_member(
-    tx: &Connection,
+    connection: &Connection,
     observation: &Observation,
     now: UnixMillis,
 ) -> Result<Option<Eligible>> {
-    let Some(mut member) = membership(tx, observation.member.workload)? else {
+    let Some(mut member) = membership(connection, observation.member.workload)? else {
         return Ok(None);
     };
     if member.slot != observation.member.slot
@@ -71,9 +72,9 @@ fn observe_member(
         return Ok(None);
     }
 
-    let workload = workloads::find(tx, member.workload)?;
+    let workload = workloads::find(connection, member.workload)?;
     if workload.job != Some(observation.run.id)
-        || jobs::find(tx, observation.run.id)? != observation.run
+        || jobs::find(connection, observation.run.id)? != observation.run
     {
         return Ok(None);
     }
@@ -81,7 +82,7 @@ fn observe_member(
     let replica = workload
         .job_replica()
         .ok_or_else(|| StoreError::conflict("group member lost its finite-job allocation"))?;
-    let instance = workloads::created(tx, replica.run_request)?;
+    let instance = instances::get_created(connection, replica.run_request)?;
     if !same_instance(instance.as_ref(), observation.instance.as_ref()) {
         return Ok(None);
     }
@@ -96,7 +97,7 @@ fn observe_member(
                 _ => false,
             };
     if member.slot.is_some() && safe_to_release {
-        release(tx, &mut member, &observation.run)?;
+        release(connection, &mut member, &observation.run)?;
     }
 
     let ready = match &observation.run.state {
@@ -105,11 +106,7 @@ fn observe_member(
             observation.terminated
                 && plan.not_before.reached_by(now)
                 && instance.as_ref().is_some_and(|instance| {
-                    instance.attempt == plan.attempt
-                        && matches!(
-                            instance.observed,
-                            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-                        )
+                    instance.attempt == plan.attempt && instance.observed.ended()
                 })
         }
         _ => false,
@@ -124,20 +121,29 @@ fn observe_member(
     )
 }
 
-fn release(tx: &Connection, member: &mut Membership, run: &Run) -> Result<()> {
+fn release(connection: &Connection, member: &mut Membership, run: &Run) -> Result<()> {
     if matches!(run.state, JobState::Retrying { .. }) {
-        let order = next_order(tx)?;
-        records::execute(tx, REQUEUE, params![order, member.workload])?;
-        member.queue_order = order;
+        member.queue_order = requeue(connection, member.workload)?;
     }
 
-    records::execute(tx, RELEASE, [member.workload])?;
+    records::update(
+        connection,
+        UPDATE_RELEASED_SLOT,
+        [member.workload],
+        Resource::Workload,
+        member.workload,
+    )?;
     member.slot = None;
     member.slot_order = None;
     Ok(())
 }
 
-fn dispatch(tx: &Connection, groups: &mut [Group], mut eligible: Vec<Eligible>) -> Result<()> {
+fn dispatch(
+    connection: &Connection,
+    groups: &mut [Group],
+    mut eligible: Vec<Eligible>,
+    now: UnixMillis,
+) -> Result<()> {
     eligible.sort_by_key(|candidate| candidate.member.queue_order);
     let mut last: u64 = groups
         .iter()
@@ -152,7 +158,7 @@ fn dispatch(tx: &Connection, groups: &mut [Group], mut eligible: Vec<Eligible>) 
                 continue;
             }
 
-            let occupied = records::count(tx, OCCUPIED, [group.id])?;
+            let occupied = records::count(connection, COUNT_OCCUPIED_SLOTS, [group.id])?;
             if occupied >= u64::from(group.spec.concurrency.get()) {
                 continue;
             }
@@ -170,24 +176,24 @@ fn dispatch(tx: &Connection, groups: &mut [Group], mut eligible: Vec<Eligible>) 
         };
         let Eligible { member, run } = eligible.remove(candidate);
         last = records::next_sequence(last, "group dispatch order")?;
-        records::execute(tx, ADMIT, params![run, last, member.workload])?;
+        records::update(
+            connection,
+            UPDATE_OCCUPIED_SLOT,
+            params![member.workload, run, last],
+            Resource::Workload,
+            member.workload,
+        )?;
         groups[group].last_dispatch = last;
-        update_group(tx, &groups[group])?;
+        update(connection, &groups[group], now)?;
     }
     Ok(())
 }
 
-fn settle(tx: &Connection, group: &mut Group) -> Result<()> {
+fn settle(connection: &Connection, group: &mut Group, now: UnixMillis) -> Result<()> {
     let mut all_finished = true;
     let mut all_removed = true;
-    for member in &members(tx, Some(group.id))? {
-        let workload = workloads::find(tx, member.workload)?;
-        let run = jobs::find(
-            tx,
-            workload
-                .job
-                .ok_or_else(|| StoreError::conflict("group member is not a finite job"))?,
-        )?;
+    for member in &members(connection, group.id)? {
+        let (workload, run) = member_run(connection, member)?;
         all_finished &= member.slot.is_none() && matches!(run.state, JobState::Finished { .. });
         all_removed &= workload.state == Lifecycle::Removed;
     }
@@ -199,7 +205,7 @@ fn settle(tx: &Connection, group: &mut Group) -> Result<()> {
     };
     if let Some(next) = next {
         group.state = next;
-        update_group(tx, group)?;
+        update(connection, group, now)?;
     }
     Ok(())
 }
@@ -211,18 +217,17 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut groups: Vec<Group> = records::list(&tx, LIVE_GROUPS, [])?;
+        let mut groups: Vec<Group> = records::list(&tx, LIST_LIVE_JOB_GROUPS, [])?;
         let mut eligible = Vec::new();
         for observation in observations {
             eligible.extend(observe_member(&tx, observation, now)?);
         }
 
-        dispatch(&tx, &mut groups, eligible)?;
+        dispatch(&tx, &mut groups, eligible, now)?;
         for group in &mut groups {
-            settle(&tx, group)?;
+            settle(&tx, group, now)?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }

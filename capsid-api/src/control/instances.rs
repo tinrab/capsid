@@ -2,7 +2,7 @@ use capsid_attachment::{
     self as attachment, Access, Target,
     selection::{self, Purpose, Selection},
 };
-use capsid_cluster::egress_authority;
+use capsid_cluster::require_egress;
 use capsid_cluster_registry::placement::{
     placement_candidates, require_online_worker, require_private_worker, require_worker,
 };
@@ -12,7 +12,7 @@ use capsid_error::{Error, Result};
 use capsid_job::runs;
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState, Operation, OperationId,
-    OperationKind, RequestId, SleepReason,
+    OperationKind, RequestId, SleepReason, Valid,
     api::{CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest},
     management as remote,
     placement::Pending,
@@ -121,7 +121,7 @@ impl Request for CancelRun {
     }
 
     fn run(self, context: Context<'_>) -> Result<RunIntent> {
-        runs::cancel(context.store, self.request_id)
+        runs::cancel(context.store, self.request_id, context.wall)
     }
 }
 
@@ -189,11 +189,11 @@ impl Request for GetOperation {
     }
 }
 
-pub(crate) struct Attempts {
+pub(crate) struct ListAttempts {
     pub target: String,
 }
 
-impl Request for Attempts {
+impl Request for ListAttempts {
     type Reply = Vec<Attempt>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<Attempt>> {
@@ -422,7 +422,11 @@ fn create(context: &mut Context<'_>, request: CreateRequest) -> Result<Creation>
     }
 
     worker::validate_image(context.root, spec)?;
-    context.create_instance(NewInstance::new(request.request_id, request.spec))
+    context.create_instance(NewInstance::new(
+        request.request_id,
+        request.spec,
+        context.wall,
+    ))
 }
 
 pub(crate) fn start(
@@ -450,23 +454,13 @@ pub(crate) fn start(
         }
     }
 
-    if instance.desired != DesiredState::Stopped
-        || !matches!(
-            instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        )
-    {
+    if instance.desired != DesiredState::Stopped || !instance.observed.ended() {
         return Err(Error::conflict(
             "start requires a stopped or failed instance; stop and confirm termination first",
         ));
     }
 
-    if request
-        .expected_attempt
-        .is_some_and(|id| id != instance.attempt)
-    {
-        return Err(Error::conflict("instance attempt changed"));
-    }
+    selection::check_expected(&instance, request.expected_attempt)?;
 
     if !context.store.restart_ready(&instance)? {
         return Ok(StartReply::Waiting {
@@ -481,6 +475,7 @@ pub(crate) fn start(
             instance.id,
             request.request_id,
             OperationKind::Start,
+            context.wall,
         )?,
     })
 }
@@ -489,7 +484,7 @@ pub(crate) fn start(
 fn require_startable(context: &Context<'_>, instance: &Instance) -> Result<()> {
     let (store, root, node) = (&*context.store, context.root, instance.worker);
     require_worker(root, store, node, &[Capability::Execution])?;
-    egress_authority::require(root, store, node, instance.spec.egress)?;
+    require_egress(root, store, node, instance.spec.egress)?;
     if instance.spec.private_network.is_some() {
         require_private_worker(root, store, node)?;
     }
@@ -510,17 +505,10 @@ fn mutate(
         return Ok(operation);
     }
 
-    if request
-        .expected_attempt
-        .is_some_and(|id| id != instance.attempt)
-    {
-        return Err(Error::conflict("instance attempt changed"));
-    }
+    selection::check_expected(&instance, request.expected_attempt)?;
 
-    if matches!(action, OperationKind::Stop | OperationKind::Remove) {
-        store.discard_sleep(instance.id)?;
-    }
-    Ok(store.request_operation(instance.id, request.request_id, action)?)
+    store.discard_sleep(instance.id, context.wall)?;
+    Ok(store.request_operation(instance.id, request.request_id, action, context.wall)?)
 }
 
 // A sandbox already asleep answers with the stop that put it to sleep.
@@ -528,12 +516,8 @@ fn sleep(context: &mut Context<'_>, target: &str, request: &InstanceRequest) -> 
     let wall = context.wall;
     let store = &mut *context.store;
     let instance = store.find_instance(target)?;
-    if instance.sleep.is_none()
-        && request
-            .expected_attempt
-            .is_some_and(|id| id != instance.attempt)
-    {
-        return Err(Error::conflict("instance attempt changed"));
+    if instance.sleep.is_none() {
+        selection::check_expected(&instance, request.expected_attempt)?;
     }
 
     let instance = store.sleep_instance(
@@ -599,12 +583,7 @@ fn stopped_copy_target(
     }
 
     let node = instance.worker;
-    if instance.desired != DesiredState::Stopped
-        || !matches!(
-            instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        )
-    {
+    if instance.desired != DesiredState::Stopped || !instance.observed.ended() {
         return Err(Error::conflict(
             "copy requires a running or confirmed stopped instance",
         ));
@@ -622,14 +601,14 @@ fn stopped_copy_target(
     }
 
     let lease = context.store.begin_management(
-        &remote::Request {
+        &Valid::create(remote::Request {
             instance: instance.id,
             expected_attempt: instance.attempt,
-            request: request.request_id,
+            request_id: request.request_id,
             action: request.action.clone(),
-            now: context.wall,
-        },
+        })?,
         &report,
+        context.wall,
     )?;
     Ok(CopyTarget::Managed {
         target: Target {

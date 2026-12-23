@@ -14,32 +14,32 @@ use crate::controller::{
     instances::get_intent,
     placement,
     pools::{
-        claims::{awaited, owning_member},
+        claims::{awaited, get_owning_member},
         find,
     },
     runs::OwnedLaunch,
 };
 
-const MEMBERS: &str = "SELECT record FROM pool_members WHERE pool = ?1 ORDER BY rowid";
+const LIST_MEMBERS: &str = "SELECT record FROM pool_members WHERE pool = ?1 ORDER BY rowid";
 
-const MEMBER: &str = "SELECT record FROM pool_members WHERE request = ?1";
+const MEMBER_BY_REQUEST: &str = "SELECT record FROM pool_members WHERE request = ?1";
 
 const MEMBER_POOL: &str = "SELECT pool FROM pool_members WHERE request = ?1";
 
-const MEMBER_WORKER: &str = "SELECT worker FROM instances WHERE creation_request = ?1";
+const MEMBER_WORKER: &str = "SELECT node FROM instances WHERE creation_request = ?1";
 
 const UPDATE_MEMBER: &str = "UPDATE pool_members SET record = ?2 WHERE request = ?1";
 
 const COMPARE_MEMBER: &str =
     "UPDATE pool_members SET record = ?2 WHERE request = ?1 AND record = ?3";
 
-const LIVE_MEMBERS: &str =
+const COUNT_LIVE_MEMBERS: &str =
     "SELECT COUNT(*) FROM pool_members WHERE json_extract(record, '$.state.kind') <> 'removed'";
 
 const INSERT_MEMBER: &str = "INSERT INTO pool_members (request, pool, record) VALUES (?1, ?2, ?3)";
 
-pub(crate) fn members(connection: &Connection, pool: PoolId) -> Result<Vec<Member>> {
-    records::list(connection, MEMBERS, [pool])
+pub(crate) fn list_members(connection: &Connection, pool: PoolId) -> Result<Vec<Member>> {
+    records::list(connection, LIST_MEMBERS, [pool])
 }
 
 pub(crate) fn update_member(connection: &Connection, member: &Member) -> Result<()> {
@@ -47,7 +47,7 @@ pub(crate) fn update_member(connection: &Connection, member: &Member) -> Result<
         connection,
         UPDATE_MEMBER,
         params![member.run_request, records::encode(member)?],
-        Resource::Pool,
+        Resource::PoolMember,
         member.run_request,
     )
 }
@@ -70,8 +70,14 @@ fn compare_member(connection: &Connection, old: &Member, next: &Member) -> Resul
     Ok(())
 }
 
-pub(crate) fn member(connection: &Connection, request: RequestId) -> Result<Member> {
-    records::find(connection, MEMBER, [request], Resource::Pool, request)
+pub(crate) fn find_member(connection: &Connection, request: RequestId) -> Result<Member> {
+    records::find(
+        connection,
+        MEMBER_BY_REQUEST,
+        [request],
+        Resource::PoolMember,
+        request,
+    )
 }
 
 fn waits(member: &Member) -> bool {
@@ -94,26 +100,38 @@ fn outdated<'a>(record: &Pool, live: &'a [Member]) -> impl Iterator<Item = &'a M
         .filter(move |member| waits(member) && member.revision != revision)
 }
 
-pub(crate) fn worker(connection: &Connection, member: &Member) -> Result<Option<NodeId>> {
+pub(crate) fn get_member_worker(
+    connection: &Connection,
+    member: &Member,
+) -> Result<Option<NodeId>> {
     records::value(connection, MEMBER_WORKER, [member.run_request])
 }
 
 // The pool that a run starts a member of.
-pub(crate) fn pool(connection: &Connection, request: RequestId) -> Result<Option<PoolId>> {
+pub(crate) fn get_member_pool(
+    connection: &Connection,
+    request: RequestId,
+) -> Result<Option<PoolId>> {
     records::value(connection, MEMBER_POOL, [request])
 }
 
 // The waiting member that an instance is, which gives way to other work.
-pub(crate) fn waiting(connection: &Connection, instance: InstanceId) -> Result<Option<Member>> {
-    Ok(owning_member(connection, instance)?.filter(waits))
+pub(crate) fn get_waiting_member(
+    connection: &Connection,
+    instance: InstanceId,
+) -> Result<Option<Member>> {
+    Ok(get_owning_member(connection, instance)?.filter(waits))
 }
 
 // How many of a pool's members each worker has.
-pub(crate) fn by_worker(connection: &Connection, pool: PoolId) -> Result<BTreeMap<NodeId, usize>> {
+pub(crate) fn count_by_worker(
+    connection: &Connection,
+    pool: PoolId,
+) -> Result<BTreeMap<NodeId, usize>> {
     let mut counts = BTreeMap::new();
-    for member in members(connection, pool)? {
+    for member in list_members(connection, pool)? {
         if member.state != MemberState::Removed
-            && let Some(worker) = worker(connection, &member)?
+            && let Some(worker) = get_member_worker(connection, &member)?
         {
             *counts.entry(worker).or_default() += 1;
         }
@@ -125,9 +143,13 @@ pub(crate) fn by_worker(connection: &Connection, pool: PoolId) -> Result<BTreeMa
 #[derive(Debug, Default)]
 pub(crate) struct Supply {
     pub(crate) starting: usize,
+
     pub(crate) ready: usize,
+
     pub(crate) claimed: usize,
+
     pub(crate) retiring: usize,
+
     // Those that count against the pool's maximum: all but the ones that a
     // worker which is gone for now has yet to stop.
     pub(crate) total: usize,
@@ -142,7 +164,7 @@ impl Supply {
                 MemberState::Ready => supply.ready += 1,
                 MemberState::Assigned { .. } => supply.claimed += 1,
                 MemberState::Retiring => {
-                    if let Some(worker) = worker(connection, member)?
+                    if let Some(worker) = get_member_worker(connection, member)?
                         && failure::unavailable(connection, worker)?.is_some()
                     {
                         continue;
@@ -174,7 +196,7 @@ pub(crate) fn obstacle(connection: &Connection, record: &Pool) -> Result<String>
         return Ok("the pool is paused or being removed".to_owned());
     }
 
-    let live = members(connection, record.id)?;
+    let live = list_members(connection, record.id)?;
     let supply = Supply::of(connection, &live)?;
     if supply.available() == 0 && supply.total >= usize::from(record.spec.max_total) {
         return Ok(format!(
@@ -214,7 +236,7 @@ pub(crate) fn launch_source(
     connection: &Connection,
     request: RequestId,
 ) -> Result<Option<OwnedLaunch>> {
-    let Some(owner) = pool(connection, request)? else {
+    let Some(owner) = get_member_pool(connection, request)? else {
         return Ok(None);
     };
     let record = find(connection, owner)?;
@@ -234,7 +256,7 @@ pub(crate) fn launch_source(
 
 impl ControllerStore {
     pub fn list_pool_members(&self, pool: PoolId) -> Result<Vec<Member>> {
-        members(&self.connection, pool)
+        list_members(&self.connection, pool)
     }
 
     // Starts the next member that the pool lacks.
@@ -255,7 +277,7 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        let live = members(&tx, pool)?;
+        let live = list_members(&tx, pool)?;
         let supply = Supply::of(&tx, &live)?;
         let needed = supply.needed(&tx, &record)?;
         // A member of the new revision starts before an old one goes.
@@ -267,7 +289,7 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        records::ensure_capacity(&tx, LIVE_MEMBERS, [], pool::MAX_LIVE_MEMBERS, || {
+        records::ensure_capacity(&tx, COUNT_LIVE_MEMBERS, [], pool::MAX_LIVE_MEMBERS, || {
             StoreError::quota_exceeded("the cluster holds its maximum of pool members")
         })?;
 
@@ -278,7 +300,7 @@ impl ControllerStore {
             stop_request: RequestId::internal(),
             remove_request: RequestId::internal(),
             state: MemberState::Starting,
-            ready_deadline: None,
+            ready_deadline_at: None,
         };
         records::execute(
             &tx,
@@ -295,11 +317,11 @@ impl ControllerStore {
     pub fn trim_pool(&mut self, pool: PoolId) -> Result<()> {
         let tx = self.connection.write()?;
         let record = find(&tx, pool)?;
-        let live = members(&tx, pool)?;
+        let live = list_members(&tx, pool)?;
         let mut retired = Vec::new();
         let mut kept = Vec::new();
         for member in live.iter().filter(|member| waits(member)) {
-            let leaving = match worker(&tx, member)? {
+            let leaving = match get_member_worker(&tx, member)? {
                 Some(worker) => placement::leaving(&tx, worker)?,
                 None => false,
             };
@@ -349,10 +371,10 @@ impl ControllerStore {
         tx.commit()
     }
 
-    pub fn begin_pool_member(&mut self, member: &Member) -> Result<()> {
+    pub fn begin_pool_member(&mut self, member: &Member, now: UnixMillis) -> Result<()> {
         let OwnedLaunch { run, source, .. } = launch_source(&self.connection, member.run_request)?
             .ok_or_else(|| StoreError::missing(Resource::Run, member.run_request.to_string()))?;
-        self.begin_run(member.run_request, run, source)?;
+        self.begin_run(member.run_request, run, source, now)?;
         Ok(())
     }
 
@@ -361,8 +383,7 @@ impl ControllerStore {
         next.state = state;
         let tx = self.connection.write()?;
         compare_member(&tx, old, &next)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn pool_readiness_deadline(
@@ -371,8 +392,8 @@ impl ControllerStore {
         deadline: UnixMillis,
     ) -> Result<Member> {
         let mut next = old.clone();
-        if next.ready_deadline.is_none() {
-            next.ready_deadline = Some(deadline);
+        if next.ready_deadline_at.is_none() {
+            next.ready_deadline_at = Some(deadline);
         }
 
         let tx = self.connection.write()?;

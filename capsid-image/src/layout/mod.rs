@@ -5,9 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use capsid_core::len_u64;
 use capsid_oci_spec::{
-    DescriptorSize, Validate,
+    Validate,
     image::{
         ANNOTATION_REF_NAME, Descriptor, ImageConfiguration, ImageIndex, ImageManifest, MediaType,
         OciLayout,
@@ -18,10 +17,11 @@ use capsid_protocol::{ContentDigest, HashingReader, image::ImageDefaults, read_b
 use serde::de::DeserializeOwned;
 
 use crate::{
-    Error, INDEX_FILE, ImageLimits, LAYOUT_FILE, MAX_DOCUMENT_BYTES, Result, archive, blob_path,
+    Error, ImageLimits, MAX_DOCUMENT_BYTES, Result, archive, blob_path,
     defaults::image_defaults,
     error::Limit,
     metadata,
+    oci_layout::{INDEX_FILE, LAYOUT_FILE, adapt_layer, write_blob},
     root::LayerFile,
     selection::{self, Documents, LayerEncoding},
 };
@@ -147,7 +147,9 @@ impl Layout {
 #[derive(Default)]
 struct LayerBudget {
     source: u64,
+
     expanded: u64,
+
     files: u64,
 }
 
@@ -210,23 +212,12 @@ fn adapt_docker_manifest(root: &Path, descriptor: &Descriptor) -> Result<Descrip
     let mut manifest: ImageManifest = selection::decode(&layout, descriptor)?;
     manifest.media_type = Some(MediaType::ImageManifest);
     manifest.config.media_type = MediaType::ImageConfig;
-    for layer in &mut manifest.layers {
-        if layer.media_type == MediaType::DockerLayerGzip {
-            layer.media_type = MediaType::ImageLayerGzip;
-        }
-    }
-
-    let bytes = json::to_vec(&manifest)?;
-    let digest = ContentDigest::of(&bytes);
-    fs::write(blob_path(&layout.root, &digest), &bytes)?;
-    Ok(Descriptor::new(
+    manifest.layers.iter_mut().for_each(adapt_layer);
+    write_blob(
+        &layout.root,
         MediaType::ImageManifest,
-        digest
-            .to_string()
-            .parse()
-            .map_err(capsid_oci_spec::Error::from)?,
-        DescriptorSize::try_from(len_u64(bytes.len())).map_err(capsid_oci_spec::Error::from)?,
-    ))
+        &json::to_vec(&manifest)?,
+    )
 }
 
 fn verify_layer(

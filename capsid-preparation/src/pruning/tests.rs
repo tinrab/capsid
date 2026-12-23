@@ -11,16 +11,17 @@ use capsid_authority::Authority;
 use capsid_core::{Category, files, testing::Result, units::MIB};
 use capsid_host::StateRoot;
 use capsid_model::{
-    InstanceSpec, ObservedState, Runtime, RuntimeMode, Standby, TransferId,
+    InstanceSpec, ObservedState, RuntimeMode, TransferId,
     image::{ConversionKey, ObjectSpec},
+    time::UnixMillis,
 };
 use capsid_protocol::image::ImageDefaults;
 use capsid_runtime::{
-    Firecracker, Purpose, RuntimeConfig,
-    firecracker::{Guest, GuestBundle},
+    Purpose, RuntimeConfig,
+    firecracker::{Firecracker, Guest, GuestBundle},
     testing,
 };
-use capsid_store::testing::{new_instance, valid_name};
+use capsid_store::testing::{new_instance, spec};
 
 use super::*;
 use crate::BuilderConcurrency;
@@ -60,48 +61,15 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
     let created = store.create_instance(new_instance(
         RequestId::new(),
         InstanceSpec {
-            datasets: Vec::new(),
-            tags: Default::default(),
-            image_mib: 0,
-            lifetime_ms: None,
-            sleep_after_ms: None,
-            standby: Standby::None,
-            standby_every_ms: None,
-            runtime: Runtime::Firecracker,
-            workspaces: Vec::new(),
-            private_network: None,
-            secrets: Default::default(),
-            ledgers: Default::default(),
-            buckets: Default::default(),
-            kms: Default::default(),
-            ca: Default::default(),
-            children: None,
-            restart: Default::default(),
-            auto_remove: false,
-            mounts: Vec::new(),
-            bundles: Vec::new(),
-            egress: Default::default(),
-            published_ports: Vec::new(),
-            exposed_ports: Vec::new(),
-            events: Default::default(),
-            functions: Default::default(),
-            durables: Default::default(),
-            name: valid_name("stopped"),
             image: id.clone(),
-            argv: vec!["/app".to_owned()],
-            environment: Default::default(),
-            process: Default::default(),
-            resources: Default::default(),
-            identity: Default::default(),
-            placement: Default::default(),
-            priority: Default::default(),
-            preemptible: false,
+            ..spec("stopped")
         },
     ))?;
     store.observe_instance(
         created.instance.id,
         created.instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     let mut images = catalog(&state_root)?;
     let mut pruner = Pruner::open(&state_root)?;
@@ -167,7 +135,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> R
             instance: created.instance.id,
             attempt,
             spec: created.instance.spec,
-            lifetime_ends: None,
+            lifetime_ends_at: None,
             mode: RuntimeMode::Confined,
             runtime: RuntimeConfig::Firecracker(Firecracker {
                 firecracker: "/unused/firecracker".into(),

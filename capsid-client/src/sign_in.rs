@@ -10,7 +10,7 @@ use capsid_model::{
 use http_body_util::{BodyExt, Full};
 use hyper::{Method, body::Bytes, header::CONTENT_TYPE};
 
-use crate::{Client, Error, Result, client::CONTROL_TIMEOUT, exchange};
+use crate::{Client, Error, Result, call::CONTROL_TIMEOUT, exchange};
 
 // A line carries a session with at most 256 groups of 256 bytes.
 const MAX_LINE_BYTES: u64 = 256 * KIB;

@@ -4,8 +4,7 @@ use capsid_client::Client;
 use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    EgressPolicy, Instance, Launch, RegistryReference, RequestId, Resources, RunSpec, Runtime,
-    Standby,
+    EgressPolicy, Instance, Launch, RegistryReference, RequestId, Resources, Runtime,
     api::route,
     bundle::Mount,
     image::{BUILD_IMAGE, BuildImageRequest, Preparation},
@@ -14,8 +13,9 @@ use clap::Args;
 
 use crate::{
     cli::parse,
-    egress, image,
-    instance::{self, Change, create, exec},
+    egress,
+    image::{self, PREPARATION_TIMEOUT},
+    instance::{create, exec},
     output::Output,
 };
 
@@ -25,7 +25,7 @@ const OUTPUT: &str = "/out/image.tar";
 
 // The sandbox stops after this long, so a build whose client went away
 // doesn't hold its room.
-const BUILD_LIFETIME: Duration = Duration::from_hours(1);
+const BUILD_TIMEOUT: Duration = Duration::from_hours(1);
 
 #[derive(Args)]
 pub(crate) struct BuildArgs {
@@ -50,7 +50,11 @@ pub(crate) struct BuildArgs {
     #[arg(long, help = "The Dockerfile stage to build")]
     target: Option<String>,
 
-    #[arg(long = "build-arg", value_name = "NAME=VALUE")]
+    #[arg(
+        long = "build-arg",
+        value_name = "NAME=VALUE",
+        help = "A build argument of the Dockerfile; repeat for several"
+    )]
     build_args: Vec<String>,
 
     #[arg(long, help = "Also push the built image to this registry reference")]
@@ -62,29 +66,28 @@ pub(crate) struct BuildArgs {
     )]
     egress: Option<EgressPolicy>,
 
-    #[arg(long, conflicts_with = "egress")]
+    #[arg(
+        long,
+        conflicts_with = "egress",
+        help = "The egress policy of the build, by name or ID:REVISION"
+    )]
     egress_policy: Option<String>,
 
-    #[arg(long, default_value_t = 2)]
+    #[arg(long, default_value_t = 2, help = "The virtual CPUs of the build")]
     cpus: u8,
 
-    #[arg(long, default_value_t = 4096)]
+    #[arg(long, default_value_t = 4096, help = "The memory of the build")]
     memory_mib: u32,
 
     #[arg(long, default_value_t = 20 * 1024, help = "The sandbox's writable disk")]
-    disk_mib: u32,
+    writable_mib: u32,
 }
 
 // Builds in a sandbox of the project: the context as a bundle, BuildKit from
 // the daemon's guest assets, the output streamed here, and the result copied
 // out and imported. The sandbox goes whether the build passed or not.
 pub(crate) async fn run(mut args: BuildArgs, client: &Client, output: Output) -> Result<ExitCode> {
-    let build_args = parse::pairs(
-        "--build-arg",
-        "NAME=VALUE",
-        mem::take(&mut args.build_args),
-        |value| Ok(value.to_owned()),
-    )?;
+    let build_args = parse::variables("--build-arg", mem::take(&mut args.build_args))?;
     let egress = match &args.egress_policy {
         Some(selector) => egress::selection(client, selector).await?,
         None => args.egress.unwrap_or_default(),
@@ -99,7 +102,7 @@ pub(crate) async fn run(mut args: BuildArgs, client: &Client, output: Output) ->
             },
         )
         .await?;
-    image::wait_preparation(client, preparation, output).await?;
+    image::wait_preparation(client, preparation, PREPARATION_TIMEOUT, output).await?;
 
     let mut launch = Launch::new(BUILD_IMAGE.to_owned());
     launch.bundles = vec![Mount {
@@ -107,37 +110,20 @@ pub(crate) async fn run(mut args: BuildArgs, client: &Client, output: Output) ->
         target: CONTEXT.to_owned(),
     }];
     launch.egress = egress;
-    launch.lifetime_ms = Some(millis(BUILD_LIFETIME));
+    launch.lifetime_ms = Some(millis(BUILD_TIMEOUT));
     launch.runtime = Runtime::Firecracker;
     launch.resources = Resources {
         vcpus: args.cpus,
         memory_mib: args.memory_mib,
-        writable_mib: args.disk_mib,
+        writable_mib: args.writable_mib,
         ..Resources::default()
     };
-    let request = RequestId::new().to_string();
-    let run = RunSpec {
-        name: format!("build-{}", &request[..8]).parse()?,
-        auto_remove: true,
-        sleep_after_ms: None,
-        standby: Standby::None,
-        standby_every_ms: None,
-        launch,
-    };
-    let sandbox = create::start(client, run, output).await?;
-    let built = build(client, &sandbox, &args, build_args, output).await;
-    let stopped = instance::change(
-        client,
-        sandbox.id,
-        Change::Stop,
-        RequestId::new(),
-        None,
-        output,
-    )
-    .await;
-    let code = built?;
-    stopped?;
-    Ok(code)
+    // The image's entrypoint is the BuildKit daemon.
+    let run = create::throwaway("build", launch)?;
+    create::with_sandbox(client, run, output, async |sandbox| {
+        build(client, sandbox, &args, build_args, output).await
+    })
+    .await
 }
 
 async fn build(
@@ -190,12 +176,13 @@ async fn build(
             name: args.name.clone(),
             reference: None,
             runtime: Runtime::Firecracker,
+            timeout: PREPARATION_TIMEOUT,
         },
         output,
     )
     .await?;
-    match &args.push {
-        Some(reference) => image::push(client, args.name.clone(), reference.clone(), output).await,
-        None => Ok(ExitCode::SUCCESS),
+    if let Some(reference) = &args.push {
+        image::push(client, args.name.clone(), reference.clone(), output).await?;
     }
+    Ok(ExitCode::SUCCESS)
 }

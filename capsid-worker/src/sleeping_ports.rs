@@ -25,6 +25,7 @@ pub struct Sleepers {
     // With the ports of those that this worker has no command for, since they
     // fell asleep on another one.
     asleep: watch::Sender<BTreeMap<InstanceId, Vec<PublishedPort>>>,
+
     waiting: watch::Sender<BTreeMap<InstanceId, u32>>,
 }
 
@@ -50,12 +51,15 @@ impl Sleepers {
 #[derive(Default)]
 pub(crate) struct SleepingPorts {
     sleepers: Sleepers,
+
     held: BTreeMap<InstanceId, Held>,
+
     failure: Repeated,
 }
 
 struct Held {
     ports: TcpPorts,
+
     routing: Routing,
 
     // The attempt that its connections go to.
@@ -116,7 +120,7 @@ impl SleepingPorts {
     // once that has ended; a capture that fails gives the ports back to it.
     fn take_over(&mut self, journal: &WorkerJournal, instance: &Instance) -> Result<()> {
         let ended = journal
-            .get(instance.attempt)?
+            .get_attempt(instance.attempt)?
             .is_some_and(|record| record.cleanup != CleanupState::Pending);
         if !ended || instance.publisher.is_some() || instance.spec.published_ports.is_empty() {
             self.held.remove(&instance.id);

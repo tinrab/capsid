@@ -4,66 +4,71 @@ use std::{
     io::{self, Read},
     mem,
     os::unix::process::CommandExt,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread,
 };
 
-use capsid_core::{len_u64, sync::lock};
+use capsid_core::{
+    len_u64,
+    sync::lock,
+    units::{KIB, bytes_usize},
+};
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     ExecState, ExitOutcome, GuestResult, LOG_RETENTION_BYTES, MAX_EXEC_OUTPUT, MAX_LOG_CHUNK,
     ProcessSettings, boot::Platform, validate_process_input,
 };
-use nix::{
-    sys::signal::{Signal, kill},
-    unistd::{Pid, chdir, chroot, setgid, setgroups, setuid},
-};
-use rustix::thread::{
-    CapabilitySet, capabilities, remove_capability_from_bounding_set, set_capabilities,
-};
-
-use crate::{
-    conversion::{to_i32, to_usize},
-    identity::Identity,
-    platform,
+use nix::{sys::signal, unistd};
+use rustix::{
+    process::{Pid, Signal, chdir, chroot, kill_process_group},
+    thread::{
+        CapabilitySet, capabilities, remove_capability_from_bounding_set, set_capabilities,
+        set_thread_gid, set_thread_groups, set_thread_uid,
+    },
 };
 
-// Kills every process but PID 1 and the caller, which kill(-1) excludes. The
-// PID-1 guard in main keeps this from ever running on a host.
-pub(crate) fn kill_all() {
-    let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
-}
+use crate::{conversion::to_usize, identity::Identity, platform};
 
-pub(crate) fn to_signal(number: i32) -> Result<Signal> {
-    Signal::try_from(number).map_err(|_| Error::invalid(format!("unknown signal {number}")))
-}
-
-pub(crate) fn child_pid(child: &Child) -> Result<Pid> {
-    Ok(Pid::from_raw(to_i32(child.id(), "child PID")?))
-}
-
-const CAPTURE_BUFFER_BYTES: usize = 4096;
+const CAPTURE_BUFFER_BYTES: usize = bytes_usize(4 * KIB);
 
 const PATH: &str = "/bin:/usr/bin";
 
+// Kills every process but PID 1 and the caller, which kill(-1) excludes. The
+// PID-1 guard in main keeps this from ever running on a host. rustix has no
+// call that signals every process.
+pub(crate) fn kill_all() {
+    let _ = signal::kill(unistd::Pid::from_raw(-1), signal::Signal::SIGKILL);
+}
+
+pub(crate) fn to_signal(number: i32) -> Result<Signal> {
+    Signal::from_named_raw(number).ok_or_else(|| Error::invalid(format!("unknown signal {number}")))
+}
+
 pub(crate) struct LaunchContext {
-    pub identity: Identity,
-    pub settings: ProcessSettings,
-    pub env: BTreeMap<String, String>,
+    pub(crate) identity: Identity,
+
+    pub(crate) settings: ProcessSettings,
+
+    pub(crate) env: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
 struct Output {
     stdout: Vec<u8>,
+
     stderr: Vec<u8>,
+
     truncated: bool,
+
     drained: usize,
 }
 
 pub(crate) struct Process {
-    pub pid: Pid,
-    pub outcome: Option<ExitOutcome>,
+    pub(crate) pid: Pid,
+
+    pub(crate) outcome: Option<ExitOutcome>,
+
     output: Arc<Mutex<Output>>,
 }
 
@@ -98,6 +103,7 @@ impl Process {
 #[derive(Default)]
 pub(crate) struct LogBuffer {
     bytes: VecDeque<u8>,
+
     end: u64,
 }
 
@@ -106,6 +112,7 @@ pub(crate) struct LogBuffer {
 #[derive(Clone)]
 pub(crate) struct Sink {
     buffer: Arc<Mutex<LogBuffer>>,
+
     prefix: Option<String>,
 }
 
@@ -138,6 +145,7 @@ impl Sink {
 // processes that write at once stay apart in the log.
 struct Lines {
     prefix: Vec<u8>,
+
     pending: Vec<u8>,
 }
 
@@ -204,7 +212,7 @@ impl LogBuffer {
             .collect();
         Ok(GuestResult::Logs {
             offset,
-            next_offset: offset + len_u64(bytes.len()),
+            next: offset + len_u64(bytes.len()),
             truncated: requested < start,
             bytes,
         })
@@ -222,20 +230,24 @@ pub(crate) fn command(argv: &[String]) -> Command {
 // prepared before fork so that `enter` neither allocates nor locks.
 pub(crate) struct Confinement {
     root: &'static CStr,
+
     identity: Identity,
+
     // On the host the namespace maps only root, and the kernel refuses
     // `setgroups` in it, so the process keeps the agent's credentials.
     switch: bool,
+
     // Under gVisor the agent holds `CAP_SYS_ADMIN` only to mount datasets;
     // its processes run without it, as in a container.
     drop_admin: bool,
+
     directory: CString,
 }
 
 impl Confinement {
     pub(crate) fn create(context: &LaunchContext) -> Result<Self> {
         let host = platform::current() == Platform::Host;
-        if host && (!context.identity.uid.is_root() || context.identity.gid.as_raw() != 0) {
+        if host && (!context.identity.uid.is_root() || !context.identity.gid.is_root()) {
             return Err(Error::invalid(
                 "the host runtime maps only root into its namespace; run the process as user 0",
             ));
@@ -246,8 +258,9 @@ impl Confinement {
             identity: context.identity.clone(),
             switch: !host,
             drop_admin: platform::current() == Platform::Gvisor,
-            directory: CString::new(context.settings.working_directory.as_str())
-                .map_err(|_| Error::invalid("working directory contains NUL"))?,
+            directory: CString::new(context.settings.working_directory.as_str()).map_err(
+                |error| Error::invalid("working directory contains NUL").with_source(error),
+            )?,
         })
     }
 
@@ -266,9 +279,11 @@ impl Confinement {
         chroot(self.root)?;
         chdir(c"/")?;
         if self.switch {
-            setgroups(&self.identity.groups)?;
-            setgid(self.identity.gid)?;
-            setuid(self.identity.uid)?;
+            // The forked child has one thread, so its credentials are the
+            // process's.
+            set_thread_groups(&self.identity.groups)?;
+            set_thread_gid(self.identity.gid)?;
+            set_thread_uid(self.identity.uid)?;
         }
 
         chdir(self.directory.as_c_str())?;
@@ -309,15 +324,19 @@ pub(crate) fn spawn(
     }
 
     let mut child = command.spawn()?;
-    let pid = child_pid(&child)?;
+    let pid = Pid::from_child(&child);
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return Err(Error::internal("missing child output pipes"));
     };
     let output = Arc::new(Mutex::new(Output::default()));
-    capture(stdout, false, Arc::clone(&output), logs.clone());
-    capture(stderr, true, Arc::clone(&output), logs);
     // One PID-1 event loop owns all reaping, including orphaned grandchildren.
     drop(child);
+    let captured = capture(stdout, false, Arc::clone(&output), logs.clone())
+        .and_then(|()| capture(stderr, true, Arc::clone(&output), logs));
+    if let Err(error) = captured {
+        let _ = kill_process_group(pid, Signal::KILL);
+        return Err(error.into());
+    }
     Ok(Process {
         pid,
         outcome: None,
@@ -330,44 +349,47 @@ fn capture(
     stderr: bool,
     output: Arc<Mutex<Output>>,
     logs: Option<Sink>,
-) {
-    thread::spawn(move || {
-        let mut buffer = [0; CAPTURE_BUFFER_BYTES];
-        let mut lines = logs
-            .as_ref()
-            .and_then(|sink| sink.prefix.as_deref())
-            .map(Lines::new);
-        loop {
-            let bytes = match reader.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(count) => &buffer[..count],
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
-            };
-            if let Some(sink) = &logs {
-                match &mut lines {
-                    Some(lines) => lines.push(bytes, &sink.buffer),
-                    None => lock(&sink.buffer).append(bytes),
+) -> io::Result<()> {
+    thread::Builder::new()
+        .name("output".into())
+        .spawn(move || {
+            let mut buffer = [0; CAPTURE_BUFFER_BYTES];
+            let mut lines = logs
+                .as_ref()
+                .and_then(|sink| sink.prefix.as_deref())
+                .map(Lines::new);
+            loop {
+                let bytes = match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => &buffer[..count],
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                if let Some(sink) = &logs {
+                    match &mut lines {
+                        Some(lines) => lines.push(bytes, &sink.buffer),
+                        None => lock(&sink.buffer).append(bytes),
+                    }
                 }
+
+                let mut output = lock(&output);
+                let target = if stderr {
+                    &mut output.stderr
+                } else {
+                    &mut output.stdout
+                };
+                let keep = bytes
+                    .len()
+                    .min(MAX_EXEC_OUTPUT.saturating_sub(target.len()));
+                target.extend_from_slice(&bytes[..keep]);
+                output.truncated |= keep < bytes.len();
             }
 
-            let mut output = lock(&output);
-            let target = if stderr {
-                &mut output.stderr
-            } else {
-                &mut output.stdout
-            };
-            let keep = bytes
-                .len()
-                .min(MAX_EXEC_OUTPUT.saturating_sub(target.len()));
-            target.extend_from_slice(&bytes[..keep]);
-            output.truncated |= keep < bytes.len();
-        }
+            if let (Some(lines), Some(sink)) = (&mut lines, &logs) {
+                lines.finish(&sink.buffer);
+            }
 
-        if let (Some(lines), Some(sink)) = (&mut lines, &logs) {
-            lines.finish(&sink.buffer);
-        }
-
-        lock(&output).drained += 1;
-    });
+            lock(&output).drained += 1;
+        })?;
+    Ok(())
 }

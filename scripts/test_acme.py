@@ -12,72 +12,23 @@ serves what it kept.
 
 import json
 import os
-import shutil
 import socket
 import ssl
 import subprocess
 import urllib.request
 
-from acceptance_arguments import suite_parser
-from acceptance_http import unused_port
-from acceptance_suite import REPO, suite
-from cli_session import CliSession
-from cluster_fixture import Cluster, free_endpoint
-from host_prerequisites import prerequisites
+from acceptance_arguments import LAYOUT, suite_parser
+from acceptance_http import listening, unused_port
+from acceptance_process import stop
+from acceptance_suite import suite
+from certificate_fixture import self_signed, signed
+from cli_session import CliSession, seal_key
+from cluster_fixture import Cluster
+from host_prerequisites import prerequisites, tools
 from service_programs import SERVER
 
 # Pebble's certificates last this long, so a renewal happens during the run.
 LIFETIME_SECONDS = 120
-
-
-def openssl(*arguments):
-    subprocess.run(["openssl", *map(str, arguments)], check=True, capture_output=True)
-
-
-def self_signed(directory, name, sans):
-    """A self-signed certificate `name.crt` with key `name.key` for `sans`."""
-    openssl(
-        *("req", "-x509", "-newkey", "ec", "-nodes", "-days", "2"),
-        *("-pkeyopt", "ec_paramgen_curve:prime256v1", "-subj", f"/CN={name}"),
-        *("-addext", f"subjectAltName={sans}"),
-        *("-addext", "keyUsage=critical,digitalSignature,keyCertSign"),
-        *("-keyout", directory / f"{name}.key", "-out", directory / f"{name}.crt"),
-    )
-
-
-def signed(directory, name, sans):
-    """A CA `ca.crt` and a certificate `name.crt` it signed for `sans`, with
-    their keys; rustls doesn't take a CA's certificate as a server's."""
-    curve = ("-newkey", "ec", "-nodes", "-pkeyopt", "ec_paramgen_curve:prime256v1")
-    openssl(
-        *("req", "-x509", *curve, "-days", "2", "-subj", "/CN=Test CA"),
-        *("-addext", "basicConstraints=critical,CA:TRUE"),
-        *("-addext", "keyUsage=critical,keyCertSign,cRLSign"),
-        *("-keyout", directory / "ca.key", "-out", directory / "ca.crt"),
-    )
-    openssl(
-        *("req", *curve, "-subj", f"/CN={name}"),
-        *("-keyout", directory / f"{name}.key", "-out", directory / f"{name}.csr"),
-    )
-    extensions = directory / f"{name}.ext"
-    extensions.write_text(
-        f"subjectAltName={sans}\nbasicConstraints=CA:FALSE\n"
-        "keyUsage=digitalSignature\nextendedKeyUsage=serverAuth\n"
-    )
-    openssl(
-        *("x509", "-req", "-in", directory / f"{name}.csr", "-days", "2"),
-        *("-CA", directory / "ca.crt", "-CAkey", directory / "ca.key"),
-        "-CAcreateserial",
-        *("-extfile", extensions, "-out", directory / f"{name}.crt"),
-    )
-
-
-def listening(port):
-    try:
-        socket.create_connection(("127.0.0.1", port), timeout=2).close()
-        return True
-    except OSError:
-        return False
 
 
 def served(port, host, cafile):
@@ -93,20 +44,13 @@ def served(port, host, cafile):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
 
     def missing():
-        for tool in ("pebble", "pebble-challtestsrv", "openssl"):
-            if shutil.which(tool) is None:
-                return f"{tool} is not on PATH; it comes with the dev shell"
-        return prerequisites()
+        return tools("pebble", "pebble-challtestsrv", "openssl") or prerequisites()
 
-    with suite(args, "capsid-acme-", requires=missing) as report:
+    with suite(args, requires=missing) as report:
         root, output = report.root, report.directory
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "s"
-        state.mkdir(mode=0o700)
         files = root / "files"
         files.mkdir(mode=0o700)
         own = root / "own"
@@ -116,8 +60,8 @@ def main():
         dns, dns_management = unused_port(), unused_port()
 
         # Pebble's own HTTPS certificate, whose CA `--roots` trusts.
-        signed(files, "pebble", "IP:127.0.0.1,DNS:localhost")
-        self_signed(own, "own", "DNS:own.acme.apps.example")
+        authority = signed(files, "pebble", "IP:127.0.0.1", "DNS:localhost")
+        own_certificate = self_signed(own, "own", "DNS:own.acme.apps.example")
         (files / "pebble.json").write_text(
             json.dumps(
                 {
@@ -143,20 +87,14 @@ def main():
             child = subprocess.Popen(
                 argv, stdout=log, stderr=subprocess.STDOUT, env=environment
             )
-            report.defer(lambda: (child.terminate(), child.wait(timeout=10)))
-            return child
+            report.defer(stop, child)
 
         # Every name resolves to 127.0.0.1 unless the suite says otherwise.
         background(
             "challtestsrv",
             [
-                *(
-                    "pebble-challtestsrv",
-                    "-defaultIPv4",
-                    "127.0.0.1",
-                    "-defaultIPv6",
-                    "",
-                ),
+                "pebble-challtestsrv",
+                *("-defaultIPv4", "127.0.0.1", "-defaultIPv6", ""),
                 *("-dns01", f"127.0.0.1:{dns}"),
                 *("-management", f"127.0.0.1:{dns_management}"),
                 *("-http01", "", "-https01", "", "-tlsalpn01", "", "-doh", ""),
@@ -164,37 +102,26 @@ def main():
         )
         background(
             "pebble",
-            [
-                "pebble",
-                "-config",
-                files / "pebble.json",
-                "-dnsserver",
-                f"127.0.0.1:{dns}",
-            ],
+            ["pebble", "-config", files / "pebble.json"]
+            + ["-dnsserver", f"127.0.0.1:{dns}"],
         )
 
-        key = root / "seal.key"
+        key = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
-            args.capsid.resolve(),
-            state,
+            args.capsid,
+            report.state(),
             output,
-            args.assets.resolve(),
-            daemon_args=[
+            args.assets,
+            daemon_args=(
                 *("--seal-file", key),
                 *("--edge", f"127.0.0.1:{edge}", "--edge-acme"),
                 *("--edge-certificates", own),
-            ],
+            ),
         )
         cluster = Cluster(report, session, 1, cpus=None)
-        subprocess.run(
-            [session.capsid, "keyring", "keygen", "--output", key],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
         session.start()
-        session.wait(lambda: listening(acme), timeout=30)
-        pebble = ssl.create_default_context(cafile=str(files / "ca.crt"))
+        session.wait(lambda: listening(f"127.0.0.1:{acme}"), timeout=30)
+        pebble = ssl.create_default_context(cafile=authority)
 
         def pebble_get(path):
             url = f"https://127.0.0.1:{management}{path}"
@@ -205,17 +132,14 @@ def main():
         issuer.write_bytes(pebble_get("/roots/0"))
 
         session.command(
-            *("certificate", "acme", "set"),
+            *("certificate", "acme", "put"),
             *("--directory", f"https://127.0.0.1:{acme}/dir"),
             *("--contact", "ops@example.com", "--agree-terms"),
-            *("--roots", files / "ca.crt"),
+            *("--roots", authority),
         )
-        session.command("profile", "set", "customer", "--hosts", "apps.example")
+        session.command("profile", "put", "customer", "--hosts", "apps.example")
         session.command("project", "create", "acme", "--profile", "customer")
-        session.command(
-            *("--project", "acme", "image", "import"),
-            *(REPO / "fixtures/oci/hello", "--name", "base"),
-        )
+        session.import_image(LAYOUT, "base", "--project", "acme")
         manifest = root / "web.toml"
         manifest.write_text(
             f"""name = "web"
@@ -238,7 +162,7 @@ kind = "tcp"
 port = 8080
 """
         )
-        session.command("--project", "acme", "deploy", manifest, timeout=150)
+        session.command("--project", "acme", "deploy", manifest)
         for name in ("web", "bad", "own"):
             session.command(
                 *("--project", "acme", "route", "put", name),
@@ -256,10 +180,7 @@ port = 8080
         urllib.request.urlopen(request, timeout=10).close()
 
         def certificate(host):
-            found = session.execute(
-                "--json", "certificate", "inspect", host, expected=None
-            )
-            return json.loads(found.stdout) if found.returncode == 0 else None
+            return session.json("certificate", "inspect", host, expected=None)
 
         def state_of(host):
             found = certificate(host)
@@ -303,13 +224,13 @@ port = 8080
             "a host the CA can't validate fails with its error and waits",
             failed["state"] == "failed"
             and bool(failed.get("error"))
-            and failed.get("next_try") is not None,
+            and failed.get("next_try_at") is not None,
         )
 
         report.check(
             "the edge's own certificate wins, and nothing is ordered for it",
             certificate(ours) is None
-            and served(edge, ours, own / "own.crt") is not None,
+            and served(edge, ours, own_certificate) is not None,
         )
 
         session.wait(
@@ -324,10 +245,8 @@ port = 8080
         )
 
         # A second edge, on a worker.
-        session.command("cluster", "init", "--endpoint", free_endpoint())
-        node = cluster.join(0, timeout=90)
         worker_edge = ["--edge", f"127.0.0.1:{second}", "--edge-acme"]
-        cluster.start(0, arguments=worker_edge)
+        [node] = cluster.up(arguments=worker_edge)
         session.command("node", "allow-edge", node)
         session.wait(
             lambda: served(second, web, issuer) == served(edge, web, issuer), timeout=60
@@ -350,7 +269,7 @@ port = 8080
         )
 
         session.start()
-        session.command("--project", "acme", "workload", "rm", "web", timeout=90)
+        session.command("--project", "acme", "workload", "rm", "web")
         cluster.close()
         report.succeed()
 

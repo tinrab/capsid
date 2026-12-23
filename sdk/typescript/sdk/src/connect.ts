@@ -3,10 +3,13 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 import { Internal, InvalidInput } from './errors.ts';
-import { GUEST_SOCKET, type Server, type Target, Transport } from './transport.ts';
-
-// The API version this SDK speaks, as `capsid_model::api::VERSION`.
-const API_VERSION = '1';
+import {
+  API_VERSION,
+  GUEST_SOCKET,
+  PROJECT_HEADER,
+  VERSION_HEADER,
+} from './generated/constants.ts';
+import { type Server, type Target, Transport } from './transport.ts';
 
 // How a client reaches the daemon. With none of `socket`, `url`, and
 // `credentials`, it reads `CAPSID_CREDENTIALS`, then uses the guest socket
@@ -48,18 +51,23 @@ interface Credentials {
 }
 
 function headers(project: string | undefined): Record<string, string> {
-  const all: Record<string, string> = { 'x-capsid-api': API_VERSION };
+  const all: Record<string, string> = { [VERSION_HEADER]: String(API_VERSION) };
   if (project !== undefined) {
-    all['x-capsid-project'] = project;
+    all[PROJECT_HEADER] = project;
   }
   return all;
 }
 
 function readCredentials(path: string): Credentials {
-  const credentials = JSON.parse(readFileSync(path, 'utf8')) as Credentials;
+  let credentials: Credentials;
+  try {
+    credentials = JSON.parse(readFileSync(path, 'utf8')) as Credentials;
+  } catch (error) {
+    throw new InvalidInput(`can't read the credentials file ${path}: ${error}`, { cause: error });
+  }
   const named = credentials.url !== undefined || (credentials.servers ?? []).length > 0;
   if (credentials.version !== 1 || !named) {
-    throw new InvalidInput('invalid_input', `${path} isn't a credentials file of version 1`);
+    throw new InvalidInput(`${path} isn't a credentials file of version 1`);
   }
   return credentials;
 }
@@ -130,9 +138,11 @@ async function serve(
   const child = spawn(binary, argv, { stdio: ['pipe', 'pipe', 'inherit'], env, detached: true });
   const lines = createInterface({ input: child.stdout });
   const socket = await new Promise<string>((resolve, reject) => {
-    child.once('error', reject);
+    child.once('error', (error) =>
+      reject(new Internal(`can't start ${binary}: ${error.message}`, { cause: error })),
+    );
     child.once('exit', (code) =>
-      reject(new Internal('internal', `capsid api exited with ${code} before it served`)),
+      reject(new Internal(`capsid api exited with ${code} before it served`)),
     );
     lines.once('line', resolve);
   });

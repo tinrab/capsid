@@ -2,11 +2,11 @@ use capsid_authority::Changed;
 use capsid_core::range;
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
-    CallId, FunctionId, InstanceSpec, ObservedState, Validate,
+    CallId, FunctionId, InstanceSpec, ObservedState, RequestId, Valid,
     function::{
         Content, Counts, DeployRequest, Function, Inspection, KEPT_REVISIONS, Lease, MAX_SANDBOXES,
-        NewCall, Pace, Parameters, Revision, RunnerInspection, RunnerState, ScaleRequest, Spec,
-        State, Stored, Summary,
+        NewCall, Outcome, Pace, Parameters, Revision, RunnerInspection, RunnerState, ScaleRequest,
+        Spec, State, Stored, Summary,
     },
     job::schedule::{self, Concurrency},
     project::Limit,
@@ -14,21 +14,23 @@ use capsid_model::{
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::{
-        ControllerStore, bundles, datasets, egress, events,
+        ControllerStore, bundles, datasets, egress,
         functions::{
             calls::{self, Sender},
-            find, find_callable, retire, revision, runners, update,
+            ensure_active, find, find_callable, insert, retire, revision, runners, update,
         },
         projects::{policy, quota, terms_for},
     },
     named,
+    receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
 
-const LIST: &str = concat!(
+const LIST_FUNCTIONS: &str = concat!(
     "
     SELECT record FROM functions
     WHERE json_extract(record, '$.state') <> 'removed' AND (",
@@ -37,18 +39,12 @@ const LIST: &str = concat!(
     ORDER BY rowid"
 );
 
-const NAMED: &str = "SELECT record FROM functions WHERE name = ?1 AND project = ?2";
-
-const INSERT: &str = "
-    INSERT INTO functions (id, name, record, project)
-    VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
-
 const PUT_REVISION: &str = "
     INSERT INTO function_revisions (function, number, record) VALUES (?1, ?2, ?3)
     ON CONFLICT(function, number) DO UPDATE SET record = excluded.record";
 
 // Revisions too old for a rollback that no call waits for and no sandbox runs.
-const DROP_REVISIONS: &str = "
+const DELETE_OLD_REVISIONS: &str = "
     DELETE FROM function_revisions
     WHERE function = ?1 AND number < ?2
         AND NOT EXISTS (
@@ -59,13 +55,44 @@ const DROP_REVISIONS: &str = "
             SELECT 1 FROM function_runners r
             WHERE r.function = ?1 AND r.revision = function_revisions.number)";
 
-const OLD_REVISIONS: &str = "
+const OLD_REVISION_EXISTS: &str = "
     SELECT EXISTS(SELECT 1 FROM function_revisions WHERE function = ?1 AND number < ?2)";
 
-const PREVIOUS: &str =
+const PREVIOUS_REVISION_NUMBER: &str =
     "SELECT MAX(number) FROM function_revisions WHERE function = ?1 AND number < ?2";
 
-const ALL_REVISIONS: &str = "SELECT record FROM function_revisions";
+const LIST_REVISIONS: &str = "SELECT record FROM function_revisions";
+
+// The receipt of a rollback.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rollback {
+    target: String,
+
+    function: FunctionId,
+
+    revision: Option<u32>,
+}
+
+fn next_revision(function: &Function) -> Result<u32> {
+    function
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| StoreError::conflict("the function was deployed too often"))
+}
+
+fn put_revision(connection: &Connection, revision: &Revision) -> Result<()> {
+    records::execute(
+        connection,
+        PUT_REVISION,
+        params![
+            revision.function,
+            revision.number,
+            records::encode(revision)?
+        ],
+    )?;
+    Ok(())
+}
 
 // What an idle or busy sandbox goes by stays the same, so it may stay too.
 fn same_sandbox(
@@ -117,7 +144,7 @@ pub(crate) fn counts(connection: &Connection, function: FunctionId) -> Result<Co
 }
 
 pub(crate) fn in_scope(connection: &Connection, scope: Scope) -> Result<Vec<Function>> {
-    records::list(connection, LIST, [scope.glob()])
+    records::list(connection, LIST_FUNCTIONS, [scope.glob()])
 }
 
 impl ControllerStore {
@@ -150,11 +177,7 @@ impl ControllerStore {
         }
     }
 
-    pub fn find_function(&self, target: impl Into<Target<FunctionId>>) -> Result<Function> {
-        named::find_named(&self.connection, self.scope, target)
-    }
-
-    // The same, or else the nearest one that a project above shares.
+    // A function in scope, or else the nearest one that a project above shares.
     pub fn find_callable_function(
         &self,
         target: impl Into<Target<FunctionId>>,
@@ -162,28 +185,19 @@ impl ControllerStore {
         find_callable(&self.connection, self.scope, target)
     }
 
-    pub fn function_revision(&self, function: &Function) -> Result<Revision> {
-        revision(&self.connection, function.id, function.revision)
-    }
-
-    pub fn find_function_revision(&self, function: FunctionId, number: u32) -> Result<Revision> {
-        revision(&self.connection, function, number)
-    }
-
-    pub fn function_revisions(&self) -> Result<Vec<Revision>> {
-        records::list(&self.connection, ALL_REVISIONS, [])
+    pub fn list_function_revisions(&self) -> Result<Vec<Revision>> {
+        records::list(&self.connection, LIST_REVISIONS, [])
     }
 
     // Creates the function, or gives the one with its name a new revision. Calls
     // that were sent before still run the old one.
     pub fn deploy_function(
         &mut self,
-        request: &DeployRequest,
+        request: &Valid<DeployRequest>,
         manifest: ContentDigest,
         mut sandbox: InstanceSpec,
         now: UnixMillis,
     ) -> Result<Function> {
-        request.validate()?;
         let project = self.project();
         let spec = &request.spec;
         sandbox.process.snapshot = spec.snapshot;
@@ -197,25 +211,20 @@ impl ControllerStore {
             length_ms,
             expires_at: now.after(length_ms),
         });
-        let existing: Option<Function> = records::get(&tx, NAMED, params![&spec.name, project])?;
+        let existing: Option<Function> = named::get_in(&tx, project, &spec.name)?;
         let function = if let Some(mut function) = existing {
             let old = revision(&tx, function.id, function.revision)?;
             function.schedule = scheduled(spec, Some((&old.spec, &function)), now)?;
             if !same_sandbox(&old, spec, &manifest, &sandbox) {
-                function.revision = function
-                    .revision
-                    .checked_add(1)
-                    .ok_or_else(|| StoreError::conflict("the function was deployed too often"))?;
+                function.revision = next_revision(&function)?;
             }
 
             function.shared = spec.shared;
             function.warm = spec.warm;
             function.max_sandboxes = spec.max_sandboxes;
             function.lease = lease;
-            function.failures = 0;
-            function.retry_at = None;
-            function.blocked = None;
-            update(&tx, &function)?;
+            function.clear_failures();
+            update(&tx, &function, now)?;
             function
         } else {
             quota::admit_record(&tx, self.home, project, Limit::Functions)?;
@@ -236,12 +245,7 @@ impl ControllerStore {
                 retry_at: None,
                 blocked: None,
             };
-            records::execute(
-                &tx,
-                INSERT,
-                params![function.id, function.name, records::encode(&function)?],
-            )?;
-            events::record(&tx, None, &function, now)?;
+            insert(&tx, &function, now)?;
             function
         };
         let next = Revision {
@@ -251,11 +255,7 @@ impl ControllerStore {
             manifest,
             sandbox,
         };
-        records::execute(
-            &tx,
-            PUT_REVISION,
-            params![function.id, next.number, records::encode(&next)?],
-        )?;
+        put_revision(&tx, &next)?;
         tx.commit()?;
         Ok(function)
     }
@@ -266,20 +266,18 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<FunctionId>>,
         request: &ScaleRequest,
+        now: UnixMillis,
     ) -> Result<Function> {
         let tx = self.connection.write()?;
         let mut function: Function = named::find_named(&tx, self.scope, target)?;
-        if function.state != State::Active {
-            return Err(StoreError::conflict("the function is being removed"));
-        }
-
+        ensure_active(&function)?;
         function.max_sandboxes = request.max_sandboxes.unwrap_or(function.max_sandboxes);
         function.warm = request.warm.unwrap_or(function.warm);
         range::check("max_sandboxes", function.max_sandboxes, 1..=MAX_SANDBOXES)?;
         range::check("warm", function.warm, 0..=function.max_sandboxes)?;
         terms_for(&tx, function.project, self.home)?
             .check_function_scale(function.warm, function.max_sandboxes)?;
-        update(&tx, &function)?;
+        update(&tx, &function, now)?;
         tx.commit()?;
         Ok(function)
     }
@@ -287,19 +285,36 @@ impl ControllerStore {
     // Deploys an earlier revision again, as a new one.
     pub fn rollback_function(
         &mut self,
+        request: RequestId,
         target: impl Into<Target<FunctionId>>,
         number: Option<u32>,
         now: UnixMillis,
     ) -> Result<Function> {
+        let target = target.into();
         let tx = self.connection.write()?;
-        let mut function: Function = named::find_named(&tx, self.scope, target)?;
-        if function.state != State::Active {
-            return Err(StoreError::conflict("the function is being removed"));
+        let replayed = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::Function,
+            request,
+            |old: Rollback| {
+                (old.revision == number && target.matches(&old.function, &old.target))
+                    .then_some(old.function)
+            },
+        )?;
+        if let Some(function) = replayed {
+            return named::find_named(&tx, self.scope, function);
         }
 
+        let mut function: Function = named::find_named(&tx, self.scope, &target)?;
+        ensure_active(&function)?;
         let before = match number {
             Some(number) => Some(number),
-            None => records::one(&tx, PREVIOUS, params![function.id, function.revision])?,
+            None => records::one(
+                &tx,
+                PREVIOUS_REVISION_NUMBER,
+                params![function.id, function.revision],
+            )?,
         };
         let before = before
             .filter(|number| *number != function.revision)
@@ -309,24 +324,27 @@ impl ControllerStore {
         policy::check(&tx, self.home, function.project, &next.sandbox)?;
         terms_for(&tx, function.project, self.home)?.check_function(&next.spec)?;
         function.schedule = scheduled(&next.spec, Some((&current.spec, &function)), now)?;
-        function.revision = function
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| StoreError::conflict("the function was deployed too often"))?;
+        function.revision = next_revision(&function)?;
         function.shared = next.spec.shared;
         function.warm = next.spec.warm;
         function.max_sandboxes = next.spec.max_sandboxes;
         function.pace = Pace::default();
-        function.failures = 0;
-        function.retry_at = None;
-        function.blocked = None;
+        function.clear_failures();
         next.number = function.revision;
-        records::execute(
+        put_revision(&tx, &next)?;
+        update(&tx, &function, now)?;
+        receipts::insert(
             &tx,
-            PUT_REVISION,
-            params![function.id, next.number, records::encode(&next)?],
+            self.scope,
+            RequestKind::Function,
+            request,
+            &Rollback {
+                target: target.to_string(),
+                function: function.id,
+                revision: number,
+            },
+            now,
         )?;
-        update(&tx, &function)?;
         tx.commit()?;
         Ok(function)
     }
@@ -338,17 +356,14 @@ impl ControllerStore {
     ) -> Result<Function> {
         let tx = self.connection.write()?;
         let mut function: Function = named::find_named(&tx, self.scope, target)?;
-        if function.state != State::Active {
-            return Err(StoreError::conflict("the function is being removed"));
-        }
-
+        ensure_active(&function)?;
         let Some(lease) = &mut function.lease else {
             return Err(StoreError::conflict(
                 "the function has no lease; it stays until someone removes it",
             ));
         };
         lease.expires_at = now.after(lease.length_ms);
-        update(&tx, &function)?;
+        update(&tx, &function, now)?;
         tx.commit()?;
         Ok(function)
     }
@@ -368,7 +383,7 @@ impl ControllerStore {
 
         function.state = State::Removing;
         function.schedule = None;
-        update(&tx, &function)?;
+        update(&tx, &function, now)?;
         calls::cancel_all(&tx, function.id, now)?;
         for runner in runners::list(&tx, function.id)? {
             if runner.live() {
@@ -380,7 +395,7 @@ impl ControllerStore {
         Ok(function)
     }
 
-    pub fn finish_function_removal(&mut self, id: FunctionId) -> Result<()> {
+    pub fn finish_function_removal(&mut self, id: FunctionId, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut function = find(&tx, id)?;
         if function.state != State::Removing || !runners::list(&tx, id)?.is_empty() {
@@ -389,19 +404,19 @@ impl ControllerStore {
 
         function.state = State::Removed;
         function.blocked = None;
-        update(&tx, &function)?;
+        update(&tx, &function, now)?;
         tx.commit()
     }
 
     pub fn drop_old_revisions(&mut self, function: &Function) -> Result<()> {
         let oldest = function.revision.saturating_sub(KEPT_REVISIONS);
         let scope = params![function.id, oldest];
-        if !records::exists(&self.connection, OLD_REVISIONS, scope)? {
+        if !records::exists(&self.connection, OLD_REVISION_EXISTS, scope)? {
             return Ok(());
         }
 
         let tx = self.connection.write()?;
-        if records::execute(&tx, DROP_REVISIONS, scope)? > 0 {
+        if records::execute(&tx, DELETE_OLD_REVISIONS, scope)? > 0 {
             tx.commit()?;
         }
         Ok(())
@@ -438,7 +453,7 @@ impl ControllerStore {
         }
 
         if state.pending && schedule.concurrency == Concurrency::Replace {
-            calls::cancel(&tx, &unfinished, now)?;
+            calls::end(&tx, &unfinished, &Outcome::Cancelled, now)?;
         }
 
         if state.pending && (unfinished.is_empty() || schedule.concurrency == Concurrency::Replace)
@@ -452,7 +467,7 @@ impl ControllerStore {
                     content: Content::Inline(schedule.input.data.clone()),
                 },
             };
-            calls::insert(&tx, &function, &call, None, &Sender::Schedule, now)?;
+            calls::insert_call(&tx, &function, &call, None, &Sender::Schedule, now)?;
             calls::meter_calls(&tx, &function, 1, now)?;
             state.pending = false;
             state.started += 1;
@@ -461,7 +476,7 @@ impl ControllerStore {
         state.next_slot = schedule.slots()?.next_after(state.last_slot.max(now));
         if state != *before {
             function.schedule = Some(state);
-            update(&tx, &function)?;
+            update(&tx, &function, now)?;
             tx.commit()?;
         }
         Ok(())
@@ -483,7 +498,7 @@ impl ControllerStore {
                             ..
                         } => reason.to_string(),
                         ObservedState::Pending { stage, .. } => {
-                            format!("a sandbox is starting: {stage}")
+                            format!("a sandbox is starting: {}", stage.describe())
                         }
                         _ => "a sandbox is being set up".to_owned(),
                     }),

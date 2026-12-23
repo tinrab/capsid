@@ -2,7 +2,7 @@ use capsid_error::Result;
 use capsid_host::StateRoot;
 use capsid_identity::{Certificate, Credentials, Info, MemberInfo};
 use capsid_model::cluster::Role;
-use serde::{Serialize, Serializer, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned};
 
 use crate::{
     BindRequest, Binding, Check, Enrollment, HostEnrollment, Link, Renewal, Route,
@@ -48,7 +48,7 @@ impl<T: NodeCall> Call for AsNode<'_, T> {
 }
 
 // Asks for the membership the controllers record for the calling node.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct IdentityQuery;
 
 pub async fn call<C: Call>(

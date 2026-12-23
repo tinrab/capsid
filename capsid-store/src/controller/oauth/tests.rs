@@ -34,11 +34,11 @@ fn authorization(peer: &str) -> Authorization {
 fn test_a_sign_in_is_found_by_each_step_and_its_code_works_once() -> Result {
     let mut store = testing::store()?;
     store.open_authorization("handle", &authorization("192.0.2.1"), NOW)?;
-    let Some(pending) = store.find_authorization(SignInKey::Handle, "handle", NOW)? else {
+    let Some(pending) = store.get_authorization(SignInKey::Handle, "handle", NOW)? else {
         panic!("a sign-in is found by its handle");
     };
     assert_eq!(
-        store.find_authorization(SignInKey::State, "state", NOW)?,
+        store.get_authorization(SignInKey::State, "state", NOW)?,
         None
     );
     store.update_authorization(
@@ -49,7 +49,7 @@ fn test_a_sign_in_is_found_by_each_step_and_its_code_works_once() -> Result {
         },
     )?;
     assert_eq!(
-        store.find_authorization(SignInKey::State, "state", NOW)?,
+        store.get_authorization(SignInKey::State, "state", NOW)?,
         Some(pending.clone())
     );
     store.update_authorization(
@@ -60,7 +60,7 @@ fn test_a_sign_in_is_found_by_each_step_and_its_code_works_once() -> Result {
         },
     )?;
     assert_eq!(
-        store.find_authorization(SignInKey::State, "state", NOW)?,
+        store.get_authorization(SignInKey::State, "state", NOW)?,
         Some(pending.clone()),
         "a later step keeps the earlier digests"
     );
@@ -70,7 +70,7 @@ fn test_a_sign_in_is_found_by_each_step_and_its_code_works_once() -> Result {
     );
     assert_eq!(store.redeem_code("code", NOW)?, None);
     assert_eq!(
-        store.find_authorization(SignInKey::Handle, "handle", NOW)?,
+        store.get_authorization(SignInKey::Handle, "handle", NOW)?,
         None
     );
     Ok(())
@@ -87,7 +87,7 @@ fn test_sign_ins_expire_and_one_address_has_a_few_at_once() -> Result {
     store.open_authorization("other", &authorization("192.0.2.2"), NOW)?;
     let later = NOW.after(REQUEST_TTL_MS);
     assert_eq!(
-        store.find_authorization(SignInKey::Handle, "h0", later)?,
+        store.get_authorization(SignInKey::Handle, "h0", later)?,
         None
     );
     store.open_authorization("again", &authorization("192.0.2.1"), later)?;
@@ -137,7 +137,7 @@ fn test_a_refresh_token_turns_once_and_an_old_one_ends_the_session() -> Result {
             .authenticate_session(granted.id, "second", NOW)?
             .is_some()
     );
-    assert_eq!(store.refresh_token_session("r2")?, Some(granted.id));
+    assert_eq!(store.get_refresh_token_session("r2")?, Some(granted.id));
 
     assert_eq!(
         store.refresh_session("r1", rotation("client", "r3"), NOW)?,
@@ -165,17 +165,14 @@ fn test_a_registration_lasts_while_it_is_used() -> Result {
     };
     store.register_client(&client, NOW)?;
     let used = NOW.after(REGISTRATION_TTL_MS - 1);
-    assert_eq!(
-        store.registered_client("registered", used)?,
-        Some(client.clone())
-    );
+    assert_eq!(store.use_client("registered", used)?, Some(client.clone()));
     let other = Client {
         id: "other".to_owned(),
         ..client.clone()
     };
     store.register_client(&other, used.after(REGISTRATION_TTL_MS - 1))?;
     assert_eq!(
-        store.registered_client("registered", used.after(REGISTRATION_TTL_MS - 1))?,
+        store.use_client("registered", used.after(REGISTRATION_TTL_MS - 1))?,
         Some(client)
     );
     store.register_client(
@@ -185,6 +182,36 @@ fn test_a_registration_lasts_while_it_is_used() -> Result {
         },
         used.after(2 * REGISTRATION_TTL_MS),
     )?;
-    assert_eq!(store.registered_client("registered", NOW)?, None);
+    assert_eq!(store.use_client("registered", NOW)?, None);
+    Ok(())
+}
+
+#[test]
+fn test_a_full_table_gives_up_its_idlest_client_without_a_session() -> Result {
+    let (mut store, keyring, project) = testing::keyed_project()?;
+    let okta = provider(Some(project))?;
+    store.create_oidc(&keyring, &okta, None)?;
+    let client = |index: u64| Client {
+        id: format!("client-{index}"),
+        name: "Cursor".to_owned(),
+        redirect_uris: vec!["http://localhost/callback".to_owned()],
+    };
+    for index in 0..MAX_REGISTRATIONS {
+        store.register_client(&client(index), NOW.after(index))?;
+    }
+
+    let mut granted = session(okta.id, project, NOW);
+    granted.grant = Some(Grant {
+        client: "client-0".to_owned(),
+        client_name: "Cursor".to_owned(),
+        resource: "https://capsid.example".to_owned(),
+    });
+    store.open_session(&granted, "first", Some("r1"))?;
+
+    let later = NOW.after(MAX_REGISTRATIONS);
+    store.register_client(&client(MAX_REGISTRATIONS), later)?;
+    assert!(store.use_client("client-0", later)?.is_some());
+    assert_eq!(store.use_client("client-1", later)?, None);
+    assert!(store.use_client("client-2", later)?.is_some());
     Ok(())
 }

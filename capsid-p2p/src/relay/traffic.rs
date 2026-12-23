@@ -9,30 +9,37 @@ use tokio::time::Instant;
 
 use crate::{
     Error, Result,
-    traffic::{IO_CHUNK, QUANTUM, grant, quantum_bytes},
+    traffic::{IO_CHUNK, QUANTUM_INTERVAL, grant, quantum_bytes},
 };
 
 // A completed write cannot reserve a share forever while its owner waits for
 // application data, so a direction stays live this long across refill
 // wakeups.
-const DEMAND_GRACE: Duration = QUANTUM.saturating_mul(4);
+const DEMAND_GRACE: Duration = QUANTUM_INTERVAL.saturating_mul(4);
 
 pub(crate) struct Traffic {
     capacity: u64,
+
     state: Mutex<State>,
 }
 
 struct State {
     next_id: u64,
+
     next: Instant,
+
     remaining: u64,
+
     turn: u64,
+
     directions: BTreeMap<u64, Demand>,
 }
 
 struct Demand {
     active: bool,
+
     seen: Instant,
+
     used: u64,
 }
 
@@ -49,7 +56,7 @@ impl Traffic {
             capacity,
             state: Mutex::new(State {
                 next_id: 0,
-                next: Instant::now() + QUANTUM,
+                next: Instant::now() + QUANTUM_INTERVAL,
                 remaining: capacity,
                 turn: 0,
                 directions: BTreeMap::new(),
@@ -84,6 +91,7 @@ impl Traffic {
 
 pub(crate) struct Ticket {
     traffic: Arc<Traffic>,
+
     id: u64,
 }
 
@@ -93,7 +101,7 @@ impl Ticket {
         let now = Instant::now();
         if now >= state.next {
             state.remaining = self.traffic.capacity;
-            state.next = now + QUANTUM;
+            state.next = now + QUANTUM_INTERVAL;
             state.turn = state.turn.wrapping_add(self.traffic.capacity);
             for demand in state.directions.values_mut() {
                 demand.used = 0;
@@ -191,7 +199,7 @@ mod tests {
             }
         }
         for _ in 0..6 {
-            time::sleep(QUANTUM + Duration::from_millis(5)).await;
+            time::sleep(QUANTUM_INTERVAL + Duration::from_millis(5)).await;
             for (index, ticket) in tickets.iter().enumerate() {
                 let (bytes, epoch) = ticket.take(1)?;
                 counts[index] += bytes;

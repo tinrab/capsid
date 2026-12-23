@@ -86,29 +86,37 @@ fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reus
     let source = RunSource::Preparation {
         preparation: PreparationId::new(),
     };
-    let accepted = f.store.begin_run(id, run.clone(), source.clone())?;
+    let accepted = f
+        .store
+        .begin_run(id, run.clone(), source.clone(), UnixMillis::now())?;
     assert_eq!(accepted.workspaces[0].workspace, f.workspace.id);
     assert_eq!(f.store.inspect_workspace("shared")?.runs, vec![id]);
     assert!(matches!(
-        f.store.remove_workspace("shared", RequestId::new()),
+        f.store.remove_workspace("shared", RequestId::new(), UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
-    f.store.cancel_run(id)?;
+    f.store.cancel_run(id, UnixMillis::now())?;
     assert_eq!(f.store.inspect_workspace("shared")?.runs, []);
     let remove = RequestId::new();
-    f.store.remove_workspace("shared", remove)?;
-    assert!(
-        f.store
-            .observe_workspace_removed(f.workspace.id, remove, f.storage.attempt)?
-    );
-    let next = f.store.create_workspace(CreateRequest {
-        request_id: RequestId::new(),
-        name: valid_name("shared"),
-        storage: f.storage.id.to_string(),
-        quota: f.workspace.quota,
-    })?;
+    f.store
+        .remove_workspace("shared", remove, UnixMillis::now())?;
+    assert!(f.store.observe_workspace_removed(
+        f.workspace.id,
+        remove,
+        f.storage.attempt,
+        UnixMillis::now()
+    )?);
+    let next = f.store.create_workspace(
+        Valid::create(CreateRequest {
+            request_id: RequestId::new(),
+            name: valid_name("shared"),
+            storage: f.storage.id.to_string(),
+            quota: f.workspace.quota,
+        })?,
+        UnixMillis::now(),
+    )?;
     assert_ne!(next.id, f.workspace.id);
-    let replay = f.store.begin_run(id, run, source)?;
+    let replay = f.store.begin_run(id, run, source, UnixMillis::now())?;
     assert_eq!(replay.state, run::State::Cancelled);
     assert_eq!(replay.workspaces, accepted.workspaces);
     Ok(())
@@ -123,6 +131,7 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
             name: valid_name("queue"),
             concurrency: NonZeroU16::MIN,
         })?,
+        UnixMillis::now(),
     )?;
     let definition: workload::Spec = serde_json::from_value(serde_json::json!({
         "name":"waiting-job", "kind":"job", "image":"fixture:latest", "egress":"none",
@@ -142,7 +151,7 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
     );
     assert_eq!(f.store.inspect_workspace("shared")?.attachments, []);
     assert!(matches!(
-        f.store.remove_workspace("shared", RequestId::new()),
+        f.store.remove_workspace("shared", RequestId::new(), UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
     let removed = f.store.remove_workload(
@@ -163,6 +172,7 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
     f.store
         .finish_workload_removal(workload.id, UnixMillis::now())?;
     assert_eq!(f.store.inspect_workspace("shared")?.workloads, []);
-    f.store.remove_workspace("shared", RequestId::new())?;
+    f.store
+        .remove_workspace("shared", RequestId::new(), UnixMillis::now())?;
     Ok(())
 }

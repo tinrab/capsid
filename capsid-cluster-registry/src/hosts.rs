@@ -32,7 +32,7 @@ impl Registry {
         &mut self,
         node: NodeId,
         csr: &[u8],
-        current: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Certificate> {
         let tx = self.connection.write()?;
         records::execute(&tx, ADD_WORKER_ROLE, [node])?;
@@ -42,7 +42,7 @@ impl Registry {
             ));
         }
 
-        let certificate = capsid_identity::sign(&self.identity, node, Role::Worker, csr, current)?;
+        let certificate = capsid_identity::sign(&self.identity, node, Role::Worker, csr, now)?;
         let hash = ContentDigest::of(csr);
         records::execute(&tx, DELETE_MEMBER_CERTIFICATES, params![node, Role::Worker])?;
         insert_certificate(
@@ -51,7 +51,7 @@ impl Registry {
             node,
             &Receipt::Host(hash.clone()),
             &hash,
-            &serde_json::to_string(&certificate)?,
+            &records::encode(&certificate)?,
         )?;
         tx.commit()?;
         Ok(certificate)

@@ -23,7 +23,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                     caller: world.caller.clone(),
                     request: GrantRequest {
                         request_id: RequestId::new(),
-                        role: MEMBER.into(),
+                        role: Name::built_in(MEMBER),
                         object: object.parse()?,
                         subject: deploy.clone(),
                         ttl_ms: None,
@@ -38,7 +38,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
                 access::Revoke {
                     caller: world.caller.clone(),
                     request: RevokeRequest {
-                        role: MEMBER.into(),
+                        role: Name::built_in(MEMBER),
                         object: object.parse()?,
                         subject: deploy.clone(),
                     },

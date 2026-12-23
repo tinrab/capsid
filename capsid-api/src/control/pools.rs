@@ -1,7 +1,8 @@
 use capsid_controller::{Context, Reply, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, RequestId, Validate as _,
+    RequestId, Valid,
+    api::ClaimRelease,
     pool::{
         ChangeRequest, Claim as PoolClaim, ClaimRequest, DeployRequest, End, Inspection, Pool,
         RenewRequest, State,
@@ -24,15 +25,16 @@ impl Request for Deploy {
     }
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
-        let request = self.request;
-        if let Some(record) = context.store.replay_deploy_pool(&request)? {
+        if let Some(record) = context.store.replay_deploy_pool(&self.request)? {
             return Ok(context.store.inspect_pool(record.id)?);
         }
 
-        request.spec.validate()?;
+        let request = Valid::create(self.request)?;
         let (manifest, sandbox) = context.resolve_prepared(&request.spec.run())?;
         worker::validate_image(context.root, &sandbox)?;
-        let record = context.store.deploy_pool(&request, manifest, sandbox)?;
+        let record = context
+            .store
+            .deploy_pool(request, manifest, sandbox, context.wall)?;
         Ok(context.store.inspect_pool(record.id)?)
     }
 }
@@ -78,7 +80,9 @@ impl Request for Change {
     }
 
     fn run(self, context: Context<'_>) -> Result<Pool> {
-        Ok(context.store.put_pool(&self.target, self.request)?)
+        Ok(context
+            .store
+            .change_pool(&self.target, &self.request, context.wall)?)
     }
 }
 
@@ -124,21 +128,22 @@ impl Request for Claim {
 
 impl Claim {
     fn commit(self, context: &mut Context<'_>) -> Result<PoolClaim> {
-        let secrets = &self.request.settings.secrets;
+        let request = Valid::create(self.request)?;
+        let secrets = &request.settings.secrets;
         require_no_restart(secrets)?;
         context.store.check_bindings(secrets)?;
         let online = online(context)?;
         Ok(context
             .store
-            .claim_pool(&self.target, self.request, &online, context.wall)?)
+            .claim_pool(&self.target, request, &online, context.wall)?)
     }
 }
 
-pub(crate) struct ClaimStatus {
+pub(crate) struct GetClaim {
     pub target: String,
 }
 
-impl Request for ClaimStatus {
+impl Request for GetClaim {
     type Reply = PoolClaim;
 
     fn run(self, context: Context<'_>) -> Result<PoolClaim> {
@@ -183,11 +188,11 @@ impl Request for Renew {
     }
 }
 
-pub(crate) struct ClaimCancel {
+pub(crate) struct CancelClaim {
     pub target: String,
 }
 
-impl Request for ClaimCancel {
+impl Request for CancelClaim {
     type Reply = PoolClaim;
 
     fn run(self, context: Context<'_>) -> Result<PoolClaim> {
@@ -200,15 +205,16 @@ impl Request for ClaimCancel {
 pub(crate) struct Release {
     pub target: String,
 
-    pub attempt: AttemptId,
+    pub request: ClaimRelease,
 }
 
 impl Request for Release {
     type Reply = PoolClaim;
 
     fn run(self, context: Context<'_>) -> Result<PoolClaim> {
+        let attempt = self.request.expected_attempt;
         Ok(context
             .store
-            .end_pool_claim(&self.target, End::Released, Some(self.attempt))?)
+            .end_pool_claim(&self.target, End::Released, Some(attempt))?)
     }
 }

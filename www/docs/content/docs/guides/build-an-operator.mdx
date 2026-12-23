@@ -103,7 +103,7 @@ capsid --project platform kind deploy counter.toml
 Make a role that writes objects and nothing else, and a token for `platform/acme` that holds it on the kind:
 
 ```sh
-capsid --project platform role create counter-writer --action object.read --action object.write
+capsid --project platform role put counter-writer --action object.read --action object.write
 capsid --project platform/acme token create acme \
   --role counter-writer --on kind/counter --credentials acme.json
 ```
@@ -127,7 +127,7 @@ count = 3
 ```
 
 ```sh
-capsid --context acme object apply one.toml
+capsid --context acme object put one.toml
 ```
 
 A spec that the schema refuses, such as `count = "three"`, fails with the reason, `/count` and what it should be, and nothing is created.
@@ -135,7 +135,7 @@ A spec that the schema refuses, such as `count = "three"`, fails with the reason
 Within a few seconds, the script has run:
 
 ```sh
-capsid --context acme --json object get counter one
+capsid --context acme --json object inspect counter one
 ```
 
 The object now has a `status` of `{"ready": true, "observed_generation": 1}` and `finalizers` of `["counter"]`.

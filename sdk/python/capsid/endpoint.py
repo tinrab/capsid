@@ -2,16 +2,25 @@
 
 import contextlib
 import functools
-import json
 import time
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
+from capsid.errors import CapsidError
+from capsid.guest import _milliseconds
 from capsid.options import (
     ANSWER_INTERVAL,
     ANSWER_TIMEOUT,
     DEPLOY_TIMEOUT,
     STOP_TIMEOUT,
+    Options,
+    Serving,
     _deployed_name,
+    _document,
 )
+
+if TYPE_CHECKING:
+    from capsid.app import App
 
 # Nothing is at the address yet, or the edge knows of no replica yet.
 NOT_YET = (404, 503)
@@ -20,31 +29,40 @@ NOT_YET = (404, 503)
 class Endpoint:
     """A web endpoint declared with `@app.endpoint`; `.url` is set once it is deployed."""
 
-    def __init__(self, app, function, options, serving):
+    __name__: str
+    __qualname__: str
+
+    def __init__(
+        self,
+        app: "App",
+        function: Callable[..., Any],
+        options: Options,
+        serving: Serving,
+    ) -> None:
         self.app = app
         self.function = function
         self.options = options
         self.serving = serving
-        self.url = None
+        self.url: str | None = None
         functools.update_wrapper(self, function)
 
-    def __call__(self, *args, **kwargs):
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.function(*args, **kwargs)
 
     @property
-    def workload(self):
+    def workload(self) -> str:
         """The name of the service and of the route."""
-        return _deployed_name(self.app.name, self.__name__)
+        return _deployed_name(self.app.name, self.__name__, self.app._run)
 
     def _deploy(self):
         import tempfile
 
         with tempfile.NamedTemporaryFile(
-            "w", prefix="capsid-endpoint-", suffix=".toml"
+            "w", encoding="utf-8", prefix="capsid-endpoint-", suffix=".toml"
         ) as file:
             file.write(self._definition())
             file.flush()
-            timeout = DEPLOY_TIMEOUT + self.serving.setup_timeout
+            timeout = DEPLOY_TIMEOUT + self.serving.ready_timeout
             self.app.cli.json("deploy", file.name, timeout=timeout)
         route = self.app.cli.json("route", "put", self.workload, *self._route())
         self.url = route.get("url")
@@ -88,8 +106,6 @@ class Endpoint:
             time.sleep(ANSWER_INTERVAL)
 
     def _remove(self):
-        from capsid.errors import CapsidError
-
         for arguments in (
             ("route", "rm", self.workload),
             ("workload", "rm", self.workload),
@@ -107,7 +123,7 @@ class Endpoint:
             "replicas": serving.min,
             "exposed_ports": [serving.port],
             "readiness": {"kind": "http", "port": serving.port, "path": serving.path},
-            "update": {"ready_timeout_ms": round(serving.setup_timeout * 1000)},
+            "update": {"ready_timeout_ms": _milliseconds(serving.ready_timeout)},
         }
         if serving.max > serving.min:
             launch["autoscale"] = {
@@ -118,15 +134,4 @@ class Endpoint:
                     "concurrency_per_replica": serving.concurrency,
                 },
             }
-        return "".join(f"{key} = {_toml(value)}\n" for key, value in launch.items())
-
-
-def _toml(value):
-    """A value in TOML, with tables inline."""
-    if isinstance(value, dict):
-        entries = (f"{json.dumps(key)} = {_toml(item)}" for key, item in value.items())
-        return "{ " + ", ".join(entries) + " }"
-    if isinstance(value, list):
-        return "[" + ", ".join(map(_toml, value)) + "]"
-    # JSON's strings, whole numbers, and booleans read the same in TOML.
-    return json.dumps(value)
+        return _document(launch)

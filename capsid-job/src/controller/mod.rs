@@ -15,25 +15,33 @@ use capsid_placement::node::Capability;
 use capsid_protocol::reason;
 use capsid_store::ControllerStore;
 
+const WORKER_GONE: &str = "its worker went away";
+
+const WORKER_UNAVAILABLE: &str =
+    "worker unavailable; execution and application outcome remain uncertain";
+
 struct Step<'a> {
     run: &'a Run,
+
     instance: &'a Instance,
+
     settings: &'a Settings,
+
     // A due run of a schedule with `concurrency = "replace"` waits for this one.
     replaced: bool,
 }
 
 impl Step<'_> {
-    fn write(&self, store: &mut ControllerStore, state: State) -> Result<()> {
+    fn write(&self, context: &mut Context<'_>, state: State) -> Result<()> {
         let mut next = self.run.clone();
         next.state = state;
-        store.observe_job(self.run, &next)?;
+        context.store.observe_job(self.run, &next, context.wall)?;
         Ok(())
     }
 
-    fn stop(&self, store: &mut ControllerStore, attempt: AttemptId) -> Result<()> {
+    fn stop(&self, context: &mut Context<'_>, attempt: AttemptId) -> Result<()> {
         self.write(
-            store,
+            context,
             State::Stopping {
                 attempt,
                 stop: RequestId::internal(),
@@ -55,7 +63,7 @@ impl Step<'_> {
         attempt: AttemptId,
         attempts: u16,
         loss: Retirement,
-        started: UnixMillis,
+        started_at: UnixMillis,
     ) -> Result<()> {
         let mut next = self.run.clone();
         next.attempts = attempts;
@@ -82,9 +90,9 @@ impl Step<'_> {
         next.state = State::Unknown {
             attempt,
             reason: WORKER_UNAVAILABLE.into(),
-            started,
+            started_at,
         };
-        context.store.observe_job(self.run, &next)?;
+        context.store.observe_job(self.run, &next, context.wall)?;
         Ok(())
     }
 
@@ -94,7 +102,7 @@ impl Step<'_> {
             || context.store.manually_stopped(instance)?
             || instance.desired == DesiredState::Absent
         {
-            return self.write(context.store, State::Finished { result });
+            return self.write(context, State::Finished { result });
         }
 
         let mut next = run.clone();
@@ -110,13 +118,13 @@ impl Step<'_> {
             }),
             blocked: None,
         };
-        context.store.observe_job(run, &next)?;
+        context.store.observe_job(run, &next, context.wall)?;
         Ok(())
     }
 
-    fn block(&self, store: &mut ControllerStore, plan: &RetryPlan, blocked: Blocked) -> Result<()> {
+    fn block(&self, context: &mut Context<'_>, plan: &RetryPlan, blocked: Blocked) -> Result<()> {
         self.write(
-            store,
+            context,
             State::Retrying {
                 plan: Box::new(plan.clone()),
                 blocked: Some(blocked),
@@ -124,11 +132,6 @@ impl Step<'_> {
         )
     }
 }
-
-const WORKER_GONE: &str = "its worker went away";
-
-const WORKER_UNAVAILABLE: &str =
-    "worker unavailable; execution and application outcome remain uncertain";
 
 fn owned(attempt: AttemptId, instance: &Instance, message: &'static str) -> Result<()> {
     if attempt == instance.attempt {
@@ -144,7 +147,7 @@ pub fn poll(context: &mut Context<'_>, due: &Changed<WorkloadId>) -> Result<()> 
             && !matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed)
         {
             let advanced = schedule_and_poll(context, workload.id);
-            context.failures.isolate("job", &workload.name, advanced)?;
+            context.failures.isolate("job", workload.id, advanced)?;
         }
     }
     Ok(())
@@ -179,7 +182,7 @@ fn poll_workload(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
             };
             let mut next = run.clone();
             next.state = State::Finished { result };
-            context.store.observe_job(&run, &next)?;
+            context.store.observe_job(&run, &next, context.wall)?;
         }
         return Ok(());
     };
@@ -200,13 +203,18 @@ fn poll_workload(context: &mut Context<'_>, workload: &Workload) -> Result<()> {
             }
 
             let attempt = step.instance.attempt;
-            step.write(context.store, State::Preparing { attempt })
+            step.write(context, State::Preparing { attempt })
         }
         State::Preparing { attempt } => prepare(context, &step, *attempt),
-        State::Watching { attempt, started } => watch(context, &step, *attempt, *started),
+        State::Watching {
+            attempt,
+            started_at,
+        } => watch(context, &step, *attempt, *started_at),
         State::Unknown {
-            attempt, started, ..
-        } => observe_unknown(context, &step, *attempt, *started),
+            attempt,
+            started_at,
+            ..
+        } => observe_unknown(context, &step, *attempt, *started_at),
         State::Stopping {
             attempt,
             stop,
@@ -225,7 +233,7 @@ fn prepare(context: &mut Context<'_>, step: &Step<'_>, attempt: AttemptId) -> Re
         "job preparation no longer owns its attempt",
     )?;
     if step.stop_requested(context.store)? {
-        return step.stop(context.store, attempt);
+        return step.stop(context, attempt);
     }
 
     let loss = context.store.worker_unavailable(instance.worker)?;
@@ -248,21 +256,24 @@ fn prepare(context: &mut Context<'_>, step: &Step<'_>, attempt: AttemptId) -> Re
         .attempts
         .checked_add(1)
         .ok_or_else(|| Error::conflict("job attempt counter exhausted"))?;
-    let started = context.wall;
+    let started_at = context.wall;
     if let Some(loss) = loss {
-        return step.lose_worker(context, attempt, next.attempts, loss, started);
+        return step.lose_worker(context, attempt, next.attempts, loss, started_at);
     }
 
     next.state = if let ObservedState::Unknown { reason } = &instance.observed {
         State::Unknown {
             attempt,
             reason: reason.clone(),
-            started,
+            started_at,
         }
     } else {
-        State::Watching { attempt, started }
+        State::Watching {
+            attempt,
+            started_at,
+        }
     };
-    context.store.observe_job(run, &next)?;
+    context.store.observe_job(run, &next, context.wall)?;
     Ok(())
 }
 
@@ -273,7 +284,7 @@ fn observe_execution(
     context: &mut Context<'_>,
     step: &Step<'_>,
     attempt: AttemptId,
-    started: UnixMillis,
+    started_at: UnixMillis,
 ) -> Result<bool> {
     let (run, instance) = (step.run, step.instance);
     if let Some(result) = job::known(instance) {
@@ -284,7 +295,7 @@ fn observe_execution(
     }
 
     if let Some(loss) = context.store.worker_unavailable(instance.worker)? {
-        step.lose_worker(context, attempt, run.attempts, loss, started)?;
+        step.lose_worker(context, attempt, run.attempts, loss, started_at)?;
         return Ok(true);
     }
 
@@ -299,11 +310,11 @@ fn observe_execution(
 
     if let ObservedState::Unknown { reason } = &instance.observed {
         step.write(
-            context.store,
+            context,
             State::Unknown {
                 attempt,
                 reason: reason.clone(),
-                started,
+                started_at,
             },
         )?;
         return Ok(true);
@@ -315,7 +326,7 @@ fn watch(
     context: &mut Context<'_>,
     step: &Step<'_>,
     attempt: AttemptId,
-    started: UnixMillis,
+    started_at: UnixMillis,
 ) -> Result<()> {
     let instance = step.instance;
     owned(
@@ -324,21 +335,21 @@ fn watch(
         "finite job attempt changed outside its managed retry",
     )?;
     if step.replaced || step.stop_requested(context.store)? {
-        return step.stop(context.store, attempt);
+        return step.stop(context, attempt);
     }
 
-    if observe_execution(context, step, attempt, started)? {
+    if observe_execution(context, step, attempt, started_at)? {
         return Ok(());
     }
 
     if matches!(instance.observed, ObservedState::Stopped { outcome: None }) {
         let reason = "job execution stopped without an observed result; retry requires explicit acknowledgement";
         return step.write(
-            context.store,
+            context,
             State::Unknown {
                 attempt,
                 reason: reason.into(),
-                started,
+                started_at,
             },
         );
     }
@@ -347,9 +358,9 @@ fn watch(
         .store
         .project_terms(instance.project)?
         .job_timeout(step.settings.timeout_ms);
-    if timeout.is_some_and(|timeout| started.after(timeout).reached_by(context.wall)) {
+    if timeout.is_some_and(|timeout| started_at.after(timeout).reached_by(context.wall)) {
         return step.write(
-            context.store,
+            context,
             State::Stopping {
                 attempt,
                 stop: RequestId::internal(),
@@ -364,19 +375,25 @@ fn observe_unknown(
     context: &mut Context<'_>,
     step: &Step<'_>,
     attempt: AttemptId,
-    started: UnixMillis,
+    started_at: UnixMillis,
 ) -> Result<()> {
     owned(
         attempt,
         step.instance,
         "finite job attempt changed outside its managed retry",
     )?;
-    if observe_execution(context, step, attempt, started)? {
+    if observe_execution(context, step, attempt, started_at)? {
         return Ok(());
     }
 
     if matches!(step.instance.observed, ObservedState::Running { .. }) {
-        step.write(context.store, State::Watching { attempt, started })?;
+        step.write(
+            context,
+            State::Watching {
+                attempt,
+                started_at,
+            },
+        )?;
     }
     Ok(())
 }
@@ -392,13 +409,17 @@ fn stop_run(
     owned(attempt, instance, "job stop no longer owns its attempt")?;
     let manual = context.store.manually_stopped(instance)?;
     if instance.desired == DesiredState::Running {
-        context.store.stop_job(run, instance.id, stop)?;
+        context
+            .store
+            .stop_job(run, instance.id, stop, context.wall)?;
         return Ok(());
     }
 
     if !context.store.completion_ready(instance)? {
         if instance.desired != DesiredState::Absent {
-            context.store.stop_job(run, instance.id, stop)?;
+            context
+                .store
+                .stop_job(run, instance.id, stop, context.wall)?;
         }
 
         if manual && timed_out {
@@ -407,7 +428,7 @@ fn stop_run(
                 stop,
                 timed_out: false,
             };
-            step.write(context.store, state)?;
+            step.write(context, state)?;
         }
         return Ok(());
     }
@@ -446,7 +467,7 @@ fn retry(
             stop: plan.stop,
             timed_out: false,
         };
-        return step.write(context.store, state);
+        return step.write(context, state);
     }
 
     if !plan.not_before.reached_by(context.wall)
@@ -455,37 +476,32 @@ fn retry(
         return Ok(());
     }
 
-    if !matches!(
-        instance.observed,
-        ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-    ) {
-        context.store.stop_job(run, instance.id, plan.stop)?;
+    if !instance.observed.ended() {
+        context
+            .store
+            .stop_job(run, instance.id, plan.stop, context.wall)?;
         return step.block(
-            context.store,
+            context,
             plan,
             Blocked::new("previous execution is being stopped", None),
         );
     }
 
     if let Some(reason) = retry_blocker(context, step, workload, plan)? {
-        return step.block(context.store, plan, Blocked::new(&reason, None));
-    }
-
-    if fault::blocked(context.root, "job_retry_ready", plan.start)? {
-        return Ok(());
+        return step.block(context, plan, Blocked::new(&reason, None));
     }
 
     let candidates = match placement_candidates(context.root, context.store) {
         Ok(candidates) => candidates,
-        Err(error) => return step.block(context.store, plan, error.blocked()),
+        Err(error) => return step.block(context, plan, error.blocked()),
     };
     match context
         .store
-        .start_job(run, instance.id, plan, context.wall, &candidates)
+        .start_job(run, instance.id, plan, &candidates, context.wall)
     {
         Ok(_) => Ok(()),
         Err(error) if error.is_temporary_refusal() => {
-            step.block(context.store, plan, Error::from(error).blocked())
+            step.block(context, plan, Error::from(error).blocked())
         }
         Err(error) => Err(error.into()),
     }

@@ -16,8 +16,8 @@ replicas = 2
 ```
 
 ```sh
-capsid object apply one.toml
-capsid object get postgres main
+capsid object put one.toml
+capsid object inspect postgres main
 ```
 
 If you've used Kubernetes, a kind is a custom resource definition, and the script that reconciles it is an operator.

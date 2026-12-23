@@ -58,6 +58,22 @@ pub(crate) struct Join {
 }
 
 impl Request {
+    pub(crate) fn new(setup: Setup) -> Self {
+        Self {
+            setup,
+            seal: None,
+            join: None,
+            upgrade: false,
+        }
+    }
+
+    pub(crate) fn upgrade(setup: Setup) -> Self {
+        Self {
+            upgrade: true,
+            ..Self::new(setup)
+        }
+    }
+
     pub(crate) fn read(source: impl Read) -> Result<Self> {
         let bytes = Zeroizing::new(read_bounded(source, MAX_REQUEST_BYTES)?);
         serde_json::from_slice(&bytes)
@@ -75,7 +91,7 @@ impl Seal {
     fn keep(&self) -> Result<()> {
         let path = Path::new(SEAL_FILE);
         let key = SealingKey::from_bytes(&self.0)?;
-        if !path.exists() {
+        if !path.try_exists()? {
             return Ok(atomic_write(path, |file| file.write_all(key.expose()))?);
         }
 
@@ -95,8 +111,8 @@ impl Drop for Seal {
 }
 
 // Whether this host's state belongs to a cluster.
-pub(crate) fn joined(role: HostRole) -> bool {
-    membership(role).exists()
+pub(crate) fn joined(role: HostRole) -> Result<bool> {
+    Ok(membership(role).try_exists()?)
 }
 
 // The file that a host has once it joined a cluster, or made one.
@@ -116,8 +132,8 @@ pub(crate) fn seal(request: &Request) -> Result<()> {
 
     match &request.seal {
         Some(seal) => seal.keep(),
-        None if Path::new(SEAL_FILE).exists() => Ok(()),
-        None if request.join.is_some() || joined(HostRole::Controller) => {
+        None if Path::new(SEAL_FILE).try_exists()? => Ok(()),
+        None if request.join.is_some() || joined(HostRole::Controller)? => {
             Err(Error::precondition_failed(format!(
                 "{SEAL_FILE} is missing, and this controller needs the cluster's key"
             )))
@@ -128,7 +144,7 @@ pub(crate) fn seal(request: &Request) -> Result<()> {
 
 // Joins the cluster, unless this host already belongs to one.
 pub(crate) async fn join(role: HostRole, api: Option<SocketAddr>, join: Join) -> Result<()> {
-    if joined(role) {
+    if joined(role)? {
         return Ok(());
     }
 

@@ -1,6 +1,5 @@
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::Context;
-use capsid_core::Category;
 use capsid_error::Result;
 use capsid_host::StateRoot;
 use capsid_model::{NodeId, RequestId, relocation::MoveRequest, volume::Volume};
@@ -19,15 +18,18 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
             node: Some(target),
             force: false,
         };
-        match context.store.move_volume(volume.id, &request, target, None) {
-            Err(error) if matches!(error.category(), Category::Busy | Category::QuotaExceeded) => {}
+        match context
+            .store
+            .move_volume(volume.id, &request, target, context.wall)
+        {
+            Err(error) if error.is_temporary_refusal() => {}
             result => {
                 result?;
             }
         }
     }
 
-    for volume in context.store.advance_volume_moves()? {
+    for volume in context.store.advance_volume_moves(context.wall)? {
         volumes::discard(context.root, volume.id)?;
     }
 

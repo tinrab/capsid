@@ -2,8 +2,16 @@ use std::future;
 
 use capsid_error::{Error, Result};
 use capsid_host::ServiceTask;
+use capsid_model::cluster::WorkerSession;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
+
+// The session that the worker's calls to the leader name.
+pub(crate) fn current_session(
+    session: &watch::Receiver<Option<WorkerSession>>,
+) -> Result<WorkerSession> {
+    (*session.borrow()).ok_or_else(|| Error::busy("the worker has no connection to a controller"))
+}
 
 // One worker-side loop that talks to the leader for as long as a session
 // lasts. A poll waits for its own next turn, and is dropped where it waits
@@ -17,6 +25,7 @@ pub(crate) trait SessionWork<S>: Send + 'static {
 
 pub(crate) struct SessionPoller<S> {
     session: watch::Sender<Option<S>>,
+
     task: ServiceTask<Error>,
 }
 
@@ -37,6 +46,10 @@ impl<S: Copy + PartialEq + Send + Sync + 'static> SessionPoller<S> {
 
     pub(crate) fn subscribe(&self) -> watch::Receiver<Option<S>> {
         self.session.subscribe()
+    }
+
+    pub(crate) fn check(&self) -> Result<()> {
+        Ok(self.task.check()?)
     }
 
     pub(crate) async fn shutdown(self) -> Result<()> {

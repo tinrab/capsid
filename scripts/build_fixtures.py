@@ -2,8 +2,8 @@
 """Build every fixture the acceptance suites read, rebuilding only those whose inputs changed.
 
 Each fixture keeps a stamp beside it with the digest of its inputs: the builder
-script, the guest agent for fixtures that carry one, the fixtures it derives
-from, and pinned references. Run inside nix develop.
+scripts, the guest programs it carries, the fixtures it derives from, and pinned
+tools and references. Run inside nix develop.
 """
 
 import argparse
@@ -15,10 +15,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import build_builder
 import example_models
-from guest_images import build_guest_packages, digest
+from guest_images import REPO, build_guest_packages, digest
 
-REPO = Path(__file__).resolve().parent.parent
 FIXTURES = REPO / "fixtures"
 PYTHON = [sys.executable]
 POSTGRES = "docker.io/library/postgres@sha256:aa90e97ee862e558111d34cfb8b2c4bec768c2b039fb791341686928560263b3"
@@ -38,7 +38,7 @@ def tree_digest(*roots):
     for root in map(Path, roots):
         paths = [root] if root.is_file() else root.rglob("*")
         for path in sorted(p for p in paths if p.is_file()):
-            if "__pycache__" in path.parts:
+            if {"__pycache__", "node_modules"} & set(path.parts):
                 continue
             hasher.update(str(path.relative_to(REPO)).encode() + b"\0")
             hasher.update(digest(path).encode())
@@ -46,7 +46,8 @@ def tree_digest(*roots):
 
 
 def script(name):
-    return digest(REPO / "scripts" / name)
+    """The digests of a builder and of the module that every builder shares."""
+    return [digest(REPO / "scripts" / each) for each in (name, "guest_images.py")]
 
 
 class Fixture:
@@ -87,12 +88,17 @@ def replace(output, build):
 
 
 def fixtures():
-    agent = digest(
-        build_guest_packages(REPO, ["capsid-agent", "capsid-builder"]) / "capsid-agent"
-    )
-    # Cargo rebuilds only when the isolate's sources changed, and the guest
-    # assets follow the binary it produced.
-    isolate = digest(build_guest_packages(REPO, ["capsid-isolate"]) / "capsid-isolate")
+    # Cargo rebuilds only what changed, and the fixtures follow the programs it
+    # produced.
+    binaries = build_guest_packages(["capsid-agent", "capsid-builder"])
+    build_guest_packages(["capsid-isolate"])
+    build_guest_packages(["capsid-workspace"])
+    build_guest_packages(["capsid-workspace"], examples=["workspace-probe"])
+
+    def programs(*names):
+        return {name: digest(binaries / name) for name in names}
+
+    tools = {name: os.environ.get(name) for name in build_builder.TOOLS}
     builder = FIXTURES / "builder/builder.json"
 
     def oci(mode):
@@ -119,6 +125,7 @@ def fixtures():
                 "script": script("build_oci_fixture.py"),
                 "mode": mode,
                 "guest": tree_digest(REPO / "guest"),
+                "busybox": tools["CAPSID_GUEST_BUSYBOX"],
             },
             build,
         )
@@ -153,7 +160,9 @@ def fixtures():
             FIXTURES / name,
             lambda: {
                 "script": script("build_workspace_fixture.py"),
+                "hello": digest(REPO / "guest/hello"),
                 "builder": digest(builder),
+                "programs": programs("capsid-workspace", "examples/workspace-probe"),
                 "flags": list(map(str, flags)),
             },
             lambda staging: run(
@@ -224,8 +233,11 @@ def fixtures():
             FIXTURES / "builder",
             lambda: {
                 "script": script("build_builder.py"),
-                "agent": agent,
-                "isolate": isolate,
+                "programs": programs(
+                    "capsid-agent", "capsid-builder", "capsid-isolate"
+                ),
+                "init": tree_digest(REPO / "guest/init", REPO / "guest/builder-init"),
+                "tools": tools,
             },
             lambda staging: run(
                 [*PYTHON, "scripts/build_builder.py", "--output", staging]
@@ -234,7 +246,11 @@ def fixtures():
         Fixture(
             "hello",
             FIXTURES / "hello",
-            lambda: {"script": script("build_fixture.py"), "builder": digest(builder)},
+            lambda: {
+                "script": script("build_fixture.py"),
+                "hello": digest(REPO / "guest/hello"),
+                "builder": digest(builder),
+            },
             lambda staging: run(
                 [*PYTHON, "scripts/build_fixture.py", "--output", staging]
             ),

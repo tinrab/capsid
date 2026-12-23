@@ -1,12 +1,6 @@
 pub mod transfer;
 
-use std::{
-    collections::HashMap,
-    fs,
-    ops::ControlFlow,
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, fs, ops::ControlFlow, path::PathBuf, time::Duration};
 
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_core::{IgnoreNotFound, files, units::MIB};
@@ -26,58 +20,61 @@ use capsid_protocol::copy;
 use capsid_runtime::{Channel, Drivers, Purpose, gvisor::Writable};
 use serde::{Deserialize, Serialize};
 
-use crate::{Worker, admission::reserved_memory_mib};
+use crate::{Worker, admission::reserved_memory_mib, retention::remove_attempt_files};
 
-const LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
-
-// Whether a job's record is kept after its helper is collected. A released
-// job is deleted; a retained one stays for its owner to read the outcome.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Disposal {
-    Retain,
-
-    Release,
+capsid_core::named_enum! {
+    // Whether a job's record is kept after its helper is collected. A released
+    // job is deleted; a retained one stays for its owner to read the outcome.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    pub enum Disposal {
+        Retain = "retain",
+        Release = "release",
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Phase {
-    Open,
-
-    Closing,
-
-    // The supervisor and its runtime are confirmed gone.
-    Terminated,
-
-    // The attempt directory and jail are removed.
-    Collected,
+capsid_core::named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    enum Phase {
+        Open = "open",
+        Closing = "closing",
+        // The supervisor and its runtime are confirmed gone.
+        Terminated = "terminated",
+        // The attempt directory and jail are removed.
+        Collected = "collected",
+    }
 }
 
 struct Boot {
     id: AttemptId,
+
     request: RequestId,
+
     expires_at: UnixMillis,
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Job {
     schema_version: u32,
-    instance: InstanceId,
+
     source_attempt: AttemptId,
+
     request: RequestId,
+
     config: SupervisorConfig,
+
     phase: Phase,
+
     disposal: Disposal,
+
     error: Option<String>,
 }
 
+capsid_host::versioned!(Job => versions::STATE_RECORD);
+
 impl Job {
     fn belongs_to(&self, attempt: AttemptId) -> bool {
-        self.schema_version == versions::STATE_RECORD
-            && self.config.attempt == attempt
-            && self.instance == self.config.instance
-            && matches!(self.config.purpose, Purpose::Files { .. })
+        self.config.attempt == attempt && matches!(self.config.purpose, Purpose::Files { .. })
     }
 
     fn terminated(&self) -> bool {
@@ -90,7 +87,7 @@ impl Job {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum State {
     Pending,
     Ready {
@@ -104,10 +101,12 @@ pub enum State {
 
 pub struct Controller {
     root: StateRoot,
+
     mode: RuntimeMode,
+
     drivers: Drivers,
+
     jobs: HashMap<AttemptId, Job>,
-    launches: HashMap<AttemptId, Instant>,
 }
 
 impl Controller {
@@ -131,7 +130,7 @@ impl Controller {
             let path = root.management_job(attempt);
             // Metadata is published before any supervisor launch. A crash before
             // publication owns only this empty staging directory.
-            let mut job: Job = if let Some(job) = capsid_host::read_json_optional(&path)? {
+            let mut job: Job = if let Some(job) = capsid_host::read_record_optional(&path)? {
                 job
             } else {
                 for temporary in fs::read_dir(&entry)? {
@@ -152,7 +151,7 @@ impl Controller {
                 continue;
             };
             if !job.belongs_to(attempt) || jobs.len() >= MAX_JOBS {
-                return Err(Error::internal(
+                return Err(Error::corrupt(
                     "invalid management job identity, role, or count",
                 ));
             }
@@ -169,7 +168,6 @@ impl Controller {
             mode,
             drivers,
             jobs,
-            launches: HashMap::new(),
         })
     }
 
@@ -187,7 +185,7 @@ impl Controller {
     pub fn busy(&self, instance: InstanceId) -> bool {
         self.jobs
             .values()
-            .any(|job| job.instance == instance && !job.terminated())
+            .any(|job| job.config.instance == instance && !job.terminated())
     }
 
     pub fn reservations(&self) -> Result<Reservations> {
@@ -227,7 +225,7 @@ impl Controller {
             instance,
             Boot {
                 id: intent.id,
-                request: intent.request,
+                request: intent.request_id,
                 expires_at: intent.expires_at,
             },
             worker,
@@ -249,10 +247,7 @@ impl Controller {
         }
 
         if instance.desired == DesiredState::Absent
-            || !matches!(
-                instance.observed,
-                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-            )
+            || !instance.observed.ended()
             || !worker.instance_terminated(instance)?
         {
             return Err(Error::busy(
@@ -283,7 +278,6 @@ impl Controller {
 
         let job = Job {
             schema_version: versions::STATE_RECORD,
-            instance: instance.id,
             source_attempt: instance.attempt,
             request: boot.request,
             config: SupervisorConfig {
@@ -302,7 +296,7 @@ impl Controller {
                 instance: instance.id,
                 attempt,
                 spec,
-                lifetime_ends: None,
+                lifetime_ends_at: None,
                 mode: self.mode,
                 runtime: self.drivers.runtime(instance.spec.runtime)?,
                 gpus: None,
@@ -360,7 +354,7 @@ impl Controller {
             });
         }
 
-        let snapshot = self.snapshot(id)?;
+        let snapshot = Snapshot::load(&self.root, id)?;
         if job.phase == Phase::Open
             && snapshot
                 .is_some_and(|snapshot| matches!(snapshot.observed, ObservedState::Running { .. }))
@@ -371,18 +365,6 @@ impl Controller {
             });
         }
         Ok(State::Pending)
-    }
-
-    fn snapshot(&self, id: AttemptId) -> Result<Option<Snapshot>> {
-        match capsid_host::read_json_optional::<Snapshot>(&self.root.attempt(id).status())? {
-            Some(snapshot)
-                if snapshot.attempt == id && snapshot.schema_version == versions::STATE_RECORD =>
-            {
-                Ok(Some(snapshot))
-            }
-            Some(_) => Err(Error::internal("invalid file-management snapshot")),
-            None => Ok(None),
-        }
     }
 
     pub fn poll(&mut self, worker: &mut Worker) -> Result<()> {
@@ -402,9 +384,9 @@ impl Controller {
 
     pub fn matches(&self, intent: &Intent) -> bool {
         self.jobs.get(&intent.id).is_some_and(|job| {
-            job.instance == intent.instance
+            job.config.instance == intent.instance
                 && job.source_attempt == intent.source_attempt
-                && job.request == intent.request
+                && job.request == intent.request_id
                 && matches!(
                     job.config.purpose,
                     Purpose::Files { expires_at, .. } if expires_at == intent.expires_at
@@ -418,19 +400,13 @@ impl Controller {
             .remove(&id)
             .ok_or_else(|| Error::internal("management job disappeared"))?;
         let result = self.advance(&mut job, worker);
-        match result {
-            Ok(true) => {
-                self.launches.remove(&id);
-            }
-            result => {
-                self.jobs.insert(id, job);
-                result?;
-            }
+        if !matches!(result, Ok(true)) {
+            self.jobs.insert(id, job);
         }
-        Ok(())
+        result.map(|_| ())
     }
 
-    fn advance(&mut self, job: &mut Job, worker: &mut Worker) -> Result<bool> {
+    fn advance(&self, job: &mut Job, worker: &mut Worker) -> Result<bool> {
         let phase = job.phase;
         let had_error = job.error.is_some();
         if !job.terminated() {
@@ -449,7 +425,7 @@ impl Controller {
         self.collect(job, phase)
     }
 
-    fn watch(&mut self, job: &mut Job, worker: &mut Worker) -> Result<ControlFlow<()>> {
+    fn watch(&self, job: &mut Job, worker: &mut Worker) -> Result<ControlFlow<()>> {
         let id = job.config.attempt;
         let directory = self.root.attempt(id);
         files::private_directory(&directory)?;
@@ -469,7 +445,7 @@ impl Controller {
 
         // A missing snapshot is bootstrap, not proof of no launch. A
         // duplicate supervisor must acquire the same claim and observe stop.
-        match self.snapshot(id)? {
+        match Snapshot::load(&self.root, id)? {
             Some(snapshot) => {
                 self.observe(job, &snapshot)?;
                 Ok(ControlFlow::Continue(()))
@@ -491,8 +467,8 @@ impl Controller {
         }
 
         let boot = capsid_host::boot_id()?;
-        let old_boot = snapshot.host_boot_id != boot;
-        if snapshot.live(&boot)? {
+        let old_boot = snapshot.supervisor.boot != boot;
+        if snapshot.supervisor.is_live(&boot)? {
             return Ok(());
         }
 
@@ -529,25 +505,17 @@ impl Controller {
             }
             ProcessState::Starting => Ok(DiskLease::owner_terminated(
                 &self.root,
-                Disk::Instance(job.instance),
+                Disk::Instance(job.config.instance),
                 job.config.attempt,
             )?),
         }
     }
 
-    fn launch(&mut self, job: &Job, worker: &mut Worker) -> Result<ControlFlow<()>> {
+    fn launch(&self, job: &Job, worker: &mut Worker) -> Result<ControlFlow<()>> {
         let id = job.config.attempt;
-        if self
-            .launches
-            .get(&id)
-            .is_some_and(|last| last.elapsed() < LAUNCH_RETRY_INTERVAL)
-        {
-            return Ok(ControlFlow::Continue(()));
-        }
-
         if !self.root.attempt(id).launch_intent().try_exists()?
             && !worker.hand_over_volume_keys(
-                job.instance,
+                job.config.instance,
                 job.source_attempt,
                 &job.config.spec,
                 id,
@@ -564,7 +532,6 @@ impl Controller {
             return Ok(ControlFlow::Break(()));
         }
 
-        self.launches.insert(id, Instant::now());
         worker.launch_supervisor(id, &job.config.spec)?;
         Ok(ControlFlow::Continue(()))
     }
@@ -579,15 +546,7 @@ impl Controller {
         }
 
         let id = job.config.attempt;
-        let directory = self.root.attempt(id);
-        if directory.try_exists()? {
-            fs::remove_dir_all(&directory)?;
-        }
-
-        let jail = self.root.jail(id);
-        if jail.try_exists()? {
-            fs::remove_dir_all(jail)?;
-        }
+        remove_attempt_files(&self.root, id)?;
 
         if job.phase < Phase::Collected {
             job.phase = Phase::Collected;
@@ -612,19 +571,15 @@ impl Controller {
                 return Err(Error::internal("management garbage identity collision"));
             }
 
-            fs::rename(active, &garbage)?;
-            capsid_host::sync_directory(self.root.management())?;
-            capsid_host::sync_directory(self.root.management_garbage())?;
+            capsid_host::rename_durable(&active, &garbage)?;
         }
 
         if fault::blocked(&self.root, "management_gc_renamed", job.request)? {
             return Ok(false);
         }
 
-        if garbage.try_exists()? {
-            fs::remove_dir_all(garbage)?;
-        }
-
+        fs::remove_dir_all(garbage).ignore_not_found()?;
+        // A discard before this one may have crashed ahead of its syncs.
         capsid_host::sync_directory(self.root.management())?;
         capsid_host::sync_directory(self.root.management_garbage())?;
         Ok(true)
@@ -647,9 +602,9 @@ pub fn recovery_blockers(root: &StateRoot) -> Result<Vec<AttemptId>> {
 
         capsid_host::require_regular_file(&path)?;
 
-        let job: Job = capsid_host::read_json(&path)?;
+        let job: Job = capsid_host::read_record(&path)?;
         if !job.belongs_to(attempt) {
-            return Err(Error::internal("invalid management recovery receipt"));
+            return Err(Error::corrupt("invalid management recovery receipt"));
         }
         if !job.terminated() || job.disposal != Disposal::Release {
             blocked.push(attempt);

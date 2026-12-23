@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 
-use capsid_core::{is_default, len_u64, units::KIB};
+use capsid_core::{is_default, len_u64, named_enum, units::KIB};
 use capsid_protocol::GuestResult;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
-    SECRET_NAME, Validate,
+    SecretName, Validate,
     error::{Error, Result},
+    web_url::{HTTP_OR_HTTPS, web_url},
 };
 
 pub const LOG_CAPACITY: usize = capsid_protocol::LOG_RETENTION_BYTES;
@@ -22,8 +23,6 @@ const MAX_HEADERS: usize = 16;
 
 const MAX_HEADER_NAME_BYTES: usize = 64;
 
-const MAX_URL_BYTES: usize = 2048;
-
 // Where workers send the logs of a project and of those below it, as OTLP over
 // HTTP with JSON.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,26 +33,12 @@ pub struct Sink {
 
     // The names of the project's secrets that hold their values.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub headers: BTreeMap<String, String>,
+    pub headers: BTreeMap<String, SecretName>,
 }
 
 impl Sink {
     pub fn parse(url: &str) -> Result<Url> {
-        Url::parse(url)
-            .ok()
-            .filter(|parsed| {
-                url.len() <= MAX_URL_BYTES
-                    && matches!(parsed.scheme(), "http" | "https")
-                    && parsed.host_str().is_some_and(|host| !host.is_empty())
-                    && parsed.username().is_empty()
-                    && parsed.password().is_none()
-                    && parsed.fragment().is_none()
-            })
-            .ok_or_else(|| {
-                Error::invalid(
-                    "a log sink is a URL such as https://otel.example/v1/logs, without credentials",
-                )
-            })
+        web_url("a log sink", url, HTTP_OR_HTTPS)
     }
 }
 
@@ -74,9 +59,6 @@ impl Validate for Sink {
             )));
         }
 
-        for secret in self.headers.values() {
-            SECRET_NAME.validate(secret)?;
-        }
         Ok(())
     }
 }
@@ -84,7 +66,7 @@ impl Validate for Sink {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct SetSink {
+pub struct SetSinkRequest {
     // Without one, the logs go where a project above sends them, if it does.
     pub sink: Option<Sink>,
 }
@@ -103,14 +85,14 @@ pub struct SinkStatus {
     pub inherited: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum LogStream {
-    #[default]
-    Application,
-
-    Serial,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum LogStream {
+        #[default]
+        Application = "application",
+        Serial = "serial",
+    }
 }
 
 impl LogStream {
@@ -132,6 +114,7 @@ impl LogStream {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct RetainedLog {
     pub start: u64,
 
@@ -179,7 +162,7 @@ impl RetainedLog {
         let count = (length - index).min(capsid_protocol::MAX_LOG_CHUNK);
         GuestResult::Logs {
             offset,
-            next_offset: offset + len_u64(count),
+            next: offset + len_u64(count),
             truncated: requested < self.start,
             bytes: self.bytes[index..index + count].to_vec(),
         }
@@ -204,10 +187,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_a_sink_is_a_plain_url_with_headers_from_secrets() {
+    fn test_a_sink_is_a_plain_url_with_headers_from_secrets() -> Result {
+        let secret = SecretName::create("otel-key")?;
         let sink = |url: &str, header: &str| Sink {
             url: url.into(),
-            headers: [(header.to_owned(), "otel-key".to_owned())].into(),
+            headers: [(header.to_owned(), secret.clone())].into(),
         };
         let url = "https://otel.example/v1/logs";
         assert!(sink(url, "authorization").validate().is_ok());
@@ -226,6 +210,7 @@ mod tests {
         ] {
             assert!(sink(url, header).validate().is_err(), "{url} {header}");
         }
+        Ok(())
     }
 
     #[test]

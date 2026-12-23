@@ -55,6 +55,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
             RunSource::Preparation {
                 preparation: PreparationId::new(),
             },
+            UnixMillis::now(),
         )?;
     }
     let failure = State::Failed {
@@ -173,6 +174,7 @@ fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance> {
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     Ok(store.find_instance(created.id)?)
 }
@@ -226,7 +228,12 @@ fn test_manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart()
         },
         UnixMillis::now(),
     )?;
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert!(store.manually_stopped(&store.find_instance(instance.id)?)?);
     let mut changed = spec()?;
     changed.template.launch.argv = vec!["new".into()];
@@ -235,7 +242,12 @@ fn test_manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart()
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.list_workload_revisions("web")?.len(), 1);
-    store.service_request(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.service_request(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert!(!store.manually_stopped(&store.find_instance(instance.id)?)?);
     Ok(())
 }
@@ -419,7 +431,7 @@ fn test_rollback_reuses_definition_but_allocates_a_new_launch_and_replay_cannot_
     assert_eq!(store.list_workload_revisions("web")?.len(), 2);
     assert!(store.list_workload_images()?.contains(&old.spec.image));
     assert!(matches!(
-        store.request_operation(old.id, RequestId::new(), OperationKind::Start),
+        store.request_operation(old.id, RequestId::new(), OperationKind::Start, UnixMillis::now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
     Ok(())
@@ -456,6 +468,7 @@ fn test_removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create
         RunSource::Preparation {
             preparation: PreparationId::new(),
         },
+        UnixMillis::now(),
     )?;
     let source = store.request_revision_source(revision.id)?;
     let state = AcquisitionState::Acquiring {
@@ -617,7 +630,7 @@ fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requ
     let mut store = testing::store()?;
     for index in 0..MAX_WORKLOADS {
         let mut input = spec()?;
-        input.template.name = format!("service-{index}");
+        input.template.name = valid_name(format!("service-{index}"));
         store.deploy_workload(RequestId::new(), Valid::create(input)?, UnixMillis::now())?;
     }
     let request = RequestId::new();
@@ -662,6 +675,7 @@ fn test_removal_cancels_pending_acquisition_in_the_same_commit_before_reconcilia
         RunSource::Preparation {
             preparation: PreparationId::new(),
         },
+        UnixMillis::now(),
     )?;
     store.remove_workload("web", RequestId::new(), false, UnixMillis::now())?;
     drop(store);
@@ -721,7 +735,7 @@ fn test_a_new_secret_revision_rolls_the_services_that_restart_on_it() -> Result 
         UnixMillis::now(),
     )?;
     let mut quiet = spec()?;
-    quiet.template.name = "quiet".into();
+    quiet.template.name = valid_name("quiet");
     quiet
         .template
         .launch
@@ -786,8 +800,8 @@ fn test_stateful_replicas_own_their_volumes_and_a_redeploy_adopts_them() -> Resu
         ClaimVolumes::Missing { existing } if existing.is_empty()
     ));
 
-    store.create_replica_volumes(workload.id, &revision.spec, 1, node())?;
-    store.create_replica_volumes(workload.id, &revision.spec, 1, node())?;
+    store.create_replica_volumes(workload.id, &revision.spec, 1, node(), UnixMillis::now())?;
+    store.create_replica_volumes(workload.id, &revision.spec, 1, node(), UnixMillis::now())?;
     let volumes = store.list_volumes()?;
     assert_eq!(volumes.len(), 1);
     let volume = &volumes[0];
@@ -798,7 +812,7 @@ fn test_stateful_replicas_own_their_volumes_and_a_redeploy_adopts_them() -> Resu
         ClaimVolumes::Waiting(_)
     ));
 
-    store.observe_volume(volume.id, volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
     let ClaimVolumes::Ready(mounts) = store.replica_volumes(&workload, &revision.spec, 1)? else {
         return Err("the claim's volume is not ready".into());
     };
@@ -806,7 +820,7 @@ fn test_stateful_replicas_own_their_volumes_and_a_redeploy_adopts_them() -> Resu
     assert_eq!(mounts[0].volume, volume.id);
     assert_eq!(mounts[0].target, "/data");
     assert!(matches!(
-        store.remove_volume(volume.id, RequestId::new()),
+        store.remove_volume(volume.id, RequestId::new(), UnixMillis::now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
 
@@ -847,6 +861,7 @@ fn test_a_stateful_workload_refuses_a_volume_name_it_does_not_own() -> Result {
             gid: 0,
         })?,
         node(),
+        UnixMillis::now(),
     )?;
     assert!(matches!(
         store.deploy_workload(
@@ -873,7 +888,7 @@ fn test_a_stateful_workload_refuses_a_volume_name_it_does_not_own() -> Result {
         store.replica_volumes(&workload, &revision.spec, 1)?,
         ClaimVolumes::Waiting(_)
     ));
-    store.remove_volume(foreign.id, RequestId::new())?;
+    store.remove_volume(foreign.id, RequestId::new(), UnixMillis::now())?;
     Ok(())
 }
 
@@ -1012,16 +1027,17 @@ fn test_commits_name_the_workloads_they_concern() -> Result {
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     assert!(commits.take_room());
 
     // Where work may run concerns all of them.
     store.drain_node(
         node(),
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         UnixMillis::now(),
     )?;
     assert_eq!(commits.take_workloads(), Changed::All);
@@ -1034,7 +1050,7 @@ fn test_pages_hold_each_workload_of_a_project_once() -> Result {
     let mut store = testing::store()?;
     for index in 0..COUNT {
         let mut input = spec()?;
-        input.template.name = format!("service-{index}");
+        input.template.name = valid_name(format!("service-{index}"));
         store.deploy_workload(RequestId::new(), Valid::create(input)?, UnixMillis::now())?;
     }
 

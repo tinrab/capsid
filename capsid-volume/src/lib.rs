@@ -8,11 +8,11 @@ pub mod transfer;
 use std::path::Path;
 
 use capsid_error::{Error, Result};
+use rustix::fs;
 
-pub use controller::{Controller, reservation, reservations, reserves_resources};
+pub use controller::{Controller, reservation, reservations};
 pub use fill::{fill, overwrite};
 pub use provision::{filesystem, run_provisioner};
-use rustix::fs;
 
 use crate::conversion::to_u64;
 

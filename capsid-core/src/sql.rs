@@ -1,7 +1,7 @@
 // Implements `ToSql` and `FromSql` for types that a column holds as their
 // `Display` text and reads back through `FromStr`, such as `named_enum!` and
-// `string_newtype!` types. It needs `capsid-core/sql`; a crate whose SQL is
-// optional puts `#[cfg(feature = "sql")]` on the invocation.
+// `string_newtype!` types; it is empty without the `sql` feature.
+#[cfg(feature = "sql")]
 #[macro_export]
 macro_rules! sql_text {
     ($($name:ty),+ $(,)?) => {$(
@@ -23,6 +23,12 @@ macro_rules! sql_text {
             }
         }
     )+};
+}
+
+#[cfg(not(feature = "sql"))]
+#[macro_export]
+macro_rules! sql_text {
+    ($($name:ty),+ $(,)?) => {};
 }
 
 #[cfg(all(test, feature = "sql"))]

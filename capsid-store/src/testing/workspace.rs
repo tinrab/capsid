@@ -1,8 +1,9 @@
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{testing::Result, units::KIB};
 use capsid_host::StateRoot;
 use capsid_model::{
     Instance, RequestId, Valid, VolumeMount,
+    time::UnixMillis,
     volume::{self, Filesystem},
     workspace::{
         self, Access, AttachRequest, Attachment, CreateRequest, MountState, Quota, Workspace,
@@ -16,9 +17,13 @@ use crate::{
 
 pub struct Fixture {
     pub root: tempfile::TempDir,
+
     pub store: ControllerStore,
+
     pub storage: Instance,
+
     pub client: Instance,
+
     pub workspace: Workspace,
 }
 
@@ -39,8 +44,9 @@ impl Fixture {
                 filesystem: Filesystem::Ext4Quota,
             })?,
             node(),
+            UnixMillis::now(),
         )?;
-        store.observe_volume(volume.id, volume::State::Ready)?;
+        store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
         let mut storage = spec("storage");
         storage.mounts.push(VolumeMount {
             volume: volume.id,
@@ -53,16 +59,19 @@ impl Fixture {
         let client = store
             .create_instance(new_instance(RequestId::new(), spec("parent")))?
             .instance;
-        let workspace = store.create_workspace(CreateRequest {
-            request_id: RequestId::new(),
-            name: valid_name("shared"),
-            storage: storage.id.to_string(),
-            quota: Quota {
-                bytes: 64 * 1024,
-                inodes: 32,
-            },
-        })?;
-        store.observe_workspace_ready(workspace.id, storage.attempt)?;
+        let workspace = store.create_workspace(
+            Valid::create(CreateRequest {
+                request_id: RequestId::new(),
+                name: valid_name("shared"),
+                storage: storage.id.to_string(),
+                quota: Quota {
+                    bytes: 64 * KIB,
+                    inodes: 32,
+                },
+            })?,
+            UnixMillis::now(),
+        )?;
+        store.observe_workspace_ready(workspace.id, storage.attempt, UnixMillis::now())?;
         Ok(Self {
             root,
             store,
@@ -83,9 +92,11 @@ impl Fixture {
     }
 
     pub fn mount(&mut self) -> Result<Attachment> {
-        let value = self
-            .store
-            .attach_workspace("shared", self.input(Access::ReadWrite)?)?;
+        let value = self.store.attach_workspace(
+            "shared",
+            Valid::create(self.input(Access::ReadWrite)?)?,
+            UnixMillis::now(),
+        )?;
         let storage = self.storage.attempt;
         assert!(
             self.store

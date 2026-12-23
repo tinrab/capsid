@@ -1,7 +1,7 @@
 use std::num::NonZeroU64;
 
 use capsid_core::testing::Result;
-use uuid::Uuid;
+use capsid_model::SecretId;
 
 use super::*;
 
@@ -10,8 +10,8 @@ pub(crate) fn limits() -> Limits {
         concurrent: 4,
         requests: 100,
         bytes: 1_048_576,
-        lifetime_seconds: 300,
-        idle_seconds: 30,
+        lifetime_ms: 300_000,
+        idle_ms: 30_000,
     }
 }
 
@@ -112,11 +112,11 @@ fn test_limits_reject_unbounded_and_inconsistent_allowances() {
             ..valid.clone()
         },
         Limits {
-            lifetime_seconds: 0,
+            lifetime_ms: 0,
             ..valid.clone()
         },
         Limits {
-            idle_seconds: 301,
+            idle_ms: 301_000,
             ..valid
         },
     ] {
@@ -131,7 +131,7 @@ fn test_broker_routes_reject_path_aliases_and_header_injection() -> Result {
         methods: vec!["POST".into()],
         paths: vec!["/v1/messages".into()],
         secret: SecretReference {
-            id: Uuid::new_v4(),
+            id: SecretId::new(),
             revision: NonZeroU64::MIN,
         },
         credential_header: "authorization".into(),

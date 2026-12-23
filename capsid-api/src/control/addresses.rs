@@ -4,13 +4,13 @@ use capsid_error::Result;
 use capsid_model::{
     Name, Valid,
     drain::Inspection as Drain,
-    edge::addresses::{AddressInspection, PutAddress, SharedAddress},
+    edge::addresses::{AddressInspection, PutAddressRequest, SharedAddress},
 };
 
 pub(crate) struct Put {
     pub name: Name,
 
-    pub wanted: PutAddress,
+    pub wanted: PutAddressRequest,
 }
 
 impl Request for Put {
@@ -21,18 +21,6 @@ impl Request for Put {
         Ok(context
             .store
             .put_address(context.keyring, &self.name, wanted, context.wall)?)
-    }
-}
-
-pub(crate) struct Remove {
-    pub target: String,
-}
-
-impl Request for Remove {
-    type Reply = SharedAddress;
-
-    fn run(self, context: Context<'_>) -> Result<SharedAddress> {
-        Ok(context.store.remove_address(&self.target)?)
     }
 }
 
@@ -48,18 +36,30 @@ impl Request for List {
     }
 }
 
-pub(crate) struct Inspect {
-    pub target: String,
+pub(crate) struct Get {
+    pub name: String,
 }
 
-impl Request for Inspect {
+impl Request for Get {
     type Reply = AddressInspection;
 
     fn run(self, context: Context<'_>) -> Result<AddressInspection> {
-        let address = context.store.find_address(&self.target)?;
+        let address = context.store.find_address(&self.name)?;
         Ok(Reported::load(context.root, context.store)?
             .addresses(context.store)?
             .inspect(&address))
+    }
+}
+
+pub(crate) struct Remove {
+    pub name: String,
+}
+
+impl Request for Remove {
+    type Reply = SharedAddress;
+
+    fn run(self, context: Context<'_>) -> Result<SharedAddress> {
+        Ok(context.store.remove_address(&self.name)?)
     }
 }
 

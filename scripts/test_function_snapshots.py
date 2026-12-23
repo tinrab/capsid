@@ -9,17 +9,15 @@ no copy of the token that its memory and disk had.
 """
 
 import json
-import os
-import subprocess
-import sys
 
 from acceptance_arguments import suite_parser
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
-
-sys.path.insert(0, str(REPO / "sdk/python"))
-
-from capsid.options import DEFAULT_IMAGE  # noqa: E402
+from guest_images import holds_text
+from host_gpus import add_driver_argument, driver_arguments, nvidia_driver, usable_gpus
+from host_prerequisites import runtime
+from node_observer import NodeObserver
+from sdk_project import SdkProject
 
 APP = """
 import os
@@ -122,71 +120,42 @@ if __name__ == "__main__":
 """
 
 
-def holds(directory, needle):
-    """Whether a sealed file under `directory` has `needle` in it.
-
-    The opened copy that a snapshot's clones share is plain on purpose.
-    """
-    for path in sorted(directory.rglob("*")):
-        if not path.is_file() or path.is_symlink() or "opened" in path.parts:
-            continue
-        with path.open("rb") as file:
-            tail = b""
-            while chunk := file.read(1 << 24):
-                if needle in tail + chunk:
-                    return True
-                tail = chunk[-len(needle) :]
-    return False
-
-
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--image", default=DEFAULT_IMAGE)
-    parser.add_argument("--runtime", default="firecracker")
-    parser.add_argument("--gpu", help="also a class that has memory on a GPU")
-    parser.add_argument(
-        "--accept-gpu-driver", help="a version that this runsc does not know"
+    parser = suite_parser(
+        __doc__, "capsid", "assets", "image", "runtime", "docker-socket"
     )
+    parser.add_argument("--gpu", help="also a class that has memory on a GPU")
+    add_driver_argument(parser)
     args = parser.parse_args()
-    with suite(args, "csn", image=args.image, runtime=args.runtime) as report:
-        root, output = report.root, report.directory
+
+    def missing():
+        if args.gpu and nvidia_driver() is None:
+            return "this host has no NVIDIA GPU"
+        return runtime(args.runtime, args.docker_socket)
+
+    with suite(
+        args, requires=missing, image=args.image, runtime=args.runtime
+    ) as report:
         session = CliSession(
-            args.capsid.resolve(),
-            root,
-            output,
-            args.assets.resolve(),
-            daemon_args=(
-                ["--gpu-headroom", "0", "--accept-gpu-driver", args.accept_gpu_driver]
-                if args.accept_gpu_driver
-                else []
-            ),
+            args.capsid,
+            report.state(),
+            report.directory,
+            args.assets,
+            daemon_args=("--gpu-headroom", "0", *driver_arguments(args)),
         )
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
         session.start()
+        if args.gpu:
+            usable_gpus(session, args.runtime)
         session.command("pull", args.image, timeout=900)
-        project = root / "project"
-        project.mkdir()
+        project = SdkProject(report, session, args.image, {})
 
         def deploy(version):
-            (project / "app.py").write_text(
-                APP.format(version=version, runtime=args.runtime, gpu=repr(args.gpu))
-            )
-            result = subprocess.run(
-                [sys.executable, "app.py"],
-                cwd=project,
-                env={
-                    **os.environ,
-                    "CAPSID": str(session.capsid),
-                    "PYTHONPATH": str(REPO / "sdk/python"),
-                    "TEST_CAPSID_SOCKET": str(session.socket_path),
-                    "TEST_IMAGE": args.image,
-                },
-                capture_output=True,
-                text=True,
-                timeout=600,
-                check=False,
-            )
-            assert result.returncode == 0, result.stderr[-4000:]
+            app = APP.format(version=version, runtime=args.runtime, gpu=repr(args.gpu))
+            project.write("app.py", app)
+            project.run("app.py")
 
         def send(function, *arguments):
             return session.command(
@@ -194,27 +163,25 @@ def main():
             ).strip()
 
         def result(call, expected=0):
-            answer = session.execute(
-                "function", "result", call, timeout=180, expected=expected
-            )
+            answer = session.execute("function", "result", call, expected=expected)
             return json.loads(answer.stdout) if expected == 0 else answer.stderr
 
         def uses():
             """How each attempt used snapshots."""
             return [
                 json.loads(path.read_bytes()).get("snapshot") or {}
-                for path in (root / "attempts").glob("*/startup.json")
+                for path in (session.root / "attempts").glob("*/startup.json")
             ]
 
         deploy("a")
         first = result(send("snap-model", 0))
         kinds = [use.get("kind") for use in uses()]
         assert "captured" in kinds, uses()
-        report.check("the_first_sandbox_is_saved_after_its_setup")
+        report.check("the first sandbox is saved after its setup")
 
         calls = [send("snap-model", 20) for _ in range(3)]
         copies = [result(call) for call in calls]
-        (output / "function.log").write_text(
+        (report.directory / "function.log").write_text(
             session.command("logs", "function/snap-model")
             + session.command("function", "inspect", "snap-model")
             + session.command("events", "--kind", "instance")
@@ -223,27 +190,31 @@ def main():
         assert len(fresh) >= 2, copies
         assert {copy["token"] for copy in copies} == {first["token"]}, copies
         assert {copy["file"] for copy in copies} == {first["token"]}, copies
-        report.check("later_sandboxes_start_from_it_with_its_memory_and_files")
+        report.check("later sandboxes start from it with its memory and files")
 
         if args.runtime == "firecracker":
-            token = first["token"].encode()
-            assert any((root / "snapshots").iterdir()), "no snapshot is stored"
-            assert not holds(root / "snapshots", token), "a snapshot holds the token"
-            report.check("a_snapshot_after_a_setup_holds_no_copy_of_what_it_read")
-            opened = list((root / "snapshots").glob("*/opened/memory"))
-            assert len(opened) == 1, opened
-            report.check("the_copies_share_one_opened_copy_of_the_snapshot")
+            snapshots = session.root / "snapshots"
+            assert any(snapshots.iterdir()), "no snapshot is stored"
+            # The opened copy that a snapshot's clones share is plain on purpose.
+            report.check(
+                "a snapshot after a setup holds no copy of what it read",
+                not holds_text(snapshots, first["token"], except_in="opened"),
+            )
+            opened = list(snapshots.glob("*/opened/memory"))
+            report.check(
+                "the copies share one opened copy of the snapshot", len(opened) == 1
+            )
 
         everyone = [first, *copies]
         assert all(one["instance"] == one["asked"] for one in everyone), everyone
         for name in ("random", "bytes"):
             assert len({one[name] for one in everyone}) == len(everyone), everyone
-        report.check("a_copy_has_its_own_identity_and_random_numbers")
+        report.check("a copy has its own identity and random numbers")
 
         deploy("b")
         second = result(send("snap-model", 0))
         assert second["token"].startswith("b"), second
-        report.check("a_new_revision_has_its_own_snapshot")
+        report.check("a new revision has its own snapshot")
 
         assert result(send("snap-fragile"))
         session.wait(
@@ -251,8 +222,10 @@ def main():
             120,
         )
         result(send("snap-fragile"), expected=FAILURE)
-        assert result(send("snap-fragile"))
-        report.check("a_snapshot_whose_copy_failed_is_not_used_again")
+        report.check(
+            "a snapshot whose copy failed is not used again",
+            result(send("snap-fragile")),
+        )
 
         if args.gpu:
             source = result(send("snap-ongpu"))
@@ -265,15 +238,11 @@ def main():
             )
             copy = result(send("snap-ongpu"))
             assert copy["right"] and copy["instance"] != source["instance"], copy
-            (output / "gpu.log").write_text(
+            (report.directory / "gpu.log").write_text(
                 session.command("logs", "function/snap-ongpu") + json.dumps(uses())
             )
             assert copy["token"] == source["token"], (source, copy)
-            report.check("a_copy_has_what_was_on_the_gpu")
-
-        for function in session.json("function", "ls"):
-            session.command("function", "rm", function["name"])
-        session.wait(lambda: not session.json("ps"), 120)
+            report.check("a copy has what was on the GPU")
         report.succeed()
 
 

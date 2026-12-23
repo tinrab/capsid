@@ -18,7 +18,7 @@ use crate::{
     controller::{
         metering,
         projects::{
-            path_to, terms_for,
+            path_to, terms, terms_for,
             usage::{count, usage_except},
         },
     },
@@ -28,12 +28,12 @@ use crate::{
 // The percentage at which a budget is used up.
 const FULL: u128 = 100;
 
-const CHILD: &str = "
+const IS_CHILD: &str = "
     SELECT EXISTS(SELECT 1 FROM workload_launches l
         JOIN guest_children g ON g.workload = l.workload
         WHERE l.request = ?1)";
 
-const CHILD_INSTANCE: &str = "
+const IS_CHILD_INSTANCE: &str = "
     SELECT EXISTS(SELECT 1 FROM instances i
         JOIN workload_launches l ON l.request = i.creation_request
         JOIN guest_children g ON g.workload = l.workload
@@ -41,20 +41,21 @@ const CHILD_INSTANCE: &str = "
 
 fn compute(resources: &Resources, children: Option<&ChildBudget>) -> Usage {
     let (vcpus, memory_mib) = children.map_or((0, 0), |budget| (budget.vcpus, budget.memory_mib));
-    Usage {
-        vcpus: u64::from(resources.vcpus) + u64::from(vcpus),
-        memory_mib: u64::from(resources.memory_mib) + u64::from(memory_mib),
-        gpus: u64::from(resources.gpu_count()),
-        ..Usage::default()
-    }
+    Usage::from([
+        (Limit::Vcpus, u64::from(resources.vcpus) + u64::from(vcpus)),
+        (
+            Limit::MemoryMib,
+            u64::from(resources.memory_mib) + u64::from(memory_mib),
+        ),
+        (Limit::Gpus, u64::from(resources.gpu_count())),
+    ])
 }
 
 fn created(resources: &Resources, children: Option<&ChildBudget>) -> Usage {
-    Usage {
-        instances: 1,
-        disk_mib: u64::from(resources.writable_mib),
-        ..compute(resources, children)
-    }
+    let mut usage = compute(resources, children);
+    usage.set(Limit::Instances, 1);
+    usage.set(Limit::DiskMib, u64::from(resources.writable_mib));
+    usage
 }
 
 // The compute an instance holds while it runs, including its children's budget.
@@ -81,51 +82,51 @@ pub(crate) fn replicas(launch: &Launch, count: u16) -> Usage {
 // A checkpoint before its capture finishes: at most the guest's memory, its
 // writable disk, and copies of `volumes`.
 pub(crate) fn capture_estimate(spec: &InstanceSpec, volumes: &[volume::Spec]) -> Usage {
-    Usage {
-        snapshot_mib: volumes.iter().fold(
-            u64::from(spec.resources.memory_mib) + u64::from(spec.resources.writable_mib),
-            |total, volume| total.saturating_add(volume.size_mib),
-        ),
-        ..Usage::default()
-    }
+    let guest = u64::from(spec.resources.memory_mib) + u64::from(spec.resources.writable_mib);
+    let snapshot_mib = volumes
+        .iter()
+        .fold(guest, |total, volume| total.saturating_add(volume.size_mib));
+    Usage::from([(Limit::SnapshotMib, snapshot_mib)])
 }
 
 // A save before its capture finishes, with the copy on a second worker.
 pub(crate) fn save_estimate(spec: &InstanceSpec, volumes: &[volume::Spec]) -> Usage {
     let mut usage = capture_estimate(spec, volumes);
-    usage.snapshot_mib = usage.snapshot_mib.saturating_mul(2);
+    usage.raise(Limit::SnapshotMib, usage.get(Limit::SnapshotMib));
     usage
 }
 
 // Copies on a second worker of the checkpoint that a sandbox sleeps in and of
 // its volumes.
 pub(crate) fn standby(record: &Checkpoint, volumes: &[Volume]) -> Usage {
-    Usage {
-        snapshot_mib: record
-            .manifest
-            .as_ref()
-            .map_or(0, |manifest| manifest.size_bytes().div_ceil(MIB)),
-        disk_mib: volumes.iter().map(|volume| volume.spec.size_mib).sum(),
-        ..Usage::default()
-    }
+    let snapshot_mib = record
+        .manifest
+        .as_ref()
+        .map_or(0, |manifest| manifest.size_bytes().div_ceil(MIB));
+    let disk_mib = volumes.iter().map(|volume| volume.spec.size_mib).sum();
+    Usage::from([
+        (Limit::SnapshotMib, snapshot_mib),
+        (Limit::DiskMib, disk_mib),
+    ])
 }
 
 // What an instance still holds once it stopped: a container keeps its GPUs until
 // it is removed.
 pub(crate) fn kept(spec: &InstanceSpec) -> Usage {
-    Usage {
-        gpus: match spec.runtime {
-            Runtime::Docker => u64::from(spec.resources.gpu_count()),
-            Runtime::Firecracker | Runtime::Gvisor | Runtime::Host => 0,
-        },
-        ..Usage::default()
-    }
+    let gpus = match spec.runtime {
+        Runtime::Docker => u64::from(spec.resources.gpu_count()),
+        Runtime::Firecracker | Runtime::Gvisor | Runtime::Host => 0,
+    };
+    Usage::from([(Limit::Gpus, gpus)])
 }
 
 // What a stopped instance takes when it starts.
 pub(crate) fn started(spec: &InstanceSpec) -> Usage {
     let mut usage = running(spec);
-    usage.gpus -= kept(spec).gpus;
+    usage.set(
+        Limit::Gpus,
+        usage.get(Limit::Gpus) - kept(spec).get(Limit::Gpus),
+    );
     usage
 }
 
@@ -137,11 +138,11 @@ pub(crate) fn counts_running(instance: &Instance) -> bool {
 // A guest's children draw from their parent's budget, which was charged when
 // the parent started.
 pub(crate) fn is_child(connection: &Connection, launch: RequestId) -> Result<bool> {
-    records::exists(connection, CHILD, [launch])
+    records::exists(connection, IS_CHILD, [launch])
 }
 
 pub(crate) fn is_child_instance(connection: &Connection, instance: InstanceId) -> Result<bool> {
-    records::exists(connection, CHILD_INSTANCE, [instance])
+    records::exists(connection, IS_CHILD_INSTANCE, [instance])
 }
 
 // A budget that is used up.
@@ -345,6 +346,47 @@ pub(crate) fn admit_record(
         }
     }
     admit_cluster_record(connection, limit)
+}
+
+// Admits one more record of a kind whose limit is the same in every project
+// and not in the quota, such as a hook. `query` counts the project's.
+pub(crate) fn admit_counted(
+    connection: &Connection,
+    home: Option<ProjectId>,
+    project: ProjectId,
+    query: &str,
+    maximum: u64,
+    kind: &str,
+) -> Result<()> {
+    check_open(&path_to(connection, project)?, false, home)?;
+    records::ensure_capacity(connection, query, [project], maximum, || {
+        StoreError::quota_exceeded(format!("a project has at most {maximum} {kind}"))
+    })
+}
+
+// The sum of `bytes` over the projects in `scope`, in MiB.
+pub(crate) fn stored_mib(connection: &Connection, bytes: &str, scope: Scope) -> Result<u64> {
+    let bytes: Option<u64> = records::value(connection, bytes, [scope.glob()])?;
+    Ok(bytes.unwrap_or_default().div_ceil(MIB))
+}
+
+// Whether the project, or a level above it with everything below that, stores
+// as much as the level's `limit` allows, by `stored`.
+pub(crate) fn storage_full(
+    connection: &Connection,
+    project: ProjectId,
+    limit: Limit,
+    stored: fn(&Connection, Scope) -> Result<u64>,
+) -> Result<bool> {
+    let terms = terms(connection, project)?;
+    for (level, at) in terms.levels.iter().enumerate() {
+        if let Some(bound) = terms.level_limit(level, limit)
+            && stored(connection, Scope::Subtree(at.project))? >= bound.value
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn admit_cluster_record(connection: &Connection, limit: Limit) -> Result<()> {

@@ -16,7 +16,6 @@ include.workspace = true
 fault-injection = ["capsid-fault/fault-injection"]
 
 [dependencies]
-capsid-core.workspace = true
 capsid-announce.workspace = true
 capsid-artifact.workspace = true
 capsid-attachment.workspace = true
@@ -28,11 +27,10 @@ capsid-client.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-cluster-registry.workspace = true
 capsid-controller.workspace = true
+capsid-core.workspace = true
 capsid-database.workspace = true
 capsid-dataset.workspace = true
 capsid-durable-storage.workspace = true
-capsid-ledger-storage.workspace = true
-capsid-segment-log.workspace = true
 capsid-edge.workspace = true
 capsid-egress.workspace = true
 capsid-egress-authority.workspace = true
@@ -42,6 +40,7 @@ capsid-file.workspace = true
 capsid-guest-gateway.workspace = true
 capsid-host.workspace = true
 capsid-identity = { workspace = true, features = ["sql"] }
+capsid-ledger-storage.workspace = true
 capsid-membership.workspace = true
 capsid-model.workspace = true
 capsid-network.workspace = true
@@ -49,10 +48,12 @@ capsid-p2p.workspace = true
 capsid-placement.workspace = true
 capsid-protocol.workspace = true
 capsid-proxy.workspace = true
+capsid-quorum.workspace = true
 capsid-raft.workspace = true
 capsid-recovery.workspace = true
 capsid-relocation.workspace = true
 capsid-runtime.workspace = true
+capsid-segment-log.workspace = true
 capsid-store.workspace = true
 capsid-supervisor.workspace = true
 capsid-task.workspace = true
@@ -89,7 +90,9 @@ zeroize.workspace = true
 [dev-dependencies]
 capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-attachment = { workspace = true, features = ["testing"] }
+capsid-cluster-registry = { workspace = true, features = ["testing"] }
 capsid-host = { workspace = true, features = ["testing"] }
+capsid-ledger-storage = { workspace = true, features = ["testing"] }
 capsid-membership = { workspace = true, features = ["testing"] }
 capsid-publication.workspace = true
 capsid-runtime = { workspace = true, features = ["testing"] }

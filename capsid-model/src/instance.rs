@@ -10,41 +10,34 @@ use crate::{
     relocation::VolumeMove, restart::Control, standby::Saves, time::UnixMillis, workload::Handover,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum DesiredState {
-    Running,
-
-    Stopped,
-
-    Absent,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum DesiredState {
+        Running = "running",
+        Stopped = "stopped",
+        Absent = "absent",
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum StartupStage {
-    Admission,
-
-    Preparation,
-
-    Boot,
-
-    Workspaces,
-
-    Credentials,
-
-    Init,
-
-    Sidecars,
-
-    Application,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum StartupStage {
+        Admission = "admission",
+        Preparation = "preparation",
+        Boot = "boot",
+        Workspaces = "workspaces",
+        Credentials = "credentials",
+        Init = "init",
+        Sidecars = "sidecars",
+        Application = "application",
+    }
 }
 
-impl fmt::Display for StartupStage {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
+impl StartupStage {
+    pub fn describe(self) -> &'static str {
+        match self {
             Self::Admission => "resource admission",
             Self::Preparation => "disk preparation",
             Self::Boot => "guest boot",
@@ -53,10 +46,11 @@ impl fmt::Display for StartupStage {
             Self::Init => "init steps",
             Self::Sidecars => "sidecar readiness",
             Self::Application => "application launch",
-        })
+        }
     }
 }
 
+// no-slop-allow: require-named-enum -- it is an error, whose text is a sentence and not its name
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
@@ -110,7 +104,7 @@ pub enum PendingReason {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ObservedState {
     Pending {
         stage: StartupStage,
@@ -154,7 +148,7 @@ pub enum ObservedState {
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-    pub enum ObservedKind {
+    pub enum ObservedStateKind {
         Pending = "pending",
         Running = "running",
         Stopped = "stopped",
@@ -166,15 +160,15 @@ named_enum! {
 }
 
 impl ObservedState {
-    pub fn kind(&self) -> ObservedKind {
+    pub fn kind(&self) -> ObservedStateKind {
         match self {
-            Self::Pending { .. } => ObservedKind::Pending,
-            Self::Running { .. } => ObservedKind::Running,
-            Self::Stopped { .. } => ObservedKind::Stopped,
-            Self::Failed { .. } => ObservedKind::Failed,
-            Self::Unknown { .. } => ObservedKind::Unknown,
-            Self::Deleting => ObservedKind::Deleting,
-            Self::Removed => ObservedKind::Removed,
+            Self::Pending { .. } => ObservedStateKind::Pending,
+            Self::Running { .. } => ObservedStateKind::Running,
+            Self::Stopped { .. } => ObservedStateKind::Stopped,
+            Self::Failed { .. } => ObservedStateKind::Failed,
+            Self::Unknown { .. } => ObservedStateKind::Unknown,
+            Self::Deleting => ObservedStateKind::Deleting,
+            Self::Removed => ObservedStateKind::Removed,
         }
     }
 }
@@ -183,7 +177,7 @@ impl fmt::Display for ObservedState {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Pending { stage, reason } => {
-                write!(formatter, "waiting for {stage}")?;
+                write!(formatter, "waiting for {}", stage.describe())?;
                 if let Some(reason) = reason {
                     write!(formatter, ": {reason}")?;
                 }
@@ -234,7 +228,9 @@ impl fmt::Display for ObservedState {
             Self::Stopped { outcome: None } => {
                 formatter.write_str("application stopped; exit status is unknown")
             }
-            Self::Failed { stage, reason, .. } => write!(formatter, "{stage} failed: {reason}"),
+            Self::Failed { stage, reason, .. } => {
+                write!(formatter, "{} failed: {reason}", stage.describe())
+            }
             Self::Unknown { reason } => write!(formatter, "execution outcome is unknown: {reason}"),
             Self::Deleting => formatter.write_str("removal is waiting for resource cleanup"),
             Self::Removed => formatter.write_str("resources removed"),
@@ -299,6 +295,7 @@ pub struct SleepCopy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Instance {
     // Who asked for it; `None` for what the controller creates on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -381,7 +378,7 @@ pub struct Instance {
     // When the current run's lifetime ends: set as an attempt is asked to
     // start, and kept through a sleep and its wake.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifetime_ends: Option<UnixMillis>,
+    pub lifetime_ends_at: Option<UnixMillis>,
 
     // A stop that waits until the current attempt answers it, or its deadline
     // passes.
@@ -395,6 +392,7 @@ pub struct Instance {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Attempt {
     pub id: AttemptId,
 
@@ -405,6 +403,7 @@ pub struct Attempt {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Completion {
     pub attempt: Attempt,
 
@@ -414,6 +413,15 @@ pub struct Completion {
 }
 
 impl ObservedState {
+    pub fn stopped(&self) -> bool {
+        matches!(self, Self::Stopped { .. })
+    }
+
+    // Stopped or failed: nothing of the attempt runs, and its records remain.
+    pub fn ended(&self) -> bool {
+        matches!(self, Self::Stopped { .. } | Self::Failed { .. })
+    }
+
     pub fn serves_traffic(&self, probed: bool) -> bool {
         match self {
             Self::Running {
@@ -448,6 +456,11 @@ impl Instance {
         self.sleep.is_some() || self.spec.sleep_after_ms.is_some() && starting
     }
 
+    pub fn is_running(&self) -> bool {
+        self.desired == DesiredState::Running
+            && matches!(self.observed, ObservedState::Running { .. })
+    }
+
     pub fn serves_traffic(&self) -> bool {
         self.desired == DesiredState::Running && self.observed_ready()
     }
@@ -467,12 +480,7 @@ impl Instance {
             return false;
         }
 
-        if matches!(self.observed, ObservedState::Stopped { .. })
-            && !matches!(
-                observed,
-                ObservedState::Stopped { .. } | ObservedState::Removed
-            )
-        {
+        if self.observed.stopped() && !observed.stopped() && *observed != ObservedState::Removed {
             return false;
         }
 
@@ -498,13 +506,12 @@ impl Instance {
             _ => {}
         }
 
-        if matches!(
-            self.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        ) && matches!(
-            observed,
-            ObservedState::Pending { .. } | ObservedState::Running { .. }
-        ) {
+        if self.observed.ended()
+            && matches!(
+                observed,
+                ObservedState::Pending { .. } | ObservedState::Running { .. }
+            )
+        {
             return false;
         }
 

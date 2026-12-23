@@ -11,6 +11,7 @@ use capsid_model::{
         CreateRequest, Inspection, Project, RemoveRequest, Skipped, Transition, UpdateRequest,
     },
 };
+use capsid_protocol::reason;
 use capsid_store::Scope;
 
 use crate::{
@@ -40,28 +41,15 @@ pub(crate) fn require_parent(
     )
 }
 
-fn writes_parent(
+fn holds_on_parent(
     context: &Context<'_>,
     caller: &Caller,
+    action: Action,
     parent: Option<ProjectId>,
 ) -> Result<bool> {
     caller.holds(
         context.store,
-        WRITE,
-        &Object::scope(parent),
-        parent,
-        context.wall,
-    )
-}
-
-fn acts_on_parent(
-    context: &Context<'_>,
-    caller: &Caller,
-    parent: Option<ProjectId>,
-) -> Result<bool> {
-    caller.holds(
-        context.store,
-        ACT,
+        action,
         &Object::scope(parent),
         parent,
         context.wall,
@@ -97,8 +85,8 @@ pub(crate) fn changed(context: &Context<'_>, caller: &Caller, target: &str) -> R
 fn removed(context: &Context<'_>, caller: &Caller, target: &str) -> Result<Project> {
     let (project, parent) = visible(context, caller, target)?;
     let own = Some(project.id);
-    if writes_parent(context, caller, parent)?
-        || acts_on_parent(context, caller, parent)?
+    if holds_on_parent(context, caller, WRITE, parent)?
+        || holds_on_parent(context, caller, ACT, parent)?
             && caller.holds(context.store, WRITE, &Object::scope(own), own, context.wall)?
     {
         return Ok(project);
@@ -147,6 +135,54 @@ pub(crate) fn hidden(target: &str) -> Error {
 fn readable(context: &Context<'_>, caller: &Caller, project: &Project) -> Result<bool> {
     let object = Object::project(project.id);
     caller.holds(context.store, READ, &object, Some(project.id), context.wall)
+}
+
+pub(crate) struct Create {
+    pub caller: Caller,
+
+    pub request: CreateRequest,
+}
+
+impl Request for Create {
+    type Reply = Project;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<Project> {
+        let parent = match self.request.path.rsplit_once('/') {
+            Some((parent, _)) => Some(context.store.find_project(parent)?.id),
+            None => None,
+        };
+        if holds_on_parent(&context, &self.caller, WRITE, parent)? {
+            return Ok(context.store.create_project_by(
+                &self.request,
+                context.wall,
+                &self.caller.principal,
+                None,
+            )?);
+        }
+
+        // With `project.act`, the creator administers what it creates, under
+        // its parent's terms.
+        let subject = match &self.caller.subject {
+            Some(subject) if holds_on_parent(&context, &self.caller, ACT, parent)? => subject,
+            _ => return Err(self.caller.denied(WRITE, &Object::scope(parent))),
+        };
+        if self.request.profile.is_some() {
+            return Err(Error::denied(
+                "a project created with project.act takes its parent's terms; leave out the profile",
+            ));
+        }
+
+        Ok(context.store.create_project_by(
+            &self.request,
+            context.wall,
+            &self.caller.principal,
+            Some(subject),
+        )?)
+    }
 }
 
 pub(crate) struct List {
@@ -220,54 +256,6 @@ impl Request for Restrict {
     }
 }
 
-pub(crate) struct Create {
-    pub caller: Caller,
-
-    pub request: CreateRequest,
-}
-
-impl Request for Create {
-    type Reply = Project;
-
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
-    }
-
-    fn run(self, context: Context<'_>) -> Result<Project> {
-        let parent = match self.request.path.rsplit_once('/') {
-            Some((parent, _)) => Some(context.store.find_project(parent)?.id),
-            None => None,
-        };
-        if writes_parent(&context, &self.caller, parent)? {
-            return Ok(context.store.create_project_by(
-                &self.request,
-                context.wall,
-                &self.caller.principal,
-                None,
-            )?);
-        }
-
-        // With `project.act`, the creator administers what it creates, under
-        // its parent's terms.
-        let subject = match &self.caller.subject {
-            Some(subject) if acts_on_parent(&context, &self.caller, parent)? => subject,
-            _ => return Err(self.caller.denied(WRITE, &Object::scope(parent))),
-        };
-        if self.request.profile.is_some() {
-            return Err(Error::denied(
-                "a project created with project.act takes its parent's terms; leave out the profile",
-            ));
-        }
-
-        Ok(context.store.create_project_by(
-            &self.request,
-            context.wall,
-            &self.caller.principal,
-            Some(subject),
-        )?)
-    }
-}
-
 pub(crate) struct Update {
     pub caller: Caller,
 
@@ -281,7 +269,9 @@ impl Request for Update {
 
     fn run(self, context: Context<'_>) -> Result<Project> {
         let project = changed(&context, &self.caller, &self.target)?;
-        Ok(context.store.update_project(project.id, &self.update)?)
+        Ok(context
+            .store
+            .update_project(project.id, &self.update, context.wall)?)
     }
 }
 
@@ -405,7 +395,7 @@ pub fn resume(context: &mut Context<'_>, project: Project) -> Result<Transition>
             Ok(StartReply::Waiting { .. }) => {
                 "its previous attempt has not stopped yet; start it again".to_owned()
             }
-            Err(error) => error.to_string(),
+            Err(error) => reason::of(&error),
         };
         skipped.push(Skipped {
             instance: name,
@@ -437,7 +427,7 @@ impl Request for Identify {
         } = self.caller;
         let mut roles = Vec::new();
         for subject in subject.iter().chain(&groups) {
-            roles.extend(context.store.relationships_of(subject, context.wall)?);
+            roles.extend(context.store.list_relationships_of(subject, context.wall)?);
         }
         Ok(Whoami {
             principal,

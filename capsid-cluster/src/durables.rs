@@ -1,21 +1,24 @@
 use std::{
     convert::Infallible,
-    io,
-    pin::Pin,
     sync::{Arc, Mutex},
-    task::{Context as TaskContext, Poll},
     time::Duration,
 };
 
+use capsid_attachment::Failure;
 use capsid_client::{Attachment, Stream};
-use capsid_cluster_protocol::DURABLE_ALPN;
-use capsid_core::sync::lock;
-use capsid_durable_storage::{Shards, Turn};
+use capsid_cluster_protocol::WorkerProtocol;
+use capsid_core::{Category, sync::lock};
+use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::durables::{self, Opening, Owners, Sender};
 use capsid_host::{
     StateRoot,
-    net::{self, Framed, hop, read_frame, write_frame},
+    net::{
+        self, Framed, Guarded,
+        body::{self, Body},
+        hop::{self, Switch},
+        read_frame, write_frame,
+    },
 };
 use capsid_membership::load_membership;
 use capsid_model::{
@@ -25,37 +28,32 @@ use capsid_model::{
     private_network::Endpoint,
     script::CONTROL_PORT,
 };
-use capsid_protocol::forwarding;
+use capsid_protocol::{forwarding, reason};
 use capsid_proxy::backend::Backend;
 use capsid_worker_journal::WorkerJournal;
-use http_body_util::{BodyExt as _, Full, combinators::BoxBody};
 use hyper::{
-    HeaderMap, Request, Response, StatusCode,
-    body::{Bytes, Incoming},
-    header::{CONNECTION, CONTENT_TYPE, HeaderValue, UPGRADE},
+    Request, Response, StatusCode,
+    body::Incoming,
+    header::{CONTENT_TYPE, HeaderValue},
     server::conn::http1,
     service::service_fn,
-    upgrade,
 };
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use tokio::{
-    io::{self as tokio_io, AsyncRead, AsyncWrite, ReadBuf, ReadHalf, WriteHalf},
+    io::{self, AsyncRead, AsyncWrite, ReadHalf, WriteHalf},
     net::UnixStream,
     task,
 };
-use tokio_rustls::server;
+use tokio_rustls::server::TlsStream;
 
-use crate::{
-    private_calls::{CallCounter, OpenCall},
-    private_services,
-};
+use crate::{ingress_server::Ends, private_calls::CallCounter, private_services};
 
 // How long the owner's worker may take to answer before the call is tried
 // again.
 const OWNER_TIMEOUT: Duration = Duration::from_secs(2);
 
-type Reply = Response<BoxBody<Bytes, hyper::Error>>;
+type Reply = Response<Body>;
 
 // What a worker asks another for one request to a durable: the owner of a
 // script class's shard, or the sandbox of an image class's key.
@@ -67,22 +65,40 @@ enum Opened {
     Sandbox(SandboxCall),
 }
 
-// What the worker of a shard's owner answers before the request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Answer {
+// What the worker of a replica or of a shard's owner answers before the request.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Answer {
     Open,
+
+    // The replica has as many requests as it takes.
+    Full,
 
     // It no longer has an owner of the shard at that generation, or its lease
     // ran out; the caller waits for newer routes.
     Moved,
+
+    Failed(Failure),
+}
+
+impl Answer {
+    // What the worker of a durable that `error` kept closed answers.
+    pub(crate) fn unopened(error: &Error) -> Self {
+        if error.is_busy() || error.category() == Category::Conflict {
+            Self::Moved
+        } else {
+            Self::Failed(Failure::of(error))
+        }
+    }
 }
 
 // The way from this worker's script hosts to the owners of the shards they
 // call.
 pub(crate) struct ShardOwners {
     root: StateRoot,
+
     shards: Shards,
+
     calls: CallCounter,
 }
 
@@ -96,11 +112,13 @@ impl ShardOwners {
     }
 
     async fn remote(&self, node: NodeId, call: &Opened) -> Result<Attachment> {
-        let mut stream = private_services::connect_peer(&self.root, node, DURABLE_ALPN).await?;
+        let mut stream =
+            private_services::connect_peer(&self.root, node, WorkerProtocol::Durable).await?;
         write_frame(&mut stream, call).await?;
         match read_frame(&mut stream).await? {
-            Answer::Open => Ok(Box::new(stream)),
-            Answer::Moved => Err(match call {
+            Answer::Open => Ok(stream),
+            Answer::Failed(failure) => Err(failure.error()),
+            Answer::Moved | Answer::Full => Err(match call {
                 Opened::Object(call) => Error::conflict(format!(
                     "the worker of the owner of shard {} of durable class {} no longer has it at generation {}",
                     call.shard, call.class, call.generation
@@ -114,10 +132,7 @@ impl ShardOwners {
     }
 
     fn node(&self) -> Result<NodeId> {
-        Ok(load_membership(&self.root, Role::Worker)?
-            .certificate
-            .member
-            .node)
+        Ok(load_membership(&self.root, Role::Worker)?.node())
     }
 }
 
@@ -126,8 +141,7 @@ impl Owners for ShardOwners {
         Box::pin(async move {
             let node = self.node()?;
             if owner.node == node {
-                let held = host(&self.root, &self.shards, &self.calls, node, &call).await?;
-                return Ok(Box::new(held) as Attachment);
+                return host(&self.root, &self.shards, &self.calls, node, &call).await;
             }
 
             capsid_host::with_deadline(
@@ -142,8 +156,7 @@ impl Owners for ShardOwners {
     fn open_sandbox(&self, node: NodeId, call: SandboxCall) -> Opening<'_> {
         Box::pin(async move {
             if node == self.node()? {
-                let held = sandbox(&self.root, &self.shards, node, &call).await?;
-                return Ok(Box::new(held) as Attachment);
+                return sandbox(&self.root, &self.shards, node, &call).await;
             }
 
             // A serial sandbox's turn is taken on its worker, after this.
@@ -157,65 +170,26 @@ impl Owners for ShardOwners {
     }
 }
 
-// A stream to a durable on this worker that holds, while it is open, a call
-// on a script host's attempt, so that a drain waits for it, or a sandbox's
-// turn, which counts as its request.
-pub(crate) struct Held {
-    guest: Framing<UnixStream>,
-    _call: Option<OpenCall>,
-    _turn: Option<Turn>,
-}
-
-impl AsyncRead for Held {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        context: &mut TaskContext<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.guest).poll_read(context, buffer)
-    }
-}
-
-impl AsyncWrite for Held {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        context: &mut TaskContext<'_>,
-        buffer: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.guest).poll_write(context, buffer)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, context: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.guest).poll_flush(context)
-    }
-
-    fn poll_shutdown(
-        mut self: Pin<&mut Self>,
-        context: &mut TaskContext<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.guest).poll_shutdown(context)
-    }
-}
-
 // A guest port as the worker opens it carries forwarding frames, as does a
 // stream from an edge.
 type Framing<S> = Framed<ReadHalf<S>, WriteHalf<S>>;
 
 pub(crate) fn framed<S: AsyncRead + AsyncWrite>(stream: S) -> Framing<S> {
-    let (reader, writer) = tokio_io::split(stream);
+    let (reader, writer) = io::split(stream);
     Framed::new(reader, writer)
 }
 
 // Opens the control port of the script host that owns the shard `call`
 // names, on this worker, after `Shards` confirms it holds the shard at the
-// call's generation and the worker's lease holds.
+// call's generation and the worker's lease holds. The stream counts as a call on
+// the script host's attempt while it is open, so that a drain waits for it.
 pub(crate) async fn host(
     root: &StateRoot,
     shards: &Shards,
     calls: &CallCounter,
     node: NodeId,
     call: &ObjectCall,
-) -> Result<Held> {
+) -> Result<Attachment> {
     let owner = shards.serving(node, call)?;
     let open = calls.open(owner.attempt);
     let root = root.clone();
@@ -234,21 +208,21 @@ pub(crate) async fn host(
         })
     })
     .await??;
-    Ok(Held {
-        guest: framed(UnixStream::from_std(guest)?),
-        _call: Some(open),
-        _turn: None,
-    })
+    Ok(Box::new(Guarded {
+        stream: framed(UnixStream::from_std(guest)?),
+        guard: open,
+    }))
 }
 
 // Opens the class port of the sandbox that holds `call`'s key on this
-// worker at the call's generation, in the key's turn.
+// worker at the call's generation, in the key's turn, which lasts as long as the
+// stream.
 async fn sandbox(
     root: &StateRoot,
     shards: &Shards,
     node: NodeId,
     call: &SandboxCall,
-) -> Result<Held> {
+) -> Result<Attachment> {
     let seat = shards
         .seat_of(call.class, &call.key)
         .filter(|seat| seat.generation == call.generation)
@@ -272,58 +246,52 @@ async fn sandbox(
         backend.open(&root, |_| Ok(()))
     })
     .await??;
-    Ok(Held {
-        guest: framed(UnixStream::from_std(guest)?),
-        _call: None,
-        _turn: Some(turn),
-    })
+    Ok(Box::new(Guarded {
+        stream: framed(UnixStream::from_std(guest)?),
+        guard: turn,
+    }))
 }
 
 // Takes a request for a durable from a script host or a sandbox on another
 // worker.
 pub(crate) async fn incoming<T>(
     root: StateRoot,
+    Ends { here, .. }: Ends,
     shards: Shards,
     calls: CallCounter,
-    mut stream: server::TlsStream<T>,
+    mut stream: TlsStream<T>,
 ) -> Result<()>
 where
     T: Stream + 'static,
 {
-    let member = load_membership(&root, Role::Worker)?;
-    private_services::peer_worker(&root, &stream, "a call to a durable")?;
     let opened: Opened = capsid_host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
         "call to a durable",
         read_frame(&mut stream),
     )
     .await??;
-    let node = member.certificate.member.node;
     let (held, class, key) = match opened {
         Opened::Object(call) => (
-            host(&root, &shards, &calls, node, &call).await,
+            host(&root, &shards, &calls, here, &call).await,
             call.class,
             call.key,
         ),
         Opened::Sandbox(call) => (
-            sandbox(&root, &shards, node, &call).await,
+            sandbox(&root, &shards, here, &call).await,
             call.class,
             call.key,
         ),
     };
-    let Ok(held) = held else {
-        write_frame(&mut stream, &Answer::Moved).await?;
-        return Ok(());
+    let held = match held {
+        Ok(held) => held,
+        Err(error) => return Ok(write_frame(&mut stream, &Answer::unopened(&error)).await?),
     };
     write_frame(&mut stream, &Answer::Open).await?;
-    proxy(stream, Box::new(held), class, key, Sender::Cluster).await
+    proxy(stream, held, class, key, Sender::Cluster).await
 }
 
 fn refused(status: StatusCode, message: &str) -> Reply {
-    let body = Full::new(Bytes::from(format!("{message}\n")))
-        .map_err(|never| match never {})
-        .boxed();
-    let mut reply = Response::new(body);
+    let mut reply = Response::new(body::full(format!("{message}\n")));
     *reply.status_mut() = status;
     let headers = reply.headers_mut();
     headers.insert(
@@ -362,7 +330,7 @@ where
             };
             Ok(match forward(guest, &call, sender, request).await {
                 Ok(reply) => reply,
-                Err(error) => refused(StatusCode::BAD_GATEWAY, &error.to_string()),
+                Err(error) => refused(StatusCode::BAD_GATEWAY, &reason::of(&error)),
             })
         }
     });
@@ -380,43 +348,17 @@ async fn forward(
     sender: Sender,
     mut request: Request<Incoming>,
 ) -> Result<Reply> {
-    let protocol = hop::take_upgrade(request.headers_mut());
-    let client = protocol.is_some().then(|| upgrade::on(&mut request));
+    let switch = Switch::take(&mut request);
     let (mut parts, body) = request.into_parts();
     durables::address(&mut parts.headers, *class, key, sender)?;
-    if let Some(protocol) = &protocol {
-        announce(&mut parts.headers, protocol);
-    }
-
-    let mut response = durables::send(guest, Request::from_parts(parts, body)).await?;
-    if response.status() == StatusCode::SWITCHING_PROTOCOLS
-        && let (Some(protocol), Some(client)) = (protocol, client)
-    {
-        let host = upgrade::on(&mut response);
-        let chosen = hop::take_upgrade(response.headers_mut()).unwrap_or(protocol);
-        hop::strip(response.headers_mut())?;
-        announce(response.headers_mut(), &chosen);
+    let mut host = net::handshake(guest).await?;
+    let request = Request::from_parts(parts, body::passed(body));
+    let (response, switched) = hop::forward_upgrade(request, switch, &mut host).await?;
+    if let Some(switched) = switched {
         tokio::spawn(async move {
-            if let Ok((client, host)) = tokio::try_join!(client, host) {
-                // Either side may close it at any time.
-                let _ = net::relay(&mut TokioIo::new(client), &mut TokioIo::new(host)).await;
-            }
+            // Either side may close it at any time.
+            let _ = switched.relay().await;
         });
-        let (parts, _) = response.into_parts();
-        let body = Full::new(Bytes::new())
-            .map_err(|never| match never {})
-            .boxed();
-        return Ok(Response::from_parts(parts, body));
     }
-
-    let (mut parts, body) = response.into_parts();
-    hop::take_upgrade(&mut parts.headers);
-    hop::strip(&mut parts.headers)?;
-    Ok(Response::from_parts(parts, body.boxed()))
-}
-
-// The fields belong to one hop, so each hop writes its own.
-fn announce(headers: &mut HeaderMap, protocol: &HeaderValue) {
-    headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
-    headers.insert(UPGRADE, protocol.clone());
+    Ok(response.map(body::passed))
 }

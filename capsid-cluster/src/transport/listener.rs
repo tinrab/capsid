@@ -1,8 +1,7 @@
 use std::{
     collections::HashMap,
     convert::Infallible,
-    fs, future, io,
-    net::SocketAddr,
+    fs, future,
     num::NonZeroU64,
     sync::{
         Arc, Mutex, OnceLock,
@@ -11,15 +10,20 @@ use std::{
     time::Duration,
 };
 
-use capsid_attachment::{Broker, direct};
+use capsid_attachment::Broker;
 use capsid_authority::{Authority, ReplicatedConnection};
 use capsid_client::Stream;
-use capsid_cluster_protocol::{HTTP2, HttpError, REQUEST_TIMEOUT};
+use capsid_cluster_protocol::{HTTP2, HttpError, REQUEST_TIMEOUT, WorkerProtocol};
 use capsid_cluster_registry::Registry;
 use capsid_controller::ExecutionHandle;
 use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, sync};
 use capsid_error::{Error, Result};
-use capsid_host::{ServiceTask, StateRoot, net, secret::Keyring, with_deadline};
+use capsid_host::{
+    ServiceTask, StateRoot,
+    net::{self, Acceptor},
+    secret::Keyring,
+    with_deadline,
+};
 use capsid_identity::{ControlTransport, Identity, PeerDigest};
 use capsid_membership::p2p::{self, Network, PeerTraffic};
 use capsid_model::time::UnixMillis;
@@ -71,21 +75,27 @@ const PING_TIMEOUT: Duration = Duration::from_secs(10);
 // Connections of other hosts to the worker on this one.
 const MAX_INGRESS: usize = 1024;
 
-const LEADERSHIP_RETRY: Duration = Duration::from_millis(250);
+const LEADERSHIP_RETRY_DELAY: Duration = Duration::from_millis(250);
 
-const CONTROLLER_IDLE: Duration = Duration::from_secs(30);
+const CONTROLLER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct Listener {
     artifacts: ServiceTask<Error>,
+
     unsealing: ServiceTask<Error>,
+
     task: ServiceTask<Error>,
 }
 
 struct Accepting {
     connection: Connection,
+
     acceptor: TlsAcceptor,
+
     permits: Arc<Semaphore>,
+
     refused: Arc<Semaphore>,
+
     ingress: Arc<Semaphore>,
 }
 
@@ -257,6 +267,8 @@ impl Accepting {
         stop: CancellationToken,
     ) -> Result<()> {
         let mut clients = JoinSet::new();
+        let mut local = Acceptor::new(local, "cluster socket");
+        let mut tcp = tcp.map(|tcp| Acceptor::new(tcp, "cluster listener"));
         let lead = Arc::clone(&self.connection.lead);
         let mut changes = lead.leadership.changes();
         let mut wanted = *changes.borrow_and_update();
@@ -275,17 +287,11 @@ impl Accepting {
                 }
                 // A new leader fences the previous leader's worker sessions;
                 // a failed attempt is retried while this controller leads.
-                () = time::sleep(LEADERSHIP_RETRY), if wanted && !leading => {
+                () = time::sleep(LEADERSHIP_RETRY_DELAY), if wanted && !leading => {
                     self.lead().await;
                 }
-                accepted = local.accept() => {
-                    let Ok((stream, _)) = accepted else { break };
-                    self.serve(&mut clients, stream, None);
-                }
-                accepted = accept_tcp(tcp.as_ref()) => {
-                    let Ok((stream, _)) = accepted else { break };
-                    self.serve_tcp(&mut clients, stream);
-                }
+                stream = local.next() => self.serve(&mut clients, stream, None),
+                stream = accept_tcp(&mut tcp) => self.serve_tcp(&mut clients, stream),
                 incoming = p2p::incoming(&mut network) => {
                     let Some(incoming) = incoming else { break };
                     self.serve_peer(&mut clients, incoming);
@@ -345,6 +351,11 @@ impl Accepting {
         };
         let (acceptor, ingress) = (self.acceptor.clone(), Arc::clone(&self.ingress));
         clients.spawn(async move {
+            // It fails only for a client that is gone.
+            if net::configure_socket(&stream).is_err() {
+                return;
+            }
+
             let Ok(Ok(hello)) = with_deadline(
                 forwarding::CONNECT_TIMEOUT,
                 "TLS hello",
@@ -354,9 +365,9 @@ impl Accepting {
             else {
                 return;
             };
-            if !direct::WORKER_PROTOCOLS
+            if !WorkerProtocol::ALL
                 .iter()
-                .any(|protocol| hello.offers(protocol))
+                .any(|protocol| hello.offers(protocol.alpn()))
             {
                 return client(hello.stream, acceptor, connection, permit).await;
             }
@@ -421,9 +432,9 @@ fn bind_local(root: &StateRoot) -> Result<UnixListener> {
     Ok(UnixListener::bind(path)?)
 }
 
-async fn accept_tcp(listener: Option<&TcpListener>) -> io::Result<(TcpStream, SocketAddr)> {
+async fn accept_tcp(listener: &mut Option<Acceptor<TcpListener>>) -> TcpStream {
     match listener {
-        Some(listener) => listener.accept().await,
+        Some(listener) => listener.next().await,
         None => future::pending().await,
     }
 }
@@ -439,6 +450,7 @@ pub(crate) fn acceptor(identity: &Identity) -> Result<TlsAcceptor> {
 // Counts the connections of one certificate while it lives.
 struct NodeClient {
     clients: Arc<Mutex<HashMap<PeerDigest, usize>>>,
+
     peer: PeerDigest,
 }
 
@@ -527,7 +539,7 @@ pub(crate) async fn serve_connection<T: Stream + 'static>(
         http1::Builder::new()
             .keep_alive(controller)
             .timer(TokioTimer::new())
-            .header_read_timeout(CONTROLLER_IDLE)
+            .header_read_timeout(CONTROLLER_IDLE_TIMEOUT)
             .serve_connection(stream, service)
             .with_upgrades()
             .await

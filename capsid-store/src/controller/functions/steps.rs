@@ -10,41 +10,42 @@ use rusqlite::{Connection, params};
 
 use crate::controller::{
     ControllerStore,
-    functions::calls::{self, Readable, files, find_any, save},
+    functions::calls::{self, Readable, files, find_any, update_call},
     projects::terms_for,
 };
 
-const STEP: &str = "
+const STEP_BY_NAME: &str = "
     SELECT record FROM function_call_steps WHERE call = ?1 AND kind = ?2 AND name = ?3";
 
 const PUT_STEP: &str = "
     INSERT INTO function_call_steps (call, kind, name, files, record) VALUES (?1, ?2, ?3, ?4, ?5)
     ON CONFLICT (call, kind, name) DO UPDATE SET files = excluded.files, record = excluded.record";
 
-const STEPS: &str = "SELECT COUNT(*) FROM function_call_steps WHERE call = ?1";
+const COUNT_STEPS: &str = "SELECT COUNT(*) FROM function_call_steps WHERE call = ?1";
 
-const MESSAGE: &str = "SELECT record FROM function_call_messages WHERE call = ?1 AND name = ?2";
+const MESSAGE_BY_NAME: &str =
+    "SELECT record FROM function_call_messages WHERE call = ?1 AND name = ?2";
 
-const PUT_MESSAGE: &str =
+const INSERT_MESSAGE: &str =
     "INSERT INTO function_call_messages (call, name, files, record) VALUES (?1, ?2, ?3, ?4)";
 
-const TAKE_MESSAGE: &str = "DELETE FROM function_call_messages WHERE call = ?1 AND name = ?2";
+const DELETE_MESSAGE: &str = "DELETE FROM function_call_messages WHERE call = ?1 AND name = ?2";
 
-const MESSAGES: &str = "SELECT COUNT(*) FROM function_call_messages WHERE call = ?1";
+const COUNT_MESSAGES: &str = "SELECT COUNT(*) FROM function_call_messages WHERE call = ?1";
 
 const DELETE_STEPS: &str = "DELETE FROM function_call_steps WHERE call = ?1";
 
 const DELETE_MESSAGES: &str = "DELETE FROM function_call_messages WHERE call = ?1";
 
-pub(crate) const FILES: &str = "
+pub(crate) const LIST_FILES: &str = "
     SELECT files FROM function_call_steps WHERE files IS NOT NULL
     UNION
     SELECT files FROM function_call_messages WHERE files IS NOT NULL";
 
 // What the call recorded goes with its record.
-pub(crate) fn forget(tx: &Connection, call: CallId) -> Result<()> {
-    records::execute(tx, DELETE_STEPS, [call])?;
-    records::execute(tx, DELETE_MESSAGES, [call])?;
+pub(crate) fn forget(connection: &Connection, call: CallId) -> Result<()> {
+    records::execute(connection, DELETE_STEPS, [call])?;
+    records::execute(connection, DELETE_MESSAGES, [call])?;
     Ok(())
 }
 
@@ -54,16 +55,16 @@ fn find(
     kind: StepKind,
     name: &StepName,
 ) -> Result<Option<Recorded>> {
-    records::get(connection, STEP, params![call, kind, name])
+    records::get(connection, STEP_BY_NAME, params![call, kind, name])
 }
 
 // A message sent to the call that no wait has received yet.
 fn message(connection: &Connection, call: CallId, name: &StepName) -> Result<Option<Stored>> {
-    records::get(connection, MESSAGE, params![call, name])
+    records::get(connection, MESSAGE_BY_NAME, params![call, name])
 }
 
 fn put(
-    tx: &Connection,
+    connection: &Connection,
     call: CallId,
     kind: StepKind,
     name: &StepName,
@@ -74,7 +75,7 @@ fn put(
         Recorded::Sleep { .. } | Recorded::Receiving { .. } | Recorded::TimedOut => None,
     };
     records::execute(
-        tx,
+        connection,
         PUT_STEP,
         params![call, kind, name, files, records::encode(recorded)?],
     )?;
@@ -82,15 +83,15 @@ fn put(
 }
 
 // Refuses one more step past the call's ceiling.
-fn admit_step(tx: &Connection, call: &Call) -> Result<()> {
-    let steps = records::count(tx, STEPS, [call.id])?;
-    terms_for(tx, call.project, None)?.check_function_steps(steps + 1)?;
+fn admit_step(connection: &Connection, call: &Call) -> Result<()> {
+    let steps = records::count(connection, COUNT_STEPS, [call.id])?;
+    terms_for(connection, call.project, None)?.check_function_steps(steps + 1)?;
     Ok(())
 }
 
 // The call that the instance runs: only its current attempt records steps.
-fn running(tx: &Connection, instance: &Instance, call: CallId) -> Result<Call> {
-    let found = find_any(tx, call)?;
+fn running(connection: &Connection, instance: &Instance, call: CallId) -> Result<Call> {
+    let found = find_any(connection, call)?;
     if found.place.map(|place| place.attempt) != Some(instance.attempt)
         || !matches!(found.state, CallState::Running { .. })
     {
@@ -218,7 +219,7 @@ impl ControllerStore {
                     value: value.clone(),
                 },
             )?;
-            records::execute(&tx, TAKE_MESSAGE, params![call, name])?;
+            records::execute(&tx, DELETE_MESSAGE, params![call, name])?;
             Receipt::Message { value }
         } else if until.reached_by(now) {
             put(&tx, call, StepKind::Message, name, &Recorded::TimedOut)?;
@@ -282,11 +283,11 @@ impl ControllerStore {
             None => {}
         }
 
-        let held = records::count(&tx, MESSAGES, [call.id])?;
+        let held = records::count(&tx, COUNT_MESSAGES, [call.id])?;
         terms_for(&tx, call.project, None)?.check_function_steps(held + 1)?;
         records::execute(
             &tx,
-            PUT_MESSAGE,
+            INSERT_MESSAGE,
             params![
                 call.id,
                 name,
@@ -301,7 +302,7 @@ impl ControllerStore {
             call.state = CallState::Queued {
                 not_before: Some(now),
             };
-            save(&tx, &call, 0)?;
+            update_call(&tx, &call, 0)?;
         }
         tx.commit()
     }
@@ -309,11 +310,15 @@ impl ControllerStore {
 
 // When a suspended call is due: once its sleep ends, or its wait does, or at
 // once when the message it waits for is there.
-pub(crate) fn wakes_at(tx: &Connection, call: &Call, now: UnixMillis) -> Result<UnixMillis> {
+pub(crate) fn wakes_at(
+    connection: &Connection,
+    call: &Call,
+    now: UnixMillis,
+) -> Result<UnixMillis> {
     Ok(match &call.waiting {
         Some(Waiting::Sleep { until, .. }) => *until,
         Some(Waiting::Message { name, until }) => {
-            if message(tx, call.id, name)?.is_some() {
+            if message(connection, call.id, name)?.is_some() {
                 now
             } else {
                 *until
@@ -327,7 +332,7 @@ pub(crate) fn wakes_at(tx: &Connection, call: &Call, now: UnixMillis) -> Result<
     })
 }
 
-fn save_running(tx: &Connection, call: &Call) -> Result<()> {
-    let timeout_ms = calls::timeout_ms(tx, call)?;
-    save(tx, call, timeout_ms)
+fn save_running(connection: &Connection, call: &Call) -> Result<()> {
+    let timeout_ms = calls::timeout_ms(connection, call)?;
+    update_call(connection, call, timeout_ms)
 }

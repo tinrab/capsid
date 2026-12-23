@@ -1,14 +1,13 @@
 use std::{fs, net::SocketAddr};
 
 use capsid_authority::{Backup, ControllerStatus, ReplicatedConnection, snapshot_id};
-use capsid_cluster::controllers;
-use capsid_cluster_registry::{self as registry, Registry};
+use capsid_cluster_registry::{self as registry, Registry, placement::worker_inventory};
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_host::secret::SealingKey;
 use capsid_identity::Identity;
 use capsid_model::{
-    IdempotentRequest, NodeId, RequestId,
+    IdempotentRequest, NodeId, RequestId, Valid,
     access::ApiEndpoint,
     drain::{DrainRequest, Inspection as Drain, Policy},
     edge,
@@ -38,7 +37,7 @@ impl Request for RemoveController {
     type Reply = ControllerStatus;
 
     fn run(self, context: Context<'_>) -> Result<ControllerStatus> {
-        controllers::remove(context.root, context.store, self.member)?;
+        capsid_cluster::remove_controller(context.root, context.store, self.member)?;
         Ok(context.store.controllers())
     }
 }
@@ -106,20 +105,20 @@ impl Request for Policies {
 pub(crate) struct Forget {
     pub node: NodeId,
 
-    pub request_id: RequestId,
+    pub request: IdempotentRequest,
 }
 
 impl Request for Forget {
     type Reply = LostWorker;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<LostWorker> {
         Ok(context
             .store
-            .forget_worker(self.node, self.request_id, context.wall)?)
+            .forget_worker(self.node, self.request.request_id, context.wall)?)
     }
 }
 
@@ -144,8 +143,6 @@ impl Request for Losses {
 }
 
 pub(crate) struct WithdrawGpu {
-    pub node: NodeId,
-
     pub withdrawal: Withdrawal,
 }
 
@@ -153,11 +150,21 @@ impl Request for WithdrawGpu {
     type Reply = Withdrawal;
 
     fn run(self, context: Context<'_>) -> Result<Withdrawal> {
-        let Withdrawal { uuid, reason } = &self.withdrawal;
-        context
-            .store
-            .withdraw_gpu(self.node, uuid, reason.as_deref())?;
-        Ok(self.withdrawal)
+        let withdrawal = Valid::create(self.withdrawal)?.into_inner();
+        let Withdrawal { uuid, reason } = &withdrawal;
+        let nodes = worker_inventory(context.root, context.store)?
+            .map_or_else(Vec::new, |(_, nodes)| nodes);
+        let node = nodes
+            .iter()
+            .find(|node| {
+                node.report
+                    .as_ref()
+                    .is_some_and(|report| report.capacity.gpus.iter().any(|gpu| gpu.uuid == *uuid))
+            })
+            .ok_or_else(|| Error::not_found("no worker reports this GPU"))?
+            .id;
+        context.store.withdraw_gpu(node, uuid, reason.as_deref())?;
+        Ok(withdrawal)
     }
 }
 
@@ -169,7 +176,7 @@ impl Request for DrainStatus {
     type Reply = Drain;
 
     fn run(self, context: Context<'_>) -> Result<Drain> {
-        let mut drain = context.store.node_drain(self.node, context.wall)?;
+        let mut drain = context.store.inspect_node_drain(self.node, context.wall)?;
         addresses::block(&context, &mut drain)?;
         Ok(drain)
     }
@@ -184,10 +191,15 @@ pub(crate) struct StartDrain {
 impl Request for StartDrain {
     type Reply = Drain;
 
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
     fn run(self, context: Context<'_>) -> Result<Drain> {
-        let mut drain = context
-            .store
-            .drain_node(self.node, self.request, context.wall)?;
+        let mut drain =
+            context
+                .store
+                .drain_node(self.node, Valid::create(self.request)?, context.wall)?;
         addresses::block(&context, &mut drain)?;
         Ok(drain)
     }
@@ -201,6 +213,10 @@ pub(crate) struct Resume {
 
 impl Request for Resume {
     type Reply = Drain;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
 
     fn run(self, context: Context<'_>) -> Result<Drain> {
         Ok(context
@@ -227,13 +243,12 @@ impl Request for Snapshot {
     type Reply = SnapshotSource;
 
     fn run(self, context: Context<'_>) -> Result<SnapshotSource> {
-        let root = context
-            .keyring
-            .root()
-            .map_err(|_| Error::conflict("unseal the keyring before saving a snapshot"))?;
+        let root = context.keyring.root().map_err(|error| {
+            Error::conflict("unseal the keyring before saving a snapshot").with_source(error)
+        })?;
         let identity = Identity::load_if_present(context.root)?.ok_or_else(|| {
             Error::conflict(
-                "a snapshot is of a cluster's controllers; run capsid cluster init first",
+                "a snapshot is of a cluster's controllers; run `capsid cluster init` first",
             )
         })?;
         let bytes = fs::read(context.root.cluster().identity())?;
@@ -242,7 +257,7 @@ impl Request for Snapshot {
             format: SNAPSHOT_FORMAT,
             id: snapshot_id(),
             cluster: identity.info.id,
-            authority: backup.epoch.uuid(),
+            authority: backup.epoch,
             controller: identity.node,
             member: backup.member,
             index: backup.index,
@@ -269,7 +284,11 @@ impl Request for AllowEdge {
 
     fn run(self, context: Context<'_>) -> Result<edge::AllowEdge> {
         let edge::AllowEdge { node, allowed } = self.request;
-        context.store.allow_edge(node, allowed)?;
+        if allowed {
+            context.store.allow_edge(node)?;
+        } else {
+            context.store.deny_edge(node)?;
+        }
         Ok(self.request)
     }
 }

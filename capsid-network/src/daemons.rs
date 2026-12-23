@@ -13,14 +13,18 @@ use capsid_error::{Error, Result};
 use capsid_host::{AttemptDir, StateRoot, output};
 use capsid_model::{AttemptId, ProcessIdentity, logs::RetainedLog};
 use capsid_protocol::network;
-use capsid_task::{Invocation, Task};
+use capsid_task::{AttemptTask, Invocation};
 
 use crate::{command::THREAD_NAMESPACE, lease::LeaseRecord};
 
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(3);
+
 const PROXY_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+
 const CONNECT_PROBE_TIMEOUT: Duration = Duration::from_millis(20);
+
 const MAX_LOG_DETAIL: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,12 +36,12 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    fn task(self, attempt: AttemptId) -> Task {
+    fn task(self) -> AttemptTask {
         match self {
-            Self::Dns => Task::NetworkDns { attempt },
-            Self::Gateway => Task::NetworkGateway { attempt },
-            Self::Proxy => Task::NetworkProxy { attempt },
-            Self::Uplink => Task::NetworkUplink { attempt },
+            Self::Dns => AttemptTask::NetworkDns,
+            Self::Gateway => AttemptTask::NetworkGateway,
+            Self::Proxy => AttemptTask::NetworkProxy,
+            Self::Uplink => AttemptTask::NetworkUplink,
         }
     }
 
@@ -82,14 +86,20 @@ impl Kind {
 // Dropping a daemon kills it; a supervisor never detaches its children.
 pub(crate) struct Daemon {
     kind: Kind,
+
     child: Child,
+
     start: Option<ChildStdin>,
+
     // The output of a helper that waits for its start token, captured once it
     // is released: capturing takes threads, and the supervisor must have one
     // to make the attempt's user namespace first.
     output: Option<(ChildStdout, ChildStderr)>,
+
     log: Option<JoinHandle<capsid_host::Result<()>>>,
+
     log_path: PathBuf,
+
     pub identity: ProcessIdentity,
 }
 
@@ -107,7 +117,7 @@ impl Daemon {
         } else {
             Stdio::null()
         };
-        let mut child = Invocation::new(root, kind.task(attempt))
+        let mut child = Invocation::of_attempt(root, kind.task(), attempt)
             .reexec()
             .stdin(stdin)
             .stdout(Stdio::piped())
@@ -235,13 +245,9 @@ pub(crate) fn listening(address: &str) -> Result<bool> {
 // Loads the lease for a helper process and checks that the supervisor that
 // spawned it still owns it, from inside the supervisor's namespace.
 pub fn owned_lease(root: &StateRoot, attempt: AttemptId) -> Result<LeaseRecord> {
-    let lease = LeaseRecord::read(&root.attempt(attempt))?
-        .ok_or_else(|| Error::not_found("network lease is missing"))?;
-    if lease.attempt != attempt
-        || lease.host_boot_id != capsid_host::boot_id()?
-        || !capsid_host::bind_to_owner(&lease.supervisor)?
-        || namespace(THREAD_NAMESPACE)?
-            != namespace(&format!("/proc/{}/ns/net", lease.supervisor.pid))?
+    let lease = LeaseRecord::of_helper(root, attempt)?;
+    if namespace(THREAD_NAMESPACE)?
+        != namespace(&format!("/proc/{}/ns/net", lease.supervisor.process.pid))?
     {
         return Err(Error::denied("network helper supervisor ownership changed"));
     }

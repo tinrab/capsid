@@ -45,6 +45,7 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct Config {
     maximum: usize,
+
     relay: Option<Arc<Budget>>,
 }
 
@@ -110,9 +111,13 @@ impl<C: AsyncRead + AsyncWrite + Unpin> OutboundConnectionUpgrade<C> for Config 
 
 pub(crate) struct Muxer<C> {
     connection: yamux::Connection<C>,
+
     maximum: usize,
+
     incoming: VecDeque<yamux::Stream>,
+
     waker: Option<Waker>,
+
     relay: Option<Arc<Budget>>,
 }
 

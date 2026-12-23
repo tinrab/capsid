@@ -7,9 +7,8 @@ use std::{
     time::{self, SystemTime},
 };
 
-use serde_json::Value;
-
 use capsid_core::testing::Result;
+use serde_json::Value;
 
 #[test]
 fn test_missing_storage_fails_without_creating_the_directory() -> Result {

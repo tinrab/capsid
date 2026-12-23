@@ -3,7 +3,7 @@ use std::path::Path;
 use bollard::models::MountType;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
-use capsid_model::{AttemptId, InstanceId, InstanceSpec, Resources, Runtime, RuntimeMode, Standby};
+use capsid_model::{AttemptId, InstanceId, InstanceSpec, Resources, Runtime, RuntimeMode};
 use capsid_protocol::boot::Network;
 
 use super::{Docker, HOLDER_LABEL, INSTANCE_LABEL, ROOT_LABEL, holder_spec, spec};
@@ -14,37 +14,10 @@ use crate::{
 
 fn instance_spec() -> InstanceSpec {
     InstanceSpec {
-        datasets: Vec::new(),
-        tags: Default::default(),
-        image_mib: 0,
-        lifetime_ms: None,
-        sleep_after_ms: None,
-        standby: Standby::None,
-        standby_every_ms: None,
-        runtime: Runtime::Docker,
-        workspaces: Vec::new(),
-        private_network: None,
-        secrets: Default::default(),
-        ledgers: Default::default(),
-        buckets: Default::default(),
-        kms: Default::default(),
-        ca: Default::default(),
-        children: None,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: Vec::new(),
-        bundles: Vec::new(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
-        exposed_ports: Vec::new(),
-        events: Default::default(),
-        functions: Default::default(),
-        durables: Default::default(),
         name: valid_name("web"),
-        image: testing::image_id('0'),
+        runtime: Runtime::Docker,
         argv: vec!["/bin/server".to_owned(), "/host/secret".to_owned()],
         environment: [("HOST_PATH".to_owned(), "/etc/shadow".to_owned())].into(),
-        process: Default::default(),
         resources: Resources {
             vcpus: 2,
             memory_mib: 256,
@@ -52,10 +25,7 @@ fn instance_spec() -> InstanceSpec {
             gpu: None,
             shm_mib: None,
         },
-        identity: Default::default(),
-        placement: Default::default(),
-        priority: Default::default(),
-        preemptible: false,
+        ..testing::instance_spec()
     }
 }
 

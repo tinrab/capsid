@@ -88,7 +88,7 @@ Browsers and `curl` send such names to the machine they run on.
 If you run Capsid for customers, give each [plan](/docs/reference/profiles#policy) a domain:
 
 ```sh
-capsid profile set team --hosts apps.example
+capsid profile put team --hosts apps.example
 ```
 
 The project `acme` can then use `acme.apps.example` and everything below it, and no other names.

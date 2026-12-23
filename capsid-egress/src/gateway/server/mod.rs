@@ -12,17 +12,22 @@ use std::{
 };
 
 use capsid_client::Attachment;
-use capsid_core::{Category, Failure, find, named_enum, sync::lock};
-use capsid_host::{
-    net::{self, Activity, ErrorLog, Tracked},
-    secret::Value,
+use capsid_core::{
+    Category, Failure, find, named_enum,
+    retry::Backoff,
+    sync::lock,
+    units::{KIB, bytes_usize},
+};
+use capsid_host::net::{
+    self, Acceptor, Activity, ErrorLog, Tracked,
+    body::{Body, full},
 };
 use capsid_model::RequestId;
 use futures_util::stream;
-use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
+use http_body_util::{BodyExt, StreamBody};
 use hyper::{
-    Request, Response, StatusCode,
-    body::{Body as _, Bytes, Incoming},
+    Method, Request, Response, StatusCode, Uri,
+    body::{Body as _, Incoming},
     client::conn::http1::Builder as ClientBuilder,
     header::{HeaderMap, HeaderValue},
     server::conn::http1::Builder as ServerBuilder,
@@ -42,29 +47,39 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    access::BrokerRoute,
+    access::{BrokerRoute, Destination},
     error::{Error, Result},
-    gateway::{AUTHORITY_TIMEOUT, Authority, Metered, broker, request},
+    gateway::{
+        AUTHORITY_TIMEOUT, Authority, Metered, broker,
+        request::{self, Handling, MAX_HEADERS, Prepared},
+    },
     grants::{Action, Grant, OperationState, Outcome, Reply, State, Target},
     resolver::Resolver,
 };
 
-type Body = UnsyncBoxBody<Bytes, io::Error>;
-
 const MAX_CONNECTIONS: usize = 64;
-const MAX_HEADERS: usize = 64;
-const MAX_BUFFER_BYTES: usize = 32 * 1024;
+
+const MAX_BUFFER_BYTES: usize = bytes_usize(32 * KIB);
+
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
 const FIRST_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
 const MAX_MONITOR_DELAY: Duration = Duration::from_secs(30);
+
 const RENEW_MARGIN: Duration = Duration::from_secs(1);
-const TUNNEL_DRAIN: Duration = Duration::from_secs(1);
+
+const TUNNEL_DRAIN_GRACE: Duration = Duration::from_secs(1);
+
 const ERROR_HEADER: &str = "x-capsid-egress-error";
 
 struct Upstreams {
     resolver: Resolver,
+
     brokers: BTreeMap<String, BrokerRoute>,
+
     tls: Option<tokio_rustls::TlsConnector>,
 
     proxy: String,
@@ -87,7 +102,9 @@ impl net::Accept for Listener {
 #[derive(Clone)]
 struct Pending {
     id: RequestId,
+
     target: Target,
+
     complete: bool,
 }
 
@@ -108,6 +125,7 @@ impl Rejection {
     fn of(category: Category) -> Self {
         match category {
             Category::InvalidInput => Self::InvalidRequest,
+            // A revoked or expired grant is a conflict to the authority.
             Category::PermissionDenied | Category::Conflict => Self::PolicyDenied,
             Category::QuotaExceeded => Self::QuotaExceeded,
             Category::Busy => Self::AuthorityUnavailable,
@@ -150,27 +168,27 @@ async fn cleanup<A: Authority>(authority: &A, pending: &Pending) -> Result<()> {
         if reservation.id == pending.id && reservation.target == pending.target
             && matches!(reservation.state, OperationState::Closed { .. }))
     {
-        return Err(Error::internal("gateway cleanup acknowledgement missing"));
+        return Err(Error::unexpected_reply("the egress authority"));
     }
     Ok(())
 }
 
 pub async fn serve<A: Authority>(
-    mut listener: Listener,
+    listener: Listener,
     resolver: Resolver,
     authority: Arc<A>,
     stop: CancellationToken,
 ) -> Result<()> {
     let initial = authority.request(Action::Snapshot).await?;
     let Reply::Snapshot(snapshot) = &initial.response.reply else {
-        return Err(Error::internal("gateway snapshot missing"));
+        return Err(Error::unexpected_reply("the egress authority"));
     };
     snapshot.policy.validate()?;
     if snapshot.grant.state != State::Active {
         return Err(Error::denied("gateway grant is revoked"));
     }
 
-    let deadline = initial.deadline(snapshot.grant.deadline_ms)?;
+    let deadline = initial.deadline(snapshot.grant.expires_at)?;
     let upstreams = Upstreams {
         resolver,
         tls: if snapshot.brokers.is_empty() {
@@ -181,6 +199,7 @@ pub async fn serve<A: Authority>(
         brokers: snapshot.brokers.clone(),
         proxy: listener.proxy.clone(),
     };
+    let mut acceptor = Acceptor::new(listener, "egress gateway");
     let (available, alive) = watch::channel(true);
     let mut connections = Connections::new(upstreams, Arc::clone(&authority), alive);
     let monitor = monitor(
@@ -201,18 +220,14 @@ pub async fn serve<A: Authority>(
                     break Err(error);
                 }
             }
-            accepted = net::Accept::accept(&mut listener) => {
-                let admitted = match accepted {
-                    Ok(stream) => connections.admit(stream),
-                    Err(error) => Err(error.into()),
-                };
-                if let Err(error) = admitted {
+            stream = acceptor.next() => {
+                if let Err(error) = connections.admit(stream) {
                     break Err(error);
                 }
             }
         }
     };
-    drop(listener);
+    drop(acceptor);
     connections.finish(result).await
 }
 
@@ -220,11 +235,17 @@ pub async fn serve<A: Authority>(
 // authority to acknowledge.
 struct Connections<A> {
     upstreams: Arc<Upstreams>,
+
     authority: Arc<A>,
+
     alive: watch::Receiver<bool>,
+
     ending: CancellationToken,
+
     pending: Arc<Mutex<Vec<Pending>>>,
+
     errors: ErrorLog,
+
     tasks: JoinSet<Result<()>>,
 }
 
@@ -320,9 +341,9 @@ async fn monitor<A: Authority>(
     mut deadline: Instant,
     available: watch::Sender<bool>,
 ) -> Result<()> {
-    let mut delay = POLL_INTERVAL;
+    let mut delays = Backoff::new(POLL_INTERVAL, MAX_MONITOR_DELAY);
     loop {
-        time::sleep(delay).await;
+        time::sleep(delays.next()).await;
         let renewing = deadline.saturating_duration_since(Instant::now()) < RENEW_MARGIN;
         let action = if renewing {
             Action::Renew {
@@ -348,14 +369,12 @@ async fn monitor<A: Authority>(
             {
                 return None;
             }
-            reply.deadline(grant.deadline_ms).ok()
+            reply.deadline(grant.expires_at).ok()
         });
         let reachable = update.is_some();
         if let Some(next) = update {
             deadline = next;
-            delay = POLL_INTERVAL;
-        } else {
-            delay = (delay * 2).min(MAX_MONITOR_DELAY);
+            delays.reset();
         }
 
         available.send_if_modified(|value| {
@@ -373,19 +392,21 @@ async fn collect_cleanup<A: Authority>(
     authority: Arc<A>,
     pending: Arc<Mutex<Vec<Pending>>>,
 ) -> Result<()> {
-    let mut delay = POLL_INTERVAL;
+    let mut delays = Backoff::new(POLL_INTERVAL, AUTHORITY_TIMEOUT);
     loop {
-        time::sleep(delay).await;
-        let next = lock(&pending).first().cloned();
-        let Some(next) = next else {
-            delay = POLL_INTERVAL;
-            continue;
-        };
-        if cleanup(authority.as_ref(), &next).await.is_ok() {
+        time::sleep(delays.next()).await;
+        loop {
+            let next = lock(&pending).first().cloned();
+            let Some(next) = next else {
+                delays.reset();
+                break;
+            };
+            if cleanup(authority.as_ref(), &next).await.is_err() {
+                break;
+            }
+
             lock(&pending).retain(|entry| entry.id != next.id);
-            delay = Duration::ZERO;
-        } else {
-            delay = (delay.max(POLL_INTERVAL) * 2).min(AUTHORITY_TIMEOUT);
+            delays.reset();
         }
     }
 }
@@ -393,32 +414,38 @@ async fn collect_cleanup<A: Authority>(
 #[derive(Clone, Copy)]
 struct Bound {
     deadline: Instant,
+
     idle: Duration,
 }
 
 struct Tunnel<A> {
     upgrade: OnUpgrade,
+
     upstream: Metered<TcpStream, A>,
 }
 
 struct Owner<A> {
     authority: Arc<A>,
+
     upstreams: Arc<Upstreams>,
+
     alive: watch::Receiver<bool>,
+
     operation: Mutex<Option<Pending>>,
+
     drivers: Mutex<JoinSet<Result<()>>>,
+
     tunnel: Mutex<Option<Tunnel<A>>>,
+
     bound: watch::Sender<Option<Bound>>,
+
     activity: Activity,
+
     complete: Arc<AtomicBool>,
 }
 
 fn response(status: StatusCode, message: &'static str) -> Response<Body> {
-    let mut response = Response::new(
-        Full::new(Bytes::from_static(message.as_bytes()))
-            .map_err(|never| match never {})
-            .boxed_unsync(),
-    );
+    let mut response = Response::new(full(message));
     *response.status_mut() = status;
     response
 }
@@ -435,7 +462,8 @@ fn rejection(error: &Error) -> Response<Body> {
     response
 }
 
-fn body(body: Incoming, complete: Option<Arc<AtomicBool>>) -> Body {
+// Passes a body on, and notes in `complete` when it has ended.
+fn without_trailers(body: Incoming, complete: Option<Arc<AtomicBool>>) -> Body {
     if body.is_end_stream()
         && let Some(complete) = &complete
     {
@@ -475,7 +503,8 @@ async fn exchange(
     drivers: &Mutex<JoinSet<Result<()>>>,
     upstream: Attachment,
     mut request: Request<Incoming>,
-    prepared: request::Prepared,
+    origin: Uri,
+    headers: HeaderMap,
 ) -> Result<Response<Incoming>> {
     let (mut sender, connection) = ClientBuilder::new()
         .max_headers(MAX_HEADERS)
@@ -488,9 +517,9 @@ async fn exchange(
             .await
             .map_err(|error| Error::internal("upstream HTTP connection failed").with_source(error))
     });
-    *request.uri_mut() = prepared.origin;
-    *request.headers_mut() = prepared.headers;
-    let request = request.map(|incoming| body(incoming, None));
+    *request.uri_mut() = origin;
+    *request.headers_mut() = headers;
+    let request = request.map(|incoming| without_trailers(incoming, None));
     let mut upstream = sender.send_request(request).await.map_err(|error| {
         // Only a category this side gave; an upstream I/O or TLS error is not
         // the guest's request failing.
@@ -514,45 +543,60 @@ impl<A: Authority> Owner<A> {
             ));
         }
 
-        let mut prepared = self.prepare(&request)?;
+        let Prepared {
+            target,
+            destination,
+            mut headers,
+            origin,
+            handling,
+        } = self.prepare(&request)?;
         let id = RequestId::new();
-        let deadline = self.reserve(id, &prepared.target).await?;
-        let credential = match &prepared.broker {
-            Some(_) => Some(
-                capsid_host::with_deadline(
+        let deadline = self.reserve(id, &target).await?;
+        match handling {
+            Handling::Tunnel => {
+                let upstream = self.dispatch(id, &target, &destination, deadline).await?;
+                let upgrade = upgrade::on(&mut request);
+                *lock(&self.tunnel) = Some(Tunnel { upgrade, upstream });
+                Ok(response(StatusCode::OK, ""))
+            }
+            Handling::Forward => {
+                let upstream = self.dispatch(id, &target, &destination, deadline).await?;
+                let reply =
+                    exchange(&self.drivers, Box::new(upstream), request, origin, headers).await?;
+                Ok(self.passed(reply))
+            }
+            Handling::Broker(route) => {
+                // The authority releases it only until the dispatch.
+                let credential = capsid_host::with_deadline(
                     AUTHORITY_TIMEOUT,
                     "broker credential authority",
                     self.authority.credential(id),
                 )
-                .await??,
-            ),
-            None => None,
-        };
-        let upstream = self.dispatch(id, &prepared, deadline).await?;
-        if prepared.tunnel {
-            let upgrade = upgrade::on(&mut request);
-            *lock(&self.tunnel) = Some(Tunnel { upgrade, upstream });
-            return Ok(response(StatusCode::OK, ""));
-        }
-
-        let route = prepared.broker.take();
-        let upstream: Attachment = match &route {
-            Some(route) => {
-                self.broker(route, upstream, &mut prepared.headers, credential)
-                    .await?
+                .await??;
+                let upstream = self.dispatch(id, &target, &destination, deadline).await?;
+                let connector = self
+                    .upstreams
+                    .tls
+                    .as_ref()
+                    .ok_or_else(|| Error::internal("broker TLS unavailable"))?;
+                let upstream = broker::connect(connector, &route, upstream).await?;
+                broker::inject(&mut headers, &route, credential)?;
+                let mut reply =
+                    exchange(&self.drivers, Box::new(upstream), request, origin, headers).await?;
+                *reply.headers_mut() = broker::response_headers(reply.headers(), &route);
+                Ok(self.passed(reply))
             }
-            None => Box::new(upstream),
-        };
-        let mut upstream = exchange(&self.drivers, upstream, request, prepared).await?;
-        if let Some(route) = &route {
-            let headers: HeaderMap = broker::response_headers(upstream.headers(), route);
-            *upstream.headers_mut() = headers;
         }
-        Ok(upstream.map(|incoming| body(incoming, Some(Arc::clone(&self.complete)))))
     }
 
-    fn prepare(&self, request: &Request<Incoming>) -> Result<request::Prepared> {
-        if request.uri().scheme().is_none() && request.method() != hyper::Method::CONNECT {
+    // A reply whose body, once the guest has all of it, completes the
+    // operation.
+    fn passed(&self, reply: Response<Incoming>) -> Response<Body> {
+        reply.map(|incoming| without_trailers(incoming, Some(Arc::clone(&self.complete))))
+    }
+
+    fn prepare(&self, request: &Request<Incoming>) -> Result<Prepared> {
+        if request.uri().scheme().is_none() && request.method() != Method::CONNECT {
             return request::prepare_broker(
                 request.method(),
                 request.uri(),
@@ -594,7 +638,7 @@ impl<A: Authority> Owner<A> {
             }
         };
         let Reply::Reservation(reservation) = &accepted.response.reply else {
-            return Err(Error::internal("gateway admission response missing"));
+            return Err(Error::unexpected_reply("the egress authority"));
         };
         if reservation.id != id
             || &reservation.target != target
@@ -603,10 +647,10 @@ impl<A: Authority> Owner<A> {
             return Err(Error::denied("gateway operation cannot be replayed"));
         }
 
-        let deadline = accepted.deadline(reservation.deadline_ms)?;
+        let deadline = accepted.deadline(reservation.expires_at)?;
         self.bound.send_replace(Some(Bound {
             deadline,
-            idle: Duration::from_secs(u64::from(reservation.idle_seconds)),
+            idle: Duration::from_millis(reservation.idle_ms),
         }));
         Ok(deadline)
     }
@@ -616,20 +660,17 @@ impl<A: Authority> Owner<A> {
     async fn dispatch(
         &self,
         id: RequestId,
-        prepared: &request::Prepared,
+        target: &Target,
+        destination: &Destination,
         deadline: Instant,
     ) -> Result<Metered<TcpStream, A>> {
-        let resolved = self
-            .upstreams
-            .resolver
-            .resolve(&prepared.destination)
-            .await?;
+        let resolved = self.upstreams.resolver.resolve(destination).await?;
         let socket = resolved.connect().await?;
         let dispatched = self.authority.request(Action::Dispatch { id }).await?;
         let Reply::Reservation(reservation) = &dispatched.response.reply else {
-            return Err(Error::internal("gateway dispatch response missing"));
+            return Err(Error::unexpected_reply("the egress authority"));
         };
-        if reservation.id != id || reservation.target != prepared.target {
+        if reservation.id != id || reservation.target != *target {
             return Err(Error::denied("gateway dispatch binding mismatch"));
         }
 
@@ -637,28 +678,9 @@ impl<A: Authority> Owner<A> {
             socket,
             Arc::clone(&self.authority),
             reservation,
-            deadline.min(dispatched.deadline(reservation.deadline_ms)?),
+            deadline.min(dispatched.deadline(reservation.expires_at)?),
             self.activity.clone(),
         )
-    }
-
-    async fn broker(
-        &self,
-        route: &BrokerRoute,
-        upstream: Metered<TcpStream, A>,
-        headers: &mut HeaderMap,
-        credential: Option<Value>,
-    ) -> Result<Attachment> {
-        let connector = self
-            .upstreams
-            .tls
-            .as_ref()
-            .ok_or_else(|| Error::internal("broker TLS unavailable"))?;
-        let socket = broker::connect(connector, route, upstream).await?;
-        let credential =
-            credential.ok_or_else(|| Error::internal("broker credential unavailable"))?;
-        broker::inject(headers, route, credential)?;
-        Ok(Box::new(socket))
     }
 }
 
@@ -740,7 +762,8 @@ async fn connection<A: Authority, S: AsyncRead + AsyncWrite + Unpin + Send + 'st
             let upgraded = tunnel.upgrade.await.map_err(|error| {
                 Error::internal("guest CONNECT upgrade failed").with_source(error)
             })?;
-            net::relay_with_drain(TokioIo::new(upgraded), tunnel.upstream, TUNNEL_DRAIN).await?;
+            net::relay_with_drain(TokioIo::new(upgraded), tunnel.upstream, TUNNEL_DRAIN_GRACE)
+                .await?;
             owner.complete.store(true, Ordering::Release);
         }
         Ok::<_, Error>(())

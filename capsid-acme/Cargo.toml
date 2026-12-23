@@ -13,11 +13,11 @@ categories = ["network-programming"]
 include.workspace = true
 
 [dependencies]
+base64.workspace = true
+bytes.workspace = true
 capsid-core.workspace = true
 capsid-identity.workspace = true
 capsid-model.workspace = true
-base64.workspace = true
-bytes.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 instant-acme = { workspace = true, features = ["aws-lc-rs", "time"] }
@@ -26,9 +26,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 time.workspace = true
 zeroize.workspace = true
-
-[dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

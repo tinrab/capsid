@@ -26,7 +26,7 @@ use crate::{
 
 // Whoever waits tries again every second. An entry that nobody tried for this
 // long was cancelled, or waits for something else than room by now.
-const FRESH: Duration = Duration::from_secs(10);
+const ENTRY_TTL: Duration = Duration::from_secs(10);
 
 // How many of the entries ahead a placement leaves room for.
 const LOOK_AHEAD: usize = 64;
@@ -41,8 +41,17 @@ const AGING_MS: u64 = 30 * SECOND_MS;
 // After this long, batch work counts as urgent.
 const PATIENCE_MS: u64 = 10 * MINUTE_MS;
 
-const PENDING_RUN: &str =
+const PENDING_RUN_EXISTS: &str =
     "SELECT EXISTS(SELECT 1 FROM run_intents WHERE request = ?1 AND name IS NOT NULL)";
+
+// Requests that wait for GPUs of one kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuWait {
+    pub requests: u64,
+
+    // When the first of them came.
+    pub since: UnixMillis,
+}
 
 // What a request would start, and how much it matters.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,19 +67,31 @@ pub(crate) struct Purpose {
 #[derive(Debug, Clone)]
 pub(crate) struct Waiting {
     pub(crate) request: RequestId,
+
     pub(crate) project: ProjectId,
+
     // The projects from the top down to its own.
     pub(crate) path: Vec<ProjectId>,
+
     pub(crate) purpose: Purpose,
+
     pub(crate) demand: Demand,
+
     pub(crate) rules: Rules,
+
     pub(crate) tolerate: Labels,
+
     pub(crate) avoid: Vec<WorkloadId>,
+
     pub(crate) workload: Option<WorkloadId>,
+
     pub(crate) storage_node: Option<NodeId>,
+
     // The workers its project and its target allow.
     pub(crate) nodes: BTreeSet<NodeId>,
+
     pub(crate) since: UnixMillis,
+
     pub(crate) refusal: Refusal,
 }
 
@@ -140,7 +161,9 @@ impl Waiting {
 #[derive(Debug, Clone, Default)]
 struct Used {
     vcpus: u64,
+
     memory_mib: u64,
+
     gpus: BTreeMap<gpu::Kind, u64>,
 }
 
@@ -176,6 +199,7 @@ impl Used {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Shares {
     subtrees: BTreeMap<ProjectId, u64>,
+
     own: BTreeMap<ProjectId, u64>,
 }
 
@@ -240,12 +264,14 @@ impl Shares {
 
 struct Seen {
     entry: Waiting,
+
     at: Instant,
 }
 
 // An entry that got its place.
 struct Served {
     entry: Waiting,
+
     at: UnixMillis,
 }
 
@@ -254,7 +280,9 @@ struct Served {
 #[derive(Default)]
 pub(crate) struct Queue {
     entries: BTreeMap<RequestId, Seen>,
+
     served: Vec<Served>,
+
     shares: Shares,
 }
 
@@ -264,7 +292,7 @@ impl Queue {
     }
 
     pub(crate) fn refused(&mut self, entry: Waiting, shares: Shares) {
-        self.entries.retain(|_, seen| seen.at.elapsed() < FRESH);
+        self.entries.retain(|_, seen| seen.at.elapsed() < ENTRY_TTL);
         self.shares = shares;
         self.entries.insert(
             entry.request,
@@ -305,7 +333,7 @@ impl Queue {
     fn fresh(&self) -> impl Iterator<Item = &Waiting> {
         self.entries
             .values()
-            .filter(|seen| seen.at.elapsed() < FRESH)
+            .filter(|seen| seen.at.elapsed() < ENTRY_TTL)
             .map(|seen| &seen.entry)
     }
 
@@ -403,7 +431,7 @@ pub(crate) fn purpose(
     name: &Name,
     now: UnixMillis,
 ) -> Result<Option<Purpose>> {
-    if let Some(workload) = workloads::launched(connection, request)? {
+    if let Some(workload) = workloads::get_launched(connection, request)? {
         let (kind, class) = if workload.job.is_some() {
             (Kind::Job, Class::Batch)
         } else if workload.system || short(connection, &workload)? {
@@ -413,12 +441,12 @@ pub(crate) fn purpose(
         };
         return Ok(Some(Purpose {
             kind,
-            name: workload.name.clone(),
+            name: workload.name.to_string(),
             class,
         }));
     }
 
-    if let Some(pool) = pools::member_pool(connection, request)? {
+    if let Some(pool) = pools::get_member_pool(connection, request)? {
         let class = if pools::has_waiting_claims(connection, pool)? {
             Class::Urgent
         } else {
@@ -440,7 +468,7 @@ pub(crate) fn purpose(
     }
 
     Ok(
-        records::exists(connection, PENDING_RUN, [request])?.then(|| Purpose {
+        records::exists(connection, PENDING_RUN_EXISTS, [request])?.then(|| Purpose {
             kind: Kind::Run,
             name: name.to_string(),
             class: Class::Urgent,
@@ -467,17 +495,19 @@ fn short(connection: &Connection, workload: &Workload) -> Result<bool> {
 }
 
 impl ControllerStore {
-    // How many wait for each kind of GPU that they ask for, and since when the
-    // first of them does.
-    pub fn gpu_waits(&self, now: UnixMillis) -> BTreeMap<String, (u64, UnixMillis)> {
+    // The requests that wait for each kind of GPU that they ask for.
+    pub fn gpu_waits(&self, now: UnixMillis) -> BTreeMap<String, GpuWait> {
         let mut waits = BTreeMap::new();
         for (_, entry) in self.waiting.ranked(&self.waiting.shares, now) {
             let Some(gpu) = &entry.demand.resources.gpu else {
                 continue;
             };
-            let (count, since) = waits.entry(gpu.wanted()).or_insert((0, entry.since));
-            *count += 1;
-            *since = (*since).min(entry.since);
+            let wait = waits.entry(gpu.wanted()).or_insert(GpuWait {
+                requests: 0,
+                since: entry.since,
+            });
+            wait.requests += 1;
+            wait.since = wait.since.min(entry.since);
         }
         waits
     }
@@ -499,7 +529,7 @@ impl ControllerStore {
             if visible {
                 pending.push(Pending {
                     position: index + 1,
-                    request: entry.request,
+                    request_id: entry.request,
                     project: entry.project,
                     kind: entry.purpose.kind,
                     name: entry.purpose.name.clone(),

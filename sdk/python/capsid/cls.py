@@ -18,17 +18,15 @@ Model(size="13b").generate.remote("Hello")
 import functools
 import os
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 
-from capsid import call
 from capsid.call import Target
-from capsid.function import Remote
-from capsid.options import _deployed_name
+from capsid.function import Declared, Remote
+from capsid.host import Cli
+from capsid.options import Options, Running
 
 if TYPE_CHECKING:
     from capsid.app import App
-    from capsid.host import Cli
-    from capsid.options import Options, Running
 
 ROLE = "__capsid_role__"
 TYPES: dict[Any, Callable[[str], Any]] = {
@@ -142,7 +140,7 @@ class Method(Remote):
         return Target(self._owner.deployed_name, self.__name__, self._given)
 
     @property
-    def _cli(self) -> "Cli | None":
+    def _cli(self) -> Cli | None:
         return self._owner._cli
 
 
@@ -162,42 +160,36 @@ class Object:
         return Method(self._owner, name, self._given)
 
 
-class Class:
+class Class(Declared):
     """A class declared with `@app.cls`, or found with `Class.lookup`."""
 
-    __name__: str
-    __qualname__: str
+    function: type | None = None
+    methods: list[str] | None = None
+    parameters: dict[str, tuple[Any, Any]] | None = None
 
     def __init__(
         self,
         app: "App",
         cls: type,
-        options: "Options",
-        running: "Running",
+        options: Options,
+        running: Running,
         keep: float | None,
     ) -> None:
-        self.app: App | None = app
-        self.function: type | None = cls
-        self.options: Options | None = options
-        self.running: Running | None = running
-        self.schedule = None
+        self.app = app
+        self.function = cls
+        self.options = options
+        self.running = running
         self.keep = keep
-        self.methods: list[str] | None = members(cls, "method")
+        self.methods = members(cls, "method")
         if not self.methods:
             raise TypeError(f"{cls.__name__} has no method with @capsid.method")
-        self.parameters: dict[str, tuple[Any, Any]] | None = parameters(cls)
-        self._found: tuple[str, Cli | None] | None = None
+        self.parameters = parameters(cls)
         functools.update_wrapper(self, cls, updated=())
 
     @classmethod
-    def lookup(cls, app: str, name: str, *, cli: "Cli | None" = None) -> "Class":
+    def lookup(cls, app: str, name: str, *, cli: Cli | None = None) -> Self:
         """The class `name` that `app.deploy()` deployed, for any program to call."""
-        found = cls.__new__(cls)
-        found.app = found.function = found.options = found.running = None
-        found.schedule = found.keep = found.methods = found.parameters = None
-        found.__name__ = found.__qualname__ = name
-        found._found = _deployed_name(app, name), cli
-        return found
+        return cls._find(app, name, cli)
 
     def __call__(self, **given: Any) -> Object:
         if self.parameters is not None:
@@ -211,20 +203,6 @@ class Class:
                 if name in given and given[name] == default:
                     del given[name]
         return Object(self, {name: encode(value) for name, value in given.items()})
-
-    @property
-    def deployed_name(self) -> str:
-        if self.app is None:
-            return self._found[0]
-        return self.app._deployed(self)
-
-    @property
-    def _cli(self) -> "Cli | None":
-        if call.in_sandbox():
-            return None
-        if self.app is None:
-            return self._found[1]
-        return self.app.cli
 
 
 def given() -> dict[str, str]:

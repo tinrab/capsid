@@ -10,6 +10,7 @@ use capsid_model::{
     ledger::{Ledger, LedgerReport, LedgerSettled, LedgerUse, SnapshotRef, Spec, Writer},
     time::UnixMillis,
 };
+use capsid_protocol::ContentDigest;
 use capsid_store::{
     ControllerStore, WorkerContact,
     testing::{new_instance, spec, valid_name},
@@ -27,12 +28,15 @@ fn address() -> Result<SocketAddr> {
 // can start again.
 struct Running {
     service: Service,
+
     store: ControllerStore,
+
     connections: Arc<ControllerConnections>,
 }
 
 struct Controller {
     running: Option<Running>,
+
     root: tempfile::TempDir,
 }
 
@@ -91,7 +95,7 @@ async fn first() -> Result<Controller> {
 }
 
 async fn join(leader: &Controller) -> Result<Controller> {
-    let grant = leader.service()?.token(Role::Controller, 600).await?;
+    let grant = leader.service()?.token(Role::Controller, 600_000).await?;
     let root = tempfile::tempdir()?;
     let node = NodeId::new();
     join_cluster(&StateRoot::new(root.path()), &grant, node, address()?, None).await?;
@@ -115,8 +119,8 @@ fn ledger(store: &ControllerStore) -> capsid_database::Result<Ledger> {
 }
 
 // Gives the ledger "tasks" its first sequencer, settles it, and has the
-// sequencer report a snapshot whose digest holds `digest`.
-fn chain(store: &mut ControllerStore, digest: String) -> Result<Ledger> {
+// sequencer report `snapshots` snapshots, the first at index 3.
+fn chain(store: &mut ControllerStore, snapshots: u64) -> Result<Ledger> {
     let node = NodeId::new();
     let contact = WorkerContact {
         node,
@@ -134,6 +138,7 @@ fn chain(store: &mut ControllerStore, digest: String) -> Result<Ledger> {
             generation: assigned.generation,
             end: 0,
         }],
+        UnixMillis::now(),
     )?;
     let report = LedgerReport {
         sequence: 1,
@@ -141,18 +146,20 @@ fn chain(store: &mut ControllerStore, digest: String) -> Result<Ledger> {
             ledger: assigned.id,
             generation: assigned.generation,
             first: 1,
-            next: 5,
+            next: 4 + snapshots,
             epoch: 1,
             holder: Some(Writer::Operator),
             stored_bytes: 64,
-            snapshots: vec![SnapshotRef {
-                index: 3,
-                size_bytes: 10,
-                digest,
-                epoch: 1,
-                holder: Some(Writer::Operator),
-                objects: false,
-            }],
+            snapshots: (3..3 + snapshots)
+                .map(|index| SnapshotRef {
+                    index,
+                    size_bytes: 10,
+                    digest: ContentDigest::of(b"state"),
+                    epoch: 1,
+                    holder: Some(Writer::Operator),
+                    objects: false,
+                })
+                .collect(),
             appends: 4,
             append_bytes: 40,
         }],
@@ -170,6 +177,7 @@ fn create(store: &mut ControllerStore) -> Result {
             spread: None,
             keep_snapshots: None,
         })?,
+        UnixMillis::now(),
     )?;
     Ok(())
 }
@@ -188,7 +196,7 @@ async fn test_three_controllers_keep_a_ledgers_chain_after_the_leader_stops() ->
     .await?;
     // The leader keeps one connection per follower instead of one per message.
     wait(|| Ok(a.running()?.connections.idle() == 2)).await?;
-    let expected = chain(a.store_mut()?, "sha256:00".to_owned())?;
+    let expected = chain(a.store_mut()?, 1)?;
     assert_eq!(expected.segments.len(), 1);
     assert_eq!(
         expected.snapshots.last().map(|snapshot| snapshot.index),
@@ -219,7 +227,9 @@ async fn test_three_controllers_keep_a_ledgers_chain_after_the_leader_stops() ->
     a.service()?.start(node).await?;
     // Whether it still claims its old term or already follows, it refuses
     // writes with a certain answer and never leads from its stale state.
-    let refused = a.store_mut()?.remove_ledger("tasks", RequestId::new());
+    let refused = a
+        .store_mut()?
+        .remove_ledger("tasks", RequestId::new(), UnixMillis::now());
     assert!(matches!(refused, Err(StoreError::NotLeader)), "{refused:?}");
     wait(|| Ok(ledger(a.store()?).is_ok_and(|seen| seen == expected))).await?;
     assert!(!a.store()?.is_leader());
@@ -255,9 +265,9 @@ async fn test_a_removed_controller_leaves_the_group_endpoints_and_peer_authority
         3
     );
 
-    remove(&StateRoot::new(a.root.path()), a.store()?, 3)?;
+    remove_controller(&StateRoot::new(a.root.path()), a.store()?, 3)?;
     // Repeating an interrupted removal completes it without error.
-    remove(&StateRoot::new(a.root.path()), a.store()?, 3)?;
+    remove_controller(&StateRoot::new(a.root.path()), a.store()?, 3)?;
     assert_eq!(a.store()?.controllers().voters, [1, 2]);
     assert_eq!(
         Registry::open(&authority, Arc::clone(&leader))?
@@ -287,7 +297,7 @@ async fn test_a_change_larger_than_a_member_request_replicates() -> Result {
     .await?;
     // Raft carries the whole changeset, which can exceed the 32 KiB limit
     // of member requests.
-    let large = chain(a.store_mut()?, "x".repeat(48 * 1024))?;
+    let large = chain(a.store_mut()?, 400)?;
     wait(|| Ok(ledger(b.store()?).is_ok_and(|seen| seen == large))).await?;
     for controller in [&mut a, &mut b] {
         controller.stop().await;

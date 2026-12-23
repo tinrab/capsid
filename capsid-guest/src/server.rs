@@ -3,20 +3,20 @@ use std::{
     os::fd::OwnedFd,
     sync::Arc,
     thread::{self, JoinHandle},
-    time::Duration,
 };
 
+use capsid_core::{ErrorReport, diagnostic, thread::JoinExt as _};
 use capsid_protocol::forwarding::MAX_CONNECTIONS;
 use capsid_relay::{Connections, Handshake, StopFlag, Streams, WORKER_STACK_BYTES};
 
-use crate::{Error, Result, transport::Listener};
-
-pub const ACCEPT_POLL: Duration = Duration::from_millis(10);
+use crate::{ACCEPT_INTERVAL, Acceptor, Error, Result, transport::Listener};
 
 pub struct Server {
     name: &'static str,
+
     stop: StopFlag,
-    worker: Option<JoinHandle<io::Result<()>>>,
+
+    worker: Option<JoinHandle<()>>,
 }
 
 impl Server {
@@ -31,6 +31,7 @@ impl Server {
             .name(name.into())
             .stack_size(WORKER_STACK_BYTES)
             .spawn(move || {
+                let mut acceptor = Acceptor::new(name);
                 // Each held stream keeps a job while its handler runs, so the jobs
                 // have room past the stream limit for connections that only name
                 // their stream: a new one past the limit hears so at once, and one
@@ -38,24 +39,12 @@ impl Server {
                 let mut connections = Connections::new(2 * MAX_CONNECTIONS);
                 let streams = Streams::new(MAX_CONNECTIONS);
                 while !stopping.is_stopped() {
-                    let Some(connection) = listener.accept_within(ACCEPT_POLL)? else {
-                        continue;
-                    };
-                    let wire = connection.socket()?;
-                    let streams = streams.clone();
-                    let handler = Arc::clone(&handler);
-                    connections.spawn(move |stop| {
-                        // One that says nothing useful costs only itself.
-                        if let Ok(Some(stream)) = streams.accept(wire) {
-                            let _ = handler(Handshake::new(OwnedFd::from(stream).into()), stop);
-                        }
-                        Ok(())
-                    })?;
+                    let served = serve_next(name, &listener, &mut connections, &streams, &handler);
+                    acceptor.admit(served);
                 }
 
                 drop(connections);
                 streams.close();
-                Ok(())
             })?;
         Ok(Self {
             name,
@@ -73,13 +62,14 @@ impl Server {
             return Ok(());
         }
 
-        match self.worker.take().map(JoinHandle::join) {
-            Some(Ok(Err(error))) => Err(error.into()),
-            _ => Err(Error::internal(format!(
-                "{} service stopped unexpectedly",
-                self.name
-            ))),
+        if let Some(worker) = self.worker.take() {
+            worker.join_named(self.name)?;
         }
+
+        Err(Error::internal(format!(
+            "{} service stopped unexpectedly",
+            self.name
+        )))
     }
 }
 
@@ -92,12 +82,43 @@ impl Drop for Server {
     }
 }
 
+// Accepts one connection, if one comes in time, and serves its stream in a job.
+fn serve_next<H>(
+    name: &'static str,
+    listener: &Listener,
+    connections: &mut Connections,
+    streams: &Streams,
+    handler: &Arc<H>,
+) -> io::Result<Option<()>>
+where
+    H: Fn(Handshake, StopFlag) -> Result<()> + Send + Sync + 'static,
+{
+    let Some(connection) = listener.accept_within(ACCEPT_INTERVAL)? else {
+        return Ok(None);
+    };
+    let wire = connection.socket()?;
+    let streams = streams.clone();
+    let handler = Arc::clone(handler);
+    connections.spawn(move |stop| {
+        // One that says nothing useful costs only itself.
+        if let Ok(Some(stream)) = streams.accept(wire)
+            && let Err(error) = handler(Handshake::new(OwnedFd::from(stream).into()), stop.clone())
+            && !stop.is_stopped()
+        {
+            diagnostic::warning!("{name}: {}", error.report());
+        }
+        Ok(())
+    })?;
+    Ok(Some(()))
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
         io::Read as _,
         os::unix::net::UnixStream,
         sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
     };
 
     use capsid_core::{poll_until, testing::Result};
@@ -107,7 +128,7 @@ mod tests {
     use super::*;
     use crate::transport::Transport;
 
-    const WAIT: Duration = Duration::from_secs(10);
+    const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
     #[test]
     fn test_a_new_stream_past_the_limit_is_refused_at_once() -> Result<()> {
@@ -118,7 +139,7 @@ mod tests {
         let _server = Server::start(transport.listen(1024)?, "test", move |_, stop| {
             holding.fetch_add(1, Ordering::AcqRel);
             while !stop.is_stopped() {
-                thread::sleep(ACCEPT_POLL);
+                thread::sleep(ACCEPT_INTERVAL);
             }
             Ok(())
         })?;
@@ -134,13 +155,13 @@ mod tests {
         let _streams = (0..MAX_CONNECTIONS)
             .map(|_| open())
             .collect::<Result<Vec<_>>>()?;
-        let all_held = poll_until(WAIT, ACCEPT_POLL, || {
+        let all_held = poll_until(TEST_TIMEOUT, ACCEPT_INTERVAL, || {
             Ok::<_, Error>((held.load(Ordering::Acquire) == MAX_CONNECTIONS).then_some(()))
         })?;
         assert!(all_held.is_some(), "the streams weren't all held");
 
         let mut refused = open()?;
-        refused.set_read_timeout(Some(WAIT))?;
+        refused.set_read_timeout(Some(TEST_TIMEOUT))?;
         assert_eq!(refused.read(&mut [0; 1])?, 0);
         Ok(())
     }

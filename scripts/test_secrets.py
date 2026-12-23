@@ -13,12 +13,11 @@ starts once it is unsealed.
 """
 
 import json
-import subprocess
 import uuid
 
 from acceptance_arguments import APP_READINESS, suite_parser
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import CliSession, seal_key
 
 DIRECTORY = "/run/capsid/secrets"
 
@@ -32,38 +31,19 @@ PROGRAM = (
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout", "app")
-    args = parser.parse_args()
-    # Short enough for the guest channel sockets of a jailed attempt.
-    with suite(args, "capsid-s-") as report:
+    args = suite_parser(__doc__, "capsid", "assets", "layout", "app").parse_args()
+    with suite(args) as report:
         base = report.root
-        root = base / "s"
-        root.mkdir(mode=0o700)
-        key = base / "seal.key"
+        key = seal_key(args.capsid, base / "seal.key")
         session = CliSession(
             args.capsid,
-            root,
+            report.state(),
             report.directory,
-            args.assets.resolve(),
-            daemon_args=["--seal-file", key],
+            args.assets,
+            daemon_args=("--seal-file", key),
         )
         report.defer(session.stop_daemon)
-
-        @report.defer
-        def remove_instances():
-            if session.daemon is not None and session.daemon.poll() is None:
-                for workload in session.json("workload", "ls"):
-                    session.command("workload", "rm", workload["id"], timeout=120)
-                for instance in session.json("ps"):
-                    session.command("stop", instance["id"], timeout=120)
-                    session.command("rm", instance["id"])
-
-        subprocess.run(
-            [session.capsid, "keyring", "keygen", "--output", key],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+        report.defer(session.remove_everything)
         sizes = ["--memory-mib", 128, "--writable-mib", 64]
 
         def put(name, value, expect=None):
@@ -76,7 +56,7 @@ def main():
             return session.command("exec", instance, "--", "cat", path).strip()
 
         def running(name):
-            observed = session.json("inspect", name)["observed"]
+            observed = session.inspect(name)["observed"]
             return observed["kind"] == "running" and observed.get("application_ready")
 
         session.start()
@@ -102,14 +82,13 @@ def main():
             "/bin/sh",
             "-c",
             PROGRAM,
-            timeout=300,
         )
         session.wait(lambda: running("app"), 120)
         assert read("app", "/tmp/env") == "first first"
         assert read("app", f"{DIRECTORY}/config.txt") == "one"
-        secrets = session.json("inspect", "app")["spec"]["secrets"]
+        secrets = session.inspect("app")["spec"]["secrets"]
         assert secrets["files"] == {"config.txt": "config:SIGHUP"}, secrets
-        report.check("the_process_starts_with_its_secrets_in_place")
+        report.check("the process starts with its secrets in place")
 
         put("config", "two", expect=config)
         session.wait(
@@ -119,18 +98,18 @@ def main():
             ),
             30,
         )
-        report.check("a_new_revision_rewrites_the_file_and_signals_the_process")
+        report.check("a new revision rewrites the file and signals the process")
 
         token = put("token", "second", expect=token)
         assert read("app", "/tmp/env") == "first first"
-        session.command("stop", "app", timeout=120)
-        session.command("start", "app", timeout=120)
+        session.command("stop", "app")
+        session.command("start", "app")
         # The writable disk keeps /ready and /tmp/env from the first attempt.
         session.wait(
             lambda: running("app") and read("app", "/tmp/env") == "second first", 120
         )
         report.check(
-            "the_next_attempt_takes_the_newest_followed_revision_and_keeps_a_pinned_one"
+            "the next attempt takes the newest followed revision and keeps a pinned one"
         )
 
         users = session.json("secret", "inspect", "token")["users"]
@@ -152,7 +131,7 @@ def main():
             "TOKEN=absent",
             contains="secret absent does not exist",
         )
-        report.check("bindings_name_existing_secrets_and_keep_them_from_removal")
+        report.check("bindings name existing secrets and keep them from removal")
 
         # A shared secret reaches a sandbox in a project below, and keeps the
         # team from unsharing it while that sandbox binds it.
@@ -163,7 +142,6 @@ def main():
         session.command(
             *below, "run", "-d", "--name", "heir", "fixture", *APP_READINESS, *sizes,
             "--secret-env", "TOKEN=token", "--", "/bin/sh", "-c", PROGRAM,
-            timeout=300,
         )  # fmt: skip
         session.wait(
             lambda: (
@@ -180,13 +158,13 @@ def main():
         session.refused(
             "secret", "share", "token", "--with", "none", contains="still used below"
         )
-        session.command(*below, "stop", "heir", timeout=120)
+        session.command(*below, "stop", "heir")
         session.command(*below, "rm", "heir")
         session.command("secret", "share", "token", "--with", "none")
         session.command("project", "rm", "default/below")
-        report.check("a_shared_secret_reaches_a_sandbox_below_and_stays_while_bound")
+        report.check("a shared secret reaches a sandbox below and stays while bound")
 
-        session.command("image", "import", args.layout, "--name", "base", timeout=300)
+        session.import_image(args.layout, "base")
         manifest = base / "web.toml"
         manifest.write_text(
             'name = "web"\nkind = "service"\nimage = "base"\nentrypoint = ""\negress = "none"\n'
@@ -195,7 +173,7 @@ def main():
             "[resources]\nmemory_mib = 128\nwritable_mib = 64\n"
             '[secrets.environment]\nTOKEN = "token:restart"\n'
         )
-        session.json("deploy", manifest, timeout=300)
+        session.json("deploy", manifest)
 
         def replica():
             replicas = [
@@ -223,11 +201,9 @@ def main():
         second = session.wait(replaced, 180)
         assert read(second["id"], "/tmp/token") == "third"
         assert len(session.json("workload", "revisions", "web")) == 2
-        report.check("a_service_that_restarts_on_change_replaces_its_replica")
+        report.check("a service that restarts on change replaces its replica")
 
-        saved = session.json(
-            "checkpoint", "create", "app", "--name", "saved", timeout=300
-        )
+        saved = session.json("checkpoint", "create", "app", "--name", "saved")
         session.stop_daemon()
         session.daemon_args = ()
         session.start()
@@ -241,11 +217,11 @@ def main():
         connection.close()
 
         def waiting_for_key():
-            observed = session.json("inspect", "forked")["observed"]
-            return observed.get("reason") == "checkpoint_key" or None
+            observed = session.inspect("forked")["observed"]
+            return observed.get("reason") == "checkpoint_key"
 
         session.wait(waiting_for_key, 60)
-        report.check("a_fork_waits_for_the_checkpoint_key_while_the_keyring_is_sealed")
+        report.check("a fork waits for the checkpoint key while the keyring is sealed")
 
         session.stop_daemon()
         session.daemon_args = ("--seal-file", key)
@@ -253,11 +229,11 @@ def main():
         session.wait(lambda: running("forked"), 180)
         assert read("forked", "/tmp/env") == "second first"
         (report.directory / "forked.json").write_text(
-            json.dumps(session.json("inspect", "forked"))
+            json.dumps(session.inspect("forked"))
         )
-        session.command("stop", "forked", timeout=120)
-        session.command("checkpoint", "rm", "saved", timeout=120)
-        report.check("the_fork_starts_from_the_checkpoint_once_the_keyring_is_unsealed")
+        session.command("stop", "forked")
+        session.command("checkpoint", "rm", "saved")
+        report.check("the fork starts from the checkpoint once the keyring is unsealed")
         report.succeed()
 
 

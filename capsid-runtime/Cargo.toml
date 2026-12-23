@@ -13,11 +13,11 @@ categories = ["virtualization"]
 include.workspace = true
 
 [features]
-testing = []
+testing = ["capsid-model/testing"]
 
 [dependencies]
-capsid-core.workspace = true
 bollard.workspace = true
+capsid-core.workspace = true
 capsid-host.workspace = true
 capsid-image.workspace = true
 capsid-model.workspace = true
@@ -25,21 +25,11 @@ capsid-protocol.workspace = true
 capsid-relay.workspace = true
 capsid-task.workspace = true
 futures-util.workspace = true
-hyper.workspace = true
-nix = { workspace = true, features = [
-    "fs",
-    "hostname",
-    "mount",
-    "process",
-    "sched",
-    "signal",
-    "user",
-] }
-rustix = { workspace = true, features = ["event", "fs", "thread"] }
+nix = { workspace = true, features = ["process", "sched"] }
+rustix = { workspace = true, features = ["event", "fs", "mount", "process", "system", "thread"] }
 serde.workspace = true
 serde_json.workspace = true
 socket2 = { workspace = true, features = ["all"] }
-tar.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = [
     "fs",
@@ -55,6 +45,7 @@ tokio-util = { workspace = true, features = ["io"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+capsid-model = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 
 [lints]

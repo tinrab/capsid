@@ -53,7 +53,7 @@ from acceptance_http import unused_port
 from acceptance_suite import suite
 from acceptance_websocket import Closed, Refused, WebSocket
 from cli_session import CliSession
-from cluster_fixture import Cluster, free_endpoint
+from cluster_fixture import Cluster
 
 SHARDS = 4
 
@@ -205,31 +205,19 @@ def stored_version(root, class_id, key):
     )
 
 
-def cluster_suite(args):
-    with suite(args, "cdsc") as report:
-        base, output = report.root, report.directory
-        root = base / "state"
-        root.mkdir(mode=0o700)
+def cluster(args):
+    with suite(args) as report:
+        root = report.root
         session = CliSession(
-            args.capsid.resolve(),
-            root,
-            output,
-            args.assets.resolve(),
+            args.capsid,
+            report.state(),
+            report.directory,
+            args.assets,
             worker=False,
         )
         cluster = Cluster(report, session, 3, cpus=None)
 
-        @report.defer
-        def diagnose():
-            if report.passed or session.daemon is None or session.daemon.poll():
-                return
-            for key, argv in (
-                ("shards", ("durable", "shards", "counters")),
-                ("nodes", ("cluster", "nodes")),
-                ("instances", ("--all-projects", "ps")),
-            ):
-                result = session.execute(*argv, expected=None)
-                report[key] = result.stdout + result.stderr
+        report.diagnose(session, {"shards": ("durable", "shards", "counters")})
 
         def shards():
             return session.json("durable", "shards", "counters")
@@ -242,20 +230,16 @@ def cluster_suite(args):
             text = result.stdout.strip()
             return int(text) if result.returncode == 0 and text.isdigit() else None
 
-        session.start()
-        session.command("cluster", "init", "--endpoint", free_endpoint())
-        nodes = [cluster.join(index) for index in range(3)]
-        for index in range(3):
-            cluster.start(index)
+        nodes = cluster.up()
 
-        definition = base / "counters.toml"
+        definition = root / "counters.toml"
         definition.write_text(CLASS)
         class_id = session.json("durable", "class", "create", definition)["id"]
-        directory = base / "counter"
+        directory = root / "counter"
         directory.mkdir()
         (directory / "script.toml").write_text(SETTINGS)
         (directory / "index.js").write_text(SOURCE)
-        session.json("script", "host", "--replicas", 2, timeout=60)
+        session.json("script", "host", "--replicas", 2)
         deployed = session.json(
             "script", "deploy", directory, "--timeout", "300s", timeout=360
         )
@@ -314,15 +298,11 @@ def cluster_suite(args):
             if placed[shard_of(key, SHARDS)]["owner"]["node"] != owner
         )
         session.wait(lambda: durable_fetch(away), timeout=120)
-        passing = subprocess.Popen(
-            [
-                str(session.capsid), "--socket", str(session.socket_path),
-                "durable", "fetch", "counters/alpha", f"/pass?from={away}",
-            ],
+        passing = session.spawn(
+            *("durable", "fetch", "counters/alpha", f"/pass?from={away}"),
             stdout=subprocess.PIPE,
             text=True,
-            env=session.environment,
-        )  # fmt: skip
+        )
         events = [(time.monotonic(), line.strip()) for line in passing.stdout]
         status = passing.wait(timeout=30)
         report["events"] = events
@@ -426,58 +406,24 @@ def cluster_suite(args):
         report.succeed()
 
 
-def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument(
-        "--cluster",
-        action="store_true",
-        help="run a controller and three workers, and lose the worker of a shard's owner",
-    )
-    args = parser.parse_args()
-    if args.cluster:
-        cluster_suite(args)
-        return
-    with suite(args, "cds") as report:
-        base, output = report.root, report.directory
-        root = base / "state"
-        root.mkdir(mode=0o700)
+def single(args):
+    with suite(args) as report:
+        root = report.state()
         edge = unused_port()
         session = CliSession(
-            args.capsid.resolve(),
+            args.capsid,
             root,
-            output,
-            args.assets.resolve(),
-            daemon_args=["--edge", f"127.0.0.1:{edge}"],
+            report.directory,
+            args.assets,
+            daemon_args=("--edge", f"127.0.0.1:{edge}"),
         )
         report.defer(session.stop_daemon)
-
-        # A failed run removes the class and the script, and so the host,
-        # whose supervisor outlives the daemon.
-        @report.defer
-        def stop_instances():
-            if session.daemon is None or session.daemon.poll() is not None:
-                return
-            for instance in session.json("--all-projects", "ps", expected=None) or []:
-                if not report.passed:
-                    logs = session.execute(
-                        "--all-projects", "logs", instance["id"], expected=None
-                    )
-                    (output / f"{instance['id']}.log").write_text(
-                        logs.stdout + logs.stderr
-                    )
-            session.execute("durable", "class", "rm", "counters", expected=None)
-            session.execute("durable", "class", "rm", "rooms", expected=None)
-            session.execute("script", "rm", "counter", expected=None)
-            session.wait(
-                lambda: session.json("--all-projects", "ps", expected=None) == [],
-                timeout=180,
-            )
+        report.defer(session.remove_everything)
+        report.keep_logs(session)
 
         def fetch_text(path):
             """What the script answers, or None when the request failed."""
-            result = session.execute(
-                "script", "fetch", "counter", path, expected=None, timeout=60
-            )
+            result = session.execute("script", "fetch", "counter", path, expected=None)
             return result.stdout.strip() if result.returncode == 0 else None
 
         def fetch(path):
@@ -507,14 +453,14 @@ def main():
         def durable_fetch(target, *arguments):
             """The count `capsid durable fetch` prints, or None."""
             result = session.execute(
-                "durable", "fetch", target, *arguments, expected=None, timeout=60
+                "durable", "fetch", target, *arguments, expected=None
             )
             text = result.stdout.strip()
             return int(text) if result.returncode == 0 and text.isdigit() else None
 
         def hosts(*settings):
             """The script host's serving replicas, after changing `settings`."""
-            status = session.json("script", "host", *settings, timeout=60)
+            status = session.json("script", "host", *settings)
             return [
                 instance
                 for instance in status.get("instances", [])
@@ -550,7 +496,7 @@ def main():
 
         session.start()
 
-        definition = base / "counters.toml"
+        definition = root / "counters.toml"
         definition.write_text(CLASS)
         created = session.json("durable", "class", "create", definition)
         class_id = created["id"]
@@ -558,11 +504,11 @@ def main():
             "a class backed by a script export is created with its shards",
             created["spec"]["script"] == "counter" and len(shards()) == SHARDS,
         )
-        rooms_definition = base / "rooms.toml"
+        rooms_definition = root / "rooms.toml"
         rooms_definition.write_text(ROOMS)
         session.json("durable", "class", "create", rooms_definition)
 
-        directory = base / "counter"
+        directory = root / "counter"
         directory.mkdir()
         (directory / "script.toml").write_text(SETTINGS)
         (directory / "index.js").write_text(SOURCE)
@@ -679,7 +625,7 @@ def main():
             fetch("/beta") == 1 and fetch("/beta") == 2 and fetch("/alpha/get") == 6,
         )
 
-        removed_key = session.json("durable", "rm", "counters/beta")
+        removed_key = session.json("durable", "rm", "counters/beta", "--yes")
         report.check(
             "capsid durable rm deletes one key's storage, and its count starts again",
             removed_key == {"class": class_id, "key": "beta"}
@@ -812,14 +758,20 @@ def main():
         # A host keeps only its recent output, which polling for the alarm
         # filled, so the object gets a request of its own first.
         session.wait(lambda: fetch("/alpha/get"), timeout=60)
-        lines = session.command(
-            "script", "logs", "counter", "--durable", "counters/alpha"
-        )
-        records = [json.loads(line) for line in lines.splitlines() if line.strip()]
+
+        def records():
+            lines = session.command(
+                "script", "logs", "counter", "--durable", "counters/alpha"
+            )
+            return [json.loads(line) for line in lines.splitlines() if line.strip()]
+
+        # The host writes the record of a request after its answer.
         report.check(
             "capsid script logs --durable prints only the records of one object",
-            records
-            and all(record.get("durable") == "counters/alpha" for record in records),
+            all(
+                record.get("durable") == "counters/alpha"
+                for record in session.wait(records, timeout=30)
+            ),
         )
 
         rooms = session.json("route", "put", "rooms", "--durable", "rooms")
@@ -898,13 +850,21 @@ def main():
 
         session.command("route", "rm", "counters")
         session.command("route", "rm", "counters-by-header")
-        session.command("script", "rm", "counter", timeout=60)
+        session.command("script", "rm", "counter")
         session.wait(lambda: session.json("ps") == [], timeout=180)
         report.check(
             "the host goes with the project's last script and script class",
             "workload" not in session.json("script", "host"),
         )
         report.succeed()
+
+
+def main():
+    args = suite_parser(__doc__, "capsid", "assets", "cluster").parse_args()
+    if args.cluster:
+        cluster(args)
+    else:
+        single(args)
 
 
 if __name__ == "__main__":

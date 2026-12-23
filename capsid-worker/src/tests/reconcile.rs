@@ -1,8 +1,7 @@
 use std::num::NonZeroU64;
 
 use capsid_host::StateRoot;
-use capsid_model::PolicyReference;
-use uuid::Uuid;
+use capsid_model::{EgressId, PolicyReference, time::UnixMillis};
 
 use super::*;
 
@@ -28,9 +27,9 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released() 
     assert_eq!(reserved_memory_mib(&private)? - public, 64);
 
     let mut process = TestProcess(Command::new("sleep").arg("30").spawn()?);
-    snapshot.supervisor = capsid_host::process_identity(process.0.id())?;
+    snapshot.supervisor.process = capsid_host::process_identity(process.0.id())?;
     snapshot.runtime = ProcessState::Running {
-        process: snapshot.supervisor.clone(),
+        process: snapshot.supervisor.process.clone(),
     };
     snapshot.observed = ObservedState::Stopped {
         outcome: Some(capsid_protocol::ExitOutcome::Code(0)),
@@ -66,7 +65,7 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released() 
     assert_eq!(
         worker
             .journal
-            .get(instance.attempt)?
+            .get_attempt(instance.attempt)?
             .map(|record| record.cleanup),
         Some(CleanupState::TerminationConfirmed)
     );
@@ -98,7 +97,7 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
         let directory = worker.root.attempt(instance.attempt);
         if let Some(vmm) = vmm {
             if matches!(vmm, ProcessState::Running { .. }) {
-                snapshot.supervisor = capsid_host::process_identity(process::id())?;
+                snapshot.supervisor.process = capsid_host::process_identity(process::id())?;
             }
             snapshot.runtime = vmm;
             capsid_host::atomic_json(&directory.status(), &snapshot)?;
@@ -106,21 +105,24 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
             // Missing metadata is not evidence that a previously admitted
             // execution stopped, even if its launch intent also vanished.
             fs::remove_file(directory.launch_intent())?;
-            worker.journal.put(&WorkerRecord {
-                instance: instance.id,
-                attempt: instance.attempt,
-                host_boot_id: worker.boot.clone(),
-                supervisor: Some(snapshot.supervisor.clone()),
-                observed: snapshot.observed.clone(),
-                cleanup: CleanupState::Pending,
-            })?;
+            worker.journal.put_attempt(
+                &WorkerRecord {
+                    instance: instance.id,
+                    attempt: instance.attempt,
+                    host_boot_id: worker.boot,
+                    supervisor: Some(snapshot.supervisor.process.clone()),
+                    observed: snapshot.observed.clone(),
+                    cleanup: CleanupState::Pending,
+                },
+                UnixMillis::now(),
+            )?;
         }
         worker.reconcile()?;
         let retained = worker.journal.find_execution_instance(instance.id)?;
         assert!(matches!(retained.observed, ObservedState::Unknown { .. }));
         let record = worker
             .journal
-            .get(instance.attempt)?
+            .get_attempt(instance.attempt)?
             .ok_or("missing owner")?;
         assert_eq!(
             record.cleanup,
@@ -234,18 +236,18 @@ fn test_group_cpu_reservation_requires_current_attempt_termination_proof() -> Re
     let mut record = WorkerRecord {
         instance: instance.id,
         attempt: instance.attempt,
-        host_boot_id: worker.boot.clone(),
+        host_boot_id: worker.boot,
         supervisor: None,
         observed: instance.observed.clone(),
         cleanup: CleanupState::Pending,
     };
-    worker.journal.put(&record)?;
+    worker.journal.put_attempt(&record, UnixMillis::now())?;
     assert_eq!(
         worker.reserved_cpus(slice::from_ref(&instance), None)?,
         u64::from(instance.spec.resources.vcpus)
     );
     record.cleanup = CleanupState::TerminationConfirmed;
-    worker.journal.put(&record)?;
+    worker.journal.put_attempt(&record, UnixMillis::now())?;
     assert_eq!(worker.reserved_cpus(slice::from_ref(&instance), None)?, 0);
     instance.job_group = None;
     assert_eq!(worker.reserved_cpus(slice::from_ref(&instance), None)?, 0);
@@ -280,7 +282,7 @@ fn test_lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal(
     let (_files, mut worker, _controller, instance, mut snapshot) =
         uncreated_attempt(Default::default())?;
     snapshot.runtime = ProcessState::Running {
-        process: snapshot.supervisor.clone(),
+        process: snapshot.supervisor.process.clone(),
     };
     snapshot.observed = ObservedState::Stopped {
         outcome: Some(capsid_protocol::ExitOutcome::Code(7)),
@@ -293,7 +295,7 @@ fn test_lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal(
     assert_eq!(
         worker
             .journal
-            .get(instance.attempt)?
+            .get_attempt(instance.attempt)?
             .ok_or("missing worker record")?
             .observed,
         snapshot.observed
@@ -316,7 +318,7 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
         let mut record = WorkerRecord {
             instance: instance.id,
             attempt: instance.attempt,
-            host_boot_id: worker.boot.clone(),
+            host_boot_id: worker.boot,
             supervisor: Some(capsid_host::process_identity(process.0.id())?),
             observed: ObservedState::Unknown {
                 reason: "supervisor metadata disappeared".into(),
@@ -333,10 +335,10 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
                 ObservedState::Stopped { outcome: None },
             )?;
         }
-        worker.journal.put(&record)?;
+        worker.journal.put_attempt(&record, UnixMillis::now())?;
         controller.request(&mut worker, instance.id, action)?;
         record.cleanup = CleanupState::Pending;
-        worker.journal.put(&record)?;
+        worker.journal.put_attempt(&record, UnixMillis::now())?;
         for supervisor_live in [true, false] {
             if !supervisor_live {
                 process.0.kill()?;
@@ -346,7 +348,7 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
             assert_eq!(
                 worker
                     .journal
-                    .get(instance.attempt)?
+                    .get_attempt(instance.attempt)?
                     .ok_or("missing owner")?
                     .cleanup,
                 CleanupState::Pending
@@ -367,47 +369,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     let root = StateRoot::new(temporary.path().join("owned"));
     let mut worker = testing::worker(&root)?;
     let mut controller = Controller::enroll(&worker)?;
-    let instance = controller.create(
-        &mut worker,
-        InstanceSpec {
-            datasets: Vec::new(),
-            tags: Default::default(),
-            image_mib: 0,
-            lifetime_ms: None,
-            sleep_after_ms: None,
-            standby: Standby::None,
-            standby_every_ms: None,
-            runtime: InstanceRuntime::Firecracker,
-            workspaces: Vec::new(),
-            private_network: None,
-            secrets: Default::default(),
-            ledgers: Default::default(),
-            buckets: Default::default(),
-            kms: Default::default(),
-            ca: Default::default(),
-            children: None,
-            restart: Default::default(),
-            auto_remove: false,
-            mounts: Vec::new(),
-            bundles: Vec::new(),
-            egress: Default::default(),
-            published_ports: Vec::new(),
-            exposed_ports: Vec::new(),
-            events: Default::default(),
-            functions: Default::default(),
-            durables: Default::default(),
-            name: valid_name("cleanup"),
-            image: image_id('0'),
-            argv: vec!["/app/hello".to_owned()],
-            environment: Default::default(),
-            process: Default::default(),
-            resources: Resources::default(),
-            identity: Default::default(),
-            placement: Default::default(),
-            priority: Default::default(),
-            preemptible: false,
-        },
-    )?;
+    let instance = controller.create(&mut worker, spec("cleanup"))?;
     controller.request(&mut worker, instance.id, OperationKind::Stop)?;
     worker.journal.observe_execution(
         instance.id,
@@ -417,15 +379,15 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     let mut record = WorkerRecord {
         instance: instance.id,
         attempt: instance.attempt,
-        host_boot_id: worker.boot.clone(),
+        host_boot_id: worker.boot,
         supervisor: None,
         observed: ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,
     };
-    worker.journal.put(&record)?;
+    worker.journal.put_attempt(&record, UnixMillis::now())?;
     controller.request(&mut worker, instance.id, OperationKind::Remove)?;
     record.cleanup = CleanupState::Pending;
-    worker.journal.put(&record)?;
+    worker.journal.put_attempt(&record, UnixMillis::now())?;
     let directory = root.attempt(instance.attempt);
     files::private_directory(&directory)?;
     fs::write(
@@ -442,7 +404,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     assert!(private.exists());
     assert_ne!(observed(&worker, instance.id)?, ObservedState::Removed);
     record.cleanup = CleanupState::TerminationConfirmed;
-    worker.journal.put(&record)?;
+    worker.journal.put_attempt(&record, UnixMillis::now())?;
     drop(worker);
     let mut reopened = testing::worker(&root)?;
     reopened.reconcile()?;
@@ -451,7 +413,10 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     assert!(!private.exists());
     assert_eq!(fs::read_to_string(unrelated)?, "preserve");
     assert_eq!(
-        reopened.journal.get(instance.attempt)?.map(|r| r.cleanup),
+        reopened
+            .journal
+            .get_attempt(instance.attempt)?
+            .map(|r| r.cleanup),
         Some(CleanupState::ResourcesRemoved)
     );
     Ok(())
@@ -466,6 +431,7 @@ fn test_removing_an_instance_that_arrived_asleep_settles_no_attempt_of_another_w
             name: valid_name("arrived"),
             ..created.spec
         },
+        UnixMillis::now(),
     );
     let node = controller.session.node;
     let arrived = controller
@@ -482,13 +448,16 @@ fn test_removing_an_instance_that_arrived_asleep_settles_no_attempt_of_another_w
     command.instance.arrived = true;
     command.instance.desired = DesiredState::Absent;
     command.instance.spec.egress = EgressPolicy::Restricted(PolicyReference {
-        id: Uuid::new_v4(),
+        id: EgressId::new(),
         revision: NonZeroU64::MIN,
     });
-    worker.journal.accept_execution(&Delivery {
-        session: controller.session,
-        command,
-    })?;
+    accept_execution(
+        &mut worker.journal,
+        &Delivery {
+            session: controller.session,
+            command,
+        },
+    )?;
     worker.reconcile()?;
     assert_eq!(observed(&worker, arrived)?, ObservedState::Removed);
     Ok(())

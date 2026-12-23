@@ -99,7 +99,7 @@ def start_workers(image, count):
         kind="service",
         replicas=count,
         argv=["python", "/app/swarm.py", "work"],
-        environment={"SWARM_OFFLINE": offline} if offline else {},
+        env={"SWARM_OFFLINE": offline} if offline else {},
         egress="none" if offline else "public",
         resources={"vcpus": 1, "memory_mib": 256, "writable_mib": 64},
         ledgers={"tasks": "read", "claims": "append", "results": "append"},

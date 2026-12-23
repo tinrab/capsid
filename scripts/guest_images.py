@@ -1,7 +1,9 @@
 """Image helpers for trusted development fixtures. Never mount images on the host."""
 
 import base64
+import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -13,8 +15,7 @@ import uuid
 from pathlib import Path
 
 import scratch
-
-REPO = Path(__file__).resolve().parent.parent
+from repository import REPO
 
 
 def rust_constant(path, name):
@@ -32,6 +33,10 @@ BUILDER_BUNDLE_SCHEMA = rust_constant(
     "capsid-protocol/src/builder.rs", "BUNDLE_SCHEMA_VERSION"
 )
 BUILDER_PREPARER = rust_constant("capsid-protocol/src/builder.rs", "PREPARER")
+
+
+# The musl target that guest programs build for.
+TARGET = "x86_64-unknown-linux-musl"
 
 
 def boot_argument(attempt, *, network="isolated", tcp_ports=()):
@@ -67,14 +72,9 @@ def trusted_formatter():
     return Path(selected).resolve()
 
 
-def build_guest_packages(
-    repo, packages, target="x86_64-unknown-linux-musl", examples=(), jobs=2
-):
+def build_guest_packages(packages, examples=(), jobs=2):
     """Build with the host Rust toolchain without embedding checkout/cache paths."""
-    target_dir = Path(os.environ.get("CARGO_TARGET_DIR", repo / "target"))
-    if not target_dir.is_absolute():
-        target_dir = repo / target_dir
-    target_dir = target_dir.resolve()
+    target_dir = (REPO / os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
     cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
     flags = (
         os.environ["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
@@ -83,7 +83,7 @@ def build_guest_packages(
     )
     flags += [
         f"--remap-path-prefix={cargo_home}=/cargo",
-        f"--remap-path-prefix={repo}=/capsid",
+        f"--remap-path-prefix={REPO}=/capsid",
         f"--remap-path-prefix={target_dir}=/capsid/target",
     ]
     command = [
@@ -94,7 +94,7 @@ def build_guest_packages(
         "--jobs",
         str(jobs),
         "--target",
-        target,
+        TARGET,
     ]
     for package in packages:
         command.extend(["-p", package])
@@ -102,7 +102,7 @@ def build_guest_packages(
         command.extend(["--example", example])
     subprocess.run(
         command,
-        cwd=repo,
+        cwd=REPO,
         check=True,
         env=dict(
             os.environ,
@@ -110,7 +110,7 @@ def build_guest_packages(
             CARGO_INCREMENTAL="0",
         ),
     )
-    return target_dir / target / "release"
+    return target_dir / TARGET / "release"
 
 
 def trusted_archive(source, destination):
@@ -144,6 +144,156 @@ def trusted_archive(source, destination):
 def digest(path):
     with Path(path).open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def holds_text(directory, text, *, except_in=None):
+    """Whether a file under `directory` has `text` in it, apart from the files in a
+    directory with the name `except_in`."""
+    needle = text.encode()
+    for path in sorted(directory.rglob("*")):
+        if not path.is_file() or path.is_symlink() or except_in in path.parts:
+            continue
+        with path.open("rb") as file:
+            tail = b""
+            while chunk := file.read(1 << 24):
+                if needle in tail + chunk:
+                    return True
+                tail = chunk[-len(needle) :]
+    return False
+
+
+def guest_tree(root, directories, programs, applets=()):
+    """Create the `directories` under `root`, copy each of the `programs`, a map
+    of paths to source files, and link the `applets` to BusyBox."""
+    for name in directories:
+        (root / name).mkdir(parents=True, exist_ok=True)
+        (root / name).chmod(0o755)
+    for name, source in programs.items():
+        shutil.copyfile(source, root / name)
+        (root / name).chmod(0o755)
+    for name in applets:
+        (root / "bin" / name).symlink_to("busybox")
+
+
+def closure(*packages):
+    """The Nix store paths that `packages` need at run time, themselves included."""
+    return sorted(
+        subprocess.run(
+            ["nix-store", "--query", "--requisites", *map(str, packages)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        ).stdout.split()
+    )
+
+
+def copy_closure(root, *packages):
+    """Copy the closure of `packages` into the tree at `root`."""
+    for source in closure(*packages):
+        destination = root / source.lstrip("/")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(source, destination, symlinks=True)
+        for directory, _, _ in os.walk(destination):
+            Path(directory).chmod(0o755)
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
+def oci_files(layers, process, name=None):
+    """The files of an OCI layout with stable bytes, by path: one image of the
+    tar archives `layers` with the process settings `process`, and `name` as its
+    reference."""
+    blobs = {}
+
+    def blob(data, media):
+        checksum = hashlib.sha256(data).hexdigest()
+        blobs[f"blobs/sha256/{checksum}"] = data
+        return {
+            "mediaType": f"application/vnd.oci.image.{media}",
+            "digest": f"sha256:{checksum}",
+            "size": len(data),
+        }
+
+    config = {
+        "architecture": "amd64",
+        "os": "linux",
+        "config": process,
+        "rootfs": {
+            "type": "layers",
+            "diff_ids": [
+                f"sha256:{hashlib.sha256(layer).hexdigest()}" for layer in layers
+            ],
+        },
+    }
+    manifest = blob(
+        encode(
+            {
+                "schemaVersion": 2,
+                "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "config": blob(encode(config), "config.v1+json"),
+                "layers": [
+                    blob(gzip.compress(layer, mtime=0), "layer.v1.tar+gzip")
+                    for layer in layers
+                ],
+            }
+        ),
+        "manifest.v1+json",
+    )
+    manifest["platform"] = {"os": "linux", "architecture": "amd64"}
+    if name is not None:
+        manifest["annotations"] = {"org.opencontainers.image.ref.name": name}
+    return {
+        "oci-layout": encode({"imageLayoutVersion": "1.0.0"}),
+        "index.json": encode({"schemaVersion": 2, "manifests": [manifest]}),
+        **blobs,
+    }
+
+
+def oci_archive(files, destination):
+    """Write the files of an OCI layout as an archive with stable bytes."""
+    with tarfile.open(destination, "w", format=tarfile.USTAR_FORMAT) as archive:
+        for name in sorted(files):
+            entry = tarfile.TarInfo(name)
+            entry.size, entry.mode, entry.mtime = len(files[name]), 0o444, 0
+            archive.addfile(entry, io.BytesIO(files[name]))
+
+
+def artifact(path, mode=0o444):
+    """Name a finished file by its digest, and return its entry in a manifest."""
+    checksum = digest(path)
+    named = path.with_name(f"{checksum}-{path.name}")
+    path.chmod(mode)
+    path.rename(named)
+    return {
+        "path": named.name,
+        "digest": f"sha256:{checksum}",
+        "size_bytes": named.stat().st_size,
+    }
+
+
+def prepared_application(output):
+    """Write `prepared.json` for the disk `application.ext4` in `output`, with
+    the kernel and the runtime disk of the guest asset bundle in `fixtures/`, the
+    only ones a worker boots."""
+    assets = REPO / "fixtures/builder/builder.json"
+    bundle = json.loads(assets.read_text())["artifacts"]
+    for name in ("vmlinux", "runtime.ext4"):
+        shutil.copyfile(assets.parent / bundle[name]["path"], output / name)
+    manifest = {
+        "schema_version": PREPARED_IMAGE_VERSION,
+        "architecture": "x86_64",
+        "guest_protocol_version": PROTOCOL_VERSION,
+        "kernel": artifact(output / "vmlinux"),
+        "runtime": artifact(output / "runtime.ext4"),
+        "application": artifact(output / "application.ext4"),
+        "argv": ["/app/hello", "long"],
+        "env": {},
+        "process": FIXTURE_PROCESS,
+    }
+    (output / "prepared.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
 def make_disk(path, source=None, size_mib=32):

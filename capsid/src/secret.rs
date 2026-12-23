@@ -1,8 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    io::{self, IsTerminal, Write},
-    process::ExitCode,
-};
+use std::{collections::BTreeMap, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
@@ -18,29 +14,30 @@ use crate::{
     cli::{RequestArgs, parse},
     dataset::Audience,
     output::{Output, Table},
+    piped,
 };
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Create or change a secret from standard input")]
     Put {
         name: SecretName,
 
-        #[arg(long)]
+        #[arg(long, help = "Change the secret only while it is at this revision")]
         expect: Option<SecretReference>,
 
         #[command(flatten)]
         request: RequestArgs,
     },
 
+    #[command(about = "List the secrets, without their values")]
     Ls,
 
-    Inspect {
-        name: SecretName,
-    },
+    #[command(about = "Show a secret, without its value")]
+    Inspect { name: SecretName },
 
-    Rm {
-        name: SecretName,
-    },
+    #[command(about = "Remove a secret")]
+    Rm { name: SecretName },
 
     #[command(
         about = "Let the projects below bind a secret by its name, or no longer; any code they run that binds it reads its value"
@@ -48,7 +45,11 @@ pub(crate) enum Command {
     Share {
         name: SecretName,
 
-        #[arg(long, value_enum)]
+        #[arg(
+            long,
+            value_enum,
+            help = "Who may bind the secret beside its own project"
+        )]
         with: Audience,
     },
 }
@@ -63,24 +64,19 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let health: Health = client.get(route::HEALTH).await?;
             if health.keyring_sealed {
                 return Err(Error::busy(
-                    "the cluster's keyring is sealed; see capsid keyring",
+                    "the cluster's keyring is sealed; see `capsid keyring`",
                 ));
             }
 
-            if io::stdin().is_terminal() {
-                return Err(Error::invalid(
-                    "pipe the secret value to stdin; terminal input is refused to prevent echoing credentials",
-                ));
-            }
-
-            let value = Value::read_from(io::stdin().lock())?;
-            let request = request.announce("secret", output);
+            let value = Value::read_from(piped::stdin("the secret value")?)?;
+            let request = request.announce("secret change", output);
             let metadata = client
                 .put_secret(&name, request, expect, value.expose())
                 .await?;
-            output.show(&metadata, |out| {
-                writeln!(out, "{} {}", metadata.name, metadata.reference)
-            })?;
+            output.line(
+                &metadata,
+                format_args!("{}\t{}", metadata.name, metadata.reference),
+            )?;
         }
         Command::Ls => {
             let metadata: Vec<SecretMetadata> = client.get(route::SECRETS).await?;
@@ -100,7 +96,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Rm { name } => {
             let metadata: SecretMetadata = client.post_empty(&route::secret_remove(&name)).await?;
-            output.describe(&metadata)?;
+            output.line(&metadata, &metadata.name)?;
         }
         Command::Share { name, with } => {
             let request = SecretShareRequest {
@@ -108,7 +104,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             };
             let metadata: SecretMetadata =
                 client.post(&route::secret_share(&name), &request).await?;
-            output.describe(&metadata)?;
+            output.line(&metadata, &metadata.name)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -119,7 +115,7 @@ pub(crate) fn parse_credentials(
 ) -> Result<BTreeMap<String, CredentialBinding>> {
     parse::pairs("--credential", "NAME=ISSUER", values, |issuer| {
         Ok(CredentialBinding {
-            issuer: issuer.to_owned(),
+            issuer: issuer.parse()?,
             environment: BTreeMap::new(),
         })
     })

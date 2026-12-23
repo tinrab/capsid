@@ -36,6 +36,7 @@ url.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+hyper = { workspace = true, features = ["server"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]

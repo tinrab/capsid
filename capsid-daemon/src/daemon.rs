@@ -10,9 +10,8 @@ use capsid_api as api;
 use capsid_artifact::ArtifactCache;
 use capsid_authority::Authority;
 use capsid_cluster::{
-    Service,
+    ControllerConnections, RaftPeers, Service,
     agent::{self, HostWorker},
-    controllers::{ControllerConnections, RaftPeers},
 };
 use capsid_controller::{Admission, Channel, Core};
 use capsid_core::{ErrorReport as _, diagnostic, thread::JoinExt as _, throttle::Every};
@@ -223,8 +222,11 @@ pub async fn serve(config: Config) -> Result<Exit> {
 
 struct Controllers {
     images: preparation::Controller,
+
     publishers: Publishers,
+
     pulls: Puller,
+
     pruner: Pruner,
 }
 
@@ -308,6 +310,7 @@ async fn drain(
     // A cancelled handler can leave a blocking cache reservation or fallocate
     // task running. Keep the daemon lock until those tasks relinquish their
     // permits, so a replacement daemon cannot forget their future disk budget.
+    // no-slop-allow: no-discarded-error -- the acquire error says only that the semaphore closed, which the message states
     let _uploads_drained = Arc::clone(uploads)
         .acquire_many_owned(api::UPLOAD_CONCURRENCY)
         .await

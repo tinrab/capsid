@@ -3,7 +3,7 @@ use std::{io, os::unix::process::CommandExt, process};
 use capsid_attempt::{DiskClaimState, Snapshot};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{AttemptId, DiskStagingId, InstanceId, ProcessIdentity};
 
 use crate::{
@@ -18,7 +18,6 @@ pub(crate) fn preparation_group(
 ) -> Result<Option<GroupRecord>> {
     let owner = Owner {
         attempt: snapshot.attempt,
-        host_boot_id: snapshot.host_boot_id.clone(),
         supervisor: snapshot.supervisor.clone(),
     };
     let Some(group) = read_group(root, &owner).ignore_not_found()? else {
@@ -34,7 +33,7 @@ pub fn recover_formatter(
     snapshot: &Snapshot,
 ) -> Result<()> {
     let boot = capsid_host::boot_id()?;
-    if snapshot.host_boot_id != boot || snapshot.live(&boot)? {
+    if snapshot.supervisor.boot != boot || snapshot.supervisor.is_live(&boot)? {
         return Ok(());
     }
 
@@ -51,11 +50,11 @@ pub fn preparation_terminated(
     instance: InstanceId,
     snapshot: &Snapshot,
 ) -> Result<bool> {
-    if snapshot.host_boot_id != capsid_host::boot_id()? {
+    if snapshot.supervisor.boot != capsid_host::boot_id()? {
         return Ok(true);
     }
 
-    if capsid_host::process_is_live(&snapshot.supervisor)? {
+    if capsid_host::process_is_live(&snapshot.supervisor.process)? {
         return Ok(false);
     }
 
@@ -73,8 +72,10 @@ fn authorize_formatter(
 ) -> Result<()> {
     let owner = Owner {
         attempt,
-        host_boot_id: capsid_host::boot_id()?,
-        supervisor: supervisor.clone(),
+        supervisor: ProcessOnBoot {
+            process: supervisor.clone(),
+            boot: capsid_host::boot_id()?,
+        },
     };
     let group = read_group(root, &owner)?;
     group.check(&owner, Disk::Instance(instance))?;

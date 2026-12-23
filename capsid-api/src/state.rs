@@ -19,6 +19,7 @@ use capsid_authority::{Commits, Leadership};
 use capsid_client::Stream;
 use capsid_cluster::Service;
 use capsid_controller::{self as controller, Request};
+use capsid_core::OCTET_STREAM;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, net, secret::Keyring};
 use capsid_model::{AttemptId, RuntimeMode, TransferId, api::TRANSFER_HEADER};
@@ -39,7 +40,9 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct PeerSocket {
     socket: Option<Arc<OwnedFd>>,
+
     client: Option<IpAddr>,
+
     origin: Option<Arc<str>>,
 }
 
@@ -113,14 +116,23 @@ pub(crate) type Connection = Option<Extension<ConnectInfo<PeerSocket>>>;
 #[derive(Clone)]
 pub(crate) struct ApiState {
     pub(crate) keyring: Keyring,
+
     pub(crate) cluster: Arc<Service>,
+
     pub(crate) root: Arc<StateRoot>,
+
     pub(crate) controller: controller::Channel,
+
     pub(crate) uploads: Arc<Semaphore>,
-    pub(crate) sessions: Arc<Semaphore>,
+
+    pub(crate) session_permits: Arc<Semaphore>,
+
     pub(crate) copies: Arc<Semaphore>,
+
     pub(crate) management_attachments: Arc<Mutex<HashSet<AttemptId>>>,
+
     pub(crate) mode: RuntimeMode,
+
     pub(crate) cache: ArtifactCache,
 
     pub(crate) commits: Arc<Commits>,
@@ -149,9 +161,7 @@ pub(crate) struct ApiState {
     pub(crate) caller: Option<Arc<Caller>>,
 }
 
-const RETURN_INTERVAL: Duration = Duration::from_millis(100);
-
-pub(crate) const OCTET_STREAM: &str = "application/octet-stream";
+const RETURN_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(crate) fn octet_stream(body: impl IntoResponse) -> Response {
     ([(header::CONTENT_TYPE, OCTET_STREAM)], body).into_response()
@@ -189,7 +199,7 @@ impl ApiState {
         loop {
             match self.call(request()).await {
                 Err(error) if error.is_busy() && self.commits.workers_returning() => {
-                    time::sleep(RETURN_INTERVAL).await;
+                    time::sleep(RETURN_POLL_INTERVAL).await;
                 }
                 answer => return answer,
             }

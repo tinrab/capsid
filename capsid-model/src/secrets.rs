@@ -6,24 +6,24 @@ use std::{
 };
 
 use capsid_protocol::{
-    MAX_ENVIRONMENT, MAX_ENVIRONMENT_NAME_BYTES,
+    MAX_ENVIRONMENT, SecretId, is_environment_name,
     secrets::{Delivery, OnChange, SecretBinding},
 };
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
-    SECRET_NAME,
     error::{Error, Result},
-    issuer::validate_issuer_name,
     revision,
 };
+
+// Named secrets in the whole cluster.
+pub(crate) const MAX_SECRETS: u64 = 16_384;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SecretReference {
-    pub id: Uuid,
+    pub id: SecretId,
 
     pub revision: NonZeroU64,
 }
@@ -39,13 +39,16 @@ impl FromStr for SecretReference {
 
     fn from_str(value: &str) -> Result<Self> {
         let (id, revision) = revision::parse(value, "secret")?;
-        Ok(Self { id, revision })
+        Ok(Self {
+            id: SecretId::from_uuid(id),
+            revision,
+        })
     }
 }
 
 impl SecretReference {
     pub fn is_valid(&self) -> bool {
-        revision::is_valid(self.id, self.revision)
+        revision::is_valid(self.id.as_uuid(), self.revision)
     }
 }
 
@@ -62,8 +65,8 @@ pub fn validate_secret_bindings(
         )));
     }
 
-    for (name, binding) in bindings {
-        if !environment_name(name) {
+    for name in bindings.keys() {
+        if !is_environment_name(name) {
             return Err(Error::invalid("invalid secret environment name"));
         }
 
@@ -72,28 +75,20 @@ pub fn validate_secret_bindings(
                 "secret and ordinary environment names overlap",
             ));
         }
-
-        SECRET_NAME.validate(&binding.secret)?;
     }
     Ok(())
 }
 
-fn environment_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= MAX_ENVIRONMENT_NAME_BYTES && !name.contains(['=', '\0'])
-}
-
-pub fn validate_secrets(secrets: &Delivery, ordinary: &BTreeMap<String, String>) -> Result<()> {
+pub(crate) fn validate_secrets(
+    secrets: &Delivery,
+    ordinary: &BTreeMap<String, String>,
+) -> Result<()> {
     secrets.validate()?;
     validate_secret_bindings(&secrets.environment, ordinary)?;
-    for binding in secrets.files.values() {
-        SECRET_NAME.validate(&binding.secret)?;
-    }
-
     let mut names = BTreeSet::new();
     for binding in secrets.credentials.values() {
-        validate_issuer_name(&binding.issuer)?;
         for name in binding.environment.keys() {
-            if !environment_name(name) {
+            if !is_environment_name(name) {
                 return Err(Error::invalid("invalid credential environment name"));
             }
 

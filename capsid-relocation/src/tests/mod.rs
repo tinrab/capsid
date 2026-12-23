@@ -45,11 +45,17 @@ const ROOM_FOR_ONE_MIB: u64 = 900;
 
 struct World {
     _directory: tempfile::TempDir,
+
     core: Core,
+
     workers: Workers,
+
     home: NodeId,
+
     away: NodeId,
+
     reports: BTreeMap<NodeId, Report>,
+
     unreachable: BTreeSet<NodeId>,
 
     // Those that can be reached again and report only once the leader has looked
@@ -59,12 +65,15 @@ struct World {
     // What each worker heard last of the attempts that may run on there, and
     // when.
     leases: BTreeMap<NodeId, Leases>,
+
     heard: BTreeMap<NodeId, u64>,
 
     // How far the clock is ahead, and by how much more that of the leader, which
     // runs on a host that started at another time.
     passed_ms: u64,
+
     leader_ahead_ms: u64,
+
     epoch: u64,
 }
 
@@ -200,6 +209,7 @@ impl World {
                 gid: 0,
             })?,
             self.home,
+            UnixMillis::now(),
         )?;
         Workers::run_volumes(&mut self.core.store, self.home)?;
         let instance = self.run(InstanceSpec {
@@ -254,7 +264,9 @@ impl World {
             node: None,
             force: false,
         };
-        self.core.store.create_relocation(id, &request, None)?;
+        self.core
+            .store
+            .move_instance(id, &request, UnixMillis::now())?;
         Ok(())
     }
 
@@ -349,10 +361,12 @@ fn test_a_wake_elsewhere_brings_the_volume_and_does_not_turn_around() -> Result 
     poll(&mut world.context()?)?;
     assert!(world.find(sandbox.id)?.asleep());
 
-    world
-        .core
-        .store
-        .request_operation(occupant, RequestId::new(), OperationKind::Stop)?;
+    world.core.store.request_operation(
+        occupant,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     world.workers.run(&mut world.core.store, world.home)?;
     assert!(world.wake(sandbox.id)?.asleep());
     world.settle()?;
@@ -398,7 +412,12 @@ fn test_a_sandbox_that_no_worker_can_take_sleeps_on_and_says_why() -> Result {
 
     // It wakes at home once that has room.
     let store = &mut world.core.store;
-    store.request_operation(occupant, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        occupant,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     world.workers.run(store, world.home)?;
     let woken = world.wake(free)?;
     assert_eq!(
@@ -439,7 +458,7 @@ fn test_a_running_sandbox_moves_with_its_memory_and_volume() -> Result {
             .restore
             .is_some()
     );
-    assert_eq!(world.core.store.departures(world.home)?, []);
+    assert_eq!(world.core.store.list_departures(world.home)?, []);
     Ok(())
 }
 
@@ -471,7 +490,7 @@ fn test_a_sandbox_that_fails_on_its_new_worker_goes_back_once_its_restore_settle
     assert!(returned.serves_traffic());
     assert_eq!(returned.spec.mounts[0].volume, volume.id);
     assert!(matches!(&world.states()?[..], [State::Failed { .. }]));
-    assert_eq!(world.core.store.departures(world.home)?, []);
+    assert_eq!(world.core.store.list_departures(world.home)?, []);
     Ok(())
 }
 
@@ -515,7 +534,7 @@ fn test_a_drain_moves_the_running_and_the_sleeping_and_somebody_can_wait() -> Re
     world
         .core
         .store
-        .drain_node(world.home, request, UnixMillis::now())?;
+        .drain_node(world.home, Valid::create(request)?, UnixMillis::now())?;
     world.sweep()?;
     assert_eq!(world.wake(called.id)?.sleep_error, None);
     world.settle()?;

@@ -9,7 +9,9 @@ use super::{ParsedFile, context};
 
 struct Edge {
     source: usize,
+
     target: usize,
+
     test_only: bool,
 }
 
@@ -19,7 +21,10 @@ pub(crate) fn propagate(files: &mut [ParsedFile]) {
         .enumerate()
         .map(|(index, file)| (file.path.clone(), index))
         .collect();
-    let mut edges = Vec::new();
+    let mut collector = Collector {
+        paths: &paths,
+        edges: Vec::new(),
+    };
     for (index, file) in files.iter_mut().enumerate() {
         file.is_test |= context::test_attributes(&file.syntax.attrs);
         let (Some(parent), Some(stem)) = (file.path.parent(), file.path.file_stem()) else {
@@ -31,17 +36,10 @@ pub(crate) fn propagate(files: &mut [ParsedFile]) {
             } else {
                 parent.join(stem)
             };
-        collect(
-            &file.syntax.items,
-            &directory,
-            parent,
-            false,
-            index,
-            &paths,
-            &mut edges,
-        );
+        collector.collect(&file.syntax.items, &directory, parent, false, index);
     }
 
+    let edges = collector.edges;
     loop {
         let mut changed = false;
         for index in 0..files.len() {
@@ -83,66 +81,71 @@ pub(crate) fn propagate(files: &mut [ParsedFile]) {
     }
 }
 
-fn collect(
-    items: &[Item],
-    directory: &Path,
-    attribute_directory: &Path,
-    test_only: bool,
-    source: usize,
-    paths: &BTreeMap<PathBuf, usize>,
-    edges: &mut Vec<Edge>,
-) {
-    for item in items {
-        let Item::Mod(module) = item else {
-            continue;
-        };
-        let test_only = test_only || context::test_attributes(&module.attrs);
-        let override_path = module.attrs.iter().find_map(|attr| {
-            let Meta::NameValue(value) = &attr.meta else {
-                return None;
-            };
-            if !value.path.is_ident("path") {
-                return None;
-            }
+struct Collector<'a> {
+    paths: &'a BTreeMap<PathBuf, usize>,
 
-            let Expr::Lit(lit) = &value.value else {
-                return None;
+    edges: Vec<Edge>,
+}
+
+impl Collector<'_> {
+    fn collect(
+        &mut self,
+        items: &[Item],
+        directory: &Path,
+        attribute_directory: &Path,
+        test_only: bool,
+        source: usize,
+    ) {
+        for item in items {
+            let Item::Mod(module) = item else {
+                continue;
             };
-            let Lit::Str(path) = &lit.lit else {
-                return None;
-            };
-            Some(path.value())
-        });
-        if let Some((_, items)) = &module.content {
-            let directory = override_path.map_or_else(
-                || directory.join(module.ident.to_string()),
-                |path| attribute_directory.join(path),
-            );
-            collect(
-                items, &directory, &directory, test_only, source, paths, edges,
-            );
-        } else {
-            let candidates = override_path.map_or_else(
-                || {
-                    vec![
-                        directory.join(format!("{}.rs", module.ident)),
-                        directory.join(module.ident.to_string()).join("mod.rs"),
-                    ]
-                },
-                |path| vec![attribute_directory.join(path)],
-            );
-            for candidate in candidates {
-                let Ok(path) = candidate.canonicalize() else {
-                    continue;
+            let test_only = test_only || context::test_attributes(&module.attrs);
+            let override_path = module.attrs.iter().find_map(|attr| {
+                let Meta::NameValue(value) = &attr.meta else {
+                    return None;
                 };
-                let Some(&target) = paths.get(&path) else {
-                    continue;
+                if !value.path.is_ident("path") {
+                    return None;
+                }
+
+                let Expr::Lit(lit) = &value.value else {
+                    return None;
                 };
-                edges.push(Edge {
-                    source,
-                    target,
-                    test_only,
-                });
+                let Lit::Str(path) = &lit.lit else {
+                    return None;
+                };
+                Some(path.value())
+            });
+            if let Some((_, items)) = &module.content {
+                let directory = override_path.map_or_else(
+                    || directory.join(module.ident.to_string()),
+                    |path| attribute_directory.join(path),
+                );
+                self.collect(items, &directory, &directory, test_only, source);
+            } else {
+                let candidates = override_path.map_or_else(
+                    || {
+                        vec![
+                            directory.join(format!("{}.rs", module.ident)),
+                            directory.join(module.ident.to_string()).join("mod.rs"),
+                        ]
+                    },
+                    |path| vec![attribute_directory.join(path)],
+                );
+                for candidate in candidates {
+                    let Ok(path) = candidate.canonicalize() else {
+                        continue;
+                    };
+                    let Some(&target) = self.paths.get(&path) else {
+                        continue;
+                    };
+                    self.edges.push(Edge {
+                        source,
+                        target,
+                        test_only,
+                    });
+                }
             }
         }
     }

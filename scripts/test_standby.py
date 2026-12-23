@@ -14,7 +14,6 @@ in a save costs that save only. A service from a manifest and a box from a
 
 import contextlib
 import json
-import os
 import signal
 import threading
 import time
@@ -23,17 +22,16 @@ from acceptance_arguments import suite_parser
 from acceptance_process import terminal
 from acceptance_suite import suite
 from cli_session import EXIT_CODES, CliSession, UnixHTTP, vm_directory
-from cluster_fixture import Cluster, free_endpoint
-
-IMAGE = "docker.io/library/python:3.13-slim"
+from cluster_fixture import Cluster
+from service_programs import WATCH
 
 # A minute between saves, and the time that one takes.
-SAVE_WAIT = 240
+SAVE_TIMEOUT = 240
 
 # A worker is missed for forty seconds before anything moves.
-TAKE_OVER_WAIT = 180
+TAKE_OVER_TIMEOUT = 180
 
-COMMAND_WAIT = 180
+EXEC_TIMEOUT = 180
 
 # Counts in memory, and checks that the volume still has the number before.
 COUNT = """
@@ -47,22 +45,6 @@ for number in itertools.count(1):
     time.sleep(0.05)
 """
 
-WATCH = """
-import json, time, urllib.request
-after = 0
-while True:
-    url = f"http://127.0.0.1:7377/v1/self/events?after={after}&wait_ms=30000"
-    try:
-        with urllib.request.urlopen(url, timeout=40) as response:
-            page = json.load(response)
-    except OSError:
-        time.sleep(0.2)
-        continue
-    with open("/root/events", "a") as out:
-        for event in page["events"]:
-            out.write(json.dumps(event) + "\\n")
-    after = page["next"]
-"""
 
 SERVICE = """
 name = "web"
@@ -117,12 +99,11 @@ class Saved:
                 "-c",
                 command,
                 expected=frozenset([0, EXIT_CODES["busy"]]),
-                timeout=COMMAND_WAIT,
             )
             return result if result.returncode == 0 else None
 
         return self.session.wait(
-            answered, COMMAND_WAIT, 1, description=f"an exec in {self.name}"
+            answered, EXEC_TIMEOUT, 1, description=f"an exec in {self.name}"
         ).stdout
 
     def identify(self):
@@ -144,7 +125,7 @@ class Saved:
             return latest if latest["taken_at"] > (after or 0) else None
 
         return self.session.wait(
-            taken, SAVE_WAIT, 1, description=f"a save of {self.name}"
+            taken, SAVE_TIMEOUT, 1, description=f"a save of {self.name}"
         )
 
     def unchanged(self):
@@ -153,9 +134,7 @@ class Saved:
 
 class Counter(Saved):
     def __init__(self, session, name, image, node):
-        session.command(
-            "volume", "create", "work", "--node", node, "--size", "64MiB", timeout=120
-        )
+        session.command("volume", "create", "work", "--node", node, "--size", "64MiB")
         session.command(
             "run", "-d", "--name", name, "--memory-mib", "256", "-w", "/root",
             "--standby", "always", "--standby-every", "1m",
@@ -167,7 +146,6 @@ class Counter(Saved):
             session.command(
                 "exec", name, "--", "sh", "-c",
                 f"setsid python3 /root/{path}.py </dev/null >/dev/null 2>&1 &",
-                timeout=COMMAND_WAIT,
             )  # fmt: skip
         super().__init__(session, name)
         session.wait(
@@ -206,20 +184,12 @@ def vm_state(worker, attempt):
         connection.close()
 
 
-def files_of(root, ids):
-    """What `root` has named after one of `ids`, but for the records of removed disks."""
-    return [
-        path
-        for path in root.rglob("*")
-        if any(key in path.name for key in ids) and path.parent.name != "disk-leases"
-    ]
-
-
-def killed(session, report, workers, counter):
+def killed(report, session, workers, counter):
     """The worker dies with everything on it."""
     old = workers.nodes.index(counter.inspect()["worker"])
     before = counter.count()
-    save = counter.save(counter.save()["taken_at"])
+    # A save on its way to the standby may have been taken before that count.
+    save = counter.save(time.time() * 1000)
     session.wait(
         lambda: counter.count() > before + 100, 60, 0.2, description="counting on"
     )
@@ -229,7 +199,7 @@ def killed(session, report, workers, counter):
     workers.kill(old)
     session.wait(
         lambda: counter.runs_on(save["node"]),
-        TAKE_OVER_WAIT,
+        TAKE_OVER_TIMEOUT,
         0.5,
         description="the sandbox running on its standby",
     )
@@ -258,7 +228,7 @@ def killed(session, report, workers, counter):
     )
     workers.start(old)
     session.wait(
-        lambda: not files_of(workers.workers[old].root, left),
+        lambda: not workers.workers[old].files_of(left),
         120,
         1,
         description="the old worker removing what it had",
@@ -266,7 +236,7 @@ def killed(session, report, workers, counter):
     report.check("its old worker removes every file of it once it is back")
 
 
-def cut_off(session, report, workers, counter):
+def cut_off(report, session, workers, counter):
     """The worker says nothing for good while its VM runs on."""
     save = counter.save()
     record = counter.inspect()
@@ -287,14 +257,14 @@ def cut_off(session, report, workers, counter):
     try:
         session.wait(
             lambda: counter.inspect()["attempt"] != record["attempt"],
-            TAKE_OVER_WAIT,
+            TAKE_OVER_TIMEOUT,
             0.1,
             description="the take-over",
         )
         taken = time.monotonic()
         session.wait(
             lambda: counter.runs_on(save["node"]),
-            TAKE_OVER_WAIT,
+            TAKE_OVER_TIMEOUT,
             0.5,
             description="the sandbox running on its standby",
         )
@@ -317,7 +287,7 @@ def cut_off(session, report, workers, counter):
         counter.unchanged() and counter.counts_on(),
     )
     session.wait(
-        lambda: not files_of(worker.root, [counter.id, record["attempt"]]),
+        lambda: not worker.files_of([counter.id, record["attempt"]]),
         120,
         1,
         description="the worker that was cut off removing what it had",
@@ -325,7 +295,7 @@ def cut_off(session, report, workers, counter):
     report.check("the worker that was cut off removes it once it is back")
 
 
-def cut_off_briefly(session, report, workers, counter):
+def cut_off_briefly(report, session, workers, counter):
     """The worker is back before anybody takes the sandbox over."""
     record = counter.inspect()
     worker = workers.workers[workers.nodes.index(record["worker"])]
@@ -353,13 +323,13 @@ def cut_off_briefly(session, report, workers, counter):
     )
 
 
-def died_in_a_save(session, report, workers, counter):
+def died_in_a_save(report, session, workers, counter):
     """The daemon of the sandbox's worker dies while a save is under way."""
     record = counter.inspect()
     old = workers.nodes.index(record["worker"])
     session.wait(
         lambda: counter.inspect()["saves"].get("next"),
-        SAVE_WAIT,
+        SAVE_TIMEOUT,
         0.1,
         description="a save under way",
     )
@@ -379,7 +349,7 @@ def died_in_a_save(session, report, workers, counter):
     )
 
 
-def service(session, report, image):
+def service(report, session, image):
     """A service's replica keeps its place and its memory."""
     manifest = report.root / "web.toml"
     manifest.write_text(SERVICE.format(image=image))
@@ -395,14 +365,14 @@ def service(session, report, image):
     return web
 
 
-def service_taken_over(session, report, workers, web):
+def service_taken_over(report, session, workers, web):
     """The replica goes on from its save when its worker is killed."""
     save = web.save()
     old = workers.nodes.index(web.inspect()["worker"])
     workers.kill(old)
     session.wait(
         lambda: web.runs_on(save["node"]),
-        TAKE_OVER_WAIT,
+        TAKE_OVER_TIMEOUT,
         0.5,
         description="the replica running on its standby",
     )
@@ -418,7 +388,7 @@ def service_taken_over(session, report, workers, web):
     workers.start(old)
 
 
-def box(session, report, image):
+def box(report, session, image):
     """A box whose file asks for a standby is saved as well."""
     tree = report.root / "repository"
     tree.mkdir()
@@ -432,58 +402,38 @@ def box(session, report, image):
     saved.save()
     report.check("a box from a capsid.toml is saved while it runs")
     with contextlib.chdir(tree):
-        session.command("dev", "down", "--instance", "box", "--purge", timeout=300)
+        session.command("dev", "down", "--instance", "box", "--purge", "--yes")
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--image", default=IMAGE)
-    args = parser.parse_args()
-    with suite(args, "cst", image=args.image) as report:
-        os.environ["CAPSID_CONFIG_DIR"] = str(report.root / "client")
+    args = suite_parser(__doc__, "capsid", "assets", "image").parse_args()
+    with suite(args, image=args.image) as report:
         session = CliSession(
-            args.capsid.resolve(),
-            report.root,
+            args.capsid,
+            report.state(),
             report.directory,
-            args.assets.resolve(),
+            args.assets,
             worker=False,
         )
         workers = Cluster(report, session, 3, cpus=2)
-
-        @report.defer
-        def diagnose():
-            if report.passed or session.daemon is None or session.daemon.poll():
-                return
-            for key, argv in (
-                ("nodes", ("cluster", "nodes")),
-                ("instances", ("--all-projects", "ps")),
-                ("moves", ("moves",)),
-            ):
-                result = session.execute(*argv, expected=None)
-                report[key] = result.stdout + result.stderr
-
-        session.start()
-        session.initialize_cluster(free_endpoint())
-        for index in range(3):
-            workers.join(index)
-            workers.start(index)
+        workers.up()
 
         counter = Counter(session, "counter", args.image, workers.nodes[0])
-        web = service(session, report, args.image)
-        killed(session, report, workers, counter)
-        cut_off_briefly(session, report, workers, counter)
-        died_in_a_save(session, report, workers, counter)
-        cut_off(session, report, workers, counter)
-        service_taken_over(session, report, workers, web)
-        box(session, report, args.image)
+        web = service(report, session, args.image)
+        killed(report, session, workers, counter)
+        cut_off_briefly(report, session, workers, counter)
+        died_in_a_save(report, session, workers, counter)
+        cut_off(report, session, workers, counter)
+        service_taken_over(report, session, workers, web)
+        box(report, session, args.image)
 
-        session.command("workload", "rm", "web", timeout=COMMAND_WAIT)
-        session.command("stop", "counter", timeout=COMMAND_WAIT)
+        session.command("workload", "rm", "web")
+        session.command("stop", "counter")
         report.check(
             "a stop drops the saves", "latest" not in counter.inspect().get("saves", {})
         )
-        session.command("rm", "counter", timeout=COMMAND_WAIT)
-        session.command("volume", "rm", "work", timeout=COMMAND_WAIT)
+        session.command("rm", "counter")
+        session.command("volume", "rm", "work", "--yes")
         session.wait(lambda: session.json("--all-projects", "ps") == [], 120)
         for worker in workers.workers:
             session.wait(lambda root=worker.root: terminal(root), 60)

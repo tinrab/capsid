@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
-    fmt, fs,
+    fs,
     io::{self, BufRead as _, Write as _},
     net::IpAddr,
     path::PathBuf,
@@ -21,6 +21,7 @@ use capsid_model::{
     SharedAddressId,
     edge::addresses::{AddressReport, AddressState, AddressStatus, Floating, PeerAddress, Sharing},
 };
+use capsid_protocol::reason;
 
 use crate::{
     bird::{self, ESTABLISHED},
@@ -44,7 +45,7 @@ const KEEPALIVED_CONFIG: &str = "keepalived.conf";
 const CHANGES: &str = "changes.json";
 
 // A daemon that says nothing for this long hangs, and so does its edge.
-const SILENCE: Duration = Duration::from_secs(5);
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(5);
 
 // Serves the daemon that started it: each line of standard input is a `Plan`,
 // and a line of standard output says what became of it. When the input ends,
@@ -72,31 +73,31 @@ fn plans() -> Receiver<serde_json::Result<Plan>> {
     receiver
 }
 
-// Why the host can't have a session with a BGP peer.
-enum NoPeer {
-    Gateway,
+// What the host knows of a BGP peer.
+enum Found {
+    Peer { address: IpAddr, way: Way },
 
-    Route(IpAddr),
-}
+    NoGateway,
 
-impl fmt::Display for NoPeer {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Gateway => out.write_str("the host has no default gateway"),
-            Self::Route(peer) => write!(out, "the host has no route to the BGP peer {peer}"),
-        }
-    }
+    NoRoute { address: IpAddr },
 }
 
 // The shared addresses of this host, with all that they need on it.
 struct Upkeep {
     directory: PathBuf,
+
     applied: Applied,
+
     bird: Daemon,
+
     bird_config: String,
+
     keepalived: Daemon,
+
     keepalived_config: String,
+
     held: Held,
+
     rules: Option<Rules>,
 }
 
@@ -128,7 +129,7 @@ impl Upkeep {
     fn serve(&mut self, plans: &Receiver<serde_json::Result<Plan>>) -> Result<()> {
         let mut last = None;
         loop {
-            match plans.recv_timeout(SILENCE) {
+            match plans.recv_timeout(SILENCE_TIMEOUT) {
                 Ok(plan) => {
                     let plan = plan?;
                     let report = self.reach(&plan)?;
@@ -168,7 +169,7 @@ impl Upkeep {
             .addresses
             .keys()
             .map(|id| {
-                let status = AddressStatus::new(AddressState::Failed, Some(error.to_string()));
+                let status = AddressStatus::new(AddressState::Failed, Some(reason::of(&error)));
                 (*id, status)
             })
             .collect())
@@ -176,7 +177,8 @@ impl Upkeep {
 
     fn follow(&mut self, plan: &Plan) -> Result<AddressReport> {
         if plan.addresses.is_empty() {
-            if self.rules.is_some() {
+            // A plan that failed on its way has changes but no rules yet.
+            if self.rules.is_some() || !self.applied.is_empty() {
                 self.stop()?;
             }
             return Ok(AddressReport::new());
@@ -297,9 +299,14 @@ impl Upkeep {
             let found = sessions.entry(*id).or_default();
             for peer in &bgp.peers {
                 let (address, way) = match self.find_peer(peer.address)? {
-                    Ok(found) => found,
-                    Err(problem) => {
-                        problems.insert(*id, problem.to_string());
+                    Found::Peer { address, way } => (address, way),
+                    Found::NoGateway => {
+                        problems.insert(*id, "the host has no default gateway".to_owned());
+                        continue;
+                    }
+                    Found::NoRoute { address } => {
+                        let problem = format!("the host has no route to the BGP peer {address}");
+                        problems.insert(*id, problem);
                         continue;
                     }
                 };
@@ -343,21 +350,21 @@ impl Upkeep {
     }
 
     // The peer's address with the way to it.
-    fn find_peer(&mut self, peer: PeerAddress) -> Result<Result<(IpAddr, Way), NoPeer>> {
+    fn find_peer(&mut self, peer: PeerAddress) -> Result<Found> {
         let address = match peer {
             PeerAddress::Ip(address) => address,
             PeerAddress::Gateway => match host::default_gateway()? {
                 Some(gateway) => gateway,
-                None => return Ok(Err(NoPeer::Gateway)),
+                None => return Ok(Found::NoGateway),
             },
         };
         let Some(way) = host::way_to(address) else {
-            return Ok(Err(NoPeer::Route(address)));
+            return Ok(Found::NoRoute { address });
         };
         if way.local.is_ipv4() {
             self.applied.keep_quiet(&way.device)?;
         }
-        Ok(Ok((address, way)))
+        Ok(Found::Peer { address, way })
     }
 
     // Has BIRD follow `config`, and answers what it says of its protocols.
@@ -371,6 +378,7 @@ impl Upkeep {
         let config = config.to_string();
         let changed = config != self.bird_config;
         if changed {
+            self.bird_config.clear();
             self.write(BIRD_CONFIG, &config)?;
         }
 
@@ -380,22 +388,38 @@ impl Upkeep {
             return Ok(String::new());
         }
 
-        if changed && !started {
-            self.ask_bird(&["configure"])?;
+        // BIRD opens its socket shortly after its start, so it is asked again
+        // the next time.
+        if !changed || started || self.configure_bird()? {
+            self.bird_config = config;
         }
-
-        self.bird_config = config;
-        // It opens its socket shortly after its start.
-        self.ask_bird(&["show", "protocols"])
+        Ok(self.ask_bird(&["show", "protocols"])?.unwrap_or_default())
     }
 
-    fn ask_bird(&self, command: &[&str]) -> Result<String> {
+    // Whether BIRD took the configuration in its file; `false` if it can't be
+    // asked yet.
+    fn configure_bird(&self) -> Result<bool> {
+        let Some(answer) = self.ask_bird(&["configure"])? else {
+            return Ok(false);
+        };
+        if !bird::reconfigured(&answer) {
+            return Err(Error::internal(format!(
+                "BIRD refused its configuration: {}",
+                answer.lines().last().unwrap_or_default()
+            )));
+        }
+        Ok(true)
+    }
+
+    // `None` if BIRD doesn't listen, which `birdc` says only on standard error.
+    fn ask_bird(&self, command: &[&str]) -> Result<Option<String>> {
         let output = Command::new("birdc")
             .current_dir(&self.directory)
             .args(["-s", BIRD_SOCKET])
             .args(command)
             .output()?;
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        Ok((!output.stdout.is_empty())
+            .then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
     }
 
     fn float(
@@ -478,6 +502,7 @@ impl Upkeep {
         let config = config.to_string();
         let changed = config != self.keepalived_config;
         if changed {
+            self.keepalived_config.clear();
             self.write(KEEPALIVED_CONFIG, &config)?;
         }
 
@@ -523,7 +548,8 @@ impl Upkeep {
     fn stop(&mut self) -> Result<()> {
         self.stop_daemons()?;
         Rules::new(0).apply(&BTreeMap::new())?;
+        self.applied.undo()?;
         self.rules = None;
-        self.applied.undo()
+        Ok(())
     }
 }

@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    TokenId, Validate,
+    RequestId, TokenId, Valid,
     access::{
         Action, Bearer, CreateTokenRequest, Created, Object, ObjectKind, ObjectTarget, Principal,
         Relationship, Subject, Token, Verb,
@@ -27,9 +27,13 @@ pub(crate) struct Create {
 impl Request for Create {
     type Reply = Created;
 
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
     fn run(self, context: Context<'_>) -> Result<Created> {
         let Self { caller, request } = self;
-        request.validate()?;
+        let request = Valid::create(request)?;
         let store = context.store;
         let now = context.wall;
         // A token lives in the project of the object its role is granted on,
@@ -39,7 +43,7 @@ impl Request for Create {
             .clone()
             .unwrap_or_else(ObjectTarget::selected_project);
         let resolved = resolve(store, &caller, &target, now)?;
-        granted(store, &caller, &resolved, &request.role, now)?;
+        granted(store, &caller, &resolved, request.role.as_str(), now)?;
         let project = resolved.project;
         caller.require(store, WRITE, &Object::scope(project), project, now)?;
         let id = TokenId::new();
@@ -49,7 +53,7 @@ impl Request for Create {
             object_name: Some(resolved.name),
             role: request.role.clone(),
             subject: Subject::Token { id },
-            subject_name: Some(request.name.clone()),
+            subject_name: Some(request.name.to_string()),
             created_at: now,
             created_by: caller.principal.clone(),
             expires_at: None,

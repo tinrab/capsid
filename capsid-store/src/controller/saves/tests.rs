@@ -1,16 +1,14 @@
 use std::slice;
 
 use capsid_core::testing::Result;
-use capsid_model::{InstanceSpec, OperationKind, RequestId, failure::GRACE_MS};
+use capsid_model::{
+    InstanceSpec, OperationKind, RequestId, failure::GRACE_MS, project::Limit, time::UnixMillis,
+};
 
 use super::*;
 use crate::{
     WorkerPresence,
-    testing::{
-        self, new_instance,
-        sleepers::{self, NOW},
-        spec,
-    },
+    testing::{self, new_instance, sleepers::NOW, spec},
 };
 
 fn running(store: &mut ControllerStore, standby: Standby) -> Result<Instance> {
@@ -18,10 +16,7 @@ fn running(store: &mut ControllerStore, standby: Standby) -> Result<Instance> {
         standby,
         ..spec(standby.to_string())
     };
-    let instance = store
-        .create_instance(new_instance(RequestId::new(), spec))?
-        .instance;
-    sleepers::observe_running(store, &instance)
+    testing::running_instance(store, new_instance(RequestId::new(), spec))
 }
 
 // A save that the second worker has whole.
@@ -31,7 +26,7 @@ fn whole_save(store: &mut ControllerStore, instance: &Instance, second: NodeId) 
     let save = next.ok_or("no save was taken")?;
     let mut record = store.find_checkpoint(save.checkpoint)?;
     record.state = checkpoint::State::Ready;
-    store.observe_checkpoint(&record)?;
+    store.observe_checkpoint(&record, NOW)?;
     store.finish_checkpoint_copy(save.checkpoint, second)?;
     store.advance_saves(NOW)?;
     assert_eq!(store.find_instance(instance.id)?.saves.latest, Some(save));
@@ -100,7 +95,12 @@ fn test_a_save_is_due_after_the_interval_and_gives_way_to_a_stop() -> Result {
     store.take_save(instance.id, second, later)?;
     assert!(store.take_save(instance.id, second, later).is_err());
     assert_eq!(store.saves_due(later)?, []);
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert_eq!(store.find_instance(instance.id)?.saves, Saves::default());
     assert_eq!(
         store.find_checkpoint(save.checkpoint)?.state,
@@ -115,8 +115,8 @@ fn test_an_operator_cannot_use_a_save() -> Result {
     let instance = running(&mut store, Standby::Always)?;
     let save = whole_save(&mut store, &instance, NodeId::new())?.checkpoint;
     let request = RequestId::new();
-    assert!(store.remove_checkpoint(save, request).is_err());
-    assert!(store.restore_checkpoint(save, request).is_err());
+    assert!(store.remove_checkpoint(save, request, NOW).is_err());
+    assert!(store.restore_checkpoint(save, request, NOW).is_err());
     assert!(store.share_checkpoint(save, true).is_err());
     assert!(store.export_checkpoint(save).is_err());
     assert_eq!(store.find_checkpoint(save)?.state, checkpoint::State::Ready);
@@ -127,9 +127,9 @@ fn test_an_operator_cannot_use_a_save() -> Result {
 fn test_a_save_counts_on_both_workers() -> Result {
     let mut store = testing::store()?;
     let instance = running(&mut store, Standby::Always)?;
-    let once = quota::capture_estimate(&instance.spec, &[]).snapshot_mib;
+    let once = quota::capture_estimate(&instance.spec, &[]).get(Limit::SnapshotMib);
     store.take_save(instance.id, NodeId::new(), NOW)?;
     let usage = store.project_usage(instance.project)?;
-    assert_eq!(usage.snapshot_mib, 2 * once);
+    assert_eq!(usage.get(Limit::SnapshotMib), 2 * once);
     Ok(())
 }

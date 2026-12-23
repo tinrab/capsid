@@ -1,4 +1,6 @@
-use std::{ffi::OsString, os::unix::ffi::OsStrExt, path::PathBuf, process::ExitCode, str};
+use std::{
+    ffi::OsString, io::Write as _, os::unix::ffi::OsStrExt, path::PathBuf, process::ExitCode, str,
+};
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
@@ -17,7 +19,7 @@ pub(crate) struct CopyArgs {
 
     destination: OsString,
 
-    #[arg(long)]
+    #[arg(long, help = "Copy only while this attempt runs")]
     attempt: Option<AttemptId>,
 
     #[command(flatten)]
@@ -41,7 +43,7 @@ impl Endpoint {
             return Ok(Self::Local(value.into()));
         };
         let target = str::from_utf8(&bytes[..colon])
-            .map_err(|_| Error::invalid("instance selectors are UTF-8"))?
+            .map_err(|error| Error::invalid("instance selectors are UTF-8").with_source(error))?
             .parse()?;
         let path = bytes[colon + 1..].to_vec();
         if !path.starts_with(b"/")
@@ -65,7 +67,8 @@ pub(crate) async fn run(args: CopyArgs, client: &Client, output: Output) -> Resu
     else {
         return Err(Error::invalid(ONE_GUEST_ENDPOINT));
     };
-    let instance: Instance = client.get(&route::instance(target)).await?;
+    // A sleeping sandbox wakes into a new attempt, which the copy names.
+    let instance: Instance = client.post_empty(&route::instance_wake(target)).await?;
     let attempt = args.attempt.unwrap_or(instance.attempt);
     let request_id = args.request.announce_with(
         "copy",
@@ -87,13 +90,12 @@ pub(crate) async fn run(args: CopyArgs, client: &Client, output: Output) -> Resu
         }
         _ => return Err(Error::invalid(ONE_GUEST_ENDPOINT)),
     };
-    if output.json {
-        output.describe(&receipt)?;
-    } else {
-        eprintln!(
+    output.show(&receipt, |out| {
+        writeln!(
+            out,
             "copied {} entries ({} bytes)",
             receipt.entries, receipt.bytes
-        );
-    }
+        )
+    })?;
     Ok(ExitCode::SUCCESS)
 }

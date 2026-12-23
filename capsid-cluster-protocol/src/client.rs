@@ -1,42 +1,32 @@
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
 use capsid_client::Attachment;
+use capsid_core::units::bytes_usize;
 use capsid_error::{Error, Result};
 use capsid_host::{
-    ServiceTask, StateRoot,
-    net::{self, Upgrade},
+    StateRoot,
+    net::{self, Upgrade, body},
 };
 use capsid_identity::{Credentials, Info};
-use capsid_model::{
-    NodeId,
-    api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER},
-    cluster::Endpoint,
-};
-use http_body_util::{BodyExt, Full, Limited};
+use capsid_model::{NodeId, cluster::Endpoint};
+use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
-    body::Bytes,
-    client::conn::http1::{self, Connection, SendRequest},
+    body::{Bytes, Incoming},
     header::{CONTENT_TYPE, HOST},
-    http::{HeaderMap, Request, StatusCode},
+    http::{HeaderMap, Request, Response, StatusCode},
     upgrade::Upgraded,
 };
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
-use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
 use crate::{
     CLUSTER_HOST, Controller, HttpError, LEADER_HEADER, Link, REQUEST_TIMEOUT, Route, Traffic,
-    connect,
+    WorkerProtocol, connect,
 };
 
-type Exchange = (
-    SendRequest<Full<Bytes>>,
-    Connection<TokioIo<TlsStream<Attachment>>, Full<Bytes>>,
-);
-
-const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) const MAX_ATTEMPTS: usize = 8;
 
@@ -56,126 +46,6 @@ pub async fn connect_tls(
     Ok(TlsConnector::from(Arc::new(config))
         .connect(target.server_name()?, stream)
         .await?)
-}
-
-async fn handshake(
-    root: &StateRoot,
-    info: &Info,
-    target: Controller,
-    route: Route,
-    credentials: Option<Credentials<'_>>,
-) -> Result<Exchange> {
-    let stream = connect_tls(root, info, target, route.traffic(), credentials, &[]).await?;
-    Ok(http1::handshake(TokioIo::new(stream))
-        .await
-        .map_err(HttpError::from)?)
-}
-
-// Takes a connection to the leading controller over for `protocol`, with the
-// request `body` of `route`.
-pub async fn upgrade_connect(
-    root: &StateRoot,
-    info: &Info,
-    credentials: Credentials<'_>,
-    route: Route,
-    protocol: &'static str,
-    body: &impl Serialize,
-) -> Result<TokioIo<Upgraded>> {
-    let body = Bytes::from(serde_json::to_vec(body)?);
-    any_controller(root, info, |target| {
-        upgrade_once(
-            root,
-            info,
-            target,
-            credentials,
-            route,
-            protocol,
-            body.clone(),
-        )
-    })
-    .await
-}
-
-// Tries each known controller in order and returns the first success.
-pub async fn any_controller<T, F>(
-    root: &StateRoot,
-    info: &Info,
-    mut attempt: impl FnMut(Controller) -> F,
-) -> Result<T>
-where
-    F: Future<Output = Result<T>>,
-{
-    let mut last = None;
-    for target in Controller::known(root, info)? {
-        match attempt(target).await {
-            Ok(value) => return Ok(value),
-            Err(error) => last = Some(error),
-        }
-    }
-    Err(last.unwrap_or_else(|| Error::busy("no controller is known")))
-}
-
-async fn upgrade_once(
-    root: &StateRoot,
-    info: &Info,
-    target: Controller,
-    credentials: Credentials<'_>,
-    route: Route,
-    protocol: &'static str,
-    body: Bytes,
-) -> Result<TokioIo<Upgraded>> {
-    capsid_host::with_deadline(UPGRADE_TIMEOUT, "controller upgrade handshake", async {
-        let (mut sender, connection) =
-            handshake(root, info, target, route, Some(credentials)).await?;
-        let connection = ServiceTask::<Error>::spawn("controller upgrade", |_| async move {
-            let _ = connection.with_upgrades().await;
-            Ok(())
-        });
-        let request = net::upgrade_request(
-            Request::builder()
-                .method(route.method())
-                .uri(route.path())
-                .header(HOST, CLUSTER_HOST),
-            protocol,
-        )
-        .body(Full::new(body))
-        .map_err(HttpError::from)?;
-        match net::upgrade(&mut sender, request, protocol).await? {
-            Upgrade::Switched(upgraded) => {
-                drop(connection);
-                Ok(upgraded)
-            }
-            Upgrade::Refused(response) => {
-                let status = response.status();
-                if status == StatusCode::MISDIRECTED_REQUEST {
-                    let leader = header(response.headers(), LEADER_HEADER).map(str::to_owned);
-                    return Err(Error::not_leader(leader));
-                }
-
-                let bytes = Limited::new(response.into_body(), route.response_limit())
-                    .collect()
-                    .await
-                    .map_err(HttpError::Body)?
-                    .to_bytes();
-                Err(Error::response(status, &bytes))
-            }
-        }
-    })
-    .await?
-}
-
-// One request on a connection of its own, for a command or a node that sends
-// few; a running node keeps a `Link`.
-pub async fn request_bytes(
-    root: &StateRoot,
-    info: &Info,
-    credentials: Option<Credentials<'_>>,
-    route: Route,
-    body: &impl Serialize,
-) -> Result<Vec<u8>> {
-    Link::new(root.clone())
-        .request_bytes(info, credentials, route, body)
-        .await
 }
 
 pub(crate) fn not_executed(error: &Error) -> bool {
@@ -214,31 +84,10 @@ pub(crate) async fn exchange(
         let response = link
             .send(info, target, route.traffic(), credentials, request)
             .await?;
-        let status = response.status();
-        let leader = header(response.headers(), LEADER_HEADER).map(str::to_owned);
-        if route == Route::EgressCredential
-            && status == StatusCode::OK
-            && (header(response.headers(), CONTENT_TYPE.as_str())
-                != Some("application/octet-stream")
-                || header(response.headers(), CREDENTIAL_VERSION_HEADER)
-                    != Some(CREDENTIAL_VERSION))
-        {
-            return Err(Error::internal("invalid enrolled credential response"));
+        if response.status() != StatusCode::OK {
+            return Ok(Err(refusal(route, response).await?));
         }
-
-        let bytes = Limited::new(response.into_body(), route.response_limit())
-            .collect()
-            .await
-            .map_err(HttpError::Body)?
-            .to_bytes();
-        if status == StatusCode::MISDIRECTED_REQUEST {
-            return Ok(Err(Error::not_leader(leader)));
-        }
-
-        if status != StatusCode::OK {
-            return Ok(Err(Error::response(status, &bytes)));
-        }
-        Ok(Ok(bytes.to_vec()))
+        Ok(Ok(read(route, response).await?.to_vec()))
     };
     capsid_host::with_deadline(
         REQUEST_TIMEOUT,
@@ -248,29 +97,84 @@ pub(crate) async fn exchange(
     .await?
 }
 
+// Takes one connection to a controller over for `protocol`, with the same two
+// results as `exchange`.
+pub(crate) async fn upgrade(
+    root: &StateRoot,
+    info: &Info,
+    target: Controller,
+    credentials: Credentials<'_>,
+    route: Route,
+    protocol: &str,
+    body: Bytes,
+) -> Result<Result<TokioIo<Upgraded>>> {
+    let upgrade = async {
+        let stream =
+            connect_tls(root, info, target, route.traffic(), Some(credentials), &[]).await?;
+        let mut sender = net::handshake(stream).await?;
+        let request = net::upgrade_request(
+            Request::builder()
+                .method(route.method())
+                .uri(route.path())
+                .header(HOST, CLUSTER_HOST),
+            protocol,
+        )
+        .body(body::full(body))
+        .map_err(HttpError::from)?;
+        Ok(match net::upgrade(&mut sender, request, protocol).await? {
+            Upgrade::Switched(upgraded) => Ok(upgraded),
+            Upgrade::Refused(response) => Err(refusal(route, response).await?),
+        })
+    };
+    capsid_host::with_deadline(REQUEST_TIMEOUT, "controller upgrade", upgrade).await?
+}
+
+// The error of a controller that didn't do what `route` asks.
+async fn refusal(route: Route, response: Response<Incoming>) -> Result<Error> {
+    let status = response.status();
+    if status == StatusCode::MISDIRECTED_REQUEST {
+        let leader = header(response.headers(), LEADER_HEADER).map(str::to_owned);
+        return Ok(Error::not_leader(leader));
+    }
+    Ok(Error::response(status, &read(route, response).await?))
+}
+
+async fn read(route: Route, response: Response<Incoming>) -> Result<Bytes> {
+    let limit = bytes_usize(route.max_reply_bytes());
+    Ok(Limited::new(response.into_body(), limit)
+        .collect()
+        .await
+        .map_err(HttpError::Body)?
+        .to_bytes())
+}
+
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
-// Opens TLS to a worker's node identity and requires the worker to select `alpn`.
+// Opens TLS to a worker's node identity and requires the worker to select
+// `protocol`.
 pub async fn connect_worker<S>(
     info: &Info,
     credentials: Credentials<'_>,
     node: NodeId,
-    alpn: &[u8],
+    protocol: WorkerProtocol,
     stream: S,
 ) -> Result<TlsStream<S>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let mut config = capsid_identity::client(info, Some(credentials))?;
-    config.alpn_protocols = vec![alpn.to_vec()];
+    config.alpn_protocols = vec![protocol.alpn().to_vec()];
     let name = ServerName::try_from(capsid_identity::worker_name(node))
         .map_err(capsid_identity::Error::from)?;
-    let stream = TlsConnector::from(Arc::new(config))
-        .connect(name, stream)
-        .await?;
-    if stream.get_ref().1.alpn_protocol() != Some(alpn) {
+    let stream = capsid_host::with_deadline(
+        HANDSHAKE_TIMEOUT,
+        "worker TLS handshake",
+        TlsConnector::from(Arc::new(config)).connect(name, stream),
+    )
+    .await??;
+    if stream.get_ref().1.alpn_protocol() != Some(protocol.alpn()) {
         return Err(Error::denied("worker selected another protocol"));
     }
     Ok(stream)

@@ -5,10 +5,8 @@ use capsid_cluster_protocol::sessions::Availability;
 use capsid_cluster_registry::placement::worker_inventory;
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
-use capsid_model::{
-    NodeId, cluster::Role, edge::addresses::AddressInspection, gpu::Gpu, time::UnixMillis,
-};
-use capsid_store::{Measures, Scope};
+use capsid_model::{NodeId, cluster::Role, edge::addresses::AddressInspection, gpu::Gpu};
+use capsid_store::{GpuWait, Measures, Scope};
 
 // What the selected project and those below it did and have.
 pub(crate) struct Measure;
@@ -34,8 +32,8 @@ pub(crate) struct Gauges {
 
     pub gpus: Vec<(NodeId, Gpu)>,
 
-    // By the kinds asked for: how many wait, and since when the first does.
-    pub gpu_waits: BTreeMap<String, (u64, UnixMillis)>,
+    // By the kinds of GPU asked for.
+    pub gpu_waits: BTreeMap<String, GpuWait>,
 }
 
 pub(crate) struct MeasureCluster;

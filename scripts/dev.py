@@ -9,9 +9,8 @@ import argparse
 import subprocess
 import sys
 import tomllib
-from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+from repository import REPO
 
 
 def ruff():

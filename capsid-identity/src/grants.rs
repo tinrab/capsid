@@ -1,4 +1,4 @@
-use std::{fmt::Display, str::FromStr, time::Duration};
+use std::{error::Error as StdError, fmt::Display, str::FromStr, time::Duration};
 
 use capsid_model::{ClusterId, time::UnixMillis};
 
@@ -10,12 +10,12 @@ use crate::{
 };
 
 // How far a grant certificate's validity may lead or trail a host's clock.
-pub const GRANT_CLOCK_SKEW: Duration = Duration::from_secs(30);
+const GRANT_CLOCK_MARGIN: Duration = Duration::from_secs(30);
 
 // A grant is live until it expires, and never for longer than the lifetime
-// its issuer grants plus the clock skew it allows.
+// its issuer grants plus the clock margin it allows.
 pub fn grant_live(expires_at: UnixMillis, now: UnixMillis, lifetime: Duration) -> bool {
-    expires_at > now && expires_at <= now + lifetime + GRANT_CLOCK_SKEW
+    expires_at > now && expires_at <= now + lifetime + GRANT_CLOCK_MARGIN
 }
 
 // A short-lived client certificate whose single SAN URI names a cluster, a
@@ -49,13 +49,14 @@ pub trait ScopedGrant: Sized {
     }
 }
 
-pub struct CertificateGrant {
+pub(crate) struct CertificateGrant {
     pub uri: String,
+
     pub expires_at: UnixMillis,
 }
 
 impl CertificateGrant {
-    pub fn read(der: &[u8]) -> Result<Self> {
+    pub(crate) fn read(der: &[u8]) -> Result<Self> {
         let inspection = inspect(der)?;
         if inspection.names.is_empty() {
             return Err(Error::denied("grant certificate has no grant"));
@@ -72,7 +73,7 @@ impl CertificateGrant {
         })
     }
 
-    pub fn fields(&self, scope: &str) -> Result<(ClusterId, Vec<&str>)> {
+    pub(crate) fn fields(&self, scope: &str) -> Result<(ClusterId, Vec<&str>)> {
         let mut fields = self
             .uri
             .strip_prefix(SPIFFE_PREFIX)
@@ -86,8 +87,11 @@ impl CertificateGrant {
     }
 }
 
-pub fn field<T: FromStr>(value: &str) -> Result<T> {
+pub fn field<T>(value: &str) -> Result<T>
+where
+    T: FromStr<Err: StdError + Send + Sync + 'static>,
+{
     value
         .parse()
-        .map_err(|_| Error::denied("grant field is malformed"))
+        .map_err(|error| Error::denied("grant field is malformed").with_source(error))
 }

@@ -1,15 +1,15 @@
 use std::time::Duration;
 
 use capsid_client::Client;
-use capsid_core::len_u64;
+use capsid_core::{
+    len_u64,
+    units::{KIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 use capsid_host::net;
-use capsid_model::{
-    Instance, RequestId,
-    api::{ExecSessionRequest, route},
-};
+use capsid_model::{Instance, RequestId, api::ExecSessionRequest};
 use capsid_protocol::{
-    ExecOverrides, ExitOutcome, GuestResult, VERSION,
+    ExecOverrides, ExitOutcome,
     session::{self, Event, Input},
 };
 use serde::Serialize;
@@ -18,7 +18,7 @@ use tokio::{
     time::{self, Instant},
 };
 
-use crate::{cli::parse, exit};
+use crate::{cli::parse, exit, instance::exec};
 
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -29,7 +29,7 @@ pub(crate) const MAX_TIMEOUT: Duration = Duration::from_secs(600);
 const TERM_GRACE: Duration = Duration::from_secs(10);
 
 // What a model gets of each stream: the end, where errors and results are.
-const KEPT_BYTES: usize = 64 * 1024;
+const KEPT_BYTES: usize = bytes_usize(64 * KIB);
 
 pub(crate) struct Command {
     pub(crate) argv: Vec<String>,
@@ -100,39 +100,21 @@ pub(crate) async fn run(
         environment: Default::default(),
     };
     overrides.validate()?;
-    overrides.environment = parse::pairs("env", "NAME=VALUE", command.env, |value| {
-        Ok(value.to_owned())
-    })?;
+    overrides.environment = parse::variables("env", command.env)?;
     let request = RequestId::new();
-    let started: GuestResult = client
-        .post(
-            &route::instance_exec_sessions(instance.id),
-            &ExecSessionRequest {
-                expected_attempt: Some(instance.attempt),
-                request_id: request,
-                argv: command.argv,
-                overrides,
-                options: session::Options {
-                    stdin: false,
-                    tty: false,
-                },
-                initial_size: None,
-            },
-        )
-        .await?;
-    match started {
-        GuestResult::ExecSession { version } if version == VERSION => {}
-        GuestResult::Error { category, message } => return Err(Error::failure(category, message)),
-        _ => return Err(Error::unsupported("unsupported streaming exec response")),
-    }
-
-    let stream = client
-        .attach_exec(&format!(
-            "{}?offset=0&attempt={}",
-            route::instance_exec_session_attach(instance.id, request),
-            instance.attempt
-        ))
-        .await?;
+    let session = ExecSessionRequest {
+        expected_attempt: Some(instance.attempt),
+        request_id: request,
+        argv: command.argv,
+        overrides,
+        options: session::Options {
+            stdin: false,
+            tty: false,
+        },
+        initial_size: None,
+    };
+    exec::start(client, instance.id, &session).await?;
+    let stream = exec::open(client, instance.id, instance.attempt, request, 0).await?;
     let (mut reader, mut writer) = split(stream);
     let mut stdout = Tail::default();
     let mut stderr = Tail::default();

@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_core::{
-    is_default, len_u64, named_enum,
+    is_default, len_u64, named_enum, range,
     units::{KIB, MIB},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ProjectId, Runtime, Standby, Validate,
+    Name, ProjectId, Runtime, Validate,
     cluster::Labels,
     conversion::{to_u16, to_u32},
     durable,
@@ -16,14 +16,13 @@ use crate::{
     function,
     gpu::{self, Kind, Kinds},
     job, ledger,
-    name::NameRule,
     placement::{Priority, Tolerations},
     project::{
         Budget, EgressMode, Limit, MAX_NETWORK_MIB, Policy, PortRange, Quota, Shortfall, present,
         validate_destinations,
     },
     runtime, script,
-    standby::validate_every,
+    standby::{Standby, validate_every},
     workload,
 };
 
@@ -45,10 +44,6 @@ const MAX_DATASET_MIB: u64 = 16 * MIB;
 
 // The largest object of a bucket, 1 TiB, as large as a file of a dataset.
 const MAX_OBJECT_MIB: u64 = MIB;
-
-pub const PROFILE_NAME: NameRule = NameRule::dns_label(
-    "profile names require 1 to 63 lowercase letters, digits, or hyphens and start and end with a letter or digit",
-);
 
 named_enum! {
     // The largest single object of a kind that a project may create.
@@ -187,7 +182,7 @@ impl Ceiling {
 
     // Refuses a value that no object of the kind may have; `what` names the
     // value in the message.
-    pub fn check_range(self, what: &str, value: u64) -> Result<()> {
+    pub(crate) fn check_range(self, what: &str, value: u64) -> Result<()> {
         let (minimum, maximum) = (self.minimum(), self.maximum());
         if (minimum..=maximum).contains(&value) {
             return Ok(());
@@ -221,7 +216,7 @@ impl Ceiling {
 
     // Whether a spec may leave the value out, so that a profile's default
     // fills it.
-    pub fn has_default(self) -> bool {
+    fn has_default(self) -> bool {
         matches!(
             self,
             Self::JobTimeoutMs
@@ -278,9 +273,9 @@ impl Validate for Ceilings {
 pub fn parse_setting(value: &str) -> Result<(Ceiling, Option<u64>)> {
     match value.split_once('=') {
         Some((ceiling, value)) => {
-            let value = value
-                .parse()
-                .map_err(|_| Error::invalid("a ceiling value is a whole number"))?;
+            let value = value.parse().map_err(|error| {
+                Error::invalid("a ceiling's value is a whole number").with_source(error)
+            })?;
             Ok((ceiling.parse()?, Some(value)))
         }
         None => Ok((value.parse()?, None)),
@@ -292,7 +287,7 @@ pub fn parse_setting(value: &str) -> Result<(Ceiling, Option<u64>)> {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
-    pub name: String,
+    pub name: Name,
 
     // The project whose children may name it; `None` for the cluster's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -326,7 +321,7 @@ impl Profile {
             Some(u64::from(Priority::default().get())),
         );
         Self {
-            name: DEFAULT.to_owned(),
+            name: Name::built_in(DEFAULT),
             owner: None,
             quota: Quota::default(),
             policy: Policy::default(),
@@ -338,7 +333,7 @@ impl Profile {
 
     pub fn unrestricted() -> Self {
         Self {
-            name: UNRESTRICTED.to_owned(),
+            name: Name::built_in(UNRESTRICTED),
             policy: Policy::unrestricted(),
             ceilings: Ceilings::default(),
             ..Self::built_in_default()
@@ -346,9 +341,9 @@ impl Profile {
     }
 
     // A new profile starts from `default` as Capsid ships it.
-    pub fn named(name: &str) -> Self {
+    pub fn named(name: Name) -> Self {
         Self {
-            name: name.to_owned(),
+            name,
             built_in: false,
             ..Self::built_in_default()
         }
@@ -357,14 +352,8 @@ impl Profile {
 
 impl Validate for Profile {
     fn validate(&self) -> Result<()> {
-        PROFILE_NAME.validate(&self.name)?;
         validate_destinations(&self.policy.destinations)?;
-        if !(1..=MAX_NETWORK_MIB).contains(&self.policy.network_mib) {
-            return Err(Error::invalid(format!(
-                "a network speed is 1 MiB to {MAX_NETWORK_MIB} MiB a second"
-            )));
-        }
-
+        range::check("network_mib", self.policy.network_mib, 1..=MAX_NETWORK_MIB)?;
         validate_every(self.policy.standby_every_ms)?;
         self.quota.validate_budgets()?;
         self.ceilings.validate()?;
@@ -688,6 +677,13 @@ pub struct Terms {
     pub levels: Vec<Level>,
 }
 
+// Whose API requests a rate counts: all of a project's, or one token's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestRate {
+    Project,
+    Token,
+}
+
 impl Terms {
     fn in_default(&self) -> bool {
         self.levels
@@ -813,13 +809,10 @@ impl Terms {
 
     // The request rate of each level that sets one, which every request in
     // its subtree takes from; `token` selects the rate for each token.
-    pub fn rates(&self, token: bool) -> impl Iterator<Item = (usize, u32)> + '_ {
-        let rate = move |quota: &Quota| {
-            if token {
-                quota.token_requests_per_minute
-            } else {
-                quota.requests_per_minute
-            }
+    pub fn rates(&self, rate: RequestRate) -> impl Iterator<Item = (usize, u32)> + '_ {
+        let rate = move |quota: &Quota| match rate {
+            RequestRate::Project => quota.requests_per_minute,
+            RequestRate::Token => quota.token_requests_per_minute,
         };
         self.levels
             .iter()
@@ -838,13 +831,13 @@ impl Terms {
             })
     }
 
-    fn lowest_rate(&self, token: bool) -> Option<u32> {
-        self.rates(token).map(|(_, rate)| rate).min()
+    pub fn lowest_rate(&self, rate: RequestRate) -> Option<u32> {
+        self.rates(rate).map(|(_, rate)| rate).min()
     }
 
     // The lowest ceiling a level sets, or `None` when only the compiled bound
     // applies.
-    pub fn set_ceiling(&self, ceiling: Ceiling) -> Option<Bound> {
+    fn set_ceiling(&self, ceiling: Ceiling) -> Option<Bound> {
         self.levels
             .iter()
             .enumerate()
@@ -866,7 +859,7 @@ impl Terms {
 
     // Ceilings that levels set are validated against the compiled bound, so
     // one that is set is never above it.
-    pub fn ceiling_from(&self, ceiling: Ceiling) -> Bound {
+    fn ceiling_from(&self, ceiling: Ceiling) -> Bound {
         self.set_ceiling(ceiling).unwrap_or_else(|| Bound {
             value: ceiling.maximum(),
             layer: Layer::BuiltIn,
@@ -918,10 +911,10 @@ impl Terms {
             .as_ref()
             .map_or(DEFAULT, |profile| profile.name.as_str());
         let change = match index.checked_sub(1) {
-            None => format!("the provider can raise it with `capsid profile set {profile} {flag}`"),
+            None => format!("the provider can raise it with `capsid profile put {profile} {flag}`"),
             Some(parent) => match &self.levels[parent].path {
                 Some(parent) => format!(
-                    "an operator of project {parent} can raise it with `capsid --project {parent} profile set {profile} {flag}`"
+                    "an operator of project {parent} can raise it with `capsid --project {parent} profile put {profile} {flag}`"
                 ),
                 None => "its parent project can raise it".to_owned(),
             },
@@ -996,8 +989,7 @@ impl Terms {
     }
 
     pub fn check_function(&self, spec: &function::Spec) -> Result<()> {
-        self.check(Ceiling::FunctionSandboxes, u64::from(spec.max_sandboxes))?;
-        self.check(Ceiling::FunctionWarm, u64::from(spec.warm))?;
+        self.check_function_scale(spec.warm, spec.max_sandboxes)?;
         self.check(Ceiling::FunctionTimeoutMs, spec.timeout_ms)?;
         self.check(Ceiling::FunctionSetupTimeoutMs, spec.setup_timeout_ms)?;
         self.check(Ceiling::FunctionIdleMs, spec.idle_ms)
@@ -1176,8 +1168,8 @@ impl Terms {
                     project: self.levels.get(level).and_then(|at| at.path.clone()),
                 })
                 .collect(),
-            requests_per_minute: self.lowest_rate(false),
-            token_requests_per_minute: self.lowest_rate(true),
+            requests_per_minute: self.lowest_rate(RequestRate::Project),
+            token_requests_per_minute: self.lowest_rate(RequestRate::Token),
         }
     }
 }

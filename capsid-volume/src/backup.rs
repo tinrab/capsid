@@ -52,7 +52,7 @@ pub fn capture(root: &StateRoot, volume: &Volume, backup: BackupId) -> Result<()
         ));
     };
 
-    let config: SupervisorConfig = capsid_host::read_json(&root.attempt(attempt).supervisor())?;
+    let config = SupervisorConfig::load(root, attempt)?;
     if matches!(config.runtime, RuntimeConfig::Docker(_)) {
         return Err(Error::unsupported(
             "a volume that a docker container mounts cannot be backed up",
@@ -109,10 +109,7 @@ pub fn capture(root: &StateRoot, volume: &Volume, backup: BackupId) -> Result<()
 fn expect_state(result: GuestResult) -> Result<()> {
     match result {
         GuestResult::State { .. } => Ok(()),
-        GuestResult::Error { category, message } => Err(Error::failure(category, message)),
-        _ => Err(Error::internal(
-            "unexpected guest volume freeze acknowledgement",
-        )),
+        _ => Err(Error::unexpected_reply("the guest agent")),
     }
 }
 
@@ -176,7 +173,7 @@ pub fn sweep(root: &StateRoot, records: &[Backup]) -> Result<()> {
             discard(root, id)?;
         }
     }
-    Ok(())
+    capsid_transfer::sweep_staging(&root.volume_backups())
 }
 
 // Copies a backup that another controller holds.

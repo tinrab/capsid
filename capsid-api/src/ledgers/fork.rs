@@ -19,15 +19,15 @@ use tokio::time::{self, Instant};
 use crate::{ApiState, control::ledgers as control, ledgers::Operator};
 
 // How long a copy waits while the fork's sequencer starts or moves.
-const COPY_WAIT: Duration = Duration::from_mins(2);
+const COPY_TIMEOUT: Duration = Duration::from_mins(2);
 
-const COPY_RETRY: Duration = Duration::from_millis(500);
+const COPY_RETRY_INTERVAL: Duration = Duration::from_millis(500);
 
 pub(crate) async fn fork(state: &ApiState, source: Ledger, request: ForkRequest) -> Result<Ledger> {
     let operator = Operator {
         state: state.clone(),
     };
-    let deadline = Instant::now() + COPY_WAIT;
+    let deadline = Instant::now() + COPY_TIMEOUT;
     let tail = retried(deadline, || tail(&operator, source.id, true)).await?;
     let newest = tail.next - 1;
     let at = request.at.unwrap_or(newest);
@@ -67,7 +67,7 @@ pub(crate) async fn fork(state: &ApiState, source: Ledger, request: ForkRequest)
         at,
         base: base.as_ref(),
     };
-    let deadline = Instant::now() + COPY_WAIT;
+    let deadline = Instant::now() + COPY_TIMEOUT;
     retried(deadline, || copy.run()).await?;
     state.call(control::FinishFork { ledger: fork.id }).await
 }
@@ -84,7 +84,7 @@ where
                 if matches!(error.category(), Category::Busy | Category::TimedOut)
                     && Instant::now() < deadline =>
             {
-                time::sleep(COPY_RETRY).await;
+                time::sleep(COPY_RETRY_INTERVAL).await;
             }
             result => return result,
         }
@@ -97,19 +97,15 @@ async fn tail(operator: &Operator, ledger: LedgerId, linearizable: bool) -> Resu
         .await?
     {
         (Answer::Tail(tail), _) => Ok(tail),
-        _ => Err(unexpected()),
+        _ => Err(Error::unexpected_reply("the ledger's sequencer")),
     }
 }
 
 async fn snapshots(operator: &Operator, ledger: LedgerId) -> Result<Vec<SnapshotRef>> {
     match operator.send(ledger, Call::Snapshots, Vec::new()).await? {
         (Answer::Snapshots { snapshots }, _) => Ok(snapshots),
-        _ => Err(unexpected()),
+        _ => Err(Error::unexpected_reply("the ledger's sequencer")),
     }
-}
-
-fn unexpected() -> Error {
-    Error::internal("a ledger call answered something else")
 }
 
 struct Copy<'a> {
@@ -151,7 +147,7 @@ impl Copy<'_> {
             let (Answer::Page(page), mut bodies) =
                 self.operator.send(self.source, read, Vec::new()).await?
             else {
-                return Err(unexpected());
+                return Err(Error::unexpected_reply("the ledger's sequencer"));
             };
             if page.snapshot.is_some() {
                 return Err(Error::conflict(format!(
@@ -175,12 +171,12 @@ impl Copy<'_> {
             let import = Call::ImportEntries { entries };
             match self.operator.send(self.fork, import, bodies).await? {
                 (Answer::Appended(appended), _) => next = appended.end + 1,
-                _ => return Err(unexpected()),
+                _ => return Err(Error::unexpected_reply("the ledger's sequencer")),
             }
         }
 
         let finish = Call::FinishImport {
-            request: RequestId::from_uuid(self.fork.as_uuid()),
+            request_id: RequestId::from_uuid(self.fork.as_uuid()),
         };
         self.operator.send(self.fork, finish, Vec::new()).await?;
         Ok(())
@@ -199,7 +195,7 @@ impl Copy<'_> {
             let (Answer::SnapshotPart { .. }, bodies) =
                 self.operator.send(self.source, read, Vec::new()).await?
             else {
-                return Err(unexpected());
+                return Err(Error::unexpected_reply("the ledger's sequencer"));
             };
             // no-slop-allow: no-discarded-error -- the error is the bodies themselves, and the message says what was wrong
             let [data] = <[Vec<u8>; 1]>::try_from(bodies)
@@ -226,7 +222,7 @@ impl Copy<'_> {
                 (Answer::Part { offset: taken }, _) if !last && taken == offset + size => {
                     offset = taken;
                 }
-                _ => return Err(unexpected()),
+                _ => return Err(Error::unexpected_reply("the ledger's sequencer")),
             }
         }
     }

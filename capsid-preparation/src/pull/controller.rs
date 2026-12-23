@@ -16,6 +16,7 @@ use capsid_model::{
         Availability, ImportRequest, ObjectSpec, State as PreparationState,
         pull::{Pinned, PullOperation, PullRequest, State},
     },
+    time::UnixMillis,
 };
 use capsid_placement::reservation::Reservations;
 use capsid_protocol::image::{FailureCategory, ImageFailure};
@@ -31,10 +32,6 @@ use crate::{
     },
     turns::{admit, in_turns},
 };
-
-fn owner(request: &PullRequest) -> ProjectId {
-    request.project.unwrap_or(ProjectId::DEFAULT)
-}
 
 // The host's admission as an acquisition sees it: it records what running
 // acquisitions reserve and decides whether another may start.
@@ -71,15 +68,21 @@ pub(crate) enum Event {
 
 struct Work {
     worker: thread::JoinHandle<Result<()>>,
+
     cancel: oneshot::Sender<()>,
+
     events: Receiver<Event>,
+
     pending: Option<Event>,
 }
 
 pub struct Puller {
     root: StateRoot,
+
     journal: PullJournal,
+
     client: RegistryClient,
+
     work: HashMap<RequestId, Work>,
 }
 
@@ -124,67 +127,107 @@ impl Puller {
     fn save(&self, operation: &PullOperation) -> Result<()> {
         Ok(self
             .journal
-            .update(operation.request.request_id, operation)?)
+            .update_pull(operation.request.request_id, operation)?)
     }
 
-    pub fn start(&mut self, request: PullRequest, images: &Controller) -> Result<PullOperation> {
-        match self.find(request.request_id) {
-            Ok(old) if old.request == request => return Ok(old),
-            Ok(_) => {
+    pub fn start(
+        &mut self,
+        project: ProjectId,
+        request: PullRequest,
+        images: &Controller,
+    ) -> Result<PullOperation> {
+        if let Some(old) = self.journal.get_pull::<PullOperation>(request.request_id)? {
+            if old.project != project || old.request != request {
                 return Err(Error::conflict(
                     "pull request ID was already used with a different reference",
                 ));
             }
-            Err(error) if error.is_not_found() => {}
-            Err(error) => return Err(error),
+            return Ok(old);
         }
 
-        images.require_assets()?;
+        images.assets("image acquisition")?;
         admit(
             "registry pull queue",
             MAX_QUEUED,
-            owner(&request),
+            project,
             &self.queued()?,
-            |job| owner(&job.request),
+            |job| job.project,
         )?;
 
         let _guard = ArtifactCache::open(&self.root).try_lock()?;
         let operation = PullOperation {
             request,
+            project,
             state: State::Queued { reason: None },
             selection: None,
             archive: None,
             preparation: None,
         };
-        self.journal.insert(
+        self.journal.insert_pull(
             operation.request.request_id,
-            owner(&operation.request),
+            project,
             &operation.request.reference.to_string(),
             &operation,
         )?;
         Ok(operation)
     }
 
+    pub(crate) fn sweep(&mut self, awaited: &[RequestId], now: UnixMillis) -> Result<()> {
+        Ok(self.journal.sweep(awaited, now)?)
+    }
+
     fn queued(&self) -> Result<Vec<PullOperation>> {
-        let mut jobs = self.journal.pending::<PullOperation>()?;
+        let mut jobs = self.journal.list_pending_pulls::<PullOperation>()?;
         jobs.retain(PullOperation::pending);
         Ok(jobs)
     }
 
+    // Answers the first error after every pull had its turn, so that one which
+    // can't go on doesn't hold up the others.
     pub fn poll(&mut self, images: &mut Controller, mut launch: Launch<'_>) -> Result<()> {
-        for job in in_turns(self.queued()?, |job| owner(&job.request)) {
-            let id = job.request.request_id;
-            if let Some(preparation) = job.preparation {
-                self.observe_preparation(images, job, preparation)?;
-            } else if self.work.contains_key(&id) {
-                self.receive(images, job)?;
-            } else if let Some(archive) = job.archive.clone() {
-                self.import(images, job, &archive)?;
-            } else if self.work.len() < MAX_ACQUISITIONS {
-                self.launch(launch.reborrow(), job)?;
-            }
+        let mut result = Ok(());
+        for job in in_turns(self.queued()?, |job| job.project) {
+            let advanced = self.advance(images, launch.reborrow(), job);
+            result = result.and(advanced);
+        }
+        result
+    }
+
+    fn advance(
+        &mut self,
+        images: &mut Controller,
+        launch: Launch<'_>,
+        job: PullOperation,
+    ) -> Result<()> {
+        if let Some(preparation) = job.preparation {
+            return self.observe_preparation(images, job, preparation);
+        }
+
+        if self.work.contains_key(&job.request.request_id) {
+            return self.receive(images, job);
+        }
+
+        if let Some(archive) = job.archive.clone() {
+            // A lost handoff retries the same immutable import request.
+            let Some(_guard) = ArtifactCache::open(&self.root).lock_if_free()? else {
+                return Ok(());
+            };
+            return self.import(images, job, &archive);
+        }
+
+        if self.work.len() < MAX_ACQUISITIONS {
+            return self.launch(launch, job);
         }
         Ok(())
+    }
+
+    // Fails the pull for an error that stays; a store or a keyring that can't
+    // answer now is asked again on the next pass.
+    fn settle(&self, job: PullOperation, error: Error) -> Result<()> {
+        if error.is_infrastructure() || error.is_busy() {
+            return Err(error);
+        }
+        self.fail(job, error.image_failure(FailureCategory::Unclassified))
     }
 
     fn fail(&self, mut job: PullOperation, failure: ImageFailure) -> Result<()> {
@@ -252,8 +295,10 @@ impl Puller {
         preparation: PreparationId,
     ) -> Result<()> {
         let reference = &job.request.reference;
-        let project = job.request.project.unwrap_or(ProjectId::DEFAULT);
-        let owner = self.journal.name_owner(project, &reference.to_string())?;
+        let project = job.project;
+        let owner = self
+            .journal
+            .get_name_owner(project, &reference.to_string())?;
         if owner == Some(job.request.request_id) {
             images.publish_registry_name(
                 project,
@@ -335,20 +380,9 @@ impl Puller {
                 // The archive pointer precedes the independently durable import.
                 job.archive = Some(archive.clone());
                 self.save(&job)?;
-                match images.import_registry(import_request(&job, &archive), owner(&job.request)) {
-                    Ok(prepared) => {
-                        job.preparation = Some(prepared.id);
-                        job.state = State::Preparing;
-                        self.save(&job)?;
-                    }
-                    Err(error) => {
-                        let failure = error.image_failure(FailureCategory::Unclassified);
-                        self.fail(job, failure)?;
-                    }
-                }
-
+                let imported = self.import(images, job, &archive);
                 drop(pins);
-                Ok(())
+                imported
             }
             Event::Failed(failure) => {
                 let failure = self.finish(id).err().unwrap_or(failure);
@@ -357,18 +391,17 @@ impl Puller {
         }
     }
 
-    // A lost handoff retries the same immutable import request.
+    // The caller holds the cache's lock.
     fn import(
         &self,
         images: &mut Controller,
         mut job: PullOperation,
         archive: &ObjectSpec,
     ) -> Result<()> {
-        let Some(_guard) = ArtifactCache::open(&self.root).lock_if_free()? else {
-            return Ok(());
+        let prepared = match images.import_registry(import_request(&job, archive), job.project) {
+            Ok(prepared) => prepared,
+            Err(error) => return self.settle(job, error),
         };
-        let prepared =
-            images.import_registry(import_request(&job, archive), owner(&job.request))?;
         job.preparation = Some(prepared.id);
         job.state = State::Preparing;
         self.save(&job)
@@ -398,12 +431,11 @@ impl Puller {
             State::Resolving
         };
         self.save(&job)?;
-        let credentials = registry_login(
-            store,
-            keyring,
-            job.request.project.unwrap_or(ProjectId::DEFAULT),
-            &job.request.reference,
-        )?;
+        let credentials = match registry_login(store, keyring, job.project, &job.request.reference)
+        {
+            Ok(credentials) => credentials,
+            Err(error) => return self.settle(job, error),
+        };
         let id = job.request.request_id;
         let (sender, events) = mpsc::sync_channel(MAX_PENDING_EVENTS);
         let (cancel, cancelled) = oneshot::channel();

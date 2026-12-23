@@ -33,10 +33,10 @@ use capsid_protocol::{
 };
 use capsid_publication::TcpPorts;
 use capsid_runtime::{
-    Channel, Exit, Process, RuntimeConfig, docker::check_channel, firecracker::CHECKPOINT_STAGE,
-    label,
+    Channel, Exit, Process, RuntimeConfig, check_channel, firecracker::CHECKPOINT_STAGE, label,
 };
 use capsid_transfer::MANIFEST;
+use rustix::process::Signal;
 
 use crate::{
     boot::Attempt,
@@ -66,7 +66,7 @@ pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 const CHANNEL_INTERVAL: Duration = Duration::from_secs(1);
 
-const LOG_CATCH_UP: Duration = Duration::from_millis(200);
+const LOG_GRACE: Duration = Duration::from_millis(200);
 
 // How often a sandbox that may sleep is asked whether anyone uses it; its
 // worker reports this to the leader as often.
@@ -77,8 +77,11 @@ const MAX_LOG_PAGES_PER_POLL: usize = 32;
 // The instants that end the waits in `Monitor::poll`.
 struct Deadlines {
     startup: Instant,
+
     lifetime: Option<Instant>,
+
     stop: Option<Instant>,
+
     terminal: Option<Instant>,
 }
 
@@ -97,50 +100,71 @@ impl Deadlines {
     }
 }
 
-// The signal a killed application's outcome names.
-const SIGKILL: i32 = 9;
-
 // A fault applied to the attempt, and what undoes it.
 #[derive(Clone, Copy)]
 struct Faulted {
     fault: FaultId,
+
     action: InstanceAction,
 }
 
 // A capture that is sealed while its sandbox goes on.
 struct Sealing {
     intent: CaptureIntent,
+
     thread: JoinHandle<Result<()>>,
 }
 
 pub(crate) struct Monitor<'a, 'b> {
     attempt: &'a mut Attempt<'b>,
+
     root: &'a Path,
+
     child: &'a mut Process,
+
     publications: &'a mut TcpPorts,
+
     network: Option<&'a mut NetworkLease>,
+
     launch_environment: Option<LaunchEnvironment>,
+
     channel: Channel,
+
     persisted_snapshot: Snapshot,
+
     persisted_log_end: Option<u64>,
+
     logs: RetainedLog,
+
     deadlines: Deadlines,
+
     stop_sent: bool,
+
     application_attempted: bool,
+
     // The guest accepted the launch and runs its init steps or sidecars;
     // the startup deadline no longer applies.
     accepted: bool,
+
     launched: bool,
+
     workspace_capable: bool,
+
     // What the guest's launch waits for, and why.
     launch_blocked: Option<(StartupStage, String)>,
+
     channel_checked: Instant,
+
     activity_checked: Instant,
+
     // The guest heard of the stop that waits for its answer.
     handover_told: bool,
+
     // The fault applied to the attempt, which ends when its file goes.
     faulted: Option<Faulted>,
+
     gate: &'a Gate,
+
     sealing: Option<Sealing>,
 }
 
@@ -175,7 +199,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             deadlines: Deadlines {
                 startup: Instant::now() + STARTUP_TIMEOUT,
                 lifetime: config
-                    .lifetime_ends
+                    .lifetime_ends_at
                     .map(|ends| Instant::now() + ends.duration_since(UnixMillis::now())),
                 stop: None,
                 terminal: None,
@@ -414,7 +438,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         };
         let action = GuestAction::Stopping {
             reason: handover.reason.to_string(),
-            deadline_ms: handover.deadline.as_ms(),
+            deadline_at: handover.deadline_at,
         };
         self.handover_told = self.request(limit, label::STOPPING, action).is_ok();
         Ok(())
@@ -444,7 +468,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             InstanceAction::Kill { attempt } => {
                 if attempt == self.attempt.id() {
                     return self.kill(ObservedState::Stopped {
-                        outcome: Some(ExitOutcome::Signal(SIGKILL)),
+                        outcome: Some(ExitOutcome::Signal(Signal::KILL.as_raw())),
                     });
                 }
             }
@@ -533,7 +557,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
 
     fn checkpoint(&mut self) -> Result<ControlFlow<()>> {
         let intent: CaptureIntent =
-            capsid_host::read_json(&self.attempt.directory.checkpoint_intent())?;
+            capsid_host::read_record(&self.attempt.directory.checkpoint_intent())?;
         let state = self.attempt.state;
         // Asked before the published ports close, since a refusal must not cost
         // the connection that caused it.
@@ -611,7 +635,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         let state = self.attempt.state;
         keys::discard(state, self.attempt.id())?;
         fs::remove_dir_all(state.checkpoint(intent.id)).ignore_not_found()?;
-        fs::remove_dir_all(self.root.join(CHECKPOINT_STAGE)).ignore_not_found()?;
+        self.discard_stage()?;
         self.record_failure(failure(&intent, &error, true))
     }
 
@@ -619,7 +643,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
     // record, since the VMM never exits.
     fn captured(&self, intent: &CaptureIntent) -> Result<()> {
         let directory = self.attempt.directory;
-        fs::remove_dir_all(self.root.join(CHECKPOINT_STAGE)).ignore_not_found()?;
+        self.discard_stage()?;
         capsid_host::atomic_json(
             &directory.checkpoint_captured(),
             &CaptureDone {
@@ -627,11 +651,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 checkpoint: intent.id,
             },
         )?;
-        capsid_host::rename_durable(
-            &directory.checkpoint_intent(),
-            &directory.checkpoint_handled(),
-        )?;
-        Ok(())
+        self.intent_handled()
     }
 
     fn capture_failed(&mut self, intent: &CaptureIntent, error: Error) -> Result<()> {
@@ -650,7 +670,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
             return Err(error);
         }
 
-        fs::remove_dir_all(self.root.join(CHECKPOINT_STAGE)).ignore_not_found()?;
+        self.discard_stage()?;
         if !intent.keep_running {
             *self.publications = TcpPorts::bind(config.host_ports())?;
             self.publications
@@ -659,21 +679,27 @@ impl<'a, 'b> Monitor<'a, 'b> {
         Ok(())
     }
 
-    fn record_failure(&self, failure: CaptureFailure) -> Result<()> {
-        let directory = self.attempt.directory;
-        capsid_host::atomic_json(&directory.checkpoint_failure(), &failure)?;
-        capsid_host::rename_durable(
-            &directory.checkpoint_intent(),
-            &directory.checkpoint_handled(),
-        )?;
+    fn discard_stage(&self) -> Result<()> {
+        fs::remove_dir_all(self.root.join(CHECKPOINT_STAGE)).ignore_not_found()?;
         Ok(())
     }
 
+    fn intent_handled(&self) -> Result<()> {
+        let directory = self.attempt.directory;
+        Ok(capsid_host::rename_durable(
+            &directory.checkpoint_intent(),
+            &directory.checkpoint_handled(),
+        )?)
+    }
+
+    fn record_failure(&self, failure: CaptureFailure) -> Result<()> {
+        let directory = self.attempt.directory;
+        capsid_host::atomic_json(&directory.checkpoint_failure(), &failure)?;
+        self.intent_handled()
+    }
+
     fn runtime_exited(&mut self, status: &Exit) {
-        if matches!(
-            self.observed(),
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        ) {
+        if self.observed().ended() {
             return;
         }
 
@@ -997,7 +1023,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
     }
 
     fn collect_logs(&mut self, limit: Option<Instant>) -> Result<bool> {
-        let log_deadline = Instant::now() + LOG_CATCH_UP;
+        let log_deadline = Instant::now() + LOG_GRACE;
         for _ in 0..MAX_LOG_PAGES_PER_POLL {
             if Instant::now() >= log_deadline
                 || (self.deadlines.stop.is_none() && self.attempt.stop_requested()?)
@@ -1016,12 +1042,10 @@ impl<'a, 'b> Monitor<'a, 'b> {
             ) {
                 Ok(GuestResult::Logs {
                     offset,
-                    next_offset,
+                    next,
                     bytes,
                     ..
-                }) if offset.checked_add(capsid_core::len_u64(bytes.len()))
-                    == Some(next_offset) =>
-                {
+                }) if offset.checked_add(capsid_core::len_u64(bytes.len())) == Some(next) => {
                     if bytes.is_empty() {
                         return Ok(true);
                     }
@@ -1060,7 +1084,8 @@ impl<'a, 'b> Monitor<'a, 'b> {
                 category: None,
                 stage,
                 reason: reason::truncate(&format!(
-                    "startup deadline expired waiting for {stage}: {reason}"
+                    "startup deadline expired waiting for {}: {reason}",
+                    stage.describe()
                 )),
             }
         } else if self.application_attempted {

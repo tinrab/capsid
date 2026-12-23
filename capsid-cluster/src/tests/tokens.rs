@@ -23,7 +23,7 @@ fn test_enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificat
         identity.clone(),
     )?;
     let current = UnixMillis::now();
-    let grant = registry.token(Role::Worker, 60, current)?;
+    let grant = registry.token(Role::Worker, 60_000, current)?;
     let mut request = enrollment(&grant, NodeId::new(), Role::Worker)?;
     let accepted = registry.enroll(&request, current)?;
     assert_eq!(
@@ -40,13 +40,13 @@ fn test_enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificat
     );
     request.node = NodeId::new();
     assert!(registry.enroll(&request, current).is_err());
-    let proxy = registry.token(Role::Proxy, 60, current)?;
+    let proxy = registry.token(Role::Proxy, 60_000, current)?;
     assert!(
         registry
             .enroll(&enrollment(&proxy, NodeId::new(), Role::Worker)?, current)
             .is_err()
     );
-    let expired = registry.token(Role::Worker, 1, current)?;
+    let expired = registry.token(Role::Worker, 1_000, current)?;
     assert!(
         registry
             .enroll(
@@ -55,7 +55,7 @@ fn test_enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificat
             )
             .is_err()
     );
-    let unused = registry.token(Role::Worker, 60, current)?;
+    let unused = registry.token(Role::Worker, 60_000, current)?;
     assert!(
         registry
             .enroll(
@@ -89,13 +89,13 @@ fn test_rejected_certificates_do_not_consume_tokens_or_leave_partial_node_owners
         identity.clone(),
     )?;
     let current = UnixMillis::now();
-    let grant = registry.token(Role::Worker, 60, current)?;
+    let grant = registry.token(Role::Worker, 60_000, current)?;
     let request = enrollment(&grant, NodeId::new(), Role::Worker)?;
     let mut corrupt = enrollment(&grant, NodeId::new(), Role::Worker)?;
     *corrupt.csr.last_mut().ok_or("missing CSR")? ^= 1;
     assert!(registry.enroll(&corrupt, current).is_err());
     registry.connection.execute_batch_unreplicated(
-        "CREATE TRIGGER deny_acceptance BEFORE UPDATE ON tokens BEGIN SELECT
+        "CREATE TRIGGER deny_acceptance BEFORE UPDATE ON enrollment_tokens BEGIN SELECT
         RAISE(ABORT,'injected receipt failure'); END;",
     )?;
     assert!(registry.enroll(&request, current).is_err());
@@ -133,7 +133,7 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
         identity.clone(),
     )?;
     let current = UnixMillis::now();
-    let grant = registry.token(Role::Worker, 60, current)?;
+    let grant = registry.token(Role::Worker, 60_000, current)?;
     let request = enrollment(&grant, NodeId::new(), Role::Worker)?;
     let first = registry.enroll(&request, current)?;
     let mut renewal = Renewal {
@@ -225,7 +225,7 @@ fn test_controllers_keep_their_network_api_addresses_with_their_membership() -> 
     assert!(registry.record_api(NodeId::new(), first_api).is_err());
 
     let current = UnixMillis::now();
-    let grant = registry.token(Role::Controller, 60, current)?;
+    let grant = registry.token(Role::Controller, 60_000, current)?;
     let joined = NodeId::new();
     let second_api: SocketAddr = "127.0.0.2:7443".parse()?;
     let member = registry.join_controller(

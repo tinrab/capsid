@@ -7,6 +7,7 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     RequestId,
     ledger::{EntryHeader, EntryKind, Writer},
+    time::UnixMillis,
 };
 use capsid_segment_log::Entry;
 use serde::{Deserialize, Serialize};
@@ -22,9 +23,9 @@ pub(crate) struct Stamp {
 
     pub writer: Writer,
 
-    pub request: RequestId,
+    pub request_id: RequestId,
 
-    pub committed_ms: u64,
+    pub committed_at: UnixMillis,
 }
 
 impl Stamp {
@@ -34,8 +35,8 @@ impl Stamp {
             epoch: header.epoch,
             kind: header.kind,
             writer: header.writer,
-            request: header.request,
-            committed_ms: header.committed_ms,
+            request_id: header.request_id,
+            committed_at: header.committed_at,
         }
     }
 
@@ -89,8 +90,8 @@ pub(crate) fn decode(entry: &Entry) -> Result<(EntryHeader, Vec<u8>)> {
             epoch: stamp.epoch,
             kind: stamp.kind,
             writer: stamp.writer,
-            request: stamp.request,
-            committed_ms: stamp.committed_ms,
+            request_id: stamp.request_id,
+            committed_at: stamp.committed_at,
             size_bytes: len_u64(data.len()),
         },
         data.to_vec(),
@@ -109,8 +110,8 @@ mod tests {
             epoch: 3,
             kind: EntryKind::Data,
             writer: Writer::Operator,
-            request: RequestId::new(),
-            committed_ms: 7,
+            request_id: RequestId::new(),
+            committed_at: UnixMillis::from_ms(7),
         };
         let entry = Entry {
             index: 4,

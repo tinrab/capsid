@@ -4,9 +4,8 @@ use std::{
     str::FromStr,
 };
 
-use capsid_core::len_u64;
+use capsid_core::{encoding, len_u64};
 use capsid_oci_spec::{Digest as OciDigest, DigestAlgorithm};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 const PREFIX: &str = "sha256:";
@@ -14,8 +13,6 @@ const PREFIX: &str = "sha256:";
 const HEX_LENGTH: usize = 64;
 
 const DIGEST_BYTES: usize = 32;
-
-const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DigestError {
@@ -26,10 +23,10 @@ pub enum DigestError {
     Encoding,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ContentDigest(String);
+
+capsid_core::text_serde!(ContentDigest);
 
 impl ContentDigest {
     pub fn of(bytes: &[u8]) -> Self {
@@ -56,14 +53,7 @@ impl ContentDigest {
     }
 
     pub fn from_bytes(bytes: [u8; DIGEST_BYTES]) -> Self {
-        let hex = bytes
-            .iter()
-            .fold(String::with_capacity(HEX_LENGTH), |mut hex, byte| {
-                hex.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
-                hex.push(char::from(HEX_DIGITS[usize::from(byte & 0x0f)]));
-                hex
-            });
-        Self(hex)
+        Self(encoding::hex(&bytes))
     }
 
     pub fn to_bytes(&self) -> [u8; DIGEST_BYTES] {
@@ -113,27 +103,26 @@ impl TryFrom<&OciDigest> for ContentDigest {
     }
 }
 
-impl TryFrom<String> for ContentDigest {
-    type Error = DigestError;
+// The name of a file or directory that holds content: the hex form of its
+// digest, without the algorithm.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HexDigest(pub ContentDigest);
 
-    fn try_from(value: String) -> Result<Self, DigestError> {
-        value.parse()
-    }
-}
+impl FromStr for HexDigest {
+    type Err = DigestError;
 
-impl From<ContentDigest> for String {
-    fn from(digest: ContentDigest) -> Self {
-        digest.to_string()
+    fn from_str(name: &str) -> Result<Self, DigestError> {
+        ContentDigest::from_hex(name).map(Self)
     }
 }
 
 // Columns hold the `sha256:<hex>` form, like JSON.
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(ContentDigest);
 
 #[derive(Clone, Default)]
 pub struct Hasher {
     state: Sha256,
+
     bytes: u64,
 }
 
@@ -154,6 +143,7 @@ impl Hasher {
 
 pub struct HashingReader<R> {
     inner: R,
+
     hasher: Hasher,
 }
 
@@ -184,6 +174,7 @@ impl<R: Read> Read for HashingReader<R> {
 
 pub struct HashingWriter<W> {
     inner: W,
+
     hasher: Hasher,
 }
 

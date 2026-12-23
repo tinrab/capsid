@@ -2,7 +2,6 @@ use std::{
     collections::{BTreeSet, HashSet},
     io,
     sync::Mutex,
-    time::{Duration, Instant},
 };
 
 use capsid_core::sync;
@@ -11,21 +10,18 @@ use libp2p::{
     gossipsub::{DataTransform, IdentTopic, Message, RawMessage, TopicHash},
 };
 
-use crate::{Config, Error};
-
-const RATE_WINDOW: Duration = Duration::from_secs(1);
+use crate::{Config, Error, traffic::Rate};
 
 pub(crate) struct Admission {
     peers: BTreeSet<PeerId>,
-    topics: HashSet<TopicHash>,
-    maximum_bytes: usize,
-    per_second: u32,
-    rate: Mutex<Rate>,
-}
 
-struct Rate {
-    start: Instant,
-    count: u32,
+    topics: HashSet<TopicHash>,
+
+    maximum_bytes: usize,
+
+    per_second: u32,
+
+    rate: Mutex<Rate>,
 }
 
 impl Admission {
@@ -44,10 +40,7 @@ impl Admission {
                 .collect(),
             maximum_bytes: config.limits.gossip_bytes,
             per_second: config.limits.gossip_per_second,
-            rate: Mutex::new(Rate {
-                start: Instant::now(),
-                count: 0,
-            }),
+            rate: Mutex::default(),
         }
     }
 }
@@ -60,26 +53,13 @@ impl DataTransform for Admission {
             || !self.topics.contains(&message.topic)
             || message.data.len() > self.maximum_bytes
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                Error::GossipRejected,
-            ));
+            return Err(Error::GossipRejected.into_io());
         }
 
-        let mut rate = sync::lock(&self.rate);
-        if rate.start.elapsed() >= RATE_WINDOW {
-            rate.start = Instant::now();
-            rate.count = 0;
+        if !sync::lock(&self.rate).accept(self.per_second) {
+            return Err(Error::GossipRateExhausted.into_io());
         }
 
-        if rate.count >= self.per_second {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                Error::GossipRateExhausted,
-            ));
-        }
-
-        rate.count += 1;
         Ok(Message {
             source: message.source,
             data: message.data,
@@ -90,10 +70,7 @@ impl DataTransform for Admission {
 
     fn outbound_transform(&self, topic: &TopicHash, data: Vec<u8>) -> io::Result<Vec<u8>> {
         if !self.topics.contains(topic) || data.len() > self.maximum_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                Error::invalid("gossip publication rejected"),
-            ));
+            return Err(Error::invalid("gossip publication rejected").into_io());
         }
         Ok(data)
     }

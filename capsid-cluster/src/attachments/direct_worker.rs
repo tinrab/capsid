@@ -13,7 +13,7 @@ use capsid_host::{
     StateRoot,
     net::{self, read_frame},
 };
-use capsid_identity::{PeerDigest, grant_live};
+use capsid_identity::{PeerDigest, grant_live, peer_certificate};
 use capsid_membership::{MemberLink, load_membership, p2p};
 use capsid_model::{
     cluster::{Role, WorkerSession},
@@ -40,10 +40,13 @@ fn session_changed() -> Error {
 }
 
 #[derive(Clone)]
-pub struct Context {
+pub(crate) struct Context {
     pub current: watch::Receiver<Option<WorkerSession>>,
+
     pub management: ManagementHandle,
+
     pub link: MemberLink,
+
     pub handles: Handles,
 }
 
@@ -55,7 +58,9 @@ async fn control(link: &MemberLink, request: &DirectRequest) -> Result<Reply> {
 
 struct Admitted {
     session: WorkerSession,
+
     ticket: Ticket,
+
     fingerprint: PeerDigest,
 }
 
@@ -70,18 +75,13 @@ async fn admit<T: Stream>(
     let session = (*context.current.borrow_and_update())
         .ok_or_else(|| Error::busy("worker attachment session is not connected"))?;
     let member = load_membership(root, Role::Worker)?;
-    let certificate = stream
-        .get_ref()
-        .1
-        .peer_certificates()
-        .and_then(|c| c.first())
-        .ok_or_else(|| Error::denied("attachment client certificate required"))?;
-    let (grant, expires) = DirectGrant::read_from(origin, certificate.as_ref())?;
-    let fingerprint = PeerDigest::of(certificate.as_ref());
+    let certificate = peer_certificate(stream.get_ref().1, "an attachment")?;
+    let (grant, expires_at) = DirectGrant::read_from(origin, certificate)?;
+    let fingerprint = PeerDigest::of(certificate);
     if grant.cluster != member.cluster.id
-        || grant.node != member.certificate.member.node
+        || grant.node != member.node()
         || grant.node != session.node
-        || !grant_live(expires, UnixMillis::now(), GRANT_TTL)
+        || !grant_live(expires_at, UnixMillis::now(), GRANT_TTL)
     {
         return Err(Error::denied(
             "attachment certificate differs from this worker or its admission lifetime",
@@ -109,16 +109,11 @@ async fn admit<T: Stream>(
 
 // Claims the ticket from the controller, retrying until it is ready.
 async fn claim(link: &MemberLink, request: &DirectRequest) -> Result<()> {
-    let claiming = async {
-        loop {
-            if control(link, request).await?.ready {
-                return Ok::<(), Error>(());
-            }
-
-            time::sleep(CLAIM_INTERVAL).await;
-        }
-    };
-    capsid_host::with_deadline(CLAIM_TIMEOUT, "attachment claim", claiming).await?
+    capsid_host::poll_until_async(CLAIM_TIMEOUT, CLAIM_INTERVAL, || async {
+        Ok::<_, Error>(control(link, request).await?.ready.then_some(()))
+    })
+    .await?
+    .ok_or_else(|| Error::timed_out("attachment claim timed out"))
 }
 
 async fn caller_left(socket: &impl AsFd) -> Result<()> {
@@ -126,7 +121,7 @@ async fn caller_left(socket: &impl AsFd) -> Result<()> {
     Err(Error::busy("attachment caller disconnected"))
 }
 
-pub async fn serve<T>(
+pub(crate) async fn serve<T>(
     root: StateRoot,
     mut stream: server::TlsStream<T>,
     mut context: Context,

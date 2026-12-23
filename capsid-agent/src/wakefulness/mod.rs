@@ -5,85 +5,40 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{Category, sync::lock};
+use capsid_core::{
+    Category,
+    sync::lock,
+    units::{HOUR_MS, KIB, SECOND_MS, bytes_usize},
+};
 use capsid_guest::{Error, Result};
-use capsid_protocol::guest::{PATH_PREFIX, SELF_EVENTS_PATH, SELF_HOLD_PATH};
-use serde::{Deserialize, Serialize};
+use capsid_protocol::{
+    guest::{
+        LifecycleEvent, LifecycleEventKind, LifecyclePage, PATH_PREFIX, SELF_EVENTS_PATH,
+        SELF_HOLD_PATH,
+    },
+    time::UnixMillis,
+};
+use serde::Deserialize;
 
-use crate::local_api::{Answer, Head, body, reply};
+use crate::local_api::{Answer, Head, body, parameters, reply};
 
 // The newest events a program can still read.
 const MAX_EVENTS: usize = 64;
 
-const MAX_WAIT: Duration = Duration::from_secs(30);
+const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 
-const MAX_HOLD_SECONDS: u64 = 3600;
+const MAX_HOLD_MS: u64 = HOUR_MS;
 
 // How long a capture waits for the programs reading events to hear that the
 // sandbox is about to be captured, before it stops them.
-const NOTICE_WAIT: Duration = Duration::from_secs(1);
+const NOTICE_TIMEOUT: Duration = Duration::from_secs(1);
 
-const MAX_BODY_BYTES: usize = 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum EventKind {
-    // About to be captured: it falls asleep, or a checkpoint or a move takes it.
-    Sleeping,
-
-    Woke,
-
-    Forked,
-
-    // A checkpoint was taken and the sandbox went on without stopping.
-    Resumed,
-
-    // The sandbox went back to what it was at its last save, since it ended or
-    // its host was lost.
-    Restored,
-
-    // The host will stop the sandbox once a program answers `POST
-    // /v1/self/stop`, or at the deadline.
-    Stopping,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct Event {
-    // Numbered from 1 within the boot.
-    sequence: u64,
-
-    kind: EventKind,
-
-    // How long the sandbox was captured, by the host's clock.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    slept_ms: Option<u64>,
-
-    // How long before the restore the save was taken, which is what the sandbox
-    // did since and no longer knows.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    lost_ms: Option<u64>,
-
-    // Why the host stops the sandbox, and by when, in milliseconds since the
-    // epoch.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reason: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    deadline_ms: Option<u64>,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize)]
-struct Page {
-    events: Vec<Event>,
-
-    // The sequence to read after next time.
-    next: u64,
-}
+const MAX_BODY_BYTES: usize = bytes_usize(KIB);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Hold {
-    seconds: u64,
+    hold_ms: u64,
 }
 
 // What the sandbox tells its own programs about its lifecycle, and the hold
@@ -97,7 +52,7 @@ pub(crate) struct Wakefulness {
 
 #[derive(Default)]
 struct State {
-    events: VecDeque<Event>,
+    events: VecDeque<LifecycleEvent>,
 
     last: u64,
 
@@ -107,62 +62,49 @@ struct State {
     waiting: usize,
 }
 
-impl Wakefulness {
-    // `missed_ms` is the time between the capture that the sandbox comes from and
-    // now.
-    pub(crate) fn record(&self, kind: EventKind, missed_ms: Option<u64>) {
-        let (slept_ms, lost_ms) = if kind == EventKind::Restored {
-            (None, missed_ms)
-        } else {
-            (missed_ms, None)
-        };
-        self.push(Event {
-            sequence: 0,
+impl State {
+    fn push(&mut self, kind: LifecycleEventKind) {
+        self.last += 1;
+        self.events.push_back(LifecycleEvent {
+            sequence: self.last,
             kind,
-            slept_ms,
-            lost_ms,
-            reason: None,
-            deadline_ms: None,
         });
+        if self.events.len() > MAX_EVENTS {
+            self.events.pop_front();
+        }
+    }
+}
+
+impl Wakefulness {
+    pub(crate) fn record(&self, kind: LifecycleEventKind) {
+        let mut state = lock(&self.state);
+        state.push(kind);
+        self.changed.notify_all();
     }
 
     // Records a stop that waits for a program's answer; the host tells it once
     // per stop.
-    pub(crate) fn record_stopping(&self, reason: String, deadline_ms: u64) {
-        let told = lock(&self.state).events.iter().any(|event| {
-            event.kind == EventKind::Stopping && event.deadline_ms == Some(deadline_ms)
+    pub(crate) fn record_stopping(&self, reason: String, deadline_at: UnixMillis) {
+        let mut state = lock(&self.state);
+        let told = state.events.iter().any(|event| {
+            matches!(event.kind, LifecycleEventKind::Stopping { deadline_at: at, .. } if at == deadline_at)
         });
         if told {
             return;
         }
 
-        self.push(Event {
-            sequence: 0,
-            kind: EventKind::Stopping,
-            slept_ms: None,
-            lost_ms: None,
-            reason: Some(reason),
-            deadline_ms: Some(deadline_ms),
+        state.push(LifecycleEventKind::Stopping {
+            reason,
+            deadline_at,
         });
-    }
-
-    fn push(&self, mut event: Event) {
-        let mut state = lock(&self.state);
-        state.last += 1;
-        event.sequence = state.last;
-        state.events.push_back(event);
-        if state.events.len() > MAX_EVENTS {
-            state.events.pop_front();
-        }
-
         self.changed.notify_all();
     }
 
     // Records that the sandbox is about to be captured, and gives the
     // programs waiting for events a moment to hear it before they stop.
     pub(crate) fn notify_sleeping(&self) {
-        self.record(EventKind::Sleeping, None);
-        let deadline = Instant::now() + NOTICE_WAIT;
+        self.record(LifecycleEventKind::Sleeping);
+        let deadline = Instant::now() + NOTICE_TIMEOUT;
         let mut state = lock(&self.state);
         while state.waiting > 0 {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -174,12 +116,12 @@ impl Wakefulness {
         }
     }
 
-    fn page(&self, after: u64, wait: Duration) -> Page {
-        let deadline = Instant::now() + wait.min(MAX_WAIT);
+    fn page(&self, after: u64, wait: Duration) -> LifecyclePage {
+        let deadline = Instant::now() + wait.min(PAGE_TIMEOUT);
         let mut state = lock(&self.state);
         state.waiting += 1;
         loop {
-            let events: Vec<Event> = state
+            let events: Vec<LifecycleEvent> = state
                 .events
                 .iter()
                 .filter(|event| event.sequence > after)
@@ -190,22 +132,23 @@ impl Wakefulness {
                 state.waiting -= 1;
                 self.changed.notify_all();
                 let next = events.last().map_or(after, |event| event.sequence);
-                return Page { events, next };
+                return LifecyclePage { events, next };
             }
 
             state = self.wait(state, left);
         }
     }
 
-    // A hold of zero seconds lets the sandbox go.
-    fn hold(&self, seconds: u64, now: Instant) -> Result<()> {
-        if seconds > MAX_HOLD_SECONDS {
+    // A hold of zero lets the sandbox go.
+    fn hold(&self, hold_ms: u64, now: Instant) -> Result<()> {
+        if hold_ms > MAX_HOLD_MS {
             return Err(Error::invalid(format!(
-                "a hold lasts at most {MAX_HOLD_SECONDS} seconds"
+                "a hold lasts at most {} seconds",
+                MAX_HOLD_MS / SECOND_MS
             )));
         }
 
-        lock(&self.state).held_until = (seconds > 0).then(|| now + Duration::from_secs(seconds));
+        lock(&self.state).held_until = (hold_ms > 0).then(|| now + Duration::from_millis(hold_ms));
         Ok(())
     }
 
@@ -256,8 +199,8 @@ fn handle(wakefulness: &Wakefulness, head: &Head, body: &[u8]) -> Result<Answer>
         }
         (SELF_HOLD_PATH, "POST") => {
             let hold: Hold = serde_json::from_slice(body)?;
-            wakefulness.hold(hold.seconds, Instant::now())?;
-            Ok(Answer::json(serde_json::json!({ "seconds": hold.seconds })))
+            wakefulness.hold(hold.hold_ms, Instant::now())?;
+            Ok(Answer::json(serde_json::json!({ "hold_ms": hold.hold_ms })))
         }
         _ => Err(Error::failure(
             Category::Unsupported,
@@ -268,14 +211,13 @@ fn handle(wakefulness: &Wakefulness, head: &Head, body: &[u8]) -> Result<Answer>
 
 fn page_query(query: &str) -> Result<(u64, Duration)> {
     let (mut after, mut wait) = (0, Duration::ZERO);
-    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+    for (name, value) in parameters(query)? {
         let number = || {
             value
                 .parse::<u64>()
                 .map_err(|error| Error::invalid(format!("{name} is a number")).with_source(error))
         };
-        match name {
+        match name.as_str() {
             "after" => after = number()?,
             "wait_ms" => wait = Duration::from_millis(number()?),
             _ => {}

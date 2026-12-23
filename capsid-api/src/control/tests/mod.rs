@@ -21,7 +21,7 @@ use std::{collections::BTreeSet, fs};
 
 use axum::http::Method;
 use capsid_attachment::selection::Purpose;
-use capsid_controller::{Core, Request, execute, testing};
+use capsid_controller::{Core, testing};
 use capsid_core::{Category, testing::Result};
 use capsid_egress::access::{
     Definition, Destination, Entry as EgressEntry, Limits, Operation,
@@ -39,30 +39,33 @@ use capsid_model::{
     },
     admission::{
         Failure as HookFailure, HookSpec, Mode as HookMode, Operation as HookOperation,
-        Target as HookTarget,
+        PutHookRequest, Target as HookTarget,
     },
     api::{
-        CopyRequest, CreateRequest, Creation, InstanceRequest, RegistryLogin, RunRequest, route,
+        ClaimRelease, CopyRequest, CreateRequest, Creation, InstanceRequest, RunRequest,
+        SecretShareRequest, route,
     },
     bucket,
     bundle::{Bundle, Mount},
     ca::{self, AuthoritySpec},
     checkpoint::{self, ForkRequest},
-    dataset::{Dataset, Entry, Manifest},
+    dataset::{self, Dataset, Entry, Manifest},
     durable::{ClassRequest, ClassSpec},
     edge::{ApiKey, Hosts, KeyGrant, RouteSpec},
     fault, function,
-    image::{ImportRequest, Preparation, pull::PullRequest},
-    issuer::{IssuerSpec, PostgresIssuer},
+    image::{ImportRequest, Preparation, ShareRequest, pull::PullRequest},
+    issuer::{IssuerKind, IssuerSpec},
     job::{RetryRequest, group},
+    kind,
     kms::{self, KeySpec, KeyType},
     ledger,
-    logs::{LogStream, Sink, SinkStatus},
+    logs::{LogStream, SetSinkRequest, Sink, SinkStatus},
     oidc::ProviderUpdate,
     pool::{self, ChangeRequest, ClaimRequest},
     private_network::{Network, NetworkSpec},
     profile::{PolicyUpdate, ProfileUpdate},
     project,
+    registry::{RegistryLogin, RegistryLogoutRequest},
     relocation::MoveRequest,
     script,
     time::UnixMillis,
@@ -71,8 +74,8 @@ use capsid_model::{
         backup::{self, PolicyRequest, RestoreRequest},
     },
     workload::{
-        self, Action, DeployRequest, PlanRequest, PromoteRequest, RollbackRequest, ScaleRequest,
-        TrafficRequest,
+        self, Action, ActionRequest, DeployRequest, PlanRequest, PromoteRequest, RollbackRequest,
+        ScaleRequest, TrafficRequest,
     },
     workspace::{self, Access, AttachRequest, DetachMode, DetachRequest, Quota},
 };
@@ -96,6 +99,7 @@ use crate::{
     },
     server,
     testing::{caller, root},
+    tests::dispatch,
     tokens::Caller,
 };
 
@@ -191,15 +195,11 @@ impl Coverage {
     }
 }
 
-fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply, Error> {
-    execute(request, core.context()?)
-}
-
 // Any host, so that only another project's route can refuse one.
 fn project(core: &mut Core, name: &str) -> Result<project::Project> {
     core.store.put_profile(
         None,
-        "routed",
+        &valid_name("routed"),
         &ProfileUpdate {
             policy: PolicyUpdate {
                 hosts: Some(Hosts::Any),
@@ -213,7 +213,7 @@ fn project(core: &mut Core, name: &str) -> Result<project::Project> {
             request_id: RequestId::new(),
             path: name.into(),
             kind: None,
-            profile: Some("routed".into()),
+            profile: Some(valid_name("routed")),
             labels: Default::default(),
         },
         UnixMillis::from_ms(1),
@@ -252,8 +252,8 @@ fn policy() -> Result<Definition> {
             concurrent: 2,
             requests: 10,
             bytes: 1024,
-            lifetime_seconds: 60,
-            idle_seconds: 10,
+            lifetime_ms: 60_000,
+            idle_ms: 10_000,
         },
     }))
 }
@@ -290,44 +290,83 @@ fn scoped_routes() -> Vec<&'static str> {
 // Project A's records, and project B's admin who reaches for them.
 struct World {
     _temporary: tempfile::TempDir,
+
     core: Core,
+
     a: project::Project,
+
     b: project::Project,
+
     creation_request: RequestId,
+
     created: Creation,
+
     instance: Instance,
+
     data_request: RequestId,
+
     data: volume::Volume,
+
     backup: backup::Backup,
+
     network: Network,
+
     ledger: ledger::Ledger,
+
     fault: fault::Fault,
+
     reports: bucket::Bucket,
+
     dataset: Dataset,
+
     entry: EgressEntry,
+
     hello_version: script::Version,
+
     deploy_request: RequestId,
+
     service: workload::Spec,
+
     workload: workload::Workload,
+
     group_request: RequestId,
+
     group_spec: group::Spec,
+
     group: group::Group,
+
     checkpoint: checkpoint::Checkpoint,
+
     function_spec: function::Spec,
+
     call: function::Call,
+
     pool_spec: pool::Spec,
+
     claim_request: ClaimRequest,
+
     claim: pool::Claim,
+
     class_spec: ClassSpec,
+
     storage: Instance,
+
     workspace: workspace::Workspace,
+
     attachment: workspace::Attachment,
+
     bundle: Bundle,
+
     import: ImportRequest,
+
     preparation: Preparation,
+
     pull: PullRequest,
+
     token: Token,
+
     before: Instance,
+
     caller: Caller,
 }
 
@@ -362,6 +401,7 @@ impl World {
                 readiness: None,
                 sidecars: Vec::new(),
             },
+            UnixMillis::now(),
         )?;
         let fault = core.store.create_fault(
             RequestId::new(),
@@ -376,8 +416,10 @@ impl World {
             data_request,
             Valid::create(volume_spec("data", Filesystem::Ext4))?,
             node(),
+            UnixMillis::now(),
         )?;
-        core.store.observe_volume(data.id, volume::State::Ready)?;
+        core.store
+            .observe_volume(data.id, volume::State::Ready, UnixMillis::now())?;
         let data = core.store.find_volume(data.id)?;
         let backup = core.store.create_backup(
             data.id,
@@ -397,6 +439,7 @@ impl World {
                 addresses: Default::default(),
                 imports: Default::default(),
             })?,
+            UnixMillis::now(),
         )?;
         let dataset = core.store.create_dataset(
             RequestId::new(),
@@ -410,14 +453,14 @@ impl World {
         )?;
         core.store.put_object(
             reports.id,
-            &bucket::Write {
+            Valid::create(bucket::Write {
                 key: "a.txt".to_owned(),
                 digest: ContentDigest::of(b"a"),
                 bytes: 1,
                 content_type: bucket::DEFAULT_CONTENT_TYPE.to_owned(),
                 metadata: Default::default(),
                 conditions: Default::default(),
-            },
+            })?,
             &[],
             None,
             UnixMillis::now(),
@@ -430,10 +473,15 @@ impl World {
                 spread: None,
                 keep_snapshots: None,
             })?,
+            UnixMillis::now(),
         )?;
-        let entry =
-            core.store
-                .put_egress(RequestId::new(), "agent", None, Valid::create(policy()?)?)?;
+        let entry = core.store.put_egress(
+            RequestId::new(),
+            "agent",
+            None,
+            Valid::create(policy()?)?,
+            UnixMillis::now(),
+        )?;
         let script_spec: script::Spec =
             serde_json::from_value(json!({"name": "hello", "main": "index.js"}))?;
         let hello_version = core.store.deploy_script(
@@ -460,23 +508,28 @@ impl World {
             name: valid_name("batch"),
             concurrency: 2.try_into()?,
         };
-        let group = core
-            .store
-            .create_job_group(group_request, Valid::create(group_spec.clone())?)?;
-        let checkpoint = core.store.create_checkpoint(&checkpoint::CreateRequest {
-            request_id: RequestId::new(),
-            instance: "app".into(),
-            name: Some("snap".into()),
-            keep_running: false,
-        })?;
+        let group = core.store.create_job_group(
+            group_request,
+            Valid::create(group_spec.clone())?,
+            UnixMillis::now(),
+        )?;
+        let checkpoint = core.store.create_checkpoint(
+            &checkpoint::CreateRequest {
+                request_id: RequestId::new(),
+                instance: "app".into(),
+                name: Some("snap".into()),
+                keep_running: false,
+            },
+            UnixMillis::from_ms(1),
+        )?;
         let function_spec: function::Spec = serde_json::from_value(json!({
             "name":"square","image":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;
         core.store.deploy_function(
-            &function::DeployRequest {
+            &Valid::create(function::DeployRequest {
                 spec: function_spec.clone(),
                 lease_ms: None,
-            },
+            })?,
             format!("sha256:{}", "c".repeat(64)).parse()?,
             spec("square"),
             UnixMillis::now(),
@@ -504,13 +557,14 @@ impl World {
             "name":"agents","image":"python","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;
         core.store.deploy_pool(
-            &pool::DeployRequest {
+            Valid::create(pool::DeployRequest {
                 request_id: RequestId::new(),
                 spec: pool_spec.clone(),
                 recreate: false,
-            },
+            })?,
             format!("sha256:{}", "c".repeat(64)).parse()?,
             spec("agents"),
+            UnixMillis::now(),
         )?;
         let claim_request = ClaimRequest {
             wait_ms: Some(5000),
@@ -518,7 +572,7 @@ impl World {
         };
         let claim = core.store.claim_pool(
             "agents",
-            claim_request.clone(),
+            Valid::create(claim_request.clone())?,
             &BTreeSet::new(),
             UnixMillis::now(),
         )?;
@@ -541,8 +595,10 @@ impl World {
             RequestId::new(),
             Valid::create(volume_spec("shared", Filesystem::Ext4Quota))?,
             node(),
+            UnixMillis::now(),
         )?;
-        core.store.observe_volume(shared.id, volume::State::Ready)?;
+        core.store
+            .observe_volume(shared.id, volume::State::Ready, UnixMillis::now())?;
         let mut storage_spec = spec("storage");
         storage_spec.mounts.push(VolumeMount {
             volume: shared.id,
@@ -553,30 +609,34 @@ impl World {
             .store
             .create_instance(new_instance(RequestId::new(), storage_spec))?
             .instance;
-        let workspace = core.store.create_workspace(workspace::CreateRequest {
-            request_id: RequestId::new(),
-            name: valid_name("files"),
-            storage: storage.id.to_string(),
-            quota: Quota {
-                bytes: 64 * 1024,
-                inodes: 32,
-            },
-        })?;
+        let workspace = core.store.create_workspace(
+            Valid::create(workspace::CreateRequest {
+                request_id: RequestId::new(),
+                name: valid_name("files"),
+                storage: storage.id.to_string(),
+                quota: Quota {
+                    bytes: 64 * 1024,
+                    inodes: 32,
+                },
+            })?,
+            UnixMillis::now(),
+        )?;
         core.store
-            .observe_workspace_ready(workspace.id, storage.attempt)?;
+            .observe_workspace_ready(workspace.id, storage.attempt, UnixMillis::now())?;
         let client = core
             .store
             .create_instance(new_instance(RequestId::new(), spec("client")))?
             .instance;
         let attachment = core.store.attach_workspace(
             "files",
-            AttachRequest {
+            Valid::create(AttachRequest {
                 request_id: RequestId::new(),
                 instance: client.id.to_string(),
                 expected_attempt: client.attempt,
                 target: "/workspaces/result".into(),
                 access: Access::ReadWrite,
-            },
+            })?,
+            UnixMillis::now(),
         )?;
         core.store.put_secret(
             RequestId::new(),
@@ -586,22 +646,23 @@ impl World {
             b"private",
             UnixMillis::now(),
         )?;
-        core.store.put_registry_login(&RegistryLogin {
-            registry: "registry.example".into(),
-            username: "operator".into(),
-            secret: "token".into(),
-        })?;
+        core.store
+            .put_registry_login(&Valid::create(RegistryLogin {
+                registry: "registry.example".into(),
+                username: "operator".into(),
+                secret: "token".parse()?,
+            })?)?;
         core.store.put_hook(
-            "policy",
-            HookSpec {
+            &"policy".parse()?,
+            Valid::create(HookSpec {
                 target: HookTarget::Script {
-                    script: "policy".into(),
+                    script: "policy".parse()?,
                 },
                 operations: [HookOperation::Deploy].into(),
                 mode: HookMode::Validate,
                 timeout_ms: 1_000,
                 failure: HookFailure::Deny,
-            },
+            })?,
         )?;
         core.store.put_route(
             &"web".parse()?,
@@ -620,14 +681,15 @@ impl World {
             "00",
         )?;
         core.store.put_issuer(
-            "orders",
-            IssuerSpec::Postgres(PostgresIssuer {
-                admin_secret: "token".into(),
+            &"orders".parse()?,
+            Valid::create(IssuerSpec {
+                kind: IssuerKind::Postgres,
+                admin_secret: "token".parse()?,
                 roles: Vec::new(),
                 lease_ms: 3_600_000,
                 max_live: 10,
                 guest_address: None,
-            }),
+            })?,
         )?;
         core.store.create_ca(
             &core.keyring,
@@ -668,12 +730,10 @@ impl World {
             runtime: Runtime::Firecracker,
         };
         let preparation = core.images.import(a.id, import.clone())?;
-        // The pull handler sets the request's project from the caller.
         let pull = PullRequest {
             request_id: RequestId::new(),
             reference: "registry.example/app:1".parse()?,
             runtime: Runtime::Firecracker,
-            project: Some(a.id),
         };
         dispatch(
             images::Pull {
@@ -686,8 +746,8 @@ impl World {
                 caller: root(),
                 request: CreateTokenRequest {
                     request_id: RequestId::new(),
-                    name: "deploy".into(),
-                    role: MEMBER.into(),
+                    name: valid_name("deploy"),
+                    role: Name::built_in(MEMBER),
                     on: Some(ObjectTarget {
                         kind: ObjectKind::Project,
                         name: Some("team-a".into()),
@@ -774,18 +834,18 @@ impl World {
         assert!(self.core.store.find_job_group("batch").is_ok());
         assert!(self.core.store.find_checkpoint(self.checkpoint.id).is_ok());
         assert!(self.core.store.find_pool("agents").is_ok());
-        assert!(self.core.store.find_function("square").is_ok());
+        assert!(self.core.store.inspect_function("square").is_ok());
         assert_eq!(
             self.core.store.find_call(self.call.id)?.state,
             self.call.state
         );
         assert_eq!(self.core.store.list_durables("chat")?.len(), 1);
         assert!(self.core.store.find_workspace("files").is_ok());
-        assert!(self.core.store.get_secret("token")?.is_some());
+        assert!(self.core.store.inspect_secret("token").is_ok());
         assert_eq!(self.core.store.find_route("web")?.spec, web_route("/")?);
         assert_eq!(self.core.store.list_api_keys()?.len(), 1);
         assert!(self.core.store.inspect_issuer("orders").is_ok());
-        assert_eq!(self.core.store.kms_key("orders")?.version, 1);
+        assert_eq!(self.core.store.find_kms_key("orders")?.version, 1);
         assert_eq!(self.core.store.find_ca("internal")?.roots.len(), 1);
         assert!(self.core.store.find_oidc("okta").is_ok());
         assert_eq!(self.core.store.list_registry_logins()?.len(), 1);

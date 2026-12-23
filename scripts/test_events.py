@@ -11,84 +11,54 @@ import json
 import subprocess
 
 from acceptance_arguments import suite_parser
+from acceptance_process import stop
 from acceptance_suite import suite
-from cli_session import CliSession
-
-
-def details(events, kind):
-    return [
-        detail
-        for event in events
-        for detail in event.get("details", [])
-        if detail["kind"] == kind
-    ]
+from cli_session import CliSession, details
+from manifest import write_manifest
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
-    # Short enough for the guest channel sockets of a jailed attempt.
-    with suite(args, "capsid-e-") as report:
-        root, output = report.root, report.directory
-        state = root / "s"
-        state.mkdir(mode=0o700)
-        session = CliSession(
-            args.capsid.resolve(),
-            state,
-            report.directory,
-            args.assets.resolve(),
-        )
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
+    with suite(args) as report:
+        session = CliSession(args.capsid, report.state(), report.directory, args.assets)
         report.defer(session.stop_daemon)
-        manifest = root / "web.toml"
-        follower = None
+        report.defer(session.remove_everything)
 
-        @report.defer
-        def stop_follower():
-            if follower is not None:
-                follower.terminate()
-                follower.wait(timeout=30)
-
-        def write(replicas, release):
-            manifest.write_text(
-                'name = "web"\nkind = "service"\nimage = "base"\nentrypoint = ""\negress = "none"\n'
-                f"replicas = {replicas}\n"
-                'argv = ["/bin/sh", "-c", "touch /ready; sleep 3600"]\n'
-                'readiness = { kind = "file", path = "/ready" }\n'
-                f'[environment]\nRELEASE = "{release}"\n'
-                "[resources]\nmemory_mib = 128\nwritable_mib = 64\n"
-            )
+        def deploy(replicas, release):
+            spec = {
+                "name": "web",
+                "kind": "service",
+                "image": "base",
+                "entrypoint": "",
+                "egress": "none",
+                "replicas": replicas,
+                "argv": ["/bin/sh", "-c", "touch /ready; sleep 3600"],
+                "readiness": {"kind": "file", "path": "/ready"},
+                "environment": {"RELEASE": release},
+                "resources": {"memory_mib": 128, "writable_mib": 64},
+            }
+            session.command("deploy", write_manifest(report.root, spec))
 
         def events(*extra):
             return session.json("events", "--kind", "workload", "--name", "web", *extra)
 
         session.start()
-        session.command("image", "import", args.layout, "--name", "base", timeout=300)
+        session.import_image(args.layout, "base")
 
-        followed = (output / "follow.jsonl").open("w")
-        follower = subprocess.Popen(
-            [
-                str(session.capsid),
-                "--socket",
-                str(session.socket_path),
-                "--json",
-                "events",
-                "--follow",
-                "--kind",
-                "workload",
-                "--name",
-                "web",
-            ],
-            stdout=followed,
-            stderr=subprocess.STDOUT,
-            env=session.environment,
-        )
+        output = report.directory / "follow.jsonl"
+        with output.open("w") as followed:
+            follower = session.spawn(
+                *("--json", "events", "--follow", "--kind", "workload"),
+                *("--name", "web"),
+                stdout=followed,
+                stderr=subprocess.STDOUT,
+            )
+        report.defer(stop, follower)
 
-        write(2, "first")
-        session.command("deploy", manifest, timeout=300)
-        session.command("scale", "web", "--replicas", 1, timeout=300)
-        write(1, "second")
-        session.command("deploy", manifest, timeout=300)
-        session.command("workload", "rm", "web", timeout=300)
+        deploy(2, "first")
+        session.command("scale", "web", "--replicas", 1)
+        deploy(1, "second")
+        session.command("workload", "rm", "web")
         session.wait(lambda: events()[-1]["state"] == "removed", 120)
 
         listed = events()
@@ -101,30 +71,32 @@ def main():
         assert details(listed, "revision"), listed
         phases = [detail["phase"] for detail in details(listed, "rollout")]
         assert "succeeded" in phases, phases
-        report.check("a_service_lists_its_creation_replicas_scale_rollout_and_removal")
+        report.check(
+            "a service lists its creation, replicas, scale, rollout, and removal"
+        )
 
         def caught_up():
-            lines = (output / "follow.jsonl").read_text().splitlines()
+            lines = output.read_text().splitlines()
             return len(lines) >= len(listed) and lines
 
         lines = session.wait(caught_up, 30)
         streamed = [json.loads(line) for line in lines]
         assert [event["sequence"] for event in streamed] == sequences, streamed
-        report.check("follow_prints_each_event_as_it_commits")
+        report.check("--follow prints each event as it commits")
 
         middle = sequences[len(sequences) // 2]
         resumed = events("--after", middle)
         assert [event["sequence"] for event in resumed] == [
             sequence for sequence in sequences if sequence > middle
         ], resumed
-        report.check("after_resumes_without_repeats")
+        report.check("--after resumes without repeats")
 
         session.command("project", "create", "other")
         assert session.json("--project", "other", "events") == []
         everything = session.json("events")
         assert all(event["project_name"] == "default" for event in everything)
         assert {event["kind"] for event in everything} >= {"workload", "instance"}
-        report.check("another_project_reads_none_of_them")
+        report.check("another project reads none of the events")
         report.succeed()
 
 

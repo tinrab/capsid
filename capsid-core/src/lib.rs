@@ -6,6 +6,7 @@ mod error;
 pub mod files;
 pub mod frame;
 mod ids;
+pub mod lock_file;
 mod newtype;
 mod not_found;
 mod poll;
@@ -13,11 +14,13 @@ pub mod procfs;
 pub mod range;
 pub mod rates;
 mod report;
+pub mod retry;
 mod schema;
 mod scratch;
 mod sql;
 pub mod sync;
 pub mod testing;
+mod text;
 pub mod thread;
 pub mod throttle;
 pub mod units;
@@ -36,6 +39,9 @@ pub use not_found::IgnoreNotFound;
 pub use poll::poll_until;
 pub use report::{ErrorReport, Report, truncate};
 pub use scratch::Scratch;
+
+// The media type of bytes that say nothing more about themselves.
+pub const OCTET_STREAM: &str = "application/octet-stream";
 
 pub fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()

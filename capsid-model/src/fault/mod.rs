@@ -1,8 +1,8 @@
 use std::{collections::BTreeSet, fmt, str::FromStr};
 
 use capsid_core::{
-    named_enum,
-    units::{DAY_MS, HOUR_MS, MINUTE_MS},
+    named_enum, range,
+    units::{DAY_MS, HOUR_MS},
 };
 use serde::{Deserialize, Serialize};
 
@@ -17,19 +17,17 @@ pub const MAX_DURATION_MS: u64 = HOUR_MS;
 
 // The longest wait a delay adds to each piece of a call, or to each send to a
 // replica.
-pub const MAX_DELAY_MS: u32 = 10_000;
+pub(crate) const MAX_DELAY_MS: u32 = 10_000;
 
 // The furthest a guest's clock steps either way.
-pub const MAX_CLOCK_OFFSET_MS: u64 = DAY_MS;
+const MAX_CLOCK_OFFSET_MS: u64 = DAY_MS;
 
 // The most instances one side of a partition or a delay names.
-pub const MAX_TARGETS: usize = 64;
+const MAX_TARGETS: usize = 64;
 
 // The instances a fault names: one instance by name or ID, every replica of
 // a workload (`workload/NAME`), or one replica (`workload/NAME/ORDINAL`).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Target {
     Instance(String),
 
@@ -37,6 +35,8 @@ pub enum Target {
 
     Replica { workload: Name, ordinal: u16 },
 }
+
+capsid_core::text_serde!(Target);
 
 impl FromStr for Target {
     type Err = Error;
@@ -62,14 +62,6 @@ impl FromStr for Target {
     }
 }
 
-impl TryFrom<String> for Target {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
 impl fmt::Display for Target {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -79,12 +71,6 @@ impl fmt::Display for Target {
                 write!(formatter, "workload/{workload}/{ordinal}")
             }
         }
-    }
-}
-
-impl From<Target> for String {
-    fn from(target: Target) -> Self {
-        target.to_string()
     }
 }
 
@@ -155,9 +141,7 @@ pub struct Spec {
 }
 
 fn check_delay(ms: u32) -> Result<()> {
-    if !(1..=MAX_DELAY_MS).contains(&ms) {
-        return Err(Error::invalid(format!("a delay is 1 to {MAX_DELAY_MS} ms")));
-    }
+    range::check("ms", ms, 1..=MAX_DELAY_MS)?;
     Ok(())
 }
 
@@ -174,13 +158,7 @@ fn check_sides(between: &[Target], and: &[Target]) -> Result<()> {
 
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
-        if !(1..=MAX_DURATION_MS).contains(&self.duration_ms) {
-            return Err(Error::invalid(format!(
-                "a fault lasts 1 ms to {} minutes",
-                MAX_DURATION_MS / MINUTE_MS
-            )));
-        }
-
+        range::check("duration_ms", self.duration_ms, 1..=MAX_DURATION_MS)?;
         match &self.kind {
             Kind::Partition { between, and } => check_sides(between, and),
             Kind::Delay { between, and, ms } => {
@@ -189,9 +167,9 @@ impl Validate for Spec {
             }
             Kind::Clock { offset_ms, .. } => {
                 if *offset_ms == 0 || offset_ms.unsigned_abs() > MAX_CLOCK_OFFSET_MS {
-                    return Err(Error::invalid(
-                        "a clock steps by a nonzero offset of at most a day",
-                    ));
+                    return Err(Error::invalid(format!(
+                        "offset_ms is at most {MAX_CLOCK_OFFSET_MS} either way, and not 0"
+                    )));
                 }
                 Ok(())
             }

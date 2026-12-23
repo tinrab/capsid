@@ -78,6 +78,10 @@ fn test_a_deploy_waits_for_a_script_host_before_it_is_active() -> Result {
     assert_eq!(inspection.script.active, Some(first.id.clone()));
     assert_eq!(inspection.versions[1].state, VersionState::Failed);
     assert_eq!(inspection.versions[1].error.as_deref(), Some("SyntaxError"));
+    assert_eq!(
+        testing::event_states(&store, event::Kind::ScriptVersion)?,
+        ["validating", "ready", "validating", "failed"]
+    );
 
     let loaded = store.load_script_version(&Keyring::default(), first.id.clone())?;
     assert_eq!(loaded.script.as_str(), "hello");
@@ -109,20 +113,35 @@ fn test_a_rollback_activates_an_earlier_ready_version() -> Result {
     store.observe_script_version(second.id.clone(), None, UnixMillis::from_ms(20))?;
     assert_eq!(store.find_script("hello")?.active, Some(second.id.clone()));
 
-    let rolled = store.rollback_script("hello", None, UnixMillis::from_ms(30))?;
+    let back = RequestId::new();
+    let rolled = store.rollback_script(back, "hello", None, UnixMillis::from_ms(30))?;
     assert_eq!(rolled.active, Some(first.id.clone()));
     assert!(
         store
-            .rollback_script("hello", None, UnixMillis::from_ms(40))
+            .rollback_script(RequestId::new(), "hello", None, UnixMillis::from_ms(40))
             .is_err()
     );
-    let forward = store.rollback_script("hello", Some(2), UnixMillis::from_ms(50))?;
+    let forward =
+        store.rollback_script(RequestId::new(), "hello", Some(2), UnixMillis::from_ms(50))?;
     assert_eq!(forward.active, Some(second.id.clone()));
+    // A retry of the first rollback doesn't go back again.
+    let retried = store.rollback_script(back, "hello", None, UnixMillis::from_ms(55))?;
+    assert_eq!(retried.active, Some(second.id.clone()));
+    assert!(
+        store
+            .rollback_script(back, "hello", Some(1), UnixMillis::from_ms(55))
+            .is_err()
+    );
 
     let pending = deploy(&mut store, "three")?;
     assert!(
         store
-            .rollback_script("hello", Some(pending.number), UnixMillis::from_ms(60))
+            .rollback_script(
+                RequestId::new(),
+                "hello",
+                Some(pending.number),
+                UnixMillis::from_ms(60)
+            )
             .is_err()
     );
     Ok(())
@@ -267,7 +286,7 @@ fn test_a_version_takes_the_profile_defaults_and_hosts_see_lower_ceilings() -> R
         defaults: vec![(Ceiling::ScriptCpuMs, Some(10))],
         ..ProfileUpdate::default()
     };
-    store.put_profile(None, "team", &free)?;
+    store.put_profile(None, &testing::valid_name("team"), &free)?;
     store.set_scope(Scope::Project(team.id));
     let version = deploy(&mut store, "one")?;
     assert_eq!(version.limits.cpu_ms, 10);
@@ -373,7 +392,6 @@ fn test_a_deploy_binds_only_existing_buckets_which_it_keeps() -> Result {
 
     let files = "files".parse()?;
     store.create_bucket(RequestId::new(), &files, UnixMillis::from_ms(0))?;
-    assert!(!store.script_binds_bucket(store.project(), &files)?);
     let version = store.deploy_script(
         RequestId::new(),
         Valid::create(bound)?,
@@ -382,15 +400,13 @@ fn test_a_deploy_binds_only_existing_buckets_which_it_keeps() -> Result {
     )?;
     let loaded = store.load_script_version(&Keyring::default(), version.id)?;
     assert_eq!(loaded.buckets.get("FILES"), Some(&files));
-    assert!(store.script_binds_bucket(store.project(), &files)?);
     assert!(
-        store.remove_bucket("files", RequestId::new()).is_err(),
+        store.remove_bucket("files").is_err(),
         "a bucket a script binds was removed"
     );
 
     store.remove_script("hello")?;
-    assert!(!store.script_binds_bucket(store.project(), &files)?);
-    store.remove_bucket("files", RequestId::new())?;
+    store.remove_bucket("files")?;
     Ok(())
 }
 
@@ -415,7 +431,7 @@ fn test_a_project_has_a_script_host_from_its_first_script_to_its_last() -> Resul
     assert_eq!(workload.desired_replicas, 1);
     assert_eq!(store.script_host()?.workload, Some(workload.id));
     let revision = store.find_workload_revision(workload.revision)?;
-    assert_eq!(revision.spec, HostSettings::default().workload().template);
+    assert_eq!(revision.spec, HostSettings::default().workload()?.template);
     // Nothing changed, so nothing is deployed again.
     assert!(store.reconcile_script_hosts(now)?.is_empty());
 
@@ -460,7 +476,7 @@ fn test_a_project_has_a_script_host_from_its_first_script_to_its_last() -> Resul
     );
     assert!(
         store
-            .deploy_workload(RequestId::new(), Valid::create(settings.workload())?, now)
+            .deploy_workload(RequestId::new(), Valid::create(settings.workload()?)?, now)
             .is_err()
     );
 
@@ -514,6 +530,7 @@ fn test_one_host_delivers_a_scripts_events_from_the_newest_and_moves_their_curso
             spread: None,
             keep_snapshots: None,
         })?,
+        UnixMillis::now(),
     )?;
     testing::children::parent(&mut store, None)?;
     let newest = store
@@ -603,6 +620,7 @@ fn test_a_deploy_pins_the_ledgers_it_binds_and_its_hosts_get_their_routes() -> R
                 spread: None,
                 keep_snapshots: None,
             })?,
+            UnixMillis::now(),
         )?
         .id;
     let version = store.deploy_script(
@@ -614,7 +632,9 @@ fn test_a_deploy_pins_the_ledgers_it_binds_and_its_hosts_get_their_routes() -> R
     let loaded = store.load_script_version(&Keyring::default(), version.id)?;
     assert_eq!(loaded.ledgers["TASKS"].ledger, Some(ledger));
     assert!(
-        store.remove_ledger("tasks", RequestId::new()).is_err(),
+        store
+            .remove_ledger("tasks", RequestId::new(), UnixMillis::now())
+            .is_err(),
         "a ledger a script binds was removed"
     );
 
@@ -641,6 +661,6 @@ fn test_a_deploy_pins_the_ledgers_it_binds_and_its_hosts_get_their_routes() -> R
     drop(tx);
 
     store.remove_script("hello")?;
-    store.remove_ledger("tasks", RequestId::new())?;
+    store.remove_ledger("tasks", RequestId::new(), UnixMillis::now())?;
     Ok(())
 }

@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_core::{io_category, testing};
-use capsid_model::EgressGrantId;
+use capsid_model::{EgressGrantId, time::UnixMillis};
 use capsid_protocol::network;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -93,8 +93,8 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
                         grant: EgressGrantId::new(),
                         bytes: 0,
                         state: OperationState::Admitted,
-                        deadline_ms: 31_000,
-                        idle_seconds: 5,
+                        expires_at: UnixMillis::from_ms(31_000),
+                        idle_ms: 5_000,
                     });
                     // Admission committed but its response was lost on the way
                     // through the enrolled worker's local authority adapter.
@@ -113,7 +113,7 @@ async fn test_lost_admission_reply_is_fenced_even_when_the_adapter_reports_unava
                     Ok(Authorized {
                         sent_at: Instant::now(),
                         response: Response {
-                            now_ms: 1000,
+                            answered_at: UnixMillis::from_ms(1000),
                             reply: Reply::Reservation(operation.clone()),
                         },
                     })

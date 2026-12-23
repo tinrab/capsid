@@ -3,11 +3,11 @@
 
 import base64
 import subprocess
-from pathlib import Path
 
-from acceptance_arguments import suite_parser
-from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from acceptance_arguments import LAYOUT, suite_parser
+from acceptance_suite import suite
+from cli_session import CliSession, seal_key
+from host_prerequisites import docker
 from registry_fixture import TOKEN, RegistryFixture
 
 USERNAME = "fixture-user"
@@ -15,62 +15,32 @@ PASSWORD = "fixture-password-must-not-be-persisted"
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "docker-socket").parse_args()
     # The suite pulls through the Docker runtime and boots no VM.
-    with suite(args, "capsid-login-", requires=None) as report:
-        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+    with suite(args, requires=lambda: docker(args.docker_socket)) as report:
+        registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
         registry.login = f"{USERNAME}:{PASSWORD}"
-        base = report.root
-        root = base / "state"
-        root.mkdir(mode=0o700)
-        key = base / "seal.key"
         session = CliSession(
             args.capsid,
-            root,
+            report.state(),
             report.directory,
-            guest_assets=args.assets,
-            daemon_args=[
-                "--registry-http-loopback",
-                registry.authority,
-                "--seal-file",
-                key,
-                "--docker-socket",
-                args.docker_socket,
-            ],
-        )
-        subprocess.run(
-            [session.capsid, "keyring", "keygen", "--output", key],
-            capture_output=True,
-            check=True,
-            timeout=10,
+            args.assets,
+            daemon_args=(
+                *("--registry-http-loopback", registry.authority),
+                *("--seal-file", seal_key(args.capsid, report.root / "seal.key")),
+                *("--docker-socket", args.docker_socket),
+            ),
         )
         report.defer(session.stop_daemon)
         image = f"{registry.authority}/test/app:latest"
 
         session.start()
-        refused = session.execute(
-            "pull", "--runtime", "docker", image, expected=None, timeout=120
-        )
+        refused = session.execute("pull", "--runtime", "docker", image, expected=None)
         assert refused.returncode != 0, refused
-        report.check("anonymous_pull_is_refused")
+        report.check("anonymous pull is refused")
 
-        subprocess.run(
-            [
-                session.capsid,
-                "--socket",
-                session.socket_path,
-                "secret",
-                "put",
-                "registry",
-            ],
-            input=PASSWORD.encode(),
-            capture_output=True,
-            check=True,
-            timeout=30,
-        )
+        session.command("secret", "put", "registry", input=PASSWORD)
         session.command(
             "registry",
             "login",
@@ -88,7 +58,7 @@ def main():
                 "secret": "registry",
             }
         ], logins
-        report.check("login_names_a_secret_without_its_value")
+        report.check("login names a secret without its value")
 
         session.command("pull", "--runtime", "docker", image, timeout=600)
         basic = "Basic " + base64.b64encode(f"{USERNAME}:{PASSWORD}".encode()).decode()
@@ -96,18 +66,18 @@ def main():
         other = [r for r in registry.records if r["path"] != "/token"]
         assert any(r["auth"] == basic for r in token_requests), token_requests
         assert all(r["auth"] in (None, f"Bearer {TOKEN}") for r in other), other
-        report.check("login_authenticates_only_the_token_request")
+        report.check("login authenticates only the token request")
 
         leaked = subprocess.run(
-            ["grep", "-rla", PASSWORD, str(base)], capture_output=True, text=True
+            ["grep", "-rla", PASSWORD, str(report.root)], capture_output=True, text=True
         ).stdout.split()
         assert not leaked, leaked
-        report.check("the_password_is_not_stored_in_plaintext")
+        report.check("the password is not stored in plaintext")
 
         status = session.json("keyring", "inspect")
         assert not status["sealed"], status
         assert [seal["kind"] for seal in status["seals"]] == ["file"], status
-        report.check("the_seal_file_creates_the_keyring")
+        report.check("the seal file creates the keyring")
 
         shares = session.json(
             "keyring", "seal", "shamir", "--shares", "3", "--threshold", "2"
@@ -115,7 +85,7 @@ def main():
         assert len(shares) == 3, shares
         session.command("keyring", "seal", "rm", "file")
         session.refused("keyring", "seal", "rm", "shamir", contains="last seal")
-        report.check("a_shamir_seal_replaces_the_file_seal_and_the_last_seal_stays")
+        report.check("a shamir seal replaces the file seal and the last seal stays")
 
         session.stop_daemon()
         session.start()
@@ -125,7 +95,7 @@ def main():
         assert status["sealed"] and status["shares_held"] == 1, status
         status = session.json("keyring", "unseal", input=shares[0])
         assert not status["sealed"], status
-        report.check("a_restarted_controller_without_a_file_seal_unseals_with_shares")
+        report.check("a restarted controller without a file seal unseals with shares")
 
         session.command("keyring", "rotate")
         session.command("project", "rotate-key", "default")
@@ -140,11 +110,10 @@ def main():
         session.command("pull", "--runtime", "docker", image, timeout=600)
         token_requests = [r for r in registry.records if r["path"] == "/token"]
         assert any(r["auth"] == basic for r in token_requests), token_requests
-        report.check("rotation_reseals_keys_and_values_that_still_open")
+        report.check("rotation reseals keys and values that still open")
 
         session.command("registry", "logout", registry.authority)
-        assert session.json("registry", "ls") == []
-        report.check("logout_forgets_the_login")
+        report.check("logout forgets the login", session.json("registry", "ls") == [])
         report.succeed()
 
 

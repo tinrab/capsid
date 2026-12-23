@@ -5,20 +5,54 @@ use capsid_database::{Result, StoreError, records};
 use capsid_egress::{
     access::{Definition, Limits},
     grants::{
-        Allowance, Authorization, BrokerInspection, Inspection, OperationFilter, OperationPage,
-        Reservation, State, Usage,
+        Authorization, BrokerInspection, Inspection, OperationFilter, OperationPage, Reservation,
+        State,
     },
 };
-use capsid_model::{EgressGrantId, RequestId, time::UnixMillis};
+use capsid_model::{
+    EgressGrantId, RequestId,
+    egress::{Allowance, Usage},
+    time::UnixMillis,
+};
 use rusqlite::{Connection, params};
 
 use crate::controller::{
     ControllerStore,
     egress::{
-        grants::{execution, load, millis, operation, policy},
+        grants::{execution, find, get_operation, policy},
         resolve_any,
     },
 };
+
+const OPERATION_PAGE: usize = 64;
+
+// State and outcome indexes keep closed history out of open and uncertain
+// queries, and ID ranges avoid rescanning preceding pages. The index is named
+// so ORDER BY does not choose a full history scan for the sparse open set;
+// there are at most `MAX_PENDING_OPERATIONS` to sort.
+const LIST_OPERATIONS: &str = "
+    SELECT record FROM egress_operations INDEXED BY egress_operations_grant_id
+    WHERE grant_id = ?1 AND id > COALESCE(?2, '')
+    ORDER BY id
+    LIMIT ?3";
+
+const LIST_OPEN_OPERATIONS: &str = "
+    SELECT record FROM egress_operations INDEXED BY egress_operations_state
+    WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND state IN ('admitted', 'dispatched')
+    ORDER BY id
+    LIMIT ?3";
+
+const LIST_CLOSED_OPERATIONS: &str = "
+    SELECT record FROM egress_operations INDEXED BY egress_operations_state
+    WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND state = 'closed'
+    ORDER BY id
+    LIMIT ?3";
+
+const LIST_UNCERTAIN_OPERATIONS: &str = "
+    SELECT record FROM egress_operations INDEXED BY egress_operations_outcome
+    WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND outcome = 'uncertain'
+    ORDER BY id
+    LIMIT ?3";
 
 fn balances(limits: &Limits, usage: &Usage) -> Allowance {
     Allowance {
@@ -35,7 +69,7 @@ fn page(
     after: Option<RequestId>,
 ) -> Result<OperationPage> {
     if let Some(id) = after {
-        let cursor = operation(connection, id)?
+        let cursor = get_operation(connection, id)?
             .ok_or_else(|| StoreError::conflict("network operation cursor not found"))?;
         if cursor.grant != grant {
             return Err(StoreError::conflict(
@@ -44,10 +78,13 @@ fn page(
         }
     }
 
-    let mut operations: Vec<Reservation> =
-        records::list(connection, operation_query(filter), params![grant, after])?;
-    let next = if operations.len() > 64 {
-        operations.truncate(64);
+    let mut operations: Vec<Reservation> = records::list(
+        connection,
+        operation_query(filter),
+        params![grant, after, OPERATION_PAGE + 1],
+    )?;
+    let next = if operations.len() > OPERATION_PAGE {
+        operations.truncate(OPERATION_PAGE);
         operations.last().map(|operation| operation.id)
     } else {
         None
@@ -55,55 +92,25 @@ fn page(
     Ok(OperationPage { operations, next })
 }
 
-// State and outcome indexes keep closed history out of open and uncertain
-// queries, and ID ranges avoid rescanning preceding pages. The index is named
-// so ORDER BY does not choose a full history scan for the sparse open set;
-// there are at most 64 outstanding operations to sort.
-const ALL_OPERATIONS: &str = "
-    SELECT record FROM egress_operations INDEXED BY egress_operations_grant_id
-    WHERE grant_id = ?1 AND id > COALESCE(?2, '')
-    ORDER BY id
-    LIMIT 65";
-
-const OPEN_OPERATIONS: &str = "
-    SELECT record FROM egress_operations INDEXED BY egress_operations_state
-    WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND state IN ('admitted', 'dispatched')
-    ORDER BY id
-    LIMIT 65";
-
-const CLOSED_OPERATIONS: &str = "
-    SELECT record FROM egress_operations INDEXED BY egress_operations_state
-    WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND state = 'closed'
-    ORDER BY id
-    LIMIT 65";
-
-const UNCERTAIN_OPERATIONS: &str = "
-    SELECT record FROM egress_operations INDEXED BY egress_operations_outcome
-    WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND outcome = 'uncertain'
-    ORDER BY id
-    LIMIT 65";
-
 pub(crate) fn operation_query(filter: OperationFilter) -> &'static str {
     match filter {
-        OperationFilter::All => ALL_OPERATIONS,
-        OperationFilter::Open => OPEN_OPERATIONS,
-        OperationFilter::Closed => CLOSED_OPERATIONS,
-        OperationFilter::Uncertain => UNCERTAIN_OPERATIONS,
+        OperationFilter::All => LIST_OPERATIONS,
+        OperationFilter::Open => LIST_OPEN_OPERATIONS,
+        OperationFilter::Closed => LIST_CLOSED_OPERATIONS,
+        OperationFilter::Uncertain => LIST_UNCERTAIN_OPERATIONS,
     }
 }
 
 impl ControllerStore {
     pub fn inspect_egress_grant(&self, id: EgressGrantId, now: UnixMillis) -> Result<Inspection> {
-        let now_ms = millis(now)?;
-
         let tx = self.connection.snapshot()?;
-        let grant = load(&tx, id)?;
+        let grant = find(&tx, id)?;
         let policy = policy(&tx, &grant)?;
         let authorization = if matches!(grant.state, State::Revoked { .. }) {
             Authorization::Revoked
-        } else if now_ms < grant.observed_ms {
+        } else if now < grant.observed_at {
             Authorization::ClockInvalid
-        } else if now_ms >= grant.deadline_ms {
+        } else if grant.expires_at.reached_by(now) {
             Authorization::Expired
         } else {
             match execution(&tx, &grant.scope) {
@@ -149,7 +156,7 @@ impl ControllerStore {
 
         Ok(Inspection {
             grant,
-            inspected_ms: now_ms,
+            inspected_at: now,
             authorization,
             policy,
             remaining,
@@ -158,14 +165,14 @@ impl ControllerStore {
         })
     }
 
-    pub fn egress_operations(
+    pub fn list_egress_operations(
         &self,
         id: EgressGrantId,
         filter: OperationFilter,
         after: Option<RequestId>,
     ) -> Result<OperationPage> {
         let tx = self.connection.snapshot()?;
-        load(&tx, id)?;
+        find(&tx, id)?;
         page(&tx, id, filter, after)
     }
 }

@@ -51,7 +51,9 @@ impl Source {
 
 struct Console {
     file: File,
+
     original: Termios,
+
     raw: bool,
 }
 
@@ -93,8 +95,12 @@ impl Drop for ReaderTask {
 
 pub(crate) struct Terminal {
     input: Option<Source>,
+
     console: Option<Console>,
+
     sink: Sink,
+
+    signal: Option<i32>,
 }
 
 // Where a command's output goes: to this process's stdout and stderr, as
@@ -161,6 +167,12 @@ pub(crate) fn write_event(out: &mut impl Write, event: &OutputEvent) -> Result<(
 impl Terminal {
     pub(crate) fn sink(mut self, sink: Sink) -> Self {
         self.sink = sink;
+        self
+    }
+
+    // Sent to the command once this process is attached to it.
+    pub(crate) fn signal(mut self, signal: Option<i32>) -> Self {
+        self.signal = signal;
         self
     }
 
@@ -247,6 +259,7 @@ impl Terminal {
             input,
             console,
             sink: Sink::Streams,
+            signal: None,
         })
     }
 
@@ -301,7 +314,7 @@ impl Terminal {
             offset,
             pending: None,
             next_size: None,
-            signals: BTreeSet::new(),
+            signals: self.signal.into_iter().collect(),
             writable: true,
         };
         let mut buffer = [0; CHUNK];
@@ -372,10 +385,15 @@ const HUNG_UP: &str = "local terminal hung up; guest command remains running";
 
 struct Exchange {
     sink: Sink,
+
     offset: u64,
+
     pending: Option<Input>,
+
     next_size: Option<Size>,
+
     signals: BTreeSet<i32>,
+
     writable: bool,
 }
 

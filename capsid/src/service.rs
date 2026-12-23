@@ -10,6 +10,7 @@ use std::{
 use capsid_client::{Client, DEFAULT_SOCKET};
 use capsid_core::find;
 use capsid_error::{Error, Result};
+use capsid_host::systemd::{ActiveState, Unit};
 use capsid_model::api::{self, Health, route};
 use clap::Args;
 use serde::Serialize;
@@ -28,7 +29,9 @@ const MAX_UNIT_LEN: usize = 109;
 #[derive(Serialize)]
 struct Ready<'a> {
     socket: &'a Path,
+
     manager: &'a str,
+
     unit: &'a str,
 }
 
@@ -37,7 +40,7 @@ pub(crate) struct UpArgs {
     #[arg(long, help = "The user's service manager instead of the system's")]
     user: bool,
 
-    #[arg(long)]
+    #[arg(long, help = "The unit to start; capsid.service by default")]
     unit: Option<String>,
 }
 
@@ -83,7 +86,7 @@ pub(crate) async fn start(user: bool, unit: &str, socket: Option<&Path>) -> Resu
     .await?;
     if String::from_utf8_lossy(&show.stdout).trim() != "loaded" {
         return Err(Error::not_found(format!(
-            "{manager} service {unit} is not installed; write a unit that runs capsid daemon, or pass --user, --unit NAME.service, and --socket /absolute/api.sock for an existing one"
+            "{manager} service {unit} is not installed; write a unit that runs `capsid daemon`, or pass --user, --unit NAME.service, and --socket /absolute/api.sock for an existing one"
         )));
     }
 
@@ -121,27 +124,12 @@ async fn readiness(user: bool, unit: &str, socket: Option<&Path>) -> Result<bool
         .await?;
         let text = str::from_utf8(&state.stdout)
             .map_err(|error| Error::internal("systemctl output is not UTF-8").with_source(error))?;
-        let mut active = None;
-        let mut pid = None;
-        for line in text.lines() {
-            if let Some(value) = line.strip_prefix("ActiveState=") {
-                if active.replace(value == "active").is_some() {
-                    return Err(Error::internal("systemctl returned duplicate ActiveState"));
-                }
-            } else if let Some(value) = line.strip_prefix("MainPID=") {
-                let value: u32 = value
-                    .parse()
-                    .map_err(|_| Error::internal("systemctl returned an invalid MainPID"))?;
-                if pid.replace(value).is_some() {
-                    return Err(Error::internal("systemctl returned duplicate MainPID"));
-                }
-            }
-        }
-
-        let active =
-            active.ok_or_else(|| Error::internal("systemctl did not return ActiveState"))?;
-        let pid = pid.ok_or_else(|| Error::internal("systemctl did not return MainPID"))?;
-        let Some(pid) = NonZeroU32::new(pid).filter(|_| active) else {
+        let unit = Unit::parse(text);
+        let Some(pid) = unit
+            .main_pid
+            .and_then(NonZeroU32::new)
+            .filter(|_| unit.active_state == Some(ActiveState::Active))
+        else {
             return Ok(false);
         };
         let Some(socket) = socket else {
@@ -216,6 +204,7 @@ pub(crate) async fn systemctl(user: bool, arguments: &[&str]) -> Result<process:
         .args(arguments)
         .kill_on_drop(true)
         .stdin(Stdio::null());
+    // no-slop-allow: no-discarded-error -- an elapsed timeout carries nothing but its timeout
     let finished = timeout(SYSTEMCTL_TIMEOUT, command.output())
         .await
         .map_err(|_| Error::timed_out("systemctl timed out; check the selected systemd manager"))?

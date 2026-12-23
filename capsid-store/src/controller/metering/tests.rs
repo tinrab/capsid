@@ -1,7 +1,7 @@
 use capsid_core::{Category, testing::Result, units::HOUR_MS};
 use capsid_model::{
-    ObservedState, RequestId, Valid, event, price::SetRequest, profile::LimitsUpdate,
-    project::CreateRequest, usage::Span, volume,
+    RequestId, Valid, event, price::SetRequest, profile::LimitsUpdate, project::CreateRequest,
+    usage::Span, volume,
 };
 
 use super::*;
@@ -16,31 +16,8 @@ fn at(ms: u64) -> UnixMillis {
     UnixMillis::from_ms(START + ms)
 }
 
-fn team(store: &mut ControllerStore) -> Result<ProjectId> {
-    let request = CreateRequest {
-        request_id: RequestId::new(),
-        path: "team".into(),
-        kind: None,
-        profile: None,
-        labels: Default::default(),
-    };
-    Ok(store.create_project(&request, UnixMillis::from_ms(0))?.id)
-}
-
 fn running(store: &mut ControllerStore, name: &str) -> Result<Instance> {
-    let created = store
-        .create_instance(new_instance(RequestId::new(), testing::spec(name)))?
-        .instance;
-    store.observe_instance(
-        created.id,
-        created.attempt,
-        ObservedState::Running {
-            application_ready: true,
-            readiness: None,
-            sidecars: Vec::new(),
-        },
-    )?;
-    Ok(store.find_instance(created.id)?)
+    testing::running_instance(store, new_instance(RequestId::new(), testing::spec(name)))
 }
 
 // An instance whose worker reported that it took its resources at `from`.
@@ -77,7 +54,7 @@ fn total(totals: &[Total], meter: Meter) -> u64 {
 #[test]
 fn test_samples_bill_running_compute_and_split_at_hours() -> Result {
     let mut store = testing::store()?;
-    let project = team(&mut store)?;
+    let project = testing::project(&mut store, "team")?;
     store.set_scope(Scope::Project(project));
     let instance = held(&mut store, "app", at(HOUR_MS - 30_000))?;
     let vcpus = u64::from(instance.spec.resources.vcpus);
@@ -180,7 +157,7 @@ fn test_a_forgotten_worker_is_billed_no_further() -> Result {
 #[test]
 fn test_a_new_price_leaves_earlier_hours_as_they_were() -> Result {
     let mut store = testing::store()?;
-    let project = team(&mut store)?;
+    let project = testing::project(&mut store, "team")?;
     let set = |store: &mut ControllerStore, project, price: &str, now| {
         let request = SetRequest {
             project: None,
@@ -234,7 +211,7 @@ fn test_a_new_price_leaves_earlier_hours_as_they_were() -> Result {
 #[test]
 fn test_a_cost_budget_marks_suspends_and_ends_with_its_period() -> Result {
     let mut store = testing::store()?;
-    let project = team(&mut store)?;
+    let project = testing::project(&mut store, "team")?;
     let request = SetRequest {
         project: None,
         from: None,
@@ -286,7 +263,7 @@ fn test_a_cost_budget_marks_suspends_and_ends_with_its_period() -> Result {
 #[test]
 fn test_a_spent_budget_refuses_only_what_draws_on_it() -> Result {
     let mut store = testing::store()?;
-    let project = team(&mut store)?;
+    let project = testing::project(&mut store, "team")?;
     store.set_scope(Scope::Project(project));
     held(&mut store, "app", at(0))?;
     sample(&mut store, at(60_000))?;
@@ -309,7 +286,7 @@ fn test_a_spent_budget_refuses_only_what_draws_on_it() -> Result {
 #[test]
 fn test_a_removed_project_still_counts_for_the_one_above() -> Result {
     let mut store = testing::store()?;
-    let x = team(&mut store)?;
+    let x = testing::project(&mut store, "team")?;
     let request = CreateRequest {
         request_id: RequestId::new(),
         path: "team/gone".into(),
@@ -359,7 +336,7 @@ fn test_exports_return_closed_hours_once_in_order() -> Result {
 #[test]
 fn test_a_spent_budget_refuses_new_work_and_a_stopping_one_suspends() -> Result {
     let mut store = testing::store()?;
-    let project = team(&mut store)?;
+    let project = testing::project(&mut store, "team")?;
     store.set_scope(Scope::Project(project));
     held(&mut store, "app", at(0))?;
     let now = at(120_000);
@@ -409,7 +386,12 @@ fn test_stored_volumes_bill_whether_or_not_anything_runs() -> Result {
         uid: 0,
         gid: 0,
     };
-    store.create_volume(RequestId::new(), Valid::create(spec)?, node())?;
+    store.create_volume(
+        RequestId::new(),
+        Valid::create(spec)?,
+        node(),
+        UnixMillis::now(),
+    )?;
     sample(&mut store, at(0))?;
     sample(&mut store, at(60_000))?;
     let query = Query {

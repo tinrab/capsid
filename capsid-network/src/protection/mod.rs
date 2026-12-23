@@ -1,16 +1,15 @@
 use std::{
     collections::BTreeSet,
-    fs,
     net::Ipv4Addr,
     time::{Duration, Instant},
 };
 
-use capsid_attempt::{ProcessState, Snapshot as Status, network::NetworkOptions};
+use capsid_attempt::{Snapshot as Status, network::NetworkOptions};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, StateRoot};
+use capsid_host::{Entries, FileLock, StateRoot};
 use capsid_identity::private_read;
-use capsid_model::versions;
+use capsid_model::{AttemptId, versions};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -23,13 +22,16 @@ use crate::{
 };
 
 const MAX_ADDRESSES: usize = 1024;
+
 const MAX_TABLE_ELEMENTS: usize = 4096;
+
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     schema_version: u32,
+
     addresses: BTreeSet<Ipv4Addr>,
 }
 
@@ -37,7 +39,7 @@ pub fn read(root: &StateRoot) -> Result<BTreeSet<Ipv4Addr>> {
     let snapshot: Snapshot = private_read(&root.network_protection())?;
     if snapshot.schema_version != versions::STATE_RECORD || snapshot.addresses.len() > MAX_ADDRESSES
     {
-        return Err(Error::internal("invalid node protection snapshot"));
+        return Err(Error::corrupt("invalid node protection snapshot"));
     }
     Ok(snapshot.addresses)
 }
@@ -47,8 +49,8 @@ pub(crate) fn read_optional(root: &StateRoot) -> Result<BTreeSet<Ipv4Addr>> {
 }
 
 fn lock(root: &StateRoot) -> Result<FileLock> {
-    let lock = capsid_host::try_lock_file(&root.network_protection_lock())?
-        .ok_or_else(|| Error::busy("node protection is being updated"))?;
+    // An update takes a moment, and a start that found one going on would fail.
+    let lock = capsid_host::lock_file(&root.network_protection_lock())?;
     if !lock.metadata()?.is_file() {
         return Err(Error::internal(
             "node protection lock must be a regular file",
@@ -130,38 +132,28 @@ enum Apply {
 
 fn apply_existing(root: &StateRoot, addresses: &BTreeSet<Ipv4Addr>, apply: Apply) -> Result<()> {
     let deadline = Instant::now() + UPDATE_TIMEOUT;
-    let Some(entries) = fs::read_dir(root.attempts()).ignore_not_found()? else {
-        return Ok(());
-    };
     let boot = capsid_host::boot_id()?;
     let namespace = daemons::namespace(THREAD_NAMESPACE)?;
+    let attempts = capsid_host::named_entries::<AttemptId>(&root.attempts(), Entries::Skip)?;
+    if attempts.len() > usize::from(SLOTS) {
+        return Err(Error::internal("too many network attempt directories"));
+    }
+
     let mut leases = Vec::new();
-    for (count, entry) in entries.enumerate() {
+    for (attempt, _) in attempts {
         check_deadline(deadline)?;
-        if count >= usize::from(SLOTS) {
-            return Err(Error::internal("too many network attempt directories"));
-        }
-
-        let Some(attempt) = entry?
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse().ok())
-        else {
+        let Some(lease) = LeaseRecord::load(root, attempt)? else {
             continue;
         };
-        let directory = root.attempt(attempt);
-        let Some(lease) = LeaseRecord::read(&directory)? else {
-            continue;
-        };
-        if lease.host_boot_id != boot || !lease.node_side() {
+        if lease.supervisor.boot != boot || !lease.node_side() {
             continue;
         }
 
-        if !lease.valid(attempt) || lease.parent_namespace != namespace {
+        if lease.parent_namespace != namespace {
             return Err(Error::conflict("invalid node network lease ownership"));
         }
 
-        leases.push((directory, lease));
+        leases.push(lease);
     }
 
     if leases.is_empty() {
@@ -169,18 +161,13 @@ fn apply_existing(root: &StateRoot, addresses: &BTreeSet<Ipv4Addr>, apply: Apply
     }
 
     let tables = command::nft_list(Namespace::Current, &["tables"])?;
-    for (directory, lease) in leases {
+    for lease in leases {
         check_deadline(deadline)?;
         if tables.table(&lease.table()).is_none() {
-            let status: Status = capsid_host::read_json(&directory.status())?;
-            if status.attempt != lease.attempt
-                || status.host_boot_id != boot
-                || status.supervisor != lease.supervisor
-                || !matches!(
-                    status.runtime,
-                    ProcessState::NotStarted | ProcessState::Exited { .. }
-                )
-            {
+            let settled = Status::load(root, lease.attempt)?.is_some_and(|status| {
+                status.supervisor == lease.supervisor && status.runtime.settled()
+            });
+            if !settled {
                 return Err(Error::conflict(
                     "execution may be live without its node protection table",
                 ));

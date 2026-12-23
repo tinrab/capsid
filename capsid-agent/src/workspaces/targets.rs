@@ -4,7 +4,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use capsid_core::files::ensure_directory_at;
+use capsid_core::{
+    files::ensure_directory_at,
+    units::{KIB, MIB},
+};
 use capsid_guest::{Error, Result, files::fd_path};
 use capsid_protocol::{read_bounded, workspace};
 use rustix::{
@@ -25,18 +28,21 @@ const OPEN_DIRECTORY: OFlags = OFlags::PATH
     .union(OFlags::CLOEXEC)
     .union(OFlags::NOFOLLOW);
 
-const MAX_FDINFO_BYTES: u64 = 4096;
+const MAX_FDINFO_BYTES: u64 = 4 * KIB;
 
-const MAX_MOUNTINFO_BYTES: u64 = 1024 * 1024;
+const MAX_MOUNTINFO_BYTES: u64 = MIB;
 
 pub(crate) struct Tree {
     writable: OwnedFd,
+
     visible: OwnedFd,
 }
 
 pub(crate) struct Target {
     directory: OwnedFd,
+
     parent: OwnedFd,
+
     name: String,
 }
 
@@ -152,12 +158,12 @@ pub(crate) fn is_fuse(path: &Path) -> Result<bool> {
     let id = info
         .lines()
         .find_map(|line| line.strip_prefix("mnt_id:").map(str::trim))
-        .ok_or_else(|| Error::not_found("workspace target has no kernel mount identity"))?;
+        .ok_or_else(|| Error::internal("workspace target has no kernel mount identity"))?;
     let mounts = read_text(Path::new("/proc/self/mountinfo"), MAX_MOUNTINFO_BYTES)?;
     let line = mounts
         .lines()
         .find(|line| line.split_whitespace().next() == Some(id))
-        .ok_or_else(|| Error::not_found("workspace target mount identity disappeared"))?;
+        .ok_or_else(|| Error::internal("workspace target mount identity disappeared"))?;
     let filesystem = line
         .split_once(" - ")
         .and_then(|(_, rest)| rest.split_whitespace().next())
@@ -167,7 +173,7 @@ pub(crate) fn is_fuse(path: &Path) -> Result<bool> {
 
 fn read_text(path: &Path, limit: u64) -> Result<String> {
     String::from_utf8(read_bounded(fs::File::open(path)?, limit)?)
-        .map_err(|_| Error::corrupt("kernel mount metadata is not UTF-8"))
+        .map_err(|error| Error::corrupt("kernel mount metadata is not UTF-8").with_source(error))
 }
 
 #[cfg(test)]

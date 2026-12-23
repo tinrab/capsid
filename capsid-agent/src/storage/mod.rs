@@ -9,13 +9,16 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
-use capsid_core::{Category, ErrorReport, diagnostic, millis, sync::lock};
+use capsid_core::{Category, ErrorReport, diagnostic, retry::Backoff, sync::lock};
 use capsid_durable_sqlite::{Database, Error as StorageError, Meta, discard};
 use capsid_guest::{Error, Result};
-use capsid_protocol::durable::{Commit, SandboxSeat};
+use capsid_protocol::{
+    durable::{Commit, SandboxSeat},
+    time::UnixMillis,
+};
 
 pub(crate) use self::{
     api::{serve, serves},
@@ -30,16 +33,16 @@ const DATABASE: &str = "database.sqlite";
 
 // How long the agent waits before it asks again for storage that its worker
 // doesn't serve yet, as before the worker's routes seat the sandbox.
-const OPEN_RETRY: Duration = Duration::from_millis(500);
+const OPEN_DELAY: Duration = Duration::from_millis(500);
 
 // A due alarm that its sandbox didn't take is delivered again after this,
 // doubled each time, and dropped after `ALARM_ATTEMPTS` tries.
-const ALARM_BACKOFF: Duration = Duration::from_secs(2);
+const ALARM_DELAY: Duration = Duration::from_secs(2);
 
 const ALARM_ATTEMPTS: u32 = 6;
 
 // The alarm loop looks at the alarm at least this often.
-const ALARM_RECHECK: Duration = Duration::from_secs(60);
+const ALARM_INTERVAL: Duration = Duration::from_secs(60);
 
 // What the guest agent needs of its worker for the storage of a durable
 // sandbox: the gateway on the host, or a fake in tests.
@@ -52,7 +55,7 @@ pub(crate) trait Host: Send + Sync + 'static {
     fn commit(&self, commit: &Commit) -> Result<()>;
 
     // Tells the worker the alarm the storage holds as it opens.
-    fn note_alarm(&self, alarm_at_ms: Option<u64>) -> Result<()>;
+    fn note_alarm(&self, alarm_at: Option<UnixMillis>) -> Result<()>;
 
     // Delivers the due alarm to the sandbox's class port in turn with its
     // requests, and answers with the application's status.
@@ -108,14 +111,21 @@ impl Storage {
     }
 
     // Starts the thread that opens the storage and delivers its alarm when it
-    // is due; once is enough.
-    pub(crate) fn start_alarms(self: &Arc<Self>) {
+    // is due; once is enough, and a start that failed may be tried again.
+    pub(crate) fn start_alarms(self: &Arc<Self>) -> Result<()> {
         if self.alarms_started.swap(true, Ordering::AcqRel) {
-            return;
+            return Ok(());
         }
 
         let storage = Arc::clone(self);
-        thread::spawn(move || storage.run_alarms());
+        let started = thread::Builder::new()
+            .name("durable-alarms".into())
+            .spawn(move || storage.run_alarms());
+        if let Err(error) = started {
+            self.alarms_started.store(false, Ordering::Release);
+            return Err(error.into());
+        }
+        Ok(())
     }
 
     fn opened<'a>(&self, state: &'a mut MutexGuard<'_, Option<Opened>>) -> Result<&'a mut Opened> {
@@ -185,7 +195,7 @@ impl Storage {
             page_size: opened.database.page_size(),
             size_pages: frames.size_pages,
             pages: frames.pages,
-            alarm_at_ms: opened.database.alarm().map_err(stored)?,
+            alarm_at: opened.database.alarm().map_err(stored)?,
         };
         // A project over its `durable_mib` quota stays 507, so the sandbox
         // sees why; anything else is the replicas'.
@@ -249,13 +259,13 @@ impl Storage {
         let changed = lock(&self.alarm_changed);
         let (mut changed, _) = self
             .alarm_signal
-            .wait_timeout_while(changed, timeout.min(ALARM_RECHECK), |changed| !*changed)
+            .wait_timeout_while(changed, timeout.min(ALARM_INTERVAL), |changed| !*changed)
             .unwrap_or_else(PoisonError::into_inner);
         *changed = false;
     }
 
     fn run_alarms(&self) {
-        let mut delivery = Delivery::default();
+        let mut delivery = Delivery::new(None);
         loop {
             match self.alarm_step(&mut delivery, Instant::now()) {
                 Ok(wait) => self.wait_alarm(wait),
@@ -264,7 +274,7 @@ impl Storage {
                         diagnostic::warning!("durable alarm: {}", error.report());
                     }
 
-                    self.wait_alarm(OPEN_RETRY);
+                    self.wait_alarm(OPEN_DELAY);
                 }
             }
         }
@@ -275,22 +285,15 @@ impl Storage {
     fn alarm_step(&self, delivery: &mut Delivery, now: Instant) -> Result<Duration> {
         let alarm = self.read(Database::alarm)?;
         if alarm != delivery.alarm {
-            *delivery = Delivery {
-                alarm,
-                ..Delivery::default()
-            };
+            *delivery = Delivery::new(alarm);
         }
 
-        let Some(at) = alarm else {
-            return Ok(ALARM_RECHECK);
+        let Some(due_at) = alarm else {
+            return Ok(ALARM_INTERVAL);
         };
-        let wall = millis(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default(),
-        );
-        if at > wall {
-            return Ok(Duration::from_millis(at - wall));
+        let wall = UnixMillis::now();
+        if !due_at.reached_by(wall) {
+            return Ok(due_at.duration_since(wall));
         }
 
         if let Some(retry) = delivery.retry
@@ -309,7 +312,7 @@ impl Storage {
         if !delivered {
             delivery.attempts += 1;
             if delivery.attempts < ALARM_ATTEMPTS {
-                let wait = ALARM_BACKOFF * 2_u32.pow(delivery.attempts - 1);
+                let wait = delivery.backoff.next();
                 delivery.retry = Some(now + wait);
                 return Ok(wait);
             }
@@ -318,7 +321,7 @@ impl Storage {
         // Delivered, or given up on: cleared, unless the application set
         // another meanwhile.
         self.write(|database| {
-            if database.alarm()? == Some(at) {
+            if database.alarm()? == Some(due_at) {
                 database.set_alarm(None)?;
             }
             Ok(())
@@ -326,24 +329,36 @@ impl Storage {
         Ok(Duration::ZERO)
     }
 
-    pub(crate) fn alarm(&self) -> Result<Option<u64>> {
+    pub(crate) fn alarm(&self) -> Result<Option<UnixMillis>> {
         self.read(Database::alarm)
     }
 
-    pub(crate) fn set_alarm(&self, alarm: Option<u64>) -> Result<()> {
+    pub(crate) fn set_alarm(&self, alarm: Option<UnixMillis>) -> Result<()> {
         self.write(|database| database.set_alarm(alarm))
     }
 }
 
 // The alarm the loop is delivering, how often it tried, and when it tries
 // again.
-#[derive(Default)]
 struct Delivery {
-    alarm: Option<u64>,
+    alarm: Option<UnixMillis>,
 
     attempts: u32,
 
+    backoff: Backoff,
+
     retry: Option<Instant>,
+}
+
+impl Delivery {
+    fn new(alarm: Option<UnixMillis>) -> Self {
+        Self {
+            alarm,
+            attempts: 0,
+            backoff: Backoff::new(ALARM_DELAY, ALARM_INTERVAL),
+            retry: None,
+        }
+    }
 }
 
 // A storage error as the guest API answers it.
@@ -351,6 +366,7 @@ fn stored(error: StorageError) -> Error {
     let failure = match error.category() {
         Category::StorageFull => Error::storage_full("the durable's storage is full"),
         Category::InvalidInput => Error::invalid("SQLite refused the statement"),
+        Category::TimedOut => Error::timed_out("the statement took too long"),
         _ => Error::internal("the durable's storage failed"),
     };
     failure.with_source(error)

@@ -6,11 +6,8 @@ use capsid_attachment::{
 };
 use capsid_client::Attachment;
 use capsid_cluster_registry::placement::require_online_worker;
-use capsid_error::{Error, Result};
-use capsid_host::{
-    StateRoot,
-    net::{self, Upgrade, hop, relay_until_eof},
-};
+use capsid_error::Result;
+use capsid_host::{StateRoot, net::relay_until_eof};
 use capsid_model::NodeId;
 use capsid_placement::node::Capability;
 use capsid_protocol::{
@@ -20,19 +17,10 @@ use capsid_protocol::{
 };
 use capsid_runtime::Channel;
 use capsid_store::ControllerStore;
-use http_body_util::{BodyExt as _, Full, Limited};
-use hyper::{
-    body::Bytes,
-    client::conn::http1,
-    http::{self, Request},
-    upgrade::OnUpgrade,
-};
+use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    task, time,
-};
+use tokio::time;
 
 use crate::controller::grants::spec;
 
@@ -44,15 +32,13 @@ const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
 // How often an open data stream checks that its grant still holds.
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-// The largest source request this side sends and the largest refusal body it reads.
-const MAX_MESSAGE_BYTES: usize = 4096;
-
 pub const PROTOCOL: &str = "capsid-workspace-v1";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     pub target: Target,
+
     pub authority: GrantSpec,
 }
 
@@ -139,67 +125,12 @@ pub fn relay<C, F>(
     });
 }
 
-struct Handshake(task::JoinHandle<()>);
-
-impl Drop for Handshake {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-pub async fn http_open<T>(stream: T, path: &str, body: &impl Serialize) -> Result<Attachment>
-where
-    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    let bytes = serde_json::to_vec(body)?;
-    if bytes.len() > MAX_MESSAGE_BYTES {
-        return Err(Error::invalid("workspace source request exceeds bound"));
-    }
-
-    let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
-        .await
-        .map_err(|error| Error::internal("workspace data handshake failed").with_source(error))?;
-    let _handshake = Handshake(task::spawn(async move {
-        let _ = connection.with_upgrades().await;
-    }));
-    let request = net::upgrade_request(
-        Request::builder()
-            .method("POST")
-            .uri(path)
-            .header("host", "capsid"),
-        PROTOCOL,
-    )
-    .body(Full::new(Bytes::from(bytes)))
-    .map_err(|error| Error::internal("workspace data request is invalid").with_source(error))?;
-    match net::upgrade(&mut sender, request, PROTOCOL).await? {
-        Upgrade::Switched(upgraded) => Ok(Box::new(upgraded)),
-        Upgrade::Refused(response) => {
-            let status = response.status();
-            let body = Limited::new(response.into_body(), MAX_MESSAGE_BYTES)
-                .collect()
-                .await
-                .map_err(|error| {
-                    Error::internal("workspace data refusal is unreadable").with_source(error)
-                })?
-                .to_bytes();
-            Err(Error::response(status, &body))
-        }
-    }
-}
-
-pub fn require_upgrade(headers: &http::HeaderMap) -> Result<()> {
-    if !hop::requests_upgrade(headers, PROTOCOL) {
-        return Err(Error::invalid(
-            "workspace data requires its HTTP upgrade protocol",
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
-    use capsid_model::{AttemptId, NodeId, ObservedState, RequestId, WorkspaceGrantId};
+    use capsid_model::{
+        AttemptId, NodeId, ObservedState, RequestId, WorkspaceGrantId, time::UnixMillis,
+    };
     use capsid_store::testing::workspace::Fixture;
 
     use super::{self as data, Phase, Source};
@@ -217,6 +148,7 @@ mod tests {
                     readiness: None,
                     sidecars: Vec::new(),
                 },
+                UnixMillis::now(),
             )?;
         }
         let source = Source {
@@ -262,6 +194,7 @@ mod tests {
                     readiness: None,
                     sidecars: Vec::new(),
                 },
+                UnixMillis::now(),
             )?;
         }
         let source = Source {
@@ -276,6 +209,7 @@ mod tests {
             ObservedState::Unknown {
                 reason: "control partition".into(),
             },
+            UnixMillis::now(),
         )?;
         assert!(data::authorize(&f.store, source, f.client.worker, Phase::Serving).is_ok());
         assert!(data::authorize(&f.store, source, f.client.worker, Phase::Opening).is_err());
@@ -283,6 +217,7 @@ mod tests {
             f.client.id,
             RequestId::new(),
             capsid_model::OperationKind::Stop,
+            UnixMillis::now(),
         )?;
         assert!(data::authorize(&f.store, source, f.client.worker, Phase::Serving).is_err());
         Ok(())

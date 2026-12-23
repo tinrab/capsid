@@ -7,28 +7,26 @@ use std::{
 };
 
 use capsid_core::{is_default, named_enum};
+use capsid_protocol::name::NameRule;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
-    InstanceId, ProjectId, RequestId,
+    InstanceId, Name, ProjectId, RequestId,
     access::Principal,
     cluster::Labels,
     edge,
     error::{Error, Result},
-    name::NameRule,
     profile::{self, Restriction, Terms},
     script::HostSettings,
     time::UnixMillis,
 };
 
+pub(crate) use self::policy::{MAX_NETWORK_MIB, validate_destinations};
 pub use self::{
-    policy::{
-        ANY_DESTINATION, DEFAULT_NETWORK_MIB, EgressMode, MAX_NETWORK_MIB, PUBLIC_DESTINATION,
-        Policy, PortRange, validate_destinations,
-    },
+    policy::{DEFAULT_NETWORK_MIB, EgressMode, Policy, PortRange},
     quota::{
-        Budget, DEFAULT_SHARE, Limit, MAX_BUDGETS, Measure, Overrun, Period, Quota, Shortfall,
-        Usage, parse_mib, queue_refusal, queue_share,
+        Budget, Limit, Measure, Overrun, Period, Quota, Shortfall, Usage, parse_mib, queue_refusal,
+        queue_share,
     },
 };
 
@@ -41,13 +39,7 @@ pub const MAX_DEPTH: usize = 5;
 
 const MAX_DOMAINS: usize = 64;
 
-pub const PROJECT_NAME: NameRule = NameRule::dns_label(
-    "project names require 1 to 63 lowercase letters, digits, or hyphens and start and end with a letter or digit",
-);
-
-pub const PROJECT_KIND: NameRule = NameRule::dns_label(
-    "a project kind requires 1 to 63 lowercase letters, digits, or hyphens and starts and ends with a letter or digit",
-);
+const PROJECT_NAME: NameRule = NameRule::dns_label("a project name");
 
 // The names of a project path, each checked, at most `MAX_DEPTH` of them.
 pub fn path_names(path: &str) -> Result<Vec<&str>> {
@@ -84,12 +76,12 @@ pub struct Project {
     // What the platform above calls this level, such as `team` or `app`;
     // Capsid never reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
+    pub kind: Option<Name>,
 
     // A profile of its parent, or of the cluster at the top. A project below
     // the top without one takes its ancestors' terms unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<String>,
+    pub profile: Option<Name>,
 
     // What the project's own admins set inside the profile.
     #[serde(default, skip_serializing_if = "Restriction::is_empty")]
@@ -129,7 +121,7 @@ impl Project {
             path: DEFAULT.to_owned(),
             parent: None,
             kind: None,
-            profile: Some(profile::UNRESTRICTED.to_owned()),
+            profile: Some(Name::built_in(profile::UNRESTRICTED)),
             restriction: Restriction::default(),
             domains: BTreeSet::new(),
             labels: Labels::default(),
@@ -157,7 +149,7 @@ impl Project {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Suspension {
-    pub at: UnixMillis,
+    pub suspended_at: UnixMillis,
 
     // Why the controller suspended it; `None` when an operator did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -251,7 +243,6 @@ named_enum! {
     }
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(Share);
 
 // A project and the projects above it, top first: what finds the image names
@@ -296,11 +287,11 @@ pub struct CreateRequest {
     pub path: String,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
+    pub kind: Option<Name>,
 
     // A profile of the parent; at the top, `default` when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<String>,
+    pub profile: Option<Name>,
 
     #[serde(default)]
     pub labels: Labels,
@@ -313,11 +304,11 @@ pub struct UpdateRequest {
     // `Some(None)` leaves a project below the top without a profile of its
     // own.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub profile: Option<Option<String>>,
+    pub profile: Option<Option<Name>>,
 
     // `Some(None)` clears it.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub kind: Option<Option<String>>,
+    pub kind: Option<Option<Name>>,
 
     // Domains to give or, with `false`, to take away with their routes.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -349,10 +340,6 @@ impl UpdateRequest {
         }
 
         if let Some(kind) = &self.kind {
-            if let Some(kind) = kind {
-                PROJECT_KIND.validate(kind)?;
-            }
-
             project.kind.clone_from(kind);
         }
 
@@ -418,7 +405,7 @@ mod tests {
             path: name.to_owned(),
             parent: None,
             kind: None,
-            profile: Some(profile::DEFAULT.to_owned()),
+            profile: Some(Name::built_in(profile::DEFAULT)),
             restriction: Restriction::default(),
             domains: BTreeSet::new(),
             labels: Labels::default(),

@@ -1,20 +1,19 @@
-use std::{collections::BTreeMap, fmt::Debug, sync::Mutex};
+use std::{collections::BTreeMap, fmt::Debug, fs, sync::Mutex};
 
 use capsid_core::{Category, testing::Result};
 use capsid_host::secret::SealingKey;
 use capsid_model::{
-    AttemptId, InstanceId, RequestId,
+    AttemptId, FaultId, InstanceId, ProjectId, RequestId,
     ledger::{
         Answer, Appended, Claimed, DEFAULT_APPEND_RATE, EntryHeader, EntryKind, PageHeader, Trimmed,
     },
 };
-use capsid_segment_log::Sending;
 use tokio::time::Instant;
 
 use super::*;
 use crate::keys::{Asking, LedgerKeys};
 
-const WAIT: Duration = Duration::from_secs(10);
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 // Workers that reach each other's `Ledgers` directly, through the encoded
 // messages, unless a test took one down.
@@ -31,8 +30,8 @@ struct Link {
     network: Arc<Network>,
 }
 
-impl Peers for Link {
-    fn send(&self, node: NodeId, request: Request) -> Sending<'_> {
+impl Peers<Request, Reply> for Link {
+    fn send(&self, node: NodeId, request: Request) -> Sending<'_, Reply> {
         Box::pin(async move {
             if lock(&self.network.down).contains(&node)
                 || lock(&self.network.down).contains(&self.from)
@@ -110,7 +109,7 @@ impl Fixture {
         let ledger = LedgerId::new();
         let route = LedgerRoute {
             ledger,
-            project: capsid_model::ProjectId::DEFAULT,
+            project: ProjectId::DEFAULT,
             generation: 1,
             sequencer: nodes[0],
             replicas: nodes.iter().copied().take(3).collect(),
@@ -168,7 +167,7 @@ impl Fixture {
         self.route.settled = false;
         self.publish(&self.route.clone())?;
         let sequencer = self.ledgers(self.route.sequencer)?;
-        let deadline = Instant::now() + WAIT;
+        let deadline = Instant::now() + SETTLE_TIMEOUT;
         let end = loop {
             if let Some(settled) = sequencer
                 .settled()
@@ -209,7 +208,7 @@ impl Fixture {
             .collect();
         let call = Call::Append {
             writer,
-            request: RequestId::new(),
+            request_id: RequestId::new(),
             epoch,
             expect_next: None,
         };
@@ -234,7 +233,7 @@ impl Fixture {
     async fn claim(&self, writer: Writer, expect_next: Option<u64>) -> Result<Claimed> {
         let call = Call::Claim {
             writer,
-            request: RequestId::new(),
+            request_id: RequestId::new(),
             expect_next,
         };
         match self.call(call, Vec::new()).await? {
@@ -320,7 +319,7 @@ async fn test_claims_fence_writers_and_a_release_takes_only_a_claim() -> Result 
     );
     let release = Call::Release {
         writer: second,
-        request: RequestId::new(),
+        request_id: RequestId::new(),
         epoch: 2,
     };
     let (released, _) = fixture.call(release, Vec::new()).await?;
@@ -353,12 +352,12 @@ async fn test_claims_fence_writers_and_a_release_takes_only_a_claim() -> Result 
 async fn test_a_retry_is_answered_from_the_window_even_after_failover() -> Result {
     let mut fixture = Fixture::create(4)?;
     fixture.settle(fixture.route.clone()).await?;
-    let request = RequestId::new();
+    let request_id = RequestId::new();
     let call = |body: &str| {
         (
             Call::Append {
                 writer: Writer::Operator,
-                request,
+                request_id,
                 epoch: None,
                 expect_next: None,
             },
@@ -428,7 +427,7 @@ async fn test_a_snapshot_then_a_trim_then_a_read_from_below_it() -> Result {
                 .call(
                     Call::Trim {
                         writer: Writer::Operator,
-                        request: RequestId::new(),
+                        request_id: RequestId::new(),
                         epoch: None,
                         through: 2,
                     },
@@ -439,10 +438,10 @@ async fn test_a_snapshot_then_a_trim_then_a_read_from_below_it() -> Result {
         Some(Category::Conflict)
     );
 
-    let request = RequestId::new();
+    let request_id = RequestId::new();
     let part = |offset: u64, last: bool| Call::PutSnapshot {
         writer: Writer::Operator,
-        request,
+        request_id,
         epoch: None,
         index: 3,
         offset,
@@ -461,7 +460,7 @@ async fn test_a_snapshot_then_a_trim_then_a_read_from_below_it() -> Result {
         .call(
             Call::Trim {
                 writer: Writer::Operator,
-                request: RequestId::new(),
+                request_id: RequestId::new(),
                 epoch: None,
                 through: 3,
             },
@@ -495,7 +494,7 @@ async fn test_a_snapshot_then_a_trim_then_a_read_from_below_it() -> Result {
             .call(
                 Call::PutSnapshot {
                     writer: Writer::Operator,
-                    request: RequestId::new(),
+                    request_id: RequestId::new(),
                     epoch: None,
                     index,
                     offset: 0,
@@ -511,7 +510,7 @@ async fn test_a_snapshot_then_a_trim_then_a_read_from_below_it() -> Result {
                 .call(
                     Call::Trim {
                         writer: Writer::Operator,
-                        request: RequestId::new(),
+                        request_id: RequestId::new(),
                         epoch: None,
                         through: 4,
                     },
@@ -542,6 +541,42 @@ async fn test_a_snapshot_then_a_trim_then_a_read_from_below_it() -> Result {
         .map(|snapshot| (snapshot.index, snapshot.objects))
         .collect();
     assert_eq!(kept, [(4, true), (5, false)]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_retry_of_a_snapshot_waits_for_a_majority_to_hold_it() -> Result {
+    let mut fixture = Fixture::create(3)?;
+    fixture.settle(fixture.route.clone()).await?;
+    fixture.append(Writer::Operator, None, &["1"]).await?;
+    let request_id = RequestId::new();
+    let put = || Call::PutSnapshot {
+        writer: Writer::Operator,
+        request_id,
+        epoch: None,
+        index: 1,
+        offset: 0,
+        last: true,
+        objects: false,
+    };
+    let state = || vec![b"state".to_vec()];
+    lock(&fixture.network.down).extend([fixture.nodes[1], fixture.nodes[2]]);
+    for _ in 0..2 {
+        assert_eq!(
+            category(fixture.call(put(), state()).await),
+            Some(Category::Busy)
+        );
+    }
+
+    lock(&fixture.network.down).clear();
+    let (answer, _) = fixture.call(put(), state()).await?;
+    assert!(matches!(answer, Answer::Snapshot(_)));
+    let mut holders = 0;
+    for root in &fixture.roots {
+        let snapshots = root.ledger(fixture.ledger).join("snapshots");
+        holders += fs::read_dir(snapshots)?.count();
+    }
+    assert!(holders >= 2, "{holders} replicas hold the snapshot");
     Ok(())
 }
 
@@ -582,6 +617,54 @@ async fn test_a_restarted_worker_keeps_its_entries_and_a_removed_ledger_is_delet
     assert!(directory.exists());
     ledgers.route(fixture.nodes[1], &Routes::default())?;
     assert!(!directory.exists());
+    assert_eq!(
+        category(
+            ledgers
+                .store(fixture.ledger)
+                .await
+                .map(drop)
+                .map_err(Into::into)
+        ),
+        Some(Category::Conflict)
+    );
+    assert!(!directory.exists());
+
+    // It comes back empty.
+    fixture.publish(&fixture.route)?;
+    ledgers.store(fixture.ledger).await?;
+    assert!(directory.exists());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_sequencer_that_started_too_late_is_dropped() -> Result {
+    let mut fixture = Fixture::create(3)?;
+    fixture.settle(fixture.route.clone()).await?;
+    let (first, node) = (fixture.route.clone(), fixture.route.sequencer);
+    let ledgers = fixture.ledgers(node)?;
+    let late = ledgers.try_start(node, &first).await?;
+
+    let mut moved = first.clone();
+    moved.generation = 2;
+    moved.sequencer = fixture.nodes[1];
+    fixture.settle(moved).await?;
+    ledgers.started(node, &first, late);
+    assert!(lock(&ledgers.0.state).sequencing.is_empty());
+    assert!(ledgers.report().is_none());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_restarted_worker_reports_past_the_reports_it_sent_before() -> Result {
+    let before = UnixMillis::now().as_ms();
+    let mut fixture = Fixture::create(1)?;
+    fixture.settle(fixture.route.clone()).await?;
+    let ledgers = fixture.ledgers(fixture.route.sequencer)?;
+    let report = ledgers.report().ok_or("nothing was reported")?;
+    assert!(report.sequence >= before);
+    ledgers.reported(report.sequence);
+    let next = ledgers.report().ok_or("nothing was reported")?;
+    assert_eq!(next.sequence, report.sequence + 1);
     Ok(())
 }
 
@@ -667,8 +750,8 @@ async fn test_a_fork_starts_from_a_snapshot_and_takes_only_its_copy_until_done()
         epoch: 2,
         kind: EntryKind::Data,
         writer: holder,
-        request: RequestId::new(),
-        committed_ms: 1,
+        request_id: RequestId::new(),
+        committed_at: UnixMillis::from_ms(1),
         size_bytes: 1,
     };
     let entries = Call::ImportEntries {
@@ -692,7 +775,7 @@ async fn test_a_fork_starts_from_a_snapshot_and_takes_only_its_copy_until_done()
         Some(Category::Conflict)
     );
     let finish = Call::FinishImport {
-        request: RequestId::new(),
+        request_id: RequestId::new(),
     };
     let (answer, _) = fixture.call(finish, Vec::new()).await?;
     assert_eq!(answer, Answer::Claimed(Claimed { epoch: 3, index: 8 }));
@@ -729,8 +812,8 @@ async fn test_a_fork_starts_from_a_snapshot_and_takes_only_its_copy_until_done()
 // Fails every send, after it names the worker it went to.
 struct Recorder;
 
-impl Peers for Recorder {
-    fn send(&self, _node: NodeId, _request: Request) -> Sending<'_> {
+impl Peers<Request, Reply> for Recorder {
+    fn send(&self, _node: NodeId, _request: Request) -> Sending<'_, Reply> {
         Box::pin(async { Err(Error::not_found("the recorder only answers this")) })
     }
 }
@@ -742,7 +825,7 @@ async fn test_a_replica_fault_keeps_sends_from_its_worker_until_it_ends() -> Res
     let ledgers = fixture.ledgers(fixture.nodes[0])?;
     let faulted = |ends_at| LedgerRoute {
         faults: vec![ReplicaFault {
-            fault: capsid_model::FaultId::new(),
+            fault: FaultId::new(),
             ends_at,
             node: cut,
             delay_ms: None,

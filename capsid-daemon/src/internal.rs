@@ -3,13 +3,13 @@ use std::{ffi::OsString, os::unix::process::CommandExt, process::Command};
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_model::ProcessIdentity;
+use capsid_model::{AttemptId, ProcessIdentity};
 use capsid_preparation as preparation;
 use capsid_proxy::ingress::Remotes;
 use capsid_publication as publication;
 use capsid_runtime::firecracker;
 use capsid_supervisor::{gvisor, host};
-use capsid_task::{Invocation, Task};
+use capsid_task::{AttemptTask, Invocation, Task};
 use capsid_volume as volume;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -33,18 +33,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
             capsid_host::raise_descriptor_limit()?;
             publication::serve_publisher(state, workload, &Remotes)
         }
-        Task::Supervise { attempt } => capsid_supervisor::run(state, attempt),
-        Task::NetworkGateway { attempt } => helper_process::run_gateway(state, attempt),
-        Task::NetworkProxy { attempt } => helper_process::run_proxy(state, attempt),
-        Task::NetworkDns { attempt } => helper_process::run_dns(state, attempt),
-        Task::NetworkUplink { attempt } => match capsid_network::run_uplink(state, attempt)? {},
-        Task::HostUnpack { attempt } => host::run_unpack(state, attempt),
-        Task::HostLaunch { attempt } => host::run_launch(state, attempt),
-        Task::HostInit { attempt } => host::run_init(state, attempt),
-        Task::GvisorUnpack { attempt } => gvisor::run_unpack(state, attempt),
-        Task::GvisorLaunch { attempt } => gvisor::run_launch(state, attempt),
-        Task::GvisorInit { attempt } => gvisor::run_init(state, attempt),
-        Task::GvisorSave { attempt } => gvisor::run_save(state, attempt),
+        Task::Attempt { kind, attempt } => run_attempt(state, kind, attempt),
         Task::Confine {
             root,
             devices,
@@ -52,6 +41,23 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
         } => match firecracker::confine(&root, &devices, &program)? {},
         Task::Join { owner, program } => join(&owner, &program),
         Task::EdgeAddress => edge_address(state),
+    }
+}
+
+fn run_attempt(state: &StateRoot, kind: AttemptTask, attempt: AttemptId) -> Result<()> {
+    match kind {
+        AttemptTask::Supervise => capsid_supervisor::run(state, attempt),
+        AttemptTask::NetworkGateway => helper_process::run_gateway(state, attempt),
+        AttemptTask::NetworkProxy => helper_process::run_proxy(state, attempt),
+        AttemptTask::NetworkDns => helper_process::run_dns(state, attempt),
+        AttemptTask::NetworkUplink => match capsid_network::run_uplink(state, attempt)? {},
+        AttemptTask::HostUnpack => host::run_unpack(state, attempt),
+        AttemptTask::HostLaunch => host::run_launch(state, attempt),
+        AttemptTask::HostInit => host::run_init(state, attempt),
+        AttemptTask::GvisorUnpack => gvisor::run_unpack(state, attempt),
+        AttemptTask::GvisorLaunch => gvisor::run_launch(state, attempt),
+        AttemptTask::GvisorInit => gvisor::run_init(state, attempt),
+        AttemptTask::GvisorSave => gvisor::run_save(state, attempt),
     }
 }
 

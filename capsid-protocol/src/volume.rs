@@ -12,8 +12,6 @@ pub const MAX_MOUNTS: usize = 8;
 // Volumes and the dataset versions a VM reads, each on a drive of its own.
 const MAX_DEVICES: usize = 16;
 
-const RESERVED: [&str; 3] = ["/dev", "/proc", "/sys"];
-
 // Where a container runtime binds what the agent assembles, beside the
 // agent's own directories.
 const HIDDEN: &str = "/.capsid/";
@@ -131,7 +129,7 @@ pub fn validate_targets<'a>(targets: impl IntoIterator<Item = &'a str>) -> Resul
 fn distinct<'a>(targets: impl IntoIterator<Item = &'a str>, most: usize) -> Result<()> {
     let mut selected = BTreeSet::<&str>::new();
     for target in targets {
-        if !path::is_guest_target(target, &RESERVED) {
+        if !path::is_guest_target(target) {
             return Err(Error::invalid("invalid or reserved guest volume target"));
         }
 
@@ -233,7 +231,7 @@ impl Layout {
                 .iter()
                 .chain(&placed[..index])
                 .all(|other| !path::overlap(other, target));
-            if !path::is_guest_target(target, &RESERVED) || !(apart || inside(target)) {
+            if !path::is_guest_target(target) || !(apart || inside(target)) {
                 return Err(Error::invalid(format!(
                     "mount target {target} is reserved or overlaps another mount"
                 )));

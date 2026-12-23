@@ -4,7 +4,7 @@ use capsid_core::{Failure, find};
 use capsid_host::secret::Value;
 use capsid_model::api::valid_credential;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
-use rustls::{client::Resumption, crypto::aws_lc_rs, pki_types::ServerName};
+use rustls::{client::Resumption, pki_types::ServerName};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use zeroize::Zeroizing;
@@ -18,25 +18,9 @@ use crate::{
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) fn connector() -> Result<TlsConnector> {
-    let certificates = rustls_native_certs::load_native_certs();
-    let mut roots = rustls::RootCertStore::empty();
-    for certificate in certificates.certs {
-        roots.add(certificate).map_err(|error| {
-            Error::internal("invalid broker TLS trust roots").with_source(error)
-        })?;
-    }
-
-    if roots.is_empty() {
-        return Err(Error::unsupported("broker TLS trust roots unavailable"));
-    }
-
-    let mut config =
-        rustls::ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-            .with_safe_default_protocol_versions()
-            .map_err(|error| Error::internal("broker TLS configuration failed").with_source(error))?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let mut config = capsid_identity::public_client().map_err(|error| {
+        Error::failure(error.category(), "broker TLS configuration failed").with_source(error)
+    })?;
     config.enable_early_data = false;
     config.resumption = Resumption::disabled();
     Ok(TlsConnector::from(Arc::new(config)))

@@ -28,7 +28,9 @@ enum UploadTarget {
 // One artifact upload, from its cache writer to a published object.
 pub struct Upload {
     writer: Writer,
+
     object: ObjectSpec,
+
     destination: UploadTarget,
 }
 

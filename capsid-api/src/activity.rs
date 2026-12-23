@@ -58,8 +58,11 @@ fn recorded(method: &Method, rule: Option<Rule>) -> bool {
 
 struct Answered {
     route: String,
+
     path: String,
+
     request_id: Option<RequestId>,
+
     status: u16,
 }
 

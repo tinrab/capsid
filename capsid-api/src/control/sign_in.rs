@@ -58,7 +58,7 @@ pub(crate) fn found(
     project: Option<ProjectId>,
     name: &str,
 ) -> Result<Found> {
-    let (provider, secret) = store.sign_in_provider(keyring, project, name)?;
+    let (provider, secret) = store.find_sign_in_provider(keyring, project, name)?;
     Ok(Found {
         provider,
         secret: secret.map(text).transpose()?,
@@ -185,7 +185,7 @@ fn holds_a_role<'a>(
     now: UnixMillis,
 ) -> Result<bool> {
     for subject in subjects {
-        if !store.relationships_of(subject, now)?.is_empty() {
+        if !store.list_relationships_of(subject, now)?.is_empty() {
             return Ok(true);
         }
     }

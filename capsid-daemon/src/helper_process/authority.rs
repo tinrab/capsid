@@ -13,6 +13,7 @@ use tokio::time::Instant;
 // The gateway's accounting authority, reached through the worker API socket.
 pub(crate) struct LocalAuthority {
     client: Client,
+
     handle: Handle,
 }
 
@@ -67,7 +68,7 @@ impl Authority for LocalAuthority {
             }
             Reply::Reservation(reservation) => reservation.grant == self.handle.grant,
         };
-        if !valid || response.now_ms < 0 {
+        if !valid {
             return Err(Error::denied("gateway authority binding mismatch"));
         }
         Ok(Authorized { sent_at, response })

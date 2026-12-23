@@ -4,12 +4,11 @@ export const appName = 'Capsid';
 export const docsRoute = '/docs';
 export const docsImageRoute = '/og/docs';
 
-export const gitConfig = {
-  user: 'tinrab',
-  repo: 'capsid',
-  branch: 'main',
-  contentDir: 'www/docs/content/docs',
-};
+export const repositoryUrl = 'https://github.com/tinrab/capsid';
+
+export function getPageSourceUrl(path: string) {
+  return `${repositoryUrl}/blob/main/www/docs/content/docs/${encodeURI(path)}`;
+}
 
 const getImageUrl = createGetUrl(docsImageRoute);
 

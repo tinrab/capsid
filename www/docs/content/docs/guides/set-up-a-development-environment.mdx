@@ -263,9 +263,9 @@ To run one command per file across many workers, see [Render many files on a clu
 ## Clean up
 
 ```sh
-capsid dev ls              # the instances below the current project, and who created each
-capsid dev down            # stop the box and the services, keep /work
-capsid dev down --purge    # remove the instance's project and its volumes
+capsid dev ls                    # the instances below the current project, and who created each
+capsid dev down                  # stop the box and the services, keep /work
+capsid dev down --purge --yes    # remove the instance's project and its volumes
 ```
 
 Every sandbox, job, and service that `capsid dev` starts is in its instance's project and tagged with the environment, so `capsid usage --by child` shows what each instance cost.

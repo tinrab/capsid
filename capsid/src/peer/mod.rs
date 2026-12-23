@@ -7,7 +7,10 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::len_u64;
+use capsid_core::{
+    len_u64,
+    units::{KIB, MIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 use capsid_host::{Shutdown, with_deadline};
 use capsid_p2p::{
@@ -33,11 +36,11 @@ use crate::{
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-const MAX_PROFILE_BYTES: usize = 128 * 1024;
+const MAX_PROFILE_BYTES: usize = bytes_usize(128 * KIB);
 
-const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+const MAX_REQUEST_BYTES: usize = bytes_usize(MIB);
 
-const MAX_PUBLISH_BYTES: usize = 64 * 1024;
+const MAX_PUBLISH_BYTES: usize = bytes_usize(64 * KIB);
 
 pub(crate) async fn profile(path: &Path) -> Result<Config> {
     serde_json::from_slice(&read(path, MAX_PROFILE_BYTES).await?)
@@ -46,21 +49,25 @@ pub(crate) async fn profile(path: &Path) -> Result<Config> {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Create a peer identity")]
     Init(StateDirArgs),
 
+    #[command(about = "Run the peer until it is stopped")]
     Run {
         #[command(flatten)]
         state: StateDirArgs,
 
-        #[arg(long)]
+        #[arg(long, help = "The file that sets the peer's networking")]
         config: PathBuf,
 
         #[command(flatten)]
         demo: DemoArgs,
     },
 
+    #[command(about = "Show the running peer and its connections")]
     Inspect(StateDirArgs),
 
+    #[command(about = "Send a file to a peer as one request and write its answer to a file")]
     Request {
         #[command(flatten)]
         state: StateDirArgs,
@@ -69,13 +76,14 @@ pub(crate) enum Command {
 
         protocol: String,
 
-        #[arg(long)]
+        #[arg(long, help = "The file to send")]
         input: PathBuf,
 
-        #[arg(long = "output")]
+        #[arg(long = "output", help = "The file to write")]
         file: PathBuf,
     },
 
+    #[command(about = "Connect standard input and output to a stream with a peer")]
     Stream {
         #[command(flatten)]
         state: StateDirArgs,
@@ -85,16 +93,18 @@ pub(crate) enum Command {
         protocol: String,
     },
 
+    #[command(about = "Publish a file on a topic")]
     Publish {
         #[command(flatten)]
         state: StateDirArgs,
 
         topic: String,
 
-        #[arg(long)]
+        #[arg(long, help = "The file to send")]
         input: PathBuf,
     },
 
+    #[command(about = "Print the messages of a topic as they arrive")]
     Subscribe {
         #[command(flatten)]
         state: StateDirArgs,
@@ -102,6 +112,7 @@ pub(crate) enum Command {
         topic: String,
     },
 
+    #[command(about = "Publish a digest on a topic")]
     Announce {
         #[command(flatten)]
         state: StateDirArgs,
@@ -111,6 +122,7 @@ pub(crate) enum Command {
         digest: String,
     },
 
+    #[command(about = "Fetch an object from a peer by its digest")]
     Fetch {
         #[command(flatten)]
         state: StateDirArgs,
@@ -119,10 +131,11 @@ pub(crate) enum Command {
 
         digest: String,
 
-        #[arg(long = "output")]
+        #[arg(long = "output", help = "The file to write")]
         file: PathBuf,
     },
 
+    #[command(about = "Refuse a peer from now on")]
     Revoke {
         #[command(flatten)]
         state: StateDirArgs,
@@ -148,6 +161,7 @@ pub(crate) struct DemoArgs {
 #[derive(Serialize)]
 struct Created {
     peer: PeerId,
+
     identity_version: u32,
 }
 

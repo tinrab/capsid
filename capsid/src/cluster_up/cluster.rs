@@ -1,9 +1,9 @@
 use std::{net::SocketAddr, time::Duration};
 
 use capsid_authority::ControllerStatus;
-use capsid_client::{Client, Result as ClientResult};
+use capsid_client::Client;
 use capsid_cluster_protocol::{Grant, InitRequest, TokenRequest, sessions::Node};
-use capsid_core::Category;
+use capsid_core::units::MINUTE_MS;
 use capsid_error::{Error, Result};
 use capsid_identity::{ControlTransport, Info};
 use capsid_model::{
@@ -14,7 +14,7 @@ use capsid_model::{
     checkpoint::Checkpoint,
     cluster::Role,
     cluster_file::{ClusterFile, Host},
-    edge::{Access, AllowEdge, Limits, PutRoute, Route, RouteSpec, Target},
+    edge::{Access, AllowEdge, Limits, PutRouteRequest, Route, RouteSpec, Target},
 };
 use capsid_placement::node::Ingress;
 use capsid_protocol::ContentDigest;
@@ -27,7 +27,7 @@ use crate::{cluster_up::host::Remote, wait};
 const LEADER_TIMEOUT: Duration = Duration::from_secs(120);
 
 // The host joins with the grant as soon as it gets it.
-const GRANT_TTL_SECONDS: u32 = 900;
+const GRANT_TTL_MS: u64 = 15 * MINUTE_MS;
 
 const API_ROUTE: &str = "api";
 
@@ -143,7 +143,7 @@ pub(crate) async fn initialize(client: &Client, endpoint: SocketAddr) -> Result<
 pub(crate) async fn grant(leader: &Client, role: Role) -> Result<Grant> {
     let request = TokenRequest {
         role,
-        ttl_seconds: GRANT_TTL_SECONDS,
+        ttl_ms: GRANT_TTL_MS,
     };
     Ok(leader.post(route::CLUSTER_TOKENS, &request).await?)
 }
@@ -159,7 +159,7 @@ pub(crate) async fn configure(file: &ClusterFile, leader: &Client, edges: &[Node
     }
 
     if let Some(acme) = &file.acme {
-        let account: Option<AcmeAccount> = found(leader.get(route::ACME_ACCOUNT).await)?;
+        let account: Option<AcmeAccount> = leader.find(route::ACME_ACCOUNT).await?;
         let set = account.is_some_and(|account| {
             account.directory == acme.directory && account.contact == acme.email
         });
@@ -178,20 +178,12 @@ pub(crate) async fn configure(file: &ClusterFile, leader: &Client, edges: &[Node
             limits: Limits::default(),
         };
         let path = route::edge_route(API_ROUTE);
-        let route: Option<Route> = found(leader.get(&path).await)?;
+        let route: Option<Route> = leader.find(&path).await?;
         if route.is_none_or(|route| route.spec != spec) {
-            let _: Route = leader.post(&path, &PutRoute { spec }).await?;
+            let _: Route = leader.post(&path, &PutRouteRequest { spec }).await?;
         }
     }
     Ok(())
-}
-
-fn found<T>(answer: ClientResult<T>) -> Result<Option<T>> {
-    match answer.map_err(Error::from) {
-        Ok(value) => Ok(Some(value)),
-        Err(error) if error.category() == Category::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
 }
 
 // The memory that only the Firecracker of the release before can restore.
@@ -205,7 +197,7 @@ pub(crate) struct Stranded {
 
 pub(crate) async fn stranded(leader: &Client, firecracker: &ContentDigest) -> Result<Stranded> {
     let every = leader.clone().in_project(Some(ALL_PROJECTS.to_owned()));
-    let checkpoints: Vec<Checkpoint> = every.get(route::CHECKPOINTS).await?;
+    let checkpoints: Vec<Checkpoint> = every.list(route::CHECKPOINTS).await?;
     let checkpoints: Vec<CheckpointId> = checkpoints
         .into_iter()
         .filter(|checkpoint| {
@@ -216,7 +208,7 @@ pub(crate) async fn stranded(leader: &Client, firecracker: &ContentDigest) -> Re
         })
         .map(|checkpoint| checkpoint.id)
         .collect();
-    let instances: Vec<Instance> = every.get(route::INSTANCES).await?;
+    let instances: Vec<Instance> = every.list(route::INSTANCES).await?;
     let sandboxes = instances
         .into_iter()
         .filter(|instance| {

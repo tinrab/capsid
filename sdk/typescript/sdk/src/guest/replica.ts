@@ -16,12 +16,19 @@
 //   `applied()`.
 // - `restore(snapshot)`: replaces the state with a snapshot.
 
-import { randomUUID } from 'node:crypto';
-
 import { Conflict, TimedOut } from '../errors.ts';
-import type { Transport } from '../transport.ts';
-import { guest, handedOver, identity, lifecycle } from './index.ts';
-import type { Appended, Entry, Ledger, Snapshot, SnapshotObject, Tail } from './ledger.ts';
+import { deadline, sleep } from '../time.ts';
+import type { Guest } from './guest.ts';
+import {
+  type Appended,
+  type Entry,
+  type Ledger,
+  MAX_WAIT,
+  type Snapshot,
+  type SnapshotObject,
+  type Tail,
+} from './ledger.ts';
+import type { Retried } from './request.ts';
 
 type Awaitable<T> = T | Promise<T>;
 
@@ -36,10 +43,7 @@ export type Holder = NonNullable<Tail['holder']>;
 
 // How often a replica that doesn't hold the claim looks for a holder, and
 // how long a failed loop waits before it tries again.
-const INTERVAL_MS = 1000;
-
-// The longest a read waits for entries, in seconds.
-const MAX_WAIT = 30;
+const INTERVAL = 1;
 
 // The events after which a replica checks that it still holds its claim.
 const RECHECK = new Set(['restored', 'forked', 'woke']);
@@ -51,13 +55,9 @@ export class NotHolder extends Conflict {
   readonly holder: Holder | undefined;
 
   constructor(holder: Holder | undefined) {
-    super('conflict', "this replica doesn't hold the ledger's claim", 409);
+    super("this replica doesn't hold the ledger's claim");
     this.holder = holder;
   }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 // One holder of a promise chain at a time.
@@ -80,22 +80,28 @@ class Lock {
 }
 
 // The holder's appends, inside `Replica.writing`. Each starts right after the
-// last entry the state applied, so an append that a newer holder fenced
-// fails rather than landing twice.
+// last entry the state applied, or after the writer's own append before it,
+// so an append that a newer holder fenced fails rather than landing twice.
 export class ReplicaWriter {
   private readonly replica: Replica;
 
-  constructor(replica: Replica) {
+  // Where the next append starts.
+  private next: number;
+
+  constructor(replica: Replica, next: number) {
     this.replica = replica;
+    this.next = next;
   }
 
-  async append(entries: (Uint8Array | string)[], requestId?: string): Promise<Appended> {
+  async append(entries: (Uint8Array | string)[], options: Retried = {}): Promise<Appended> {
     const replica = this.replica;
     try {
-      return await replica.ledger.append(entries, {
-        expectNext: (await replica.state.applied()) + 1,
-        requestId: requestId ?? randomUUID(),
+      const appended = await replica.ledger.append(entries, {
+        ...options,
+        expectNext: this.next,
       });
+      this.next = appended.end + 1;
+      return appended;
     } catch (error) {
       if (error instanceof Conflict) {
         replica.ledger.epoch = undefined;
@@ -111,16 +117,17 @@ export interface ReplicaOptions {
   snapshotEvery?: number;
   // False to only follow, as on a `ledger:read` binding.
   claim?: boolean;
-  // How often a replica that doesn't hold the claim looks for a holder, and
-  // how long a failed loop waits before it tries again.
-  intervalMs?: number;
-  transport?: Transport;
+  // Seconds between a replica's looks for a holder while it doesn't hold the
+  // claim, and before a failed loop tries again.
+  interval?: number;
 }
 
 // A state that follows `ledger`, and claims it when no one holds it. The
 // holder stores a snapshot every `snapshotEvery` entries and trims the
 // ledger to the oldest snapshot it keeps.
 export class Replica {
+  private readonly guest: Guest;
+
   readonly ledger: Ledger;
 
   readonly state: State;
@@ -129,9 +136,7 @@ export class Replica {
 
   private readonly claims: boolean;
 
-  private readonly intervalMs: number;
-
-  private readonly transport: Transport;
+  private readonly interval: number;
 
   private readonly lock = new Lock();
 
@@ -151,13 +156,13 @@ export class Replica {
     void this.close().finally(() => process.exit(143));
   };
 
-  constructor(ledger: Ledger, state: State, options: ReplicaOptions = {}) {
+  constructor(guest: Guest, ledger: Ledger, state: State, options: ReplicaOptions = {}) {
+    this.guest = guest;
     this.ledger = ledger;
     this.state = state;
     this.snapshotEvery = options.snapshotEvery ?? 1000;
     this.claims = options.claim ?? true;
-    this.intervalMs = options.intervalMs ?? INTERVAL_MS;
-    this.transport = guest(options.transport ?? ledger.transport);
+    this.interval = options.interval ?? INTERVAL;
   }
 
   get holding(): boolean {
@@ -167,7 +172,7 @@ export class Replica {
   // Follows the ledger, claims it, and answers lifecycle events, in the
   // background; on SIGTERM it releases the claim and exits.
   async start(): Promise<this> {
-    const mine = await identity({ transport: this.transport });
+    const mine = await this.guest.identity();
     this.me = { instance: mine.instance, attempt: mine.attempt };
     this.snapshotAt = await this.state.applied();
     void this.forever(() => this.follow());
@@ -192,25 +197,27 @@ export class Replica {
     while (!this.closed) {
       try {
         await work();
-      } catch {
+      } catch (error) {
         // The ledger moves, or the guest API restarts; the work starts over.
-        await sleep(this.intervalMs);
+        if (!this.closed) {
+          console.error(`capsid: the replica of ledger ${this.ledger.name} failed: ${error}`);
+        }
+        await sleep(this.interval);
       }
     }
   }
 
   private async follow(): Promise<void> {
     while (!this.closed) {
-      await this.catchUp(MAX_WAIT);
+      await this.catchUp({ wait: MAX_WAIT });
     }
   }
 
   private async snapshots(): Promise<void> {
     while (!this.closed) {
-      await new Promise<void>((resolve) => {
-        this.moved = resolve;
-        setTimeout(resolve, this.intervalMs);
-      });
+      const moved = new AbortController();
+      this.moved = () => moved.abort();
+      await sleep(this.interval, moved.signal);
       const due = (await this.state.applied()) - this.snapshotAt >= this.snapshotEvery;
       if (this.holding && due) {
         await this.storeSnapshot();
@@ -219,7 +226,7 @@ export class Replica {
   }
 
   private async events(): Promise<void> {
-    for await (const event of lifecycle({ transport: this.transport })) {
+    for await (const event of this.guest.lifecycle()) {
       if (this.closed) {
         return;
       }
@@ -233,7 +240,7 @@ export class Replica {
 
   private async claim(): Promise<void> {
     while (!this.closed) {
-      await sleep(this.intervalMs);
+      await sleep(this.interval);
       if (this.closed || this.holding || this.stopping) {
         continue;
       }
@@ -251,7 +258,7 @@ export class Replica {
   }
 
   private vacant(tail: Tail): boolean {
-    const holder = tail.holder;
+    const holder = tail.holder ?? undefined;
     if (holder === undefined || holder.state === 'stopped') {
       return true;
     }
@@ -271,7 +278,7 @@ export class Replica {
 
   async currentHolder(): Promise<Holder | undefined> {
     try {
-      return (await this.ledger.tail()).holder;
+      return (await this.ledger.tail()).holder ?? undefined;
     } catch {
       return undefined;
     }
@@ -282,7 +289,7 @@ export class Replica {
       return;
     }
     const tail = await this.ledger.tail({ linearizable: true });
-    if (tail.epoch !== this.ledger.epoch || !this.mine(tail.holder)) {
+    if (tail.epoch !== this.ledger.epoch || !this.mine(tail.holder ?? undefined)) {
       this.ledger.epoch = undefined;
     }
   }
@@ -304,13 +311,14 @@ export class Replica {
   async handOver(): Promise<void> {
     this.stopping = true;
     await this.release();
-    await handedOver({ transport: this.transport });
+    await this.guest.handedOver();
   }
 
   // Applies the next page of entries, waiting up to `wait` seconds for one,
   // and returns the index the state reached; it reads nothing once the state
   // holds `until`.
-  async catchUp(wait = 0, until = Infinity): Promise<number> {
+  async catchUp(options: { wait?: number; until?: number } = {}): Promise<number> {
+    const { wait, until = Number.POSITIVE_INFINITY } = options;
     const start = (await this.state.applied()) + 1;
     if (start > until) {
       return start - 1;
@@ -372,7 +380,7 @@ export class Replica {
         await this.state.apply(page.entries);
       }
       try {
-        return await work(new ReplicaWriter(this));
+        return await work(new ReplicaWriter(this, (await this.state.applied()) + 1));
       } finally {
         this.moved();
       }
@@ -381,32 +389,35 @@ export class Replica {
 
   // Appends the entries as the holder and returns the last one's index once
   // the state has applied them.
-  async propose(entries: (Uint8Array | string)[], timeout = MAX_WAIT): Promise<number> {
+  async propose(
+    entries: (Uint8Array | string)[],
+    options: { timeout?: number } = {},
+  ): Promise<number> {
     const appended = await this.writing((writer) => writer.append(entries));
-    return this.waitFor(appended.end, timeout);
+    return this.waitFor(appended.end, options);
   }
 
   // Waits until the state holds every entry acknowledged before the call,
   // and returns its index.
-  async barrier(timeout = MAX_WAIT): Promise<number> {
+  async barrier(options: { timeout?: number } = {}): Promise<number> {
     const tail = await this.ledger.tail({ linearizable: true });
-    return this.waitFor(tail.next - 1, timeout);
+    return this.waitFor(tail.next - 1, options);
   }
 
   // Waits until the state has applied `index`, such as one a client got back
   // from a write, and returns the index it reached.
-  async waitFor(index: number, timeout = MAX_WAIT): Promise<number> {
-    const deadline = Date.now() + timeout * 1000;
+  async waitFor(index: number, options: { timeout?: number } = {}): Promise<number> {
+    const end = deadline(options.timeout ?? MAX_WAIT);
     for (;;) {
       const applied = await this.state.applied();
       if (applied >= index) {
         return applied;
       }
-      const remaining = deadline - Date.now();
+      const remaining = end - Date.now();
       if (remaining <= 0) {
-        throw new TimedOut('timed_out', `the replica applied ${applied}, not yet ${index}`);
+        throw new TimedOut(`the replica applied ${applied}, not yet ${index}`);
       }
-      await this.catchUp(Math.min(remaining / 1000, 1), index);
+      await this.catchUp({ wait: Math.min(remaining / 1000, 1), until: index });
     }
   }
 }

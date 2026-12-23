@@ -1,5 +1,6 @@
 use std::fs;
 
+use capsid_core::Category;
 use capsid_protocol::{InstanceId, WorkspaceAttachmentId, workspace::MIN_STORAGE_UID};
 use uuid::Uuid;
 
@@ -257,5 +258,16 @@ fn test_delete_before_create_retains_allocation_and_cleans_partial_files() -> Re
             )
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn test_a_journal_that_does_not_parse_is_damaged() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    fs::write(directory.path().join(JOURNAL_FILE), b"{")?;
+    assert!(matches!(
+        Journal::load(directory.path(), id()),
+        Err(error) if error.category() == Category::Internal
+    ));
     Ok(())
 }

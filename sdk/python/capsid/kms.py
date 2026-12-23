@@ -11,11 +11,10 @@ leader; each call is one operation there, on at most 64 KiB.
 """
 
 import base64
-import urllib.parse
 from dataclasses import dataclass
 from typing import Any
 
-from capsid.guest import Client, _bytes
+from capsid.guest import Client, _bytes, _client, _segment
 
 Data = bytes | str
 
@@ -37,24 +36,16 @@ def _context(context: Data | None) -> str | None:
 class KmsKey:
     """A KMS key that the sandbox's launch binds."""
 
-    def __init__(
-        self,
-        name: str,
-        client: Client | None = None,
-        socket_path: str | None = None,
-        timeout: float = 45,
-    ) -> None:
+    def __init__(self, name: str, client: Client | None = None) -> None:
         self.name = name
-        self.client = client or Client(socket_path, timeout)
+        self.client = _client(client)
 
     def _use(self, op: str, **fields: Any) -> dict[str, Any]:
         body = {
             "op": op,
             **{name: value for name, value in fields.items() if value is not None},
         }
-        return self.client.call(
-            "POST", f"/kms/{urllib.parse.quote(self.name)}", body=body
-        )
+        return self.client.call("POST", f"/kms/{_segment(self.name)}", body=body)
 
     def encrypt(self, plaintext: Data, context: Data | None = None) -> str:
         """A ciphertext, `capsid:v<N>:<base64>`; decrypting it needs the same `context`."""

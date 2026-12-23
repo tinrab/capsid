@@ -5,7 +5,9 @@ use crate::error::{Categorized, Category};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutOfRange {
     name: &'static str,
+
     start: String,
+
     end: String,
 }
 

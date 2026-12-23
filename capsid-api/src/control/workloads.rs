@@ -9,8 +9,9 @@ use capsid_model::{
     job::{RetryRequest, Run},
     kind::Owned,
     workload::{
-        DeployPlan, DeployRequest, Inspection, Kind, PlanRequest, PromoteRequest, RemoveRequest,
-        RevisionInspection, RollbackRequest, ScaleRequest, Spec, TrafficRequest, Workload,
+        ActionRequest, DeployPlan, DeployRequest, Inspection, Kind, PlanRequest, PromoteRequest,
+        RemoveRequest, RevisionInspection, RollbackRequest, ScaleRequest, Spec, TrafficRequest,
+        Workload,
     },
 };
 use capsid_store::{ActionRun, ControllerStore};
@@ -19,7 +20,7 @@ use capsid_workload::{inspect, reconcile_system};
 use crate::control::{kinds::Owner, secrets::require_no_restart};
 
 // The inspection a mutation answers with, carrying what its request selected.
-fn submission(
+pub(crate) fn submission(
     root: &StateRoot,
     store: &ControllerStore,
     workload: Workload,
@@ -170,11 +171,11 @@ impl Request for Get {
     }
 }
 
-pub(crate) struct Revisions {
+pub(crate) struct ListRevisions {
     pub target: String,
 }
 
-impl Request for Revisions {
+impl Request for ListRevisions {
     type Reply = Vec<RevisionInspection>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<RevisionInspection>> {
@@ -192,25 +193,29 @@ impl Request for Revisions {
     }
 }
 
-pub(crate) struct JobRuns {
+pub(crate) struct ListRuns {
     pub target: String,
+
+    pub after: Option<String>,
 }
 
-impl Request for JobRuns {
-    type Reply = Vec<Run>;
+impl Request for ListRuns {
+    type Reply = Page<Run>;
 
-    fn run(self, context: Context<'_>) -> Result<Vec<Run>> {
-        Ok(context.store.list_job_runs(&self.target)?)
+    fn run(self, context: Context<'_>) -> Result<Page<Run>> {
+        Ok(context
+            .store
+            .page_job_runs(&self.target, self.after.as_deref())?)
     }
 }
 
-pub(crate) struct JobRun {
+pub(crate) struct GetRun {
     pub target: String,
 
     pub run: JobRunId,
 }
 
-impl Request for JobRun {
+impl Request for GetRun {
     type Reply = Run;
 
     fn run(self, context: Context<'_>) -> Result<Run> {
@@ -218,13 +223,13 @@ impl Request for JobRun {
     }
 }
 
-pub(crate) struct JobRetry {
+pub(crate) struct Retry {
     pub target: String,
 
     pub request: RetryRequest,
 }
 
-impl Request for JobRetry {
+impl Request for Retry {
     type Reply = Inspection;
 
     fn request_id(&self) -> Option<RequestId> {
@@ -265,9 +270,7 @@ impl Request for Rollback {
             request.revision,
             context.wall,
         )?;
-        let mut inspection = inspect(context.root, context.store, workload)?;
-        inspection.submission = context.store.get_workload_selection(request.request_id)?;
-        Ok(inspection)
+        submission(context.root, context.store, workload, request.request_id)
     }
 }
 
@@ -276,16 +279,24 @@ pub(crate) struct StartAction {
 
     pub action: Name,
 
-    pub ordinal: Option<u16>,
+    pub request: ActionRequest,
 }
 
 impl Request for StartAction {
     type Reply = ActionRun;
 
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
     fn run(self, context: Context<'_>) -> Result<ActionRun> {
-        Ok(context
-            .store
-            .start_action(&self.target, &self.action, self.ordinal, context.wall)?)
+        Ok(context.store.start_action(
+            &self.target,
+            self.request.request_id,
+            &self.action,
+            self.request.ordinal,
+            context.wall,
+        )?)
     }
 }
 
@@ -319,7 +330,10 @@ impl Request for Promote {
     }
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
-        let workload = context.store.promote_workload(&self.target, context.wall)?;
+        let workload =
+            context
+                .store
+                .promote_workload(&self.target, self.request.request_id, context.wall)?;
         inspect(context.root, context.store, workload)
     }
 }
@@ -332,10 +346,6 @@ pub(crate) struct Traffic {
 
 impl Request for Traffic {
     type Reply = Inspection;
-
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
-    }
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
         let workload =
@@ -376,9 +386,7 @@ impl Request for Scale {
                 context.wall,
             )?,
         };
-        let mut inspection = inspect(context.root, context.store, workload)?;
-        inspection.submission = context.store.get_workload_selection(request.request_id)?;
-        Ok(inspection)
+        submission(context.root, context.store, workload, request.request_id)
     }
 }
 
@@ -396,7 +404,9 @@ impl Request for Autoscale {
     }
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
-        let workload = context.store.put_autoscale(&self.target, &self.mutation)?;
+        let workload = context
+            .store
+            .put_autoscale(&self.target, &self.mutation, context.wall)?;
         inspect(context.root, context.store, workload)
     }
 }
@@ -410,7 +420,7 @@ impl Request for Queue {
 
     fn run(self, context: Context<'_>) -> Result<queue::State> {
         let workload = context.store.find_workload(&self.target)?;
-        Ok(context.store.autoscale_queue(workload.id)?)
+        Ok(context.store.find_autoscale_queue(workload.id)?)
     }
 }
 

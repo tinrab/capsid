@@ -9,12 +9,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{len_u64, sync::lock};
+use capsid_core::{
+    len_u64,
+    sync::lock,
+    units::{KIB, MIB, bytes_usize},
+};
 use capsid_protocol::DurableClassId;
 use serde::Serialize;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
-use crate::invocation::ObjectName;
+use crate::{conversion::to_u32, invocation::ObjectName};
 
 // The header with which an object's 101 response names the socket it
 // accepted; the server removes it before the response leaves.
@@ -25,18 +29,20 @@ pub(crate) const SOCKET_HEADER: &str = "x-capsid-socket";
 const MAX_HOST_SOCKETS: usize = 65_536;
 
 // The largest message a client may send, in one frame or several.
-pub(crate) const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_MESSAGE_BYTES: usize = bytes_usize(MIB);
 
 // The JSON a socket keeps for its object across evictions.
-const MAX_ATTACHMENT_BYTES: usize = 16 * 1024;
+const MAX_ATTACHMENT_BYTES: usize = bytes_usize(16 * KIB);
 
 pub(crate) const MAX_TAGS: usize = 10;
 
 pub(crate) const MAX_TAG_BYTES: usize = 256;
 
-// Messages a socket holds for a client that reads too slowly; past them the
-// host closes it.
+// Messages a socket holds for a client that reads too slowly, and their
+// bytes; past either the host closes it.
 const MAX_QUEUED_MESSAGES: usize = 1024;
+
+const MAX_QUEUED_BYTES: usize = bytes_usize(8 * MIB);
 
 // How long an accepted socket waits for its client's upgrade to finish.
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(60);
@@ -60,13 +66,32 @@ pub(crate) enum Outgoing {
     Close { code: u16, reason: String },
 }
 
+impl Outgoing {
+    // The bytes of a message; a close frame counts for none.
+    pub(crate) fn length(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Binary(data) => data.len(),
+            Self::Close { .. } => 0,
+        }
+    }
+}
+
+// A message on its way to the client, with its share of the bytes its socket
+// may hold, which it gives back once the client has it.
+pub(crate) struct Waiting {
+    pub(crate) outgoing: Outgoing,
+
+    pub(crate) room: OwnedSemaphorePermit,
+}
+
 // Why the host closed a socket, which its writer sends last.
 pub(crate) type Closing = Arc<Mutex<Option<(u16, String)>>>;
 
 // The client's side of an accepted socket, which the connection takes once
 // the upgrade finishes.
 pub(crate) struct Attached {
-    pub(crate) outgoing: mpsc::Receiver<Outgoing>,
+    pub(crate) outgoing: mpsc::Receiver<Waiting>,
 
     pub(crate) closing: Closing,
 }
@@ -115,10 +140,13 @@ struct Entry {
 
     attachment: Option<String>,
 
-    sender: mpsc::Sender<Outgoing>,
+    sender: mpsc::Sender<Waiting>,
+
+    // The bytes the socket may still queue.
+    room: Arc<Semaphore>,
 
     // Until the connection takes it.
-    receiver: Option<mpsc::Receiver<Outgoing>>,
+    receiver: Option<mpsc::Receiver<Waiting>>,
 
     closing: Closing,
 
@@ -132,6 +160,14 @@ impl Entry {
             tags: self.tags.clone(),
             attachment: self.attachment.clone(),
         }
+    }
+
+    // Queues a message; false when the socket holds too many already.
+    fn queue(&self, outgoing: Outgoing) -> bool {
+        to_u32(outgoing.length(), "message length")
+            .ok()
+            .and_then(|length| Arc::clone(&self.room).try_acquire_many_owned(length).ok())
+            .is_some_and(|room| self.sender.try_send(Waiting { outgoing, room }).is_ok())
     }
 }
 
@@ -203,6 +239,7 @@ impl Sockets {
                 tags,
                 attachment,
                 sender,
+                room: Arc::new(Semaphore::new(MAX_QUEUED_BYTES)),
                 receiver: Some(receiver),
                 closing: Closing::default(),
                 accepted: Instant::now(),
@@ -298,7 +335,7 @@ impl Sockets {
         let mut inner = lock(&self.inner);
         if let Outgoing::Close { code, reason } = &outgoing {
             if let Some(entry) = inner.remove(id, *code, reason) {
-                let _ = entry.sender.try_send(outgoing);
+                entry.queue(outgoing);
             }
             return;
         }
@@ -306,7 +343,7 @@ impl Sockets {
         let Some(entry) = inner.entries.get(&id) else {
             return;
         };
-        if entry.sender.try_send(outgoing).is_err() {
+        if !entry.queue(outgoing) {
             inner.remove(
                 id,
                 CLOSE_POLICY,

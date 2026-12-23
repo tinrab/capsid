@@ -25,8 +25,8 @@ Write a policy:
       "concurrent": 8,
       "requests": 1000,
       "bytes": 1073741824,
-      "lifetime_seconds": 3600,
-      "idle_seconds": 120
+      "lifetime_ms": 3600000,
+      "idle_ms": 120000
     }
   }
 }
@@ -93,8 +93,8 @@ Then write the route, with that ID:
       "concurrent": 8,
       "requests": 1000,
       "bytes": 268435456,
-      "lifetime_seconds": 3600,
-      "idle_seconds": 120
+      "lifetime_ms": 3600000,
+      "idle_ms": 120000
     }
   }
 }
@@ -117,8 +117,8 @@ The name `model` is what the sandbox will use:
       "concurrent": 8,
       "requests": 1000,
       "bytes": 268435456,
-      "lifetime_seconds": 3600,
-      "idle_seconds": 120
+      "lifetime_ms": 3600000,
+      "idle_ms": 120000
     }
   }
 }

@@ -20,6 +20,16 @@ const USER_SLICE: &str = "app.slice";
 // The controllers behind a unit's memory, CPU, and task limits.
 const LIMIT_CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
 
+const CPU_WEIGHT_PER_VCPU: u64 = 100;
+
+// The largest weight that cgroup v2 takes.
+const MAX_CPU_WEIGHT: u64 = 10_000;
+
+// How much of its memory a unit only gets slowly.
+const SLOWED_PART: u64 = 16;
+
+const MAX_SLOWED_MIB: u64 = 32;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveState {
     Active,
@@ -50,6 +60,7 @@ impl ActiveState {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Unit {
+    // Zero for a unit without a process.
     pub main_pid: Option<u32>,
 
     pub control_group: Option<String>,
@@ -72,7 +83,8 @@ impl Unit {
         )
     }
 
-    fn parse(text: &str) -> Self {
+    // Reads what `systemctl show` printed.
+    pub fn parse(text: &str) -> Self {
         let mut unit = Self::default();
         for line in text.lines() {
             if let Some(pid) = line.strip_prefix("MainPID=") {
@@ -86,16 +98,6 @@ impl Unit {
         unit
     }
 }
-
-const CPU_WEIGHT_PER_VCPU: u64 = 100;
-
-// How much of its memory a unit only gets slowly.
-const SLOWED_PART: u64 = 16;
-
-const MAX_SLOWED_MIB: u64 = 32;
-
-// The largest weight that cgroup v2 takes.
-const MAX_CPU_WEIGHT: u64 = 10_000;
 
 pub fn unit_name(attempt: AttemptId) -> String {
     format!("capsid-vm-{attempt}.service")

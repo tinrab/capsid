@@ -30,7 +30,23 @@ use crate::{
 
 const RUNTIME: &str = include_str!("../../js/runtime.js");
 
-const STREAMS: &str = include_str!("../../js/streams.js");
+// The factories that `runtime.js` puts together, in the order it takes them.
+const FACTORIES: [&str; 4] = [
+    include_str!("../../js/streams.js"),
+    include_str!("../../js/web.js"),
+    include_str!("../../js/bindings.js"),
+    include_str!("../../js/durables.js"),
+];
+
+// What the version binds in `env`, as `runtime.js` takes it.
+#[derive(Serialize)]
+struct Config<'a> {
+    values: &'a BTreeMap<String, String>,
+
+    durables: DurableBindings<'a>,
+
+    guest: GuestBindings<'a>,
+}
 
 // The version's durable bindings, by name in `env`, as the runtime layer
 // takes them.
@@ -42,6 +58,20 @@ struct DurableBindings<'a> {
     method_header: &'a str,
 
     socket_header: &'a str,
+}
+
+impl<'a> DurableBindings<'a> {
+    fn of(version: &'a LoadedVersion) -> Self {
+        Self {
+            bindings: version
+                .durables
+                .iter()
+                .map(|(name, binding)| (name.as_str(), binding.class.as_str()))
+                .collect(),
+            method_header: METHOD_HEADER,
+            socket_header: SOCKET_HEADER,
+        }
+    }
 }
 
 // The version's bindings in `env` that go through the guest API, with the
@@ -78,6 +108,39 @@ struct GuestBindings<'a> {
     owner_header: &'a str,
 }
 
+impl<'a> GuestBindings<'a> {
+    fn of(version: &'a LoadedVersion) -> Self {
+        Self {
+            buckets: version.buckets.keys().map(String::as_str).collect(),
+            ledgers: version.ledgers.keys().map(String::as_str).collect(),
+            entries_type: entries::CONTENT_TYPE,
+            snapshot_objects_type: SNAPSHOT_OBJECTS_TYPE,
+            snapshot_index_header: SNAPSHOT_INDEX_HEADER,
+            snapshot_digest_header: SNAPSHOT_DIGEST_HEADER,
+            functions: version
+                .functions
+                .iter()
+                .map(|(binding, function)| (binding.as_str(), function.as_str()))
+                .collect(),
+            kms: version
+                .kms
+                .iter()
+                .map(|(binding, key)| (binding.as_str(), key.as_str()))
+                .collect(),
+            ca: version
+                .ca
+                .iter()
+                .map(|(binding, authority)| (binding.as_str(), authority.as_str()))
+                .collect(),
+            sandboxes: version.sandboxes.then_some(SANDBOXES_BINDING),
+            api: API_BINDING,
+            metadata_prefix: METADATA_HEADER_PREFIX,
+            request_header: REQUEST_HEADER,
+            owner_header: OWNER_HEADER,
+        }
+    }
+}
+
 // What an event brings besides its fields: nothing, bytes, or a body to read
 // by its number.
 pub(crate) enum Input {
@@ -106,8 +169,8 @@ impl State {
     // script gets of it.
     fn settled(&mut self, settled: Settled) -> Result<Value, FetchError> {
         Ok(match settled {
-            Settled::Slept => {
-                self.timers = self.timers.saturating_sub(1);
+            Settled::Slept { timer } => {
+                self.timers.remove(&timer);
                 Value::Nothing
             }
             Settled::Written => Value::Nothing,
@@ -171,7 +234,7 @@ pub(crate) fn create(
         mib(u64::from(version.limits.memory_mib)),
         "isolate memory limit",
     )
-    .map_err(|error| LoadError::Runtime(error.to_string()))?;
+    .map_err(|error| LoadError::Runtime(error.report().to_string()))?;
     let mut isolate = v8::Isolate::new(v8::CreateParams::default().heap_limits(0, memory));
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
     isolate.add_near_heap_limit_callback(limits::near_heap_limit, ptr::null_mut());
@@ -181,7 +244,7 @@ pub(crate) fn create(
     // entered on it, as every other one is shared and unlocked between turns.
     // Its slot holds only `State`, which is `Send`, its callbacks are plain
     // functions with no data, and no `Global` of it has been opened.
-    unsafe { isolate.try_into_shared() }.map_err(|_| LoadError::Shared)
+    unsafe { isolate.try_into_shared() }.map_err(|error| LoadError::Shared(error.kind()))
 }
 
 impl ScriptIsolate {
@@ -337,6 +400,23 @@ fn evaluate<'s>(scope: &v8::PinScope<'s, '_>, source: &str) -> Option<v8::Local<
     v8::Script::compile(scope, source, None)?.run(scope)
 }
 
+// Evaluates the files of the runtime layer, and calls `runtime.js` with the
+// ops, `config`, and the other files' factories for the function that runs one
+// event. Without one, the scope has the exception.
+fn compose<'s>(scope: &mut v8::PinScope<'s, '_>, config: &str) -> Option<v8::Local<'s, v8::Value>> {
+    let ops = ops::install(scope)?;
+    let config = v8::String::new(scope, config)?;
+    let config = json::parse(scope, config)?;
+    let mut arguments = vec![ops.into(), config];
+    for factory in FACTORIES {
+        arguments.push(evaluate(scope, factory)?);
+    }
+
+    let runtime = v8::Local::<v8::Function>::try_from(evaluate(scope, RUNTIME)?).ok()?;
+    let receiver = v8::undefined(scope).into();
+    runtime.call(scope, receiver, &arguments)
+}
+
 // Evaluates the runtime layer, which defines the Web APIs and returns the
 // function that runs one invocation.
 fn runtime<'s>(
@@ -344,15 +424,6 @@ fn runtime<'s>(
     context: v8::Local<'s, v8::Context>,
     version: &LoadedVersion,
 ) -> Result<(v8::Global<v8::Function>, v8::Local<'s, v8::Context>), LoadError> {
-    v8::tc_scope!(let tc, scope);
-    let failed =
-        |tc: &mut v8::PinScope<'_, '_>, exception: Option<v8::Local<v8::Value>>| match exception {
-            Some(exception) => LoadError::Runtime(modules::describe(tc, exception)),
-            None => LoadError::Runtime("V8 ran out of memory".to_owned()),
-        };
-    let Some(ops) = ops::install(tc) else {
-        return Err(failed(tc, None));
-    };
     // A host under brokered egress names its broker in its environment, which
     // scripts reach only through `env`.
     let mut env = version.env.clone();
@@ -360,77 +431,17 @@ fn runtime<'s>(
         env.insert(BROKER_URL.to_owned(), url);
     }
 
-    let values = serde_json::to_string(&env)?;
-    let durables = serde_json::to_string(&DurableBindings {
-        bindings: version
-            .durables
-            .iter()
-            .map(|(name, binding)| (name.as_str(), binding.class.as_str()))
-            .collect(),
-        method_header: METHOD_HEADER,
-        socket_header: SOCKET_HEADER,
+    let config = serde_json::to_string(&Config {
+        values: &env,
+        durables: DurableBindings::of(version),
+        guest: GuestBindings::of(version),
     })?;
-    let guest = serde_json::to_string(&GuestBindings {
-        buckets: version.buckets.keys().map(String::as_str).collect(),
-        ledgers: version.ledgers.keys().map(String::as_str).collect(),
-        entries_type: entries::CONTENT_TYPE,
-        snapshot_objects_type: SNAPSHOT_OBJECTS_TYPE,
-        snapshot_index_header: SNAPSHOT_INDEX_HEADER,
-        snapshot_digest_header: SNAPSHOT_DIGEST_HEADER,
-        functions: version
-            .functions
-            .iter()
-            .map(|(binding, function)| (binding.as_str(), function.as_str()))
-            .collect(),
-        kms: version
-            .kms
-            .iter()
-            .map(|(binding, key)| (binding.as_str(), key.as_str()))
-            .collect(),
-        ca: version
-            .ca
-            .iter()
-            .map(|(binding, authority)| (binding.as_str(), authority.as_str()))
-            .collect(),
-        sandboxes: version.sandboxes.then_some(SANDBOXES_BINDING),
-        api: API_BINDING,
-        metadata_prefix: METADATA_HEADER_PREFIX,
-        request_header: REQUEST_HEADER,
-        owner_header: OWNER_HEADER,
-    })?;
-    let (Some(values), Some(durables), Some(guest)) = (
-        v8::String::new(tc, &values),
-        v8::String::new(tc, &durables),
-        v8::String::new(tc, &guest),
-    ) else {
-        return Err(failed(tc, None));
-    };
-    let Some(values) = json::parse(tc, values) else {
-        let exception = tc.exception();
-        return Err(failed(tc, exception));
-    };
-    let Some(durables) = json::parse(tc, durables) else {
-        let exception = tc.exception();
-        return Err(failed(tc, exception));
-    };
-    let Some(guest) = json::parse(tc, guest) else {
-        let exception = tc.exception();
-        return Err(failed(tc, exception));
-    };
-    let (Some(streams), Some(factory)) = (evaluate(tc, STREAMS), evaluate(tc, RUNTIME)) else {
-        let exception = tc.exception();
-        return Err(failed(tc, exception));
-    };
-    let Ok(factory) = v8::Local::<v8::Function>::try_from(factory) else {
-        return Err(LoadError::Runtime(
-            "it did not return its factory".to_owned(),
-        ));
-    };
-    let receiver = v8::undefined(tc).into();
-    let arguments = [ops.into(), streams, values, durables, guest];
-    let Some(dispatch) = factory.call(tc, receiver, &arguments) else {
-        let exception = tc.exception();
-        return Err(failed(tc, exception));
+    v8::tc_scope!(let tc, scope);
+    let Some(dispatch) = compose(tc, &config) else {
+        return Err(LoadError::Runtime(match tc.exception() {
+            Some(exception) => modules::describe(tc, exception),
+            None => "V8 ran out of memory".to_owned(),
+        }));
     };
     let Ok(dispatch) = v8::Local::<v8::Function>::try_from(dispatch) else {
         return Err(LoadError::Runtime(

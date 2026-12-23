@@ -18,7 +18,7 @@ use crate::controller::{
     pools, projects, workloads,
 };
 
-const ADD: &str = "
+const ADD_TO_BUCKET: &str = "
     INSERT INTO usage_buckets
         (hour, used, project, ancestry, meter, gpu, owner, name, tags, milli)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
@@ -63,7 +63,7 @@ impl Owner {
             return Ok(Self::new(project, "function", runner.function, name, tags));
         }
 
-        if let Some(workload) = workloads::owner(connection, id)? {
+        if let Some(workload) = workloads::get_owner(connection, id)? {
             let kind = if workload.system {
                 "system"
             } else if workload.job.is_some() || workload.schedule.is_some() {
@@ -74,7 +74,7 @@ impl Owner {
             return Ok(Self::new(project, kind, workload.id, workload.name, tags));
         }
 
-        if let Some(member) = pools::owning_member(connection, id)? {
+        if let Some(member) = pools::get_owning_member(connection, id)? {
             let name = pools::name(connection, member.pool)?;
             return Ok(Self::new(project, "pool", member.pool, name, tags));
         }
@@ -194,7 +194,7 @@ impl Ledger {
             let gpu = key.item.gpu.map(|kind| kind.to_string());
             records::execute(
                 connection,
-                ADD,
+                ADD_TO_BUCKET,
                 params![
                     key.hour,
                     key.used,

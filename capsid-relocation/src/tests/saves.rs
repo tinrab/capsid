@@ -1,10 +1,10 @@
 use capsid_core::testing::Result;
 use capsid_model::{
     CheckpointId, DesiredState, Instance, InstanceId, InstanceSpec, NodeId, ObservedState,
-    OperationKind, RequestId, Standby,
+    OperationKind, RequestId,
     checkpoint::{Purpose, State as CheckpointState},
     relocation::State,
-    standby::{DEFAULT_EVERY_MS, Save},
+    standby::{DEFAULT_EVERY_MS, Save, Standby},
     time::UnixMillis,
     worker::CleanupState,
 };
@@ -113,7 +113,7 @@ fn test_a_sandbox_goes_on_from_its_save_when_its_worker_is_gone() -> Result {
     world.passed_ms = DEFAULT_EVERY_MS;
     world.settle()?;
     assert_eq!(world.find(sandbox.id)?.attempt, taken.attempt);
-    assert_eq!(world.core.store.departures(world.home)?, []);
+    assert_eq!(world.core.store.list_departures(world.home)?, []);
     assert_eq!(
         world.workers.told[&(world.home, sandbox.id)]
             .instance
@@ -162,10 +162,12 @@ fn test_a_sandbox_that_ended_without_its_doing_goes_on_from_its_save_once() -> R
 fn test_a_stopped_sandbox_has_no_save() -> Result {
     let mut world = World::create()?;
     let sandbox = world.with_save()?;
-    world
-        .core
-        .store
-        .request_operation(sandbox.id, RequestId::new(), OperationKind::Stop)?;
+    world.core.store.request_operation(
+        sandbox.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     world.settle()?;
     assert_eq!(world.find(sandbox.id)?.saves, Default::default());
     assert_eq!(world.checkpoints()?, []);
@@ -279,7 +281,10 @@ fn test_a_save_that_fails_leaves_the_last_one_and_says_why() -> Result {
         source_running: true,
         busy: false,
     };
-    world.core.store.observe_checkpoint(&record)?;
+    world
+        .core
+        .store
+        .observe_checkpoint(&record, UnixMillis::from_ms(1))?;
     world.sweep()?;
     let saves = world.find(sandbox.id)?.saves;
     assert_eq!((saves.latest, saves.next), (Some(save), None));

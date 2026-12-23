@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use capsid_core::encoding;
+use capsid_core::{
+    encoding,
+    units::{GIB, MIB},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -10,7 +13,7 @@ use crate::{
 
 pub const MAX_ACTIVE: usize = 2;
 
-pub const DEADLINE: Duration = Duration::from_secs(300);
+pub const TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub const MAX_HISTORY: usize = 256;
 
@@ -18,13 +21,13 @@ pub const MAX_PATH: usize = path::MAX_BYTES;
 
 pub const MAX_ENTRIES: usize = 4096;
 
-pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_BYTES: u64 = 256 * MIB;
 
 // The largest layer a commit sends, the source limit an image import takes.
-pub const MAX_LAYER_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const MAX_LAYER_BYTES: u64 = 4 * GIB;
 
 // A layer can hold gigabytes, so its transfer gets longer than a copy's.
-pub const LAYER_DEADLINE: Duration = Duration::from_mins(30);
+pub const LAYER_TIMEOUT: Duration = Duration::from_mins(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -89,9 +92,9 @@ impl Action {
 
     pub fn deadline(&self) -> Duration {
         match self {
-            Self::Layer | Self::Tree { .. } => LAYER_DEADLINE,
-            Self::Fs { .. } => fs::DEADLINE,
-            Self::Download { .. } | Self::Upload { .. } => DEADLINE,
+            Self::Layer | Self::Tree { .. } => LAYER_TIMEOUT,
+            Self::Fs { .. } => fs::OPERATION_TIMEOUT,
+            Self::Download { .. } | Self::Upload { .. } => TRANSFER_TIMEOUT,
         }
     }
 

@@ -1,9 +1,8 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
-use capsid_core::units::mib;
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId, Validate,
+    AttemptId, DesiredState, Instance, InstanceId, NodeId, RequestId, Valid, Validate,
     management::{self as protocol, Desired, Intent, Observation, State},
     time::UnixMillis,
 };
@@ -18,26 +17,23 @@ use serde::{Deserialize, Serialize};
 use crate::controller::{
     ControllerStore, dispatch,
     instances::{self, bind_copy_in},
+    placement,
 };
 
-const LEASES: &str = "
+const LIST_UNRELEASED_LEASES: &str = "
     SELECT record FROM remote_management
     WHERE state <> 'released' AND (?1 IS NULL OR instance = ?1)
     ORDER BY rowid";
 
 const PUT_LEASE: &str = "
     INSERT INTO remote_management (id, instance, request, state, record)
-    VALUES (?1, ?2, json_extract(?3, '$.intent.request'), json_extract(?3, '$.state.kind'), ?3)
+    VALUES (?1, ?2, json_extract(?3, '$.intent.request_id'), json_extract(?3, '$.state.kind'), ?3)
     ON CONFLICT(id) DO UPDATE SET
         request = excluded.request,
         state = excluded.state,
         record = excluded.record";
 
-const NODE_INSTANCES: &str = "
-    SELECT record FROM instances
-    WHERE worker = ?1 AND state <> 'removed'";
-
-const EXPIRED_LEASES: &str = "
+const LEASE_EXPIRED: &str = "
     SELECT EXISTS(
         SELECT 1 FROM remote_management
         WHERE state <> 'released'
@@ -48,7 +44,7 @@ const EXPIRED_LEASES: &str = "
 const ACCEPTED_SEQUENCE: &str = "
     SELECT json_extract(record, '$.accepted.sequence') FROM execution_channels WHERE node = ?1";
 
-const REQUEST_LEASES: &str = "
+const LIST_REQUEST_LEASES: &str = "
     SELECT record FROM remote_management
     WHERE instance = ?1 AND request = ?2
     ORDER BY rowid DESC";
@@ -58,6 +54,7 @@ const INSTANCE_LEASE: &str = "SELECT record FROM remote_management WHERE id = ?1
 const LEASE_BY_ID: &str = "SELECT record FROM remote_management WHERE id = ?1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ManagementLease {
     pub node: NodeId,
 
@@ -70,8 +67,18 @@ pub struct ManagementLease {
     pub command: Option<NonZeroU64>,
 }
 
+fn find(connection: &Connection, id: AttemptId) -> Result<ManagementLease> {
+    records::find(
+        connection,
+        LEASE_BY_ID,
+        [id],
+        Resource::ManagementIntent,
+        id,
+    )
+}
+
 fn leases(connection: &Connection, instance: Option<InstanceId>) -> Result<Vec<ManagementLease>> {
-    records::list(connection, LEASES, [instance])
+    records::list(connection, LIST_UNRELEASED_LEASES, [instance])
 }
 
 pub(crate) fn busy(connection: &Connection, instance: InstanceId) -> Result<bool> {
@@ -144,7 +151,7 @@ pub(crate) fn observed_leases(
             ));
         }
 
-        observation.validate(&lease.intent)?;
+        observation.check(&lease.intent)?;
         if !lease.state.advances(&observation.state) {
             return Err(StoreError::conflict(
                 "management proof moves backwards or changes a retained result",
@@ -186,35 +193,25 @@ pub(crate) fn reservations(
         .into_iter()
         .filter(|lease| lease.node == node)
     {
-        reserved.disk_bytes = reserved.disk_bytes.saturating_add(copy::MAX_BYTES);
-        if !lease.state.terminated() {
-            let parent = instances::find(connection, lease.intent.instance)?;
-            reserved.memory_mib = reserved
-                .memory_mib
-                .saturating_add(memory_delta(&parent, report));
-        }
+        reserved += Reservations {
+            memory_mib: if lease.state.terminated() {
+                0
+            } else {
+                helper_mib(report)
+            },
+            disk_bytes: copy::MAX_BYTES,
+        };
     }
     Ok(reserved)
 }
 
-fn memory_delta(parent: &Instance, report: &Report) -> u64 {
-    let overhead = report.scheduling.as_ref().map_or(128, |s| s.overhead_mib);
-    let helper = u64::from(protocol::MEMORY_MIB).saturating_add(overhead);
-    let application = u64::from(parent.spec.resources.memory_mib)
-        .saturating_add(overhead)
-        .saturating_add(if parent.spec.egress.public() {
-            report
-                .scheduling
-                .as_ref()
-                .map_or(256, |s| s.public_egress_mib)
-        } else {
-            0
-        });
-    helper.saturating_sub(application)
+// The helper that copies into a stopped instance, whose own memory its worker
+// already has back.
+fn helper_mib(report: &Report) -> u64 {
+    u64::from(protocol::MEMORY_MIB).saturating_add(report.overhead_mib())
 }
 
-fn admit(connection: &Connection, parent: &Instance, report: &Report) -> Result<()> {
-    let node = parent.worker;
+fn admit(connection: &Connection, node: NodeId, report: &Report) -> Result<()> {
     if report.id != node
         || !report.has(Capability::Management)
         || !report.has(Capability::Execution)
@@ -224,47 +221,13 @@ fn admit(connection: &Connection, parent: &Instance, report: &Report) -> Result<
         ));
     }
 
-    let Reservations {
-        memory_mib: mut memory,
-        disk_bytes: mut disk,
-    } = reservations(connection, node, report)?;
-    let overhead = report.scheduling.as_ref().map_or(128, |s| s.overhead_mib);
-    let public = report
-        .scheduling
-        .as_ref()
-        .map_or(256, |s| s.public_egress_mib);
-    let instances: Vec<Instance> = records::list(connection, NODE_INSTANCES, [node])?;
-    for instance in instances {
-        memory = memory.saturating_add(
-            u64::from(instance.spec.resources.memory_mib)
-                .saturating_add(overhead)
-                .saturating_add(if instance.spec.egress.public() {
-                    public
-                } else {
-                    0
-                }),
-        );
-        disk = disk.saturating_add(mib(u64::from(instance.spec.resources.writable_mib)));
-    }
-
-    let extra = memory_delta(parent, report);
-    // The helper replaces a stopped application. It needs no additional CPU.
-    // An existing manual overcommit cannot make zero extra memory unavailable.
-    if extra > 0
-        && (extra
-            > report
-                .capacity
-                .memory_total_mib
-                .saturating_sub(512)
-                .saturating_sub(memory)
-            || u64::from(protocol::MEMORY_MIB).saturating_add(overhead)
-                > report.capacity.memory_available_mib.saturating_sub(512))
-        || copy::MAX_BYTES
-            > report
-                .capacity
-                .storage_available_bytes
-                .saturating_sub(mib(512))
-                .saturating_sub(disk)
+    // The helper needs no CPU beside what the stopped application had.
+    let committed = placement::committed(connection, node, report)?;
+    let capacity = &report.capacity;
+    let needed = helper_mib(report);
+    if !committed.fits_memory(capacity.memory_total_mib, needed)
+        || !Reservations::default().fits_memory(capacity.memory_available_mib, needed)
+        || !committed.fits_disk(capacity.storage_available_bytes, copy::MAX_BYTES)
     {
         return Err(StoreError::busy(
             "worker has no unreserved management memory or scratch capacity",
@@ -279,15 +242,15 @@ impl ControllerStore {
     }
 
     pub fn find_management_lease(&self, id: AttemptId) -> Result<ManagementLease> {
-        records::find(&self.connection, LEASE_BY_ID, [id], Resource::Instance, id)
+        find(&self.connection, id)
     }
 
     pub fn begin_management(
         &mut self,
-        request: &protocol::Request,
+        request: &Valid<protocol::Request>,
         report: &Report,
+        now: UnixMillis,
     ) -> Result<ManagementLease> {
-        request.action.validate()?;
         let tx = self.connection.write()?;
         let parent = instances::find(&tx, request.instance)?;
         if parent.attempt != request.expected_attempt {
@@ -298,10 +261,7 @@ impl ControllerStore {
 
         let node = parent.worker;
         if parent.desired != DesiredState::Stopped
-            || !matches!(
-                parent.observed,
-                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-            )
+            || !parent.observed.ended()
             || !dispatch::terminated(&tx, &parent)?
         {
             return Err(StoreError::conflict(
@@ -310,7 +270,7 @@ impl ControllerStore {
         }
 
         let existing = leases(&tx, None)?;
-        if let Some(lease) = existing_lease(&existing, &parent, node, request)? {
+        if let Some(lease) = existing_lease(&existing, &parent, node, request, now)? {
             return Ok(lease);
         }
 
@@ -318,16 +278,16 @@ impl ControllerStore {
             id: AttemptId::new(),
             instance: parent.id,
             source_attempt: parent.attempt,
-            request: request.request,
+            request_id: request.request_id,
             action_digest: protocol::action_digest(&request.action)?,
-            created_at: request.now,
-            expires_at: request.now + copy::DEADLINE,
+            created_at: now,
+            expires_at: now + copy::TRANSFER_TIMEOUT,
             desired: Desired::Open,
         };
         intent.validate()?;
-        admit(&tx, &parent, report)?;
+        admit(&tx, node, report)?;
         if matches!(request.action, copy::Action::Upload { .. }) {
-            bind_copy_in(&tx, request.request, parent.id, &request.action)?;
+            bind_copy_in(&tx, request.request_id, parent.id, &request.action)?;
         }
 
         let lease = ManagementLease {
@@ -344,16 +304,14 @@ impl ControllerStore {
 
     pub fn close_management(&mut self, id: AttemptId) -> Result<()> {
         let tx = self.connection.write()?;
-        let mut lease: ManagementLease =
-            records::get(&tx, LEASE_BY_ID, [id])?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let mut lease = find(&tx, id)?;
         lease.intent.desired = Desired::Closed;
         put_lease(&tx, &lease)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn expire_management(&mut self, now: UnixMillis) -> Result<()> {
-        if !records::exists(&self.connection, EXPIRED_LEASES, [now])? {
+        if !records::exists(&self.connection, LEASE_EXPIRED, [now])? {
             return Ok(());
         }
 
@@ -365,15 +323,14 @@ impl ControllerStore {
             }
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn management_accepted(&self, id: AttemptId) -> Result<bool> {
-        let lease = self.find_management_lease(id)?;
+        let tx = self.connection.snapshot()?;
+        let lease = find(&tx, id)?;
         let accepted =
-            records::value::<Option<u64>>(&self.connection, ACCEPTED_SEQUENCE, [lease.node])?
-                .flatten();
+            records::value::<Option<u64>>(&tx, ACCEPTED_SEQUENCE, [lease.node])?.flatten();
         Ok(lease
             .command
             .is_some_and(|issued| accepted.is_some_and(|accepted| accepted >= issued.get())))
@@ -389,8 +346,11 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        let leases: Vec<ManagementLease> =
-            records::list(&self.connection, REQUEST_LEASES, params![instance, request])?;
+        let leases: Vec<ManagementLease> = records::list(
+            &self.connection,
+            LIST_REQUEST_LEASES,
+            params![instance, request],
+        )?;
         for lease in leases {
             if lease.action == *action
                 && let State::Terminated {
@@ -416,10 +376,11 @@ fn existing_lease(
     parent: &Instance,
     node: NodeId,
     request: &protocol::Request,
+    now: UnixMillis,
 ) -> Result<Option<ManagementLease>> {
     for lease in existing {
         if lease.intent.instance == parent.id
-            && lease.intent.request == request.request
+            && lease.intent.request_id == request.request_id
             && lease.action != request.action
         {
             return Err(StoreError::conflict(
@@ -427,10 +388,10 @@ fn existing_lease(
             ));
         }
         if lease.intent.instance == parent.id && !lease.state.terminated() {
-            return if lease.intent.request == request.request
+            return if lease.intent.request_id == request.request_id
                 && lease.action == request.action
                 && lease.intent.desired == Desired::Open
-                && request.now < lease.intent.expires_at
+                && now < lease.intent.expires_at
             {
                 Ok(Some(lease.clone()))
             } else {

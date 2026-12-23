@@ -87,8 +87,7 @@ fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_tran
             new_instance(workload.replicas[0].run_request, *resolved).run(NamedCreation {
                 run: revision.spec.run(revision.id),
                 manifest
-            })
-        ),
+            })),
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(

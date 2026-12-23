@@ -25,22 +25,29 @@ const GROUP: u8 = 0xAA;
 #[repr(C)]
 struct Range {
     start: u64,
+
     len: u64,
 }
 
 #[repr(C)]
 struct Copy {
     dst: u64,
+
     src: u64,
+
     len: u64,
+
     mode: u64,
+
     copy: i64,
 }
 
 #[repr(C)]
 struct ZeroPage {
     range: Range,
+
     mode: u64,
+
     zeropage: i64,
 }
 

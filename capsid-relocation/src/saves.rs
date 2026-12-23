@@ -1,6 +1,5 @@
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::Context;
-use capsid_core::Category;
 use capsid_error::{Error, Result};
 use capsid_model::Instance;
 use capsid_protocol::reason;
@@ -16,7 +15,7 @@ pub(crate) fn sweep(context: &mut Context<'_>) -> Result<()> {
         match save(context, &instance) {
             Err(error) if error.is_infrastructure() => return Err(error),
             // What is in the way passes by itself.
-            Err(error) if error.category() == Category::Busy => {}
+            Err(error) if error.is_busy() => {}
             Err(error) => {
                 let reason = reason::of(&error);
                 context
@@ -52,9 +51,11 @@ fn resume(context: &mut Context<'_>) -> Result<()> {
             .resume_saved(instance.id, &candidates, context.wall);
         match resumed {
             Err(error) if error.is_infrastructure() => return Err(error.into()),
-            Err(error) => context
-                .store
-                .explain_resume(instance.id, reason::of(&error))?,
+            Err(error) => {
+                context
+                    .store
+                    .explain_resume(instance.id, reason::of(&error), context.wall)?;
+            }
             Ok(()) => {}
         }
     }

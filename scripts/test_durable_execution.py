@@ -13,20 +13,11 @@ again from the start once it came, as the tally of its code outside steps
 shows.
 """
 
-import json
-import os
-import subprocess
-import sys
-
 from acceptance_arguments import suite_parser
-from acceptance_process import terminal
-from acceptance_suite import REPO, suite
+from acceptance_suite import suite
 from cli_session import CliSession
-from cluster_fixture import stop_attempts
-
-sys.path.insert(0, str(REPO / "sdk/python"))
-
-from capsid.options import DEFAULT_IMAGE  # noqa: E402
+from node_observer import NodeObserver
+from sdk_project import SdkProject
 
 FLOW = """
 import json
@@ -77,29 +68,6 @@ if __name__ == "__main__":
 """
 
 
-def run(report, session, args, *argv):
-    """Run the project script, and return the JSON in the last line of its output."""
-    result = subprocess.run(
-        [sys.executable, "flow.py", *argv],
-        cwd=report.root / "project",
-        env={
-            **os.environ,
-            "CAPSID": str(session.capsid),
-            "PYTHONPATH": str(REPO / "sdk/python"),
-            "TEST_CAPSID_SOCKET": str(session.socket_path),
-            "TEST_IMAGE": args.image,
-        },
-        capture_output=True,
-        text=True,
-        timeout=900,
-        check=False,
-    )
-    with (report.directory / "flow.log").open("a") as output:
-        output.write(result.stdout + result.stderr)
-    assert result.returncode == 0, result.stderr[-4000:]
-    return json.loads(result.stdout.strip().splitlines()[-1])
-
-
 def call_record(session, function, call):
     for entry in session.json("function", "inspect", function)["calls"]:
         if entry["id"] == call:
@@ -124,23 +92,16 @@ def sandboxes(session, name):
     return None
 
 
-def check(args, report):
-    root = report.root
-    session = CliSession(
-        args.capsid.resolve(),
-        root,
-        report.directory,
-        args.assets.resolve(),
-    )
-    report.defer(lambda: stop_attempts(root))
+def check(report, args):
+    session = CliSession(args.capsid, report.state(), report.directory, args.assets)
+    report.defer(NodeObserver(session).close)
     report.defer(session.stop_daemon)
+    report.defer(session.remove_everything)
     session.start()
     session.command("pull", args.image, timeout=900)
-    project = root / "project"
-    project.mkdir()
-    (project / "flow.py").write_text(FLOW)
+    project = SdkProject(report, session, args.image, {"flow.py": FLOW})
 
-    calls = run(report, session, args, "start")
+    calls = project.json("flow.py", "start")
     report["calls"] = calls
     session.wait(
         lambda: waiting(session, "flow-order", calls["order"], "sleep"), timeout=300
@@ -174,7 +135,7 @@ def check(args, report):
     approved = session.json("function", "result", calls["approve"], timeout=600)
     report.check("a call gets the message that the CLI sent", approved == "yes")
 
-    tallies = run(report, session, args, "read")
+    tallies = project.json("flow.py", "read")
     report["tallies"] = tallies
     report.check(
         "steps that finished don't run again",
@@ -185,31 +146,11 @@ def check(args, report):
         tallies["a1"] == {"asked": 2},
     )
 
-    for key in ("o1", "a1"):
-        session.command("durable", "rm", f"flow-tally/{key}")
-    session.wait(
-        lambda: (
-            session.execute(
-                "durable", "class", "rm", "flow-tally", expected=None
-            ).returncode
-            == 0
-        ),
-        timeout=120,
-    )
-    for name in ("flow-order", "flow-approve"):
-        session.command("function", "rm", name)
-    session.wait(lambda: session.json("function", "ls") == [], 120)
-    session.wait(lambda: session.json("ps") == [], 120)
-    session.wait(lambda: terminal(root), 60)
-    report.check("nothing is left running")
-
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--image", default=DEFAULT_IMAGE)
-    args = parser.parse_args()
-    with suite(args, "cde", image=args.image) as report:
-        check(args, report)
+    args = suite_parser(__doc__, "capsid", "assets", "image").parse_args()
+    with suite(args, image=args.image) as report:
+        check(report, args)
         report.succeed()
 
 

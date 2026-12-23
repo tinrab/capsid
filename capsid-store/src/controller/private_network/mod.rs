@@ -7,8 +7,8 @@ use std::{
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, EgressPolicy, Instance, InstanceId, LedgerId, NetworkId, NodeId, ObservedState,
-    ProjectId, RequestId, RevisionId, ServiceId, Valid,
+    DesiredState, EgressPolicy, Instance, InstanceId, LedgerId, Name, NetworkId, NodeId,
+    ObservedState, ProjectId, RequestId, RevisionId, ServiceId, Valid,
     ledger::{Ledger, Writer},
     load::Wakes,
     private_network::{
@@ -18,6 +18,7 @@ use capsid_model::{
     },
     project::Limit,
     publication::Split,
+    time::UnixMillis,
     workload::{Lifecycle, State, UpdatePhase, UpdateStatus, Workload},
 };
 use capsid_protocol::ContentDigest;
@@ -30,7 +31,7 @@ use crate::{
         projects::{path_ids, quota},
     },
     conversion::to_u16,
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
@@ -41,24 +42,21 @@ const WORKLOAD_OWNER: &str = "
     JOIN workload_records w ON w.id = l.workload
     WHERE i.id = ?1";
 
-const ATTACHED_INSTANCES: &str = "
+const COUNT_ATTACHED_INSTANCES: &str = "
     SELECT COUNT(*) FROM instances
     WHERE json_extract(record, '$.spec.private_network.network') = ?1
         AND state <> 'removed'";
 
-const PENDING_RUNS: &str = "
+const COUNT_PENDING_RUNS: &str = "
     SELECT COUNT(*) FROM run_intents
     WHERE json_extract(record, '$.run.private_network.network') = ?1
         AND json_extract(record, '$.state.kind') = 'pending'";
 
-const WORKLOAD_DECLARATIONS: &str = "
+const COUNT_WORKLOAD_DECLARATIONS: &str = "
     SELECT COUNT(*) FROM workload_revisions r
     JOIN workloads w ON w.id = r.workload
     WHERE w.name IS NOT NULL
         AND json_extract(r.record, '$.spec.private_network.network') = ?1";
-
-const NAME_TAKEN: &str =
-    "SELECT EXISTS(SELECT 1 FROM private_networks WHERE name = ?1 AND project = ?2)";
 
 const LIST_PRIVATE_NETWORKS: &str = concat!(
     "
@@ -71,15 +69,14 @@ const LIST_PRIVATE_NETWORKS: &str = concat!(
 );
 
 const INSERT_PRIVATE_NETWORK: &str = "
-    INSERT INTO private_networks (id, name, record, project)
-    VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
+    INSERT INTO private_networks (id, project, name, record) VALUES (?1, ?2, ?3, ?4)";
 
 const RELEASE_NAME: &str = "UPDATE private_networks SET name = NULL WHERE id = ?1";
 
 const UPDATE_PRIVATE_NETWORK: &str = "UPDATE private_networks SET record = ?2 WHERE id = ?1";
 
 // The live networks that import a service of the network ?1, by path.
-const IMPORTERS: &str = "
+const LIST_IMPORTERS: &str = "
     SELECT p.path || '/' || n.name FROM private_networks n
     JOIN projects p ON p.id = n.project
     WHERE n.name IS NOT NULL AND EXISTS (
@@ -87,49 +84,38 @@ const IMPORTERS: &str = "
         WHERE json_extract(s.value, '$.source.network') = ?1)
     ORDER BY p.path, n.name";
 
-impl Named for Network {
-    type Id = NetworkId;
-
-    const RESOURCE: Resource = Resource::PrivateNetwork;
-
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM private_networks
-        WHERE name IS NOT NULL AND id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM private_networks
-        WHERE name IS NOT NULL AND name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Network {
+    id: NetworkId,
+    resource: PrivateNetwork,
+    table: "private_networks",
+    held
+});
 
 #[derive(Clone, Default)]
 struct PrivateRole {
     may_call: bool,
+
     may_serve: bool,
+
     // The workload the instance is a replica of, for callers rules.
-    workload: Option<String>,
+    workload: Option<Name>,
+
     // The serving replica's ordinal, which its ordinal names reach.
     ordinal: Option<u16>,
+
     // The serving replica's revision, and the split its workload's update
     // routes connections by.
     revision: Option<RevisionId>,
+
     split: Option<Split>,
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum Receipt {
-    Create { spec: NetworkSpec, network: Network },
-    Remove { target: String, network: Network },
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    spec: NetworkSpec,
+
+    network: Network,
 }
 
 pub(crate) fn validate_attachment(
@@ -166,6 +152,7 @@ type Holders = BTreeMap<LedgerId, Writer>;
 // controller makes it or compiles it into a worker's routes.
 struct Party {
     instance: Instance,
+
     role: PrivateRole,
 }
 
@@ -236,8 +223,9 @@ impl Party {
     }
 
     fn provides(&self, network: NetworkId, binding: &ServicePort) -> bool {
-        self.attachment()
-            .is_some_and(|a| a.network == network && a.provide.contains(binding))
+        self.attachment().is_some_and(|attachment| {
+            attachment.network == network && attachment.provide.contains(binding)
+        })
     }
 
     fn identity(&self) -> Identity {
@@ -265,8 +253,7 @@ fn refusal(
         return Some(Refusal::BroaderEgress);
     }
 
-    let admits = attachment
-        .is_some_and(|a| a.admits(&caller.instance.spec.name, caller.role.workload.as_deref()));
+    let admits = attachment.is_some_and(|attachment| attachment.admits(&caller.identity()));
     (!admits).then_some(Refusal::NotACaller)
 }
 
@@ -281,6 +268,7 @@ struct Wakeable {
     sleeping: Vec<u16>,
 
     egress: EgressPolicy,
+
     attachment: Attachment,
 }
 
@@ -448,7 +436,7 @@ impl ControllerStore {
     // Every attached instance that is not removed, in a stable order, in
     // every project, since a backend of an imported service is in another.
     fn parties(&self) -> Result<Vec<Party>> {
-        let mut instances = self.all_instances()?;
+        let mut instances = self.list_all_instances()?;
         instances.sort_by_key(|instance| instance.id);
         instances
             .into_iter()
@@ -460,9 +448,11 @@ impl ControllerStore {
             .collect()
     }
 
+    // Every project's networks, since an imported service is in another.
     fn networks(&self) -> Result<BTreeMap<NetworkId, Network>> {
-        Ok(self
-            .all_private_networks()?
+        let networks: Vec<Network> =
+            records::list(&self.connection, LIST_PRIVATE_NETWORKS, [Scope::All.glob()])?;
+        Ok(networks
             .into_iter()
             .map(|network| (network.id, network))
             .collect())
@@ -472,14 +462,17 @@ impl ControllerStore {
         &self,
         target: impl Into<Target<NetworkId>>,
     ) -> Result<Inspection> {
-        let target = target.into();
-        let network = self.find_private_network(&target)?;
+        // The methods below read through `self.connection`, which this covers.
+        let _snapshot = self.connection.snapshot()?;
+        let network = self.find_private_network(target)?;
         let networks = self.networks()?;
         let parties = self.parties()?;
         let members = parties
             .iter()
             .filter_map(|member| {
-                let attachment = member.attachment().filter(|a| a.network == network.id)?;
+                let attachment = member
+                    .attachment()
+                    .filter(|attachment| attachment.network == network.id)?;
                 let active = private_network::active(&member.instance) && member.role.may_call;
                 let connections = attachment
                     .allow
@@ -543,6 +536,8 @@ impl ControllerStore {
     // missing.
     pub fn private_service_view(&self, caller: InstanceId, name: &str) -> Result<ServiceView> {
         let missing = || StoreError::missing(Resource::PrivateService, name.to_owned());
+        // The methods below read through `self.connection`, which this covers.
+        let _snapshot = self.connection.snapshot()?;
         let caller = self.party(self.find_instance(caller)?)?;
         let attachment = caller.attachment().ok_or_else(missing)?;
         let network = self.find_private_network(attachment.network)?;
@@ -663,13 +658,15 @@ impl ControllerStore {
     // callers of each service it provides, and the durable shards it owns or
     // keeps.
     pub fn private_routes(&self, node: NodeId) -> Result<Routes> {
+        // The methods below read through `self.connection`, which this covers.
+        let _snapshot = self.connection.snapshot()?;
         let parties = self.parties()?;
         let networks = self.networks()?;
         let wakeable = self.wakeable(&parties)?;
         let holders = ledgers::holders(&self.connection)?;
         let local = |party: &&Party| party.instance.worker == node;
         let mut routes = Routes::default();
-        for caller in parties.iter().filter(local).filter(|p| p.calling()) {
+        for caller in parties.iter().filter(local).filter(|party| party.calling()) {
             let Some(attachment) = caller.attachment() else {
                 continue;
             };
@@ -715,7 +712,7 @@ impl ControllerStore {
             }
         }
 
-        for backend in parties.iter().filter(local).filter(|p| p.serving()) {
+        for backend in parties.iter().filter(local).filter(|party| party.serving()) {
             let Some(attachment) = backend.attachment() else {
                 continue;
             };
@@ -766,8 +763,10 @@ impl ControllerStore {
             }
         }
 
-        (routes.durables, routes.removed_durables, routes.seats) =
-            durables::durable_routes(&self.connection, node)?;
+        let durables = durables::durable_routes(&self.connection, node)?;
+        routes.durables = durables.routes;
+        routes.removed_durables = durables.removed;
+        routes.seats = durables.seats;
         routes.sleepers = self.sleeping_publishers(node)?;
         (routes.ledgers, routes.held_ledgers) = ledgers::ledger_routes(&self.connection, node)?;
         let here: BTreeSet<InstanceId> = parties
@@ -788,15 +787,6 @@ impl ControllerStore {
         records::list(&self.connection, LIST_PRIVATE_NETWORKS, [self.scope.glob()])
     }
 
-    // Every project's networks, for the worker's catalogue.
-    pub fn all_private_networks(&self) -> Result<Vec<Network>> {
-        records::list(
-            &self.connection,
-            LIST_PRIVATE_NETWORKS,
-            [Option::<ProjectId>::None],
-        )
-    }
-
     pub fn validate_private_attachment(&self, attachment: Option<&Attachment>) -> Result<()> {
         validate_attachment(&self.connection, self.project(), attachment)
     }
@@ -805,6 +795,7 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         spec: Valid<NetworkSpec>,
+        now: UnixMillis,
     ) -> Result<Network> {
         let project = self.project();
         let spec = spec.into_inner();
@@ -814,20 +805,12 @@ impl ControllerStore {
             self.scope,
             RequestKind::PrivateNetwork,
             request,
-            |old: Receipt| match old {
-                Receipt::Create { spec: old, network } if old == spec => Some(network),
-                _ => None,
-            },
+            |old: Receipt| (old.spec == spec).then_some(old.network),
         )? {
             return Ok(network);
         }
 
-        if records::exists(&tx, NAME_TAKEN, params![spec.name.as_str(), project])? {
-            return Err(StoreError::conflict(
-                "private network name is already in use",
-            ));
-        }
-
+        named::ensure_free::<Network>(&tx, project, spec.name.as_str())?;
         quota::admit_record(&tx, self.home, project, Limit::Networks)?;
 
         let network = Network {
@@ -844,9 +827,14 @@ impl ControllerStore {
         records::execute(
             &tx,
             INSERT_PRIVATE_NETWORK,
-            params![network.id, spec.name.as_str(), records::encode(&network)?],
+            params![
+                network.id,
+                project,
+                spec.name.as_str(),
+                records::encode(&network)?
+            ],
         )?;
-        let receipt = Receipt::Create {
+        let receipt = Receipt {
             spec,
             network: network.clone(),
         };
@@ -856,6 +844,7 @@ impl ControllerStore {
             RequestKind::PrivateNetwork,
             request,
             &receipt,
+            now,
         )?;
         tx.commit()?;
         Ok(network)
@@ -888,10 +877,12 @@ impl ControllerStore {
             network.shared.remove(service);
         }
 
-        records::execute(
+        records::update(
             &tx,
             UPDATE_PRIVATE_NETWORK,
             params![network.id, records::encode(&network)?],
+            Resource::PrivateNetwork,
+            network.id,
         )?;
         tx.commit()?;
         Ok(network)
@@ -900,28 +891,10 @@ impl ControllerStore {
     pub fn remove_private_network(
         &mut self,
         target: impl Into<Target<NetworkId>>,
-        request: RequestId,
     ) -> Result<Network> {
-        let target = target.into();
         let tx = self.connection.write()?;
-        if let Some(network) = receipts::replay(
-            &tx,
-            self.scope,
-            RequestKind::PrivateNetwork,
-            request,
-            |old: Receipt| match old {
-                Receipt::Remove {
-                    target: old,
-                    network,
-                } if target.to_string() == old => Some(network),
-                _ => None,
-            },
-        )? {
-            return Ok(network);
-        }
-
-        let network: Network = named::find_named(&tx, self.scope, &target)?;
-        let importers: Vec<String> = records::values(&tx, IMPORTERS, [network.id])?;
+        let network: Network = named::find_named(&tx, self.scope, target)?;
+        let importers: Vec<String> = records::values(&tx, LIST_IMPORTERS, [network.id])?;
         if !importers.is_empty() {
             return Err(StoreError::conflict(format!(
                 "networks below import its services: {}",
@@ -929,26 +902,21 @@ impl ControllerStore {
             )));
         }
 
-        let attached = records::count(&tx, ATTACHED_INSTANCES, [network.id])?;
-        let pending = records::count(&tx, PENDING_RUNS, [network.id])?;
-        let declarations = records::count(&tx, WORKLOAD_DECLARATIONS, [network.id])?;
+        let attached = records::count(&tx, COUNT_ATTACHED_INSTANCES, [network.id])?;
+        let pending = records::count(&tx, COUNT_PENDING_RUNS, [network.id])?;
+        let declarations = records::count(&tx, COUNT_WORKLOAD_DECLARATIONS, [network.id])?;
         if attached + pending + declarations != 0 {
             return Err(StoreError::conflict(
                 "private network is still referenced by a retained instance, pending run, or workload",
             ));
         }
 
-        records::execute(&tx, RELEASE_NAME, [network.id])?;
-        let receipt = Receipt::Remove {
-            target: target.to_string(),
-            network: network.clone(),
-        };
-        receipts::insert(
+        records::update(
             &tx,
-            self.scope,
-            RequestKind::PrivateNetwork,
-            request,
-            &receipt,
+            RELEASE_NAME,
+            [network.id],
+            Resource::PrivateNetwork,
+            network.id,
         )?;
         tx.commit()?;
         Ok(network)

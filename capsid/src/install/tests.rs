@@ -267,7 +267,14 @@ fn test_a_sweep_keeps_named_releases_and_those_in_use() -> Result {
         fs::create_dir(releases.path().join(version))?;
     }
     let program = releases.path().join("2/sleep");
-    fs::copy(fs::canonicalize("/proc/self/exe")?, &program)?;
+    // A process of its own copies it: a child that another test starts meanwhile
+    // would inherit a descriptor of ours that writes the file, and nothing can
+    // run a file that is open for writing.
+    let copied = Command::new("cp")
+        .arg(fs::canonicalize("/proc/self/exe")?)
+        .arg(&program)
+        .status()?;
+    assert!(copied.success());
     // The test binary, started from release 2, waits to be killed.
     let mut running = Command::new(&program)
         .args(["--ignored", "--exact", WAITS])

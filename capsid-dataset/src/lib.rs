@@ -10,7 +10,6 @@ use capsid_model::{ProjectId, dataset::Mount};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
-pub use archive::read_tree;
 pub use cache::{limit, make_room, sweep};
 pub use disk::disk;
 pub use files::{

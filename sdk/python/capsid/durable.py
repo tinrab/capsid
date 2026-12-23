@@ -24,29 +24,33 @@ import functools
 import json
 import os
 import sys
-import urllib.parse
+import time
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from capsid import guest
-from capsid.errors import CapsidError, from_body
+from capsid.call import _client
+from capsid.constants import (
+    ALARM_DELIVERY_PATH,
+    DURABLE_FAILURE_HEADER,
+    DURABLE_KEY_VARIABLE,
+    DURABLE_METHOD_HEADER,
+)
+from capsid.errors import Busy, NotFound, from_body
+from capsid.guest import _milliseconds, _segment, in_sandbox
+from capsid.host import Cli
+from capsid.loop import Loop
+from capsid.options import Keeping, Options
 from capsid.remote import RemoteError
 
 if TYPE_CHECKING:
     from capsid.app import App
-    from capsid.host import Cli
-    from capsid.options import Keeping, Options
 
-# These match `capsid_model::durable` and `capsid_protocol::guest`.
-METHOD_HEADER = "x-capsid-durable-method"
-FAILURE_HEADER = "x-capsid-durable-failure"
-ALARM_PATH = "/__capsid/alarm"
 READY_PATH = "/__capsid/ready"
-KEY_VARIABLE = "CAPSID_DURABLE_KEY"
 # The port the class file names; a test may serve on another.
 PORT_VARIABLE = "CAPSID_DURABLE_PORT"
 PORT = 8000
-STORAGE_WAIT_SECONDS = 120
+STORAGE_TIMEOUT = 120
 
 
 def _blob(value):
@@ -103,9 +107,7 @@ class Storage:
         """The JSON value stored under `key`."""
         try:
             return guest._client(self._client).call("GET", _kv(key))
-        except CapsidError as error:
-            if error.status != 404:
-                raise
+        except NotFound:
             return default
 
     def put(self, key: str, value: Any) -> None:
@@ -127,7 +129,7 @@ class Storage:
 
 
 def _kv(key):
-    return "/storage/kv/" + urllib.parse.quote(key, safe="")
+    return "/storage/kv/" + _segment(key)
 
 
 class Alarm:
@@ -150,7 +152,7 @@ class Alarm:
         """Set it to `time`, a `datetime` or seconds since the Unix epoch."""
         if isinstance(time, datetime.datetime):
             time = time.timestamp()
-        body = {"time": max(0, round(time * 1000))}
+        body = {"time": max(0, _milliseconds(time))}
         guest._client(self._client).call("PUT", "/alarm", body=body)
 
     def delete(self) -> None:
@@ -180,7 +182,7 @@ class Durable:
     app does for its own classes.
     """
 
-    def __init__(self, cls: str, key: str, *, cli: "Cli | None" = None) -> None:
+    def __init__(self, cls: str, key: str, *, cli: Cli | None = None) -> None:
         self.cls = cls
         self.key = key
         self._cli = cli
@@ -194,27 +196,19 @@ class Durable:
         return Method(self, name)
 
     def _call(self, method, args):
-        from capsid.call import in_sandbox
-
         body = json.dumps(args).encode()
-        headers = {METHOD_HEADER: method, "content-type": "application/json"}
-        cls, key = (urllib.parse.quote(part, safe="") for part in (self.cls, self.key))
+        headers = {DURABLE_METHOD_HEADER: method, "content-type": "application/json"}
+        cls, key = _segment(self.cls), _segment(self.key)
+        path, query = f"/durable-classes/{cls}/durables/{key}/fetch", {"path": "/"}
         if self._cli is None and in_sandbox():
-            client = guest._client(None)
             path, query = f"/durables/{cls}/{key}/", None
-        else:
-            from capsid.host import Cli
-
-            client = (self._cli or Cli.default()).client()
-            path = f"/durable-classes/{cls}/durables/{key}/fetch"
-            query = {"path": "/"}
-        status, answered, data = client.request(
+        status, answered, data = _client(self._cli).request(
             "POST", path, query, headers=headers, raw=body
         )
         if status == 200:
             return json.loads(data or b"null")
         reply = _reply(data)
-        if answered.get(FAILURE_HEADER) or "failure" in reply or status != 500:
+        if answered.get(DURABLE_FAILURE_HEADER) or "failure" in reply or status != 500:
             raise from_body(data, status)
         raise RemoteError(
             reply.get("type", ""),
@@ -238,7 +232,7 @@ class DurableClass:
     __qualname__: str
 
     def __init__(
-        self, app: "App", cls: type, options: "Options", keeping: "Keeping"
+        self, app: "App", cls: type, options: Options, keeping: Keeping
     ) -> None:
         self.app = app
         self.function = cls
@@ -252,9 +246,7 @@ class DurableClass:
         return self.app._deployed(self)
 
     def get(self, key: str) -> Durable:
-        from capsid.call import in_sandbox
-
-        cli = None if in_sandbox() else self.app.cli
+        cli = None if self.app._in_sandbox else self.app.cli
         return Durable(self.deployed_name, key, cli=cli)
 
     def _spec(self, launch: Mapping[str, Any]) -> dict[str, Any]:
@@ -266,8 +258,8 @@ class DurableClass:
             "port": PORT,
             "storage_mib": keeping.storage_mib,
             "serial": True,
-            "idle_ms": round(keeping.idle * 1000),
-            "ready_timeout_ms": round(keeping.ready_timeout * 1000),
+            "idle_ms": _milliseconds(keeping.idle),
+            "ready_timeout_ms": _milliseconds(keeping.ready_timeout),
             "readiness": {"kind": "http", "port": PORT, "path": READY_PATH},
         }
         if keeping.shards is not None:
@@ -277,18 +269,12 @@ class DurableClass:
 
 def _wait_for_storage():
     """The guest agent loads the key's database from its replicas as the sandbox starts."""
-    import http.client
-    import time
-
-    deadline = time.monotonic() + STORAGE_WAIT_SECONDS
+    deadline = time.monotonic() + STORAGE_TIMEOUT
     while True:
         try:
             alarm.get()
             return
-        except CapsidError as error:
-            if error.status != 503 or time.monotonic() > deadline:
-                raise
-        except (OSError, http.client.HTTPException):
+        except (Busy, OSError):
             if time.monotonic() > deadline:
                 raise
         time.sleep(0.2)
@@ -302,17 +288,16 @@ def serve(cls: type) -> None:
 
     _wait_for_storage()
     made = cls.__new__(cls)
-    made.key = os.environ[KEY_VARIABLE]
+    made.key = os.environ[DURABLE_KEY_VARIABLE]
     made.storage = storage
     made.__init__()
     turn = threading.Lock()
+    loop = Loop()
 
     def run(method, args):
-        import asyncio
-
         value = getattr(made, method)(*args)
         if hasattr(value, "__await__"):
-            value = asyncio.run(value)
+            value = loop.submit(value).result()
         return value
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -340,8 +325,8 @@ def serve(cls: type) -> None:
         def do_POST(self):
             length = int(self.headers.get("content-length") or 0)
             body = self.rfile.read(length)
-            method = self.headers.get(METHOD_HEADER)
-            if self.path == ALARM_PATH and method is None:
+            method = self.headers.get(DURABLE_METHOD_HEADER)
+            if self.path == ALARM_DELIVERY_PATH and method is None:
                 method, args = "alarm", []
             elif method is not None:
                 args = json.loads(body or b"[]")

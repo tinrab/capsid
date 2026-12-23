@@ -9,38 +9,20 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{ControllerStore, access, projects::quota},
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
 
-const DIGEST: &str = "SELECT secret_sha256, record FROM api_tokens WHERE id = ?1";
+const DIGEST_BY_ID: &str = "SELECT secret_sha256, record FROM api_tokens WHERE id = ?1";
 
 // A cluster token has no project, so only a request across every project
 // sees it.
-impl Named for Token {
-    type Id = TokenId;
-
-    const RESOURCE: Resource = Resource::Token;
-
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM api_tokens
-        WHERE id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM api_tokens
-        WHERE name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Token {
+    id: TokenId,
+    resource: Token,
+    table: "api_tokens"
+});
 
 const LIST_TOKENS: &str = concat!(
     "
@@ -56,10 +38,10 @@ const INSERT_TOKEN: &str =
 
 const UPDATE_TOKEN: &str = "UPDATE api_tokens SET record = ?2 WHERE id = ?1";
 
-const DELETE_PROJECT: &str = "DELETE FROM api_tokens WHERE project = ?1";
+const DELETE_PROJECT_TOKENS: &str = "DELETE FROM api_tokens WHERE project = ?1";
 
 pub(crate) fn remove_project_tokens(connection: &Connection, project: ProjectId) -> Result<()> {
-    records::execute(connection, DELETE_PROJECT, [project])?;
+    records::execute(connection, DELETE_PROJECT_TOKENS, [project])?;
     Ok(())
 }
 
@@ -113,12 +95,18 @@ impl ControllerStore {
             ],
         )?;
         if let Some(relationship) = relationship {
-            access::insert(&tx, relationship, token.created_at)?;
+            access::put(&tx, relationship, token.created_at)?;
         }
 
-        receipts::insert(&tx, self.scope, RequestKind::Token, request, &token.id)?;
-        tx.commit()?;
-        Ok(())
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::Token,
+            request,
+            &token.id,
+            token.created_at,
+        )?;
+        tx.commit()
     }
 
     // The token whose secret has this digest, if it is still usable.
@@ -128,9 +116,10 @@ impl ControllerStore {
         secret_sha256: &str,
         now: UnixMillis,
     ) -> Result<Option<Token>> {
-        let row: Option<(String, String)> = records::row(&self.connection, DIGEST, [id], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?;
+        let row: Option<(String, String)> =
+            records::row(&self.connection, DIGEST_BY_ID, [id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
         let Some((digest, record)) = row else {
             return Ok(None);
         };

@@ -6,7 +6,7 @@ use std::{
 
 use capsid_core::{
     range,
-    units::{HOUR_MS, MINUTE_MS},
+    units::{GIB, HOUR_MS, KIB, MIB, MINUTE_MS, bytes_usize},
 };
 use libp2p::{Multiaddr, PeerId, StreamProtocol, multiaddr::Protocol};
 use serde::{Deserialize, Serialize};
@@ -43,9 +43,9 @@ const MAX_PEER_PROTOCOLS: usize = 16;
 
 const MAX_NAME_BYTES: usize = 64;
 
-const MAX_STREAM_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_STREAM_BYTES: u64 = 4 * GIB;
 
-const MAX_BYTES_PER_SECOND: u64 = 1024 * 1024 * 1024;
+const MAX_BYTES_PER_SECOND: u64 = GIB;
 
 const MAX_DURATION_MS: u64 = HOUR_MS;
 
@@ -94,16 +94,16 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             connections: 32,
-            streams: 32,
-            management_streams: 8,
-            management_reserved: 2,
-            commands: 32,
+            streams: 16,
+            management_streams: 24,
+            management_reserved: 8,
+            commands: 16,
             events: 64,
-            frame_bytes: 1024 * 1024,
-            stream_bytes: 256 * 1024 * 1024,
-            bulk_bytes_per_second: 8 * 1024 * 1024,
+            frame_bytes: bytes_usize(MIB),
+            stream_bytes: 256 * MIB,
+            bulk_bytes_per_second: 8 * MIB,
             operation_timeout_ms: OPERATION_TIMEOUT_MS,
-            gossip_bytes: 16 * 1024,
+            gossip_bytes: bytes_usize(16 * KIB),
             gossip_per_second: 8,
             validations: 8,
         }
@@ -126,7 +126,7 @@ impl Limits {
         )?;
         range::check("limits.commands", self.commands, 1..=256)?;
         range::check("limits.events", self.events, 1..=1024)?;
-        range::check("limits.frame_bytes", self.frame_bytes, 1..=1024 * 1024)?;
+        range::check("limits.frame_bytes", self.frame_bytes, 1..=bytes_usize(MIB))?;
         range::check(
             "limits.stream_bytes",
             self.stream_bytes,
@@ -142,7 +142,11 @@ impl Limits {
             self.operation_timeout_ms,
             MIN_DURATION_MS..=MAX_DURATION_MS,
         )?;
-        range::check("limits.gossip_bytes", self.gossip_bytes, 1..=64 * 1024)?;
+        range::check(
+            "limits.gossip_bytes",
+            self.gossip_bytes,
+            1..=bytes_usize(64 * KIB),
+        )?;
         range::check("limits.gossip_per_second", self.gossip_per_second, 1..=64)?;
         range::check("limits.validations", self.validations, 1..=32)?;
         Ok(())
@@ -174,8 +178,8 @@ impl Default for RelayLimits {
             reservation_lifetime_ms: RESERVATION_LIFETIME_MS,
             circuits: 16,
             circuit_lifetime_ms: CIRCUIT_LIFETIME_MS,
-            circuit_bytes: 512 * 1024 * 1024,
-            bytes_per_second: 64 * 1024 * 1024,
+            circuit_bytes: 512 * MIB,
+            bytes_per_second: 64 * MIB,
             idle_timeout_ms: IDLE_TIMEOUT_MS,
         }
     }
@@ -283,7 +287,9 @@ pub struct Config {
 
 pub(crate) struct Validated {
     pub config: Config,
+
     pub peers: BTreeMap<PeerId, Peer>,
+
     pub protocols: BTreeMap<String, StreamProtocol>,
 }
 
@@ -450,8 +456,9 @@ impl Config {
             .chain(management)
             .map(|(protocol, wire)| {
                 name(protocol)?;
-                let wire = StreamProtocol::try_from_owned(wire)
-                    .map_err(|_| Error::invalid("invalid peer protocol name"))?;
+                let wire = StreamProtocol::try_from_owned(wire).map_err(|error| {
+                    Error::invalid("invalid peer protocol name").with_source(error)
+                })?;
                 Ok((protocol.clone(), wire))
             })
             .collect()

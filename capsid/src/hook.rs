@@ -5,7 +5,9 @@ use capsid_core::millis;
 use capsid_error::{Error, Result};
 use capsid_model::{
     Name, Validate,
-    admission::{DEFAULT_TIMEOUT_MS, Failure, Hook, HookSpec, Mode, Operation, PutHook, Target},
+    admission::{
+        DEFAULT_TIMEOUT_MS, Failure, Hook, HookSpec, Mode, Operation, PutHookRequest, Target,
+    },
     api::route,
     time::UnixMillis,
 };
@@ -14,15 +16,15 @@ use clap::Subcommand;
 use crate::{
     cli::parse,
     conversion::to_u32,
-    output::{Output, Table},
+    output::{Output, Table, joined, or_dash, span},
 };
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
     #[command(
-        about = "Creates or changes an admission hook: a script or an HTTPS endpoint that sees each deploy, create, or run, and each function and pool deployed, in this project and the projects below it, and may refuse it or, with --mode mutate, change its spec"
+        about = "Create or change an admission hook: a script or an HTTPS endpoint that sees each deploy, create, or run, and each function and pool deployed, in this project and the projects below it, and may refuse it or, with --mode mutate, change its spec"
     )]
-    Set {
+    Put {
         name: Name,
 
         #[arg(
@@ -31,7 +33,7 @@ pub(crate) enum Command {
             required_unless_present = "url",
             help = "A script of this project, served by one of its script hosts"
         )]
-        script: Option<String>,
+        script: Option<Name>,
 
         #[arg(long, help = "An HTTPS endpoint that receives a POST for each request")]
         url: Option<String>,
@@ -44,7 +46,7 @@ pub(crate) enum Command {
         )]
         operations: Vec<Operation>,
 
-        #[arg(long, default_value_t = Mode::Validate)]
+        #[arg(long, default_value_t = Mode::Validate, help = "Whether the hook only refuses requests, or may also change them")]
         mode: Mode,
 
         #[arg(
@@ -58,16 +60,16 @@ pub(crate) enum Command {
         failure: Failure,
     },
 
+    #[command(about = "List the hooks")]
     Ls,
 
-    Rm {
-        name: Name,
-    },
+    #[command(about = "Remove a hook")]
+    Rm { name: Name },
 }
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
-        Command::Set {
+        Command::Put {
             name,
             script,
             url,
@@ -91,15 +93,17 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 failure,
             };
             spec.validate()?;
-            let hook: Hook = client.post(&route::hook(&name), &PutHook { spec }).await?;
-            output.describe(&hook)?;
+            let hook: Hook = client
+                .post(&route::hook(&name), &PutHookRequest { spec })
+                .await?;
+            output.line(&hook, &hook.name)?;
         }
         Command::Ls => {
             let hooks: Vec<Hook> = client.get(route::HOOKS).await?;
             let now = UnixMillis::now();
             let mut table = Table::listing(
                 client,
-                "NAME\tTARGET\tON\tMODE\tTIMEOUT MS\tFAILURE\tLAST FAILURE",
+                "NAME\tTARGET\tON\tMODE\tTIMEOUT\tFAILURE\tLAST FAILURE",
             )
             .await?;
             for hook in &hooks {
@@ -107,27 +111,23 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     Target::Script { script } => format!("script/{script}"),
                     Target::Url { url } => url.clone(),
                 };
-                let on: Vec<&str> = hook
+                let on = hook
                     .spec
                     .operations
                     .iter()
-                    .map(|operation| operation.as_str())
-                    .collect();
-                let last = hook.last_failure.as_ref().map_or_else(
-                    || "-".to_owned(),
-                    |failure| {
-                        let ago = now.duration_since(failure.at).as_secs();
-                        format!("{ago}s ago: {}", failure.reason)
-                    },
-                );
+                    .map(|operation| operation.as_str());
+                let last = or_dash(hook.last_failure.as_ref().map(|failure| {
+                    let ago = now.duration_since(failure.at).as_secs();
+                    format!("{ago}s ago: {}", failure.reason)
+                }));
                 table.project_row(
                     hook.project,
                     format_args!(
                         "{}\t{target}\t{}\t{}\t{}\t{}\t{last}",
                         hook.name,
-                        on.join(","),
+                        joined(on),
                         hook.spec.mode,
-                        hook.spec.timeout_ms,
+                        span(hook.spec.timeout_ms.into()),
                         hook.spec.failure,
                     ),
                 );
@@ -137,7 +137,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Rm { name } => {
             let hook: Hook = client.post_empty(&route::hook_remove(&name)).await?;
-            output.describe(&hook)?;
+            output.line(&hook, &hook.name)?;
         }
     }
     Ok(ExitCode::SUCCESS)

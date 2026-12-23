@@ -12,7 +12,9 @@ use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {
         context: &'a Context<'a>,
+
         in_trait_impl: bool,
+
         findings: Vec<Diagnostic>,
     }
 
@@ -20,6 +22,7 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
         fn contract(&mut self, ty: &Type, allow_boxed: bool) {
             struct Errors<'a, 'ctx> {
                 check: &'a mut Check<'ctx>,
+
                 allow_boxed: bool,
             }
 

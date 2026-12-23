@@ -8,16 +8,25 @@ use serde::Deserialize;
 // The table and set names that `rules/node.nft` and `rules/protection.nft`
 // declare; ownership checks and slot selection look them up by these names.
 pub(crate) const TABLE_PREFIX: &str = "capsid_";
+
 pub(crate) const LEASE_SET: &str = "lease4";
+
 pub(crate) const PROTECTED_SET: &str = "protected4";
 
 const EGRESS: &str = include_str!("../rules/egress.nft");
+
 const EGRESS_PROTECTED: &str = include_str!("../rules/egress-protected.nft");
+
 const EGRESS_PROXY: &str = include_str!("../rules/egress-proxy.nft");
+
 const EGRESS_SERVICES: &str = include_str!("../rules/egress-services.nft");
+
 const PRIVATE: &str = include_str!("../rules/private.nft");
+
 const PRIVATE_PROXY: &str = include_str!("../rules/private-proxy.nft");
+
 const NODE: &str = include_str!("../rules/node.nft");
+
 const PROTECTION: &str = include_str!("../rules/protection.nft");
 
 static BUDGET: LazyLock<serde_json::Result<Budget>> =
@@ -27,22 +36,31 @@ static BUDGET: LazyLock<serde_json::Result<Budget>> =
 #[serde(deny_unknown_fields)]
 pub struct Budget {
     pub max_connections: u32,
+
     pub new_connections_per_second: u32,
+
     pub new_connection_burst: u32,
+
     pub packets_per_mib: u32,
+
     pub packet_burst_per_mib: u32,
+
     pub byte_burst_per_mib: u32,
+
     pub dns_tcp_workers: u32,
+
     pub dns_address_space_mib: u32,
+
     pub dns_descriptors: u32,
+
     pub kernel_memory_mib: u32,
 }
 
 impl Budget {
     pub fn load() -> Result<&'static Self> {
-        BUDGET
-            .as_ref()
-            .map_err(|_| Error::internal("embedded network limits are invalid"))
+        BUDGET.as_ref().map_err(|error| {
+            Error::internal("embedded network limits are invalid").with_source(error)
+        })
     }
 
     fn render(&self, template: &str, mib_per_second: u32) -> String {
@@ -92,10 +110,15 @@ fn elements(addresses: &BTreeSet<Ipv4Addr>) -> String {
 
 pub(crate) struct Node<'a> {
     pub table: &'a str,
+
     pub owner: &'a str,
+
     pub interface: &'a str,
+
     pub uplink: &'a str,
+
     pub peer: Ipv4Addr,
+
     pub protected: &'a BTreeSet<Ipv4Addr>,
 }
 
@@ -119,9 +142,13 @@ impl Node<'_> {
 
 pub(crate) struct Instance<'a> {
     pub public: bool,
+
     pub proxy: bool,
+
     pub services: bool,
+
     pub protected: &'a BTreeSet<Ipv4Addr>,
+
     pub mib_per_second: u32,
 }
 

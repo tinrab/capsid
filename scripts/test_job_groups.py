@@ -1,23 +1,26 @@
 #!/usr/bin/env python3
 """Qualify durable job groups through two outbound-only workers and real KVM."""
 
-import argparse
 import json
 import os
 import subprocess
 import time
 import tomllib
-import traceback
 import uuid
 from types import SimpleNamespace
 
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
-from acceptance_network import namespaced, stop
-from acceptance_process import process, resources, terminate_owned, wait_until
-from acceptance_suite import REPO, suite
+from acceptance_network import reenter_namespace
+from acceptance_process import (
+    process,
+    resources,
+    stop,
+    terminate_owned,
+    wait_until,
+)
+from acceptance_suite import Blocked, suite
 from cli_session import CliSession
-from guest_images import digest
 from job_group_cases import (
     move_off_lost_worker,
     receipt_limits,
@@ -29,13 +32,12 @@ from job_group_cases import (
 from job_group_observer import GroupObserver
 from node_observer import NodeObserver
 from outbound_network import OutboundNetwork
-from source_identity import source_identity
 
 
 def cleanup_fixture(session, instances, processes, observers):
     """Finish owned work before its network disappears, including assertion failures."""
     errors = []
-    if session and session.daemon and session.daemon.poll() is None:
+    if session and session.running:
         for name in instances:
             try:
                 session.command("stop", name)
@@ -76,11 +78,8 @@ class Lab:
         self.report = report
         self.output = report.directory
         self.root = report.root
-        os.environ["CAPSID_CONFIG_DIR"] = str(self.root / "client")
-        state = self.root / "c"
-        state.mkdir(mode=0o700)
         self.session = CliSession(
-            args.capsid, state, self.output, args.assets, worker=False
+            args.capsid, report.state(), self.output, args.assets, worker=False
         )
         self.workers = [
             SimpleNamespace(root=self.root / f"w{i}", daemon=None) for i in range(2)
@@ -94,23 +93,12 @@ class Lab:
         self.groups = []
         self.closed = False
         report.defer(self.cleanup)
-        report.update(
-            scope="two outbound-only worker namespaces on one Linux kernel; real KVM; confined",
-            source_sha256=source_identity(),
-            observer_sha256=digest(REPO / "scripts/job_group_observer.py"),
-            topology_sha256=digest(REPO / "scripts/outbound_network.py"),
-            guest_assets=json.loads(args.assets.read_bytes()),
-            oci_manifest=json.loads((args.layout / "index.json").read_bytes())[
-                "manifests"
-            ][0]["digest"],
-        )
-        self.save()
 
     def save(self):
         self.report.save()
 
-    def check(self, name):
-        self.report.check(name, save=True)
+    def check(self, name, condition=True):
+        self.report.check(name, condition, save=True)
 
     def wait(self, predicate, timeout=90, observe=True):
         def observed():
@@ -126,7 +114,8 @@ class Lab:
     def start_worker(self, index):
         owner = self.workers[index]
         cpus = sorted(os.sched_getaffinity(0))[:2]
-        assert len(cpus) == 2, "fixture requires two available CPUs"
+        if len(cpus) < 2:
+            raise Blocked("the suite needs two CPUs")
         with (self.output / f"worker-{index}-{len(self.children)}.log").open(
             "wb"
         ) as log:
@@ -173,14 +162,9 @@ class Lab:
             assert not worker.run("ss", "-H", "-ltn").strip(), (
                 "worker opened a TCP listener"
             )
-        self.report["topology"] = self.network.evidence()
         self.monitor = GroupObserver(self.session.root, self.workers)
-        self.session.command(
-            "image", "import", self.args.layout, "--name", "group-input", timeout=300
-        )
-        self.check(
-            "enrolled_outbound_workers_have_no_tcp_listener_and_support_group_execution"
-        )
+        self.session.import_image(self.args.layout, "group-input")
+        self.check("workers that only dial out enroll and open no TCP listener")
         rejected = self.session.send(
             "/v1/job-groups",
             {
@@ -195,9 +179,9 @@ class Lab:
             assert json.loads(body)["failure"] == "invalid_input", body
         finally:
             rejected.close()
-        assert self.session.json("job-group", "ls") == []
         self.check(
-            "invalid_group_concurrency_is_rejected_at_the_api_before_creating_a_group"
+            "the API rejects an invalid concurrency and creates no group",
+            self.session.json("job-group", "ls") == [],
         )
 
     def online(self):
@@ -283,7 +267,7 @@ class Lab:
             if len(active) != count:
                 return None
             for member in active:
-                instance = self.session.json("inspect", member["instance"])
+                instance = self.session.inspect(member["instance"])
                 if (
                     instance["observed"]["kind"] != "running"
                     or member["attempt"] not in self.monitor.seen
@@ -301,12 +285,12 @@ class Lab:
         self.closed = True
         errors = []
         instances = []
-        if self.session.daemon and self.session.daemon.poll() is not None:
+        if self.session.daemon and not self.session.running:
             try:
                 self.session.start()
             except Exception as error:
                 errors.append(f"restarting controller for cleanup: {error}")
-        if self.session.daemon and self.session.daemon.poll() is None:
+        if self.session.running:
             for group in self.groups:
                 try:
                     current = self.inspect(group)
@@ -397,13 +381,9 @@ def qualify_batch(lab):
     assert (
         len({member["worker"] for member in held["members"] if member["admitted"]}) == 2
     )
-    lab.check(
-        "forty_durable_jobs_queue_behind_four_application_slots_across_two_workers"
-    )
-    if lab.args.inject_failure:
-        raise InjectedFailure(
-            "injected driver failure with four live and 36 queued jobs"
-        )
+    lab.check("forty jobs queue behind four slots on two workers")
+    if lab.args.injected:
+        raise InjectedFailure
     assert (
         lab.session.execute(
             "--json", "job-group", "wait", group, "--timeout", "1s", expected=124
@@ -444,12 +424,10 @@ def qualify_batch(lab):
         request=replay["request"],
         timeout_ms=replay["timeout_ms"],
     )
-    assert (
-        repeated["workload"]["id"] == replay["workload"]
-        and repeated["job_submission"]["id"] == replay["run"]
-    )
     lab.check(
-        "controller_restart_preserves_queue_slots_attempts_and_original_submission_receipts"
+        "a restarted controller keeps the queue, the slots, the attempts, and the receipts",
+        repeated["workload"]["id"] == replay["workload"]
+        and repeated["job_submission"]["id"] == replay["run"],
     )
     for member in resumed["members"]:
         if member["admitted"]:
@@ -520,7 +498,7 @@ def qualify_batch(lab):
             }
         )
     lab.check(
-        "all_forty_jobs_finish_once_with_expected_outputs_while_actual_vmm_count_never_exceeds_four"
+        "all forty jobs finish once with their own output, with at most four VMMs at a time"
     )
     for index in (0, 39):
         target = lab.output / f"result-{index}"
@@ -528,112 +506,50 @@ def qualify_batch(lab):
             "cp", f"{result['members'][index]['instance']}:/tmp/result", target
         )
         assert target.read_text() == f"result-{index}\n"
-    lab.check(
-        "completed_group_members_retain_private_files_without_holding_execution_slots"
-    )
+    lab.check("finished jobs keep their files and hold no slot")
 
 
-class InjectedFailure(RuntimeError):
-    pass
+class InjectedFailure(Exception):
+    """The failure of a run of `--injected`, with four VMs running."""
 
 
-def lab(args):
-    # The suite frame ends the process with the suite's exit code.
-    with suite(args, "capsid-jg-") as report:
-        fixture = Lab(args, report)
-        try:
-            fixture.start()
-            cases = {
-                "core": qualify_batch,
-                "recovery": recovery_and_cancel,
-                "retries": retries_and_timeouts,
-                "batches": repeated_batches,
-                "unknown": restore_unknown,
-                "moved": move_off_lost_worker,
-                "receipts": receipt_limits,
-            }
-            report["selected_case"] = args.case
-            report["skipped_cases"] = (
-                []
-                if args.case == "all"
-                else [name for name in cases if name != args.case]
-            )
-            for name, case in cases.items():
-                if args.case in {"all", name}:
-                    case(fixture)
-            assert source_identity() == report["source_sha256"], (
-                "source changed during qualification"
-            )
-        # With --inject-failure the driver stops with four VMs running; cleanup must
-        # still stop every one of them without forcing processes.
-        except InjectedFailure:
-            report["error"] = traceback.format_exc()
-            fixture.cleanup()
-            observations = report["observations"]
-            assert observations["error"] is None, observations["error"]
-            assert max(observations["peak_application_vms"].values()) == 4
-            fixture.check(
-                "an_injected_driver_failure_with_four_live_vms_cleans_up_without_force"
-            )
-        report.succeed()
+def injected(lab):
+    """A run that fails halfway still stops its VMs, without forcing any."""
+    try:
+        qualify_batch(lab)
+    except InjectedFailure:
+        lab.cleanup()
+    observations = lab.report["observations"]
+    assert observations["error"] is None, observations["error"]
+    assert max(observations["peak_application_vms"].values()) == 4
+    lab.check("a run that fails with four live VMs cleans up without force")
+
+
+CASES = (
+    qualify_batch,
+    recovery_and_cancel,
+    retries_and_timeouts,
+    repeated_batches,
+    restore_unknown,
+    move_off_lost_worker,
+    receipt_limits,
+)
 
 
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
-        "--case",
-        choices=(
-            "all",
-            "core",
-            "recovery",
-            "retries",
-            "batches",
-            "unknown",
-            "moved",
-            "receipts",
-        ),
-        default="all",
-    )
-    parser.add_argument(
-        "--inject-failure",
-        action="store_true",
-        help="Fail with four real VMs running to qualify cleanup; requires core or all",
+        "--injected", action="store_true", help="fail halfway through the first case"
     )
     args = parser.parse_args()
-    if not hasattr(os, "pidfd_open"):
-        parser.error(
-            "this driver requires Python with os.pidfd_open; use the host Python inside nix develop"
-        )
-    if args.inject_failure and args.case not in {"all", "core"}:
-        parser.error("--inject-failure requires --case core or all")
-    for name in ("capsid", "assets", "layout"):
-        setattr(args, name, getattr(args, name).resolve(strict=True))
-    args.report_dir = args.report_dir.resolve()
-    if args.inside:
-        return lab(args)
-    original = os.readlink("/proc/self/ns/net")
-    argv, env = namespaced(
-        __file__,
-        [
-            "--inside",
-            "--capsid",
-            str(args.capsid),
-            "--assets",
-            str(args.assets),
-            "--layout",
-            str(args.layout),
-            "--report-dir",
-            str(args.report_dir),
-            "--case",
-            args.case,
-            *(["--inject-failure"] if args.inject_failure else []),
-        ],
-    )
-    result = subprocess.run(argv, env=env, check=False)
-    assert os.readlink("/proc/self/ns/net") == original
-    return result.returncode
+    reenter_namespace()
+    with suite(args, injected=args.injected) as report:
+        fixture = Lab(args, report)
+        fixture.start()
+        for case in (injected,) if args.injected else CASES:
+            case(fixture)
+        report.succeed()
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

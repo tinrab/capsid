@@ -1,355 +1,133 @@
-"""Interrupt role authority while a real service owns a dispatched broker call."""
+"""Interrupt the controller, the worker, and the path between them during a broker
+request, and check that the service's sandbox outlives it with its grant."""
 
-import json
 import subprocess
 import time
 
 from proxy_fixture import wait_for
 
+# A command in a sandbox may hang while its node reconnects, and is safe to repeat.
+RETRIED = (OSError, subprocess.TimeoutExpired)
 
-def run(
-    session,
-    root,
-    report,
-    instance,
-    execution_state,
-    worker_role,
-    restart_worker,
-    peer_path=None,
-):
-    grant_path = execution_state / "attempts" / instance["attempt"] / "network.json"
-    status_path = grant_path.with_name("status.json")
-    original_lease = json.loads(grant_path.read_text())
-    original_status = json.loads(status_path.read_text())
-    checks, observations = [], []
 
-    def command(*args):
-        return session.json(*args)
+def run(lab):
+    def crash_controller(while_down):
+        lab.session.crash_daemon()
+        while_down()
+        lab.session.start()
 
-    def inspect():
-        return command("egress", "status", instance["id"])
+    if lab.peer_path is not None:
+        partition(lab)
+    interrupt(lab, "controller", crash_controller)
+    if lab.worker is not None:
+        interrupt(lab, "worker", lab.restart_worker)
 
-    def broker_count():
-        return json.loads((root / "broker-observed.json").read_text())["requests"]
 
-    def exec_guest(*args):
-        return subprocess.run(
-            [
-                session.capsid,
-                "--socket",
-                session.socket_path,
-                "exec",
-                instance["id"],
-                "--",
-                *args,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            env=session.environment,
-        )
+def recovered(lab, before, operation, processes):
+    """Check what an interruption that has ended left of the request it cut, and that
+    the same sandbox can do new work."""
+    session, instance = lab.session, lab.service
+    grant = before["grant"]
+    count = lab.upstream.requests()
 
-    def closed(operation):
-        value = inspect()
-        retained = command(
-            "egress", "operations", value["grant"]["id"], "--state", "uncertain"
-        )
-        return (
-            value
-            if not value["open_operations"]
-            and any(item["id"] == operation for item in retained["operations"])
-            else None
-        )
+    def settled():
+        value = lab.details(instance)
+        closed = lab.uncertain(grant["id"], operation)
+        return closed if closed and not value["open_operations"] else None
 
-    if peer_path is not None:
-        print(
-            "RECOVERY: partitioning the selected peer path beyond grant expiry",
-            flush=True,
-        )
-        for name in ("broker-stall-open", "broker-stall-closed"):
-            (root / name).unlink(missing_ok=True)
-        count = broker_count()
-        session.wait(
-            lambda: (
-                value
-                if (value := inspect())["grant"]["deadline_ms"] / 1000 - time.time()
-                > 15
-                else None
-            ),
-            timeout=20,
-        )
-        session.command(
-            "exec",
-            instance["id"],
-            "--",
-            "/bin/sh",
-            "-c",
-            "rm -f /state/partition-stop /state/outage-probes /state/stall-status; "
-            "touch /state/partition-probe; echo request > /state/stall-request",
-        )
-        wait_for(lambda: (root / "broker-stall-open").exists(), timeout=8)
-        before = inspect()
-        assert len(before["open_operations"]) == 1
-        operation = before["open_operations"][0]
-        assert operation["state"]["kind"] == "dispatched"
-        assert broker_count() == count + 1
-        assert before["grant"]["deadline_ms"] / 1000 - time.time() > 10
-        path_before = peer_path.observe()
-        peer_path.partition()
-        try:
-            wait_for(lambda: (root / "broker-stall-closed").exists(), timeout=8)
-            expired_at = before["grant"]["deadline_ms"] / 1000
-            # The controller's Unix API remains reachable while all selected
-            # peer TCP traffic is dropped. It cannot contact the worker.
-            wait_for(lambda: time.time() >= expired_at + 5, timeout=70)
-            offline = inspect()
-            assert time.time() * 1000 > offline["grant"]["deadline_ms"]
-            assert (
-                offline["grant"]["usage"]["requests"]
-                == before["grant"]["usage"]["requests"]
-            )
-            assert (
-                offline["grant"]["usage"]["bytes"] >= before["grant"]["usage"]["bytes"]
-            )
-            assert broker_count() == count + 1
-            status = json.loads(status_path.read_text())
-            assert status["runtime"] == original_status["runtime"]
-            healed_at = time.time()
-            (report / "partition-before-heal.json").write_text(
-                json.dumps(
-                    {
-                        "before": before,
-                        "offline": offline,
-                        "status": status,
-                        "original_status": original_status,
-                        "path": path_before,
-                        "healed_at": healed_at,
-                    },
-                    indent=2,
-                )
-                + "\n"
-            )
-        finally:
-            peer_path.heal()
+    closed = session.wait(settled, timeout=20)
+    assert closed["expires_at"] == operation["expires_at"], closed
+    after = lab.details(instance)["grant"]
+    assert after["id"] == grant["id"] and after["policy"] == grant["policy"], after
+    assert after["usage"]["requests"] >= grant["usage"]["requests"], after
+    assert after["usage"]["bytes"] >= grant["usage"]["bytes"], after
+    # The gateway asks for authority again after at most thirty seconds.
+    session.wait(lambda: lab.reaches_page(instance), timeout=45, ignored=RETRIED)
+    lab.post(instance)
+    assert lab.upstream.requests() == count + 1
+    current = session.inspect(instance["id"])
+    assert current["attempt"] == instance["attempt"], current
+    assert lab.processes(instance) == processes
+    return after
 
-        stop_observations = []
 
-        def stop_probes():
-            try:
-                result = exec_guest("/bin/busybox", "touch", "/state/partition-stop")
-                if result.returncode == 0:
-                    return True
-                error = result.stderr[-2048:]
-            except subprocess.TimeoutExpired:
-                # This fixture mutation is idempotent; the CLI observer's
-                # timeout does not establish failure of the guest command.
-                error = "CLI observer timed out"
-            if not stop_observations or stop_observations[-1]["error"] != error:
-                stop_observations.append({"at": time.time(), "error": error})
-                (report / "partition-observers.json").write_text(
-                    json.dumps(stop_observations, indent=2) + "\n"
-                )
-                print(f"RECOVERY: guest observer: {error.strip()}", flush=True)
-            time.sleep(1)
-            return False
+def interrupt(lab, role, down):
+    session, upstream = lab.session, lab.upstream
+    processes = lab.processes(lab.service)
+    lab.shell(lab.service, "rm -f /state/stall-status")
+    before, operation = lab.open_stall()
+    count = upstream.requests()
 
-        session.wait(stop_probes, timeout=60)
-        probe_bytes = session.command(
-            "exec", instance["id"], "--", "/bin/cat", "/state/outage-probes"
-        )
-        probes = [tuple(map(int, row.split())) for row in probe_bytes.splitlines()]
-        expired_probes = [
-            (at, code) for at, code in probes if expired_at < at < healed_at - 1
-        ]
-        assert expired_probes and all(code != 0 for _, code in expired_probes), probes
-        after = session.wait(lambda: closed(operation["id"]), timeout=20)
-        retained = command(
-            "egress", "operations", after["grant"]["id"], "--state", "uncertain"
-        )["operations"]
-        prior = next(value for value in retained if value["id"] == operation["id"])
-        assert prior["deadline_ms"] == operation["deadline_ms"]
-        assert after["grant"]["id"] == before["grant"]["id"]
-        assert (
-            after["grant"]["usage"]["requests"] >= before["grant"]["usage"]["requests"]
-        )
-        assert after["grant"]["usage"]["bytes"] >= before["grant"]["usage"]["bytes"]
-        session.wait(
-            lambda: (
-                exec_guest(
-                    "/bin/busybox",
-                    "wget",
-                    "-T",
-                    "3",
-                    "-Y",
-                    "on",
-                    "-O",
-                    "/state/recovered-page",
-                    "http://page.fixture.test/",
-                ).returncode
-                == 0
-            ),
-            timeout=45,
-        )
-        session.command(
-            "exec",
-            instance["id"],
-            "--",
-            "/bin/sh",
-            "-c",
-            '/bin/busybox wget -Y off -O /state/recovered-stream --post-data=fixture "$CAPSID_BROKER_URL/api/v1/stream"',
-        )
-        assert broker_count() == count + 2
-        current_lease = json.loads(grant_path.read_text())
-        current_status = json.loads(status_path.read_text())
-        assert current_status["runtime"] == original_status["runtime"]
-        for key in ("supervisor", "proxy", "dns", "gateway"):
-            assert current_lease.get(key) == original_lease.get(key)
-        observations.append(
-            {
-                "role": "peer_partition",
-                "path": path_before,
-                "before": before,
-                "offline": offline,
-                "after_cleanup": after,
-                "expired_probes": expired_probes,
-                "healed_at": healed_at,
-                "retained_operation": prior,
-                "broker_requests_after_new_work": broker_count(),
-            }
-        )
-        checks.append(
-            "peer_partition_beyond_expiry_denies_traffic_preserves_credit_deadlines_and_uncertainty_without_replacement"
-        )
-        (report / "recovery.json").write_text(json.dumps(observations, indent=2) + "\n")
-        print(
-            "RECOVERY: selected peer path recovered after authorization expiry",
-            flush=True,
-        )
+    def while_down():
+        # The upstream gives up after twenty seconds, so an earlier end is the
+        # gateway's, which can't renew its authority.
+        wait_for(upstream.stall_closed, timeout=8)
+        assert upstream.requests() == count
 
-    for role in ["controller", "worker"] if worker_role else ["controller"]:
-        print(f"RECOVERY: interrupting {role} with an active broker call", flush=True)
-        for name in ("broker-stall-open", "broker-stall-closed"):
-            (root / name).unlink(missing_ok=True)
-        count = broker_count()
-        session.command(
-            "exec",
-            instance["id"],
-            "--",
-            "/bin/sh",
-            "-c",
-            "rm -f /state/stall-status; echo request > /state/stall-request",
-        )
-        wait_for(lambda: (root / "broker-stall-open").exists(), timeout=8)
-        before = inspect()
-        assert len(before["open_operations"]) == 1
-        operation = before["open_operations"][0]
-        assert operation["state"]["kind"] == "dispatched"
-        assert operation["target"]["route"] == "live"
-        assert broker_count() == count + 1
+    down(while_down)
 
-        def offline():
-            # The upstream's own stall deadline is twenty seconds. Earlier EOF
-            # establishes that Capsid collected the stream while authority was absent.
-            wait_for(lambda: (root / "broker-stall-closed").exists(), timeout=8)
-            assert broker_count() == count + 1
+    def outcome():
+        result = lab.attempt_shell(lab.service, "cat /state/stall-status")
+        return result.stdout.strip() if result.returncode == 0 else None
 
-        if role == "controller":
-            session.crash_daemon()
-            offline()
-            session.start()
-        else:
-            old = next(
-                item
-                for item in command("cluster", "nodes")
-                if item["id"] == instance["worker"]
-            )
-            worker_role.daemon = restart_worker(offline)
+    assert session.wait(outcome, timeout=30, ignored=RETRIED) != "0"
+    after = recovered(lab, before, operation, processes)
+    lab.report.check(
+        f"a restart of the {role} ends the open request and repeats none, and the sandbox runs on under its grant",
+        after["usage"]["requests"] == before["grant"]["usage"]["requests"],
+    )
 
-            def fresh():
-                if worker_role.daemon.poll() is not None:
-                    raise RuntimeError("restarted worker exited; inspect worker.log")
-                return any(
-                    item["id"] == instance["worker"]
-                    and item["availability"] == "online"
-                    and item["agent"] != old["agent"]
-                    for item in command("cluster", "nodes")
-                )
 
-            session.wait(fresh, timeout=30)
+def partition(lab):
+    """Cut the controller off from the worker until the grant has expired."""
+    session, upstream = lab.session, lab.upstream
+    instance, processes = lab.service, lab.processes(lab.service)
 
-        after = session.wait(lambda: closed(operation["id"]), timeout=15)
-        assert after["grant"]["id"] == before["grant"]["id"]
-        assert after["grant"]["policy"] == before["grant"]["policy"]
-        assert (
-            after["grant"]["usage"]["requests"] == before["grant"]["usage"]["requests"]
-        )
-        assert after["grant"]["usage"]["bytes"] >= before["grant"]["usage"]["bytes"]
-        assert after["grant"]["usage"]["active"] == 0
+    def remaining():
+        return lab.details(instance)["grant"]["expires_at"] / 1000 - time.time()
 
-        def read_stall_status():
-            try:
-                result = exec_guest("/bin/cat", "/state/stall-status")
-                return result.stdout.strip() if result.returncode == 0 else None
-            except subprocess.TimeoutExpired:
-                return None
-
-        assert session.wait(read_stall_status, timeout=30) != "0"
-
-        # Retrying this read is safe. Authorization polling backs off to at most
-        # thirty seconds; each authority RPC has its own three-second deadline.
-        session.wait(
-            lambda: (
-                exec_guest(
-                    "/bin/busybox",
-                    "wget",
-                    "-T",
-                    "3",
-                    "-Y",
-                    "on",
-                    "-O",
-                    "/state/recovered-page",
-                    "http://page.fixture.test/",
-                ).returncode
-                == 0
-            ),
-            timeout=45,
-        )
-        session.command(
-            "exec",
-            instance["id"],
-            "--",
-            "/bin/sh",
-            "-c",
-            '/bin/busybox wget -Y off -O /state/recovered-stream --post-data=fixture "$CAPSID_BROKER_URL/api/v1/stream"',
-        )
-        assert broker_count() == count + 2
-        value = session.inspect(instance["id"])
-        assert (
-            value["attempt"] == instance["attempt"]
-            and value["observed"]["kind"] == "running"
-        )
-        current_lease = json.loads(grant_path.read_text())
-        current_status = json.loads(status_path.read_text())
-        for key in ("supervisor", "proxy", "dns", "gateway"):
-            assert current_lease.get(key) == original_lease.get(key), (role, key)
-        assert current_status["runtime"] == original_status["runtime"]
-        assert current_status["supervisor"] == original_status["supervisor"]
-        observations.append(
-            {
-                "role": role,
-                "before": before,
-                "after_cleanup": after,
-                "broker_requests_after_new_work": broker_count(),
-            }
-        )
-        checks.append(
-            f"{role}_restart_preserves_vm_grant_charges_uncertainty_and_no_broker_replay"
-        )
-        (report / "recovery.json").write_text(json.dumps(observations, indent=2) + "\n")
-        print(
-            f"RECOVERY: {role} recovered the same service and new credentialed work",
-            flush=True,
-        )
-
-    (report / "recovery.json").write_text(json.dumps(observations, indent=2) + "\n")
-    return checks
+    session.wait(lambda: remaining() > 15, timeout=20)
+    lab.shell(
+        instance,
+        "rm -f /state/partition-stop /state/outage-probes /state/stall-status; "
+        "touch /state/partition-probe",
+    )
+    before, operation = lab.open_stall()
+    count = upstream.requests()
+    grant = before["grant"]
+    expired_at = grant["expires_at"] / 1000
+    assert expired_at - time.time() > 10
+    lab.peer_path.partition()
+    try:
+        session.wait(upstream.stall_closed, timeout=8)
+        session.wait(lambda: time.time() >= expired_at + 5, timeout=70)
+        # The API answers through the partition, which cuts only the worker off.
+        offline = lab.details(instance)["grant"]
+        assert time.time() * 1000 > offline["expires_at"], offline
+        assert offline["usage"]["requests"] == grant["usage"]["requests"], offline
+        assert offline["usage"]["bytes"] >= grant["usage"]["bytes"], offline
+        assert upstream.requests() == count
+        assert lab.processes(instance) == processes
+        healed_at = time.time()
+    finally:
+        lab.peer_path.heal()
+    session.wait(
+        lambda: (
+            lab.attempt_shell(instance, "touch /state/partition-stop").returncode == 0
+        ),
+        timeout=60,
+        ignored=RETRIED,
+    )
+    probes = [
+        tuple(map(int, row.split()))
+        for row in lab.shell(instance, "cat /state/outage-probes").splitlines()
+    ]
+    expired = [code for at, code in probes if expired_at < at < healed_at - 1]
+    lab.report.check(
+        "a sandbox reaches nothing while its worker is cut off after its grant expired",
+        expired and 0 not in expired,
+    )
+    recovered(lab, before, operation, processes)
+    lab.report.check(
+        "once the path heals, the same sandbox works on under the same grant"
+    )

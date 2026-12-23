@@ -19,6 +19,7 @@ pub enum DigestAlgorithm<'a> {
 #[serde(try_from = "String", into = "String")]
 pub struct Digest {
     value: Box<str>,
+
     separator: usize,
 }
 
@@ -128,9 +129,7 @@ impl TryFrom<u64> for DescriptorSize {
 
     fn try_from(value: u64) -> Result<Self, Self::Error> {
         if value > i64::MAX.unsigned_abs() {
-            return Err(ValidationError::out_of_range(
-                "descriptor size exceeds int64",
-            ));
+            return Err(ValidationError::invalid("descriptor size exceeds int64"));
         }
         Ok(Self(value))
     }

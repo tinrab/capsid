@@ -18,7 +18,7 @@ use crate::conversion::to_u8;
 
 // The agent formats a new volume before it mounts it, which takes as long as
 // the host's formatting of any other disk.
-const MOUNT_TIMEOUT: Duration = Duration::from_secs(180);
+const MOUNT_TIMEOUT: Duration = Duration::from_mins(3);
 
 // Bundles arrive before launch, so the application starts with its code.
 pub(crate) fn stage_bundles(
@@ -40,11 +40,8 @@ pub(crate) fn stage_bundles(
         GuestResult::State {
             state: GuestState::Ready,
         } => {}
-        GuestResult::Error { category, message } => return Err(Error::failure(category, message)),
         _ => {
-            return Err(Error::internal(
-                "unexpected guest file staging acknowledgement",
-            ));
+            return Err(Error::unexpected_reply("the guest agent"));
         }
     }
 
@@ -79,10 +76,7 @@ pub(crate) fn configure_volumes(
         GuestResult::State {
             state: GuestState::Ready,
         } => Ok(()),
-        GuestResult::Error { category, message } => Err(Error::failure(category, message)),
-        _ => Err(Error::internal(
-            "unexpected guest volume mount acknowledgement",
-        )),
+        _ => Err(Error::unexpected_reply("the guest agent")),
     }
 }
 

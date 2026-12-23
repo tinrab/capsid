@@ -3,47 +3,43 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_cluster_protocol::EXECUTION_BODY_LIMIT;
-use capsid_core::IgnoreNotFound as _;
-use capsid_durable_storage::Shards;
+use capsid_cluster_protocol::MAX_EXECUTION_BODY_BYTES;
+use capsid_core::{IgnoreNotFound as _, len_u64, throttle::Every};
+use capsid_durable_storage::Keys;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::StateRoot;
-use capsid_ledger_storage::Ledgers;
-use capsid_membership::MemberLink;
 use capsid_model::{
     AttemptId, Instance, ObservedState,
     cluster::WorkerSession,
+    durable::{Activity, KeyAlarm},
     execution::Observation,
     load::{Calls, Wakes},
     time::UnixMillis,
 };
 use capsid_protocol::{ContentDigest, reason};
-use capsid_worker::Sleepers;
 use capsid_worker_journal::WorkerJournal;
 use tokio::time;
 
 use crate::{
-    delivery::{Loop, RETRY_INTERVAL, Routed, Status, usage::UsageSampler},
-    dispatch::{Reported, WorkerReport},
-    edge::Shares,
-    enrolled::Signals,
+    delivery::{Handles, Loop, RETRY_INTERVAL, Status, usage::UsageSampler},
+    dispatch::{Changes, Reported, WorkerReport},
     polling::SessionWork,
-    private_calls::CallCounter,
     private_services::RouteTable,
 };
 
 const MAX_OBSERVATIONS: usize = 64;
 
 // Leaves room in a request for the volumes beside the observations.
-const MAX_OBSERVATION_BYTES: usize = EXECUTION_BODY_LIMIT / 2;
+const MAX_OBSERVATION_BYTES: u64 = MAX_EXECUTION_BODY_BYTES / 2;
 
 // Changes that no signal announced are noticed this late.
 const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 // Between reports of private calls: at least, while they change, and at most.
 const CALLS_INTERVAL: Duration = Duration::from_millis(250);
-const CALLS_HEARTBEAT: Duration = Duration::from_secs(2);
+
+const CALLS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 
 // Requests through routes are counted this late.
 const TRAFFIC_INTERVAL: Duration = Duration::from_secs(10);
@@ -65,70 +61,89 @@ const LEDGERS_INTERVAL: Duration = Duration::from_secs(2);
 // Puts calls that come together into one report.
 const SETTLE_INTERVAL: Duration = Duration::from_millis(20);
 
+// The requests and alarms of durable sandboxes, which their shards hand out
+// once. Whatever keeps the leader from taking them, such as the end of the
+// session, puts them back.
+struct Drained<'a> {
+    keys: &'a Keys,
+
+    durables: Vec<Activity>,
+
+    alarms: Vec<KeyAlarm>,
+}
+
+impl<'a> Drained<'a> {
+    fn take(keys: &'a Keys) -> Self {
+        let (durables, alarms) = keys.report();
+        Self {
+            keys,
+            durables,
+            alarms,
+        }
+    }
+
+    fn delivered(mut self) {
+        self.durables.clear();
+        self.alarms.clear();
+    }
+}
+
+impl Drop for Drained<'_> {
+    fn drop(&mut self) {
+        self.keys.restore(&self.durables, &self.alarms);
+    }
+}
+
 // Tells the leader what changed here as soon as it does.
 pub(crate) struct Reports {
-    root: StateRoot,
-    link: MemberLink,
-    signals: Signals,
+    handles: Handles,
+
     status: Status,
-    calls: CallCounter,
-    shares: Shares,
-    shards: Shards,
-    ledgers: Ledgers,
-    sleepers: Sleepers,
+
     // The volume facts that this session's leader has.
     volumes: Option<ContentDigest>,
+
     usage: UsageSampler,
+
     // The private calls that it last heard of, and when.
     sent: Option<(Calls, Instant)>,
-    metered: Instant,
-    // When it last told the leader of the requests to durable sandboxes.
-    counted: Instant,
-    // When it last told the leader what its durable shards hold.
-    measured: Instant,
-    // When it last told the leader where its ledgers stand.
-    ledgered: Instant,
+
+    traffic: Every,
+
+    activity: Every,
+
+    shards: Every,
+
+    ledgers: Every,
 }
 
 impl Reports {
-    pub(crate) fn new(
-        root: StateRoot,
-        link: MemberLink,
-        signals: Signals,
-        calls: CallCounter,
-        shares: Shares,
-        Routed {
-            shards,
-            ledgers,
-            sleepers,
-        }: Routed,
-        status: Status,
-    ) -> Self {
+    pub(crate) fn new(handles: Handles, status: Status) -> Self {
         Self {
-            root,
-            link,
-            signals,
+            handles,
             status,
-            calls,
-            shares,
-            shards,
-            ledgers,
-            sleepers,
             volumes: None,
             usage: UsageSampler::default(),
             sent: None,
-            metered: Instant::now(),
-            counted: Instant::now(),
-            measured: Instant::now(),
-            ledgered: Instant::now(),
+            traffic: Every::new(TRAFFIC_INTERVAL),
+            activity: Every::new(ACTIVITY_INTERVAL),
+            shards: Every::new(SHARDS_INTERVAL),
+            ledgers: Every::new(LEDGERS_INTERVAL),
         }
     }
 
     // The private calls, if the leader should hear of them now.
     fn calls(&self) -> Result<Option<Calls>> {
-        let table = RouteTable::load(&self.root)?;
-        let mut calls = self.calls.report(table.as_ref(), &self.shares.current());
-        for (instance, waiting) in self.sleepers.waiting() {
+        let Handles {
+            root,
+            calls,
+            shares,
+            sleepers,
+            ..
+        } = &self.handles;
+        let table = RouteTable::load(root)?;
+        let mut calls = calls.report(table.as_ref(), &shares.current());
+        for (instance, waiting) in sleepers.waiting() {
             *calls.waiting.entry(Wakes::Instance(instance)).or_default() += waiting;
         }
 
@@ -136,125 +151,103 @@ impl Reports {
             let age = at.elapsed();
             calls.waiting != sent.waiting
                 || calls != *sent && age >= CALLS_INTERVAL
-                || calls != Calls::default() && age >= CALLS_HEARTBEAT
+                || calls != Calls::default() && age >= CALLS_HEARTBEAT_INTERVAL
         });
         Ok(due.then_some(calls))
     }
 
     // Sends what the leader doesn't know yet, and answers whether there was any.
     async fn send(&mut self, session: WorkerSession) -> Result<bool> {
-        let mut journal = WorkerJournal::open(&self.root.worker_db())?;
-        let observations = batch(reportable(
-            &self.root,
-            journal.list_execution_observations()?,
-        )?)?;
+        let calls = self.calls()?;
+        let Handles {
+            root,
+            link,
+            shares,
+            shards,
+            ledgers,
+            ..
+        } = &self.handles;
+        let mut journal = WorkerJournal::open(&root.worker_db())?;
+        let instances = journal.list_execution_instances()?;
         // A worker that never accepted a volume snapshot has no facts to report.
         let facts = journal.volume_report()?;
         let digest = ContentDigest::of(&serde_json::to_vec(&facts)?);
         let volumes = facts.digest.is_some() && self.volumes.as_ref() != Some(&digest);
-        let calls = self.calls()?;
-        let usage = if self.usage.due() {
-            let instances = journal.list_execution_instances()?;
-            Some(self.usage.sample(&self.root, &instances)?).filter(|usage| !usage.is_empty())
-        } else {
-            None
+        let mut changes = Changes {
+            observations: batch(reportable(root, journal.list_execution_observations()?)?)?,
+            volumes: volumes.then_some(facts),
+            calls,
+            shards_settled: shards.settled(),
+            ledgers_settled: ledgers.settled(),
+            ..Changes::default()
         };
-        let traffic = if self.metered.elapsed() >= TRAFFIC_INTERVAL {
-            self.shares.traffic.batch()
-        } else {
-            None
-        };
-        let shards_settled = self.shards.settled();
-        let shards = if self.measured.elapsed() >= SHARDS_INTERVAL {
-            self.shards.report().await?
-        } else {
-            None
-        };
-        let ledgers_settled = self.ledgers.settled();
-        let ledgers = if self.ledgered.elapsed() >= LEDGERS_INTERVAL {
-            self.ledgers.report()
-        } else {
-            None
-        };
-        let (durables, alarms, busy) = if self.counted.elapsed() >= ACTIVITY_INTERVAL {
-            self.counted = Instant::now();
-            let (durables, alarms) = self.shards.keys().report();
-            let instances = journal.list_execution_instances()?;
-            (durables, alarms, busy(&self.root, &instances)?)
-        } else {
-            (Vec::new(), Vec::new(), None)
-        };
-        if observations.is_empty()
-            && !volumes
-            && calls.is_none()
-            && usage.is_none()
-            && traffic.is_none()
-            && shards_settled.is_empty()
-            && durables.is_empty()
-            && alarms.is_empty()
-            && shards.is_none()
-            && ledgers_settled.is_empty()
-            && ledgers.is_none()
-            && busy.is_none()
-        {
+        if self.usage.due() {
+            changes.usage =
+                Some(self.usage.sample(root, &instances)?).filter(|usage| !usage.is_empty());
+        }
+
+        if self.traffic.due() {
+            changes.traffic = shares.traffic.batch();
+        }
+
+        if self.shards.due() {
+            changes.shards = shards.report().await?;
+        }
+
+        if self.ledgers.due() {
+            changes.ledgers = ledgers.report();
+        }
+
+        let mut drained = None;
+        if self.activity.due() {
+            let taken = drained.insert(Drained::take(shards.keys()));
+            changes.durables.clone_from(&taken.durables);
+            changes.alarms.clone_from(&taken.alarms);
+            changes.busy = busy(root, &instances)?;
+        }
+
+        if changes == Changes::default() {
             return Ok(false);
         }
 
         let request = WorkerReport {
             session,
             receipt: journal.get_execution_receipt()?,
-            observations,
-            volumes: volumes.then_some(facts),
-            calls,
-            usage,
-            traffic,
-            shards_settled,
-            durables,
-            alarms,
-            shards,
-            ledgers_settled,
-            ledgers,
-            busy,
+            changes,
         };
-        let reported = match self.link.call(&request).await {
-            Ok(reported) => reported,
-            Err(error) => {
-                self.shards
-                    .keys()
-                    .restore(&request.durables, &request.alarms);
-                return Err(error);
-            }
-        };
+        let reported = link.call(&request).await?;
+        if let Some(drained) = drained {
+            drained.delivered();
+        }
+
         if reported.session != session {
             return Err(Error::invalid(
                 "report reply belongs to another worker session",
             ));
         }
 
-        if let Some(traffic) = &request.traffic {
-            self.shares.traffic.counted(traffic.sequence);
-            self.metered = Instant::now();
+        let changes = &request.changes;
+        if let Some(traffic) = &changes.traffic {
+            shares.traffic.counted(traffic.sequence);
         }
 
-        if let Some(shards) = &request.shards {
-            self.shards.reported(shards.sequence);
-            self.measured = Instant::now();
+        if let Some(report) = &changes.shards {
+            shards.reported(report.sequence);
         }
 
-        if let Some(ledgers) = &request.ledgers {
-            self.ledgers.reported(ledgers.sequence);
-            self.ledgered = Instant::now();
+        if let Some(report) = &changes.ledgers {
+            ledgers.reported(report.sequence);
         }
 
         if volumes {
             self.volumes = Some(digest);
         }
 
-        if let Some(calls) = &request.calls {
+        if let Some(calls) = &changes.calls {
             self.sent = Some((calls.clone(), Instant::now()));
         }
 
-        acknowledge(&mut journal, &request.observations, &reported)?;
+        acknowledge(&mut journal, &changes.observations, &reported)?;
         match reported.refused.first() {
             Some(refusal) => Err(Error::conflict(format!(
                 "the controller refused an observation of instance {}: {}",
@@ -282,7 +275,7 @@ fn reportable(root: &StateRoot, mut outbox: Vec<Observation>) -> Result<Vec<Obse
 fn batch(outbox: Vec<Observation>) -> Result<Vec<Observation>> {
     let (mut batch, mut bytes) = (Vec::new(), 0);
     for observation in outbox.into_iter().take(MAX_OBSERVATIONS) {
-        bytes += serde_json::to_vec(&observation)?.len();
+        bytes += len_u64(serde_json::to_vec(&observation)?.len());
         if bytes > MAX_OBSERVATION_BYTES && !batch.is_empty() {
             break;
         }
@@ -319,9 +312,9 @@ fn acknowledge(
 
 impl SessionWork<WorkerSession> for Reports {
     async fn poll(&mut self, session: WorkerSession) {
-        let changed = self.signals.watch_changes();
-        let mut calls = self.calls.watch();
-        let mut held = self.sleepers.watch();
+        let changed = self.handles.signals.watch_changes();
+        let mut calls = self.handles.calls.watch();
+        let mut held = self.handles.sleepers.watch();
         let sent = self.send(session).await;
         self.status.update(Loop::Reports, sent.as_ref().err());
         match sent {
@@ -363,4 +356,38 @@ fn busy(
         busy.insert(instance.attempt, at);
     }
     Ok((!busy.is_empty()).then_some(busy))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{slice, sync::Arc};
+
+    use capsid_core::testing::Result;
+    use capsid_durable_storage::Shards;
+    use capsid_model::DurableClassId;
+
+    use super::*;
+    use crate::replicas::ReplicaPeers;
+
+    #[test]
+    fn test_an_alarm_that_the_leader_did_not_take_is_reported_again() -> Result {
+        let directory = tempfile::tempdir()?;
+        let root = StateRoot::new(directory.path());
+        let shards = Shards::new(root.clone(), Arc::new(ReplicaPeers::new(root)));
+        let alarm = KeyAlarm {
+            class: DurableClassId::new(),
+            key: "chat".into(),
+            generation: 1,
+            due_at: Some(UnixMillis::from_ms(1)),
+        };
+        shards.keys().restore(&[], slice::from_ref(&alarm));
+        let drained = Drained::take(shards.keys());
+        assert_eq!(drained.alarms, slice::from_ref(&alarm));
+        drop(drained);
+        let drained = Drained::take(shards.keys());
+        assert_eq!(drained.alarms, [alarm]);
+        drained.delivered();
+        assert_eq!(Drained::take(shards.keys()).alarms, []);
+        Ok(())
+    }
 }

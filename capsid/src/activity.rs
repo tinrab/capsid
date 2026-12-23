@@ -1,9 +1,8 @@
 use std::{process::ExitCode, time::Duration};
 
-use capsid_client::Client;
-use capsid_core::millis;
+use capsid_client::{Client, Query};
 use capsid_error::Result;
-use capsid_model::{TokenId, activity::Entry, api::route, time::UnixMillis};
+use capsid_model::{TokenId, activity::Entry, api::route};
 use clap::Args;
 
 use crate::{
@@ -13,7 +12,7 @@ use crate::{
 
 #[derive(Args)]
 pub(crate) struct ActivityArgs {
-    #[arg(long)]
+    #[arg(long, help = "Only the requests of this token")]
     token: Option<TokenId>,
 
     #[arg(
@@ -23,33 +22,17 @@ pub(crate) struct ActivityArgs {
     )]
     since: Option<Duration>,
 
-    #[arg(long)]
+    #[arg(long, help = "The most requests to list")]
     limit: Option<u32>,
 }
 
 pub(crate) async fn run(args: ActivityArgs, client: &Client, output: Output) -> Result<ExitCode> {
-    let mut query = Vec::new();
-    if let Some(token) = args.token {
-        query.push(format!("token={token}"));
-    }
-
-    if let Some(since) = args.since {
-        // A span longer than the epoch reads from its start.
-        let since = UnixMillis::now().as_ms().saturating_sub(millis(since));
-        query.push(format!("since={since}"));
-    }
-
-    if let Some(limit) = args.limit {
-        query.push(format!("limit={limit}"));
-    }
-
-    let path = if query.is_empty() {
-        route::ACTIVITY.to_owned()
-    } else {
-        format!("{}?{}", route::ACTIVITY, query.join("&"))
-    };
-    let entries: Vec<Entry> = client.get(&path).await?;
-    let mut table = Table::new("TIME\tPRINCIPAL\tPROJECT\tREQUEST\tREQUEST_ID\tSTATUS");
+    let query = Query::new(route::ACTIVITY)
+        .with_some("token", args.token)
+        .with_some("since", args.since.map(parse::since))
+        .with_some("limit", args.limit);
+    let entries: Vec<Entry> = client.get(&query.into_path()).await?;
+    let mut table = Table::new("TIME\tPRINCIPAL\tPROJECT\tREQUEST\tREQUEST ID\tSTATUS");
     for entry in &entries {
         table.row(format_args!(
             "{}\t{}\t{}\t{} {}\t{}\t{}",

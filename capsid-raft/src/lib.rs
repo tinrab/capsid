@@ -37,6 +37,8 @@ pub type MemberId = u64;
 
 pub type Raft = openraft::Raft<TypeConfig>;
 
+pub type Metrics = openraft::RaftMetrics<MemberId, BasicNode>;
+
 // A member that installs a snapshot writes every database to disk first. One
 // that runs out of time starts over, and never catches up.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -118,7 +120,7 @@ pub async fn read_index<T: Transport>(raft: &Raft, transport: &T) -> Result<()> 
 
     let index = match transport.call(leader, &node, Request::ReadIndex).await? {
         Response::ReadIndex(result) => result?,
-        _ => return Err(Error::internal("raft peer returned a mismatched response")),
+        _ => return Err(Error::unexpected_reply("the leader")),
     };
     if index.is_some() {
         raft.wait(None)

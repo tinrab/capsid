@@ -20,12 +20,7 @@ use crate::{
 };
 
 async fn create(state: ApiState, Json(request): Json<CreateRequest>) -> Result<Json<Inspection>> {
-    state
-        .reply(control::Create {
-            request_id: request.request_id,
-            spec: request.spec,
-        })
-        .await
+    state.reply(control::Create { request }).await
 }
 
 async fn list(state: ApiState, Query(query): Query<PageQuery>) -> Result<Listed<Group>> {
@@ -42,13 +37,7 @@ async fn submit(
     Path(target): Path<String>,
     Json(request): Json<SubmitRequest>,
 ) -> Result<Json<workload::Inspection>> {
-    state
-        .reply(control::Submit {
-            target,
-            request_id: request.request_id,
-            spec: request.spec,
-        })
-        .await
+    state.reply(control::Submit { target, request }).await
 }
 
 async fn cancel(

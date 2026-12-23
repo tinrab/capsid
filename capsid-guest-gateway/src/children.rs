@@ -10,13 +10,13 @@ use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, Instance, RequestId,
     function::{Place, StreamPage, StreamRequest},
-    job::State,
+    guest_api::{Child, ChildCommand, ChildLogs},
     kind::Owned,
     logs::LogStream,
     time::UnixMillis,
-    workload::{Inspection, Workload},
+    workload::Workload,
 };
-use capsid_protocol::{ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestResult};
+use capsid_protocol::{ExecOverrides, ExecState, GuestAction, GuestResult};
 use capsid_store::{ChildDefinition, ControllerStore, Parent, Scope};
 use capsid_workload::inspect;
 use serde::{Deserialize, Serialize};
@@ -77,13 +77,13 @@ pub fn execute(
             if let Some((script, object)) = owner {
                 store.own(script, object, Owned::Workload(child.workload.id))?;
             }
-            describe(root, store, &child.name, child.workload)
+            describe(root, store, child.name.as_str(), child.workload)
         }
         ChildOperation::List => Ok(GuestReply::Children(
             store
                 .list_children(parent)?
                 .into_iter()
-                .map(|child| describe_child(root, store, &child.name, child.workload))
+                .map(|child| describe_child(root, store, child.name.as_str(), child.workload))
                 .collect::<Result<Vec<_>, _>>()?,
         )),
         ChildOperation::Inspect { name } => {
@@ -176,12 +176,11 @@ pub fn stream_target(
     place: Place,
     now: UnixMillis,
 ) -> Result<Target> {
-    let scope = store.scope();
-    store.set_scope(Scope::All);
     let attempt = Some(place.attempt);
-    let selected = select(root, store, place.instance, attempt, Purpose::Result, now);
-    store.set_scope(scope);
-    match selected? {
+    let selected = store.in_scope(Scope::All, |store| {
+        select(root, store, place.instance, attempt, Purpose::Result, now)
+    })?;
+    match selected {
         Selection::Worker { target } => Ok(target),
         Selection::Complete { .. } => Err(Error::internal("a stream selection is never complete")),
     }
@@ -306,72 +305,21 @@ pub async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> Result<Gues
     }
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct Child {
-    pub name: String,
-
-    #[serde(flatten)]
-    pub inspection: Inspection,
-}
-
-impl Child {
-    pub fn finished(&self) -> bool {
-        self.inspection
-            .job
-            .as_ref()
-            .is_some_and(|run| matches!(run.state, State::Finished { .. }))
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ChildLogs {
-    pub attempt: AttemptId,
-    pub offset: u64,
-    pub next_offset: u64,
-    pub truncated: bool,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ChildCommand {
-    Running {
-        attempt: AttemptId,
-    },
-    Exited {
-        attempt: AttemptId,
-        outcome: ExitOutcome,
-        stdout: String,
-        stderr: String,
-        truncated: bool,
-    },
-}
-
-impl ChildCommand {
-    pub fn attempt(&self) -> AttemptId {
-        match self {
-            Self::Running { attempt } | Self::Exited { attempt, .. } => *attempt,
-        }
-    }
-}
-
 fn logs(reply: GuestResult, attempt: AttemptId) -> Result<GuestReply> {
     let logs = match reply {
         GuestResult::Logs {
             offset,
-            next_offset,
+            next,
             truncated,
             bytes,
         } => ChildLogs {
             attempt,
             offset,
-            next_offset,
+            next,
             truncated,
             text: String::from_utf8_lossy(&bytes).into_owned(),
         },
-        GuestResult::Error { category, message } => return Err(Error::failure(category, message)),
-        _ => return Err(Error::internal("unexpected child log reply")),
+        _ => return Err(Error::unexpected_reply("the child's agent")),
     };
     Ok(GuestReply::Logs(logs))
 }
@@ -401,10 +349,7 @@ fn exec(reply: GuestResult, attempt: AttemptId) -> Result<GuestReply> {
         } => {
             return Err(Error::not_found("the child has no record of this command"));
         }
-        GuestResult::Error { category, message } => {
-            return Err(Error::failure(category, message));
-        }
-        _ => return Err(Error::internal("unexpected child command reply")),
+        _ => return Err(Error::unexpected_reply("the child's agent")),
     };
     Ok(GuestReply::Command(command))
 }

@@ -13,7 +13,7 @@
 //   with the position of the entry before it (`prev`). An entry is
 //   acknowledged once a majority of the replicas (1 of 1, 2 of 2, 2 of 3)
 //   has fsynced it. The commit index rides on the next append, or on an
-//   empty one after `IDLE`.
+//   empty one after `COMMIT_INTERVAL`.
 // - Log generations. Each replica records the generation whose sequencer
 //   last made its log a prefix of that sequencer's own: an append at the
 //   replica's log generation must follow its last entry; one at a newer
@@ -26,7 +26,9 @@
 //   majority. It adopts the log with the greatest (log generation, last
 //   index), copies what it lacks of it, and aligns a majority of the new
 //   replicas to it, from each one's commit index. The whole adopted log is
-//   then committed.
+//   then committed; nothing is before that, since a replica that holds only
+//   part of it keeps its old log generation, which a later claim may pass
+//   over.
 // - Why nothing acknowledged is lost. An entry acknowledged at generation g
 //   is on a majority of g's replicas, all at log generation g. A later claim
 //   reaches a majority of the same replicas, or of `previous` while a change
@@ -35,26 +37,27 @@
 //   holding a whole adopted log that held it. Comparing the generation of
 //   the last entry instead lets a claim adopt a suffix an older generation
 //   left over one a later generation served; the highest index alone adopts
-//   a longer unacknowledged suffix over an acknowledged one. The simulation
-//   in `tests.rs` fails under both.
+//   a longer unacknowledged suffix over an acknowledged one. The tests in
+//   `tests.rs` fail under both.
 // - Snapshots and trims. A snapshot is an application's bytes at a
 //   committed index; the sequencer sends it to every replica in parts, and a
 //   replica whose log doesn't reach it starts its log after it. A replica
 //   trims only up to its own snapshot.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    future::Future,
-    pin::Pin,
+    collections::BTreeMap,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
-use capsid_core::{len_u64, sync::lock};
+use capsid_core::{len_u64, retry::Backoff, sync::lock};
 use capsid_error::{Error, Result};
-use capsid_model::NodeId;
+use capsid_model::{NodeId, cluster::majority};
+use capsid_quorum::{CLAIM_GRACE, ClaimAnswers, Peers, Quorum, REQUEST_TIMEOUT, ask, send};
+#[cfg(not(test))]
+use tokio::task::spawn_blocking;
 use tokio::{
-    sync::{Notify, mpsc, watch},
+    sync::{Mutex as AsyncMutex, Notify, watch},
     task::AbortHandle,
     time::{self, Instant},
 };
@@ -62,42 +65,26 @@ use tokio::{
 #[cfg(test)]
 use crate::mutation::{Mutation, mutated};
 use crate::{
-    protocol::{Claimed, MAX_MESSAGE_DATA_BYTES, Reply, Request},
+    protocol::{Claimed, MAX_MESSAGE_DATA_BYTES, MAX_MESSAGE_ENTRIES, Reply, Request},
     replica::{self, Routed},
     store::{Entry, Position, SegmentStore, SnapshotMeta},
 };
-
-// How long one request to a replica may take.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-
-// How long a claim that has its majorities still waits for the other
-// replicas' answers, which may hold a longer log, before a lost worker's
-// timeout.
-const CLAIM_GRACE: Duration = Duration::from_millis(250);
 
 // How long a new sequencer may take to align a majority to the log it
 // adopted.
 const ALIGN_TIMEOUT: Duration = Duration::from_secs(30);
 
+// How long a majority may take to hold the snapshot that starts a log.
+const SEED_TIMEOUT: Duration = Duration::from_mins(2);
+
 // How long a replicator waits for new entries before it sends the commit
 // index alone.
-const IDLE: Duration = Duration::from_millis(50);
+const COMMIT_INTERVAL: Duration = Duration::from_millis(50);
 
 // How long a replicator waits after a failed request, at first and at most.
-const RETRY: Duration = Duration::from_millis(200);
+const RETRY_DELAY: Duration = Duration::from_millis(200);
 
-const MAX_RETRY: Duration = Duration::from_secs(2);
-
-pub type Sending<'a> = Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>>;
-
-// The way from a sequencer to the other workers that keep its log.
-pub trait Peers: Send + Sync {
-    fn send(&self, node: NodeId, request: Request) -> Sending<'_>;
-}
-
-pub(crate) fn majority(replicas: usize) -> usize {
-    replicas / 2 + 1
-}
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 // The replicas that must hold an entry before it is acknowledged.
 fn acknowledging(replicas: usize) -> usize {
@@ -134,78 +121,16 @@ impl SegmentRoute {
     }
 }
 
-// The claim of a generation: each replica's answer, and the log to adopt.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ClaimRound {
-    pub(crate) answers: BTreeMap<NodeId, Claimed>,
-
-    pub(crate) refused: Option<u64>,
-
-    // Why each replica that didn't answer failed, for the error.
-    pub(crate) missed: BTreeMap<NodeId, String>,
-}
-
-impl ClaimRound {
-    // The replica whose log to adopt: the greatest (log generation, last
-    // index), this worker's on a tie. Fails without a majority of the
-    // replicas and of `previous`.
-    pub(crate) fn adopt(&self, route: &SegmentRoute, local: NodeId) -> Result<(NodeId, Claimed)> {
-        if let Some(generation) = self.refused {
-            return Err(Error::conflict(format!(
-                "the claim of log {} was refused: it moved to generation {generation}",
-                route.log
-            )));
-        }
-
-        for (set, previous) in [(&route.replicas, false), (&route.previous, true)] {
-            if previous && skips_previous() {
-                continue;
-            }
-
-            if set.is_empty() {
-                continue;
-            }
-
-            let answered = set
-                .iter()
-                .filter(|node| self.answers.contains_key(node))
-                .count();
-            let needed = majority(set.len());
-            if answered < needed {
-                let missed: Vec<String> = self
-                    .missed
-                    .iter()
-                    .map(|(node, reason)| format!("{node}: {reason}"))
-                    .collect();
-                return Err(Error::busy(format!(
-                    "the claim of log {} reached {answered} of the {needed} replicas it needs ({})",
-                    route.log,
-                    missed.join("; ")
-                )));
-            }
-        }
-
-        let best = self
-            .answers
-            .values()
-            .map(rank)
-            .max()
-            .ok_or_else(|| Error::busy(format!("no replica of log {} answered", route.log)))?;
-        let node = if self
-            .answers
-            .get(&local)
-            .is_some_and(|claimed| rank(claimed) == best)
-        {
-            local
-        } else {
-            self.answers
-                .iter()
-                .find(|(_, claimed)| rank(claimed) == best)
-                .map(|(node, _)| *node)
-                .ok_or_else(|| Error::internal("a claim's best answer vanished"))?
-        };
-        Ok((node, self.answers[&node].clone()))
-    }
+// The replica whose log a claim adopts: the greatest (log generation, last
+// index), this worker's on a tie. Fails without the claim's majorities.
+fn adopt(claim: &ClaimAnswers<Claimed>, log: &str, local: NodeId) -> Result<(NodeId, Claimed)> {
+    claim.check(&format!("log {log}"))?;
+    claim
+        .answers()
+        .iter()
+        .max_by_key(|(node, claimed)| (rank(claimed), **node == local))
+        .map(|(node, claimed)| (*node, claimed.clone()))
+        .ok_or_else(|| Error::busy(format!("no replica of log {log} answered")))
 }
 
 // Whether a claim leaves out the replicas before a change, which the
@@ -259,7 +184,7 @@ struct Inner {
 
     store: Arc<Mutex<SegmentStore>>,
 
-    peers: Arc<dyn Peers>,
+    peers: Arc<dyn Peers<Request, Reply>>,
 
     progress: Mutex<Progress>,
 
@@ -268,6 +193,10 @@ struct Inner {
     wake: Notify,
 
     tasks: Mutex<Vec<AbortHandle>>,
+
+    // The index of the newest snapshot a majority holds, as far as this
+    // generation knows, locked while a snapshot is on its way to them.
+    snapshot: AsyncMutex<u64>,
 }
 
 impl Drop for Inner {
@@ -276,6 +205,16 @@ impl Drop for Inner {
             task.abort();
         }
     }
+}
+
+// Where an append put its entries, and what its check answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placed<T> {
+    pub value: T,
+
+    pub first: u64,
+
+    pub last: u64,
 }
 
 // The sequencer of one log at one generation, on a worker that keeps one of
@@ -288,14 +227,13 @@ pub struct Sequencer {
 }
 
 impl Sequencer {
-    // Claims the route's generation and aligns the replicas; answers where the
-    // log of the generations before ends.
+    // Claims the route's generation and aligns the replicas.
     pub async fn start(
         route: SegmentRoute,
         local: NodeId,
         store: Arc<Mutex<SegmentStore>>,
-        peers: Arc<dyn Peers>,
-    ) -> Result<(Self, u64)> {
+        peers: Arc<dyn Peers<Request, Reply>>,
+    ) -> Result<Self> {
         if !route.replicas.contains(&local) {
             return Err(Error::invalid(format!(
                 "worker {local} sequences log {} without keeping one of its replicas",
@@ -321,13 +259,14 @@ impl Sequencer {
                 committed,
                 wake: Notify::new(),
                 tasks: Mutex::new(Vec::new()),
+                snapshot: AsyncMutex::new(0),
             }),
         };
 
-        let round = sequencer.claim().await;
-        let (source, adopted) = round.adopt(&route, local)?;
-        let local_claim = round
-            .answers
+        let claim = sequencer.claim().await;
+        let (source, adopted) = adopt(&claim, &route.log, local)?;
+        let local_claim = claim
+            .answers()
             .get(&local)
             .cloned()
             .ok_or_else(|| Error::internal("a sequencer's own replica didn't answer"))?;
@@ -337,56 +276,42 @@ impl Sequencer {
 
         // An empty append at the adopted end makes this replica's log the
         // generation's: it cuts any longer stale suffix.
-        let end = adopted.last;
-        let end_index = end.map_or(0, |end| end.index);
-        let reply = sequencer.serve_local(&Request::Append {
-            log: route.log.clone(),
-            generation: route.generation,
-            prev: end,
-            entries: Vec::new(),
-            committed: 0,
-            end: end_index,
-        })?;
-        match reply {
-            Reply::Appended { .. } => {}
-            Reply::Refused { generation } => {
-                return Err(Error::conflict(format!(
-                    "log {} moved to generation {generation}",
-                    route.log
-                )));
-            }
-            other => {
-                return Err(Error::internal(format!(
-                    "aligning log {} to its adopted end answered {other:?}",
-                    route.log
-                )));
-            }
-        }
-
+        let end = adopted.last_index();
+        sequencer
+            .append_adopted(adopted.last, Vec::new(), end)
+            .await?;
         {
             let mut progress = lock(&sequencer.inner.progress);
-            progress.end = end_index;
-            progress.last = end;
-            progress.matched.insert(local, end_index);
+            progress.end = end;
+            progress.last = adopted.last;
+            progress.matched.insert(local, end);
         }
 
-        for node in route.replicas.iter().filter(|node| **node != local) {
-            let next = round
-                .answers
-                .get(node)
-                .map_or(end_index + 1, |claimed| claimed.committed + 1);
-            sequencer.replicate(*node, next);
+        for node in sequencer.others() {
+            let next = claim
+                .answers()
+                .get(&node)
+                .map_or(end + 1, |claimed| claimed.committed + 1);
+            sequencer.replicate(Follower {
+                node,
+                next,
+                aligned: false,
+                committed: 0,
+            });
         }
 
         sequencer.recompute();
-        sequencer
-            .wait(end_index, Instant::now() + ALIGN_TIMEOUT)
-            .await?;
-        Ok((sequencer, end_index))
+        sequencer.wait(end, Instant::now() + ALIGN_TIMEOUT).await?;
+        Ok(sequencer)
     }
 
     pub fn route(&self) -> &SegmentRoute {
         &self.inner.route
+    }
+
+    // Where the log of the generations before ends.
+    pub fn end(&self) -> u64 {
+        lock(&self.inner.progress).end
     }
 
     pub fn committed(&self) -> u64 {
@@ -403,8 +328,7 @@ impl Sequencer {
 
     pub fn stop(&self) {
         lock(&self.inner.progress).stopped = true;
-        self.inner.wake.notify_waiters();
-        self.inner.committed.send_modify(|_| {});
+        self.wake_all();
         for task in lock(&self.inner.tasks).drain(..) {
             task.abort();
         }
@@ -417,7 +341,7 @@ impl Sequencer {
     pub fn append<T>(
         &self,
         check: impl FnOnce(u64) -> Result<(T, Vec<Vec<u8>>)>,
-    ) -> Result<(T, u64, u64)> {
+    ) -> Result<Placed<T>> {
         let inner = &self.inner;
         let mut progress = lock(&inner.progress);
         self.usable(&progress)?;
@@ -438,34 +362,22 @@ impl Sequencer {
             })
             .collect();
         let last = first + len_u64(entries.len()) - 1;
-        let reply = {
-            let mut store = lock(&inner.store);
-            replica::serve(
-                &mut store,
-                inner.route.routed(),
-                inner.local,
-                &Request::Append {
-                    log: inner.route.log.clone(),
-                    generation: inner.route.generation,
-                    prev,
-                    entries,
-                    committed: progress.committed,
-                    end: progress.end,
-                },
-            )?
-        };
-        match reply {
-            Reply::Appended { through } if through == last => {}
-            Reply::Refused { generation } => {
-                progress.fenced = Some(generation);
-                return Err(fenced_error(&inner.route.log, generation));
-            }
-            other => {
-                return Err(Error::internal(format!(
-                    "this worker's replica of log {} answered {other:?} to an append",
-                    inner.route.log
-                )));
-            }
+        let reply = replica::serve(
+            &mut lock(&inner.store),
+            inner.route.routed(),
+            inner.local,
+            &Request::Append {
+                log: inner.route.log.clone(),
+                generation: inner.route.generation,
+                prev,
+                entries,
+                committed: progress.committed,
+                end: progress.end,
+            },
+        )?;
+        if reply != (Reply::Appended { through: last }) {
+            drop(progress);
+            return Err(self.unexpected(inner.local, &reply));
         }
 
         progress.last = Some(Position {
@@ -476,7 +388,7 @@ impl Sequencer {
         drop(progress);
         self.recompute();
         inner.wake.notify_waiters();
-        Ok((value, first, last))
+        Ok(Placed { value, first, last })
     }
 
     // Waits until `index` is committed.
@@ -521,20 +433,27 @@ impl Sequencer {
             log: self.inner.route.log.clone(),
             generation: self.inner.route.generation,
         };
-        let replies = self.ask_all(&request, &self.inner.route.replicas).await;
+        let needed = majority(self.inner.route.replicas.len());
         let mut confirmed = 0;
-        for reply in replies.values() {
-            match reply {
-                Ok(Reply::Confirmed) => confirmed += 1,
-                Ok(Reply::Refused { generation }) => {
-                    lock(&self.inner.progress).fenced = Some(*generation);
-                    return Err(fenced_error(&self.inner.route.log, *generation));
+        let mut refused = None;
+        self.ask(
+            &request,
+            self.inner.route.replicas.iter().copied(),
+            |_, reply| {
+                match reply {
+                    Ok(Reply::Confirmed) => confirmed += 1,
+                    Ok(Reply::Refused { generation }) => refused = Some(generation),
+                    _ => {}
                 }
-                _ => {}
-            }
+                refused.is_some() || confirmed >= needed
+            },
+            Duration::ZERO,
+        )
+        .await;
+        if let Some(generation) = refused {
+            return Err(self.fence(generation));
         }
 
-        let needed = majority(self.inner.route.replicas.len());
         if confirmed < needed {
             return Err(Error::busy(format!(
                 "{confirmed} of the {needed} replicas of log {} confirmed its generation",
@@ -545,8 +464,9 @@ impl Sequencer {
     }
 
     // Takes the snapshot whose bytes were written to this worker's replica
-    // with `SegmentStore::write_snapshot_part`, and sends it to every other
-    // replica; answers once a majority hold it. Its index must be committed.
+    // with `SegmentStore::write_snapshot_part`, unless it holds it already,
+    // and sends it to every other replica; answers once a majority hold it.
+    // Its index must be committed.
     pub async fn commit_snapshot(&self, snapshot: &SnapshotMeta) -> Result<()> {
         {
             let progress = lock(&self.inner.progress);
@@ -559,6 +479,8 @@ impl Sequencer {
             }
         }
 
+        // A retry waits here for the first try, which may still be sending.
+        let mut spread = self.inner.snapshot.lock().await;
         let expected = lock(&self.inner.store).generation_at(snapshot.index);
         if expected.is_some_and(|generation| generation != snapshot.generation) {
             return Err(Error::invalid(format!(
@@ -567,110 +489,105 @@ impl Sequencer {
             )));
         }
 
-        let reply = self.serve_local(&Request::Install {
-            log: self.inner.route.log.clone(),
-            generation: self.inner.route.generation,
-            snapshot: snapshot.clone(),
-            keep: self.inner.route.keep_snapshots,
-            offset: snapshot.size_bytes,
-            data: Vec::new(),
-            last: true,
-        })?;
-        if let Reply::Refused { generation } = reply {
-            return Err(fenced_error(&self.inner.route.log, generation));
+        self.finish_local(snapshot).await?;
+        if *spread < snapshot.index {
+            self.distribute(snapshot).await?;
+            *spread = snapshot.index;
         }
-        self.distribute_snapshot(snapshot).await
+        Ok(())
     }
 
     // Starts an empty log after a snapshot whose bytes were written to this
     // worker's replica with `SegmentStore::write_snapshot_part`, as a copy of
     // another log does: the snapshot takes the place of every entry through
-    // its index, which is then committed, and appends follow it. Answers once
-    // a majority of the replicas hold it.
+    // its index, and appends follow it. The replicators send it to the other
+    // replicas; answers once a majority hold it, also when an earlier call
+    // seeded the log and failed before that. A log is only ever seeded with
+    // the state of one source, so a replica that kept the snapshot of a seed
+    // which reached no majority holds nothing that a later one contradicts.
     pub async fn seed(&self, snapshot: &SnapshotMeta) -> Result<()> {
-        let route = &self.inner.route;
-        {
-            let progress = lock(&self.inner.progress);
+        let inner = &self.inner;
+        let held = lock(&inner.store).find_snapshot(snapshot.index) == Some(snapshot);
+        let last = {
+            let progress = lock(&inner.progress);
             self.usable(&progress)?;
-            if progress.last.is_some() {
-                return Err(Error::conflict(format!(
-                    "log {} isn't empty, so a snapshot can't start it",
-                    route.log
-                )));
-            }
-        }
-
-        if snapshot.generation != route.generation {
-            return Err(Error::invalid(format!(
-                "a snapshot that starts log {} names its generation, {}",
-                route.log, route.generation
+            progress.last
+        };
+        if last.is_some() && !held {
+            return Err(Error::conflict(format!(
+                "log {} isn't empty, so a snapshot can't start it",
+                inner.route.log
             )));
         }
 
-        let reply = self.serve_local(&Request::Install {
-            log: route.log.clone(),
-            generation: route.generation,
-            snapshot: snapshot.clone(),
-            keep: route.keep_snapshots,
-            offset: snapshot.size_bytes,
-            data: Vec::new(),
-            last: true,
-        })?;
-        if let Reply::Refused { generation } = reply {
-            return Err(fenced_error(&route.log, generation));
-        }
+        if last.is_none() {
+            if snapshot.generation != inner.route.generation {
+                return Err(Error::invalid(format!(
+                    "a snapshot that starts log {} names its generation, {}",
+                    inner.route.log, inner.route.generation
+                )));
+            }
 
-        self.distribute_snapshot(snapshot).await?;
+            self.finish_local(snapshot).await?;
+            {
+                let mut progress = lock(&inner.progress);
+                // A retry may have seeded the log meanwhile, and appends may
+                // already follow its snapshot.
+                if progress.last.is_none() {
+                    progress.last = Some(Position {
+                        index: snapshot.index,
+                        generation: snapshot.generation,
+                    });
+                    progress.matched.insert(inner.local, snapshot.index);
+                }
+            }
+
+            self.recompute();
+            inner.wake.notify_waiters();
+        }
+        self.wait(snapshot.index, Instant::now() + SEED_TIMEOUT)
+            .await
+    }
+
+    // Takes the snapshot whose parts this worker's replica already has.
+    async fn finish_local(&self, snapshot: &SnapshotMeta) -> Result<()> {
+        if lock(&self.inner.store)
+            .find_snapshot(snapshot.index)
+            .is_some()
         {
-            let mut progress = lock(&self.inner.progress);
-            progress.last = Some(Position {
-                index: snapshot.index,
-                generation: snapshot.generation,
-            });
-            progress.matched.insert(self.inner.local, snapshot.index);
-            progress.committed = progress.committed.max(snapshot.index);
+            return Ok(());
         }
 
-        lock(&self.inner.store).observe_commit(snapshot.index);
-        self.inner.committed.send_replace(snapshot.index);
-        self.inner.wake.notify_waiters();
-        Ok(())
+        self.install_part(
+            self.inner.local,
+            snapshot,
+            snapshot.size_bytes,
+            Vec::new(),
+            true,
+        )
+        .await
     }
 
     // Sends the snapshot this worker's replica holds to every other replica,
     // and answers once a majority hold it.
-    async fn distribute_snapshot(&self, snapshot: &SnapshotMeta) -> Result<()> {
-        let others: Vec<NodeId> = self
-            .inner
-            .route
-            .replicas
-            .iter()
-            .copied()
-            .filter(|node| *node != self.inner.local)
-            .collect();
-        let (sent, mut results) = mpsc::unbounded_channel();
-        for node in others {
-            let sequencer = self.clone();
-            let snapshot = snapshot.clone();
-            let sent = sent.clone();
-            tokio::spawn(async move {
-                let result = sequencer.install(node, &snapshot).await;
-                let _ = sent.send(result.is_ok());
-            });
-        }
-
-        drop(sent);
+    async fn distribute(&self, snapshot: &SnapshotMeta) -> Result<()> {
         let needed = majority(self.inner.route.replicas.len());
         let mut held = 1;
-        while held < needed {
-            match results.recv().await {
-                Some(true) => held += 1,
-                Some(false) => {}
-                None => break,
-            }
-        }
-
+        ask(
+            self.others(),
+            |node| {
+                let (sequencer, snapshot) = (self.clone(), snapshot.clone());
+                async move { sequencer.install(node, &snapshot).await }
+            },
+            |_, installed: Result<()>| {
+                held += usize::from(installed.is_ok());
+                held >= needed
+            },
+            Duration::ZERO,
+        )
+        .await;
         if held < needed {
+            self.usable(&lock(&self.inner.progress))?;
             return Err(Error::busy(format!(
                 "the snapshot of log {} at index {} reached {held} of the {needed} replicas it needs",
                 self.inner.route.log, snapshot.index
@@ -688,21 +605,47 @@ impl Sequencer {
             through,
         };
         self.usable(&lock(&self.inner.progress))?;
-        let mut replies = self.ask_all(&request, &self.inner.route.replicas).await;
-        match replies.remove(&self.inner.local) {
-            Some(Ok(Reply::Trimmed { first })) => Ok(first),
-            Some(Ok(Reply::Refused { generation })) => {
-                lock(&self.inner.progress).fenced = Some(generation);
-                Err(fenced_error(&self.inner.route.log, generation))
-            }
-            Some(Err(error)) => Err(error),
-            _ => Err(Error::internal("this worker's replica didn't trim")),
+        let local = self.inner.local;
+        let mut trimmed = None;
+        let mut refused = None;
+        self.ask(
+            &request,
+            self.inner.route.replicas.iter().copied(),
+            |node, reply| {
+                match reply {
+                    Ok(Reply::Refused { generation }) => refused = Some(generation),
+                    reply if node == local => trimmed = Some(reply),
+                    _ => {}
+                }
+                false
+            },
+            Duration::ZERO,
+        )
+        .await;
+        if let Some(generation) = refused {
+            return Err(self.fence(generation));
         }
+        match trimmed {
+            Some(Ok(Reply::Trimmed { first })) => Ok(first),
+            Some(Ok(other)) => Err(self.unexpected(local, &other)),
+            Some(Err(error)) => Err(error),
+            None => Err(Error::internal("this worker's replica didn't trim")),
+        }
+    }
+
+    fn others(&self) -> impl Iterator<Item = NodeId> {
+        let local = self.inner.local;
+        self.inner
+            .route
+            .replicas
+            .iter()
+            .copied()
+            .filter(move |node| *node != local)
     }
 
     fn usable(&self, progress: &Progress) -> Result<()> {
         if let Some(generation) = progress.fenced {
-            return Err(fenced_error(&self.inner.route.log, generation));
+            return Err(self.moved(generation));
         }
 
         if progress.stopped {
@@ -714,137 +657,122 @@ impl Sequencer {
         Ok(())
     }
 
-    fn serve_local(&self, request: &Request) -> Result<Reply> {
-        let mut store = lock(&self.inner.store);
-        replica::serve(
-            &mut store,
-            self.inner.route.routed(),
-            self.inner.local,
-            request,
-        )
+    fn moved(&self, generation: u64) -> Error {
+        Error::conflict(format!(
+            "log {} moved to generation {generation}",
+            self.inner.route.log
+        ))
+    }
+
+    // Ends this generation's work, since a replica refused it for a newer
+    // one: whoever waits for a commit fails at once.
+    fn fence(&self, generation: u64) -> Error {
+        lock(&self.inner.progress).fenced = Some(generation);
+        self.wake_all();
+        self.moved(generation)
+    }
+
+    fn wake_all(&self) {
+        self.inner.committed.send_modify(|_| {});
+        self.inner.wake.notify_waiters();
+    }
+
+    // The error of a reply that isn't the one its request asks for.
+    fn unexpected(&self, node: NodeId, reply: &Reply) -> Error {
+        match reply {
+            Reply::Refused { generation } => self.fence(*generation),
+            Reply::Stale { generation } => Error::busy(format!(
+                "worker {node} still has log {} at generation {generation}",
+                self.inner.route.log
+            )),
+            _ => Error::unexpected_reply(format_args!(
+                "worker {node}, which keeps log {},",
+                self.inner.route.log
+            )),
+        }
+    }
+
+    // Runs work on this worker's replica off the async threads, since it
+    // reads, writes, and syncs files.
+    async fn on_store<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut SegmentStore) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let store = Arc::clone(&self.inner.store);
+        let work = move || work(&mut lock(&store));
+        // In place in the simulation, whose schedule and weakened rules
+        // belong to its thread.
+        #[cfg(test)]
+        return async move { work() }.await;
+        #[cfg(not(test))]
+        spawn_blocking(work).await?
     }
 
     async fn send(&self, node: NodeId, request: Request) -> Result<Reply> {
-        if node == self.inner.local {
-            return self.serve_local(&request);
+        let inner = &self.inner;
+        if node == inner.local {
+            let routed = inner.route.routed();
+            return self
+                .on_store(move |store| replica::serve(store, routed, node, &request))
+                .await;
         }
-        match time::timeout(REQUEST_TIMEOUT, self.inner.peers.send(node, request)).await {
-            Ok(reply) => reply,
-            Err(_) => Err(Error::timed_out(format!(
-                "worker {node} didn't answer for log {} in time",
-                self.inner.route.log
-            ))),
-        }
+        send(&*inner.peers, node, request, REQUEST_TIMEOUT).await
     }
 
-    async fn ask_all(
+    async fn ask(
         &self,
         request: &Request,
-        nodes: &[NodeId],
-    ) -> BTreeMap<NodeId, Result<Reply>> {
-        self.ask_until(request, nodes, |_| false).await
+        nodes: impl IntoIterator<Item = NodeId>,
+        take: impl FnMut(NodeId, Result<Reply>) -> bool,
+        grace: Duration,
+    ) {
+        ask(
+            nodes,
+            |node| {
+                let (sequencer, request) = (self.clone(), request.clone());
+                async move { sequencer.send(node, request).await }
+            },
+            take,
+            grace,
+        )
+        .await;
     }
 
-    // Asks every node and gathers their replies, until all have answered or
-    // `CLAIM_GRACE` after `enough` held for the replies so far.
-    async fn ask_until(
-        &self,
-        request: &Request,
-        nodes: &[NodeId],
-        enough: impl Fn(&BTreeMap<NodeId, Result<Reply>>) -> bool,
-    ) -> BTreeMap<NodeId, Result<Reply>> {
-        let (sent, mut replies) = mpsc::unbounded_channel();
-        for node in nodes {
-            let sequencer = self.clone();
-            let request = request.clone();
-            let sent = sent.clone();
-            let node = *node;
-            tokio::spawn(async move {
-                let reply = sequencer.send(node, request).await;
-                let _ = sent.send((node, reply));
-            });
-        }
-
-        drop(sent);
-        let mut answers = BTreeMap::new();
-        let mut deadline = None;
-        loop {
-            let received = match deadline {
-                Some(deadline) => match time::timeout_at(deadline, replies.recv()).await {
-                    Ok(received) => received,
-                    Err(_) => break,
-                },
-                None => replies.recv().await,
-            };
-            let Some((node, reply)) = received else {
-                break;
-            };
-            answers.insert(node, reply);
-            if deadline.is_none() && enough(&answers) {
-                deadline = Some(Instant::now() + CLAIM_GRACE);
-            }
-        }
-        answers
-    }
-
-    async fn claim(&self) -> ClaimRound {
+    // Claims the generation at the replicas and at those before the change. A
+    // majority of each is enough to adopt from, so a lost worker's timeout
+    // doesn't hold the claim; a refusal ends it early too.
+    async fn claim(&self) -> ClaimAnswers<Claimed> {
         let route = &self.inner.route;
-        let previous: &[NodeId] = if skips_previous() {
-            &[]
-        } else {
-            &route.previous
+        let quorum = Quorum {
+            replicas: route.replicas.clone(),
+            previous: if skips_previous() {
+                Vec::new()
+            } else {
+                route.previous.clone()
+            },
         };
-        let targets: Vec<NodeId> = route
-            .replicas
-            .iter()
-            .chain(previous)
-            .copied()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
         let request = Request::Claim {
             log: route.log.clone(),
             generation: route.generation,
         };
-        // A majority of each set is enough to adopt from, so a lost worker's
-        // timeout doesn't hold the claim; a refusal ends it early too.
-        let claimed = |set: &[NodeId], replies: &BTreeMap<NodeId, Result<Reply>>| {
-            set.is_empty()
-                || set
-                    .iter()
-                    .filter(|node| matches!(replies.get(node), Some(Ok(Reply::Claimed(_)))))
-                    .count()
-                    >= majority(set.len())
-        };
-        let enough = |replies: &BTreeMap<NodeId, Result<Reply>>| {
-            replies
-                .values()
-                .any(|reply| matches!(reply, Ok(Reply::Refused { .. })))
-                || claimed(&route.replicas, replies) && claimed(previous, replies)
-        };
-        let replies = self.ask_until(&request, &targets, enough).await;
-        let mut round = ClaimRound {
-            answers: BTreeMap::new(),
-            refused: None,
-            missed: BTreeMap::new(),
-        };
-        for (node, reply) in replies {
-            match reply {
-                Ok(Reply::Claimed(claimed)) => {
-                    round.answers.insert(node, claimed);
+        let members = quorum.members();
+        let mut claim = ClaimAnswers::new(quorum);
+        self.ask(
+            &request,
+            members,
+            |node, reply| {
+                match reply {
+                    Ok(Reply::Claimed(claimed)) => claim.answered(node, claimed),
+                    Ok(Reply::Refused { generation }) => claim.refused(generation),
+                    Ok(other) => claim.missed(node, &self.unexpected(node, &other)),
+                    Err(error) => claim.missed(node, &error),
                 }
-                Ok(Reply::Refused { generation }) => {
-                    round.refused = Some(round.refused.unwrap_or_default().max(generation));
-                }
-                Ok(other) => {
-                    round.missed.insert(node, format!("answered {other:?}"));
-                }
-                Err(error) => {
-                    round.missed.insert(node, error.to_string());
-                }
-            }
-        }
-        round
+                claim.is_decided()
+            },
+            CLAIM_GRACE,
+        )
+        .await;
+        claim
     }
 
     // Copies the adopted log from `source` to this worker's replica: its
@@ -866,102 +794,80 @@ impl Sequencer {
 
         let through = adopted.last_index();
         while from <= through {
-            let reply = self
-                .send(
-                    source,
-                    Request::Fetch {
-                        log: route.log.clone(),
-                        generation: route.generation,
-                        from,
-                    },
-                )
-                .await?;
-            let Reply::Entries { entries } = reply else {
-                return Err(Error::busy(format!(
-                    "worker {source} answered {reply:?} to a fetch of log {}",
-                    route.log
-                )));
+            let request = Request::Fetch {
+                log: route.log.clone(),
+                generation: route.generation,
+                from,
             };
-            let entries: Vec<Entry> = entries
-                .into_iter()
-                .take_while(|entry| entry.index <= through)
-                .collect();
-            let Some(last) = entries.last().map(Entry::position) else {
+            let entries: Vec<Entry> = match self.send(source, request).await? {
+                Reply::Entries { entries } => entries
+                    .into_iter()
+                    .take_while(|entry| entry.index <= through)
+                    .collect(),
+                other => return Err(self.unexpected(source, &other)),
+            };
+            let Some(last) = entries.last().map(|entry| entry.index) else {
                 return Err(Error::busy(format!(
                     "worker {source} sent none of log {} from index {from}",
                     route.log
                 )));
             };
-            let prev = if from == 1 {
-                None
-            } else {
-                let generation = lock(&self.inner.store).generation_at(from - 1);
-                generation.map(|generation| Position {
-                    index: from - 1,
-                    generation,
-                })
-            };
-            let reply = self.serve_local(&Request::Append {
-                log: route.log.clone(),
-                generation: route.generation,
-                prev,
-                entries,
-                committed: 0,
-                end: through,
-            })?;
-            if !matches!(reply, Reply::Appended { .. }) {
-                return Err(Error::internal(format!(
-                    "this worker's replica of log {} answered {reply:?} to a copy",
-                    route.log
-                )));
-            }
-
-            from = last.index + 1;
+            let prev = lock(&self.inner.store).position_at(from - 1);
+            self.append_adopted(prev, entries, through).await?;
+            from = last + 1;
         }
         Ok(())
+    }
+
+    // Appends entries of the log this generation adopts, which ends at `end`,
+    // to this worker's replica.
+    async fn append_adopted(
+        &self,
+        prev: Option<Position>,
+        entries: Vec<Entry>,
+        end: u64,
+    ) -> Result<()> {
+        let request = Request::Append {
+            log: self.inner.route.log.clone(),
+            generation: self.inner.route.generation,
+            prev,
+            entries,
+            committed: 0,
+            end,
+        };
+        match self.send(self.inner.local, request).await? {
+            Reply::Appended { .. } => Ok(()),
+            other => Err(self.unexpected(self.inner.local, &other)),
+        }
     }
 
     async fn fetch_snapshot(&self, source: NodeId, snapshot: &SnapshotMeta) -> Result<()> {
         let route = &self.inner.route;
         let mut offset = 0;
         loop {
-            let reply = self
-                .send(
-                    source,
-                    Request::FetchSnapshot {
-                        log: route.log.clone(),
-                        generation: route.generation,
-                        index: snapshot.index,
-                        offset,
-                    },
-                )
-                .await?;
-            let Reply::Snapshot { data, .. } = reply else {
-                return Err(Error::busy(format!(
-                    "worker {source} answered {reply:?} for the snapshot of log {}",
-                    route.log
-                )));
+            let request = Request::FetchSnapshot {
+                log: route.log.clone(),
+                generation: route.generation,
+                index: snapshot.index,
+                offset,
+            };
+            let data = match self.send(source, request).await? {
+                Reply::Snapshot { data, .. } => data,
+                other => return Err(self.unexpected(source, &other)),
             };
             let size = len_u64(data.len());
             let last = offset + size >= snapshot.size_bytes;
-            self.serve_local(&Request::Install {
-                log: route.log.clone(),
-                generation: route.generation,
-                snapshot: snapshot.clone(),
-                keep: route.keep_snapshots,
-                offset,
-                data,
-                last,
-            })?;
-            if last {
-                return Ok(());
-            }
-
-            if size == 0 {
+            if size == 0 && !last {
                 return Err(Error::busy(format!(
                     "worker {source} sent an empty part of the snapshot of log {}",
                     route.log
                 )));
+            }
+
+            self.install_part(self.inner.local, snapshot, offset, data, last)
+                .await?;
+            if last {
+                return Ok(());
             }
 
             offset += size;
@@ -970,40 +876,16 @@ impl Sequencer {
 
     // Sends this worker's snapshot to `node` in parts.
     async fn install(&self, node: NodeId, snapshot: &SnapshotMeta) -> Result<()> {
-        let route = &self.inner.route;
+        let index = snapshot.index;
         let mut offset = 0;
         loop {
-            let data = lock(&self.inner.store).read_snapshot_part(snapshot.index, offset)?;
+            let data = self
+                .on_store(move |store| store.read_snapshot_part(index, offset))
+                .await?;
             let size = len_u64(data.len());
             let last = offset + size >= snapshot.size_bytes;
-            let reply = self
-                .send(
-                    node,
-                    Request::Install {
-                        log: route.log.clone(),
-                        generation: route.generation,
-                        snapshot: snapshot.clone(),
-                        keep: route.keep_snapshots,
-                        offset,
-                        data,
-                        last,
-                    },
-                )
+            self.install_part(node, snapshot, offset, data, last)
                 .await?;
-            match reply {
-                Reply::Installed => {}
-                Reply::Refused { generation } => {
-                    lock(&self.inner.progress).fenced = Some(generation);
-                    return Err(fenced_error(&route.log, generation));
-                }
-                other => {
-                    return Err(Error::busy(format!(
-                        "worker {node} answered {other:?} to a snapshot of log {}",
-                        route.log
-                    )));
-                }
-            }
-
             if last {
                 return Ok(());
             }
@@ -1012,12 +894,37 @@ impl Sequencer {
         }
     }
 
-    fn replicate(&self, node: NodeId, next: u64) {
+    async fn install_part(
+        &self,
+        node: NodeId,
+        snapshot: &SnapshotMeta,
+        offset: u64,
+        data: Vec<u8>,
+        last: bool,
+    ) -> Result<()> {
+        let route = &self.inner.route;
+        let request = Request::Install {
+            log: route.log.clone(),
+            generation: route.generation,
+            snapshot: snapshot.clone(),
+            keep: route.keep_snapshots,
+            offset,
+            data,
+            last,
+        };
+        match self.send(node, request).await? {
+            Reply::Installed => Ok(()),
+            other => Err(self.unexpected(node, &other)),
+        }
+    }
+
+    fn replicate(&self, follower: Follower) {
         let weak = Arc::downgrade(&self.inner);
-        let task = tokio::spawn(replicator(weak, node, next));
+        let task = tokio::spawn(replicator(weak, follower));
         lock(&self.inner.tasks).push(task.abort_handle());
     }
 
+    // Raises the commit index to what a majority holds.
     fn recompute(&self) {
         let inner = &self.inner;
         let committed = {
@@ -1033,7 +940,9 @@ impl Sequencer {
                 .get(acknowledging(inner.route.replicas.len()) - 1)
                 .copied()
                 .unwrap_or_default();
-            if reach <= progress.committed {
+            // Part of the adopted log on a majority is not yet safe from a
+            // later claim, which may adopt a log without it.
+            if reach <= progress.committed || reach < progress.end {
                 return;
             }
 
@@ -1043,88 +952,38 @@ impl Sequencer {
         lock(&inner.store).observe_commit(committed);
         inner.committed.send_replace(committed);
     }
-}
 
-fn fenced_error(log: &str, generation: u64) -> Error {
-    Error::conflict(format!("log {log} moved to generation {generation}"))
-}
-
-// Sends one replica the entries it lacks, in order, and the commit index,
-// until the sequencer stops.
-async fn replicator(inner: Weak<Inner>, node: NodeId, mut next: u64) {
-    let mut sent_committed = 0;
-    // Whether the replica answered an append at this generation, which
-    // makes its log this generation's; until then an empty append is sent too.
-    let mut aligned = false;
-    let mut retry = RETRY;
-    loop {
-        let Some(strong) = inner.upgrade() else {
-            return;
-        };
-        let sequencer = Sequencer { inner: strong };
+    // Sends one replica what it lacks next, and answers whether it lacked
+    // anything.
+    async fn advance(&self, follower: &mut Follower) -> Result<bool> {
+        let route = &self.inner.route;
         let (last, committed, end) = {
-            let progress = lock(&sequencer.inner.progress);
-            if progress.stopped || progress.fenced.is_some() {
-                return;
-            }
+            let progress = lock(&self.inner.progress);
+            self.usable(&progress)?;
             (
                 progress.last.map_or(0, |last| last.index),
                 progress.committed,
                 progress.end,
             )
         };
-
-        if aligned && next > last && sent_committed >= committed {
-            let _ = time::timeout(IDLE, sequencer.inner.wake.notified()).await;
-            continue;
+        if follower.aligned && follower.next > last && follower.committed >= committed {
+            return Ok(false);
         }
 
-        let route = sequencer.inner.route.clone();
-        let read = {
-            let store = lock(&sequencer.inner.store);
-            if next < store.first() {
-                Ok((None, Vec::new(), store.snapshot().cloned()))
-            } else {
-                let prev = if next <= 1 {
-                    None
-                } else {
-                    store.generation_at(next - 1).map(|generation| Position {
-                        index: next - 1,
-                        generation,
-                    })
-                };
-                store
-                    .read(next, last, usize::MAX, MAX_MESSAGE_DATA_BYTES)
-                    .map(|entries| (prev, entries, None))
+        let next = follower.next;
+        let lacks = self
+            .on_store(move |store| Lacks::of(store, next, last))
+            .await?;
+        let (prev, entries) = match lacks {
+            Lacks::Entries { prev, entries } => (prev, entries),
+            Lacks::Snapshot(snapshot) => {
+                self.install(follower.node, &snapshot).await?;
+                follower.next = snapshot.index + 1;
+                // The append that follows tells that the replica holds it.
+                follower.aligned = false;
+                return Ok(true);
             }
         };
-        let Ok((prev, entries, behind)) = read else {
-            drop(sequencer);
-            time::sleep(retry).await;
-            retry = (retry * 2).min(MAX_RETRY);
-            continue;
-        };
-
-        if let Some(snapshot) = behind {
-            if sequencer.install(node, &snapshot).await.is_ok() {
-                next = snapshot.index + 1;
-                retry = RETRY;
-            } else {
-                drop(sequencer);
-                time::sleep(retry).await;
-                retry = (retry * 2).min(MAX_RETRY);
-            }
-
-            continue;
-        }
-
-        if next > 1 && prev.is_none() {
-            // This worker can't name the entry before `next`.
-            drop(sequencer);
-            time::sleep(retry).await;
-            continue;
-        }
-
         let request = Request::Append {
             log: route.log.clone(),
             generation: route.generation,
@@ -1133,42 +992,104 @@ async fn replicator(inner: Weak<Inner>, node: NodeId, mut next: u64) {
             committed,
             end,
         };
-        let reply = sequencer.send(node, request).await;
-        match reply {
-            Ok(Reply::Appended { through }) => {
-                retry = RETRY;
-                aligned = true;
-                sent_committed = committed;
-                next = through + 1;
+        match self.send(follower.node, request).await? {
+            Reply::Appended { through } => {
+                follower.aligned = true;
+                follower.committed = committed;
+                follower.next = through + 1;
                 {
-                    let mut progress = lock(&sequencer.inner.progress);
-                    let matched = progress.matched.entry(node).or_default();
+                    let mut progress = lock(&self.inner.progress);
+                    let matched = progress.matched.entry(follower.node).or_default();
                     *matched = (*matched).max(through);
                 }
 
-                sequencer.recompute();
+                self.recompute();
             }
-            Ok(Reply::Diverged {
+            Reply::Diverged {
                 last,
                 committed,
                 log_generation,
-            }) => {
-                retry = RETRY;
-                next = if log_generation == route.generation {
+            } => {
+                follower.next = if log_generation == route.generation {
                     last.map_or(1, |last| last.index + 1)
                 } else {
                     committed + 1
                 };
             }
-            Ok(Reply::Refused { generation }) => {
-                lock(&sequencer.inner.progress).fenced = Some(generation);
-                sequencer.inner.committed.send_modify(|_| {});
-                return;
+            other => return Err(self.unexpected(follower.node, &other)),
+        }
+        Ok(true)
+    }
+}
+
+// A replica as its replicator knows it.
+struct Follower {
+    node: NodeId,
+
+    // The index it takes next.
+    next: u64,
+
+    // Whether it answered an append at this generation, which makes its log
+    // this generation's; until then an empty append is sent too.
+    aligned: bool,
+
+    // The commit index it was last sent.
+    committed: u64,
+}
+
+// What a replica lacks from an index on: entries after `prev`, at most a
+// message of them, or the snapshot before the first entry kept.
+enum Lacks {
+    Entries {
+        prev: Option<Position>,
+        entries: Vec<Entry>,
+    },
+
+    Snapshot(SnapshotMeta),
+}
+
+impl Lacks {
+    fn of(store: &SegmentStore, next: u64, last: u64) -> Result<Self> {
+        if next < store.first() {
+            return store
+                .snapshot()
+                .cloned()
+                .map(Self::Snapshot)
+                .ok_or_else(|| Error::corrupt("a trimmed log holds no snapshot"));
+        }
+
+        let prev = store.position_at(next - 1);
+        if next > 1 && prev.is_none() {
+            return Err(Error::busy(format!(
+                "a replica holds entry {}, which this worker lacks",
+                next - 1
+            )));
+        }
+        Ok(Self::Entries {
+            prev,
+            entries: store.read(next, last, MAX_MESSAGE_ENTRIES, MAX_MESSAGE_DATA_BYTES)?,
+        })
+    }
+}
+
+// Sends one replica the entries it lacks, in order, and the commit index,
+// until the sequencer stops.
+async fn replicator(inner: Weak<Inner>, mut follower: Follower) {
+    let mut retry = Backoff::new(RETRY_DELAY, MAX_RETRY_DELAY);
+    while let Some(inner) = inner.upgrade() {
+        let sequencer = Sequencer { inner };
+        match sequencer.advance(&mut follower).await {
+            Ok(true) => retry.reset(),
+            Ok(false) => {
+                let _ = time::timeout(COMMIT_INTERVAL, sequencer.inner.wake.notified()).await;
             }
-            _ => {
+            Err(_) => {
+                if sequencer.usable(&lock(&sequencer.inner.progress)).is_err() {
+                    return;
+                }
+
                 drop(sequencer);
-                time::sleep(retry).await;
-                retry = (retry * 2).min(MAX_RETRY);
+                time::sleep(retry.next()).await;
             }
         }
     }

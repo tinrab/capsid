@@ -7,9 +7,9 @@ use std::{collections::BTreeSet, net::Ipv4Addr, time::Duration};
 
 use capsid_p2p::{Config, Limits, Multiaddr, Peer, PeerId, Runtime};
 use libp2p::multiaddr::Protocol;
+use tokio::{task, time};
 
 pub(crate) use capsid_core::testing::Result;
-use tokio::{task, time};
 
 pub(crate) const ECHO: &str = "echo-v1";
 

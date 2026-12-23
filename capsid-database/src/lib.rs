@@ -1,4 +1,3 @@
-mod epoch;
 pub mod records;
 pub mod schema;
 pub mod sql;
@@ -6,11 +5,9 @@ pub mod target;
 
 use std::{borrow::Cow, fmt, io, result};
 
-use capsid_core::{Categorized, Category, Failure, io_category, named_enum, range};
+use capsid_core::{Categorized, Category, Failure, io_category, named_enum};
 use capsid_model::{api::NOT_LEADER, placement::Refusal};
 use serde::{Deserialize, Serialize};
-
-pub use epoch::AuthorityEpoch;
 
 pub type Result<T, E = StoreError> = result::Result<T, E>;
 
@@ -59,33 +56,6 @@ pub enum StoreError {
     Kms(#[from] capsid_kms::Error),
 }
 
-impl From<capsid_identity::Error> for StoreError {
-    fn from(error: capsid_identity::Error) -> Self {
-        match error {
-            capsid_identity::Error::Io(error) => Self::Io(error),
-            error => Self::Identity(error),
-        }
-    }
-}
-
-impl From<capsid_egress::Error> for StoreError {
-    fn from(error: capsid_egress::Error) -> Self {
-        match error {
-            capsid_egress::Error::Io(error) => Self::Io(error),
-            error => Self::Egress(error),
-        }
-    }
-}
-
-impl From<capsid_host::Error> for StoreError {
-    fn from(error: capsid_host::Error) -> Self {
-        match error {
-            capsid_host::Error::Io(error) => Self::Io(error),
-            error => Self::Host(error),
-        }
-    }
-}
-
 impl StoreError {
     capsid_core::failure_constructors!();
 
@@ -101,30 +71,10 @@ impl StoreError {
         Self::Authority(message.into())
     }
 
-    pub fn into_io(self) -> io::Error {
-        match self {
-            Self::Io(error) => error,
-            Self::Failure(failure) => failure.into_io(),
-            error => Failure::wrap(error).into_io(),
-        }
-    }
-
     pub fn refusal(&self) -> Option<&Refusal> {
         match self {
             Self::Unplaced(refusal) => Some(refusal),
             _ => None,
-        }
-    }
-
-    // Placement found no room, or the target was busy or over its quota; a
-    // later attempt may succeed where retrying now would not.
-    pub fn is_temporary_refusal(&self) -> bool {
-        match self {
-            Self::Unplaced(_) => true,
-            Self::Failure(failure) => {
-                matches!(failure.category(), Category::Busy | Category::QuotaExceeded)
-            }
-            _ => false,
         }
     }
 
@@ -197,11 +147,14 @@ named_enum! {
         Instance = "instance",
         Attempt = "attempt",
         Bundle = "bundle",
+        Preparation = "image preparation",
+        Pull = "registry pull",
         Volume = "volume",
         Backup = "volume backup",
         Checkpoint = "checkpoint",
         Relocation = "relocation",
         Workspace = "workspace",
+        WorkspaceAttachment = "workspace attachment",
         Run = "run request",
         Workload = "workload",
         Action = "workload action",
@@ -214,24 +167,33 @@ named_enum! {
         Revision = "workload revision",
         JobRun = "job run",
         JobGroup = "job group",
-        Pool = "pool or claim",
+        Pool = "pool",
+        PoolClaim = "pool claim",
+        PoolMember = "pool member",
         Function = "function",
         Call = "function call",
-        Durable = "durable class or sandbox",
+        DurableClass = "durable class",
+        Durable = "durable sandbox",
         Script = "script",
+        ScriptVersion = "script version",
         PrivateNetwork = "private network",
         PrivateService = "private service",
         Hook = "hook",
         Kind = "kind",
         CustomObject = "object of a kind",
         EgressGrant = "network grant",
+        EgressPolicy = "egress policy",
         EgressRevision = "network policy revision",
         ManagementIntent = "management intent",
         Project = "project",
         Token = "token",
         Secret = "secret",
+        RegistryLogin = "registry login",
         Issuer = "issuer",
+        Credential = "credential",
+        IdentityKey = "identity key",
         Route = "route",
+        RoutePass = "route pass",
         SharedAddress = "shared address",
         KmsKey = "KMS key",
         Authority = "certificate authority",
@@ -246,14 +208,10 @@ named_enum! {
     }
 }
 
-impl From<capsid_core::UnknownName> for StoreError {
-    fn from(error: capsid_core::UnknownName) -> Self {
-        Self::Model(error.into())
-    }
-}
+capsid_core::wrapped_errors!(StoreError {
+    Host(capsid_host),
+    Egress(capsid_egress),
+    Identity(capsid_identity),
+});
 
-impl From<range::OutOfRange> for StoreError {
-    fn from(error: range::OutOfRange) -> Self {
-        Self::invalid(error.to_string())
-    }
-}
+capsid_core::failure_conversions!(StoreError);

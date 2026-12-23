@@ -13,7 +13,7 @@ use capsid_model::{
 };
 
 use crate::{
-    ClaimVolumes, NewInstance,
+    ClaimVolumes,
     controller::failure::*,
     testing::{self, candidate, new_instance, valid_name, workers::Workers},
 };
@@ -93,6 +93,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, node: NodeId) -> Resul
                 readiness: None,
                 sidecars: Vec::new(),
             },
+            UnixMillis::now(),
         )?;
         instances.push(created);
     }
@@ -221,8 +222,9 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
             gid: 0,
         })?,
         id,
+        UnixMillis::now(),
     )?;
-    store.observe_volume(volume.id, volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
     let mut owners = Vec::new();
     for (name, kind, mounts) in [
         (
@@ -240,7 +242,12 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
             store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
         let instances = bind(&mut store, &workload, id)?;
         if name == "stopped" {
-            store.request_operation(instances[0].id, RequestId::new(), OperationKind::Stop)?;
+            store.request_operation(
+                instances[0].id,
+                RequestId::new(),
+                OperationKind::Stop,
+                UnixMillis::now(),
+            )?;
         }
         owners.push((workload, instances));
     }
@@ -392,22 +399,8 @@ fn test_failover_policy_changes_preserve_the_template_and_do_not_reassert_old_re
 }
 
 fn running_on(store: &mut ControllerStore, node: NodeId, name: &str) -> Result<Instance> {
-    let instance = store
-        .create_instance(NewInstance {
-            placement: crate::Placement::Worker(node),
-            ..new_instance(RequestId::new(), testing::spec(name))
-        })?
-        .instance;
-    store.observe_instance(
-        instance.id,
-        instance.attempt,
-        ObservedState::Running {
-            application_ready: true,
-            readiness: None,
-            sidecars: Vec::new(),
-        },
-    )?;
-    Ok(store.find_instance(instance.id)?)
+    let instance = new_instance(RequestId::new(), testing::spec(name)).on(node);
+    testing::running_instance(store, instance)
 }
 
 #[test]
@@ -426,8 +419,9 @@ fn test_a_forgotten_worker_fails_its_executions_loses_its_volumes_and_takes_no_w
             gid: 0,
         })?,
         node,
+        UnixMillis::now(),
     )?;
-    store.observe_volume(volume.id, volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
     assert!(!store.restart_ready(&running)?);
 
     let request = RequestId::new();
@@ -447,8 +441,13 @@ fn test_a_forgotten_worker_fails_its_executions_loses_its_volumes_and_takes_no_w
     assert!(store.restart_ready(&failed)?);
     assert!(store.completion_ready(&failed)?);
     // Removal finishes without the worker's cleanup proof.
-    store.request_operation(running.id, RequestId::new(), OperationKind::Remove)?;
-    store.settle_lost_workers()?;
+    store.request_operation(
+        running.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
+    store.settle_lost_workers(UnixMillis::now())?;
     assert_eq!(
         store.find_instance(running.id)?.observed,
         ObservedState::Removed
@@ -463,14 +462,15 @@ fn test_a_forgotten_worker_fails_its_executions_loses_its_volumes_and_takes_no_w
                     name: valid_name("more"),
                     ..volume.spec.clone()
                 })?,
-                node
+                node,
+                UnixMillis::now()
             )
             .is_err()
     );
 
     // Removing a lost volume finishes without its worker.
-    store.remove_volume("data", RequestId::new())?;
-    store.settle_lost_workers()?;
+    store.remove_volume("data", RequestId::new(), UnixMillis::now())?;
+    store.settle_lost_workers(UnixMillis::now())?;
     assert_eq!(store.find_volume(volume.id)?.state, volume::State::Removed);
     Ok(())
 }
@@ -490,8 +490,9 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
             gid: 0,
         })?,
         lost,
+        UnixMillis::now(),
     )?;
-    store.observe_volume(data.id, volume::State::Ready)?;
+    store.observe_volume(data.id, volume::State::Ready, UnixMillis::now())?;
     let backup = store.create_backup(
         "data",
         &CreateRequest {
@@ -541,7 +542,7 @@ fn test_services_on_a_forgotten_worker_come_back_elsewhere_with_restored_volumes
     ));
     let found = store.recovery_moves()?;
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].1.id, replica.id);
+    assert_eq!(found[0].instance.id, replica.id);
 
     let record = recovered(&mut store, &replica, other)?;
     assert_eq!(record.workload, Some(stateful.id));
@@ -569,7 +570,7 @@ fn recovered(store: &mut ControllerStore, replica: &Instance, node: NodeId) -> R
         node: Some(node),
         force: false,
     };
-    let record = store.create_relocation(replica.id, &request, None)?;
+    let record = store.move_instance(replica.id, &request, UnixMillis::now())?;
     let mut next = Relocation {
         wake: true,
         state: relocation::State::Copying,
@@ -582,8 +583,14 @@ fn recovered(store: &mut ControllerStore, replica: &Instance, node: NodeId) -> R
             backup: backup.id.to_string(),
             node: Some(node),
         };
-        let restored = store.restore_volume(mount.volume, &request, node, Some(replica.id))?;
-        store.observe_volume(restored.id, volume::State::Ready)?;
+        let restored = store.restore_volume(
+            mount.volume,
+            &request,
+            node,
+            Some(replica.id),
+            UnixMillis::now(),
+        )?;
+        store.observe_volume(restored.id, volume::State::Ready, UnixMillis::now())?;
         next.volumes.push(VolumeMove {
             from: mount.volume,
             request_id: request.request_id,
@@ -595,11 +602,11 @@ fn recovered(store: &mut ControllerStore, replica: &Instance, node: NodeId) -> R
         });
     }
 
-    store.advance_volume_moves()?;
+    store.advance_volume_moves(UnixMillis::now())?;
     assert!(store.advance_relocation(&record, &next)?);
-    let next = store.copy_for_relocation(&next)?;
+    let next = store.copy_for_relocation(&next, UnixMillis::now())?;
     assert!(store.relocation_copied(&next)?);
-    Ok(store.hand_over_relocation(&next, &[candidate(node)])?)
+    Ok(store.hand_over_relocation(&next, &[candidate(node)], UnixMillis::now())?)
 }
 
 #[test]
@@ -617,8 +624,9 @@ fn test_a_service_keeps_its_replica_when_that_moves_with_its_volume() -> Result 
             gid: 0,
         })?,
         from,
+        UnixMillis::now(),
     )?;
-    store.observe_volume(data.id, volume::State::Ready)?;
+    store.observe_volume(data.id, volume::State::Ready, UnixMillis::now())?;
     let spec: Spec = serde_json::from_value(serde_json::json!({
         "name":"stateful","kind":"service","image":"base","egress":"none",
         "update":{"strategy":"stop_before_start"},"mounts":[{"volume":"data","target":"/data"}]
@@ -633,7 +641,7 @@ fn test_a_service_keeps_its_replica_when_that_moves_with_its_volume() -> Result 
         node: Some(to),
         force: false,
     };
-    let record = store.create_relocation(replica.id, &request, None)?;
+    let record = store.move_instance(replica.id, &request, UnixMillis::now())?;
     let asleep = store.sleep_instance(
         replica.id,
         RequestId::new(),
@@ -654,14 +662,14 @@ fn test_a_service_keeps_its_replica_when_that_moves_with_its_volume() -> Result 
         ..record.clone()
     };
     assert!(store.advance_relocation(&record, &next)?);
-    let next = store.copy_for_relocation(&next)?;
+    let next = store.copy_for_relocation(&next, UnixMillis::now())?;
     for node in [from, to] {
         Workers::run_volumes(&mut store, node)?;
     }
     Workers::run_copies(&mut store, to)?;
-    let next = store.hand_over_relocation(&next, &[candidate(to)])?;
+    let next = store.hand_over_relocation(&next, &[candidate(to)], UnixMillis::now())?;
     workers.run(&mut store, to)?;
-    assert!(store.land_relocation(&next)?.is_some());
+    assert!(store.land_relocation(&next, UnixMillis::now())?.is_some());
 
     let current = store.find_workload(workload.id)?;
     assert_eq!(current.replicas.len(), 1);
@@ -690,9 +698,19 @@ fn test_a_stateful_replica_on_a_forgotten_worker_comes_back_with_its_ordinal() -
     let revision = store.find_workload_revision(workload.revision)?;
     let mut instances = Vec::new();
     for replica in &workload.replicas {
-        store.create_replica_volumes(workload.id, &revision.spec, replica.ordinal, lost)?;
+        store.create_replica_volumes(
+            workload.id,
+            &revision.spec,
+            replica.ordinal,
+            lost,
+            UnixMillis::now(),
+        )?;
         let name = format!("db-data-{}", replica.ordinal);
-        store.observe_volume(store.find_volume(name.as_str())?.id, volume::State::Ready)?;
+        store.observe_volume(
+            store.find_volume(name.as_str())?.id,
+            volume::State::Ready,
+            UnixMillis::now(),
+        )?;
         let backup = store.create_backup(
             name.as_str(),
             &CreateRequest {

@@ -11,13 +11,14 @@ import json
 import os
 import subprocess
 import tarfile
-import time
 import tomllib
 
 from acceptance_arguments import suite_parser
-from acceptance_suite import REPO, suite
+from acceptance_process import wait_until
+from acceptance_suite import suite
 from compression import zstd
 from release import archive_name
+from repository import REPO
 from ubuntu_hosts import Hosts, missing
 
 COUNT = 3
@@ -127,13 +128,13 @@ def main():
             return f"nothing to upgrade to; run just release --version {next_version}"
         return missing(COUNT)
 
-    with suite(args, "cup", requires=requires) as report:
+    with suite(args, requires=requires) as report:
         hosts = Hosts(report.root, report.directory, COUNT)
         report.defer(hosts.stop)
         hosts.boot()
         report.defer(hosts.collect)
         first, second, third = hosts.all
-        operator = Operator(report, hosts, args.release.resolve())
+        operator = Operator(report, hosts, args.release)
 
         def member(*arguments):
             """`capsid` with the operator's token on a host, not as root: only
@@ -235,7 +236,7 @@ def main():
             c1, w1.replace('"worker"', '"controller"'), entry(third, "c3", "controller")
         )
         refused = operator.cluster("up", check=False)
-        kept_role = operator.cluster("down", "--host", "w1", check=False)
+        kept_role = operator.cluster("down", "--host", "w1", "--yes", check=False)
         report.check(
             "a changed role is refused before anything changes",
             refused.returncode != 0
@@ -249,8 +250,8 @@ def main():
         operator.write(c1, w1, w2, head=head)
         operator.up()
         grown = answer("cluster", "nodes")
-        operator.cluster("down", "--host", "w2")
-        operator.cluster("down", "--host", "w1")
+        operator.cluster("down", "--host", "w2", "--yes")
+        operator.cluster("down", "--host", "w1", "--yes")
         report.check(
             "a host added to the file joins, and down --host removes it",
             len(grown) == 3
@@ -290,7 +291,7 @@ def main():
         asleep = answer("inspect", "nap")["sleep"]
         attempt = answer("inspect", "box")["attempt"]
         before = [pid(host, "capsid") for host in hosts.all]
-        upgrader = Operator(report, hosts, args.next_release.resolve())
+        upgrader = Operator(report, hosts, args.next_release)
         unasked = upgrader.cluster("up", check=False)
         report.check(
             "a later release is refused without --upgrade",
@@ -353,17 +354,19 @@ def main():
 
         # A leader that leaves steps down halfway through its own removal.
         first.ssh("sudo systemctl stop capsid")
-        leading = None
-        while leading is None:
+
+        def leading():
             for name, host in (("c2", second), ("c3", third)):
                 status = json.loads(
                     host.ssh("sudo capsid --json cluster controllers").stdout
                 )
                 if status["leader"] == status["member"]:
-                    leading = name
-            time.sleep(1)
+                    return name
+            return None
+
+        leader = wait_until(leading, 120, 1, description="another leader")
         first.ssh("sudo capsid up")
-        operator.cluster("down", "--host", leading)
+        operator.cluster("down", "--host", leader, "--yes")
         voters = answer("cluster", "controllers")["voters"]
         report.check("down --host removes the controller that leads", len(voters) == 2)
 

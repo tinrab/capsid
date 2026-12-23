@@ -18,16 +18,17 @@ use tokio::sync::OwnedSemaphorePermit;
 
 // The egress gateway calls served at once, by the Unix API and by the cluster
 // listener alike.
-pub const MAX_CALLS: usize = 16;
+pub(crate) const MAX_CALLS: usize = 16;
 
 // A reply body that erases its bytes and holds its call's permit until the reply is sent.
-pub struct SecretBody {
+pub(crate) struct SecretBody {
     value: Value,
+
     _permit: OwnedSemaphorePermit,
 }
 
 impl SecretBody {
-    pub fn new(value: Value, permit: OwnedSemaphorePermit) -> Self {
+    pub(crate) fn new(value: Value, permit: OwnedSemaphorePermit) -> Self {
         Self {
             value,
             _permit: permit,
@@ -41,7 +42,7 @@ impl AsRef<[u8]> for SecretBody {
     }
 }
 
-pub fn require(
+pub fn require_egress(
     root: &StateRoot,
     store: &ControllerStore,
     node: NodeId,
@@ -66,6 +67,7 @@ pub(crate) fn denied() -> Error {
 
 pub(crate) struct EgressCall {
     pub request: AuthorityRequest,
+
     pub channel: AuthorityRoute,
 }
 
@@ -99,8 +101,11 @@ impl Reply {
 
 struct Owner<'a> {
     store: &'a mut ControllerStore,
+
     cluster: ClusterId,
+
     node: NodeId,
+
     now: UnixMillis,
 }
 
@@ -117,17 +122,10 @@ pub(crate) fn execute(
         return Err(denied());
     }
 
-    let Worker {
-        registry,
-        store,
-        peer,
-        epoch,
-        now,
-        ..
-    } = worker;
-    let cluster = registry.identity.info.id;
+    let now = worker.now.wall;
+    let cluster = worker.registry.identity.info.id;
     let session = request.session;
-    registry.with_execution(peer, session, epoch, now, |report| {
+    worker.execute(session, |store, report| {
         if !report.has(Capability::RestrictedEgress) {
             return Err(denied());
         }
@@ -136,7 +134,7 @@ pub(crate) fn execute(
             store,
             cluster,
             node: session.node,
-            now: now.wall,
+            now,
         };
         match request.action {
             Action::Launch {
@@ -200,9 +198,12 @@ impl Owner<'_> {
             return Err(denied());
         }
 
-        let value =
-            self.store
-                .egress_credential(&request.handle, request.operation, keyring, self.now)?;
+        let value = self.store.resolve_egress_credential(
+            &request.handle,
+            request.operation,
+            keyring,
+            self.now,
+        )?;
         Ok(Reply::Credential(value.expose().to_vec()))
     }
 

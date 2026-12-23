@@ -1,23 +1,21 @@
 use capsid_database::{Result, StoreError, target::Target};
 use capsid_model::{
-    Instance, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    Instance, Valid, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    time::UnixMillis,
     workspace::{
         self, Access, AttachRequest, Attachment, DetachMode, DetachRequest, Execution, Grant,
-        Intent, MountState, State, Workspace,
+        Intent, MountState, Workspace,
     },
 };
-use capsid_protocol::{
-    path,
-    workspace::{MAX_MOUNTS, validate_target},
-};
+use capsid_protocol::{path, workspace::MAX_MOUNTS};
 use rusqlite::Connection;
 
 use crate::{
     controller::{
         ControllerStore,
         workspaces::{
-            Receipt, accepts_attachment, attachment, attachments, find, insert_attachment,
-            insert_receipt, update_attachment,
+            Receipt, accepts_attachment, find_attachment, find_ready, insert_attachment,
+            insert_receipt, list_attachments, update_attachment,
         },
     },
     named,
@@ -29,11 +27,47 @@ impl ControllerStore {
     pub fn attach_workspace(
         &mut self,
         target: impl Into<Target<WorkspaceId>>,
-        input: AttachRequest,
+        input: Valid<AttachRequest>,
+        now: UnixMillis,
     ) -> Result<Attachment> {
         let target = target.into();
         let tx = self.connection.write()?;
-        let value = attach(&tx, self.scope, &target, input)?;
+        let replayed = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::Workspace,
+            input.request_id,
+            |old: Receipt| match old {
+                Receipt::Attach {
+                    target: original,
+                    input: previous,
+                    workspace,
+                    attachment,
+                } if target.matches(&workspace, &original) && previous == *input => {
+                    Some(attachment)
+                }
+                _ => None,
+            },
+        )?;
+        if let Some(id) = replayed {
+            return find_attachment(&tx, self.scope, id);
+        }
+
+        let workspace = find_ready(&tx, self.scope, &target)?;
+        let value = attach(&tx, &workspace, &input)?;
+        insert_receipt(
+            &tx,
+            self.scope,
+            input.request_id,
+            &Receipt::Attach {
+                target: target.to_string(),
+                input: input.into_inner(),
+                workspace: workspace.id,
+                attachment: value.id,
+            },
+            workspace::MAX_NEW_REQUESTS,
+            now,
+        )?;
         tx.commit()?;
         Ok(value)
     }
@@ -42,6 +76,7 @@ impl ControllerStore {
         &mut self,
         id: WorkspaceAttachmentId,
         input: DetachRequest,
+        now: UnixMillis,
     ) -> Result<Attachment> {
         let tx = self.connection.write()?;
         let replayed = receipts::replay(
@@ -58,10 +93,10 @@ impl ControllerStore {
             },
         )?;
         if replayed.is_some() {
-            return attachment(&tx, self.scope, id);
+            return find_attachment(&tx, self.scope, id);
         }
 
-        let mut value = attachment(&tx, self.scope, id)?;
+        let mut value = find_attachment(&tx, self.scope, id)?;
         match value.intent {
             Intent::Attached => {}
             Intent::Detached {
@@ -85,6 +120,7 @@ impl ControllerStore {
                 input,
             },
             workspace::MAX_REQUESTS,
+            now,
         )?;
         update_attachment(&tx, &value)?;
         tx.commit()?;
@@ -94,23 +130,15 @@ impl ControllerStore {
 
 pub(crate) fn apply_detach(value: &mut Attachment, input: &DetachRequest) {
     value.intent = Intent::Detached {
-        request: input.request_id,
+        request_id: input.request_id,
         mode: input.mode,
     };
-    if value.execution.grant == Grant::Reserved {
-        value.execution.grant = Grant::Revoked;
-        value.execution.mount = MountState::Detached;
-    } else if value.execution.mount == MountState::Pending {
+    if value.execution.grant == Grant::Reserved || value.execution.mount == MountState::Pending {
         value.execution.mount = MountState::Detached;
     }
 
     if input.mode == DetachMode::Revoke || value.execution.mount == MountState::Detached {
-        value.execution.grant = match value.execution.grant {
-            Grant::Granting { storage_attempt } | Grant::Active { storage_attempt } => {
-                Grant::Revoking { storage_attempt }
-            }
-            other => other,
-        };
+        value.execution.grant = value.execution.grant.revoke();
     }
 
     value.blocked = if value.protects_files() {
@@ -122,38 +150,15 @@ pub(crate) fn apply_detach(value: &mut Attachment, input: &DetachRequest) {
 
 pub(crate) fn attach(
     connection: &Connection,
-    scope: Scope,
-    target: &Target<WorkspaceId>,
-    input: AttachRequest,
+    workspace: &Workspace,
+    input: &AttachRequest,
 ) -> Result<Attachment> {
-    validate_target(&input.target)?;
-    let replayed = receipts::replay(
-        connection,
-        scope,
-        RequestKind::Workspace,
-        input.request_id,
-        |old: Receipt| match old {
-            Receipt::Attach {
-                target: previous,
-                input: old,
-                attachment: id,
-            } if target.to_string() == previous && old == input => Some(id),
-            _ => None,
-        },
-    )?;
-    if let Some(id) = replayed {
-        return attachment(connection, scope, id);
-    }
-
-    let workspace = find(connection, scope, target)?;
-    if workspace.state != State::Ready {
-        return Err(StoreError::conflict("workspace is not ready"));
-    }
-
-    let client = attaching_client(connection, &workspace, &input)?;
+    let client = attaching_client(connection, workspace, input)?;
     check_target(connection, &client, &input.target)?;
-    if input.access == Access::ReadWrite {
-        check_single_writer(connection, workspace.id)?;
+    if input.access == Access::ReadWrite && has_writer(connection, workspace.id)? {
+        return Err(StoreError::busy(
+            "workspace writer is still reserved or awaiting confirmed revocation",
+        ));
     }
 
     let value = Attachment {
@@ -174,17 +179,6 @@ pub(crate) fn attach(
         },
         blocked: Some("waiting for storage grant".into()),
     };
-    insert_receipt(
-        connection,
-        scope,
-        input.request_id,
-        &Receipt::Attach {
-            target: target.to_string(),
-            input,
-            attachment: value.id,
-        },
-        workspace::MAX_NEW_REQUESTS,
-    )?;
     insert_attachment(connection, &value)?;
     Ok(value)
 }
@@ -214,7 +208,7 @@ fn attaching_client(
 }
 
 fn check_target(connection: &Connection, client: &Instance, target: &str) -> Result<()> {
-    let current = attachments(connection, None, Some(client.id))?;
+    let current = list_attachments(connection, None, Some(client.id))?;
     let protected: Vec<_> = current
         .iter()
         .filter(|value| value.protects_files())
@@ -242,14 +236,10 @@ fn check_target(connection: &Connection, client: &Instance, target: &str) -> Res
     Ok(())
 }
 
-fn check_single_writer(connection: &Connection, workspace: WorkspaceId) -> Result<()> {
-    if attachments(connection, Some(workspace), None)?
+// Whether an execution may still write to the workspace.
+pub(crate) fn has_writer(connection: &Connection, workspace: WorkspaceId) -> Result<bool> {
+    let current = list_attachments(connection, Some(workspace), None)?;
+    Ok(current
         .iter()
-        .any(|value| value.access == Access::ReadWrite && value.execution.grant != Grant::Revoked)
-    {
-        return Err(StoreError::busy(
-            "workspace writer is still reserved or awaiting confirmed revocation",
-        ));
-    }
-    Ok(())
+        .any(|value| value.access == Access::ReadWrite && value.execution.grant != Grant::Revoked))
 }

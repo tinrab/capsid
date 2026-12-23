@@ -122,6 +122,7 @@ fn resource(connection: &Connection, path: &str) -> Result<Json<ResourceMetadata
     }))
 }
 
+// no-slop-allow: require-deny-unknown-fields -- RFC 6749 has a server ignore the parameters it doesn't know
 #[derive(Deserialize)]
 struct AuthorizeQuery {
     #[serde(default)]
@@ -463,6 +464,7 @@ async fn to_provider(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProviderForm {
     request: String,
 
@@ -519,6 +521,7 @@ fn cookie(headers: &HeaderMap) -> Option<String> {
         .map(|(_, value)| value.to_owned())
 }
 
+// no-slop-allow: require-deny-unknown-fields -- a provider may add parameters of its own
 #[derive(Deserialize)]
 struct CallbackQuery {
     #[serde(default)]
@@ -606,7 +609,7 @@ async fn approve(
     };
     let callback = format!("{}{}", authorization.issuer, route::OAUTH_CALLBACK);
     let claims = relying
-        .redeem(code, &callback, &browser, UnixMillis::now().as_secs())
+        .redeem(code, &callback, &browser, UnixMillis::now())
         .await?;
     let person = claims.person(&mapping(&provider))?;
     state
@@ -664,6 +667,7 @@ async fn issue(state: &ApiState, mut pending: PendingSignIn) -> Response {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ConsentForm {
     state: String,
 
@@ -684,6 +688,7 @@ async fn consent(state: ApiState, headers: HeaderMap, Form(form): Form<ConsentFo
     Return::of(&pending.authorization).error("access_denied", "the person did not allow the client")
 }
 
+// no-slop-allow: require-deny-unknown-fields -- RFC 6749 has a server ignore the parameters it doesn't know
 #[derive(Deserialize)]
 struct TokenForm {
     #[serde(default)]
@@ -825,6 +830,7 @@ fn reply(session: &Session, access_token: String, refresh_token: Option<String>)
     ([(header::CACHE_CONTROL, "no-store")], Json(reply)).into_response()
 }
 
+// no-slop-allow: require-deny-unknown-fields -- RFC 7009 lets a client send more, such as a hint of the token's type
 #[derive(Deserialize)]
 struct RevokeForm {
     #[serde(default)]

@@ -7,29 +7,29 @@ pub mod sleepers;
 pub mod workers;
 pub mod workspace;
 
-use std::{collections::BTreeSet, num::NonZeroU64, path::Path};
+use std::collections::BTreeSet;
 
 use capsid_authority::Authority;
-use capsid_core::testing::Result;
+use capsid_core::{testing::Result, units::GIB};
 use capsid_host::secret::{Keyring, SealingKey};
-pub use capsid_model::testing::{image_id, valid_name};
+pub use capsid_model::testing::{image_id, publication_target, valid_name};
 use capsid_model::{
-    ClusterId, InstanceSpec, NodeId, ProjectId, RequestId, Resources, Runtime, RuntimeMode,
-    Standby,
-    cluster::{Labels, Role, WorkerSession},
+    Instance, InstanceSpec, NodeId, ProjectId, RequestId, Resources, Runtime, RuntimeMode,
+    cluster::Labels,
+    event,
     profile::{LimitsUpdate, ProfileUpdate},
     project::{CreateRequest, Limit, Project},
-    time::UnixMillis,
+    testing::instance_spec,
+    time::{BootId, UnixMillis},
 };
 use capsid_placement::{
     Candidate,
     node::{Capability, Capacity, Report, Scheduling},
 };
-use capsid_protocol::ContentDigest;
-use capsid_worker_journal::WorkerJournal;
+pub use capsid_worker_journal::testing::{accept_execution, enrolled_journal};
 use uuid::Uuid;
 
-use crate::{ControllerStore, NewInstance, NewSeal, scope::Scope};
+use crate::{ControllerStore, EventFilter, NewInstance, NewSeal, WorkerContact, scope::Scope};
 
 // The worker that has a fixture's instances and volumes, unless a test names
 // another.
@@ -38,7 +38,40 @@ pub fn node() -> NodeId {
 }
 
 pub fn new_instance<'a>(request: RequestId, spec: InstanceSpec) -> NewInstance<'a> {
-    NewInstance::new(request, spec).on(node())
+    NewInstance::new(request, spec, UnixMillis::now()).on(node())
+}
+
+// Creates an instance, which its worker reports as running and ready.
+pub fn running_instance(
+    store: &mut ControllerStore,
+    instance: NewInstance<'_>,
+) -> Result<Instance> {
+    let created = store.create_instance(instance)?.instance;
+    sleepers::observe_running(store, &created)
+}
+
+// The projects above `path` exist already.
+pub fn project(store: &mut ControllerStore, path: &str) -> Result<ProjectId> {
+    let request = CreateRequest {
+        request_id: RequestId::new(),
+        path: path.into(),
+        kind: None,
+        profile: None,
+        labels: Default::default(),
+    };
+    Ok(store.create_project(&request, UnixMillis::from_ms(1))?.id)
+}
+
+// The state in each event of a kind, oldest first.
+pub fn event_states(store: &ControllerStore, kind: event::Kind) -> Result<Vec<String>> {
+    let page = store.list_events(&EventFilter {
+        scope: Scope::All,
+        after: None,
+        kinds: vec![kind],
+        name: None,
+        limit: event::MAX_LIMIT,
+    })?;
+    Ok(page.events.into_iter().map(|event| event.state).collect())
 }
 
 // A project under a profile of its own name that sets `limits`.
@@ -54,12 +87,12 @@ pub fn limited_project(
         },
         ..ProfileUpdate::default()
     };
-    store.put_profile(None, name, &profile)?;
+    store.put_profile(None, &valid_name(name), &profile)?;
     let request = CreateRequest {
         request_id: RequestId::new(),
         path: name.into(),
         kind: None,
-        profile: Some(name.into()),
+        profile: Some(valid_name(name)),
         labels: Default::default(),
     };
     Ok(store.create_project(&request, UnixMillis::from_ms(1))?)
@@ -67,42 +100,8 @@ pub fn limited_project(
 
 pub fn spec(name: impl Into<String>) -> InstanceSpec {
     InstanceSpec {
-        image_mib: 0,
-        lifetime_ms: None,
-        sleep_after_ms: None,
-        standby: Standby::None,
-        standby_every_ms: None,
-        runtime: Runtime::Firecracker,
-        workspaces: Vec::new(),
-        private_network: None,
-        secrets: Default::default(),
-        ledgers: Default::default(),
-        buckets: Default::default(),
-        kms: Default::default(),
-        ca: Default::default(),
-        children: None,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: Vec::new(),
-        bundles: Vec::new(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
-        exposed_ports: Vec::new(),
-        events: Default::default(),
-        functions: Default::default(),
-        durables: Default::default(),
         name: valid_name(name),
-        image: image_id('0'),
-        argv: vec!["/app/hello".to_owned()],
-        environment: Default::default(),
-        process: Default::default(),
-        resources: Resources::default(),
-        identity: Default::default(),
-        placement: Default::default(),
-        priority: Default::default(),
-        preemptible: false,
-        datasets: Vec::new(),
-        tags: Default::default(),
+        ..instance_spec()
     }
 }
 
@@ -121,7 +120,8 @@ pub fn small_spec(name: impl Into<String>) -> InstanceSpec {
     }
 }
 
-// A controller store in its own temporary directory, for tests that never reopen it.
+// A controller store in its own temporary directory, for tests that never reopen
+// it.
 pub fn store() -> capsid_database::Result<ControllerStore> {
     ControllerStore::open(&Authority::ephemeral()?)
 }
@@ -145,33 +145,32 @@ pub fn keyring(store: &mut ControllerStore) -> capsid_database::Result<Keyring> 
 pub fn keyed_project() -> Result<(ControllerStore, Keyring, ProjectId)> {
     let mut store = store()?;
     let keyring = keyring(&mut store)?;
-    let request = CreateRequest {
-        request_id: RequestId::new(),
-        path: "acme".into(),
-        kind: None,
-        profile: None,
-        labels: Default::default(),
-    };
-    let project = store.create_project(&request, UnixMillis::from_ms(1))?.id;
+    let project = project(&mut store, "acme")?;
     store.set_scope(Scope::Project(project));
     Ok((store, keyring, project))
 }
 
-// Opens the worker journal at `path` as a worker enrolled in a new cluster
-// that has accepted the first controller epoch, and returns its session.
-pub fn enrolled_journal(path: &Path) -> capsid_database::Result<(WorkerJournal, WorkerSession)> {
-    let mut journal = WorkerJournal::open(path)?;
-    let cluster = ClusterId::new();
-    journal.join_cluster(cluster, &ContentDigest::of(b"cluster CA"), Role::Worker)?;
-    let agent = journal.begin_agent()?.tag;
-    journal.accept_controller_epoch(NonZeroU64::MIN)?;
-    let session = WorkerSession {
-        cluster,
-        node: journal.node_id()?,
-        agent,
-        controller_epoch: NonZeroU64::MIN,
-    };
-    Ok((journal, session))
+// A worker the leader hears from.
+pub fn contact(node: NodeId) -> WorkerContact {
+    WorkerContact {
+        node,
+        online: true,
+        silent_ms: 0,
+        labels: Labels::default(),
+        ingress: true,
+    }
+}
+
+pub fn online(nodes: &[NodeId]) -> Vec<WorkerContact> {
+    nodes.iter().map(|node| contact(*node)).collect()
+}
+
+pub fn silent(node: NodeId, silent_ms: u64) -> WorkerContact {
+    WorkerContact {
+        online: false,
+        silent_ms,
+        ..contact(node)
+    }
 }
 
 // A node report with the given capabilities and ample capacity.
@@ -187,7 +186,7 @@ pub fn reporting(capabilities: &[Capability]) -> Report {
         scheduling: None,
         execution_error: None,
         id: NodeId::new(),
-        boot_id: "test".into(),
+        boot_id: BootId::new(),
         architecture: "x86_64".into(),
         operating_system: "linux".into(),
         runtimes: BTreeSet::from([Runtime::Firecracker]),
@@ -215,10 +214,10 @@ pub fn candidate(node: NodeId) -> Candidate {
     report.capacity = Capacity {
         logical_cpus: 8,
         vcpus: 8,
-        memory_total_mib: 16 * 1024,
-        memory_available_mib: 16 * 1024,
-        storage_total_bytes: 64 << 30,
-        storage_available_bytes: 64 << 30,
+        memory_total_mib: 16_384,
+        memory_available_mib: 16_384,
+        storage_total_bytes: 64 * GIB,
+        storage_available_bytes: 64 * GIB,
         checkpoint_total_bytes: 1 << 40,
         checkpoint_free_bytes: 1 << 40,
         gpus: Vec::new(),

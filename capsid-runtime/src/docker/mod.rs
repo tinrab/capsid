@@ -4,6 +4,7 @@ use std::{
     future::Future,
     io::Write as _,
     path::{Path, PathBuf},
+    str::FromStr as _,
     sync::{Arc, mpsc},
     time::Duration,
 };
@@ -21,15 +22,17 @@ use bollard::{
     },
 };
 use capsid_core::{
-    Category, ErrorReport, IgnoreNotFound, files,
+    Category, IgnoreNotFound, files,
     units::{MIB, mib},
 };
 use capsid_host::{IMAGE_MANIFEST, StateRoot};
-use capsid_image::remove_root;
 use capsid_model::{InstanceId, VolumeId};
 use capsid_protocol::{
     ContentDigest,
-    boot::{BOOT_FILE, CONTAINER_CHANNEL, CONTAINER_DATA, Network, Platform},
+    boot::{
+        BOOT_FILE, CONTAINER_AGENT, CONTAINER_CHANNEL, CONTAINER_DATA, Network, Platform,
+        RUN_DIRECTORY, RUN_OPTIONS,
+    },
     network::HOST_ADDRESS,
 };
 use futures_util::StreamExt;
@@ -44,12 +47,8 @@ use crate::{
     DiskSource, Error, Exit, LaunchSpec, Result, boot_config,
     conversion::{to_i32, to_i64, to_u32},
     gpu::Assignment,
+    reset_channel,
 };
-
-// What a guest may have in its channel at once.
-const MAX_CHANNEL_FILES: usize = 64;
-
-const MAX_CHANNEL_BYTES: u64 = MIB;
 
 // Docker limits a container's CPU in billionths of a CPU.
 const NANO_CPUS_PER_VCPU: i64 = 1_000_000_000;
@@ -57,22 +56,20 @@ const NANO_CPUS_PER_VCPU: i64 = 1_000_000_000;
 // On a busy host, containers share its CPUs in proportion to these.
 const CPU_SHARES_PER_VCPU: i64 = 1024;
 
-const TIMEOUT: Duration = Duration::from_secs(120);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+
+const EXIT_TIMEOUT: Duration = Duration::from_secs(120);
+
+const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 // The engine unpacks an image while it loads it, so a larger one gets longer.
 const LOAD_BYTES_PER_SECOND: u64 = 8 * MIB;
-
-const AGENT: &str = "/.capsid/agent";
-
-const RUN_DIRECTORY: &str = "/run/capsid";
 
 // Named outright: an engine whose default runtime is NVIDIA's would hand GPUs
 // to containers that asked for none.
 const RUNTIME: &str = "runc";
 
 const PIDS_LIMIT: i64 = 4096;
-
-const POLL: Duration = Duration::from_millis(50);
 
 pub const GPU_KIND: &str = "nvidia.com/gpu";
 
@@ -93,9 +90,6 @@ const VOLUME_LABEL: &str = "capsid.volume";
 
 const HOLDER_LABEL: &str = "capsid.network";
 
-const MISSING_CONTAINER: &str =
-    "retained instance container is missing; refusing to create an empty replacement";
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Docker {
@@ -108,10 +102,6 @@ pub struct ContainerImage {
     pub manifest: ContentDigest,
 
     pub archive: PathBuf,
-}
-
-pub(crate) fn channel_directory(state: &StateRoot, instance: InstanceId) -> PathBuf {
-    state.instance(instance).channel()
 }
 
 fn container_name(instance: InstanceId) -> String {
@@ -129,6 +119,7 @@ fn holder_name(instance: InstanceId) -> String {
 #[derive(Clone)]
 pub struct Engine {
     client: Client,
+
     runtime: Arc<ClientRuntime>,
 }
 
@@ -139,7 +130,7 @@ impl Engine {
         let client = runtime.block_on(async move {
             Ok(Client::connect_with_unix(
                 &socket,
-                TIMEOUT.as_secs(),
+                REQUEST_TIMEOUT.as_secs(),
                 API_DEFAULT_VERSION,
             )?)
         })?;
@@ -150,8 +141,8 @@ impl Engine {
     // is single-threaded again, as network creation requires.
     pub fn close(self) -> Result<()> {
         drop(self.client);
-        let runtime = Arc::try_unwrap(self.runtime)
-            .map_err(|_| Error::internal("docker engine is still shared"))?;
+        let runtime = Arc::into_inner(self.runtime)
+            .ok_or_else(|| Error::internal("docker engine is still shared"))?;
         runtime.close();
         Ok(())
     }
@@ -203,23 +194,16 @@ impl Engine {
             }
 
             if require_existing {
-                return Err(Error::internal(MISSING_CONTAINER));
+                return Err(Error::corrupt(
+                    "retained instance container is missing; refusing to create an empty replacement",
+                ));
             }
 
             if let Some((holder, holder_body)) = holder {
                 create_holder(&client, holder, holder_body).await?;
             }
 
-            client
-                .create_container(
-                    Some(CreateContainerOptions {
-                        name: Some(name),
-                        ..Default::default()
-                    }),
-                    body,
-                )
-                .await?;
-            Ok(())
+            create(&client, name, body).await
         })
     }
 
@@ -232,7 +216,7 @@ impl Engine {
             }
 
             let bytes = archive.metadata()?.len();
-            let timeout = TIMEOUT + Duration::from_secs(bytes / LOAD_BYTES_PER_SECOND);
+            let timeout = REQUEST_TIMEOUT + Duration::from_secs(bytes / LOAD_BYTES_PER_SECOND);
             load_archive(&client.with_timeout(timeout), &archive, &manifest).await
         })
     }
@@ -349,14 +333,14 @@ impl Engine {
                 })
                 .is_some_and(|version| version >= MINIMUM_API);
             if !supported {
-                return Err(Error::internal(format!(
+                return Err(Error::unsupported(format!(
                     "docker engine API {api} is older than {}.{}",
                     MINIMUM_API.0, MINIMUM_API.1
                 )));
             }
 
             if info.cgroup_version != Some(SystemInfoCgroupVersionEnum::_2) {
-                return Err(Error::internal("docker engine does not use cgroup v2"));
+                return Err(Error::unsupported("docker engine does not use cgroup v2"));
             }
             Ok(format!(
                 "docker {} with API {api} and cgroup v2",
@@ -378,8 +362,12 @@ impl Engine {
                 .join(IMAGE_MANIFEST)
                 .try_exists()?;
             let removed = prepared || {
-                let manifest: ContentDigest = fs::read_to_string(entry.path())?.parse()?;
-                let reference = manifest.to_string();
+                let manifest = fs::read_to_string(entry.path())?;
+                let reference = ContentDigest::from_str(&manifest)
+                    .map_err(|error| {
+                        Error::corrupt("the record of a docker image is damaged").with_source(error)
+                    })?
+                    .to_string();
                 self.call(move |client| async move {
                     let removed = client
                         .remove_image(&reference, None::<RemoveImageOptions>, None)
@@ -455,7 +443,10 @@ async fn create_holder(client: &Client, name: String, body: ContainerCreateBody)
         .await
         .map_err(Error::from)
         .ignore_not_found()?;
+    create(client, name, body).await
+}
 
+async fn create(client: &Client, name: String, body: ContainerCreateBody) -> Result<()> {
     client
         .create_container(
             Some(CreateContainerOptions {
@@ -466,44 +457,6 @@ async fn create_holder(client: &Client, name: String, body: ContainerCreateBody)
         )
         .await?;
     Ok(())
-}
-
-// A guest can write to its channel, whatever its size.
-fn clear(channel: &Path) -> Result<()> {
-    for entry in fs::read_dir(channel)? {
-        remove_root(&entry?.path())?;
-    }
-    Ok(())
-}
-
-// Nothing else bounds what a guest writes to its channel, which is on the host's
-// disk. The agent and the host put only sockets and a few small files there.
-pub fn check_channel(state: &StateRoot, instance: InstanceId) -> Result<()> {
-    let channel = channel_directory(state, instance);
-    let Some(entries) = fs::read_dir(&channel).ignore_not_found()? else {
-        return Ok(());
-    };
-    let mut bytes: u64 = 0;
-    for (index, entry) in entries.enumerate() {
-        let Some(metadata) = entry?.metadata().ignore_not_found()? else {
-            continue;
-        };
-        bytes = bytes.saturating_add(metadata.len());
-        if index >= MAX_CHANNEL_FILES || metadata.is_dir() || bytes > MAX_CHANNEL_BYTES {
-            clear(&channel)?;
-            return Err(Error::invalid(
-                "the program filled the directory of the guest agent's sockets",
-            ));
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn reset_channel(state: &StateRoot, instance: InstanceId) -> Result<PathBuf> {
-    let channel = channel_directory(state, instance);
-    files::private_directory(&channel)?;
-    clear(&channel)?;
-    Ok(channel)
 }
 
 // The GPUs as a container asks for them. They never change while it exists.
@@ -533,7 +486,7 @@ pub(crate) fn spec(
     let memory = to_i64(mib(resources.memory_mib.into()), "memory limit")?;
     Ok(ContainerCreateBody {
         image: Some(image.to_owned()),
-        entrypoint: Some(vec![AGENT.to_owned()]),
+        entrypoint: Some(vec![CONTAINER_AGENT.to_owned()]),
         cmd: Some(Vec::new()),
         user: Some("0:0".to_owned()),
         working_dir: Some("/".to_owned()),
@@ -544,11 +497,9 @@ pub(crate) fn spec(
         ])),
         host_config: Some(HostConfig {
             mounts: Some(mounts(state, launch, docker, channel)),
-            // Sockets, identity files, and up to 16 secret files of 64 KiB, as
-            // the guest agent mounts it in a VM.
             tmpfs: Some(HashMap::from([(
                 RUN_DIRECTORY.to_owned(),
-                "mode=0755,size=2m,nodev,nosuid,noexec".to_owned(),
+                format!("{RUN_OPTIONS},nodev,nosuid,noexec"),
             )])),
             network_mode: Some(match launch.network {
                 Network::Isolated => "none".to_owned(),
@@ -608,7 +559,7 @@ fn mounts(
         Some(bind(&source, &mount.target, true))
     });
     [
-        bind(&docker.agent, AGENT, true),
+        bind(&docker.agent, CONTAINER_AGENT, true),
         bind(channel, CONTAINER_CHANNEL, false),
         Mount {
             target: Some(CONTAINER_DATA.to_owned()),
@@ -633,7 +584,7 @@ fn holder_spec(
     let memory = to_i64(mib(HOLDER_MEMORY_MIB), "holder memory limit")?;
     Ok(ContainerCreateBody {
         image: Some(image.to_owned()),
-        entrypoint: Some(vec![AGENT.to_owned()]),
+        entrypoint: Some(vec![CONTAINER_AGENT.to_owned()]),
         cmd: Some(vec!["hold".to_owned()]),
         user: Some("0:0".to_owned()),
         working_dir: Some("/".to_owned()),
@@ -644,7 +595,7 @@ fn holder_spec(
         ])),
         host_config: Some(HostConfig {
             mounts: Some(vec![Mount {
-                target: Some(AGENT.to_owned()),
+                target: Some(CONTAINER_AGENT.to_owned()),
                 source: Some(docker.agent.to_string_lossy().into_owned()),
                 typ: Some(MountType::BIND),
                 read_only: Some(true),
@@ -682,9 +633,9 @@ async fn load_archive(client: &Client, archive: &Path, manifest: &ContentDigest)
 
     client.inspect_image(&reference).await.map_err(|error| {
         Error::internal(format!(
-            "docker did not load the expected manifest {reference}: {}",
-            error.report()
+            "docker did not load the expected manifest {reference}"
         ))
+        .with_source(error)
     })?;
     Ok(())
 }
@@ -719,8 +670,11 @@ fn volume_name(id: VolumeId) -> String {
 
 pub struct Container {
     engine: Engine,
+
     name: String,
+
     holder: Option<String>,
+
     pid: u32,
 }
 
@@ -747,7 +701,7 @@ impl Container {
 
     // Once the container has exited, its holder has nothing left to hold.
     pub fn wait(&mut self) -> Result<Exit> {
-        let exit = capsid_core::poll_until(TIMEOUT, POLL, || self.try_wait())?
+        let exit = capsid_core::poll_until(EXIT_TIMEOUT, EXIT_POLL_INTERVAL, || self.try_wait())?
             .ok_or_else(|| Error::timed_out("container exit timed out"))?;
         if let Some(holder) = &self.holder {
             kill_container(&self.engine, holder.clone())?;
@@ -769,7 +723,9 @@ impl fmt::Debug for Container {
 
 struct State {
     running: bool,
+
     pid: u32,
+
     exit_code: Option<i32>,
 }
 
@@ -841,7 +797,7 @@ impl ClientRuntime {
         });
         receiver
             .recv()
-            .map_err(|_| Error::internal("docker client task stopped"))?
+            .map_err(|error| Error::internal("docker client task stopped").with_source(error))?
     }
 }
 

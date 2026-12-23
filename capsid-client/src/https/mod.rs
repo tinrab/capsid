@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{io_category, len_u64};
+use capsid_core::{io_category, len_u64, units::KIB};
 use capsid_host::{secret::read_private, with_deadline};
 use capsid_model::NodeId;
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,7 @@ use crate::{Attachment, Error, Result};
 
 const CREDENTIALS_VERSION: u32 = 1;
 
-const MAX_CREDENTIALS_BYTES: u64 = 64 * 1024;
+const MAX_CREDENTIALS_BYTES: u64 = 64 * KIB;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -165,9 +165,17 @@ impl Credentials {
 
     pub fn read(path: &Path) -> Result<Self> {
         let bytes = read_private(path, MAX_CREDENTIALS_BYTES).map_err(|error| {
-            Error::failure(error.category(), format!("read {}", path.display())).with_source(error)
+            Error::failure(io_category(&error), format!("read {}", path.display()))
+                .with_source(error)
         })?;
-        let credentials: Self = serde_json::from_slice(&bytes)?;
+        Self::parse(path, &bytes)
+    }
+
+    fn parse(path: &Path, bytes: &[u8]) -> Result<Self> {
+        let credentials: Self = serde_json::from_slice(bytes).map_err(|error| {
+            Error::invalid(format!("{} is not a credentials file", path.display()))
+                .with_source(error)
+        })?;
         credentials.validate()?;
         Ok(credentials)
     }
@@ -190,8 +198,7 @@ impl Credentials {
             return Err(Error::invalid(format!("{} is too large", path.display())));
         }
 
-        let credentials: Self = serde_json::from_slice(&bytes)?;
-        credentials.validate()?;
+        let credentials = Self::parse(path, &bytes)?;
         if credentials.token.is_some() || credentials.sign_in.is_none() {
             return Err(Error::invalid(format!(
                 "{} is not a sign-in file: it holds a token, or no provider",
@@ -223,7 +230,9 @@ impl Credentials {
 #[derive(Debug, PartialEq, Eq)]
 struct Edge {
     host: String,
+
     port: u16,
+
     // The host, with the port unless it's 443, as the edge names the API's
     // origin by it.
     authority: String,
@@ -261,9 +270,13 @@ impl Edge {
 // The network API of a cluster: its controllers, or the route to it.
 pub(crate) struct Https {
     edge: Option<Edge>,
+
     servers: Vec<Server>,
+
     config: Arc<ClientConfig>,
+
     token: Option<Zeroizing<String>>,
+
     current: AtomicUsize,
 }
 

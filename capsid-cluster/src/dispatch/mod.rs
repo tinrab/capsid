@@ -1,20 +1,15 @@
 mod chunks;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    num::NonZeroU64,
-    sync::Arc,
-    time::Instant,
-};
+use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc, time::Instant};
 
 use capsid_attachment::{
     self as attachment, Access, Broker, Destination, direct,
     workspace::{self, Phase, Source},
 };
 use capsid_cluster_protocol::{Call, Route};
-use capsid_cluster_registry::{Moment, Registry, Worker};
+use capsid_cluster_registry::{Moment, Registry, Worker, check_edge};
 use capsid_controller::{Context, Request};
-use capsid_core::Category;
+use capsid_core::is_default;
 use capsid_dataset::{Key, Output};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
@@ -36,7 +31,6 @@ use capsid_model::{
 use capsid_placement::node::Capability;
 use capsid_protocol::{ContentDigest, reason};
 use capsid_proxy::routes::{self as proxy_routes, Close, Released, RoutePoll};
-use capsid_store::ControllerStore;
 use capsid_transfer::{Part, Step};
 use capsid_workspace_host::data;
 use serde::{Deserialize, Serialize};
@@ -64,18 +58,24 @@ use crate::{
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkerPoll {
     pub session: WorkerSession,
+
     // The last command the worker accepted.
     pub receipt: Option<Receipt>,
+
     // Digests of what the worker holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub volumes: Option<String>,
+    pub volumes: Option<ContentDigest>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_networks: Option<ContentDigest>,
+
     // The GPUs that the worker knows to be out of service, and why.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub withdrawn_gpus: BTreeMap<String, String>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_routes: Option<ContentDigest>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<ContentDigest>,
 }
@@ -84,27 +84,35 @@ pub(crate) struct WorkerPoll {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Polled {
     pub session: WorkerSession,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<Command>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volumes: Option<Snapshot>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_networks: Option<Vec<Network>>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawn_gpus: Option<BTreeMap<String, String>>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_routes: Option<RouteTable>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<Share>,
-    // Why the worker keeps the routes it has.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_routes_error: Option<String>,
+
+    // Why the worker keeps the routes, or the share of the edge, that it has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
+
     // Instances the worker runs that a restored controller never made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub strays: Vec<InstanceId>,
 
     // Asks the worker to report every instance again, after a restore.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub resend: bool,
 }
 
@@ -124,6 +132,7 @@ impl Polled {
 // An answer, and whether a change of routes may put something in it.
 pub(crate) struct Held {
     pub polled: Polled,
+
     pub routed: bool,
 }
 
@@ -132,36 +141,55 @@ pub(crate) struct Held {
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkerReport {
     pub session: WorkerSession,
+
     // Observations may follow a command whose receipt no poll has carried yet.
     pub receipt: Option<Receipt>,
+
+    pub changes: Changes,
+}
+
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Changes {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub observations: Vec<Observation>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volumes: Option<remote::Report>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calls: Option<Calls>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<BTreeMap<AttemptId, Usage>>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub traffic: Option<Traffic>,
+
     // Shards that the worker claimed and copied to their new replicas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shards_settled: Vec<Settled>,
+
     // The durable sandboxes here that requests reached since the last report.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub durables: Vec<Activity>,
+
     // The alarms that the storage of durable sandboxes here now holds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alarms: Vec<KeyAlarm>,
+
     // What the durable shards here hold and did since the last report taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shards: Option<ShardReport>,
+
     // Ledgers whose new sequencer here aligned their replicas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ledgers_settled: Vec<LedgerSettled>,
+
     // Where the ledgers sequenced here stand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ledgers: Option<LedgerReport>,
+
     // The running sandboxes here that may sleep, with when each was last busy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub busy: Option<BTreeMap<AttemptId, Option<UnixMillis>>>,
@@ -171,7 +199,9 @@ pub(crate) struct WorkerReport {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Reported {
     pub session: WorkerSession,
+
     pub acknowledged: Vec<ObservationAck>,
+
     // Observations the controller refused, which don't hold up the others.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<Refusal>,
@@ -181,7 +211,9 @@ pub(crate) struct Reported {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ObservationAck {
     pub instance: InstanceId,
+
     pub attempt: AttemptId,
+
     pub sequence: NonZeroU64,
 }
 
@@ -189,6 +221,7 @@ pub(crate) struct ObservationAck {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Refusal {
     pub instance: InstanceId,
+
     pub reason: String,
 }
 
@@ -197,6 +230,7 @@ pub(crate) struct Refusal {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ImageRequest {
     pub session: WorkerSession,
+
     pub instance: InstanceId,
 }
 
@@ -204,7 +238,9 @@ pub(crate) struct ImageRequest {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Image {
     pub instance: InstanceId,
+
     pub id: ContentDigest,
+
     #[serde(with = "capsid_core::encoding")]
     pub manifest: Vec<u8>,
 }
@@ -224,9 +260,12 @@ pub(crate) enum Artifact {
 #[serde(deny_unknown_fields)]
 pub(crate) struct VolumeChunk {
     pub session: WorkerSession,
+
     // The worker's new allocation, whose source the chunk comes from.
     pub volume: VolumeId,
+
     pub part: Part,
+
     pub offset: u64,
 }
 
@@ -234,8 +273,11 @@ pub(crate) struct VolumeChunk {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckpointChunk {
     pub session: WorkerSession,
+
     pub checkpoint: CheckpointId,
+
     pub part: Part,
+
     pub offset: u64,
 }
 
@@ -243,7 +285,9 @@ pub(crate) struct CheckpointChunk {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Upload {
     pub session: WorkerSession,
+
     pub subject: Subject,
+
     pub step: Step,
 }
 
@@ -251,7 +295,9 @@ pub(crate) struct Upload {
 // and, once the files are complete, their record as finished.
 pub(crate) struct UploadCheck {
     pub session: WorkerSession,
+
     pub subject: Subject,
+
     pub progress: Progress,
 }
 
@@ -277,8 +323,11 @@ pub(crate) enum Subject {
 #[serde(deny_unknown_fields)]
 pub(crate) struct BundleChunk {
     pub session: WorkerSession,
+
     pub instance: InstanceId,
+
     pub bundle: ContentDigest,
+
     pub offset: u64,
 }
 
@@ -287,10 +336,14 @@ pub(crate) struct BundleChunk {
 #[serde(deny_unknown_fields)]
 pub(crate) struct DatasetChunk {
     pub session: WorkerSession,
+
     pub instance: InstanceId,
+
     pub version: Key,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<ContentDigest>,
+
     pub offset: u64,
 }
 
@@ -299,7 +352,9 @@ pub(crate) struct DatasetChunk {
 #[serde(deny_unknown_fields)]
 pub(crate) struct DatasetUpload {
     pub session: WorkerSession,
+
     pub output: Output,
+
     pub step: DatasetStep,
 }
 
@@ -318,7 +373,9 @@ pub(crate) enum DatasetStep {
 // version, records it. The reply is the most that the project may have here.
 pub(crate) struct DatasetCheck {
     pub session: WorkerSession,
+
     pub output: Output,
+
     pub step: DatasetChecked,
 }
 
@@ -332,14 +389,19 @@ pub(crate) enum DatasetChecked {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Asset {
     pub session: WorkerSession,
+
     pub instance: InstanceId,
+
     pub image: ContentDigest,
+
     pub digest: ContentDigest,
+
     pub offset: u64,
 }
 
 pub(crate) struct Caller {
     pub peer: PeerDigest,
+
     pub epoch: NonZeroU64,
 }
 
@@ -352,6 +414,7 @@ pub(crate) trait WorkerCall: Send + 'static {
 
 pub(crate) struct WorkerRequest<C> {
     pub caller: Caller,
+
     pub call: C,
 }
 
@@ -458,18 +521,9 @@ impl WorkerCall for RouteCallRequest {
     type Reply = Decision;
 
     fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Decision> {
-        let Worker {
-            root,
-            registry,
-            store,
-            peer,
-            epoch,
-            now,
-        } = worker;
-        let controllers = registry.controller_nodes()?;
-        registry.with_execution(peer, self.session, epoch, now, |_| {
-            check_edge(&controllers, store, self.session.node)?;
-            calls::decide(root, store, &self.call, now.wall)
+        let (root, now) = (worker.root, worker.now.wall);
+        worker.execute_edge(self.session, |store, _| {
+            calls::decide(root, store, &self.call, now)
         })
     }
 }
@@ -478,19 +532,10 @@ impl WorkerCall for EnterRequest {
     type Reply = Option<Entered>;
 
     fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<Option<Entered>> {
-        let Worker {
-            registry,
-            store,
-            peer,
-            epoch,
-            now,
-            ..
-        } = worker;
-        let controllers = registry.controller_nodes()?;
+        let now = worker.now.wall;
         let ticket = ContentDigest::of(self.ticket.as_bytes());
-        registry.with_execution(peer, self.session, epoch, now, |_| {
-            check_edge(&controllers, store, self.session.node)?;
-            Ok(store.enter(&keyring.root()?, &self.host, ticket.hex(), now.wall)?)
+        worker.execute_edge(self.session, |store, _| {
+            Ok(store.enter(&keyring.root()?, &self.host, ticket.hex(), now)?)
         })
     }
 }
@@ -499,17 +544,7 @@ impl WorkerCall for EdgeApiRequest {
     type Reply = ();
 
     fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<()> {
-        let Worker {
-            registry,
-            store,
-            peer,
-            epoch,
-            now,
-            ..
-        } = worker;
-        let controllers = registry.controller_nodes()?;
-        registry.with_execution(peer, self.session, epoch, now, |_| {
-            check_edge(&controllers, store, self.session.node)?;
+        worker.execute_edge(self.session, |store, _| {
             if !self.names_host() {
                 return Err(Error::invalid(format!(
                     "{} is not an origin of {}",
@@ -532,16 +567,8 @@ impl WorkerCall for BlobsRequest {
     type Reply = Vec<bool>;
 
     fn execute(self, worker: Worker<'_>, _: &Keyring) -> Result<Vec<bool>> {
-        let Worker {
-            registry,
-            store,
-            peer,
-            epoch,
-            now,
-            ..
-        } = worker;
         let node = self.session.node;
-        registry.with_execution(peer, self.session, epoch, now, |_| {
+        worker.execute(self.session, |store, _| {
             store.blobs_copied(node, &self.copied)?;
             Ok(store.blobs_kept(node, &self.asked)?)
         })
@@ -552,15 +579,7 @@ impl WorkerCall for LedgerKeyRequest {
     type Reply = Vec<u8>;
 
     fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<Vec<u8>> {
-        let Worker {
-            registry,
-            store,
-            peer,
-            epoch,
-            now,
-            ..
-        } = worker;
-        registry.with_execution(peer, self.session, epoch, now, |_| {
+        worker.execute(self.session, |store, _| {
             Ok(store
                 .ledger_key(keyring, self.session.node, self.ledger)?
                 .expose()
@@ -573,15 +592,7 @@ impl WorkerCall for LogSinksRequest {
     type Reply = LogSinks;
 
     fn execute(self, worker: Worker<'_>, keyring: &Keyring) -> Result<LogSinks> {
-        let Worker {
-            registry,
-            store,
-            peer,
-            epoch,
-            now,
-            ..
-        } = worker;
-        registry.with_execution(peer, self.session, epoch, now, |_| {
+        worker.execute(self.session, |store, _| {
             log_export::find(store, keyring, &self)
         })
     }
@@ -589,6 +600,7 @@ impl WorkerCall for LogSinksRequest {
 
 pub(crate) struct DirectCall {
     pub request: direct::DirectRequest,
+
     pub broker: Arc<Broker>,
 }
 
@@ -634,7 +646,9 @@ impl WorkerCall for EgressCall {
 
 pub(crate) struct WorkspaceDataCheck {
     pub peer: PeerDigest,
+
     pub source: Source,
+
     pub node: NodeId,
 }
 
@@ -660,6 +674,7 @@ impl Request for WorkspaceDataCheck {
 
 pub(crate) struct AttachmentCheck {
     pub target: Destination,
+
     pub access: Access,
 }
 
@@ -683,22 +698,15 @@ impl Request for ConfigurePeer {
 }
 
 fn guest(worker: Worker<'_>, request: GuestCallRequest, keyring: &Keyring) -> Result<GuestReply> {
-    let Worker {
-        root,
-        registry,
-        store,
-        peer,
-        epoch,
-        now,
-    } = worker;
-    registry.with_execution(peer, request.session, epoch, now, |_| {
+    let (root, now) = (worker.root, worker.now.wall);
+    worker.execute(request.session, |store, _| {
         guest::execute(
             root,
             store,
             keyring,
             request.session.node,
             &request.call,
-            now.wall,
+            now,
         )
     })
 }
@@ -741,35 +749,28 @@ fn direct_attachment(
 }
 
 fn poll(worker: Worker<'_>, request: &WorkerPoll, keyring: &Keyring) -> Result<Held> {
-    let Worker {
-        registry,
-        store,
-        peer,
-        epoch,
-        now,
-        ..
-    } = worker;
+    let now = worker.now.wall;
     let node = request.session.node;
-    let cluster = registry.identity.info.id;
-    let nodes = registry.nodes(epoch, now.boot_ms)?;
-    let controllers = registry.controller_nodes()?;
-    registry.with_execution(peer, request.session, epoch, now, |report| {
+    let cluster = worker.registry.identity.info.id;
+    let nodes = worker.registry.list_nodes_in(worker.epoch, worker.now)?;
+    let controllers = worker.registry.controller_nodes()?;
+    worker.execute(request.session, |store, report| {
         let mut polled = Polled {
             session: request.session,
             commands: store.worker_commands(node, request.receipt.as_ref())?,
             volumes: None,
             private_networks: None,
-            withdrawn_gpus: Some(store.withdrawn_gpus(node)?)
+            withdrawn_gpus: Some(store.list_withdrawn_gpus(node)?)
                 .filter(|withdrawn| *withdrawn != request.withdrawn_gpus),
             private_routes: None,
             edge: None,
-            private_routes_error: None,
+            errors: Vec::new(),
             strays: store.worker_strays(node)?,
             resend: store.take_worker_resend(node)?,
         };
         if report.has(Capability::Volumes) {
             let snapshot = store.volume_snapshot(cluster, node)?;
-            let held = request.volumes.as_deref() == Some(remote::digest(&snapshot)?.as_str());
+            let held = request.volumes == Some(remote::digest(&snapshot)?);
             polled.volumes = (!held).then_some(snapshot);
         }
 
@@ -788,30 +789,18 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll, keyring: &Keyring) -> Result<H
         match routes.digest() {
             Ok(digest) if request.private_routes.as_ref() == Some(&digest) => {}
             Ok(_) => polled.private_routes = Some(routes),
-            Err(error) => polled.private_routes_error = Some(reason::of(&error)),
+            Err(error) => polled.errors.push(reason::of(&error)),
         }
 
-        let share = Share::compile(store, keyring, &nodes, &controllers, node, now.wall)?;
+        let share = Share::compile(store, keyring, &nodes, &controllers, node, now)?;
         routed |= report.edge.is_some() || report.serves_ingress();
         match share.digest() {
             Ok(digest) if request.edge.as_ref() == Some(&digest) => {}
             Ok(_) => polled.edge = Some(share),
-            Err(error) => polled.private_routes_error = Some(reason::of(&error)),
+            Err(error) => polled.errors.push(reason::of(&error)),
         }
         Ok(Held { polled, routed })
     })
-}
-
-// The workers beside controllers may run an edge, and those an operator allowed.
-pub(crate) fn check_edge(
-    controllers: &BTreeSet<NodeId>,
-    store: &ControllerStore,
-    node: NodeId,
-) -> Result<()> {
-    if !controllers.contains(&node) && !store.edge_nodes()?.contains(&node) {
-        return Err(Error::denied("the worker may not be an edge"));
-    }
-    Ok(())
 }
 
 pub(crate) fn networks_digest(networks: &[Network]) -> Result<ContentDigest> {
@@ -819,29 +808,27 @@ pub(crate) fn networks_digest(networks: &[Network]) -> Result<ContentDigest> {
 }
 
 fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
-    let Worker {
-        registry,
-        store,
-        peer,
-        epoch,
-        now,
-        ..
-    } = worker;
-    let node = request.session.node;
-    let cluster = registry.identity.info.id;
-    let controllers = registry.controller_nodes()?;
-    registry.with_execution(peer, request.session, epoch, now, |report| {
-        store.worker_receipt(node, request.receipt.as_ref())?;
+    let WorkerReport {
+        session,
+        receipt,
+        changes,
+    } = request;
+    let now = worker.now.wall;
+    let node = session.node;
+    let cluster = worker.registry.identity.info.id;
+    let controllers = worker.registry.controller_nodes()?;
+    worker.execute(*session, |store, report| {
+        store.worker_receipt(node, receipt.as_ref())?;
         let (mut acknowledged, mut refused) = (Vec::new(), Vec::new());
-        for observation in &request.observations {
-            match store.worker_observation(node, observation) {
+        for observation in &changes.observations {
+            match store.worker_observation(node, observation, now) {
                 Ok(()) => acknowledged.push(ObservationAck {
                     instance: observation.instance.id,
                     attempt: observation.instance.attempt,
                     sequence: observation.sequence,
                 }),
                 // A controller that can't write says nothing about the observation.
-                Err(error) if error.category() == Category::Busy => return Err(error.into()),
+                Err(error) if error.is_busy() => return Err(error.into()),
                 Err(error) => refused.push(Refusal {
                     instance: observation.instance.id,
                     reason: reason::of(&error),
@@ -849,46 +836,46 @@ fn report(worker: Worker<'_>, request: &WorkerReport) -> Result<Reported> {
             }
         }
 
-        if let Some(facts) = &request.volumes {
+        if let Some(facts) = &changes.volumes {
             if !report.has(Capability::Volumes) {
                 return Err(Error::denied("worker has no volume capability"));
             }
 
             let snapshot = store.volume_snapshot(cluster, node)?;
-            store.observe_volumes(&snapshot, facts)?;
+            store.observe_volumes(&snapshot, facts, now)?;
         }
 
-        if let Some(traffic) = &request.traffic {
+        if let Some(traffic) = &changes.traffic {
             check_edge(&controllers, store, node)?;
-            store.report_traffic(traffic, now.wall)?;
+            store.report_traffic(traffic, now)?;
         }
 
-        store.settle_durable_shards(node, &request.shards_settled)?;
-        store.report_durable_activity(node, &request.durables, &request.alarms, now.wall)?;
-        if let Some(shards) = &request.shards {
+        store.settle_durable_shards(node, &changes.shards_settled)?;
+        store.report_durable_activity(node, &changes.durables, &changes.alarms, now)?;
+        if let Some(shards) = &changes.shards {
             shards.validate()?;
-            store.report_durable_shards(node, shards, now.wall)?;
+            store.report_durable_shards(node, shards, now)?;
         }
 
-        store.settle_ledgers(node, &request.ledgers_settled)?;
-        if let Some(ledgers) = &request.ledgers {
-            store.report_ledgers(node, ledgers, now.wall)?;
+        store.settle_ledgers(node, &changes.ledgers_settled, now)?;
+        if let Some(ledgers) = &changes.ledgers {
+            store.report_ledgers(node, ledgers, now)?;
         }
 
-        let (commits, wall, now) = (store.commits(), now.wall, Instant::now());
-        if let Some(busy) = &request.busy {
+        let (commits, wall, now) = (store.commits(), now, Instant::now());
+        if let Some(busy) = &changes.busy {
             commits.loads().record_busy(busy, wall, now);
         }
 
-        if let Some(calls) = &request.calls {
+        if let Some(calls) = &changes.calls {
             commits.loads().record_calls(node, calls.clone(), now);
         }
 
-        if let Some(usage) = &request.usage {
+        if let Some(usage) = &changes.usage {
             commits.loads().record_usage(node, usage.clone(), now);
         }
         Ok(Reported {
-            session: request.session,
+            session: *session,
             acknowledged,
             refused,
         })

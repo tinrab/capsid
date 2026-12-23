@@ -12,21 +12,21 @@ use std::{
 use capsid_artifact::image;
 use capsid_attempt::{ProcessState, Snapshot};
 use capsid_core::{Category, files, procfs::meminfo, testing::Result};
-use capsid_host::StateRoot;
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{
     DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, JobGroupId, NetworkId,
-    ObservedState, OperationKind, PendingReason, ProcessIdentity, RequestId, Resources,
-    Runtime as InstanceRuntime, Standby, StartupStage,
+    ObservedState, OperationKind, PendingReason, ProcessIdentity, RequestId, StartupStage,
     cluster::WorkerSession,
     execution::Delivery,
     private_network::Attachment,
+    time::UnixMillis,
     versions,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_placement::reservation::Reservations;
 use capsid_store::{
     ControllerStore, NewInstance,
-    testing::{enrolled_journal, image_id, store, valid_name},
+    testing::{accept_execution, enrolled_journal, spec, store, valid_name},
 };
 
 use super::*;
@@ -34,6 +34,7 @@ use super::*;
 // The controller that the worker under test is enrolled with.
 struct Controller {
     store: ControllerStore,
+
     session: WorkerSession,
 }
 
@@ -47,7 +48,8 @@ impl Controller {
     }
 
     fn create(&mut self, worker: &mut Worker, spec: InstanceSpec) -> Result<Instance> {
-        let request = NewInstance::new(RequestId::new(), spec).on(self.session.node);
+        let request =
+            NewInstance::new(RequestId::new(), spec, UnixMillis::now()).on(self.session.node);
         let instance = self.store.create_instance(request)?.instance;
         self.deliver(worker)?;
         Ok(worker.journal.find_execution_instance(instance.id)?)
@@ -55,7 +57,8 @@ impl Controller {
 
     fn request(&mut self, worker: &mut Worker, id: InstanceId, kind: OperationKind) -> Result {
         self.deliver(worker)?;
-        self.store.request_operation(id, RequestId::new(), kind)?;
+        self.store
+            .request_operation(id, RequestId::new(), kind, UnixMillis::now())?;
         self.deliver(worker)
     }
 
@@ -72,8 +75,11 @@ impl Controller {
             }
 
             if let Some(observation) = observed {
-                self.store
-                    .worker_observation(self.session.node, &observation)?;
+                self.store.worker_observation(
+                    self.session.node,
+                    &observation,
+                    UnixMillis::from_ms(1),
+                )?;
                 journal.acknowledge_execution(
                     observation.instance.id,
                     observation.instance.attempt,
@@ -82,10 +88,13 @@ impl Controller {
             }
 
             if let Some(command) = command {
-                journal.accept_execution(&Delivery {
-                    session: self.session,
-                    command,
-                })?;
+                accept_execution(
+                    journal,
+                    &Delivery {
+                        session: self.session,
+                        command,
+                    },
+                )?;
             }
         }
         Err("command/observation loop did not converge".into())
@@ -115,42 +124,8 @@ fn uncreated_attempt(
     let instance = controller.create(
         &mut worker,
         InstanceSpec {
-            datasets: Vec::new(),
-            tags: Default::default(),
-            image_mib: 0,
-            lifetime_ms: None,
-            sleep_after_ms: None,
-            standby: Standby::None,
-            standby_every_ms: None,
-            runtime: InstanceRuntime::Firecracker,
-            workspaces: Vec::new(),
-            private_network: None,
-            secrets: Default::default(),
-            ledgers: Default::default(),
-            buckets: Default::default(),
-            kms: Default::default(),
-            ca: Default::default(),
-            children: None,
-            restart: Default::default(),
-            auto_remove: false,
-            mounts: Vec::new(),
-            bundles: Vec::new(),
             egress,
-            published_ports: Vec::new(),
-            exposed_ports: Vec::new(),
-            events: Default::default(),
-            functions: Default::default(),
-            durables: Default::default(),
-            name: valid_name("pre-spawn"),
-            image: image_id('0'),
-            argv: vec!["/app".into()],
-            environment: Default::default(),
-            process: Default::default(),
-            resources: Default::default(),
-            identity: Default::default(),
-            placement: Default::default(),
-            priority: Default::default(),
-            preemptible: false,
+            ..spec("pre-spawn")
         },
     )?;
     let directory = root.attempt(instance.attempt);
@@ -159,10 +134,12 @@ fn uncreated_attempt(
     let snapshot = Snapshot {
         schema_version: versions::STATE_RECORD,
         attempt: instance.attempt,
-        host_boot_id: worker.boot.clone(),
-        supervisor: ProcessIdentity {
-            pid: process::id(),
-            start_ticks: 0,
+        supervisor: ProcessOnBoot {
+            process: ProcessIdentity {
+                pid: process::id(),
+                start_ticks: 0,
+            },
+            boot: worker.boot,
         },
         runtime: ProcessState::NotStarted,
         disk_claims: capsid_attempt::DiskClaimState::Unclaimed,

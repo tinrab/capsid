@@ -1,5 +1,6 @@
 use std::fmt::Display;
 
+use capsid_core::units::{MIB, bytes_usize};
 use rusqlite::{Connection, OptionalExtension, Params, Row, types::FromSql};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -59,7 +60,7 @@ pub struct Page<T> {
 pub const PAGE_RECORDS: usize = 500;
 
 // Below what a client takes in one reply, with room for the last record.
-const PAGE_BYTES: usize = 4 * 1024 * 1024;
+const PAGE_BYTES: usize = bytes_usize(4 * MIB);
 
 // Reads the query's IDs and records until the page is full.
 pub fn page<T: DeserializeOwned>(

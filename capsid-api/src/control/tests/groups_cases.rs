@@ -9,8 +9,10 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         &[route::JOB_GROUPS],
         dispatch(
             groups::Create {
-                request_id: world.group_request,
-                spec: world.group_spec.clone(),
+                request: group::CreateRequest {
+                    request_id: world.group_request,
+                    spec: world.group_spec.clone(),
+                },
             },
             &mut world.core,
         ),
@@ -25,10 +27,12 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             groups::Submit {
                 target: batch(),
-                request_id: RequestId::new(),
-                spec: serde_json::from_value(json!({
-                    "name":"batch-1","kind":"job","image":"local","egress":"none"
-                }))?,
+                request: group::SubmitRequest {
+                    request_id: RequestId::new(),
+                    spec: serde_json::from_value(json!({
+                        "name":"batch-1","kind":"job","image":"local","egress":"none"
+                    }))?,
+                },
             },
             &mut world.core,
         ),

@@ -1,14 +1,18 @@
-use std::{collections::BTreeMap, ops::RangeInclusive, time::Duration};
+use std::{collections::BTreeMap, num::ParseIntError, ops::RangeInclusive, time::Duration};
 
-use capsid_core::units::{DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS};
+use capsid_core::{
+    millis,
+    units::{DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS},
+};
 use capsid_error::{Error, Result};
-use capsid_model::cluster::Labels;
+use capsid_model::{cluster::Labels, time::UnixMillis, workload::Expectation};
 use capsid_protocol::fs::MAX_MODE;
+use serde_json::Value;
 
 const MILLISECOND_MS: u64 = 1;
 
 // Longest suffixes first, so `ms` is not read as minutes.
-const UNITS: [(&str, u64); 5] = [
+pub(crate) const UNITS: [(&str, u64); 5] = [
     ("ms", MILLISECOND_MS),
     ("s", SECOND_MS),
     ("m", MINUTE_MS),
@@ -41,6 +45,13 @@ pub(crate) fn duration(value: &str) -> Result<Duration> {
         .ok_or_else(invalid)
 }
 
+// An argument of a function, or a message to one.
+pub(crate) fn json(text: &str) -> Result<Value> {
+    serde_json::from_str(text).map_err(|error| {
+        Error::invalid(format!("{text} is not JSON; quote text as '\"{text}\"'")).with_source(error)
+    })
+}
+
 // Permission bits in octal, as chmod(1) takes them: `640` or `0640`.
 pub(crate) fn mode(value: &str) -> Result<u32> {
     u32::from_str_radix(value, 8)
@@ -53,8 +64,13 @@ pub(crate) fn mode(value: &str) -> Result<u32> {
         })
 }
 
-// Whole seconds of a duration flag whose wire field counts seconds, within
-// `range`.
+// When a span such as `--since 2h` began, in milliseconds; one longer than the
+// epoch reads from its start.
+pub(crate) fn since(span: Duration) -> u64 {
+    UnixMillis::now().as_ms().saturating_sub(millis(span))
+}
+
+// Whole seconds of a duration flag, within `range`.
 pub(crate) fn seconds(duration: Duration, flag: &str, range: RangeInclusive<u64>) -> Result<u64> {
     let seconds = duration.as_secs();
     if duration.subsec_nanos() != 0 || !range.contains(&seconds) {
@@ -91,6 +107,25 @@ pub(crate) fn pairs<T>(
     Ok(parsed)
 }
 
+// Repeated `NAME=VALUE` flags whose values are any text.
+pub(crate) fn variables(flag: &str, values: Vec<String>) -> Result<BTreeMap<String, String>> {
+    pairs(flag, "NAME=VALUE", values, |value| Ok(value.to_owned()))
+}
+
+// What `deploy --expect` takes: `new`, or a generation.
+pub(crate) fn expectation(value: &str) -> Result<Expectation> {
+    if value == "new" {
+        return Ok(Expectation::New);
+    }
+
+    value
+        .parse()
+        .map(|generation| Expectation::Generation { generation })
+        .map_err(|error: ParseIntError| {
+            Error::invalid("expected `new` or a workload generation").with_source(error)
+        })
+}
+
 // A label or taint as KEY=VALUE; `Labels::from_pairs` refuses a key given
 // twice.
 pub(crate) fn label(assignment: &str) -> Result<(String, String)> {
@@ -108,10 +143,9 @@ pub(crate) struct Rate(pub(crate) Option<u32>);
 pub(crate) fn rate(value: &str) -> Result<Rate> {
     match value {
         "none" => Ok(Rate(None)),
-        value => value
-            .parse()
-            .map(|rate| Rate(Some(rate)))
-            .map_err(|_| Error::invalid("a rate is a number of requests a minute, or none")),
+        value => value.parse().map(|rate| Rate(Some(rate))).map_err(|error| {
+            Error::invalid("a rate is a number of requests a minute, or none").with_source(error)
+        }),
     }
 }
 

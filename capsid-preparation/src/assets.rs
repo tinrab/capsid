@@ -72,9 +72,12 @@ pub fn remember_bundles(root: &StateRoot, guest: &mut Guest) -> Result<()> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Assets {
     pub kernel: Artifact,
+
     pub builder: Artifact,
+
     pub runtime: Artifact,
 
     pub agent: Artifact,
@@ -89,13 +92,20 @@ pub(crate) struct Assets {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Manifest {
     schema_version: u32,
+
     guest_protocol_version: u32,
+
     builder_protocol_version: u32,
+
     preparer: String,
+
     architecture: String,
+
     firecracker_version: String,
+
     artifacts: BTreeMap<String, Artifact>,
 }
 
@@ -151,13 +161,14 @@ impl Assets {
     pub(crate) fn fingerprint(&self) -> String {
         ContentDigest::of(
             format!(
-                "{}:{}:{}:{}:{}:{}:builder-v1:guest-v{}",
+                "{}:{}:{}:{}:{}:{}:builder-v{}:guest-v{}",
                 self.kernel.digest.hex(),
                 self.builder.digest.hex(),
                 self.runtime.digest.hex(),
                 self.agent.digest.hex(),
                 self.script_host.digest.hex(),
                 self.build.digest.hex(),
+                builder::VERSION,
                 capsid_protocol::VERSION,
             )
             .as_bytes(),

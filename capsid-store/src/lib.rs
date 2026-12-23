@@ -8,13 +8,14 @@ mod scope;
 pub mod testing;
 
 pub use controller::{
-    AcmePlan, ActionRun, Child, ChildDefinition, ClaimVolumes, ClassSource, ControllerStore,
-    CredentialStep, CredentialWork, Due, DurableMeasures, Enforced, EventFilter, Filter, Followed,
-    FunctionMeasures, GatewayKey, GrantReport, Holder, HostChange, Interruption, LedgerMeasures,
-    LogSource, ManagementLease, Measures, Membership, NewInstance, NewSeal, OPEN_ROUTE,
-    Observation, OpenSink, Opener, Ordered, Parent, PathHook, PendingSignIn, Placement, PoolAccess,
-    ProjectMeasures, Reach, Readable, RecoveryOwnership, Refreshed, Renewal, Resolved, Rotation,
-    RouteMeasures, Scaled, ShardMeasures, SignInKey, SignInStep, Spent, VolumeReferences, Wake,
+    AcmePlan, ActionRun, Child, ChildDefinition, ClaimVolumes, ClaimedVolume, ClassSource,
+    ControllerStore, CredentialStep, CredentialWork, Due, DurableMeasures, Enforced, EventFilter,
+    Filter, Finalizers, Followed, FunctionMeasures, GatewayKey, GpuWait, GrantReport, Holder,
+    HostChange, Interruption, LedgerMeasures, LogSource, ManagementLease, Measures, Membership,
+    NewInstance, NewSeal, OPEN_ROUTE, Observation, OpenSink, Opener, Ordered, Parent, PathHook,
+    PendingSignIn, Placement, PoolAccess, ProjectMeasures, Reach, Readable, RecoveryOwnership,
+    Refreshed, RemovedBundle, Renewal, Resolved, Rotation, RouteMeasures, Scaled, ScriptSource,
+    ShardMeasures, SignInKey, SignInStep, Spent, VolumeInput, VolumeReferences, Wake,
     WorkerContact, WorkerPresence, leased,
 };
 pub use recovery::OfflineDatabase;

@@ -16,10 +16,12 @@ use capsid_model::{LedgerId, cluster::WorkerSession};
 use serde::{Deserialize, Serialize};
 use tokio::{runtime::Handle, sync::watch};
 
+use crate::polling::current_session;
+
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 
 // How long a refusal stands before the next lookup asks again.
-const RETRY_AFTER: Duration = Duration::from_secs(2);
+const RETRY_DELAY: Duration = Duration::from_secs(2);
 
 enum Asked {
     Waiting,
@@ -31,8 +33,11 @@ enum Asked {
 // answer until the worker's next lookup takes it.
 pub(crate) struct LeaderKeys {
     link: MemberLink,
+
     session: watch::Receiver<Option<WorkerSession>>,
+
     runtime: Handle,
+
     asked: Arc<Mutex<HashMap<KeyRequest, Asked>>>,
 }
 
@@ -60,7 +65,7 @@ impl Keys for LeaderKeys {
                 asked.insert(request, Asked::Waiting);
                 return Lookup::Waiting;
             }
-            Some(Asked::Refused { reason, at }) if at.elapsed() < RETRY_AFTER => {
+            Some(Asked::Refused { reason, at }) if at.elapsed() < RETRY_DELAY => {
                 let lookup = Lookup::Refused(reason.clone());
                 asked.insert(request, Asked::Refused { reason, at });
                 return lookup;
@@ -71,11 +76,11 @@ impl Keys for LeaderKeys {
         asked.insert(request, Asked::Waiting);
         let (link, session, answers) = (
             self.link.clone(),
-            *self.session.borrow(),
+            self.session.clone(),
             Arc::clone(&self.asked),
         );
         self.runtime.spawn(async move {
-            let answer = match ask(&link, session, request).await {
+            let answer = match ask(&link, &session, request).await {
                 Ok(key) => Asked::Ready(key),
                 Err(error) => Asked::Refused {
                     reason: error.report().to_string(),
@@ -90,11 +95,10 @@ impl Keys for LeaderKeys {
 
 async fn ask(
     link: &MemberLink,
-    session: Option<WorkerSession>,
+    session: &watch::Receiver<Option<WorkerSession>>,
     request: KeyRequest,
 ) -> Result<SealingKey> {
-    let session =
-        session.ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
+    let session = current_session(session)?;
     let call = GuestCallRequest {
         session,
         call: GuestCall {
@@ -109,7 +113,7 @@ async fn ask(
     };
     let reply = capsid_host::with_deadline(ASK_TIMEOUT, "key", link.call(&call)).await??;
     let GuestReply::Key(key) = reply else {
-        return Err(Error::invalid("unexpected reply to a key request"));
+        return Err(Error::unexpected_reply("the leader"));
     };
     Ok(SealingKey::from_bytes(&key)?)
 }
@@ -147,10 +151,8 @@ impl LeaderLedgerKeys {
 
 impl LedgerKeys for LeaderLedgerKeys {
     fn key(&self, ledger: LedgerId) -> Asking<'_> {
-        let session = *self.session.borrow();
         Box::pin(async move {
-            let session = session
-                .ok_or_else(|| Error::busy("the worker has no connection to a controller"))?;
+            let session = current_session(&self.session)?;
             let request = LedgerKeyRequest { session, ledger };
             let key =
                 capsid_host::with_deadline(ASK_TIMEOUT, "ledger key", self.link.call(&request))

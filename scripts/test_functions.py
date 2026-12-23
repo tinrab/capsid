@@ -7,9 +7,9 @@ to stay, calls it by name from other programs, changes its code while a call
 runs, and removes it. Last, classes hold state between calls, stream what
 they yield, and answer over a route. `--packages` also commits an image with pip
 packages installed, which needs public egress and so root; run it in the test VM.
-`--models` checks only the classes, and `--runtime` picks their runtime.
-A durable class of an app keeps a count per key in its storage, which survives
-its sandbox stopping, and a function calls it; `--durables` checks only that.
+`--runtime` picks the runtime of the classes. A durable class of an app keeps a
+count per key in its storage, which survives its sandbox stopping, and a
+function calls it.
 
 `--cluster` starts three controllers and two workers instead, and maps over
 1,000 inputs while one worker and the leading controller are lost.
@@ -18,26 +18,22 @@ its sandbox stopping, and a function calls it; `--durables` checks only that.
 import contextlib
 import http.client
 import json
-import os
-import socket
 import subprocess
 import sys
 import time
-from functools import partial
+from collections import Counter
 
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
-from acceptance_network import stop
-from acceptance_process import terminal, wait_until
-from acceptance_suite import REPO, suite
+from acceptance_process import stop, terminal, wait_until
+from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
-from cluster_fixture import free_endpoint, join, start_worker, stop_attempts
+from cluster_fixture import UNSETTLED, Cluster, Controllers
 from committed_image import commit
+from manifest import write_manifest
+from node_observer import NodeObserver
+from sdk_project import SdkProject
 from terminal_session import interactive
-
-sys.path.insert(0, str(REPO / "sdk/python"))
-
-from capsid.options import DEFAULT_IMAGE  # noqa: E402
 
 HOST_TAINT = "host=controller"
 INPUTS = 1000
@@ -179,7 +175,7 @@ if __name__ == "__main__":
         seen["total"] = tasks.total.remote([1, 2, 3])
         try:
             tasks.slow.remote()
-        except TimeoutError as error:
+        except capsid.TimedOut as error:
             seen["timeout"] = str(error)
         cancelled = tasks.slow.spawn()
         cancelled.cancel()
@@ -197,10 +193,8 @@ if __name__ == "__main__":
         seen["reused"] = list(tasks.reused.map(range(4)))
         seen["together"] = list(tasks.together.map(range(4)))
         seen["data"] = tasks.read_data.remote()
-        started = time.monotonic()
         items = [b"a" * n for n in range(1, 101)]
         seen["map100"] = list(tasks.size.map(items)) == list(range(1, 101))
-        seen["map100_seconds"] = round(time.monotonic() - started, 3)
     with tasks.app.run():
         seen["code_again"] = tasks.app._code
     with open("data.txt", "w") as data:
@@ -373,7 +367,7 @@ if __name__ == "__main__":
     beside = model.where.spawn(5)
     try:
         stuck.get()
-    except TimeoutError:
+    except capsid.TimedOut:
         seen["timeout"] = True
     seen["beside"] = beside.get()
     seen["after"] = model.where.remote()
@@ -426,7 +420,7 @@ if __name__ == "__main__":
 """
 
 
-def cluster_commit(session, root, output, image, report):
+def cluster_commit(report, session, cluster, image):
     """Run job group members from an image committed on the controller."""
     session.command(
         "run",
@@ -446,25 +440,27 @@ def cluster_commit(session, root, output, image, report):
         "sh",
         "-c",
         "echo prepared > /root/state; sleep 600",
-        timeout=180,
     )
     # The source writes its state as it starts; commit once it has.
     committed = commit(session, "source", "prepared", written="/root/state")
     prepared = committed["state"]["image"]["id"].removeprefix("sha256:")
-    session.command("stop", "source", timeout=120)
-    session.command("rm", "source", timeout=120)
+    session.command("stop", "source")
+    session.command("rm", "source")
     session.json("job-group", "create", "committed", "--concurrency", 1)
     names = [f"committed-{index}" for index in range(4)]
     for name in names:
-        path = output / f"{name}.toml"
-        path.write_text(
-            f'name="{name}"\nkind="job"\nimage="prepared"\negress="none"\n'
-            'argv=["sh","-c","cat /root/state"]\n'
-            "[resources]\nvcpus=1\nmemory_mib=256\nwritable_mib=256\n"
-            '[placement.labels]\npool="functions"\n'
-            '[job]\nretry="never"\nmax_attempts=1\n'
-        )
-        session.json("job-group", "submit", "committed", path)
+        spec = {
+            "name": name,
+            "kind": "job",
+            "image": "prepared",
+            "egress": "none",
+            "argv": ["sh", "-c", "cat /root/state"],
+            "resources": {"vcpus": 1, "memory_mib": 256, "writable_mib": 256},
+            "placement": {"labels": {"pool": "functions"}},
+            "job": {"retry": "never", "max_attempts": 1},
+        }
+        manifest = write_manifest(report.root, spec)
+        session.json("job-group", "submit", "committed", manifest)
 
     def members():
         inspection = session.json("job-group", "inspect", "committed")
@@ -483,20 +479,21 @@ def cluster_commit(session, root, output, image, report):
     finished = members()
     report["committed"] = finished
     outputs = [
-        session.command("logs", finished[name]["instance"], timeout=60).strip()
-        for name in names
+        session.command("logs", finished[name]["instance"]).strip() for name in names
     ]
     report.check(
         "workers run members from an image committed on the controller",
         outputs == ["prepared"] * len(names),
     )
-    fetched = list(root.glob(f"worker*/images/{prepared}/prepared.json"))
+    roots = [worker.root for worker in cluster.workers]
     report.check(
-        "a worker that ran a member fetched the committed image", len(fetched) >= 1
+        "a worker that ran a member fetched the committed image",
+        any((root / f"images/{prepared}/prepared.json").exists() for root in roots),
     )
     restored = [
         json.loads(path.read_text()).get("snapshot", {}).get("kind")
-        for path in root.glob("worker*/attempts/*/startup.json")
+        for root in roots
+        for path in root.glob("attempts/*/startup.json")
     ]
     report["worker_snapshots"] = restored
     report.check(
@@ -522,14 +519,13 @@ def cluster_commit(session, root, output, image, report):
         "sh",
         "-c",
         "cat /root/state",
-        timeout=300,
     )
     session.wait(
         lambda: session.inspect("targeted")["observed"]["kind"] == "stopped", 300
     )
     report.check(
         "a run of a committed image starts on the node it targets",
-        session.command("logs", "targeted", timeout=60).strip() == "prepared"
+        session.command("logs", "targeted").strip() == "prepared"
         and session.inspect("targeted")["worker"] == worker,
     )
 
@@ -575,10 +571,10 @@ if __name__ == "__main__":
 """
 
 
-def check_durables(report, session, args):
+def check_durables(report, session, project):
     """A durable class of an app: a count per key that outlives its sandbox."""
-    (report.root / "project" / "keeper.py").write_text(KEEPER)
-    seen = run(report, session, args, "keeper.py", "deploy")
+    project.write("keeper.py", KEEPER)
+    seen = project.json("keeper.py", "deploy")
     report["durables"] = seen
     report.check(
         "a durable class keeps a count per key in its storage",
@@ -598,13 +594,13 @@ def check_durables(report, session, args):
         ),
         timeout=120,
     )
-    again = run(report, session, args, "keeper.py")
+    again = project.json("keeper.py")
     report.check(
         "the count survives its sandbox stopping",
         again["count"] == 4 and again["attempt"] != seen["a"][0]["attempt"],
     )
     for key in ("a", "b"):
-        session.command("durable", "rm", f"{name}/{key}")
+        session.command("durable", "rm", "--yes", f"{name}/{key}")
     session.wait(
         lambda: (
             session.execute("durable", "class", "rm", name, expected=None).returncode
@@ -614,35 +610,6 @@ def check_durables(report, session, args):
     )
     session.command("function", "rm", "keeper-visit")
     session.wait(lambda: session.json("function", "ls") == [], 120)
-
-
-def environment(session, args, **extra):
-    return {
-        **os.environ,
-        "CAPSID": str(session.capsid),
-        "PYTHONPATH": str(REPO / "sdk/python"),
-        "TEST_CAPSID_SOCKET": str(session.socket_path),
-        "TEST_IMAGE": args.image,
-        **extra,
-    }
-
-
-def run(report, session, args, script, *argv, **extra):
-    """Run a script of the project, and return the JSON in the last line of its output."""
-    result = subprocess.run(
-        [sys.executable, script, *argv],
-        cwd=report.root / "project",
-        env=environment(session, args, **extra),
-        capture_output=True,
-        text=True,
-        timeout=1200,
-        check=False,
-    )
-    log = report.directory / f"{script}.log"
-    with log.open("a") as output:
-        output.write(result.stdout + result.stderr)
-    assert result.returncode == 0, result.stderr[-4000:]
-    return json.loads(result.stdout.strip().splitlines()[-1])
 
 
 def check_calls(report, seen):
@@ -703,13 +670,12 @@ def check_calls(report, seen):
     )
 
 
-def check_deployed(report, session, args):
+def check_deployed(report, session, project, args):
     """An app that stays, called by name from the CLI and from another program."""
-    project = report.root / "project"
 
     def deploy(version):
-        (project / "kept.py").write_text(KEPT.format(version=version))
-        run(report, session, args, "kept.py")
+        project.write("kept.py", KEPT.format(version=version))
+        project.run("kept.py")
 
     deploy("v1")
     running = session.json("function", "call", "kept-version", "15", "--detach")["call"]
@@ -723,16 +689,14 @@ def check_deployed(report, session, args):
     deploy("v2")
     report.check(
         "a running call keeps the code that it was sent to",
-        session.command("function", "result", running, timeout=120).strip() == "v1",
+        session.command("function", "result", running).strip() == "v1",
     )
-    (project / "lookup.py").write_text(LOOKUP)
+    project.write("lookup.py", LOOKUP)
     report.check(
         "another program calls a deployed function by name",
-        run(report, session, args, "lookup.py") == "v2!",
+        project.json("lookup.py") == "v2!",
     )
-    called = session.json(
-        "function", "call", "kept-version", "--arg", 'suffix="?"', timeout=120
-    )
+    called = session.json("function", "call", "kept-version", "--arg", 'suffix="?"')
     report.check("the CLI calls it with JSON", called == "v2?")
     refused = session.execute(
         "function",
@@ -741,7 +705,6 @@ def check_deployed(report, session, args):
         "--arg",
         "wrong=1",
         expected=FAILURE,
-        timeout=120,
     )
     report.check("the CLI shows what it raised", "TypeError" in refused.stderr)
     [listed] = session.json("function", "ls")
@@ -750,15 +713,15 @@ def check_deployed(report, session, args):
         (listed["name"], listed["revision"]) == ("kept-version", 2),
     )
 
-    definition = report.root / "broken.toml"
-    definition.write_text(
-        f'name = "broken"\nimage = "{args.image}"\nargv = ["/bin/false"]\n'
-        'egress = "none"\n[resources]\nvcpus = 1\nmemory_mib = 256\nwritable_mib = 256\n'
-    )
-    session.command("function", "deploy", definition)
-    failed = session.execute(
-        "function", "call", "broken", expected=FAILURE, timeout=300
-    )
+    broken = {
+        "name": "broken",
+        "image": args.image,
+        "argv": ["/bin/false"],
+        "egress": "none",
+        "resources": {"vcpus": 1, "memory_mib": 256, "writable_mib": 256},
+    }
+    session.command("function", "deploy", write_manifest(report.root, broken))
+    failed = session.execute("function", "call", "broken", expected=FAILURE)
     report["broken"] = failed.stderr
     report.check("calls fail when no sandbox starts", "failed" in failed.stderr)
     for name in ("kept-version", "broken"):
@@ -901,11 +864,10 @@ def check_route(report, session, edge):
         session.command("key", "rm", name)
 
 
-def check_models(report, session, args, edge):
+def check_models(report, session, project, args, edge):
     """Classes that hold state between calls."""
-    project = report.root / "project"
-    (project / "model.py").write_text(MODEL)
-    seen = run(report, session, args, "model.py", TEST_RUNTIME=args.runtime)
+    project.write("model.py", MODEL)
+    seen = project.json("model.py", TEST_RUNTIME=args.runtime)
     report["models"] = seen
     sandbox = seen["first"][0][1]
     report.check(
@@ -957,35 +919,27 @@ def check_models(report, session, args, edge):
     )
     call = called["call"]
     held = session.wait(lambda: holder(session, name, call), 60)
-    session.command("stop", held, timeout=60)
-    result = session.json("function", "result", call, timeout=120)
+    session.command("stop", held)
+    result = session.json("function", "result", call)
     report["stopped"] = {"held": held, "result": result}
     report.check("a sandbox that stops finishes its call first", result == ["7b", held])
     # One that can't be finished in time goes to another sandbox.
     called = session.json("function", "call", name, "--method", "stuck", "--detach")
     call = called["call"]
     held = session.wait(lambda: holder(session, name, call), 60)
-    stopped = time.monotonic()
-    session.command("stop", held, timeout=60)
+    session.command("stop", held)
     session.wait(lambda: holder(session, name, call) not in (None, held), 60)
-    record = session.json("function", "inspect", name)["calls"]
-    report["handed_back"] = {
-        "seconds": time.monotonic() - stopped,
-        "call": next(entry for entry in record if entry["id"] == call),
-    }
     report.check("a call that takes too long moves to another sandbox")
     session.command("function", "cancel", call)
 
     streamed = session.command(
-        "function", "call", name, "3", "--method", "words", "--stream", timeout=120
+        "function", "call", name, "3", "--method", "words", "--stream"
     )
     report.check("the CLI prints a stream", streamed == "w0 w1 w2 ")
-    broken = subprocess.Popen(
-        [str(session.capsid), "--socket", str(session.socket_path), "function", "call"]
-        + [name, "100", "0.1", "--method", "words", "--stream"],
+    broken = session.spawn(
+        *("function", "call", name, "100", "0.1", "--method", "words", "--stream"),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env=session.environment,
     )
     first = broken.stdout.read(6)
     [latest] = [
@@ -993,7 +947,7 @@ def check_models(report, session, args, edge):
         for entry in session.json("function", "inspect", name)["calls"]
         if entry["state"]["kind"] == "running"
     ]
-    session.command("stop", latest["place"]["instance"], expected=None, timeout=60)
+    session.command("stop", latest["place"]["instance"], expected=None)
     _, stderr = broken.communicate(timeout=120)
     report["broken_stream"] = [first.decode(), stderr.decode()]
     report.check(
@@ -1016,8 +970,8 @@ def check_models(report, session, args, edge):
         (scaled["revision"], scaled["warm"], scaled["max_sandboxes"]) == (1, 1, 2),
     )
     before = session.json("function", "inspect", name)["revision"]["spec"]["timeout_ms"]
-    (project / "model.py").write_text(MODEL.replace("timeout=6", "timeout=7"))
-    run(report, session, args, "model.py", TEST_RUNTIME=args.runtime)
+    project.write("model.py", MODEL.replace("timeout=6", "timeout=7"))
+    project.run("model.py", TEST_RUNTIME=args.runtime)
     session.json("function", "rollback", name)
     after = session.json("function", "inspect", name)["revision"]["spec"]["timeout_ms"]
     report.check("an earlier revision is deployed again", before == after == 6000)
@@ -1029,7 +983,6 @@ def check_models(report, session, args, edge):
         "--method",
         "run",
         expected=FAILURE,
-        timeout=300,
     )
     report["broken_setup"] = failed.stderr
     report.check(
@@ -1045,229 +998,103 @@ def check_models(report, session, args, edge):
     session.wait(lambda: session.json("function", "ls") == [], 120)
 
 
-def single(args, report):
-    root = report.root
+def single(report, args):
     edge = unused_port()
     session = CliSession(
-        args.capsid.resolve(),
-        root,
+        args.capsid,
+        report.state(),
         report.directory,
-        args.assets.resolve(),
+        args.assets,
         daemon_args=("--edge", f"127.0.0.1:{edge}"),
     )
-    # After the daemon, which would start them again.
-    report.defer(lambda: stop_attempts(root))
+    report.defer(NodeObserver(session).close)
     report.defer(session.stop_daemon)
+    report.defer(session.remove_everything)
     session.start()
-    session.command("pull", args.image, timeout=900)
-    if args.runtime != "firecracker":
-        session.command("pull", "--runtime", args.runtime, args.image, timeout=900)
-    project = root / "project"
-    project.mkdir()
-    (project / "tasks.py").write_text(TASKS)
-    (project / "main.py").write_text(MAIN)
-    (project / "data.txt").write_text("one")
-    if args.models:
-        check_models(report, session, args, edge)
-    elif args.durables:
-        check_durables(report, session, args)
-    elif args.packages:
-        seen = run(report, session, args, "main.py", TEST_PACKAGES="1")
-        report["seen"] = seen
+    for runtime in {"firecracker", args.runtime}:
+        session.command("pull", "--runtime", runtime, args.image, timeout=900)
+    files = {"tasks.py": TASKS, "main.py": MAIN, "data.txt": "one"}
+    project = SdkProject(report, session, args.image, files)
+    if args.packages:
+        seen = project.json("main.py", TEST_PACKAGES="1")
         report.check(
             "pip packages are installed into a reusable committed image",
             seen["packaged"] == "1.17.0",
         )
         images = [entry["name"] for entry in session.json("image", "ls")]
-        packaged = any(name.startswith("build-") for name in images)
+        packaged = any(name.startswith("step-") for name in images)
         report.check("the package image is kept", packaged)
     else:
-        seen = run(report, session, args, "main.py")
+        seen = project.json("main.py")
         report["seen"] = seen
         check_calls(report, seen)
         session.wait(lambda: session.json("function", "ls") == [], 120)
         report.check("the functions go when app.run() ends")
-        check_deployed(report, session, args)
-        check_models(report, session, args, edge)
-        check_durables(report, session, args)
+        check_deployed(report, session, project, args)
+        check_models(report, session, project, args, edge)
+        check_durables(report, session, project)
     session.wait(lambda: session.json("ps") == [], 120)
-    session.wait(lambda: terminal(root), 60)
+    session.wait(lambda: terminal(session.root), 60)
     report.check("no sandbox outlives its function")
 
 
-def start_controllers(args, report):
-    """Three controllers whose own workers take no functions, and credentials for all of them."""
-    root = report.root
-    controllers = []
-
-    # The leader first: the last of them can't commit what it has begun.
-    @report.defer
-    def stop_controllers():
-        for controller in controllers:
-            controller.stop_daemon()
-
-    for index in range(3):
-        state, logs = root / f"c{index}", report.directory / f"c{index}"
-        state.mkdir(mode=0o700)
-        logs.mkdir(mode=0o700)
-        controller = CliSession(
-            args.capsid.resolve(),
-            state,
-            logs,
-            args.assets.resolve(),
-            daemon_args=("--taint", HOST_TAINT),
-        )
-        controller.address, controller.api = free_endpoint(), free_endpoint()
-        controllers.append(controller)
-    first = controllers[0]
-    first.start()
-    first.command(
-        "cluster", "init", "--endpoint", first.address, "--api-listen", first.api
+def cluster(report, args):
+    # Their own workers take no functions.
+    controllers = Controllers(
+        report, args.capsid, args.assets, daemon_args=("--taint", HOST_TAINT)
     )
-    for controller in controllers[1:]:
-        enrollment = root / f"{controller.root.name}.json"
-        first.command(
-            "cluster", "token", "--role", "controller", "--output", enrollment
-        )
-        subprocess.run(
-            [
-                controller.capsid,
-                "node",
-                "join-controller",
-                "--state-dir",
-                controller.root,
-                "--enrollment-file",
-                enrollment,
-                "--address",
-                controller.address,
-                "--api-listen",
-                controller.api,
-            ],
-            capture_output=True,
-            check=True,
-            timeout=30,
-            env=controller.environment,
-        )
-        controller.start()
-    first.wait(lambda: len(first.json("cluster", "controllers")["voters"]) == 3, 120)
-
-    def listening(controller):
-        host, port = controller.api.rsplit(":", 1)
-        with socket.socket() as connection:
-            return connection.connect_ex((host, int(port))) == 0
-
-    servers = []
-    for controller in controllers:
-        controller.wait(partial(listening, controller), 30)
-        node = controller.json("whoami")["controller"]
-        servers += ["--server", f"{node}={controller.api}"]
-    credentials = root / "credentials.json"
-    first.command(
-        "token",
-        "create",
-        "functions",
-        "--role",
-        "cluster-admin",
-        "--on",
-        "cluster",
-        "--credentials",
-        credentials,
-        *servers,
-    )
-    return controllers, credentials
-
-
-def cluster(args, report):
-    root = report.root
-    controllers, credentials = start_controllers(args, report)
-    first = controllers[0]
-    workers = []
-
-    @report.defer
-    def stop_workers():
-        for _, _, worker in workers:
-            stop(worker)
-
-    def start(index, node=None):
-        return start_worker(
-            first,
-            root / f"worker{index}",
-            report.directory / f"worker{index}-{len(workers)}.log",
-            node=node,
-            labels=["pool=functions"],
-            ingress=False,
-            arguments=["--guest-assets", args.assets.resolve(), "--control-only"],
-            expect_online=False,
-        )
-
-    for index in range(2):
-        state, grant = root / f"worker{index}", root / f"worker{index}-grant.json"
-        first.command("cluster", "token", "--output", grant)
-        node = join(first, state, grant, timeout=120)
-        workers.append((index, node, start(index, node)))
+    first = controllers.up()
+    workers = Cluster(report, first, 2, cpus=None)
+    options = {
+        "labels": ["pool=functions"],
+        "ingress": False,
+        "arguments": ["--guest-assets", args.assets, "--control-only"],
+    }
+    nodes = set(workers.up(**options))
+    report.defer(controllers.remove_everything)
+    credentials = controllers.credentials("functions", report.root / "credentials.json")
     anywhere = first.with_credentials(credentials)
-
-    def online():
-        nodes = anywhere.json("cluster", "nodes")
-        return {node["id"] for node in nodes if node["availability"] == "online"}
-
-    nodes = {node for _, node, _ in workers}
-    first.wait(lambda: nodes <= online(), 60)
     anywhere.command("pull", args.image, timeout=900)
 
-    project = root / "project"
-    project.mkdir()
-    (project / "main.py").write_text(CLUSTER)
-    with (report.directory / "map.log").open("w") as errors:
+    project = SdkProject(report, first, args.image, {"main.py": CLUSTER})
+    log = report.directory / "map.log"
+    with log.open("w") as errors:
         mapping = subprocess.Popen(
             [sys.executable, "main.py"],
-            cwd=project,
-            env=environment(
-                first, args, TEST_CREDENTIALS=str(credentials), TEST_INPUTS=str(INPUTS)
-            ),
+            cwd=project.root,
+            env={
+                **project.environment,
+                "TEST_CREDENTIALS": str(credentials),
+                "TEST_INPUTS": str(INPUTS),
+            },
             stdout=subprocess.PIPE,
             stderr=errors,
             text=True,
         )
-
-    @report.defer
-    def stop_mapping():
-        if mapping.poll() is None:
-            mapping.kill()
-            mapping.wait()
-
+    report.defer(stop, mapping)
     placed = {}
 
     def results():
-        assert mapping.poll() in (None, 0), (report.directory / "map.log").read_text()
+        assert mapping.poll() in (None, 0), log.read_text()
         for instance in anywhere.json("ps"):
             placed[instance["id"]] = instance.get("worker")
-        progress = project / "progress"
+        progress = project.root / "progress"
         return int(progress.read_text()) if progress.exists() else 0
 
-    def leader():
-        for controller in controllers:
-            if controller.daemon.poll() is None and (
-                controller.json("cluster", "controllers")["role"] == "leader"
-            ):
-                return controller
-        return None
-
-    ignored = (AssertionError, OSError, http.client.HTTPException)
     wait_until(lambda: results() >= 150, 300)
-    index, lost, worker = workers[0]
-    worker.kill()
-    worker.wait()
+    # Placement prefers the worker that has the image, so one may run them all.
+    busiest, _ = Counter(node for node in placed.values() if node).most_common(1)[0]
+    lost = next(i for i, w in enumerate(workers.workers) if w.node == busiest)
+    workers.kill(lost)
     at_loss = results()
     wait_until(lambda: results() >= at_loss + 150, 300)
     at_change = results()
-    old = wait_until(leader, 30, ignored=ignored)
+    old = controllers.leader(timeout=30)
     old.crash_daemon()
-    new = wait_until(leader, 60, ignored=ignored)
-    report["leaders"] = [old.root.name, new.root.name]
+    controllers.leader(excluding=old, timeout=60)
     old.start()
     printed, _ = mapping.communicate(timeout=900)
-    assert mapping.returncode == 0, (report.directory / "map.log").read_text()[-4000:]
+    assert mapping.returncode == 0, log.read_text()[-4000:]
     seen = json.loads(printed.strip().splitlines()[-1])
     report["progress"] = {"at_loss": at_loss, "at_change": at_change}
     report.check(
@@ -1280,39 +1107,29 @@ def cluster(args, report):
         and all(square == number**2 for number, square, _ in seen["results"]),
     )
     used = {placed.get(instance) for _, _, instance in seen["results"]} - {None}
-    report["used"] = sorted(used)
     report.check("the calls ran on both workers", used == nodes)
 
-    workers[0] = index, lost, start(index, lost)
-    wait_until(lambda: nodes <= online(), 120, ignored=ignored)
-    current = wait_until(leader, 60, ignored=ignored)
-    wait_until(lambda: anywhere.json("ps") == [], 300, ignored=ignored)
-    wait_until(lambda: anywhere.json("function", "ls") == [], 60, ignored=ignored)
-    for index, _, _ in workers:
-        state = root / f"worker{index}"
-        wait_until(lambda state=state: terminal(state), 120)
+    workers.start(lost, **options)
+    current = controllers.leader()
+    wait_until(lambda: anywhere.json("ps") == [], 300, ignored=UNSETTLED)
+    wait_until(lambda: anywhere.json("function", "ls") == [], 60, ignored=UNSETTLED)
+    for worker in workers.workers:
+        wait_until(lambda root=worker.root: terminal(root), 120)
     report.check("nothing is left, also on the worker that came back")
     # The archive that a commit adds to is on the controller that pulled it.
     current.command("pull", args.image, timeout=900)
-    cluster_commit(current, root, report.directory, args.image, report)
+    cluster_commit(report, current, workers, args.image)
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("--image", default=DEFAULT_IMAGE)
+    parser = suite_parser(__doc__, "capsid", "assets", "image", "cluster", "runtime")
     parser.add_argument("--packages", action="store_true")
-    parser.add_argument("--models", action="store_true", help="check only classes")
-    parser.add_argument(
-        "--durables", action="store_true", help="check only durable classes"
-    )
-    parser.add_argument("--runtime", default="firecracker")
-    parser.add_argument("--cluster", action="store_true")
     args = parser.parse_args()
-    with suite(args, "cfn", image=args.image) as report:
+    with suite(args, image=args.image) as report:
         if args.cluster:
-            cluster(args, report)
+            cluster(report, args)
         else:
-            single(args, report)
+            single(report, args)
         report.succeed()
 
 

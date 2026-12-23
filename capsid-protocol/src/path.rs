@@ -1,6 +1,11 @@
-pub const MAX_BYTES: usize = 4096;
+use capsid_core::units::{KIB, bytes_usize};
 
-pub const MAX_COMPONENT_BYTES: usize = 255;
+pub const MAX_BYTES: usize = bytes_usize(4 * KIB);
+
+pub(crate) const MAX_COMPONENT_BYTES: usize = 255;
+
+// What the kernel and the guest agent keep in every guest.
+const RESERVED: [&str; 4] = ["/dev", "/proc", "/sys", "/run/capsid"];
 
 pub fn is_absolute(path: &[u8]) -> bool {
     path.starts_with(b"/") && path.len() <= MAX_BYTES && !path.contains(&0)
@@ -19,7 +24,7 @@ pub fn is_component(name: &[u8]) -> bool {
 // A guest path the host may mount or publish onto: absolute, below the root,
 // made of normal components without control characters, and outside every
 // reserved tree.
-pub fn is_guest_target(target: &str, reserved: &[&str]) -> bool {
+pub fn is_guest_target(target: &str) -> bool {
     let Some(relative) = target.strip_prefix('/') else {
         return false;
     };
@@ -29,7 +34,7 @@ pub fn is_guest_target(target: &str, reserved: &[&str]) -> bool {
             .split('/')
             .all(|component| is_component(component.as_bytes()))
         && !target.chars().any(char::is_control)
-        && !reserved.iter().any(|reserved| overlap(reserved, target))
+        && !RESERVED.iter().any(|reserved| overlap(reserved, target))
 }
 
 pub fn overlap(left: &str, right: &str) -> bool {
@@ -64,11 +69,12 @@ mod tests {
 
     #[test]
     fn test_guest_targets_reject_reserved_trees_traversal_and_the_root() {
-        let reserved = ["/proc", "/run/capsid"];
         for target in [
             "/",
             "relative",
             "/proc/x",
+            "/dev",
+            "/sys/fs",
             "/run",
             "/run/capsid/x",
             "/a/../b",
@@ -76,13 +82,13 @@ mod tests {
             "/a//b",
             "/a/\u{7}",
         ] {
-            assert!(!is_guest_target(target, &reserved), "{target}");
+            assert!(!is_guest_target(target), "{target}");
         }
-        assert!(is_guest_target("/run/other", &reserved));
-        assert!(!is_guest_target(
-            &format!("/{}", "a".repeat(MAX_COMPONENT_BYTES + 1)),
-            &reserved
-        ));
+        assert!(is_guest_target("/run/other"));
+        assert!(!is_guest_target(&format!(
+            "/{}",
+            "a".repeat(MAX_COMPONENT_BYTES + 1)
+        )));
     }
 
     #[test]

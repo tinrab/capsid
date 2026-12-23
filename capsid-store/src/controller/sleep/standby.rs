@@ -1,7 +1,11 @@
+use capsid_core::ErrorReport as _;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    CheckpointId, Instance, InstanceId, NodeId, RequestId, SleepCopy, Standby, checkpoint,
-    relocation::VolumeMove, standby::STANDBY_AFTER_MS, time::UnixMillis, volume,
+    CheckpointId, Instance, InstanceId, NodeId, RequestId, SleepCopy, checkpoint,
+    relocation::VolumeMove,
+    standby::{STANDBY_AFTER_MS, Standby},
+    time::UnixMillis,
+    volume,
 };
 use rusqlite::Connection;
 
@@ -11,21 +15,25 @@ use crate::controller::{
     placement,
     projects::quota,
     relocations,
-    volumes::spares,
+    volumes::{self, references, spares},
 };
 
 // Gives up the copies of what a sandbox sleeps in, if it has some.
-pub(crate) fn discard(tx: &Connection, instance: &mut Instance) -> Result<()> {
+pub(crate) fn discard(
+    connection: &Connection,
+    instance: &mut Instance,
+    now: UnixMillis,
+) -> Result<()> {
     let Some(sleep) = &mut instance.sleep else {
         return Ok(());
     };
     sleep.standby_error = None;
     if let Some(standby) = sleep.standby.take() {
         for to in standby.volumes.iter().filter_map(|volume| volume.to) {
-            spares::discard(tx, to)?;
+            spares::discard(connection, to, now)?;
         }
 
-        checkpoints::copy_to(tx, sleep.checkpoint, None)?;
+        checkpoints::copy_to(connection, sleep.checkpoint, None)?;
     }
     Ok(())
 }
@@ -42,7 +50,7 @@ impl ControllerStore {
                 });
             if due
                 && relocations::moving(&self.connection, instance.id)?.is_none()
-                && placement::admit_node(&self.connection, instance.worker).is_ok()
+                && placement::admitted(placement::admit_node(&self.connection, instance.worker))?
             {
                 wanted.push(instance);
             }
@@ -51,11 +59,13 @@ impl ControllerStore {
     }
 
     // Has `node` copy what a sandbox sleeps in.
-    pub fn prepare_standby(&mut self, id: InstanceId, node: NodeId) -> Result<()> {
-        let mut copies = Vec::new();
-        for mount in instances::find(&self.connection, id)?.spec.mounts {
-            let volume = self.find_volume(mount.volume)?;
-            if !self.volume_movable(&volume, Some(id))? {
+    pub fn prepare_standby(&mut self, id: InstanceId, node: NodeId, now: UnixMillis) -> Result<()> {
+        let tx = self.connection.write()?;
+        let mut instance = instances::find(&tx, id)?;
+        let mut copies = Vec::with_capacity(instance.spec.mounts.len());
+        for mount in &instance.spec.mounts {
+            let volume = volumes::find(&tx, mount.volume)?;
+            if !references::movable(&tx, &volume, Some(id))? {
                 return Err(StoreError::busy(format!(
                     "something else uses volume {}, or it is moving",
                     volume.spec.name
@@ -65,8 +75,6 @@ impl ControllerStore {
             copies.push(volume);
         }
 
-        let tx = self.connection.write()?;
-        let mut instance = instances::find(&tx, id)?;
         let Some(sleep) = &mut instance.sleep else {
             return Err(StoreError::busy("the sandbox is awake"));
         };
@@ -88,7 +96,7 @@ impl ControllerStore {
         for volume in copies {
             let from = volume.id;
             let request_id = RequestId::new();
-            let spare = spares::prepare(&tx, volume, request_id, node)?;
+            let spare = spares::prepare(&tx, volume, request_id, node, now)?;
             moves.push(VolumeMove {
                 from,
                 request_id,
@@ -103,12 +111,17 @@ impl ControllerStore {
             volumes: moves,
             whole_since: None,
         });
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         tx.commit()
     }
 
     // Keeps why a sandbox has no standby where `inspect` shows it.
-    pub fn explain_standby(&mut self, id: InstanceId, reason: String) -> Result<()> {
+    pub fn explain_standby(
+        &mut self,
+        id: InstanceId,
+        reason: String,
+        now: UnixMillis,
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
         let Some(sleep) = &mut instance.sleep else {
@@ -116,7 +129,7 @@ impl ControllerStore {
         };
         if sleep.standby.is_none() && sleep.standby_error.as_ref() != Some(&reason) {
             sleep.standby_error = Some(reason);
-            update_instance(&tx, &instance)?;
+            update_instance(&tx, &instance, now)?;
             tx.commit()?;
         }
         Ok(())
@@ -140,17 +153,17 @@ impl ControllerStore {
         };
         match self.standby_state(instance, sleep.checkpoint, standby) {
             Ok(whole) if whole == standby.whole_since.is_some() => Ok(()),
-            Ok(whole) => self.mark_standby(instance.id, whole.then_some(now)),
+            Ok(whole) => self.mark_standby(instance.id, whole.then_some(now), now),
             Err(error) if error.is_infrastructure() => Err(error),
             Err(error) => {
                 let tx = self.connection.write()?;
                 let mut instance = instances::find(&tx, instance.id)?;
-                discard(&tx, &mut instance)?;
+                discard(&tx, &mut instance, now)?;
                 if let Some(sleep) = &mut instance.sleep {
-                    sleep.standby_error = Some(error.to_string());
+                    sleep.standby_error = Some(error.report().to_string());
                 }
 
-                update_instance(&tx, &instance)?;
+                update_instance(&tx, &instance, now)?;
                 tx.commit()
             }
         }
@@ -173,9 +186,9 @@ impl ControllerStore {
         }
 
         for mount in &instance.spec.mounts {
-            let volume = self.find_volume(mount.volume)?;
+            let volume = volumes::find(&self.connection, mount.volume)?;
             if volume.state == volume::State::Ready
-                && !self.volume_unshared(&volume, Some(instance.id))?
+                && !references::unshared(&self.connection, volume.id, Some(instance.id))?
             {
                 return Err(StoreError::conflict(format!(
                     "something else uses volume {} now",
@@ -187,7 +200,12 @@ impl ControllerStore {
             && self.checkpoint_copied(checkpoint, node)?.unwrap_or(false))
     }
 
-    fn mark_standby(&mut self, id: InstanceId, whole_since: Option<UnixMillis>) -> Result<()> {
+    fn mark_standby(
+        &mut self,
+        id: InstanceId,
+        whole_since: Option<UnixMillis>,
+        now: UnixMillis,
+    ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
         if let Some(standby) = instance
@@ -196,7 +214,7 @@ impl ControllerStore {
             .and_then(|sleep| sleep.standby.as_mut())
         {
             standby.whole_since = whole_since;
-            update_instance(&tx, &instance)?;
+            update_instance(&tx, &instance, now)?;
             tx.commit()?;
         }
         Ok(())

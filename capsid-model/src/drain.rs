@@ -1,8 +1,12 @@
-use capsid_core::named_enum;
+use capsid_core::{
+    named_enum, range,
+    units::{DAY_MS, SECOND_MS},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    InstanceId, LedgerId, Name, NodeId, RequestId, VolumeId, WorkloadId, time::UnixMillis,
+    InstanceId, LedgerId, Name, NodeId, RequestId, Validate, VolumeId, WorkloadId, error::Result,
+    time::UnixMillis,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,17 +18,25 @@ pub struct DrainRequest {
     pub timeout_ms: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Mode {
-    Enabled,
-
-    Draining { deadline: UnixMillis },
+impl Validate for DrainRequest {
+    fn validate(&self) -> Result<()> {
+        range::check("timeout_ms", self.timeout_ms, SECOND_MS..=DAY_MS)?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Mode {
+    Enabled,
+
+    Draining { deadline_at: UnixMillis },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Policy {
     pub node: NodeId,
 
@@ -35,7 +47,7 @@ pub struct Policy {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Blocker {
     RemovingInstance {
         instance: InstanceId,
@@ -88,7 +100,7 @@ pub enum Blocker {
     },
 
     PendingRun {
-        request: RequestId,
+        request_id: RequestId,
     },
 
     // A ledger whose replicas, or whose last replicas until its new
@@ -135,7 +147,7 @@ pub enum Blocker {
 }
 
 impl Blocker {
-    pub fn requires_operator(&self) -> bool {
+    fn requires_operator(&self) -> bool {
         matches!(
             self,
             Self::DirectInstance { .. }
@@ -166,6 +178,7 @@ named_enum! {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Inspection {
     pub node: NodeId,
 
@@ -200,7 +213,7 @@ impl Inspection {
     // that isn't drained.
     pub fn block(&mut self, blockers: Vec<Blocker>, now: UnixMillis) {
         let Some(Policy {
-            mode: Mode::Draining { deadline },
+            mode: Mode::Draining { deadline_at },
             ..
         }) = &self.policy
         else {
@@ -209,7 +222,7 @@ impl Inspection {
         self.blockers.extend(blockers);
         self.phase = if self.blockers.is_empty() {
             Phase::Drained
-        } else if now >= *deadline {
+        } else if now >= *deadline_at {
             Phase::DeadlineExceeded
         } else if self.blockers.iter().any(Blocker::requires_operator) {
             Phase::Blocked

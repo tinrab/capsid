@@ -209,11 +209,9 @@
         packages.rusty-v8 = rustyV8;
         packages.guest-umoci = guestUmoci;
         packages.guest-e2fsprogs = guestE2fsprogs;
-        # Optional shared-workspace feasibility inputs; not part of every shell.
         packages.workspace-sshfs = pkgs.sshfs;
+        # The SFTP server of the workspace fixtures; not part of every shell.
         packages.workspace-sftp = pkgs.pkgsStatic.openssh;
-        packages.workspace-nfs = pkgs.nfs-ganesha;
-        packages.workspace-transport = pkgs.socat;
 
         devShells.default = (pkgs.mkShell.override { stdenv = pkgs.gcc15Stdenv; }) {
           name = "dev";

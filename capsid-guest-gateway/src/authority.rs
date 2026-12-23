@@ -1,4 +1,8 @@
-use std::{collections::BTreeSet, future::Future, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    sync::Arc,
+};
 
 use capsid_artifact::payload;
 use capsid_attachment as attachment;
@@ -8,29 +12,28 @@ use capsid_database::target::Target;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
-    DURABLE_KEY, DesiredState, FunctionId, Instance, LedgerId, Name, NodeId, Valid, Validate as _,
+    BucketId, DURABLE_KEY, DesiredState, FunctionId, Instance, InstanceSpec, LedgerId, Name,
+    NodeId, Valid, Validate as _,
     access::{Action, Object, Subject, Verb},
-    bucket::{Access, Bucket},
+    bucket::{Access, Bucket, HOLDERS},
     ca::{self, CertificateKind},
     durable::SandboxCall,
     event::{self, DEFAULT_LIMIT, MAX_LIMIT},
     function::Next,
+    guest_api::{Broker, Upstream},
     kind::Reconciler,
     kms, ledger,
     script::{self, Claimed, Script},
     time::UnixMillis,
 };
-use capsid_protocol::{
-    identity::{CertificateRequest, IssueRequest, TokenRequest},
-    network::PROXY_ADDRESS,
-};
+use capsid_protocol::{identity::IssueRequest, network::PROXY_ADDRESS};
 use capsid_store::{ControllerStore, EventFilter, Holder, Parent, Readable, Scope};
 use capsid_workload::functions::{self, Step};
 use tokio::time::{self, Instant};
 
 use crate::{
-    Broker, BucketOperation, CaOperation, FunctionOperation, GuestCall, GuestOperation, GuestReply,
-    KindOperation, Reach, ScriptOperation, children,
+    Admitted, BucketOperation, CaOperation, FunctionOperation, GuestCall, GuestOperation,
+    GuestReply, KindOperation, Reach, ScriptOperation, children,
 };
 
 // A sandbox that was asked to stop may still say how its calls ended, its
@@ -67,14 +70,11 @@ pub fn execute(
     }
 
     // A guest acts in its instance's project: the images, receipts, and
-    // records its calls name resolve there. Guest calls arrive unscoped, and
-    // the worker's dispatch reuses the store, so the scope is put back.
-    let previous = store.scope();
-    store.set_scope(Scope::Project(instance.project));
-    let reply = acting(store, &instance, call.script.as_deref())
-        .and_then(|caller| dispatch(root, store, keyring, &caller, &call.operation, now));
-    store.set_scope(previous);
-    reply
+    // records its calls name resolve there. Guest calls arrive unscoped.
+    store.in_scope(Scope::Project(instance.project), |store| {
+        let caller = acting(store, &instance, call.script.as_deref())?;
+        dispatch(root, store, keyring, &caller, &call.operation, now)
+    })
 }
 
 // Who a guest call acts as: its instance, or the script of the instance's
@@ -109,23 +109,25 @@ impl Caller<'_> {
         }
     }
 
-    // What the caller may do with the authority `name`; a script may bind one
-    // authority under several names.
-    fn ca(&self, name: &Name) -> Option<ca::Access> {
+    // What the caller binds of one kind: a script by its own names in `env`,
+    // an instance as its launch lists them.
+    fn bindings<'c, B>(
+        &'c self,
+        script: impl FnOnce(&'c script::Spec) -> &'c BTreeMap<String, B>,
+        instance: impl FnOnce(&'c InstanceSpec) -> &'c [B],
+    ) -> Vec<&'c B> {
         match &self.script {
-            Some((_, spec)) => spec
-                .ca
-                .values()
-                .find(|binding| binding.name == *name)
-                .map(|binding| binding.access),
-            None => self
-                .instance
-                .spec
-                .ca
-                .iter()
-                .find(|binding| binding.name == *name)
-                .map(|binding| binding.access),
+            Some((_, spec)) => script(spec).values().collect(),
+            None => instance(&self.instance.spec).iter().collect(),
         }
+    }
+
+    // What the caller may do with the authority `name`.
+    fn ca(&self, name: &Name) -> Option<ca::Access> {
+        self.bindings(|spec| &spec.ca, |spec| &spec.ca)
+            .into_iter()
+            .find(|binding| binding.name == *name)
+            .map(|binding| binding.access)
     }
 
     // Whether the instance's certificate files ask the authority `name` for
@@ -141,19 +143,29 @@ impl Caller<'_> {
     }
 
     fn kms(&self, name: &Name) -> Option<kms::Access> {
+        self.bindings(|spec| &spec.kms, |spec| &spec.kms)
+            .into_iter()
+            .find(|binding| binding.name == *name)
+            .map(|binding| binding.access)
+    }
+
+    // What the caller may do with the bucket `name`, and the bucket's ID when
+    // the binding is pinned to one. A script reads and writes the buckets it
+    // binds.
+    fn bucket(&self, name: &Name) -> Option<(Access, Option<BucketId>)> {
         match &self.script {
             Some((_, spec)) => spec
-                .kms
+                .buckets
                 .values()
-                .find(|binding| binding.name == *name)
-                .map(|binding| binding.access),
+                .any(|bound| bound == name)
+                .then_some((Access::Write, None)),
             None => self
                 .instance
                 .spec
-                .kms
+                .buckets
                 .iter()
                 .find(|binding| binding.name == *name)
-                .map(|binding| binding.access),
+                .map(|binding| (binding.access, binding.bucket)),
         }
     }
 
@@ -170,10 +182,7 @@ impl Caller<'_> {
 
     // Refuses unless the caller binds `ledger` to append.
     fn appends_to(&self, ledger: LedgerId) -> Result<()> {
-        let bindings: Vec<&ledger::Binding> = match &self.script {
-            Some((_, spec)) => spec.ledgers.values().collect(),
-            None => self.instance.spec.ledgers.iter().collect(),
-        };
+        let bindings = self.bindings(|spec| &spec.ledgers, |spec| &spec.ledgers);
         if bindings.iter().any(|binding| {
             binding.ledger == Some(ledger) && binding.access == ledger::Access::Append
         }) {
@@ -216,49 +225,50 @@ fn dispatch(
     now: UnixMillis,
 ) -> Result<GuestReply> {
     let instance = caller.instance;
-    match operation {
+    Ok(match operation {
         GuestOperation::Child(operation) => {
-            children::execute(root, store, caller.parent(), operation, now)
+            children::execute(root, store, caller.parent(), operation, now)?
         }
-        GuestOperation::Function(operation) => function(root, store, caller, operation, now),
-        GuestOperation::Brokers => brokers(store, instance, now).map(GuestReply::Brokers),
-        GuestOperation::Script(operation) => script(store, keyring, instance, operation, now),
-        GuestOperation::Workload => store
-            .acting_workload(instance)
-            .map(|workload| GuestReply::Workload(workload.id))
-            .map_err(Error::from),
-        GuestOperation::Kind(operation) => kind(store, caller, operation, now),
-        GuestOperation::Token(request) => token(store, keyring, instance, request, now),
-        GuestOperation::Certificate(request) => certificate(store, keyring, instance, request, now),
-        GuestOperation::Secrets(request) => store
-            .deliver_secrets(keyring, instance, request)
-            .map(GuestReply::Secrets)
-            .map_err(Error::from),
-        GuestOperation::Credentials(_) => store
-            .deliver_credentials(keyring, instance, now)
-            .map(GuestReply::Credentials)
-            .map_err(Error::from),
-        GuestOperation::Events(query) => events(store, caller, query, now).map(GuestReply::Events),
-        GuestOperation::Service { name, .. } => store
-            .private_service_view(instance.id, name)
-            .map(GuestReply::Service)
-            .map_err(Error::from),
+        GuestOperation::Function(operation) => function(root, store, caller, operation, now)?,
+        GuestOperation::Brokers => GuestReply::Brokers(brokers(store, instance, now)?),
+        GuestOperation::Script(operation) => script(store, keyring, instance, operation, now)?,
+        GuestOperation::Workload => GuestReply::Workload(store.acting_workload(instance)?.id),
+        GuestOperation::Kind(operation) => kind(store, caller, operation, now)?,
+        GuestOperation::Token(request) => {
+            let root = keyring.root()?;
+            GuestReply::Token(store.issue_identity_token(&root, instance, request, now)?)
+        }
+        GuestOperation::Certificate(request) => {
+            let root = keyring.root()?;
+            GuestReply::Certificate(Box::new(
+                store.issue_identity_certificate(&root, instance, request, now)?,
+            ))
+        }
+        GuestOperation::Secrets(request) => {
+            GuestReply::Secrets(store.deliver_secrets(keyring, instance, request)?)
+        }
+        GuestOperation::Credentials(_) => {
+            GuestReply::Credentials(store.deliver_credentials(keyring, instance, now)?)
+        }
+        GuestOperation::Events(query) => GuestReply::Events(events(store, caller, query, now)?),
+        GuestOperation::Service { name, .. } => {
+            GuestReply::Service(store.private_service_view(instance.id, name)?)
+        }
         GuestOperation::Durable { class, key } => {
-            durable(root, store, instance, class, key, now).map(GuestReply::Durable)
+            GuestReply::Durable(durable(root, store, instance, class, key, now)?)
         }
-        GuestOperation::Buckets => buckets(store, instance).map(GuestReply::Buckets),
+        GuestOperation::Buckets => GuestReply::Buckets(buckets(store, caller)?),
         GuestOperation::Bucket { bucket, operation } => {
-            bucket_operation(store, instance, bucket, operation, now)
+            bucket_operation(store, caller, bucket, operation, now)?
         }
-        GuestOperation::Ca { name, operation } => ca(store, keyring, caller, name, operation, now),
+        GuestOperation::Ca { name, operation } => ca(store, keyring, caller, name, operation, now)?,
         GuestOperation::Kms { name, operation } => {
-            kms(store, keyring, caller, name, operation).map(GuestReply::Kms)
+            GuestReply::Kms(kms(store, keyring, caller, name, operation)?)
         }
-        GuestOperation::AnswerStop => store
-            .answer_handover(instance.id, instance.attempt)
-            .map(GuestReply::Handover)
-            .map_err(Into::into),
-        GuestOperation::ScriptLedger { name } => caller.script_ledger(name).map(GuestReply::Ledger),
+        GuestOperation::AnswerStop => {
+            GuestReply::Handover(store.answer_handover(instance.id, instance.attempt, now)?)
+        }
+        GuestOperation::ScriptLedger { name } => GuestReply::Ledger(caller.script_ledger(name)?),
         GuestOperation::KeepSnapshotObjects {
             ledger,
             index,
@@ -266,21 +276,21 @@ fn dispatch(
         } => {
             caller.appends_to(*ledger)?;
             store.keep_snapshot_objects(*ledger, *index, objects, now)?;
-            Ok(GuestReply::Done)
+            GuestReply::Done
         }
-        GuestOperation::CheckpointKey(checkpoint) => Ok(GuestReply::Key(
+        GuestOperation::CheckpointKey(checkpoint) => GuestReply::Key(
             store
                 .checkpoint_key(keyring, instance.attempt, *checkpoint)?
                 .expose()
                 .to_vec(),
-        )),
-        GuestOperation::VolumeKey(volume) => Ok(GuestReply::Key(
+        ),
+        GuestOperation::VolumeKey(volume) => GuestReply::Key(
             store
                 .volume_key(keyring, instance.worker, instance.id, *volume)?
                 .expose()
                 .to_vec(),
-        )),
-    }
+        ),
+    })
 }
 
 fn ca(
@@ -292,17 +302,17 @@ fn ca(
     now: UnixMillis,
 ) -> Result<GuestReply> {
     let access = caller.ca(name);
-    let project = caller.instance.project;
+    let scope = Scope::Project(caller.instance.project);
     match operation {
         CaOperation::Bundle if access.is_some() => Ok(GuestReply::Bundle(ca::Bundle {
-            bundle: store.ca_bundle(project, name.as_str(), now)?,
+            bundle: store.ca_bundle(scope, name.as_str(), now)?,
         })),
         CaOperation::Issue(request)
             if access == Some(ca::Access::Issue) || caller.delivers(name, request) =>
         {
             Ok(GuestReply::Issued(store.issue_ca_certificate(
                 keyring,
-                project,
+                scope,
                 name.as_str(),
                 request,
                 now,
@@ -311,7 +321,7 @@ fn ca(
         CaOperation::SignHost(request) if access == Some(ca::Access::Issue) => {
             Ok(GuestReply::Signed(store.sign_ca_ssh_certificate(
                 keyring,
-                project,
+                scope,
                 name.as_str(),
                 CertificateKind::Host,
                 request,
@@ -347,7 +357,8 @@ fn kms(
     }
 
     let operation = Valid::create(operation.clone())?;
-    Ok(store.use_kms_key(keyring, caller.instance.project, name.as_str(), &operation)?)
+    let scope = Scope::Project(caller.instance.project);
+    Ok(store.use_kms_key(keyring, scope, name.as_str(), &operation)?)
 }
 
 // Where the instance's request to a durable of a class its spec lists goes.
@@ -389,60 +400,51 @@ fn durable(
     }
 }
 
-// The bucket that the instance's spec binds as `name`, which must allow
-// `access`.
+// The bucket that the caller binds as `name`, which must allow `access`.
 fn bound(
     store: &ControllerStore,
-    instance: &Instance,
+    caller: &Caller<'_>,
     name: &Name,
     access: Access,
 ) -> Result<Bucket> {
-    let Some(binding) = instance
-        .spec
-        .buckets
-        .iter()
-        .find(|binding| binding.name == *name)
-    else {
-        // A script host uses the buckets that its project's scripts bind.
-        if store.is_script_host(instance.id)?
-            && store.script_binds_bucket(instance.project, name)?
-        {
-            return Ok(store.find_bucket(name.as_str())?);
-        }
-
+    let Some((allowed, bucket)) = caller.bucket(name) else {
         return Err(Error::denied(format!(
-            "this instance's launch doesn't bind bucket {name}"
+            "the caller doesn't bind bucket {name}"
         )));
     };
-    if access > binding.access {
+    if access > allowed {
         return Err(Error::denied(format!(
-            "this instance's launch binds bucket {name} only to read"
+            "the caller binds bucket {name} only to read"
         )));
     }
 
-    Ok(match binding.bucket {
+    Ok(match bucket {
         Some(id) => store.find_bucket(id)?,
         None => store.find_bucket(name.as_str())?,
     })
 }
 
-fn buckets(store: &ControllerStore, instance: &Instance) -> Result<Vec<Bucket>> {
-    instance
-        .spec
-        .buckets
-        .iter()
-        .map(|binding| bound(store, instance, &binding.name, Access::Read))
+fn buckets(store: &ControllerStore, caller: &Caller<'_>) -> Result<Vec<Bucket>> {
+    let names: BTreeSet<&Name> = if let Some((_, spec)) = &caller.script {
+        spec.buckets.values().collect()
+    } else {
+        let bindings = &caller.instance.spec.buckets;
+        bindings.iter().map(|binding| &binding.name).collect()
+    };
+    names
+        .into_iter()
+        .map(|name| bound(store, caller, name, Access::Read))
         .collect()
 }
 
 fn bucket_operation(
     store: &mut ControllerStore,
-    instance: &Instance,
+    caller: &Caller<'_>,
     name: &Name,
     operation: &BucketOperation,
     now: UnixMillis,
 ) -> Result<GuestReply> {
-    let bucket = bound(store, instance, name, operation.access())?;
+    let bucket = bound(store, caller, name, operation.access())?;
     Ok(match operation {
         BucketOperation::Admit {
             access: Access::Read,
@@ -457,33 +459,38 @@ fn bucket_operation(
                     "no object of bucket {name} holds blob {digest}"
                 )));
             }
-            GuestReply::Admitted {
+            GuestReply::Admitted(Admitted {
                 project: bucket.project,
                 most: 0,
                 holders: store.blob_sources(bucket.project, digest)?,
-            }
+            })
         }
         BucketOperation::Admit { digest, bytes, .. } => {
             let (_, most) = store.admit_bucket_object(bucket.id, digest.as_ref(), *bytes)?;
-            GuestReply::Admitted {
+            GuestReply::Admitted(Admitted {
                 project: bucket.project,
                 most,
                 holders: store.blob_holders(
                     bucket.project,
                     digest.as_ref(),
-                    Some(instance.worker),
+                    Some(caller.instance.worker),
+                    HOLDERS,
                 )?,
-            }
+            })
         }
         BucketOperation::Put {
             request,
             write,
             holders,
-        } => GuestReply::Object(Box::new(
-            store.put_object(bucket.id, write, holders, *request, now)?,
-        )),
+        } => {
+            let write = Valid::create(write.clone())?;
+            GuestReply::Object(Box::new(
+                store.put_object(bucket.id, write, holders, *request, now)?,
+            ))
+        }
         BucketOperation::Copy { request, copy } => {
-            bound(store, instance, &copy.source_bucket, Access::Read)?;
+            bound(store, caller, &copy.source_bucket, Access::Read)?;
+            let copy = Valid::create(copy.clone())?;
             GuestReply::Object(Box::new(store.copy_object(bucket.id, copy, *request, now)?))
         }
         BucketOperation::Head { key } => {
@@ -495,12 +502,13 @@ fn bucket_operation(
                 .map(Box::new),
         ),
         BucketOperation::List { query } => {
-            GuestReply::Listing(store.list_objects(bucket.id, query)?)
+            let query = Valid::create(query.clone())?;
+            GuestReply::Listing(store.list_objects(bucket.id, &query)?)
         }
     })
 }
 
-pub async fn decide_waiting<E, F, D>(
+pub(crate) async fn decide_waiting<E, F, D>(
     commits: &Commits,
     call: &GuestCall,
     mut decide: D,
@@ -599,7 +607,7 @@ fn function(
             output_from,
             ..
         } => GuestReply::Next {
-            function: store.function_of(instance.id)?,
+            function: store.find_owning_runner(instance.id)?.function,
             next: functions::next(root, store, instance, holding, *output_from, now)?,
         },
         FunctionOperation::Report(report) => {
@@ -645,7 +653,7 @@ fn function(
                     callable(store, caller, function.as_str())?;
                 }
                 None => {
-                    store.function_of(instance.id)?;
+                    store.find_owning_runner(instance.id)?;
                 }
             }
             GuestReply::KeptPart(payload::keep_part(root, part)?)
@@ -780,7 +788,7 @@ fn kind(
 ) -> Result<GuestReply> {
     let workload;
     let reconciler = if let Some((script, _)) = &caller.script {
-        Reconciler::Script(script.name.as_str())
+        Reconciler::Script(&script.name)
     } else {
         workload = store.acting_workload(caller.instance)?;
         Reconciler::Workload(&workload.name)
@@ -790,9 +798,14 @@ fn kind(
         KindOperation::Work { claim, .. } => {
             GuestReply::Work(store.kind_work(kind.id, caller.instance.attempt, claim, now)?)
         }
-        KindOperation::Status { object, status, .. } => GuestReply::CustomObject(Box::new(
-            store.put_custom_object_status(kind.id, *object, status, now)?,
-        )),
+        KindOperation::Status { object, status, .. } => {
+            GuestReply::CustomObject(Box::new(store.put_custom_object_status(
+                kind.id,
+                *object,
+                Valid::create(status.clone())?,
+                now,
+            )?))
+        }
         KindOperation::Finalizer {
             object, finalizer, ..
         } => GuestReply::CustomObject(Box::new(
@@ -867,39 +880,14 @@ fn brokers(store: &ControllerStore, instance: &Instance, now: UnixMillis) -> Res
         .map(|(name, broker)| Broker {
             url: format!("http://{PROXY_ADDRESS}/broker/{name}"),
             name,
-            upstream: broker.route.upstream,
+            upstream: Upstream {
+                host: broker.route.upstream.host.to_string(),
+                port: broker.route.upstream.port,
+            },
             methods: broker.route.methods,
             paths: broker.route.paths,
             usage: broker.usage,
             remaining: broker.remaining,
         })
         .collect())
-}
-
-// Credentials name the calling attempt; their keys are sealed under the
-// keyring.
-fn token(
-    store: &ControllerStore,
-    keyring: &Keyring,
-    instance: &Instance,
-    request: &TokenRequest,
-    now: UnixMillis,
-) -> Result<GuestReply> {
-    let root = keyring.root()?;
-    Ok(GuestReply::Token(
-        store.issue_identity_token(&root, instance, request, now)?,
-    ))
-}
-
-fn certificate(
-    store: &ControllerStore,
-    keyring: &Keyring,
-    instance: &Instance,
-    request: &CertificateRequest,
-    now: UnixMillis,
-) -> Result<GuestReply> {
-    let root = keyring.root()?;
-    Ok(GuestReply::Certificate(Box::new(
-        store.issue_identity_certificate(&root, instance, request, now)?,
-    )))
 }

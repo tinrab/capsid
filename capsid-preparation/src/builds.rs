@@ -6,13 +6,13 @@ use std::{
 
 use capsid_attempt::ProcessState;
 use capsid_core::{
+    IgnoreNotFound,
     procfs::{self, Meminfo},
-    units::mib,
 };
 use capsid_error::{Error, Result};
 use capsid_host::{PreparationDir, StateRoot, systemd::UnitLimits};
 use capsid_model::{
-    AttemptId, PreparationId, RuntimeMode,
+    AttemptId, PreparationId, Runtime, RuntimeMode,
     image::{Preparation, Stage, State},
     worker::CleanupState,
 };
@@ -22,7 +22,7 @@ use capsid_task::{Invocation, Placement, Task, spawn_helper};
 
 use crate::{
     Controller,
-    executor::{self, Config, ExecutionState, Snapshot},
+    executor::{self, Config, Disks, ExecutionState, Snapshot},
     guard::{self, Observation, Outcome},
 };
 
@@ -36,13 +36,6 @@ pub(crate) const BUILDER_VCPUS: u64 = 2;
 
 // The guest's memory plus the VMM's own.
 const BUILDER_MEMORY_MIB: u64 = BUILDER_GUEST_MIB + 128;
-
-// Scratch space a builder may fill beyond its input, output, and boot files.
-const BUILDER_SCRATCH_MIB: u64 = 2048;
-
-const INPUT_DISK_SLACK_MIB: u64 = 16;
-
-const MIN_INPUT_DISK_MIB: u64 = 32;
 
 const DEFAULT_BUILDERS: u8 = 2;
 
@@ -76,8 +69,7 @@ impl Controller {
             .iter()
             .filter(|job| matches!(job.state, State::Preparing { .. } | State::Unknown { .. }))
             .try_fold(Reservations::default(), |reserved, job| {
-                let config: Config =
-                    capsid_host::read_json(&self.root.preparation(job.id).config())?;
+                let config = Config::load(&self.root, job.id)?;
                 Ok(reserved
                     + Reservations {
                         memory_mib: BUILDER_MEMORY_MIB,
@@ -104,10 +96,8 @@ impl Controller {
             {
                 observe_guard(&mut job, observation);
                 self.save(&job)?;
-            } else if let Some(snapshot) =
-                capsid_host::read_json_optional::<Snapshot>(&directory.status())?
-            {
-                let settled = self.observe_unguarded(&mut job, &directory, snapshot)?;
+            } else if let Some(snapshot) = Snapshot::load(&self.root, job.id, job.attempt)? {
+                let settled = self.observe_unguarded(&mut job, snapshot)?;
                 self.save(&job)?;
                 if !settled {
                     continue;
@@ -116,13 +106,13 @@ impl Controller {
 
             if job.cleanup == CleanupState::TerminationConfirmed {
                 self.remove_resources(&mut job, &directory)?;
-            } else if !directory.status().exists()
-                && !directory.guard().exists()
+            } else if !directory.status().try_exists()?
+                && !directory.guard().try_exists()?
                 && matches!(job.state, State::Preparing { .. })
             {
                 self.launch(&job)?;
             } else if matches!(job.state, State::Queued) {
-                self.start(&mut job, &directory, shared)?;
+                self.start(&mut job, shared)?;
             }
         }
         Ok(())
@@ -130,29 +120,13 @@ impl Controller {
 
     // Reads a preparation whose guard record is gone. Returns false while
     // formatter termination is unconfirmed, which leaves its resources alone.
-    fn observe_unguarded(
-        &self,
-        job: &mut Preparation,
-        directory: &PreparationDir,
-        mut snapshot: Snapshot,
-    ) -> Result<bool> {
-        if snapshot.id != job.id || snapshot.attempt != job.attempt {
-            return Err(Error::internal("builder snapshot identity does not match"));
-        }
-
-        let current = snapshot.host_boot_id == self.boot;
-        let supervisor_live = current && capsid_host::process_is_live(&snapshot.supervisor)?;
-        if current && !supervisor_live {
-            let final_snapshot: Snapshot = capsid_host::read_json(&directory.status())?;
-            if final_snapshot.id != job.id
-                || final_snapshot.attempt != job.attempt
-                || final_snapshot.supervisor != snapshot.supervisor
-                || final_snapshot.host_boot_id != snapshot.host_boot_id
-            {
-                return Err(Error::internal("builder snapshot changed owners"));
-            }
-
-            snapshot = final_snapshot;
+    fn observe_unguarded(&self, job: &mut Preparation, mut snapshot: Snapshot) -> Result<bool> {
+        let supervisor_live = snapshot.supervisor.is_live(&self.boot)?;
+        if snapshot.supervisor.boot == self.boot && !supervisor_live {
+            // A dead writer publishes nothing more, so this one is its last.
+            snapshot = Snapshot::load(&self.root, job.id, job.attempt)?
+                .filter(|last| last.supervisor == snapshot.supervisor)
+                .ok_or_else(|| Error::corrupt("the preparation snapshot changed owners"))?;
             job.resolution.clone_from(&snapshot.resolution);
             if let Some(reason) = formatter_unconfirmed(&snapshot.formatter)? {
                 job.state = State::Unknown {
@@ -177,7 +151,7 @@ impl Controller {
         } else if matches!(snapshot.runtime, ProcessState::Exited { .. }) {
             job.state = terminal_state(Some(&snapshot));
             job.cleanup = CleanupState::TerminationConfirmed;
-        } else if !current {
+        } else if snapshot.supervisor.boot != self.boot {
             job.state = interrupted("host reboot interrupted image preparation");
             job.cleanup = CleanupState::TerminationConfirmed;
         } else if let ProcessState::Running { process } = &snapshot.runtime {
@@ -201,9 +175,9 @@ impl Controller {
     }
 
     fn remove_resources(&self, job: &mut Preparation, directory: &PreparationDir) -> Result<()> {
-        let config: Config = capsid_host::read_json(&directory.config())?;
+        let config = Config::load(&self.root, job.id)?;
         if let Some(units) = &self.drivers.systemd
-            && units.cgroup_directory(config.attempt).exists()
+            && units.cgroup_directory(config.attempt).try_exists()?
         {
             return Ok(());
         }
@@ -214,9 +188,7 @@ impl Controller {
             executor::runtime_dir(&self.root, &config)
         };
         for path in [vm, directory.input()] {
-            if path.exists() {
-                fs::remove_dir_all(path)?;
-            }
+            fs::remove_dir_all(path).ignore_not_found()?;
         }
 
         capsid_host::sync_directory(directory)?;
@@ -224,19 +196,14 @@ impl Controller {
         self.save(job)
     }
 
-    fn start(
-        &mut self,
-        job: &mut Preparation,
-        directory: &PreparationDir,
-        shared: Reservations,
-    ) -> Result<()> {
+    fn start(&mut self, job: &mut Preparation, shared: Reservations) -> Result<()> {
         let builders = self.reservations()?;
         if builders.memory_mib >= u64::from(self.concurrency.0) * BUILDER_MEMORY_MIB
             || !admitted(
                 &self.root,
                 shared,
                 builders,
-                &capsid_host::read_json::<Config>(&directory.config())?,
+                &Config::load(&self.root, job.id)?,
             )?
         {
             return Ok(());
@@ -309,13 +276,9 @@ pub(crate) fn snapshot_images(
 ) -> Result<Vec<ContentDigest>> {
     let mut images = Vec::new();
     for (id, attempt) in jobs {
-        let path = root.preparation(*id).status();
-        let Some(snapshot) = capsid_host::read_json_optional::<Snapshot>(&path)? else {
+        let Some(snapshot) = Snapshot::load(root, *id, *attempt)? else {
             continue;
         };
-        if snapshot.id != *id || snapshot.attempt != *attempt {
-            return Err(Error::internal("builder snapshot identity does not match"));
-        }
         if let ExecutionState::Ready { image, .. } = snapshot.state {
             images.push(image.id);
         }
@@ -345,13 +308,12 @@ fn admitted(
 
 fn disk_reservation(root: &StateRoot, config: &Config) -> Result<u64> {
     let archive = root.artifact(&config.request.archive).metadata()?.len();
-    let input_disk = mib(archive
-        .div_ceil(mib(1))
-        .saturating_add(INPUT_DISK_SLACK_MIB)
-        .max(MIN_INPUT_DISK_MIB));
-    Ok(mib(BUILDER_SCRATCH_MIB)
-        + archive
-        + input_disk
+    if config.request.runtime != Runtime::Firecracker {
+        // The layout it unpacks to check the image, and the copy it publishes.
+        return Ok(2 * archive);
+    }
+    Ok(archive
+        + Disks::for_archive(archive).bytes()
         + 2 * config.assets.kernel.size_bytes
         + config.assets.builder.size_bytes
         + config.assets.runtime.size_bytes)

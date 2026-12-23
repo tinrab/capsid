@@ -24,9 +24,9 @@ hyper-util = { workspace = true, features = ["tokio"] }
 reqwest = { workspace = true, features = ["rustls-no-provider", "json"] }
 # ring builds for musl from the Rust toolchain alone; aws-lc needs a musl C
 # toolchain.
+rustix = { workspace = true, features = ["rand", "time"] }
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 rustls-native-certs.workspace = true
-rustix = { workspace = true, features = ["rand", "time"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

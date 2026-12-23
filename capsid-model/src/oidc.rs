@@ -1,17 +1,19 @@
 use std::fmt;
 
 use capsid_core::{
-    Category, is_default, len_u64,
-    units::{DAY_MS, HOUR_MS, KIB, MINUTE_MS},
+    Category, is_default, range,
+    units::{DAY_MS, HOUR_MS, KIB, MINUTE_MS, bytes_usize},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Name, OidcId, ProjectId, SessionId, Validate,
     access::Principal,
+    certificate::check_roots,
     error::{Error, Result},
     oauth::Grant,
     time::UnixMillis,
+    web_url::{HTTPS, web_url},
 };
 
 // Providers of one project, or of the cluster.
@@ -19,7 +21,7 @@ pub const MAX_PROVIDERS: u64 = 16;
 
 pub const DEFAULT_SESSION_TTL_MS: u64 = 12 * HOUR_MS;
 
-pub const MAX_SESSION_TTL_MS: u64 = 7 * DAY_MS;
+const MAX_SESSION_TTL_MS: u64 = 7 * DAY_MS;
 
 const MIN_SESSION_TTL_MS: u64 = 5 * MINUTE_MS;
 
@@ -37,11 +39,7 @@ const MAX_SCOPES: usize = 16;
 
 const MAX_FIELD_BYTES: usize = 256;
 
-const MAX_URL_BYTES: usize = 2048;
-
-const MAX_SECRET_BYTES: usize = 1024;
-
-const MAX_ROOTS_BYTES: u64 = 64 * KIB;
+const MAX_SECRET_BYTES: usize = bytes_usize(KIB);
 
 // An OpenID Connect provider that people sign in through.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,12 +249,7 @@ impl ProviderUpdate {
 }
 
 fn validate_issuer(issuer: &str) -> Result<()> {
-    if !issuer.starts_with("https://") || issuer.len() > MAX_URL_BYTES || issuer.contains(' ') {
-        return Err(Error::invalid(format!(
-            "an issuer is an https URL of at most {MAX_URL_BYTES} bytes: {issuer}"
-        )));
-    }
-    Ok(())
+    web_url("an issuer", issuer, HTTPS).map(|_| ())
 }
 
 fn validate_field(what: &str, value: &str) -> Result<()> {
@@ -319,21 +312,16 @@ fn validate_settings(
         }
     }
 
-    if roots.is_some_and(|roots| {
-        len_u64(roots.len()) > MAX_ROOTS_BYTES || !roots.contains("-----BEGIN CERTIFICATE-----")
-    }) {
-        return Err(Error::invalid(format!(
-            "roots are PEM certificates of at most {} KiB",
-            MAX_ROOTS_BYTES / KIB
-        )));
+    if let Some(roots) = roots {
+        check_roots(roots)?;
     }
 
-    if session_ttl_ms.is_some_and(|ttl| !(MIN_SESSION_TTL_MS..=MAX_SESSION_TTL_MS).contains(&ttl)) {
-        return Err(Error::invalid(format!(
-            "a session lives between {} minutes and {} days",
-            MIN_SESSION_TTL_MS / MINUTE_MS,
-            MAX_SESSION_TTL_MS / DAY_MS
-        )));
+    if let Some(ttl) = session_ttl_ms {
+        range::check(
+            "session_ttl_ms",
+            ttl,
+            MIN_SESSION_TTL_MS..=MAX_SESSION_TTL_MS,
+        )?;
     }
     Ok(())
 }

@@ -7,10 +7,14 @@ use axum::{
 use capsid_error::{Error, Result};
 use capsid_host::net;
 use capsid_model::{
+    Name,
     access::{ObjectKind, Principal},
     admission::Operation,
     api::route,
-    kind::{ApplyObject, CustomObject, Kind, OWNER_HEADER, PutKind, RemoveObject},
+    kind::{
+        ApplyObjectRequest, CustomObject, Kind, KindName, OWNER_HEADER, PutKindRequest,
+        RemoveObjectRequest,
+    },
 };
 
 use crate::{
@@ -33,15 +37,10 @@ pub(crate) fn owner(state: &ApiState, headers: &HeaderMap) -> Result<Option<Owne
 
 async fn put(
     state: ApiState,
-    Path(name): Path<String>,
-    Json(request): Json<PutKind>,
+    Path(name): Path<KindName>,
+    Json(request): Json<PutKindRequest>,
 ) -> Result<Json<Kind>> {
-    state
-        .reply(control::Put {
-            name,
-            spec: request.spec,
-        })
-        .await
+    state.reply(control::Put { name, request }).await
 }
 
 async fn list(state: ApiState) -> Result<Json<Vec<Kind>>> {
@@ -60,8 +59,8 @@ async fn remove(state: ApiState, Path(name): Path<String>) -> Result<Json<Kind>>
 // the kind's schema checks it.
 async fn apply(
     state: ApiState,
-    Path((kind, name)): Path<(String, String)>,
-    Json(mut request): Json<ApplyObject>,
+    Path((kind, name)): Path<(String, Name)>,
+    Json(mut request): Json<ApplyObjectRequest>,
 ) -> Result<Json<CustomObject>> {
     request.spec = admission::admit(
         &state,
@@ -97,14 +96,15 @@ async fn list_objects(
 async fn remove_object(
     state: ApiState,
     Path((kind, name)): Path<(String, String)>,
-    Json(request): Json<RemoveObject>,
+    Json(request): Json<RemoveObjectRequest>,
 ) -> Result<Json<CustomObject>> {
+    let caller = state.caller()?.clone();
     state
         .reply(control::RemoveObject {
+            caller,
             kind,
             name,
-            force: request.force,
-            caller: state.caller()?.clone(),
+            request,
         })
         .await
 }

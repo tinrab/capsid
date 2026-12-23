@@ -1,19 +1,19 @@
 use capsid_core::testing::Result;
 use capsid_error::Error;
 use capsid_model::{
-    Instance, ProjectId, RequestId, ScriptId, TokenId, Valid,
+    Instance, Name, ProjectId, RequestId, ScriptId, TokenId, Valid,
     access::{
         Action, Bearer, CLUSTER_ADMIN, MEMBER, OPERATOR, Object, ObjectKind, Principal,
         Relationship, Subject, Token, Verb,
     },
     ledger,
-    project::CreateRequest,
     script::{Module, ModuleKind, Spec},
+    testing::valid_name,
     time::UnixMillis,
 };
 use capsid_store::{
     ChildDefinition, ControllerStore, Parent, Scope,
-    testing::{children, sleepers, store},
+    testing::{children, project, sleepers, store},
 };
 
 use super::{authenticate, authenticate_script, authenticate_workload, creates, secret_digest};
@@ -23,17 +23,6 @@ use crate::{
 };
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_000);
-
-fn project(store: &mut ControllerStore, name: &str) -> Result<ProjectId> {
-    let request = CreateRequest {
-        request_id: RequestId::new(),
-        path: name.into(),
-        kind: None,
-        profile: None,
-        labels: Default::default(),
-    };
-    Ok(store.create_project(&request, NOW)?.id)
-}
 
 // A sandbox that may start children, with the ledger its spec binds.
 fn parent(store: &mut ControllerStore) -> Result<Instance> {
@@ -45,6 +34,7 @@ fn parent(store: &mut ControllerStore) -> Result<Instance> {
             spread: None,
             keep_snapshots: None,
         })?,
+        NOW,
     )?;
     Ok(children::parent(store, Some(children::budget()))?)
 }
@@ -63,7 +53,7 @@ fn issue(
     };
     let token = Token {
         id,
-        name: "ci".into(),
+        name: valid_name("ci"),
         project,
         project_name: None,
         created_at: UnixMillis::from_ms(0),
@@ -75,7 +65,7 @@ fn issue(
         object: project.map_or_else(Object::cluster, Object::project),
         project,
         object_name: None,
-        role: role.into(),
+        role: valid_name(role),
         subject: Subject::Token { id },
         subject_name: None,
         created_at: UnixMillis::from_ms(0),
@@ -255,7 +245,7 @@ fn test_a_script_acts_with_only_the_roles_granted_to_it_in_its_project_and_below
         object: Object::project(platform),
         project: Some(platform),
         object_name: None,
-        role: OPERATOR.into(),
+        role: Name::built_in(OPERATOR),
         subject: Subject::Script { id },
         subject_name: None,
         created_at: NOW,
@@ -278,7 +268,10 @@ fn test_a_script_acts_with_only_the_roles_granted_to_it_in_its_project_and_below
     );
     store.remove_script("backend")?;
     assert!(store.resolve_subject(&"script/backend".parse()?).is_err());
-    assert_eq!(store.relationships_of(&Subject::Script { id }, NOW)?, []);
+    assert_eq!(
+        store.list_relationships_of(&Subject::Script { id }, NOW)?,
+        []
+    );
     assert!(authenticate_script(&mut store, id, None, NOW).is_err());
     Ok(())
 }
@@ -309,7 +302,7 @@ fn test_a_sandbox_acts_with_its_workloads_roles_until_the_workload_goes() -> Res
         object: Object::project(ProjectId::DEFAULT),
         project: Some(ProjectId::DEFAULT),
         object_name: None,
-        role: OPERATOR.into(),
+        role: Name::built_in(OPERATOR),
         subject,
         subject_name: None,
         created_at: NOW,
@@ -326,7 +319,10 @@ fn test_a_sandbox_acts_with_its_workloads_roles_until_the_workload_goes() -> Res
     assert!(authenticate_workload(&mut store, id, parent.id, None, NOW).is_err());
 
     store.remove_workload(id, RequestId::new(), false, NOW)?;
-    assert_eq!(store.relationships_of(&Subject::Workload { id }, NOW)?, []);
+    assert_eq!(
+        store.list_relationships_of(&Subject::Workload { id }, NOW)?,
+        []
+    );
     assert!(authenticate_workload(&mut store, id, instance.id, None, NOW).is_err());
     Ok(())
 }

@@ -42,10 +42,15 @@ impl FixMode {
 #[derive(Default)]
 pub(crate) struct Options {
     pub manifest_path: Option<PathBuf>,
+
     pub packages: Vec<String>,
+
     pub format: Format,
+
     pub list_rules: bool,
+
     pub fix_mode: FixMode,
+
     pub help: bool,
 }
 
@@ -135,8 +140,7 @@ pub(crate) fn run(args: &[OsString]) -> ExitCode {
                 }
             }
             Format::Json => {
-                let rules: Vec<_> = RULES.iter().map(|rule| serde_json::json!({ "id": rule.id, "description": rule.description, "fixable": rule.fixable })).collect();
-                if let Err(error) = write_json(&rules) {
+                if let Err(error) = write_json(&RULES) {
                     eprintln!("{error:#}");
                     return ExitCode::from(2);
                 }

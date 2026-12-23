@@ -1,10 +1,4 @@
-use std::{
-    fmt::Display,
-    io::{self, Write},
-    num::NonZeroU16,
-    process::ExitCode,
-    time::Duration,
-};
+use std::{fmt::Display, io::Write, num::NonZeroU16, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
 use capsid_core::{Category, ErrorReport, diagnostic};
@@ -19,40 +13,54 @@ use capsid_model::{
 use clap::{Args, Subcommand};
 
 use crate::{
-    cli::{PlacementArgs, RequestArgs, TargetArgs},
+    cli::{PlacementArgs, RequestArgs, TargetArgs, TimeoutArgs, WaitArgs},
     dataset::Audience,
     instance::{self, Change},
-    output::{Output, Table},
+    output::{Output, Table, or_dash},
     wait,
 };
 
-const CREATE_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const CREATE_TIMEOUT: Duration = Duration::from_secs(300);
 
-const REMOVE_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const REMOVE_TIMEOUT: Duration = Duration::from_secs(30);
 
-const RESTORE_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const RESTORE_TIMEOUT: Duration = Duration::from_secs(300);
 
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Checkpoints of Firecracker sandboxes: their memory and disks, to go on from later or to copy"
+    )]
     Checkpoint(CheckpointCommand),
 
+    #[command(about = "Start a stopped sandbox again where its checkpoint left it")]
     Restore(RestoreArgs),
 }
 
 #[derive(Subcommand)]
 pub(crate) enum CheckpointCommand {
+    #[command(about = "Capture a running sandbox, which then stops unless --keep-running")]
     Create(CreateArgs),
 
+    #[command(about = "List the checkpoints")]
     Ls,
 
+    #[command(about = "Show a checkpoint")]
     Inspect(TargetArgs),
 
+    #[command(about = "Start new sandboxes from a checkpoint")]
     Fork(ForkArgs),
 
-    Export(TargetArgs),
+    #[command(about = "Copy a checkpoint to the controllers, where it outlives its worker")]
+    Export {
+        target: Selector,
+
+        #[command(flatten)]
+        wait: WaitArgs,
+    },
 
     #[command(
         about = "Let the projects below fork a checkpoint and name it as a seed, or no longer"
@@ -60,12 +68,20 @@ pub(crate) enum CheckpointCommand {
     Share {
         target: Selector,
 
-        #[arg(long, value_enum)]
+        #[arg(
+            long,
+            value_enum,
+            help = "Who may use the checkpoint beside its own project"
+        )]
         with: Audience,
     },
 
+    #[command(about = "Remove a checkpoint")]
     Rm {
         target: Selector,
+
+        #[command(flatten)]
+        wait: WaitArgs,
 
         #[command(flatten)]
         request: RequestArgs,
@@ -74,9 +90,9 @@ pub(crate) enum CheckpointCommand {
 
 #[derive(Args)]
 pub(crate) struct CreateArgs {
-    instance: String,
+    instance: Selector,
 
-    #[arg(long)]
+    #[arg(long, help = "A name to call the checkpoint by")]
     name: Option<String>,
 
     #[arg(
@@ -86,10 +102,10 @@ pub(crate) struct CreateArgs {
     keep_running: bool,
 
     #[command(flatten)]
-    request: RequestArgs,
+    wait: WaitArgs,
 
-    #[arg(short = 'd', long)]
-    detach: bool,
+    #[command(flatten)]
+    request: RequestArgs,
 }
 
 #[derive(Args)]
@@ -123,7 +139,7 @@ pub(crate) struct ForkArgs {
         long,
         help = "A private network the forks join in the source's place, providing its services; by default they only call the source's"
     )]
-    network: Option<String>,
+    network: Option<Selector>,
 
     #[command(flatten)]
     request: RequestArgs,
@@ -134,64 +150,89 @@ pub(crate) struct RestoreArgs {
     target: Selector,
 
     #[command(flatten)]
+    timeout: TimeoutArgs,
+
+    #[command(flatten)]
     request: RequestArgs,
 }
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
     match command {
-        Command::Checkpoint(CheckpointCommand::Create(args)) => create(client, args, output).await,
-        Command::Checkpoint(CheckpointCommand::Ls) => list(client, output).await,
-        Command::Checkpoint(CheckpointCommand::Inspect(args)) => {
+        Command::Checkpoint(command) => run_checkpoint(command, client, output).await?,
+        Command::Restore(args) => {
+            let request_id = args.request.announce("restore", output);
+            let timeout = args.timeout.or(RESTORE_TIMEOUT);
+            let restored = resume(client, &args.target, request_id, timeout).await?;
+            output.line(&restored, restored.operation.instance)?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn run_checkpoint(command: CheckpointCommand, client: &Client, output: Output) -> Result<()> {
+    match command {
+        CheckpointCommand::Create(args) => {
+            let request = CreateRequest {
+                request_id: args.request.announce("checkpoint creation", output),
+                instance: args.instance.to_string(),
+                name: args.name,
+                keep_running: args.keep_running,
+            };
+            let record = match args.wait.or(CREATE_TIMEOUT) {
+                Some(timeout) => capture(client, &request, timeout).await?,
+                None => client.post(route::CHECKPOINTS, &request).await?,
+            };
+            output.line(&record, record.id)?;
+        }
+        CheckpointCommand::Ls => list(client, output).await?,
+        CheckpointCommand::Inspect(args) => {
             let record: Checkpoint = client.get(&route::checkpoint(&args.target)).await?;
-            show(&record, output)
+            output.describe(&record)?;
         }
-        Command::Checkpoint(CheckpointCommand::Fork(args)) => fork(client, args, output).await,
-        Command::Checkpoint(CheckpointCommand::Export(args)) => {
-            export(client, &args.target, output).await
+        CheckpointCommand::Fork(args) => fork(client, args, output).await?,
+        CheckpointCommand::Export { target, wait } => {
+            let mut record: Checkpoint = client
+                .post_empty(&route::checkpoint_export(&target))
+                .await?;
+            if let Some(timeout) = wait.or(EXPORT_TIMEOUT) {
+                record = exported(client, &record, timeout).await?;
+            }
+
+            output.line(&record, record.id)?;
         }
-        Command::Checkpoint(CheckpointCommand::Share { target, with }) => {
+        CheckpointCommand::Share { target, with } => {
             let request = ShareRequest {
                 shared: with == Audience::Subtree,
             };
             let record: Checkpoint = client
                 .post(&route::checkpoint_share(&target), &request)
                 .await?;
-            show(&record, output)
+            output.line(&record, record.id)?;
         }
-        Command::Checkpoint(CheckpointCommand::Rm { target, request }) => {
-            remove(client, &target, request, output).await
+        CheckpointCommand::Rm {
+            target,
+            wait,
+            request,
+        } => {
+            let request_id = request.announce("checkpoint removal", output);
+            let record = discard(client, &target, request_id, wait.or(REMOVE_TIMEOUT)).await?;
+            output.line(&record, record.id)?;
         }
-        Command::Restore(args) => restore(client, args, output).await,
     }
-}
-
-async fn create(client: &Client, args: CreateArgs, output: Output) -> Result<ExitCode> {
-    let request = CreateRequest {
-        request_id: args.request.announce("checkpoint", output),
-        instance: args.instance,
-        name: args.name,
-        keep_running: args.keep_running,
-    };
-    if !args.detach {
-        let record = capture(client, &request).await?;
-        return show(&record, output);
-    }
-
-    let record: Checkpoint = client.post(route::CHECKPOINTS, &request).await?;
-    show(&record, output)
+    Ok(())
 }
 
 // Captures a checkpoint of a running instance, which stops it unless the
 // request keeps it running, and waits until the capture is stored.
-pub(crate) async fn capture(client: &Client, request: &CreateRequest) -> Result<Checkpoint> {
+pub(crate) async fn capture(
+    client: &Client,
+    request: &CreateRequest,
+    timeout: Duration,
+) -> Result<Checkpoint> {
     let record: Checkpoint = client.post(route::CHECKPOINTS, request).await?;
-    let record = settle(
-        client,
-        record,
-        request.request_id,
-        CREATE_TIMEOUT,
-        |state| !matches!(state, State::Creating | State::Captured),
-    )
+    let record = settle(client, record, request.request_id, timeout, |state| {
+        !matches!(state, State::Creating | State::Captured)
+    })
     .await?;
     if let State::Failed { error, .. } = record.state {
         return Err(Error::internal(error));
@@ -199,8 +240,8 @@ pub(crate) async fn capture(client: &Client, request: &CreateRequest) -> Result<
     Ok(record)
 }
 
-async fn list(client: &Client, output: Output) -> Result<ExitCode> {
-    let records: Vec<Checkpoint> = client.get(route::CHECKPOINTS).await?;
+async fn list(client: &Client, output: Output) -> Result<()> {
+    let records: Vec<Checkpoint> = client.list(route::CHECKPOINTS).await?;
     let mut table = Table::listing(client, "ID\tNAME\tSTATE\tINSTANCE\tBYTES").await?;
     for record in &records {
         table.project_row(
@@ -208,7 +249,7 @@ async fn list(client: &Client, output: Output) -> Result<ExitCode> {
             format_args!(
                 "{}\t{}\t{}\t{}\t{}",
                 record.id,
-                record.name.as_deref().unwrap_or("-"),
+                or_dash(record.name.as_ref()),
                 state_name(&record.state),
                 record.instance,
                 stored_bytes(record)
@@ -217,7 +258,7 @@ async fn list(client: &Client, output: Output) -> Result<ExitCode> {
     }
 
     output.table(&records, table)?;
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 fn fork_names(names: Vec<Name>, count: Option<NonZeroU16>) -> Result<Vec<Name>> {
@@ -232,7 +273,7 @@ fn fork_names(names: Vec<Name>, count: Option<NonZeroU16>) -> Result<Vec<Name>> 
         .collect()
 }
 
-async fn fork(client: &Client, args: ForkArgs, output: Output) -> Result<ExitCode> {
+async fn fork(client: &Client, args: ForkArgs, output: Output) -> Result<()> {
     let placement = (args.anywhere || !args.placement.is_empty())
         .then(|| args.placement.rules())
         .transpose()?;
@@ -240,7 +281,7 @@ async fn fork(client: &Client, args: ForkArgs, output: Output) -> Result<ExitCod
         request_id: args.request.announce("fork", output),
         names: fork_names(args.names, args.count)?,
         placement,
-        network: args.network,
+        network: args.network.as_ref().map(Selector::to_string),
     };
     let creations = start_forks(client, &args.target, &request, output).await?;
     output.show(&creations, |out| {
@@ -249,7 +290,7 @@ async fn fork(client: &Client, args: ForkArgs, output: Output) -> Result<ExitCod
         }
         Ok(())
     })?;
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 // Starts every fork and waits until they run, or leaves none.
@@ -297,48 +338,37 @@ async fn discard_forks(client: &Client, creations: &[Creation], output: Output) 
     }
 }
 
-async fn export(client: &Client, target: &Selector, output: Output) -> Result<ExitCode> {
-    let record: Checkpoint = client.post_empty(&route::checkpoint_export(target)).await?;
-    let record = wait::until_changed(
+async fn exported(client: &Client, record: &Checkpoint, timeout: Duration) -> Result<Checkpoint> {
+    let path = route::checkpoint(record.id);
+    wait::until_changed(
         client,
-        EXPORT_TIMEOUT,
+        timeout,
         async || {
-            let record: Checkpoint = client.get(&route::checkpoint(record.id)).await?;
+            let record: Checkpoint = client.get(&path).await?;
             Ok((record.export == Some(Export::Ready)).then_some(record))
         },
         || "the checkpoint is still being exported; run the export again to wait".into(),
     )
-    .await?;
-    show(&record, output)
+    .await
 }
 
-async fn remove(
-    client: &Client,
-    target: &Selector,
-    request: RequestArgs,
-    output: Output,
-) -> Result<ExitCode> {
-    let request_id = request.announce("checkpoint removal", output);
-    let record = discard(client, target, request_id).await?;
-    show(&record, output)
-}
-
+// Without `wait`, answers once the removal is accepted.
 pub(crate) async fn discard(
     client: &Client,
     target: impl Display,
     request_id: RequestId,
+    wait: Option<Duration>,
 ) -> Result<Checkpoint> {
     let request = IdempotentRequest { request_id };
     let record: Checkpoint = client
         .post(&route::checkpoint_remove(target), &request)
         .await?;
-    settle(
-        client,
-        record,
-        request.request_id,
-        REMOVE_TIMEOUT,
-        |state| !matches!(state, State::Deleting),
-    )
+    let Some(timeout) = wait else {
+        return Ok(record);
+    };
+    settle(client, record, request_id, timeout, |state| {
+        !matches!(state, State::Deleting)
+    })
     .await
 }
 
@@ -363,28 +393,12 @@ async fn settle(
     .await
 }
 
-async fn restore(client: &Client, args: RestoreArgs, output: Output) -> Result<ExitCode> {
-    let request_id = args.request.announce("restore", output);
-    let restored = resume(client, &args.target, request_id).await?;
-    let attempt = restored
-        .operation
-        .attempt
-        .ok_or_else(|| Error::internal("restore receipt has no attempt identity"))?;
-    output.show(&restored, |out| {
-        writeln!(
-            out,
-            "Restored instance {} attempt {attempt}",
-            restored.operation.instance
-        )
-    })?;
-    Ok(ExitCode::SUCCESS)
-}
-
 // Starts the checkpoint's instance again from it, and waits until it runs.
 pub(crate) async fn resume(
     client: &Client,
     target: impl Display,
     request_id: RequestId,
+    timeout: Duration,
 ) -> Result<RestoreReply> {
     let request = IdempotentRequest { request_id };
     let first: RestoreReply = client
@@ -395,7 +409,7 @@ pub(crate) async fn resume(
     let mut current = Some(first);
     wait::until_changed(
         client,
-        RESTORE_TIMEOUT,
+        timeout,
         async || {
             let reply = match current.take() {
                 Some(reply) => reply,
@@ -429,11 +443,6 @@ fn pending(request: RequestId) -> String {
     format!("checkpoint operation remains pending; retry with --request-id {request}")
 }
 
-fn show(record: &Checkpoint, output: Output) -> Result<ExitCode> {
-    output.show(record, |out| describe(out, record))?;
-    Ok(ExitCode::SUCCESS)
-}
-
 // A captured checkpoint still waits for its source to be cleaned up.
 fn state_name(state: &State) -> &'static str {
     match state {
@@ -444,25 +453,4 @@ fn state_name(state: &State) -> &'static str {
 
 fn stored_bytes(record: &Checkpoint) -> u64 {
     record.manifest.as_ref().map_or(0, Manifest::size_bytes)
-}
-
-fn describe(out: &mut impl Write, record: &Checkpoint) -> io::Result<()> {
-    let export = match record.export {
-        None => "",
-        Some(Export::Requested) => " export=requested",
-        Some(Export::Ready) => " export=controllers",
-    };
-    writeln!(
-        out,
-        "{} {} {} instance={} bytes={}{export}{}",
-        record.id,
-        record.name.as_deref().unwrap_or("-"),
-        state_name(&record.state),
-        record.instance,
-        stored_bytes(record),
-        record
-            .last_error
-            .as_ref()
-            .map_or(String::new(), |error| format!(" error={error}"))
-    )
 }

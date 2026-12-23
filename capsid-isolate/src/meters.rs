@@ -150,7 +150,17 @@ impl Meters {
                 return None;
             }
 
-            counts.sockets = sockets;
+            // A shard past the limit still differs from the last report, so
+            // the next one names it.
+            for shard in &changed {
+                let key = (shard.class, shard.shard);
+                if shard.open == 0 {
+                    counts.sockets.remove(&key);
+                } else {
+                    counts.sockets.insert(key, shard.open);
+                }
+            }
+
             *pending = Some(MeterReport {
                 sequence: self.next.fetch_add(1, Ordering::Relaxed),
                 scripts: scripts
@@ -248,6 +258,22 @@ mod tests {
         let closed = meters.report(BTreeMap::new()).ok_or("nothing to report")?;
         assert_eq!(closed.sockets.len(), 1);
         assert_eq!(closed.sockets[0].open, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn test_the_sockets_of_shards_past_the_limit_are_in_the_next_report() -> Result {
+        let meters = Meters::new();
+        let class = DurableClassId::new();
+        let shards = u16::try_from(MAX_REPORTED + 1)?;
+        let sockets: BTreeMap<_, _> = (0..shards).map(|shard| ((class, shard), 1)).collect();
+        let first = meters.report(sockets.clone()).ok_or("nothing to report")?;
+        assert_eq!(first.sockets.len(), MAX_REPORTED);
+        meters.taken(first.sequence);
+        let second = meters.report(sockets.clone()).ok_or("nothing to report")?;
+        assert_eq!(second.sockets.len(), 1);
+        meters.taken(second.sequence);
+        assert!(meters.report(sockets).is_none());
         Ok(())
     }
 }

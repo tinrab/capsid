@@ -13,6 +13,7 @@ categories = ["filesystem"]
 include.workspace = true
 
 [dependencies]
+capsid-artifact.workspace = true
 capsid-core.workspace = true
 capsid-error.workspace = true
 capsid-file.workspace = true
@@ -20,6 +21,8 @@ capsid-host.workspace = true
 capsid-model.workspace = true
 capsid-protocol.workspace = true
 capsid-runtime.workspace = true
+
+[dev-dependencies]
 tempfile.workspace = true
 
 [lints]

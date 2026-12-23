@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use capsid_core::{Category, ErrorReport, diagnostic};
 use capsid_guest::{
-    ACCEPT_POLL, Result,
+    ACCEPT_INTERVAL, Acceptor, Result,
     transport::{Stream, Transport},
 };
 use capsid_protocol::{
@@ -16,7 +16,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct Attachments {
     forwarding: Forwarding,
+
     sessions: sessions::Service,
+
     copy: copy::Service,
 }
 
@@ -52,8 +54,11 @@ impl Attachments {
 
 pub(crate) struct Control<'a> {
     boot: &'a BootConfig,
+
     transport: &'a Transport,
+
     agent: &'a mut Agent,
+
     attachments: Option<Attachments>,
 }
 
@@ -75,10 +80,11 @@ impl<'a> Control<'a> {
     pub(crate) fn serve(&mut self) -> Result<()> {
         let mut listener = self.transport.listen(ports::GUEST)?;
         println!("{} version={VERSION}", console::AGENT_READY);
+        let mut acceptor = Acceptor::new("guest control");
         let mut relistened = false;
         while !self.agent.tick()? {
             self.update()?;
-            if let Some(mut stream) = listener.accept_within(ACCEPT_POLL)?
+            if let Some(mut stream) = acceptor.admit(listener.accept_within(ACCEPT_INTERVAL))
                 && let Err(error) = self.respond(&mut stream)
             {
                 diagnostic::warning!("guest request failed: {}", error.report());

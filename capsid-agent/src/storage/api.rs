@@ -1,28 +1,39 @@
 use std::{
     io::{Read, Write},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use capsid_core::Category;
+use capsid_core::{
+    Category, ErrorReport, diagnostic,
+    units::{MIB, bytes_usize},
+};
 use capsid_durable_sqlite::Value;
 use capsid_guest::{Error, Result};
-use capsid_protocol::guest::{ALARM_PATH, PATH_PREFIX, STORAGE_KV_PATH, STORAGE_SQL_PATH};
+use capsid_protocol::{
+    guest::{ALARM_PATH, PATH_PREFIX, STORAGE_KV_PATH, STORAGE_SQL_PATH},
+    time::UnixMillis,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
 use crate::{
-    local_api::{Answer, Head, body, reply},
+    local_api::{Answer, Head, body, parameters, percent_decode, reply},
     storage::Storage,
 };
 
 // As much as one request to the storage carries: a commit's worth of SQL and
 // values.
-const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_BODY_BYTES: usize = bytes_usize(8 * MIB);
 
 const MAX_STATEMENTS: usize = 1024;
 
 const MAX_KEY_BYTES: usize = 2048;
+
+// How long the statements of one batch may run; every other request to the
+// storage waits for them.
+const SQL_TIMEOUT: Duration = Duration::from_secs(30);
 
 // Whether the agent answers the request itself: the storage and the alarm
 // of a durable sandbox.
@@ -48,8 +59,10 @@ pub(crate) fn serve(storage: &Arc<Storage>, head: &Head, local: &mut (impl Read 
     let answer = body(head, local, MAX_BODY_BYTES).and_then(|body| handle(storage, head, &body));
     // Storage that answered belongs to a durable sandbox, so its alarm is
     // delivered from now on.
-    if answer.is_ok() {
-        storage.start_alarms();
+    if answer.is_ok()
+        && let Err(error) = storage.start_alarms()
+    {
+        diagnostic::warning!("durable alarm: {}", error.report());
     }
 
     reply(local, answer);
@@ -80,7 +93,7 @@ struct Rows {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Alarm {
-    time: Option<u64>,
+    time: Option<UnixMillis>,
 }
 
 #[derive(Serialize)]
@@ -133,7 +146,7 @@ fn handle(storage: &Storage, head: &Head, body: &[u8]) -> Result<Answer> {
         .strip_prefix(STORAGE_KV_PATH)
         .and_then(|rest| rest.strip_prefix('/'))
         .ok_or_else(|| Error::not_found("unknown durable storage path"))?;
-    let key = decode(key, false)?;
+    let key = percent_decode(key)?;
     if key.is_empty() || key.len() > MAX_KEY_BYTES {
         return Err(Error::invalid(format!(
             "a storage key holds 1 to {MAX_KEY_BYTES} bytes"
@@ -186,9 +199,10 @@ fn sql(storage: &Storage, batch: &Batch) -> Result<Answer> {
     }
 
     let results = storage.write(|database| {
+        let deadline = Instant::now() + SQL_TIMEOUT;
         let mut results = Vec::with_capacity(statements.len());
         for (sql, params) in &statements {
-            results.push(database.sql(sql, params)?);
+            results.push(database.sql(sql, params, move || Instant::now() >= deadline)?);
         }
         Ok(results)
     })?;
@@ -208,14 +222,9 @@ fn sql(storage: &Storage, batch: &Batch) -> Result<Answer> {
 
 fn list(storage: &Storage, query: Option<&str>) -> Result<Answer> {
     let (mut prefix, mut limit) = (String::new(), None);
-    for pair in query
-        .unwrap_or_default()
-        .split('&')
-        .filter(|pair| !pair.is_empty())
-    {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        match name {
-            "prefix" => prefix = decode(value, true)?,
+    for (name, value) in parameters(query.unwrap_or_default())? {
+        match name.as_str() {
+            "prefix" => prefix = value,
             "limit" => {
                 limit = Some(
                     value
@@ -276,34 +285,4 @@ fn value(value: Value) -> Json {
             Json::Object(object)
         }
     }
-}
-
-// Decodes a percent-encoded path segment, or a query value, in which `+` is
-// a space.
-fn decode(text: &str, query: bool) -> Result<String> {
-    let bytes = text.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        match bytes[at] {
-            b'%' => {
-                let pair = text
-                    .get(at + 1..at + 3)
-                    .ok_or_else(|| Error::invalid("a percent sign ends the key"))?;
-                decoded.push(u8::from_str_radix(pair, 16).map_err(|error| {
-                    Error::invalid("invalid percent escape").with_source(error)
-                })?);
-                at += 3;
-            }
-            b'+' if query => {
-                decoded.push(b' ');
-                at += 1;
-            }
-            byte => {
-                decoded.push(byte);
-                at += 1;
-            }
-        }
-    }
-    String::from_utf8(decoded).map_err(|error| Error::invalid("a key is UTF-8").with_source(error))
 }

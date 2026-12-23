@@ -1,14 +1,14 @@
 use std::{
     env,
-    fs::{self, File},
+    fs::{self, File, Metadata, OpenOptions},
     io::{self, Write},
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt as _},
     path::{Path, PathBuf},
-    str::{self, FromStr},
+    str::FromStr,
     time::{Duration, SystemTime},
 };
 
-use capsid_core::{Category, Failure, IgnoreNotFound, files};
+use capsid_core::{IgnoreNotFound, files, units::KIB};
 use capsid_protocol::read_bounded;
 use rustix::{
     fs::{
@@ -20,14 +20,13 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     conversion::to_usize,
-    copy::create_private,
     error::{Error, Result},
 };
 
 // The unit of `st_blocks`.
 const BLOCK_BYTES: u64 = 512;
 
-const MAX_STATE_FILE_BYTES: u64 = 512 * 1024;
+const MAX_STATE_FILE_BYTES: u64 = 512 * KIB;
 
 // The jailer runs the VMM, and the files it opens, as the unprivileged nobody user.
 pub const NOBODY: u32 = 65534;
@@ -45,6 +44,17 @@ pub enum Entries {
 
     // Other entries, such as staging and temporary files, are passed over.
     Skip,
+}
+
+// Creates a file that did not exist, readable only by its owner; a symlink at
+// the path fails the open.
+pub fn create_private(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
+        .open(path)
 }
 
 pub fn chown_nobody(path: &Path) -> io::Result<()> {
@@ -65,14 +75,6 @@ pub fn fchown_nobody(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-pub fn read_toml<T: DeserializeOwned>(path: &Path, max_bytes: u64) -> Result<T> {
-    let bytes = read_bounded(File::open(path)?, max_bytes)?;
-    let text = str::from_utf8(&bytes).map_err(|error| {
-        Error::invalid(format!("{}: not UTF-8", path.display())).with_source(error)
-    })?;
-    toml::from_str(text).map_err(|error| Error::invalid(format!("{}: {error}", path.display())))
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
     Missing,
@@ -84,7 +86,7 @@ pub fn require_regular_file(path: &Path) -> Result<()> {
     match file_kind(path)? {
         FileKind::Regular => Ok(()),
         FileKind::Missing => Err(io::Error::from(io::ErrorKind::NotFound).into()),
-        FileKind::Other => Err(Error::internal(format!(
+        FileKind::Other => Err(Error::corrupt(format!(
             "state file is not a regular file: {}",
             path.display()
         ))),
@@ -96,7 +98,10 @@ pub fn sorted_entries(path: &Path) -> Result<Vec<PathBuf>> {
     match fs::symlink_metadata(path).ignore_not_found()? {
         None => return Ok(Vec::new()),
         Some(metadata) if !metadata.is_dir() => {
-            return Err(Error::internal("state directory is not a directory"));
+            return Err(Error::corrupt(format!(
+                "{} is not a directory",
+                path.display()
+            )));
         }
         Some(_) => {}
     }
@@ -176,7 +181,27 @@ pub fn cloned_bytes(source: &Path, directory: &Path) -> Result<u64> {
     if share_extents(&source, &probe)? {
         return Ok(0);
     }
-    Ok(source.metadata()?.blocks() * BLOCK_BYTES)
+    Ok(allocated(&source.metadata()?))
+}
+
+// The bytes a file takes on disk, without its holes.
+pub fn allocated(metadata: &Metadata) -> u64 {
+    metadata.blocks().saturating_mul(BLOCK_BYTES)
+}
+
+// The same for all files of a directory, where a missing directory takes
+// nothing and a file may go away while this counts.
+pub fn allocated_in(directory: &Path) -> io::Result<u64> {
+    let Some(entries) = fs::read_dir(directory).ignore_not_found()? else {
+        return Ok(0);
+    };
+    let mut bytes = 0_u64;
+    for entry in entries {
+        if let Some(metadata) = entry?.metadata().ignore_not_found()? {
+            bytes = bytes.saturating_add(allocated(&metadata));
+        }
+    }
+    Ok(bytes)
 }
 
 pub fn sync_directory(path: impl AsRef<Path>) -> io::Result<()> {
@@ -190,6 +215,14 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
 pub fn remove_synced(path: &Path) -> io::Result<()> {
     fs::remove_file(path)?;
     sync_parent(path)
+}
+
+// Removes a directory with all it holds, if it is there.
+pub fn remove_tree(path: &Path) -> io::Result<()> {
+    if fs::remove_dir_all(path).ignore_not_found()?.is_some() {
+        sync_parent(path)?;
+    }
+    Ok(())
 }
 
 pub fn rename_durable(source: &Path, target: &Path) -> io::Result<()> {
@@ -218,17 +251,16 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
 pub fn read_json_within<T: DeserializeOwned>(path: &Path, limit: u64) -> io::Result<T> {
     let bytes = read_bounded(File::open(path)?, limit).map_err(|error| {
         if error.kind() == io::ErrorKind::FileTooLarge {
-            // Damaged stored state, as `corrupt` reports it.
-            Failure::new(
-                Category::Internal,
-                format!("{} exceeds {limit} bytes", path.display()),
-            )
-            .into_io()
+            Error::corrupt(format!("{} exceeds {limit} bytes", path.display())).into_io()
         } else {
             error
         }
     })?;
-    Ok(serde_json::from_slice(&bytes)?)
+    serde_json::from_slice(&bytes).map_err(|error| {
+        Error::corrupt(format!("{} does not parse", path.display()))
+            .with_source(error)
+            .into_io()
+    })
 }
 
 pub fn read_json_optional<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
@@ -275,16 +307,17 @@ pub fn read_record_optional<T: Versioned>(path: &Path) -> Result<Option<T>> {
     read_record(path).ignore_not_found()
 }
 
+// What the last part of a path names, if it parses as `T`.
+pub fn parsed_name<T: FromStr>(path: &Path) -> Option<T> {
+    path.file_name()?.to_str()?.parse().ok()
+}
+
 // The entries of a directory whose names parse as `T`, sorted by path; a
 // missing directory has none.
 pub fn named_entries<T: FromStr>(path: &Path, entries: Entries) -> Result<Vec<(T, PathBuf)>> {
     let mut named = Vec::new();
     for path in sorted_entries(path)? {
-        let parsed = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.parse::<T>().ok());
-        match (parsed, entries) {
+        match (parsed_name(&path), entries) {
             (Some(id), _) => named.push((id, path)),
             (None, Entries::Skip) => {}
             (None, Entries::Strict) => {
@@ -299,12 +332,31 @@ pub fn named_entries<T: FromStr>(path: &Path, entries: Entries) -> Result<Vec<(T
 }
 
 // Whether the path was last modified at least `age` ago; a time in the future
-// counts as new.
+// counts as new, and a path that is gone, such as a temporary file since
+// renamed, has nothing left to sweep.
 pub fn older_than(path: &Path, age: Duration) -> io::Result<bool> {
-    let modified = fs::symlink_metadata(path)?.modified()?;
+    let Some(metadata) = fs::symlink_metadata(path).ignore_not_found()? else {
+        return Ok(false);
+    };
+    let modified = metadata.modified()?;
     Ok(SystemTime::now()
         .duration_since(modified)
         .is_ok_and(|elapsed| elapsed >= age))
+}
+
+// Removes the temporary files that atomic writes cut off by a crash left in
+// `directory`, once `STAGING_GRACE` has passed.
+pub fn sweep_temporaries(directory: &Path) -> Result<()> {
+    for path in sorted_entries(directory)? {
+        let temporary = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(files::is_atomic_temporary);
+        if temporary && older_than(&path, STAGING_GRACE)? {
+            fs::remove_file(&path).ignore_not_found()?;
+        }
+    }
+    Ok(())
 }
 
 // Shares the extents of the regular file at `source` with a new private file
@@ -354,9 +406,21 @@ mod tests {
         os::unix::fs::MetadataExt,
     };
 
-    use capsid_core::testing::Result;
+    use capsid_core::{Category, io_category, testing::Result};
 
     use super::*;
+
+    #[test]
+    fn test_only_a_path_that_is_still_there_is_old() -> Result {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("staged");
+        fs::write(&path, b"staged")?;
+        assert!(older_than(&path, Duration::ZERO)?);
+        assert!(!older_than(&path, STAGING_GRACE)?);
+        fs::remove_file(&path)?;
+        assert!(!older_than(&path, Duration::ZERO)?);
+        Ok(())
+    }
 
     #[test]
     fn test_a_cloned_file_matches_its_source_keeps_holes_and_stays_independent() -> Result {
@@ -379,6 +443,17 @@ mod tests {
         assert!(target.metadata()?.blocks() * 512 < 16 * 1024 * 1024);
         fs::write(&target_path, b"changed")?;
         assert!(fs::read(&source_path)?.starts_with(b"head"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_damaged_state_file_is_named_and_not_the_callers_fault() -> Result {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("state.json");
+        fs::write(&path, b"{")?;
+        let error = read_json::<u32>(&path).err().ok_or("a damaged file read")?;
+        assert_eq!(io_category(&error), Category::Internal);
+        assert!(error.to_string().contains("state.json"));
         Ok(())
     }
 }

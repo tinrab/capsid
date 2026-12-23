@@ -26,11 +26,17 @@ use crate::{
 
 pub struct Stream {
     inner: Compat<libp2p::Stream>,
+
     read: Guard,
+
     write: Guard,
+
     remaining: u64,
+
     frame_bytes: usize,
+
     _permit: Permits,
+
     traffic: Option<Arc<Traffic>>,
 }
 
@@ -79,7 +85,9 @@ fn exhausted() -> io::Error {
 // and cancellation registrations separate so neither half replaces the other's waker.
 struct Guard {
     deadline: Pin<Box<Sleep>>,
+
     cancelled: Pin<Box<dyn Future<Output = ()> + Send>>,
+
     ready: Pin<Box<Sleep>>,
 }
 
@@ -101,7 +109,7 @@ impl Guard {
         }
 
         if self.deadline.as_mut().poll(cx).is_ready() {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, Error::Timeout));
+            return Err(Error::Timeout.into_io());
         }
         Ok(())
     }

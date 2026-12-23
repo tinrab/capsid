@@ -1,7 +1,7 @@
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, ObservedState, ProjectId,
-    ledger::State, management::Desired, time::UnixMillis, workspace::client_ready,
+    AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, ProjectId, ledger::State,
+    management::Desired, time::UnixMillis, workspace::client_ready,
 };
 use capsid_store::ControllerStore;
 
@@ -138,9 +138,10 @@ pub(crate) fn check_execution(
 // may attach while its guest still mounts workspaces.
 fn runs_attempt(instance: &Instance, attempt: AttemptId, access: Access) -> bool {
     instance.attempt == attempt
-        && instance.desired == DesiredState::Running
-        && (matches!(instance.observed, ObservedState::Running { .. })
-            || (access == Access::WorkspaceClient && client_ready(instance)))
+        && (instance.is_running()
+            || access == Access::WorkspaceClient
+                && instance.desired == DesiredState::Running
+                && client_ready(instance))
 }
 
 fn ran_attempt(store: &ControllerStore, instance: InstanceId, attempt: AttemptId) -> Result<bool> {

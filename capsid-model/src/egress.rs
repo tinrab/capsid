@@ -1,19 +1,44 @@
 use std::{fmt, num::NonZeroU64, str::FromStr};
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
-    Name,
+    EgressId, Name,
     error::{Error, Result},
     revision,
 };
+
+// What a grant, or one of its broker routes, has used.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "EgressUsage"))]
+#[serde(deny_unknown_fields)]
+pub struct Usage {
+    pub requests: u64,
+
+    pub bytes: u64,
+
+    pub active: u16,
+}
+
+// What a grant, or one of its broker routes, still allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "EgressAllowance"))]
+#[serde(deny_unknown_fields)]
+pub struct Allowance {
+    pub concurrent: u16,
+
+    pub requests: u64,
+
+    pub bytes: u64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PolicyReference {
-    pub id: Uuid,
+    pub id: EgressId,
 
     pub revision: NonZeroU64,
 }
@@ -29,13 +54,16 @@ impl FromStr for PolicyReference {
 
     fn from_str(value: &str) -> Result<Self> {
         let (id, revision) = revision::parse(value, "egress policy")?;
-        Ok(Self { id, revision })
+        Ok(Self {
+            id: EgressId::from_uuid(id),
+            revision,
+        })
     }
 }
 
 impl PolicyReference {
     pub fn is_valid(&self) -> bool {
-        revision::is_valid(self.id, self.revision)
+        revision::is_valid(self.id.as_uuid(), self.revision)
     }
 }
 
@@ -151,9 +179,10 @@ mod tests {
 
     #[test]
     fn test_private_backends_never_reach_more_than_their_caller() {
+        let id = EgressId::new();
         let reference = |revision| {
             EgressPolicy::Restricted(PolicyReference {
-                id: Uuid::from_u128(1),
+                id,
                 revision: NonZeroU64::new(revision).unwrap_or(NonZeroU64::MIN),
             })
         };
@@ -183,7 +212,7 @@ mod tests {
     #[test]
     fn test_a_policy_parses_from_its_display() -> Result {
         let reference = PolicyReference {
-            id: Uuid::from_u128(1),
+            id: EgressId::new(),
             revision: NonZeroU64::MIN,
         };
         for policy in [

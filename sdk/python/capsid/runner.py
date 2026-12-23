@@ -12,12 +12,11 @@ that don't end in time go back to the queue, for another sandbox.
 """
 
 import base64
+import contextlib
 import contextvars
-import http.client
 import importlib
 import io
 import json
-import math
 import os
 import pickle
 import random
@@ -30,7 +29,11 @@ from pathlib import Path
 
 from capsid import cls as classes
 from capsid import guest, remote, steps
-from capsid.errors import CapsidError
+from capsid.constants import MAX_PAYLOAD_BYTES
+from capsid.errors import CapsidError, Conflict, NotFound
+from capsid.guest import _milliseconds
+from capsid.loop import Loop
+from capsid.steps import _plain
 
 # The script that defined a function is loaded under this name, so its
 # `if __name__ == "__main__":` block, which usually starts the calls, stays off.
@@ -38,9 +41,9 @@ SCRIPT_MODULE = "__capsid_main__"
 WAIT_MS = 30_000
 RETRY_INTERVAL = 0.25
 # A report is worth more than the sandbox's time: without it the call runs again.
-REPORT_SECONDS = 600
+REPORT_TIMEOUT = 600
 # Kept free at the end of the grace to give back calls.
-HAND_BACK_SECONDS = 2
+HAND_BACK_GRACE = 2
 MAX_TEXT = 64 * 1024
 STREAM_BYTES = 256 * 1024
 MAX_OPEN_LINE = 16 * 1024
@@ -93,7 +96,7 @@ def _request(path, body, seconds, until=lambda: None, method="POST"):
             if error.status < 500:
                 raise
             failure = error
-        except (OSError, http.client.HTTPException) as error:
+        except OSError as error:
             failure = error
         ends = [at for at in (deadline, until()) if at is not None]
         if ends and time.monotonic() > min(ends):
@@ -103,12 +106,12 @@ def _request(path, body, seconds, until=lambda: None, method="POST"):
 
 def _connect():
     """Wait until Capsid answers, so that the function's code can rely on it."""
-    _request("/self", None, REPORT_SECONDS, method="GET")
+    _request("/self", None, REPORT_TIMEOUT, method="GET")
 
 
 def _payload(format, data):
     def keep(part):
-        return _request("/call-parts", part, REPORT_SECONDS)
+        return _request("/call-parts", part, REPORT_TIMEOUT)
 
     return remote._payload(format, data, keep)
 
@@ -118,21 +121,9 @@ def _bytes(work):
 
     def fetch(index):
         path = f"/calls/{work['call']}/input/{index}"
-        return _request(path, None, REPORT_SECONDS, method="GET")
+        return _request(path, None, REPORT_TIMEOUT, method="GET")
 
     return remote._data(work["input"], fetch)
-
-
-def _plain(value):
-    """Whether `value` comes back from JSON as it is."""
-    kind = type(value)
-    if kind is list:
-        return all(map(_plain, value))
-    if kind is dict:
-        return all(type(key) is str and _plain(item) for key, item in value.items())
-    if kind is float:
-        return math.isfinite(value)
-    return value is None or kind in (bool, int, str)
 
 
 def _returned(format, value):
@@ -161,7 +152,7 @@ def _described(error, with_exception):
             exception = base64.b64encode(pickle.dumps(error)).decode()
         except Exception:
             exception = ""
-        if 0 < len(exception) < remote.MAX_PAYLOAD_BYTES // 2:
+        if 0 < len(exception) < MAX_PAYLOAD_BYTES // 2:
             described["exception"] = exception
     return _payload("json", json.dumps(described).encode())
 
@@ -221,7 +212,7 @@ class _Stream:
             left = self.deadline - time.monotonic()
             if left <= 0:
                 raise _Ended
-            body["wait_ms"] = min(WAIT_MS, round(left * 1000))
+            body["wait_ms"] = min(WAIT_MS, _milliseconds(left))
             if _request(self.path, body, left)["done"]:
                 break
         self.offset += len(data)
@@ -281,12 +272,6 @@ class _Alarm:
         with self.lock:
             self.over = True
         self.timer.cancel()
-
-
-async def _within(attempt, coroutine):
-    """Run a call's coroutine in the shared loop, where its steps find the call."""
-    steps._attempt.set(attempt)
-    return await coroutine
 
 
 def _wait(future, deadline):
@@ -384,7 +369,7 @@ def _pause():
 class Runner:
     def __init__(self):
         self.grace = float(os.environ.get("CAPSID_STOP_GRACE", "10"))
-        self.loop = None
+        self.loop = Loop()
         self.object = None
         # When a sandbox that stops gives back its calls.
         self.hand_back_at = None
@@ -412,17 +397,7 @@ class Runner:
         for name in classes.members(self.function, role):
             result = getattr(self.object, name)()
             if hasattr(result, "__await__"):
-                self._submit(result).result()
-
-    def _submit(self, coroutine):
-        """Run a coroutine in the event loop that every call of the sandbox shares."""
-        import asyncio
-
-        with self.lock:
-            if self.loop is None:
-                self.loop = asyncio.new_event_loop()
-                threading.Thread(target=self.loop.run_forever, daemon=True).start()
-        return asyncio.run_coroutine_threadsafe(coroutine, self.loop)
+                self.loop.submit(result).result()
 
     def _target(self, method):
         if self.object is None:
@@ -436,7 +411,7 @@ class Runner:
         if self.hand_back_at is not None:
             return
         has_exit = self.object is not None and classes.members(self.function, "exit")
-        kept = self.grace / 2 if has_exit else min(HAND_BACK_SECONDS, self.grace / 2)
+        kept = self.grace / 2 if has_exit else min(HAND_BACK_GRACE, self.grace / 2)
         self.hand_back_at = time.monotonic() + self.grace - kept
         if self.waiting:
             raise _Stopped
@@ -457,10 +432,8 @@ class Runner:
             )
         except _Stopped:
             return "stop"
-        except CapsidError as error:
+        except Conflict:
             # The sandbox was told to stop, and the signal is on its way.
-            if error.category != "conflict":
-                raise
             return "stop"
         finally:
             self.waiting = False
@@ -487,7 +460,7 @@ class Runner:
             return await anext(generator)
 
         while True:
-            future = self._submit(following())
+            future = self.loop.submit(following())
             _wait(future, deadline)
             try:
                 yield future.result()
@@ -522,7 +495,7 @@ class Runner:
                 args, kwargs, method = _arguments(format, data, self.script)
                 value = self._target(method)(*args, **kwargs)
                 if hasattr(value, "__await__"):
-                    future = self._submit(_within(attempt, value))
+                    future = self.loop.submit(value)
                     _wait(future, deadline)
                     value = future.result()
                 value = self._drain(work, value, deadline)
@@ -566,8 +539,8 @@ class Runner:
             self.reporting.add(call)
         self.succeeded = verdict == "returned"
         try:
-            self.report(call, verdict, payload, REPORT_SECONDS)
-        except (CapsidError, OSError, http.client.HTTPException):
+            self.report(call, verdict, payload, REPORT_TIMEOUT)
+        except (CapsidError, OSError):
             # A call without a report goes to another sandbox.
             if self.hand_back_at is None:
                 raise
@@ -580,17 +553,14 @@ class Runner:
         body = {"verdict": verdict}
         if payload is not None:
             body["payload"] = payload
-        try:
+        # The call may be cancelled, or in another sandbox meanwhile.
+        with contextlib.suppress(Conflict, NotFound):
             _request(f"/calls/{call}", body, seconds, self._report_until)
-        except CapsidError as error:
-            # The call was cancelled, or went to another sandbox meanwhile.
-            if error.category not in ("conflict", "not_found"):
-                raise
 
     def _report_until(self):
         if self.hand_back_at is None:
             return None
-        return self.hand_back_at + HAND_BACK_SECONDS / 2
+        return self.hand_back_at + HAND_BACK_GRACE / 2
 
     def close(self):
         """Wait for the calls that are left, or give them back, and clean up."""
@@ -602,8 +572,8 @@ class Runner:
             left, self.holding = list(self.holding), {}
         for call in left:
             try:
-                self.report(call, "handed_back", None, HAND_BACK_SECONDS / 2)
-            except (CapsidError, OSError, http.client.HTTPException):
+                self.report(call, "handed_back", None, HAND_BACK_GRACE / 2)
+            except (CapsidError, OSError):
                 # It goes back to the queue when the sandbox is gone.
                 break
         self._hooks("exit")
@@ -695,7 +665,7 @@ class _Batches:
             raise _Mixed
         values = self.runner._target(method)(items)
         if hasattr(values, "__await__"):
-            values = self.runner._submit(values).result()
+            values = self.runner.loop.submit(values).result()
         values = list(values)
         if len(values) != len(items):
             raise ValueError(
@@ -779,7 +749,7 @@ def main():
         text = "".join(traceback.format_exception(error))
         sys.stderr.write(text)
         _end_output(None)
-        _request("/calls/setup-failed", {"error": text[-MAX_TEXT:]}, REPORT_SECONDS)
+        _request("/calls/setup-failed", {"error": text[-MAX_TEXT:]}, REPORT_TIMEOUT)
         return 1
 
     signal.signal(signal.SIGTERM, runner.stop)

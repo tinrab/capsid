@@ -1,11 +1,14 @@
-use capsid_core::encoding;
+use capsid_core::{
+    encoding, named_enum,
+    units::{KIB, bytes_usize},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{AttemptId, Error, ExitOutcome, Result};
 
-pub const CHUNK: usize = 4096;
+pub const CHUNK: usize = bytes_usize(4 * KIB);
 
-pub const BUFFER_BYTES: usize = 64 * 1024;
+pub const BUFFER_BYTES: usize = bytes_usize(64 * KIB);
 
 pub const MAX_ACTIVE: usize = 16;
 
@@ -71,16 +74,15 @@ pub enum Input {
     },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "schema", schemars(rename = "SessionRejection"))]
-pub enum Rejection {
-    Unknown,
-
-    Busy,
-
-    OffsetAhead,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "SessionRejection"))]
+    pub enum Rejection {
+        Unknown = "unknown",
+        Busy = "busy",
+        OffsetAhead = "offset_ahead",
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

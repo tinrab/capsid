@@ -17,7 +17,7 @@ use capsid_relocation::capture;
 use capsid_volume::{self as volume, Controller as Volumes};
 use capsid_worker::Worker;
 use capsid_worker_journal::WorkerJournal;
-pub use management::Handle as ManagementHandle;
+pub(crate) use management::Handle as ManagementHandle;
 use tokio::sync::watch;
 
 // How often the worker looks at its supervisors, which tell it nothing.
@@ -27,7 +27,9 @@ const RECONCILE_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Clone)]
 pub(crate) struct Signals {
     worker: ManagementHandle,
+
     accepted: watch::Sender<u64>,
+
     changed: watch::Sender<u64>,
 }
 
@@ -71,15 +73,18 @@ enum Stop {
     Crash,
 }
 
-pub struct Enrolled {
+pub(crate) struct Enrolled {
     report: Arc<Mutex<Result<Report, Arc<Error>>>>,
+
     stop: mpsc::SyncSender<Stop>,
+
     task: Option<thread::JoinHandle<()>>,
+
     signals: Signals,
 }
 
 impl Enrolled {
-    pub fn start(mut worker: Worker) -> Result<Self> {
+    pub(crate) fn start(mut worker: Worker) -> Result<Self> {
         let mut intents = WorkerJournal::open(&worker.root.worker_db())?;
         intents.check_execution_history()?;
         let known = intents.list_worker_volumes()?;
@@ -91,7 +96,7 @@ impl Enrolled {
                     .iter()
                     .any(|volume| entry.file_name() == volume.id.to_string().as_str())
                 {
-                    return Err(Error::internal(
+                    return Err(Error::corrupt(
                         "unrecognized worker volume storage; restore accepted catalogue before starting this agent",
                     ));
                 }
@@ -132,7 +137,7 @@ impl Enrolled {
         })
     }
 
-    pub fn management(&self) -> ManagementHandle {
+    pub(crate) fn management(&self) -> ManagementHandle {
         self.signals.worker.clone()
     }
 
@@ -148,7 +153,7 @@ impl Enrolled {
         }
     }
 
-    pub fn inspect(&self) -> Result<Report> {
+    pub(crate) fn inspect(&self) -> Result<Report> {
         if self
             .task
             .as_ref()
@@ -169,9 +174,13 @@ impl Enrolled {
 // What the worker thread owns.
 struct Runtime {
     worker: Worker,
+
     intents: WorkerJournal,
+
     volumes: Volumes,
+
     management: management::Coordinator,
+
     changed: watch::Sender<u64>,
 }
 

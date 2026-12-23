@@ -1,140 +1,40 @@
-use capsid_database::{Result, StoreError, records};
+use capsid_database::{Resource, Result, StoreError, records};
 use capsid_host::secret::{Context, Keyring, SealingKey};
 use capsid_model::{
-    CheckpointId, InstanceId, NodeId, ProjectId, Runtime, VolumeId, VolumeKeyId,
+    AuthorityEpoch, CheckpointId, InstanceId, NodeId, Runtime, VolumeId, VolumeKeyId,
     volume::{Source, Volume},
 };
 use rusqlite::{Connection, params};
-use uuid::Uuid;
 
 use crate::controller::{
     ControllerStore, instances,
-    keyring::{current_project_key, project_key},
+    keyring::{SealedKeys, Slot, sealed_keys},
 };
 
-const KEY: &str = "SELECT project, generation, envelope FROM volume_keys WHERE id = ?1";
+pub(crate) const VOLUME_KEYS: SealedKeys<VolumeKeyId> =
+    sealed_keys!("volume_keys", "id", |authority, slot, generation| {
+        Context::volume_key(authority, slot.project, slot.id, generation)
+    });
 
-const PUT_KEY: &str = "
-    INSERT INTO volume_keys (id, project, generation, envelope)
-    VALUES (?1, ?2, ?3, ?4)
-    ON CONFLICT(id) DO UPDATE SET
-        project = excluded.project, generation = excluded.generation,
-        envelope = excluded.envelope";
+const VOLUME_KEY_BY_ID: &str = "SELECT key FROM volumes WHERE id = ?1";
 
-const VOLUME_KEY: &str = "SELECT key FROM volumes WHERE id = ?1";
+const UPDATE_VOLUME_KEY: &str = "UPDATE volumes SET key = ?2 WHERE id = ?1";
 
-const SET_VOLUME_KEY: &str = "UPDATE volumes SET key = ?2 WHERE id = ?1";
+const BACKUP_KEY_BY_ID: &str = "SELECT key FROM volume_backups WHERE id = ?1";
 
-const BACKUP_KEY: &str = "SELECT key FROM volume_backups WHERE id = ?1";
-
-const CHECKPOINT_KEY: &str =
+const CHECKPOINT_KEY_BY_MOUNT: &str =
     "SELECT key FROM checkpoint_volume_keys WHERE checkpoint = ?1 AND mount = ?2";
 
-const KEEP_CHECKPOINT_KEY: &str = "
+const INSERT_CHECKPOINT_KEY: &str = "
     INSERT INTO checkpoint_volume_keys (checkpoint, mount, key)
     SELECT ?1, ?2, key FROM volumes WHERE id = ?3 AND key IS NOT NULL";
 
-const HAS_KEYRING: &str = "SELECT EXISTS(SELECT 1 FROM keyring_terms)";
-
 // Keys that no volume, backup, or checkpoint names any more.
-pub(crate) const SWEEP: &str = "
+pub(crate) const DELETE_UNUSED_KEYS: &str = "
     DELETE FROM volume_keys
     WHERE NOT EXISTS (SELECT 1 FROM volumes v WHERE v.key = volume_keys.id)
         AND NOT EXISTS (SELECT 1 FROM volume_backups b WHERE b.key = volume_keys.id)
         AND NOT EXISTS (SELECT 1 FROM checkpoint_volume_keys c WHERE c.key = volume_keys.id)";
-
-// The generation of a key stored plain, by a cluster without a keyring.
-const PLAIN: u64 = 0;
-
-// A stored volume key: its ID, the project whose key sealed it, and that
-// key's generation.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct StoredKey {
-    pub(crate) id: VolumeKeyId,
-
-    pub(crate) project: ProjectId,
-
-    pub(crate) generation: u64,
-}
-
-impl StoredKey {
-    fn context(self, authority: Uuid) -> Result<Context> {
-        Ok(Context::volume_key(
-            authority,
-            self.project.as_uuid(),
-            self.id.as_uuid(),
-            self.generation,
-        )?)
-    }
-}
-
-fn stored(connection: &Connection, id: VolumeKeyId) -> Result<(StoredKey, Vec<u8>)> {
-    records::row(connection, KEY, [id], |row| {
-        Ok((
-            StoredKey {
-                id,
-                project: row.get(0)?,
-                generation: row.get(1)?,
-            },
-            row.get::<_, Vec<u8>>(2)?,
-        ))
-    })?
-    .ok_or_else(|| StoreError::corrupt("a volume names a key that is gone"))
-}
-
-// Opens a stored key; only a plain one opens without `root`.
-pub(crate) fn open(
-    connection: &Connection,
-    root: Option<&SealingKey>,
-    authority: Uuid,
-    key: StoredKey,
-    envelope: &[u8],
-) -> Result<SealingKey> {
-    if key.generation == PLAIN {
-        return Ok(SealingKey::from_bytes(envelope)?);
-    }
-
-    let root = root.ok_or_else(|| StoreError::busy("the keyring is sealed; see capsid keyring"))?;
-    Ok(
-        project_key(connection, root, authority, key.project, key.generation)?
-            .open_key(key.context(authority)?, envelope)?,
-    )
-}
-
-// Stores `key` under `id` for `project`: sealed under the project's newest
-// data key, or plain in a cluster without a keyring.
-pub(crate) fn store(
-    connection: &Connection,
-    root: Option<&SealingKey>,
-    authority: Uuid,
-    id: VolumeKeyId,
-    project: ProjectId,
-    key: &SealingKey,
-) -> Result<()> {
-    if !records::exists(connection, HAS_KEYRING, [])? {
-        records::execute(
-            connection,
-            PUT_KEY,
-            params![id, project, PLAIN, key.expose()],
-        )?;
-        return Ok(());
-    }
-
-    let root = root.ok_or_else(|| StoreError::busy("the keyring is sealed; see capsid keyring"))?;
-    let (generation, sealer) = current_project_key(connection, root, authority, project)?;
-    let stored = StoredKey {
-        id,
-        project,
-        generation,
-    };
-    let envelope = sealer.seal_key(stored.context(authority)?, key)?;
-    records::execute(
-        connection,
-        PUT_KEY,
-        params![id, project, generation, envelope],
-    )?;
-    Ok(())
-}
 
 // The key that a new volume's data comes encrypted with: the one its source
 // names. A volume without a source, or whose source never had a key, holds
@@ -142,10 +42,10 @@ pub(crate) fn store(
 pub(crate) fn inherited(connection: &Connection, volume: &Volume) -> Result<Option<VolumeKeyId>> {
     let key = match volume.source {
         None => None,
-        Some(Source::Volume { id }) => records::value(connection, VOLUME_KEY, [id])?,
-        Some(Source::Backup { id }) => records::value(connection, BACKUP_KEY, [id])?,
+        Some(Source::Volume { id }) => records::value(connection, VOLUME_KEY_BY_ID, [id])?,
+        Some(Source::Backup { id }) => records::value(connection, BACKUP_KEY_BY_ID, [id])?,
         Some(Source::Checkpoint { id, mount }) => {
-            records::value(connection, CHECKPOINT_KEY, params![id, mount])?
+            records::value(connection, CHECKPOINT_KEY_BY_MOUNT, params![id, mount])?
         }
     };
     Ok(key.flatten())
@@ -161,7 +61,7 @@ pub(crate) fn keep_for_checkpoint(
     for (mount, volume) in volumes.iter().enumerate() {
         records::execute(
             connection,
-            KEEP_CHECKPOINT_KEY,
+            INSERT_CHECKPOINT_KEY,
             params![checkpoint, mount, volume],
         )?;
     }
@@ -201,32 +101,50 @@ impl ControllerStore {
             ));
         }
 
-        let volume = record.id;
-        let authority = self.authority_epoch()?.uuid();
+        let authority = self.authority_epoch();
         let root = keyring.root().ok();
         let named: Option<VolumeKeyId> =
-            records::value(&self.connection, VOLUME_KEY, [volume])?.flatten();
+            records::value(&self.connection, VOLUME_KEY_BY_ID, [record.id])?.flatten();
         if let Some(id) = named {
-            let (key, envelope) = stored(&self.connection, id)?;
-            let opened = open(&self.connection, root.as_ref(), authority, key, &envelope)?;
-            if key.project == record.project {
-                return Ok(opened);
+            let (project, opened) = VOLUME_KEYS
+                .get(&self.connection, root.as_ref(), authority, id, 0)?
+                .ok_or_else(|| StoreError::corrupt("a volume names a key that is gone"))?;
+            let key = SealingKey::from_bytes(opened.expose())?;
+            if project != record.project {
+                self.keep_volume_key(root.as_ref(), authority, record, &key)?;
             }
 
-            let tx = self.connection.write()?;
-            let own = VolumeKeyId::new();
-            store(&tx, root.as_ref(), authority, own, record.project, &opened)?;
-            records::execute(&tx, SET_VOLUME_KEY, params![volume, own])?;
-            tx.commit()?;
-            return Ok(opened);
+            return Ok(key);
         }
 
-        let tx = self.connection.write()?;
         let key = SealingKey::random()?;
-        let id = VolumeKeyId::new();
-        store(&tx, root.as_ref(), authority, id, record.project, &key)?;
-        records::execute(&tx, SET_VOLUME_KEY, params![volume, id])?;
-        tx.commit()?;
+        self.keep_volume_key(root.as_ref(), authority, record, &key)?;
         Ok(key)
+    }
+
+    fn keep_volume_key(
+        &mut self,
+        root: Option<&SealingKey>,
+        authority: AuthorityEpoch,
+        volume: &Volume,
+        key: &SealingKey,
+    ) -> Result<()> {
+        let tx = self.connection.write()?;
+        let id = VolumeKeyId::new();
+        VOLUME_KEYS.insert(
+            &tx,
+            root,
+            authority,
+            Slot::only(id, volume.project),
+            key.expose(),
+        )?;
+        records::update(
+            &tx,
+            UPDATE_VOLUME_KEY,
+            params![volume.id, id],
+            Resource::Volume,
+            volume.id,
+        )?;
+        tx.commit()
     }
 }

@@ -1,199 +1,42 @@
 #!/usr/bin/env python3
 """Qualify CLI-owned workspace grants, data routes, and mounts in three real VMs."""
 
-import contextlib
 import json
-import os
-import shutil
 import socket
 import struct
-import subprocess
-import threading
 import uuid
-from pathlib import Path
 
 from acceptance_arguments import WORKSPACE_IMAGE, suite_parser
-from acceptance_process import process, resources, terminate_owned, wait_until
+from acceptance_process import process
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession, vm_directory
-from guest_images import digest
+from cli_session import FAILURE, CliSession, fault_injection, vm_directory
 from node_observer import NodeObserver
+from workspace_fault_cases import WorkspaceFaults
 from workspace_guest import VERSION, constant
 
-
-class Budget:
-    def __init__(self, observers, root, report_dir, *, extra_identities=()):
-        self.observers, self.paths = observers, [root, report_dir]
-        self.extra_identities = extra_identities
-        self.stop = threading.Event()
-        self.errors = []
-        self.peak_vms = self.peak_rss_kib = 0
-        self.peak_guest_mib = 0
-        self.vmm_configs = {}
-        self.minimum_free_bytes = min(
-            shutil.disk_usage(path).free for path in self.paths
-        )
-        self.thread = threading.Thread(target=self.run)
-        self.thread.start()
-
-    def run(self):
-        try:
-            while not self.stop.wait(0.05):
-                recorded = list(self.extra_identities)
-                for observer in list(self.observers):
-                    recorded.extend(list(observer.identities.values()))
-                live = {
-                    (value["pid"], value["start_ticks"]): value
-                    for value in recorded
-                    if process(value)
-                }.values()
-                rss = resources(os.getpid())["rss_kib"]
-                vms = 0
-                guest_mib = 0
-                for value in live:
-                    try:
-                        sample = resources(value["pid"])
-                        if sample["start_ticks"] != value["start_ticks"]:
-                            continue
-                        rss += sample["rss_kib"]
-                        if (
-                            Path(f"/proc/{value['pid']}/comm").read_text().strip()
-                            == "firecracker"
-                        ):
-                            key = (value["pid"], value["start_ticks"])
-                            if key not in self.vmm_configs:
-                                argv = (
-                                    Path(f"/proc/{value['pid']}/cmdline")
-                                    .read_bytes()
-                                    .decode()
-                                    .rstrip("\0")
-                                    .split("\0")
-                                )
-                                # The path is inside the VMM's own root.
-                                path = argv[argv.index("--config-file") + 1]
-                                config = json.loads(
-                                    Path(f"/proc/{value['pid']}/root{path}").read_text()
-                                )["machine-config"]
-                                # Image builders run with two vCPUs; fixture guests with one.
-                                assert config["vcpu_count"] <= 2, (
-                                    "fixture vCPU ceiling exceeded"
-                                )
-                                self.vmm_configs[key] = config["mem_size_mib"]
-                            guest_mib += self.vmm_configs[key]
-                            vms += 1
-                    except (FileNotFoundError, ProcessLookupError, KeyError):
-                        if process(value):
-                            raise
-                self.peak_vms = max(self.peak_vms, vms)
-                self.peak_rss_kib = max(self.peak_rss_kib, rss)
-                self.peak_guest_mib = max(self.peak_guest_mib, guest_mib)
-                self.minimum_free_bytes = min(
-                    self.minimum_free_bytes,
-                    *(shutil.disk_usage(path).free for path in self.paths),
-                )
-                assert vms <= 3, "three-VMM workflow ceiling exceeded"
-                assert guest_mib <= 3 * 1024, (
-                    "three-GiB configured guest memory ceiling exceeded"
-                )
-                assert rss <= 8 * 1024**2, "eight-GiB runtime memory budget exceeded"
-                assert self.minimum_free_bytes >= 20 * 1024**3, (
-                    "disk headroom exhausted"
-                )
-        except BaseException as error:
-            self.errors.append(repr(error))
-
-    def close(self):
-        self.stop.set()
-        self.thread.join(timeout=5)
-        assert not self.thread.is_alive(), "resource observer did not stop"
-        return {
-            "peak_live_vms": self.peak_vms,
-            "peak_runtime_rss_kib": self.peak_rss_kib,
-            "peak_configured_guest_memory_mib": self.peak_guest_mib,
-            "minimum_free_bytes": self.minimum_free_bytes,
-            "errors": self.errors,
-        }
+# A service that ends starts again, as the fault cases need.
+STORAGE = """
+while :; do
+  /bin/capsid-workspace serve /storage /bin/sftp-server &
+  server=$!
+  echo $server > /state/workspace-service.pid
+  wait $server || :
+  /bin/busybox sleep 1
+done
+"""
 
 
 def main():
-    parser = suite_parser(
-        __doc__,
-        "capsid",
-        "assets",
-        workspace_image=WORKSPACE_IMAGE,
-    )
-    parser.add_argument(
-        "--fault-cases",
-        action="store_true",
-        help="require a fault-injection executable and exercise lost replies and recovery",
-    )
-    args = parser.parse_args()
-    assert shutil.disk_usage(args.report_dir.parent).free >= 23 * 1024**3
-    with suite(
-        args,
-        "capsid-ws-cli-",
-        scope="CLI/controller-owned grants, authenticated VMM data routes, and guest-agent mounts; three VMs on one Linux host",
-        guest_assets_sha256=digest(args.assets),
-        workspace_image_sha256=digest(args.workspace_image),
-        cleanup_errors=[],
-        forced_cleanup=[],
-        vm_limit=3,
-        configured_guest_memory_mib=1024,
-        fault_cases=args.fault_cases,
-    ) as report:
-        root = report.root
-        report.defer(lambda: print(json.dumps(report, indent=2)))
-        session = CliSession(
-            args.capsid, root, report.directory, guest_assets=args.assets
-        )
+    args = suite_parser(
+        __doc__, "capsid", "assets", workspace_image=WORKSPACE_IMAGE
+    ).parse_args()
+    with suite(args, free_disk_gib=23) as report:
+        root = report.state()
+        session = CliSession(args.capsid, root, report.directory, args.assets)
         observer = NodeObserver(session)
-        budget = Budget([observer], root, report.directory)
-
-        @report.defer
-        def stop_processes():
-            if session.daemon is not None and session.daemon.poll() is None:
-                try:
-                    for value in session.json("ps"):
-                        stop(value["id"])
-                except BaseException as error:
-                    report["cleanup_errors"].append(repr(error))
-            try:
-                session.stop_daemon()
-            except BaseException as error:
-                report["cleanup_errors"].append(repr(error))
-            # Give owned processes a bounded chance to exit before forced cleanup.
-            with contextlib.suppress(TimeoutError):
-                wait_until(
-                    lambda: (
-                        not any(
-                            process(item) for item in list(observer.identities.values())
-                        )
-                    ),
-                    15,
-                )
-            try:
-                report["process_identities"] = observer.stop()
-            except BaseException as error:
-                report["cleanup_errors"].append(repr(error))
-                report["process_identities"] = list(observer.identities.values())
-            try:
-                report["forced_cleanup"], report["live_processes"] = terminate_owned(
-                    report["process_identities"]
-                )
-            except BaseException as error:
-                report["cleanup_errors"].append(repr(error))
-                report["live_processes"] = [
-                    item for item in report["process_identities"] if process(item)
-                ]
-            report["resources"] = budget.close()
-            report["daemon_startups"] = session.daemon_startups
-            if (
-                report["cleanup_errors"]
-                or report["forced_cleanup"]
-                or report.get("live_processes")
-                or report["resources"]["errors"]
-            ):
-                report.fail()
+        report.defer(observer.close)
+        report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
 
         def execute(name, *argv, success=True):
             return session.command(
@@ -207,8 +50,7 @@ def main():
             return session.wait(
                 lambda: (
                     result
-                    if (result := attachment(value))["execution"]["mount"]["kind"]
-                    == state
+                    if (result := attachment(value))["execution"]["mount"] == state
                     and (fresh is None or result["execution"]["id"] != fresh)
                     else None
                 ),
@@ -258,23 +100,6 @@ def main():
             if owned:
                 session.wait(lambda: not process(owned), timeout=15)
 
-        if args.fault_cases:
-            from workspace_fault_cases import WorkspaceFaults
-
-            metadata = json.loads(
-                subprocess.check_output(
-                    [str(session.capsid), "--json", "version"],
-                    env=session.environment,
-                    text=True,
-                    timeout=10,
-                )
-            )
-            assert metadata.get("fault_injection"), (
-                "--fault-cases requires a build with --features fault-injection"
-            )
-            report["fault_driver_sha256"] = digest(
-                Path(__file__).with_name("workspace_fault_cases.py")
-            )
         session.start()
         session.import_image(args.workspace_image, "workspace")
         session.command(
@@ -293,48 +118,27 @@ def main():
             "--mount",
             "volume=data,target=/storage",
             "--",
-            *(
-                [
-                    "/bin/sh",
-                    "-c",
-                    "while :; do /bin/capsid-workspace serve /storage /bin/sftp-server & "
-                    "server=$!; echo $server > /state/workspace-service.pid; "
-                    "wait $server || :; /bin/busybox sleep 1; done",
-                ]
-                if args.fault_cases
-                else [
-                    "/bin/capsid-workspace",
-                    "serve",
-                    "/storage",
-                    "/bin/sftp-server",
-                ]
-            ),
+            "/bin/sh",
+            "-c",
+            STORAGE,
         )
-        for name in ("parent",):
-            argv = (
-                [
-                    "--",
-                    "/bin/sh",
-                    "-c",
-                    "if test -f /state/require-workspace; then "
-                    "cat /workspaces/alpha/result > /state/boot-read || exit 73; "
-                    "fi; exec /app/hello long",
-                ]
-                if name == "parent"
-                else []
-            )
-            session.command(
-                "run",
-                "-d",
-                "--name",
-                name,
-                "workspace",
-                "--memory-mib",
-                256,
-                "--writable-mib",
-                64,
-                *argv,
-            )
+        session.command(
+            "run",
+            "-d",
+            "--name",
+            "parent",
+            "workspace",
+            "--memory-mib",
+            256,
+            "--writable-mib",
+            64,
+            "--",
+            "/bin/sh",
+            "-c",
+            "if test -f /state/require-workspace; then "
+            "cat /workspaces/alpha/result > /state/boot-read || exit 73; "
+            "fi; exec /app/hello long",
+        )
         parent_attempt = session.inspect("parent")["attempt"]
         workspace = session.json(
             "workspace", "create", "shared", "--storage", "storage"
@@ -375,9 +179,9 @@ def main():
             )
         )
         reader = attach("parent")
-        assert execute("parent", "cat", "/workspaces/alpha/result") == "first"
         report.check(
-            "initial CLI workspace declaration is mounted before the child's first application write"
+            "a workspace given to `run` is mounted before the application's first write",
+            execute("parent", "cat", "/workspaces/alpha/result") == "first",
         )
         execute(
             "parent",
@@ -387,7 +191,7 @@ def main():
             success=False,
         )
         report.check(
-            "CLI attachments install live reader and writer mounts without manual routes, grants, or mount commands"
+            "a sandbox that attaches read-only sees the writer's files and can't write"
         )
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
             peer.settimeout(2)
@@ -431,9 +235,9 @@ def main():
         )
         session.execute("workspace", "rm", workspace["id"], expected=FAILURE)
         report.check(
-            "guest-selected foreign grants, a second writer, and deletion of protected files are rejected"
+            "another guest's grant, a second writer, and the removal of a workspace in use are refused"
         )
-        if args.fault_cases:
+        if fault_injection(session.capsid):
             reader, writer = WorkspaceFaults(session, root, report).run(reader, writer)
             # The load case explicitly stops and restarts the parent while the
             # child's producer stays live. Later controller recovery preserves
@@ -446,7 +250,7 @@ def main():
         assert session.inspect("parent")["attempt"] == parent_attempt
         assert execute("parent", "cat", "/workspaces/alpha/result") == "first"
         report.check(
-            "controller restart restores mounts with fresh fenced grants while client VMs remain running"
+            "after a crash of the controller, running clients get their mounts back under new grants"
         )
         execute(
             "parent",
@@ -479,7 +283,7 @@ def main():
         assert session.inspect("parent")["attempt"] == parent_attempt
         assert execute("parent", "cat", "/workspaces/alpha/result") == "first"
         report.check(
-            "busy graceful detach retains ownership and a running parent can reattach retained data"
+            "a busy mount stays until its files are closed, and the sandbox can attach again"
         )
         execute("parent", "/bin/sh", "-c", "touch /state/require-workspace")
         stop("parent")
@@ -488,7 +292,7 @@ def main():
         assert session.inspect("parent")["attempt"] != parent_attempt
         assert execute("parent", "cat", "/state/boot-read") == "first"
         report.check(
-            "client restart restores required mounts before the application's first file read"
+            "a restarted sandbox has its mount before the application's first read"
         )
         detach(writer, revoke=True)
         assert session.inspect("child")["observed"]["kind"] == "running"
@@ -507,9 +311,9 @@ def main():
             "/workspaces/replacement/result",
             "replacement",
         )
-        assert execute("parent", "cat", "/workspaces/alpha/result") == "replacement"
         report.check(
-            "public revocation fences a still-live writer before replacement admission"
+            "a revoked writer that still runs is cut off before another may write",
+            execute("parent", "cat", "/workspaces/alpha/result") == "replacement",
         )
         stop("storage")
         session.command("start", "storage")
@@ -523,9 +327,9 @@ def main():
             "/workspaces/replacement/result",
             "retained",
         )
-        assert execute("parent", "cat", "/workspaces/alpha/result") == "retained"
         report.check(
-            "storage VM restart retains files and restores client mounts against its new execution"
+            "files and mounts come back after the storage sandbox restarts",
+            execute("parent", "cat", "/workspaces/alpha/result") == "retained",
         )
         stop("parent")
         stop("storage")
@@ -542,9 +346,9 @@ def main():
         session.command("start", "storage")
         session.command("start", "parent")
         reader = wait_mount(reader, fresh=reader["execution"]["id"])
-        assert execute("parent", "cat", "/state/boot-read") == "retained"
         report.check(
-            "unavailable storage prevents application launch and fails within the startup deadline; restart restores required files"
+            "a start without storage fails at its deadline before the application runs",
+            execute("parent", "cat", "/state/boot-read") == "retained",
         )
         stop("child")
         session.command("rm", "child")
@@ -556,7 +360,7 @@ def main():
         group = session.json(
             "job-group", "create", "workspace-jobs", "--concurrency", 1
         )["group"]["id"]
-        job = args.report_dir / "workspace-job.toml"
+        job = root / "workspace-job.toml"
         job.write_text(
             'name="workspace-job"\nkind="job"\nimage="workspace"\negress="none"\n'
             'entrypoint="/bin/sh"\nargv=["-c", "/bin/workspace-probe publish /workspaces/job/job-result job-first-write"]\n'
@@ -564,7 +368,7 @@ def main():
             "[resources]\nvcpus=1\nmemory_mib=256\nwritable_mib=64\n"
         )
         session.command("job-group", "submit", group, job)
-        session.command("job-group", "wait", group, "--timeout", "120s", timeout=140)
+        session.command("job-group", "wait", group, "--timeout", "120s")
         assert (
             execute("parent", "cat", "/workspaces/alpha/job-result")
             == "job-first-write"
@@ -589,7 +393,7 @@ def main():
             timeout=30,
         )
         report.check(
-            "ordinary grouped job uses its declared workspace on first execution and leaves files after group removal"
+            "a job in a group writes to its workspace, and the files outlive the group"
         )
         stop("storage")
         pending_spec = {**child["spec"], "name": "pending-client"}
@@ -631,12 +435,10 @@ def main():
             replay.close()
         session.command("start", "storage")
         reader = wait_mount(reader, fresh=reader["execution"]["id"])
-        assert (
-            execute("parent", "cat", "/workspaces/alpha/job-result")
-            == "job-first-write"
-        )
         report.check(
-            "cancelling required-mount startup prevents launch and a lost creation reply cannot resurrect the removed client"
+            "a client removed while it waits for its mount never starts, and a replayed creation doesn't bring it back",
+            execute("parent", "cat", "/workspaces/alpha/job-result")
+            == "job-first-write",
         )
         detach(reader)
         stop("parent")
@@ -652,9 +454,9 @@ def main():
         )
         stop("storage")
         session.command("rm", "storage")
-        session.command("volume", "rm", "data")
+        session.command("volume", "rm", "--yes", "data")
         report.check(
-            "child removal retains files until explicit workspace deletion releases storage references"
+            "files stay until the workspace is removed, and then its storage can go"
         )
         report.succeed()
 

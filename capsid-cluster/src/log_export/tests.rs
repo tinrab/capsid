@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, io};
 
 use capsid_core::testing::Result as Tested;
-use capsid_model::CallId;
+use capsid_model::{CallId, cluster::Role};
 use serde_json::Value;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -33,23 +33,30 @@ fn test_lines_are_taken_whole_and_the_rest_when_the_program_ended() -> Tested {
     Ok(())
 }
 
-#[test]
-fn test_records_name_their_project_owner_and_call() -> Tested {
-    let call = CallId::new();
-    let record = WorkerRecord {
+fn record() -> Tested<WorkerRecord> {
+    Ok(WorkerRecord {
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
         host_boot_id: capsid_host::boot_id()?,
         supervisor: None,
         observed: ObservedState::Removed,
         cleanup: CleanupState::Pending,
-    };
-    let source = |owner: &str| Source {
+    })
+}
+
+fn source(owner: &str) -> Source {
+    Source {
         sink: ProjectId::DEFAULT,
         project: "acme/shop".into(),
         owner: owner.into(),
         instance: "embed-1".into(),
-    };
+    }
+}
+
+#[test]
+fn test_records_name_their_project_owner_and_call() -> Tested {
+    let call = CallId::new();
+    let record = record()?;
     let text = format!("[{call}] hi\nplain\n");
     let records = |owner: &str| -> Tested<(Value, Value)> {
         let mut batch = otlp::Batch::new(UnixMillis::from_secs(5));
@@ -131,5 +138,38 @@ async fn test_a_sink_is_reached_only_where_the_policy_allows() -> Tested {
         sent.push(result.map_err(|error| error.is_busy()));
     }
     assert_eq!(sent, [Err(true), Ok(()), Err(true), Err(false), Err(false)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_post_that_panicked_keeps_its_lines_and_frees_its_sink() -> Tested {
+    let directory = tempfile::tempdir()?;
+    let root = StateRoot::new(directory.path());
+    let link = MemberLink::new(root.clone(), Role::Worker);
+    let mut exporter = Exporter::new(root, link, watch::channel(None).1);
+    let record = record()?;
+    let attempt = record.attempt;
+    exporter.followed.insert(
+        attempt,
+        Followed {
+            record,
+            source: source("function/embed"),
+            offset: 3,
+            sending: true,
+        },
+    );
+    let post = exporter
+        .posts
+        .spawn(async { panic!("expected by this test") });
+    let sending = Sending {
+        sink: ProjectId::DEFAULT,
+        offsets: vec![(attempt, 8)],
+    };
+    exporter.sending.insert(post.id(), sending);
+    let posted = exporter.posts.join_next_with_id().await;
+    exporter.settle(posted.ok_or("nothing was sent")?);
+    let followed = &exporter.followed[&attempt];
+    assert_eq!((followed.sending, followed.offset), (false, 3));
+    assert!(exporter.sending.is_empty());
     Ok(())
 }

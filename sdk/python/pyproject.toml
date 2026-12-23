@@ -2,7 +2,7 @@
 name = "capsid"
 version = "0.1.0"
 description = "Run Python functions in Capsid sandboxes, and call the Capsid API from inside one"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = []
 
 [build-system]

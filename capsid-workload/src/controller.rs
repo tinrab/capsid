@@ -4,16 +4,16 @@ use capsid_authority::Changed;
 use capsid_cluster_protocol::sessions::{Availability, Node};
 use capsid_cluster_registry::placement::{placement_candidates, worker_inventory};
 use capsid_controller::Context;
-use capsid_core::Category;
 use capsid_error::Result;
 use capsid_fault as fault;
 use capsid_host::StateRoot;
 use capsid_model::{
-    DesiredState, Instance, ReplicaId, RequestId, WorkloadId,
+    DesiredState, Instance, ReplicaId, WorkloadId,
     autoscale::{self, Control, ExecutionLifecycle, Mode, Progress, Source, Status, queue},
     cluster::Role,
     kind::Owned,
     placement::Blocked,
+    publication::Publication,
     workload::{
         AcquisitionState, Inspection, Lifecycle, Replica, ReplicaInspection, RetirementPhase,
         Revision, State, Workload,
@@ -28,6 +28,10 @@ use crate::{
     sources::{self, Launched},
     updates,
 };
+
+// How long one pass may take, so that requests get their turn between passes
+// however many replicas have a step to make.
+const PASS_TIMEOUT: Duration = Duration::from_millis(250);
 
 pub fn inspect(
     root: &StateRoot,
@@ -59,7 +63,7 @@ pub fn inspect(
         .transpose()?;
     let disruption = store.workload_allowance(&workload)?;
     Ok(Inspection {
-        owner: store.owner_of(Owned::Workload(workload.id))?,
+        owner: store.get_owner(Owned::Workload(workload.id))?,
         autoscale,
         disruption,
         source: store.find_revision_source(workload.revision)?,
@@ -96,18 +100,9 @@ fn inspect_replica(
         })
         .transpose()?
         .flatten();
-    let selected_revision = replica
-        .rollout
-        .as_ref()
-        .filter(|rollout| !rollout.phase.terminal())
-        .map_or(replica.revision, |rollout| rollout.selection.revision);
-    let acquisition = if candidate.is_none()
-        && replica
-            .rollout
-            .as_ref()
-            .is_some_and(|rollout| !rollout.phase.terminal())
-        || instance.is_none()
-    {
+    let updating = replica.active_rollout();
+    let selected_revision = updating.map_or(replica.revision, |rollout| rollout.selection.revision);
+    let acquisition = if candidate.is_none() && updating.is_some() || instance.is_none() {
         let source = store.find_revision_source(selected_revision)?;
         (source.state != AcquisitionState::Deferred).then_some(source)
     } else {
@@ -130,7 +125,7 @@ fn inspect_autoscale(
     let status = store.commits().loads().status(workload.id);
     let (queue, queue_lifecycle, http_lifecycle) = match control.policy.source {
         Source::Queue { .. } => {
-            let queue = store.autoscale_queue(workload.id)?;
+            let queue = store.find_autoscale_queue(workload.id)?;
             let instances = store.list_workload_instances(workload.id)?;
             let lifecycle =
                 queue_lifecycle(&control, status.as_ref(), &queue, workload, &instances);
@@ -277,10 +272,6 @@ pub fn observe_workers(context: &mut Context<'_>) -> Result<()> {
     Ok(())
 }
 
-// How long one pass may take, so that requests get their turn between passes
-// however many replicas have a step to make.
-const PASS_TIME: Duration = Duration::from_millis(250);
-
 // Where a pass that ran out of time stopped, and the next one goes on.
 #[derive(Default)]
 pub struct Turn {
@@ -306,7 +297,7 @@ pub fn poll(context: &mut Context<'_>, due: &Changed<WorkloadId>, turn: &mut Tur
         let advanced = advance(context, &workload, first.take(), started).map(|at| stopped = at);
         context
             .failures
-            .isolate("workload", &workload.name, advanced)?;
+            .isolate("workload", workload.id, advanced)?;
         if let Some(replica) = stopped {
             turn.next = Some((workload.id, Some(replica)));
             moving.add(workload.id);
@@ -317,7 +308,7 @@ pub fn poll(context: &mut Context<'_>, due: &Changed<WorkloadId>, turn: &mut Tur
             moving.add(workload.id);
         }
 
-        if started.elapsed() >= PASS_TIME {
+        if started.elapsed() >= PASS_TIMEOUT {
             break;
         }
     }
@@ -339,10 +330,7 @@ fn in_transition(workload: &Workload) -> bool {
             matches!(
                 replica.state,
                 State::Retiring { .. } | State::Deleting { .. }
-            ) || replica
-                .rollout
-                .as_ref()
-                .is_some_and(|rollout| !rollout.phase.terminal())
+            ) || replica.active_rollout().is_some()
         })
 }
 
@@ -374,7 +362,7 @@ fn advance(
         .enumerate()
     {
         // At least one replica gets its step in every pass.
-        if done > 0 && started.elapsed() >= PASS_TIME {
+        if done > 0 && started.elapsed() >= PASS_TIMEOUT {
             return Ok(Some(replica.id));
         }
 
@@ -425,29 +413,16 @@ fn finish_removal(context: &mut Context<'_>, id: WorkloadId) -> Result<()> {
 fn poll_replica(context: &mut Context<'_>, workload: &Workload, replica: &Replica) -> Result<()> {
     if workload.state == Lifecycle::Active
         && matches!(replica.state, State::Bound { .. })
-        && let Some(rollout) = &replica.rollout
-        && !rollout.phase.terminal()
+        && let Some(rollout) = replica.active_rollout()
     {
-        return updates::poll(context, workload, replica);
+        return updates::poll(context, workload, replica, rollout);
     }
 
     match &replica.state {
         State::Pending if workload.state == Lifecycle::Active => {
             launch_pending(context, workload, replica)
         }
-        State::Retiring {
-            drain_timeout_ms,
-            phase,
-            stop,
-            remove,
-        } => {
-            let retirement = Retirement {
-                drain_timeout_ms: *drain_timeout_ms,
-                stop: *stop,
-                remove: *remove,
-            };
-            retire(context, workload, replica, &retirement, phase)
-        }
+        State::Retiring { .. } => retire(context, workload, replica),
         State::Deleting { .. } => {
             if fault::blocked(context.root, "workload_deleting", replica.run_request)? {
                 return Ok(());
@@ -472,8 +447,8 @@ fn poll_replica(context: &mut Context<'_>, workload: &Workload, replica: &Replic
 
 fn remove_launches(context: &mut Context<'_>, replica: &Replica) -> Result<bool> {
     let mut done = true;
-    for (request, stop, remove) in replica.retirement_launches() {
-        done &= updates::remove_launch(context, request, stop, remove)?;
+    for launch in replica.retirement_launches() {
+        done &= updates::remove_launch(context, launch.run, launch.stop, launch.remove)?;
     }
     Ok(done)
 }
@@ -579,7 +554,7 @@ fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Repl
         }
         Err(error) if error.is_infrastructure() => return Err(error),
         // Autoscaling and job groups hold here at the project's quota.
-        Err(error) if matches!(error.category(), Category::Busy | Category::QuotaExceeded) => {
+        Err(error) if error.is_temporary_refusal() => {
             context.store.block_replica(
                 workload.id,
                 replica.id,
@@ -598,42 +573,31 @@ fn launch_pending(context: &mut Context<'_>, workload: &Workload, replica: &Repl
     Ok(())
 }
 
-struct Retirement {
-    drain_timeout_ms: u64,
-    stop: RequestId,
-    remove: RequestId,
-}
-
-fn retire(
-    context: &mut Context<'_>,
-    workload: &Workload,
-    replica: &Replica,
-    retirement: &Retirement,
-    phase: &RetirementPhase,
-) -> Result<()> {
+// Withdraws a replica from its publisher, leaves it until its deadline while
+// somebody still uses it, and then removes what it launched.
+fn retire(context: &mut Context<'_>, workload: &Workload, replica: &Replica) -> Result<()> {
+    let State::Retiring {
+        drain_timeout_ms,
+        phase,
+        stop,
+        remove,
+    } = &replica.state
+    else {
+        return Ok(());
+    };
     if fault::blocked(context.root, "scale_withdrawing", replica.run_request)? {
         return Ok(());
     }
 
-    let instances = replica
-        .retirement_launches()
-        .iter()
-        .map(|(request, ..)| {
-            context
-                .store
-                .get_creation(*request)
-                .map(|value| value.map(|value| value.instance))
-        })
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
+    let mut instances = Vec::new();
+    for launch in replica.retirement_launches() {
+        let creation = context.store.get_creation(launch.run)?;
+        instances.extend(creation.map(|creation| creation.instance));
+    }
+
     let revision = context.store.find_workload_revision(replica.revision)?;
     let publication = if publishes(workload, &revision) {
-        let ids = instances
-            .iter()
-            .map(|instance| instance.id)
-            .collect::<Vec<_>>();
+        let ids: Vec<_> = instances.iter().map(|instance| instance.id).collect();
         let Some(publication) =
             publishers::withdrawn(context.root, context.store, workload.id, &ids)?
         else {
@@ -643,13 +607,13 @@ fn retire(
     } else {
         None
     };
-    let RetirementPhase::Draining { deadline } = phase else {
-        let deadline = context.wall.after(retirement.drain_timeout_ms);
+    let RetirementPhase::Draining { deadline_at } = phase else {
+        let deadline_at = context.wall.after(*drain_timeout_ms);
         let draining = State::Retiring {
-            stop: retirement.stop,
-            remove: retirement.remove,
-            drain_timeout_ms: retirement.drain_timeout_ms,
-            phase: RetirementPhase::Draining { deadline },
+            stop: *stop,
+            remove: *remove,
+            drain_timeout_ms: *drain_timeout_ms,
+            phase: RetirementPhase::Draining { deadline_at },
         };
         context.store.observe_replica(
             workload.id,
@@ -664,26 +628,9 @@ fn retire(
         return Ok(());
     }
 
-    let called = instances.iter().any(|instance| {
-        instance.desired == DesiredState::Running
-            && !private_calls::finished(context.store, instance)
-    });
-    // A script host hands its durable shards to another before it stops.
-    let mut owning = false;
-    for instance in &instances {
-        owning |= instance.desired == DesiredState::Running
-            && context.store.instance_owns_durable_shards(instance.id)?;
-    }
-
-    let connected = publication.as_ref().is_some_and(|publication| {
-        instances.iter().any(|instance| {
-            publication
-                .connections
-                .get(&instance.attempt)
-                .is_some_and(|count| *count > 0)
-        })
-    });
-    if (connected || called || owning) && !deadline.reached_by(context.wall) {
+    if !deadline_at.reached_by(context.wall)
+        && in_use(context.store, &instances, publication.as_ref())?
+    {
         return Ok(());
     }
 
@@ -699,4 +646,25 @@ fn retire(
         )?;
     }
     Ok(())
+}
+
+// Whether a connection, a private call, or a durable shard keeps one of the
+// instances. A script host hands its shards to another before it stops.
+fn in_use(
+    store: &ControllerStore,
+    instances: &[Instance],
+    publication: Option<&Publication>,
+) -> Result<bool> {
+    for instance in instances {
+        let connected = publication
+            .and_then(|publication| publication.connections.get(&instance.attempt))
+            .is_some_and(|count| *count > 0);
+        let held = instance.desired == DesiredState::Running
+            && (!private_calls::finished(store, instance)
+                || store.instance_owns_durable_shards(instance.id)?);
+        if connected || held {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

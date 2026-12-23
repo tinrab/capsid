@@ -13,19 +13,19 @@ use capsid_cluster_registry::relay;
 use capsid_error::{Error, Result};
 use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_model::{
-    ClusterId, IdempotentRequest, Name, NodeId, Validate,
+    ClusterId, IdempotentRequest, Name, NodeId,
     api::{Revocation, SshHostKey, route},
     cluster::{Endpoint, Role},
     drain::{DrainRequest, Inspection as Drain, Mode},
     edge::{
         AllowEdge,
-        addresses::{AddressInspection, PutAddress, SharedAddress},
+        addresses::{AddressInspection, PutAddressRequest, SharedAddress},
     },
     failure::LostWorker,
     gpu::Withdrawal,
 };
 use capsid_placement::node::NodeAddress;
-use capsid_proxy::{FenceReceipt, FenceRequest, Ownership};
+use capsid_proxy::routes::fencing::{FenceReceipt, FenceRequest, Ownership};
 use serde::Serialize;
 use tokio::task;
 
@@ -50,12 +50,19 @@ async fn remove_controller(
 #[derive(Serialize)]
 pub(crate) struct Networking {
     role: Role,
+
     cluster: ClusterId,
+
     control_transport: ControlTransport,
+
     control_destination: NodeAddress,
+
     controllers: Vec<Endpoint>,
+
     local_peer: Option<capsid_p2p::PeerId>,
+
     bindings: Vec<Binding>,
+
     runtime: Option<PeerRuntime>,
 }
 
@@ -131,49 +138,34 @@ async fn allow_edge(state: ApiState, Json(request): Json<AllowEdge>) -> Result<J
     state.reply(control::AllowEdge { request }).await
 }
 
-async fn addresses(state: ApiState) -> Result<Json<Vec<AddressInspection>>> {
+async fn list_addresses(state: ApiState) -> Result<Json<Vec<AddressInspection>>> {
     state.reply(addresses::List).await
 }
 
-async fn address(state: ApiState, Path(target): Path<String>) -> Result<Json<AddressInspection>> {
-    state.reply(addresses::Inspect { target }).await
+async fn inspect_address(
+    state: ApiState,
+    Path(name): Path<String>,
+) -> Result<Json<AddressInspection>> {
+    state.reply(addresses::Get { name }).await
 }
 
 async fn put_address(
     state: ApiState,
     Path(name): Path<Name>,
-    Json(wanted): Json<PutAddress>,
+    Json(wanted): Json<PutAddressRequest>,
 ) -> Result<Json<SharedAddress>> {
     state.reply(addresses::Put { name, wanted }).await
 }
 
-async fn remove_address(
-    state: ApiState,
-    Path(target): Path<String>,
-) -> Result<Json<SharedAddress>> {
-    state.reply(addresses::Remove { target }).await
+async fn remove_address(state: ApiState, Path(name): Path<String>) -> Result<Json<SharedAddress>> {
+    state.reply(addresses::Remove { name }).await
 }
 
 async fn withdraw_gpu(
     state: ApiState,
     Json(withdrawal): Json<Withdrawal>,
 ) -> Result<Json<Withdrawal>> {
-    withdrawal.validate()?;
-    let nodes = state.cluster.nodes().await?;
-    let node = nodes
-        .iter()
-        .find(|node| {
-            node.report.as_ref().is_some_and(|report| {
-                report
-                    .capacity
-                    .gpus
-                    .iter()
-                    .any(|gpu| gpu.uuid == withdrawal.uuid)
-            })
-        })
-        .ok_or_else(|| Error::not_found("no worker reports this GPU"))?
-        .id;
-    state.reply(control::WithdrawGpu { node, withdrawal }).await
+    state.reply(control::WithdrawGpu { withdrawal }).await
 }
 
 async fn require_drain_node(state: &ApiState, node: NodeId) -> Result<()> {
@@ -233,7 +225,7 @@ async fn initialize(state: ApiState, Json(request): Json<InitRequest>) -> Result
 async fn token(state: ApiState, Json(request): Json<TokenRequest>) -> Result<Json<Grant>> {
     state
         .cluster
-        .token(request.role, request.ttl_seconds)
+        .token(request.role, request.ttl_ms)
         .await
         .map(Json)
 }
@@ -271,12 +263,7 @@ async fn forget(
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<LostWorker>> {
     state.cluster.forget(node).await?;
-    state
-        .reply(control::Forget {
-            node,
-            request_id: request.request_id,
-        })
-        .await
+    state.reply(control::Forget { node, request }).await
 }
 
 async fn recover(
@@ -338,11 +325,11 @@ pub(crate) fn routes() -> Routes {
         )
         .route(route::CLUSTER_GPUS, CLUSTER_WIDE, post(withdraw_gpu))
         .route(route::CLUSTER_EDGES, CLUSTER_WIDE, post(allow_edge))
-        .route(route::CLUSTER_ADDRESSES, CLUSTER_WIDE, get(addresses))
+        .route(route::CLUSTER_ADDRESSES, CLUSTER_WIDE, get(list_addresses))
         .route(
             route::CLUSTER_ADDRESS,
             CLUSTER_WIDE,
-            get(address).post(put_address),
+            get(inspect_address).post(put_address),
         )
         .route(
             route::CLUSTER_ADDRESS_REMOVE,

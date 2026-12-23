@@ -7,6 +7,7 @@ use std::{
 use capsid_client::Stream;
 use capsid_cluster_protocol::Binding;
 use capsid_cluster_registry::Registry;
+use capsid_core::units::{KIB, bytes_usize};
 use capsid_error::{Error, Result};
 use capsid_host::net::{DRAIN_TIMEOUT, splice};
 use capsid_model::time::UnixMillis;
@@ -22,11 +23,12 @@ use crate::transport::{Connection, listener::serve_connection};
 
 const AUTHORITY_INTERVAL: Duration = Duration::from_secs(2);
 
-const BRIDGE_BUFFER_BYTES: usize = 16 * 1024;
+const BRIDGE_BUFFER_BYTES: usize = bytes_usize(16 * KIB);
 
 #[derive(Clone)]
 pub(crate) struct Peer {
     pub id: PeerId,
+
     binding: Arc<OnceLock<Binding>>,
 }
 

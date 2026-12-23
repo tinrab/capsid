@@ -20,8 +20,9 @@ pub(crate) fn validate(entry: &Entry<'_>) -> Result<()> {
     let mut mtime_override = false;
     let mut atime_override = false;
     for extension in &entry.pax {
-        let key = str::from_utf8(extension.key)
-            .map_err(|_| Error::invalid("OCI PAX metadata key is not UTF-8"))?;
+        let key = str::from_utf8(extension.key).map_err(|error| {
+            Error::invalid("OCI PAX metadata key is not UTF-8").with_source(error)
+        })?;
         pax_key(key, extension.value)?;
         mtime_override |= key == "mtime";
         atime_override |= key == "atime";
@@ -152,7 +153,8 @@ fn unsupported(key: &str) -> Error {
 }
 
 fn timestamp(value: &[u8]) -> Result<()> {
-    let value = str::from_utf8(value).map_err(|_| Error::invalid("invalid OCI PAX timestamp"))?;
+    let value = str::from_utf8(value)
+        .map_err(|error| Error::invalid("invalid OCI PAX timestamp").with_source(error))?;
     let (seconds, fraction) = value.split_once('.').unwrap_or((value, ""));
     let negative = seconds.starts_with('-');
     let magnitude = seconds.strip_prefix(['-', '+']).unwrap_or(seconds);

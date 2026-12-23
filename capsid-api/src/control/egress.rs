@@ -1,38 +1,19 @@
 use capsid_controller::{Context, Request};
+use capsid_database::records::Page;
 use capsid_egress::{
-    access::{Definition, Entry, RemoveRequest},
+    access::{Entry, PutRequest, RemoveRequest},
     grants::{Grant, Inspection, OperationFilter, OperationPage},
 };
 use capsid_error::{Error, Result};
 use capsid_model::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId, Valid};
 
 pub(crate) struct Put {
-    pub request_id: RequestId,
     pub name: String,
-    pub expected: Option<PolicyReference>,
-    pub definition: Definition,
+
+    pub request: PutRequest,
 }
 
 impl Request for Put {
-    type Reply = Entry;
-
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
-    }
-
-    fn run(self, context: Context<'_>) -> Result<Entry> {
-        let definition = Valid::create(self.definition)?;
-        Ok(context
-            .store
-            .put_egress(self.request_id, &self.name, self.expected, definition)?)
-    }
-}
-
-pub(crate) struct Remove {
-    pub request: RemoveRequest,
-}
-
-impl Request for Remove {
     type Reply = Entry;
 
     fn request_id(&self) -> Option<RequestId> {
@@ -40,9 +21,15 @@ impl Request for Remove {
     }
 
     fn run(self, context: Context<'_>) -> Result<Entry> {
+        let PutRequest {
+            request_id,
+            expected,
+            definition,
+        } = self.request;
+        let definition = Valid::create(definition)?;
         Ok(context
             .store
-            .remove_egress(self.request.request_id, self.request.reference)?)
+            .put_egress(request_id, &self.name, expected, definition, context.wall)?)
     }
 }
 
@@ -51,18 +38,18 @@ pub(crate) struct List {
 }
 
 impl Request for List {
-    type Reply = Vec<Entry>;
+    type Reply = Page<Entry>;
 
-    fn run(self, context: Context<'_>) -> Result<Vec<Entry>> {
-        Ok(context.store.list_egress_entries(self.after.as_deref())?)
+    fn run(self, context: Context<'_>) -> Result<Page<Entry>> {
+        Ok(context.store.page_egress(self.after.as_deref())?)
     }
 }
 
-pub(crate) struct Named {
+pub(crate) struct Get {
     pub name: String,
 }
 
-impl Request for Named {
+impl Request for Get {
     type Reply = Entry;
 
     fn run(self, context: Context<'_>) -> Result<Entry> {
@@ -82,6 +69,26 @@ impl Request for Revision {
 
     fn run(self, context: Context<'_>) -> Result<Entry> {
         Ok(context.store.find_egress_revision(self.reference)?)
+    }
+}
+
+pub(crate) struct Remove {
+    pub request: RemoveRequest,
+}
+
+impl Request for Remove {
+    type Reply = Entry;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<Entry> {
+        Ok(context.store.remove_egress(
+            self.request.request_id,
+            self.request.reference,
+            context.wall,
+        )?)
     }
 }
 
@@ -148,7 +155,7 @@ impl Request for Operations {
     fn run(self, context: Context<'_>) -> Result<OperationPage> {
         Ok(context
             .store
-            .egress_operations(self.id, self.filter, self.after)?)
+            .list_egress_operations(self.id, self.filter, self.after)?)
     }
 }
 

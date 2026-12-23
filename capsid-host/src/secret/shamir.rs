@@ -1,6 +1,7 @@
-use std::{fmt, iter, str::FromStr};
+use std::{fmt, str::FromStr};
 
 use aws_lc_rs::rand;
+use capsid_core::encoding::hex;
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
@@ -10,13 +11,12 @@ pub(crate) const MAX_SHARES: u8 = 16;
 // The longest share text accepted, in hex digits, far above a key's share.
 pub const MAX_SHARE_TEXT: usize = 1024;
 
-const HEX: &[u8; 16] = b"0123456789abcdef";
-
 // One share of a secret split with Shamir's scheme over GF(256): the x
 // coordinate, and the polynomials' values there, one per secret byte.
 #[derive(Clone)]
 pub struct Share {
     index: u8,
+
     values: Zeroizing<Vec<u8>>,
 }
 
@@ -33,12 +33,10 @@ impl Share {
 
     // The share as hex: the index, then the values.
     pub fn encode(&self) -> Zeroizing<String> {
-        let mut text = Zeroizing::new(String::with_capacity(2 + 2 * self.values.len()));
-        for byte in iter::once(&self.index).chain(self.values.iter()) {
-            text.push(char::from(HEX[usize::from(byte >> 4)]));
-            text.push(char::from(HEX[usize::from(byte & 0xf)]));
-        }
-        text
+        let mut bytes = Zeroizing::new(Vec::with_capacity(1 + self.values.len()));
+        bytes.push(self.index);
+        bytes.extend_from_slice(&self.values);
+        Zeroizing::new(hex(&bytes))
     }
 }
 
@@ -84,8 +82,7 @@ pub fn split(secret: &[u8], shares: u8, threshold: u8) -> Result<Vec<Share>> {
     }
 
     let mut coefficients = Zeroizing::new(vec![0; secret.len() * usize::from(threshold - 1)]);
-    // no-slop-allow: no-discarded-error -- aws-lc-rs reports `Unspecified`, which carries no detail
-    rand::fill(&mut coefficients).map_err(|_| Error::internal("share generation failed"))?;
+    rand::fill(&mut coefficients)?;
     Ok((1..=shares)
         .map(|index| {
             let values = secret

@@ -18,15 +18,6 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         ),
     );
     cases.hidden(
-        &[route::NETWORK_STATUS],
-        dispatch(
-            networks::Status {
-                target: network_target(),
-            },
-            &mut world.core,
-        ),
-    );
-    cases.hidden(
         &[route::NETWORK_SHARE],
         dispatch(
             networks::Share {
@@ -44,7 +35,6 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             networks::Remove {
                 target: network_target(),
-                request_id: RequestId::new(),
             },
             &mut world.core,
         ),

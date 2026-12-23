@@ -6,29 +6,23 @@ routes for people, who come in with a link from `capsid open`."""
 import concurrent.futures
 import http.client
 import json
-import os
 import shlex
 import socket
 import ssl
 import subprocess
 import time
 
-from acceptance_arguments import suite_parser
-from acceptance_http import follow, unused_port
-from acceptance_suite import REPO, suite
-from cli_session import CliSession
-from cluster_fixture import Cluster, free_endpoint
-from service_programs import SERVER
+from acceptance_arguments import LAYOUT, suite_parser
+from acceptance_http import follow, free_endpoint, unused_port
+from acceptance_suite import suite
+from certificate_fixture import self_signed
+from cli_session import FAILURE, CliSession, seal_key
+from cluster_fixture import Cluster
+from service_programs import UPGRADING
 
 # What the docs promise for a removed key.
 REVOCATION_SECONDS = 5
 
-# Answers one upgrade on each connection, and then says what it hears.
-UPGRADE = r"""#!/bin/sh
-while read -r line && [ "$line" != "$(printf '\r')" ]; do :; done
-printf 'HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n'
-exec /bin/busybox cat
-"""
 # Says which cookies a request brought.
 COOKIES = """#!/bin/sh
 echo Content-Type: text/plain
@@ -37,55 +31,37 @@ echo "$HTTP_COOKIE"
 """
 PROGRAM = (
     f"mkdir -p /tmp/www/cgi-bin; printf %s {shlex.quote(COOKIES)} > /tmp/www/cgi-bin/cookies; "
-    "/bin/busybox chmod +x /tmp/www/cgi-bin/cookies; "
-    f"printf %s {shlex.quote(UPGRADE)} > /tmp/upgrade; "
-    "/bin/busybox chmod +x /tmp/upgrade; "
-    "/bin/busybox nc -lk -p 8081 -e /tmp/upgrade & " + SERVER
+    "/bin/busybox chmod +x /tmp/www/cgi-bin/cookies; " + UPGRADING
 )
 
 
-def certificate(directory, name):
-    """A self-signed certificate for `name` and one level of names below it."""
-    subprocess.run(
-        ["openssl", "req", "-x509", "-newkey", "ec", "-nodes", "-days", "2"]
-        + ["-pkeyopt", "ec_paramgen_curve:prime256v1", "-subj", f"/CN={name}"]
-        + ["-addext", f"subjectAltName=DNS:{name},DNS:*.{name}"]
-        + ["-keyout", str(directory / "site.key"), "-out", str(directory / "site.crt")],
-        check=True,
-        capture_output=True,
-    )
-
-
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
-    with suite(args, "capsid-eg-") as report:
-        root, output = report.root, report.directory
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "s"
-        state.mkdir(mode=0o700)
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
+    with suite(args) as report:
+        root = report.root
         certificates = root / "certificates"
         certificates.mkdir(mode=0o700)
-        certificate(certificates, "acme.apps.example")
-        plain, secure = unused_port(), unused_port()
-        seal = root / "seal.key"
-        subprocess.run(
-            [args.capsid, "keyring", "keygen", "--output", seal],
-            capture_output=True,
-            check=True,
-            timeout=10,
+        # One level of names below a project's.
+        site = self_signed(
+            certificates,
+            "site",
+            *("DNS:acme.apps.example", "DNS:*.acme.apps.example"),
         )
+        plain, secure = unused_port(), unused_port()
+        seal = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
-            args.capsid.resolve(),
-            state,
-            output,
-            args.assets.resolve(),
-            daemon_args=["--edge", f"127.0.0.1:{plain}"]
-            + ["--api-listen", free_endpoint(), "--seal-file", seal],
+            args.capsid,
+            report.state(),
+            report.directory,
+            args.assets,
+            daemon_args=(
+                *("--edge", f"127.0.0.1:{plain}"),
+                *("--api-listen", free_endpoint(), "--seal-file", seal),
+            ),
         )
         cluster = Cluster(report, session, 1, cpus=None)
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=16)
-        report.defer(lambda: pool.shutdown(wait=False, cancel_futures=True))
+        report.defer(pool.shutdown, wait=False, cancel_futures=True)
 
         def call(
             host,
@@ -97,7 +73,7 @@ def main():
             method="GET",
         ):
             if port == secure:
-                context = ssl.create_default_context(cafile=certificates / "site.crt")
+                context = ssl.create_default_context(cafile=site)
                 client = http.client.HTTPSConnection(
                     "127.0.0.1", port, timeout=timeout, context=context
                 )
@@ -152,7 +128,7 @@ port = 8080
 {autoscale}"""
             )
             detach = ["-d"] if autoscale else []
-            session.command("--project", project, "deploy", path, *detach, timeout=150)
+            session.command("--project", project, "deploy", path, *detach)
 
         def route(project, name, *arguments, expected=0):
             return session.execute(
@@ -173,18 +149,10 @@ port = 8080
             return created["secret"]
 
         session.start()
-        session.command("profile", "set", "customer", "--hosts", "apps.example")
+        session.command("profile", "put", "customer", "--hosts", "apps.example")
         for project in ("acme", "globex"):
             session.command("project", "create", project, "--profile", "customer")
-            session.command(
-                "--project",
-                project,
-                "image",
-                "import",
-                REPO / "fixtures/oci/hello",
-                "--name",
-                "base",
-            )
+            session.import_image(LAYOUT, "base", "--project", project)
             deploy(project, "web", 1)
             put = json.loads(
                 route(project, "web", "--service", "web", "--port", "8080").stdout
@@ -210,11 +178,11 @@ port = 8080
             "globex",
             "steal",
             *("--service", "web", "--port", "8080", "--host", acme, "--path", "/x"),
-            expected=None,
+            expected=FAILURE,
         )
         report.check(
             "a project can't take the host of another",
-            stolen.returncode != 0 and "globex.apps.example" in stolen.stderr,
+            "globex.apps.example" in stolen.stderr,
         )
 
         session.command("--project", "acme", "key", "rm", "app")
@@ -225,19 +193,16 @@ port = 8080
         settled(200, acme, key=ours)
 
         own = ["--service", "web", "--port", "8080", "--host", "shop.example"]
-        early = route("acme", "own", *own, expected=None)
+        route("acme", "own", *own, expected=FAILURE)
         session.command("project", "set", "acme", "--domain", "shop.example")
         route("acme", "own", *own)
         settled(200, "shop.example", key=ours)
         session.command("project", "set", "acme", "--remove-domain", "shop.example")
         settled(404, "shop.example", key=ours)
-        report.check(
-            "a project uses a domain of its own for as long as it has it",
-            early.returncode != 0,
-        )
+        report.check("a project uses a domain of its own for as long as it has it")
 
         # Tokens reach the network API, which a cluster names.
-        session.command("cluster", "init", "--endpoint", free_endpoint())
+        session.initialize_cluster()
 
         def member(name, role):
             credentials = root / f"{name}.json"
@@ -297,14 +262,13 @@ port = 8080
         # Nothing runs behind the route, so a 503 says that the pass got through.
         passed = call(theirs_too, headers={"Cookie": follow(link)[2]})[0]
         unseen = [
-            viewer.execute("open", "--print", url, expected=None)
+            viewer.execute("open", "--print", url, expected=FAILURE)
             for url in (theirs_too, "page.nobody.apps.example")
         ]
         report.check(
             "a developer opens a teammate's page, and a viewer isn't told it exists",
             passed == 503
             and call(theirs_too, headers={"Cookie": cookie})[0] == 401
-            and all(answer.returncode != 0 for answer in unseen)
             and unseen[0].stderr.replace("ben.acme", "nobody") == unseen[1].stderr,
         )
         session.command("--project", "acme", "token", "revoke", "ana")
@@ -315,12 +279,12 @@ port = 8080
         )
 
         # A second edge, on a worker that has to be let in.
-        node = cluster.join(0, timeout=90)
-        cluster.start(
-            0,
+        [node] = cluster.up(
             labels=["place=far"],
-            arguments=["--edge", f"127.0.0.1:{secure}"]
-            + ["--edge-certificates", certificates],
+            arguments=(
+                *("--edge", f"127.0.0.1:{secure}"),
+                *("--edge-certificates", certificates),
+            ),
         )
         time.sleep(2)
         refused = call(acme, key=ours, port=secure)
@@ -394,7 +358,7 @@ port = 8080
 
         spoken = subprocess.run(
             ["curl", "--silent", "--show-error", "--http2", "--max-time", "30"]
-            + ["--cacert", str(certificates / "site.crt")]
+            + ["--cacert", str(site)]
             + ["--resolve", f"{acme}:{secure}:127.0.0.1"]
             + ["--header", f"Authorization: Bearer {ours}"]
             + ["--write-out", "%{http_version}", f"https://{acme}:{secure}/data"],
@@ -480,13 +444,7 @@ concurrency_per_replica = 4
 
         report["requests"] = session.wait(metered, timeout=30)
         report.check("requests are on the project's account")
-        for project, name in [
-            ("acme", "web"),
-            ("acme", "idle"),
-            ("acme", "far"),
-            ("globex", "web"),
-        ]:
-            session.command("--project", project, "workload", "rm", name, timeout=90)
+        session.remove_everything()
         report.succeed()
 
 

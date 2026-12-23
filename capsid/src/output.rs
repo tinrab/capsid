@@ -15,6 +15,8 @@ use capsid_model::{ProjectId, RequestId, api::route, project::Project};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::cli::parse;
+
 #[derive(Debug)]
 struct ClosedStdout;
 
@@ -56,6 +58,20 @@ impl Output {
         }
     }
 
+    // Prints a record as JSON with `--json`, and otherwise one line for a
+    // reader, such as the name of what changed.
+    pub(crate) fn line(self, value: &impl Serialize, line: impl fmt::Display) -> io::Result<()> {
+        self.show(value, |out| writeln!(out, "{line}"))
+    }
+
+    // Says where a command wrote `what`.
+    pub(crate) fn written(self, what: &str, path: &Path) -> io::Result<()> {
+        self.line(
+            &Written { path },
+            format_args!("{what} written to {}", path.display()),
+        )
+    }
+
     // Prints a record as JSON with `--json`, and otherwise as indented
     // `field: value` lines for a reader.
     pub(crate) fn describe(self, value: &impl Serialize) -> io::Result<()> {
@@ -72,12 +88,7 @@ impl Output {
             return print_json(value);
         }
 
-        let mut out = stdout().lock();
-        writeln!(out, "{}", table.header)?;
-        for row in &table.rows {
-            writeln!(out, "{row}")?;
-        }
-        Ok(())
+        table.write(&mut stdout().lock())
     }
 
     // Progress on stderr, which --json suppresses.
@@ -95,6 +106,11 @@ impl Output {
             self.progress(format_args!("{what} request {id} {details}"));
         }
     }
+}
+
+#[derive(Serialize)]
+struct Written<'a> {
+    path: &'a Path,
 }
 
 fn write_value(out: &mut impl Write, value: &Value, indent: usize) -> io::Result<()> {
@@ -152,11 +168,35 @@ fn inline(value: &Value) -> String {
     }
 }
 
+// A cell whose value may be missing.
+pub(crate) fn or_dash(value: Option<impl fmt::Display>) -> String {
+    value.map_or_else(|| "-".to_owned(), |value| value.to_string())
+}
+
+// A cell with several values, which may have none.
+pub(crate) fn joined(values: impl IntoIterator<Item = impl fmt::Display>) -> String {
+    let values: Vec<String> = values.into_iter().map(|value| value.to_string()).collect();
+    or_dash((!values.is_empty()).then(|| values.join(",")))
+}
+
+// A length of time in a table, as the flag that sets it takes it: a whole
+// number of the largest unit that fits.
+pub(crate) fn span(ms: u64) -> String {
+    let (unit, length) = parse::UNITS
+        .into_iter()
+        .rev()
+        .find(|(_, length)| ms.is_multiple_of(*length))
+        .unwrap_or(("ms", 1));
+    format!("{}{unit}", ms / length)
+}
+
 // Tab-separated rows under a header. A listing across every project starts
 // each row with the project's path.
 pub(crate) struct Table {
     header: String,
+
     rows: Vec<String>,
+
     projects: Option<BTreeMap<ProjectId, String>>,
 }
 
@@ -187,6 +227,14 @@ impl Table {
                     .collect(),
             ),
         })
+    }
+
+    pub(crate) fn write(&self, out: &mut impl Write) -> io::Result<()> {
+        writeln!(out, "{}", self.header)?;
+        for row in &self.rows {
+            writeln!(out, "{row}")?;
+        }
+        Ok(())
     }
 
     // The columns padded with spaces, for a screen that is drawn again.
@@ -234,7 +282,9 @@ impl Table {
 
 pub(crate) struct JsonFile {
     path: PathBuf,
+
     file: File,
+
     published: bool,
 }
 
@@ -332,7 +382,7 @@ fn closed_io(error: &io::Error) -> bool {
 mod tests {
     use std::os::unix::net::UnixStream;
 
-    use capsid_core::testing::Result;
+    use capsid_core::{millis, testing::Result};
 
     use super::*;
 
@@ -370,6 +420,15 @@ mod tests {
             String::from_utf8(out)?,
             "labels: none\nname: web\nowner: -\nplacement:\n  node: a\n  zones: none\nports: 80, 443\nreplicas:\n  -\n    id: 1\n    ready: true\n"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_span_is_the_duration_a_flag_takes() -> Result {
+        for (ms, text) in [(1500, "1500ms"), (90_000, "90s"), (86_400_000, "1d")] {
+            assert_eq!(span(ms), text);
+            assert_eq!(millis(parse::duration(text)?), ms);
+        }
         Ok(())
     }
 

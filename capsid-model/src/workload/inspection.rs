@@ -1,3 +1,4 @@
+use capsid_core::named_enum;
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +21,7 @@ pub struct RevisionInspection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Acquisition {
     pub revision: RevisionId,
 
@@ -30,7 +32,7 @@ pub struct Acquisition {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AcquisitionState {
     Deferred,
 
@@ -53,6 +55,30 @@ pub enum AcquisitionState {
     },
 }
 
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum AcquisitionStateKind {
+        Deferred = "deferred",
+        Queued = "queued",
+        Acquiring = "acquiring",
+        Ready = "ready",
+        Failed = "failed",
+    }
+}
+
+impl AcquisitionState {
+    pub fn kind(&self) -> AcquisitionStateKind {
+        match self {
+            Self::Deferred => AcquisitionStateKind::Deferred,
+            Self::Queued => AcquisitionStateKind::Queued,
+            Self::Acquiring { .. } => AcquisitionStateKind::Acquiring,
+            Self::Ready { .. } => AcquisitionStateKind::Ready,
+            Self::Failed { .. } => AcquisitionStateKind::Failed,
+        }
+    }
+}
+
+// no-slop-allow: require-deny-unknown-fields -- `#[serde(flatten)]` embeds it in a child's inspection
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Inspection {
@@ -96,6 +122,7 @@ pub struct Inspection {
 
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct ReplicaInspection {
     pub replica: Replica,
 

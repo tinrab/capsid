@@ -1,23 +1,18 @@
 use std::{sync::Arc, time::Duration};
 
 use capsid_attachment::{AttachmentPoll, OFFER_INTERVAL, Ticket};
-use capsid_cluster_protocol::{HOLD_TIMEOUT, Route};
+use capsid_cluster_protocol::POLL_HOLD_TIMEOUT;
 use capsid_cluster_registry::Moment;
 use capsid_error::{Error, Result};
-use capsid_identity::PeerDigest;
-use hyper::{body::Incoming, http::Request};
 use tokio::{sync::watch, time};
 
 use crate::{
     dispatch::{Polled, WorkerPoll},
-    transport::{
-        Connection,
-        routes::{body, parse, submit},
-    },
+    transport::routes::{Received, submit},
 };
 
 // Routes are compiled again at most this often while a worker waits.
-const ROUTE_SETTLE: Duration = Duration::from_millis(200);
+const ROUTE_SETTLE_DELAY: Duration = Duration::from_millis(200);
 
 async fn lost(mut leading: watch::Receiver<bool>) {
     let _ = leading.wait_for(|leading| !leading).await;
@@ -25,20 +20,13 @@ async fn lost(mut leading: watch::Receiver<bool>) {
 
 // Answers a worker's poll as soon as there is something in it, and otherwise
 // when the hold ends.
-pub(crate) async fn execution(
-    request: Request<Incoming>,
-    peer: Option<PeerDigest>,
-    connection: &Connection,
-) -> Result<Polled> {
-    let peer = connection.admit(Route::Execution, peer).await?;
-    let poll: WorkerPoll = parse(
-        &body(request, Route::Execution).await?,
-        "invalid execution poll",
-    )?;
+pub(crate) async fn execution(received: Received<'_>) -> Result<Polled> {
+    let connection = received.connection;
+    let (peer, poll) = received.admit::<WorkerPoll>().await?;
     let commits = &connection.owner()?.commits;
     let (mut work, mut routes) = (commits.worker(poll.session.node), commits.routes());
     let lost = lost(connection.lead.leadership.changes());
-    let hold = time::sleep(HOLD_TIMEOUT);
+    let hold = time::sleep(POLL_HOLD_TIMEOUT);
     tokio::pin!(hold, lost);
     loop {
         work.mark_unchanged();
@@ -54,25 +42,18 @@ pub(crate) async fn execution(
                 return Err(Error::not_leader(connection.lead.leadership.leader_address()));
             }
             _ = work.changed() => {}
-            _ = routes.changed(), if held.routed => time::sleep(ROUTE_SETTLE).await,
+            _ = routes.changed(), if held.routed => time::sleep(ROUTE_SETTLE_DELAY).await,
         }
     }
 }
 
 // Answers with the attachments that clients opened to a worker, in the same way.
-pub(crate) async fn attachments(
-    request: Request<Incoming>,
-    peer: Option<PeerDigest>,
-    connection: &Connection,
-) -> Result<Vec<Ticket>> {
-    let peer = connection.admit(Route::Attachments, peer).await?;
-    let AttachmentPoll { session } = parse(
-        &body(request, Route::Attachments).await?,
-        "invalid attachment poll",
-    )?;
+pub(crate) async fn attachments(received: Received<'_>) -> Result<Vec<Ticket>> {
+    let connection = received.connection;
+    let (peer, AttachmentPoll { session }) = received.admit().await?;
     let mut opened = connection.attachments.opened(session.node);
     let lost = lost(connection.lead.leadership.changes());
-    let hold = time::sleep(HOLD_TIMEOUT);
+    let hold = time::sleep(POLL_HOLD_TIMEOUT);
     tokio::pin!(hold, lost);
     loop {
         opened.mark_unchanged();

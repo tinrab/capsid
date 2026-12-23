@@ -4,20 +4,20 @@ use rusqlite::params;
 
 use crate::controller::ControllerStore;
 
-const LIST: &str = "SELECT record FROM image_names ORDER BY project, name, runtime";
+const LIST_NAMED_IMAGES: &str = "SELECT record FROM image_names ORDER BY project, name, runtime";
 
-const PUT: &str = "
+const PUT_NAMED_IMAGE: &str = "
     INSERT INTO image_names (project, name, runtime, image, record)
     VALUES (?1, ?2, ?3, ?4, ?5)
     ON CONFLICT(project, name, runtime) DO UPDATE SET
         image = excluded.image, record = excluded.record";
 
-const DELETE: &str = "
+const DELETE_NAMED_IMAGE: &str = "
     DELETE FROM image_names WHERE project = ?1 AND name = ?2 AND runtime = ?3";
 
 impl ControllerStore {
-    pub fn named_images(&self) -> Result<Vec<NamedImage>> {
-        records::list(&self.connection, LIST, [])
+    pub fn list_named_images(&self) -> Result<Vec<NamedImage>> {
+        records::list(&self.connection, LIST_NAMED_IMAGES, [])
     }
 
     pub fn update_named_images(&mut self, put: &[NamedImage], removed: &[NameKey]) -> Result<()> {
@@ -30,7 +30,7 @@ impl ControllerStore {
             let key = &named.key;
             records::execute(
                 &tx,
-                PUT,
+                PUT_NAMED_IMAGE,
                 params![
                     key.project,
                     key.name,
@@ -42,7 +42,11 @@ impl ControllerStore {
         }
 
         for key in removed {
-            records::execute(&tx, DELETE, params![key.project, key.name, key.runtime])?;
+            records::execute(
+                &tx,
+                DELETE_NAMED_IMAGE,
+                params![key.project, key.name, key.runtime],
+            )?;
         }
         tx.commit()
     }

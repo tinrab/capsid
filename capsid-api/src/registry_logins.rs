@@ -5,7 +5,8 @@ use axum::{
 use capsid_error::Result;
 use capsid_model::{
     access::ObjectKind,
-    api::{RegistryLogin, RegistryLogout, RegistryLogoutRequest, route},
+    api::route,
+    registry::{RegistryLogin, RegistryLogoutRequest},
 };
 
 use crate::{
@@ -25,12 +26,8 @@ async fn put(state: ApiState, Json(login): Json<RegistryLogin>) -> Result<Json<R
 async fn remove(
     state: ApiState,
     Json(request): Json<RegistryLogoutRequest>,
-) -> Result<Json<RegistryLogout>> {
-    state
-        .reply(control::Remove {
-            registry: request.registry,
-        })
-        .await
+) -> Result<Json<RegistryLogin>> {
+    state.reply(control::Remove { request }).await
 }
 
 pub(crate) fn routes() -> Routes {

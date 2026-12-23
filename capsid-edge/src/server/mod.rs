@@ -38,9 +38,9 @@ use crate::{
     upstream::Upstream,
 };
 
-const MAX_CONNECTIONS: usize = 16 * 1024;
+const MAX_CONNECTIONS: usize = 16_384;
 
-const MAX_HEADER_LIST_BYTES: u32 = 32 * 1024;
+const MAX_HEADER_LIST_BYTES: u32 = 32_768;
 
 const MAX_HEADERS: usize = 128;
 
@@ -81,15 +81,21 @@ pub struct Listen {
 // The HTTP entrance for the routes of every project.
 pub struct Edge {
     address: SocketAddr,
+
     entrance: Entrance,
+
     acme: bool,
+
     certificates: Option<Arc<Certificates>>,
+
     shared: SharedAddresses,
+
     task: ServiceTask<Error>,
 }
 
 struct Listener {
     listener: TcpListener,
+
     shared: SharedAddresses,
 }
 
@@ -99,7 +105,13 @@ impl Accept for Listener {
     async fn accept(&mut self) -> io::Result<Self::Stream> {
         let (stream, address) = self.shared.accept(&self.listener).await?;
         let visit = self.shared.enter(&stream);
-        Ok((Visiting { stream, visit }, address))
+        Ok((
+            Visiting {
+                stream,
+                guard: visit,
+            },
+            address,
+        ))
     }
 }
 
@@ -107,6 +119,7 @@ impl Accept for Listener {
 #[derive(Clone)]
 struct Tls {
     config: Arc<ServerConfig>,
+
     acme: bool,
 }
 
@@ -156,8 +169,8 @@ impl Edge {
                     accept(stream, client, tls.clone(), Arc::clone(&context))
                 },
             );
-            let (served, ()) = tokio::join!(serving, refreshing);
-            Ok(served?)
+            tokio::join!(serving, refreshing);
+            Ok(())
         });
         let entrance = if behind_tls {
             Entrance {
@@ -249,7 +262,7 @@ async fn accept(
     context: Arc<Context>,
 ) -> Result<()> {
     net::configure_socket(&stream.stream)?;
-    let leaving = stream.visit.as_ref().map(Visit::leaving);
+    let leaving = stream.guard.as_ref().map(Visit::leaving);
     match tls {
         Some(tls) => {
             // Anyone can connect and say nothing, or something else.
@@ -288,11 +301,7 @@ async fn handshake(
     // Not through `with_single_cert`, which refuses the certificate's critical
     // acmeIdentifier extension.
     let challenge = SingleCertAndKey::from(CertifiedKey::new(vec![certificate], key));
-    let mut config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()
-        .map_err(|error| {
-            Error::internal("TLS protocol versions are unavailable").with_source(error)
-        })?
+    let mut config = capsid_identity::server_builder()?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(challenge));
     config.alpn_protocols = vec![ACME_TLS.to_vec()];

@@ -11,12 +11,12 @@ use capsid_model::{
         State,
     },
     run::State as RunState,
-    time::Backoff,
+    time::RetryPolicy,
 };
 
 use crate::updates;
 
-const REPLENISH_BACKOFF: Backoff = Backoff {
+const REPLENISH_BACKOFF: RetryPolicy = RetryPolicy {
     initial_ms: 1_000,
     max_ms: 30_000,
 };
@@ -34,18 +34,22 @@ pub fn online(context: &Context<'_>) -> Result<BTreeSet<NodeId>> {
 }
 
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
-    for record in context
-        .store
-        .list_pools()?
-        .into_iter()
-        .filter(|record| record.state != State::Removed)
-    {
-        context.store.trim_pool(record.id)?;
-        poll_members(context, &record)?;
-        poll_claims(context, &record)?;
-        finish(context, &record)?;
+    for record in context.store.list_pools()? {
+        if record.state == State::Removed {
+            continue;
+        }
+
+        let advanced = advance(context, &record);
+        context.failures.isolate("pool", record.id, advanced)?;
     }
     Ok(())
+}
+
+fn advance(context: &mut Context<'_>, record: &Pool) -> Result<()> {
+    context.store.trim_pool(record.id)?;
+    poll_members(context, record)?;
+    poll_claims(context, record)?;
+    finish(context, record)
 }
 
 fn poll_members(context: &mut Context<'_>, record: &Pool) -> Result<()> {
@@ -79,7 +83,7 @@ fn poll_member(context: &mut Context<'_>, record: &Pool, mut member: Member) -> 
             // One that waits for room or quota keeps its place in the queue.
             Some(intent) if matches!(intent.state, RunState::Pending { .. }) => {}
             Some(_) => fail_member(context, record, &member)?,
-            None if record.state == State::Active => context.store.begin_pool_member(&member)?,
+            None if record.state == State::Active => begin(context, &member)?,
             None => {}
         }
         return Ok(());
@@ -99,18 +103,18 @@ fn poll_member(context: &mut Context<'_>, record: &Pool, mut member: Member) -> 
             next.failures = 0;
             next.blocked = None;
             next.retry_at = None;
-            context.store.observe_pool(&current, &next)?;
+            context.store.observe_pool(&current, &next, context.wall)?;
         }
         return Ok(());
     }
 
-    if member.ready_deadline.is_none() {
+    if member.ready_deadline_at.is_none() {
         let deadline = context.wall.after(record.spec.ready_timeout_ms);
         member = context.store.pool_readiness_deadline(&member, deadline)?;
     }
 
     let expired = member
-        .ready_deadline
+        .ready_deadline_at
         .as_ref()
         .is_some_and(|deadline| deadline.reached_by(context.wall));
     if expired
@@ -123,6 +127,14 @@ fn poll_member(context: &mut Context<'_>, record: &Pool, mut member: Member) -> 
         fail_member(context, record, &member)?;
     }
     Ok(())
+}
+
+fn begin(context: &mut Context<'_>, member: &Member) -> Result<()> {
+    match context.store.begin_pool_member(member, context.wall) {
+        // The queue of runs has room again soon.
+        Err(error) if error.is_busy() => Ok(()),
+        begun => Ok(begun?),
+    }
 }
 
 fn poll_claims(context: &mut Context<'_>, record: &Pool) -> Result<()> {
@@ -187,13 +199,8 @@ fn poll_claim(
             } else if expires_at.reached_by(context.wall) && *renewal == claim.renewal {
                 Some(End::Expired)
             } else {
-                matches!(
-                    current.observed,
-                    ObservedState::Stopped { .. }
-                        | ObservedState::Failed { .. }
-                        | ObservedState::Removed
-                )
-                .then_some(End::Exited)
+                (current.observed.ended() || current.observed == ObservedState::Removed)
+                    .then_some(End::Exited)
             };
             if let Some(reason) = reason {
                 context.store.end_pool_claim(request, reason, None)?;
@@ -219,7 +226,7 @@ fn finish(context: &mut Context<'_>, record: &Pool) -> Result<()> {
         let mut next = current.clone();
         next.state = State::Removed;
         next.blocked = None;
-        context.store.observe_pool(&current, &next)?;
+        context.store.observe_pool(&current, &next, context.wall)?;
     } else if current.state == State::Active {
         for _ in 0..MAX_STARTING {
             if context
@@ -241,13 +248,63 @@ fn fail_member(context: &mut Context<'_>, record: &Pool, member: &Member) -> Res
     let current = context.store.find_pool(record.id)?;
     let mut next = current.clone();
     next.failures = next.failures.saturating_add(1);
-    let delay = REPLENISH_BACKOFF.delay_ms(next.failures.saturating_add(1));
+    let delay = REPLENISH_BACKOFF.delay_ms(next.failures);
     next.retry_at = Some(context.wall.after(delay));
     next.blocked = Some(if next.failures >= MAX_REPLENISH_FAILURES {
         format!("replenishment stopped after {MAX_REPLENISH_FAILURES} failures; resume to retry")
     } else {
         "member launch or readiness failed; replenishment backing off".to_owned()
     });
-    context.store.observe_pool(&current, &next)?;
+    context.store.observe_pool(&current, &next, context.wall)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use capsid_controller::testing;
+    use capsid_core::testing::Result;
+    use capsid_host::StateRoot;
+    use capsid_model::{RequestId, Valid, pool::DeployRequest, time::UnixMillis};
+    use capsid_store::testing::{image_id, spec};
+
+    use super::*;
+
+    #[test]
+    fn test_the_first_failure_of_a_member_waits_the_initial_delay() -> Result {
+        let temporary = tempfile::tempdir()?;
+        let root = StateRoot::new(temporary.path().join("node"));
+        let mut core = testing::core(&root)?;
+        let request = DeployRequest {
+            request_id: RequestId::new(),
+            spec: serde_json::from_value(serde_json::json!({
+                "name": "agents", "image": "python",
+                "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
+            }))?,
+            recreate: false,
+        };
+        let pool = core.store.deploy_pool(
+            Valid::create(request)?,
+            image_id('c'),
+            spec("agents"),
+            UnixMillis::now(),
+        )?;
+        for _ in 0..2 {
+            poll(&mut core.context()?)?;
+        }
+
+        for member in core.store.list_pool_members(pool.id)? {
+            core.store
+                .cancel_run(member.run_request, UnixMillis::now())?;
+        }
+
+        let mut context = core.context()?;
+        poll(&mut context)?;
+        let failed = context.store.find_pool(pool.id)?;
+        assert_eq!(failed.failures, 1);
+        assert_eq!(
+            failed.retry_at,
+            Some(context.wall.after(REPLENISH_BACKOFF.initial_ms))
+        );
+        Ok(())
+    }
 }

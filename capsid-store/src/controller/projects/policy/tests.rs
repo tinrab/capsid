@@ -7,14 +7,15 @@ use std::{
 use capsid_core::{Category, testing::Result};
 use capsid_database::StoreError;
 use capsid_model::{
-    EgressPolicy, InstanceSpec, NodeId, PublishedPort, RequestId, Runtime, RuntimeMode, Standby,
+    EgressPolicy, InstanceSpec, NodeId, PublishedPort, RequestId, Runtime, RuntimeMode,
     cluster::Labels,
     gpu::Kind,
     placement::Tolerations,
     profile::{Ceiling, LimitsUpdate, PolicyUpdate, ProfileUpdate},
     project::{CreateRequest, EgressMode, PortRange},
+    standby::Standby,
     testing::gpu,
-    time::UnixMillis,
+    time::{BootId, UnixMillis},
 };
 use capsid_placement::{
     Candidate,
@@ -24,13 +25,17 @@ use capsid_placement::{
 use crate::{ControllerStore, scope::Scope, testing, testing::new_instance};
 
 fn project(store: &mut ControllerStore) -> Result {
-    store.put_profile(None, "plan", &ProfileUpdate::default())?;
+    store.put_profile(
+        None,
+        &testing::valid_name("plan"),
+        &ProfileUpdate::default(),
+    )?;
     let team = store.create_project(
         &CreateRequest {
             request_id: RequestId::new(),
             path: "team-a".into(),
             kind: None,
-            profile: Some("plan".into()),
+            profile: Some(testing::valid_name("plan")),
             labels: Default::default(),
         },
         UnixMillis::from_ms(1),
@@ -42,7 +47,7 @@ fn project(store: &mut ControllerStore) -> Result {
 fn update(store: &mut ControllerStore, policy: PolicyUpdate) -> Result {
     store.put_profile(
         None,
-        "plan",
+        &testing::valid_name("plan"),
         &ProfileUpdate {
             policy,
             ..ProfileUpdate::default()
@@ -93,7 +98,7 @@ fn worker(labels: &[(&str, &str)]) -> Result<Candidate> {
             capabilities: [Capability::Volumes, Capability::Execution].into(),
             id: node,
             execution_error: None,
-            boot_id: "test".into(),
+            boot_id: BootId::new(),
             architecture: "x86_64".into(),
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
@@ -165,7 +170,7 @@ fn test_each_policy_field_refuses_what_it_does_not_allow() -> Result {
             published("web", Ipv4Addr::LOCALHOST, 8080)?
         ))?,
         "project team-a's profile plan does not allow published host ports; the provider can \
-         change this with `capsid profile set plan --host-ports 20000-20999` or give the project \
+         change this with `capsid profile put plan --host-ports 20000-20999` or give the project \
          another profile"
     );
     update(
@@ -263,7 +268,7 @@ fn test_instance_ceilings_refuse_larger_instances_and_name_the_layer() -> Result
 
     store.put_profile(
         None,
-        "plan",
+        &testing::valid_name("plan"),
         &ProfileUpdate {
             limits: LimitsUpdate {
                 ceilings: vec![(Ceiling::InstanceVcpus, Some(2))],
@@ -344,7 +349,7 @@ fn test_the_priority_ceiling_refuses_higher_priorities() -> Result {
     project(&mut store)?;
     store.put_profile(
         None,
-        "plan",
+        &testing::valid_name("plan"),
         &ProfileUpdate {
             limits: LimitsUpdate {
                 ceilings: vec![(Ceiling::InstancePriority, Some(40))],
@@ -368,7 +373,7 @@ fn test_a_kind_that_a_project_has_enough_of_gives_way_to_its_next_choice() -> Re
     project(&mut store)?;
     store.put_profile(
         None,
-        "plan",
+        &testing::valid_name("plan"),
         &ProfileUpdate {
             limits: LimitsUpdate {
                 gpu_kinds: vec![(Kind::create("h100-80gb")?, Some(1))],

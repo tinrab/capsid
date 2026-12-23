@@ -1,23 +1,15 @@
-use axum::{
-    Json,
-    extract::Path,
-    routing::{get, post},
-};
+use axum::{Json, routing::get};
 use capsid_error::{Error, Result};
-use capsid_model::{
-    TransferId,
-    api::{CacheUsage, route},
-};
+use capsid_model::api::{CacheUsage, route};
 use capsid_supervisor::snapshot;
-use serde::Serialize;
 use tokio::task;
 
 use crate::{
     ApiState,
-    access::{Access, CLUSTER_WIDE, Routes},
+    access::{CLUSTER_WIDE, Routes},
 };
 
-async fn cache_usage(state: ApiState) -> Result<Json<CacheUsage>> {
+async fn usage(state: ApiState) -> Result<Json<CacheUsage>> {
     let (cache, root) = (state.cache, state.root);
     let usage = task::spawn_blocking(move || {
         let usage = cache.lock()?.usage()?;
@@ -37,22 +29,6 @@ async fn cache_usage(state: ApiState) -> Result<Json<CacheUsage>> {
     Ok(Json(usage))
 }
 
-#[derive(Serialize)]
-pub(crate) struct Released {
-    released: TransferId,
-}
-
-async fn release_transfer(state: ApiState, Path(id): Path<TransferId>) -> Result<Json<Released>> {
-    task::spawn_blocking(move || state.cache.lock()?.consume(id)).await??;
-    Ok(Json(Released { released: id }))
-}
-
 pub(crate) fn routes() -> Routes {
-    Routes::new()
-        .route(route::CACHE, CLUSTER_WIDE, get(cache_usage))
-        .route(
-            route::TRANSFER_RELEASE,
-            Access::Internal,
-            post(release_transfer),
-        )
+    Routes::new().route(route::CACHE, CLUSTER_WIDE, get(usage))
 }

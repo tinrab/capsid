@@ -34,9 +34,9 @@ Return a number of seconds to have it run again for the object after that long.
 [`@capsidjs/sdk/guest`](/docs/reference/typescript-sdk#inside-a-sandbox) has the same loop for Node:
 
 ```ts title="operator/main.ts"
-import { operator } from '@capsidjs/sdk/guest';
+import { guest } from '@capsidjs/sdk/guest';
 
-await operator('counter', (counter, ctx) => {
+await guest().operator('counter', (counter, ctx) => {
   if (counter.removing_since !== null) {
     ctx.release('counter');
     return;

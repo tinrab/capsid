@@ -1,4 +1,7 @@
-use capsid_core::{is_default, named_enum};
+use capsid_core::{
+    is_default, named_enum, range,
+    units::{HOUR_MS, MINUTE_MS, SECOND_MS},
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -7,15 +10,16 @@ use crate::{
     api::route::IDENTITY_JWKS,
     error::{Error, Result},
     time::UnixMillis,
+    web_url::{HTTPS, web_url},
 };
 
 pub const ALGORITHM: &str = "ES256";
 
-const DEFAULT_LIFETIME_SECONDS: u32 = 15 * 60;
+const DEFAULT_LIFETIME_MS: u64 = 15 * MINUTE_MS;
 
-pub const MAX_LIFETIME_SECONDS: u32 = 60 * 60;
+pub const MAX_LIFETIME_MS: u64 = HOUR_MS;
 
-const MIN_LIFETIME_SECONDS: u32 = 10;
+const MIN_LIFETIME_MS: u64 = 10 * SECOND_MS;
 
 const MAX_TRUST_DOMAIN_BYTES: usize = 255;
 
@@ -30,7 +34,6 @@ named_enum! {
     }
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(KeyKind);
 
 named_enum! {
@@ -45,7 +48,6 @@ named_enum! {
     }
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(KeyState);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,9 +61,9 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer: Option<String>,
 
-    pub default_lifetime_seconds: u32,
+    pub default_lifetime_ms: u64,
 
-    pub max_lifetime_seconds: u32,
+    pub max_lifetime_ms: u64,
 }
 
 impl Settings {
@@ -69,8 +71,8 @@ impl Settings {
         Self {
             trust_domain,
             issuer: None,
-            default_lifetime_seconds: DEFAULT_LIFETIME_SECONDS,
-            max_lifetime_seconds: MAX_LIFETIME_SECONDS,
+            default_lifetime_ms: DEFAULT_LIFETIME_MS,
+            max_lifetime_ms: MAX_LIFETIME_MS,
         }
     }
 
@@ -82,14 +84,13 @@ impl Settings {
             .unwrap_or_else(|| format!("spiffe://{}", self.trust_domain))
     }
 
-    pub fn lifetime_seconds(&self, requested: Option<u32>) -> Result<u32> {
-        let lifetime = requested.unwrap_or(self.default_lifetime_seconds);
-        if lifetime < MIN_LIFETIME_SECONDS || lifetime > self.max_lifetime_seconds {
-            return Err(Error::invalid(format!(
-                "an identity lifetime is {MIN_LIFETIME_SECONDS} to {} seconds",
-                self.max_lifetime_seconds
-            )));
-        }
+    pub fn lifetime_ms(&self, requested: Option<u64>) -> Result<u64> {
+        let lifetime = requested.unwrap_or(self.default_lifetime_ms);
+        range::check(
+            "lifetime_ms",
+            lifetime,
+            MIN_LIFETIME_MS..=self.max_lifetime_ms,
+        )?;
         Ok(lifetime)
     }
 }
@@ -101,21 +102,16 @@ impl Validate for Settings {
             validate_issuer(issuer)?;
         }
 
-        if self.max_lifetime_seconds < MIN_LIFETIME_SECONDS
-            || self.max_lifetime_seconds > MAX_LIFETIME_SECONDS
-        {
-            return Err(Error::invalid(format!(
-                "the longest identity lifetime is {MIN_LIFETIME_SECONDS} to {MAX_LIFETIME_SECONDS} seconds"
-            )));
-        }
-
-        if self.default_lifetime_seconds < MIN_LIFETIME_SECONDS
-            || self.default_lifetime_seconds > self.max_lifetime_seconds
-        {
-            return Err(Error::invalid(
-                "the default identity lifetime must not exceed the longest",
-            ));
-        }
+        range::check(
+            "max_lifetime_ms",
+            self.max_lifetime_ms,
+            MIN_LIFETIME_MS..=MAX_LIFETIME_MS,
+        )?;
+        range::check(
+            "default_lifetime_ms",
+            self.default_lifetime_ms,
+            MIN_LIFETIME_MS..=self.max_lifetime_ms,
+        )?;
         Ok(())
     }
 }
@@ -135,19 +131,11 @@ fn validate_trust_domain(domain: &str) -> Result<()> {
 }
 
 fn validate_issuer(issuer: &str) -> Result<()> {
-    let Some(rest) = issuer.strip_prefix("https://") else {
-        return Err(Error::invalid("an issuer is an HTTPS URL"));
-    };
-    if rest.is_empty()
-        || issuer.len() > MAX_ISSUER_BYTES
-        || issuer.ends_with('/')
-        || issuer
-            .chars()
-            .any(|character| character.is_control() || matches!(character, ' ' | '?' | '#'))
-    {
-        return Err(Error::invalid(
-            "an issuer is an HTTPS URL without a query, a fragment, or a trailing slash",
-        ));
+    let url = web_url("an issuer", issuer, HTTPS)?;
+    if issuer.len() > MAX_ISSUER_BYTES || issuer.ends_with('/') || url.query().is_some() {
+        return Err(Error::invalid(format!(
+            "an issuer is a URL of at most {MAX_ISSUER_BYTES} bytes, without a query or a trailing slash"
+        )));
     }
     Ok(())
 }
@@ -165,14 +153,14 @@ pub struct SettingsUpdate {
     pub issuer: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_lifetime_seconds: Option<u32>,
+    pub default_lifetime_ms: Option<u64>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_lifetime_seconds: Option<u32>,
+    pub max_lifetime_ms: Option<u64>,
 }
 
 impl SettingsUpdate {
-    pub fn apply(&self, mut settings: Settings) -> Result<Settings> {
+    pub fn apply(&self, settings: &mut Settings) -> Result<()> {
         if let Some(domain) = &self.trust_domain {
             settings.trust_domain.clone_from(domain);
         }
@@ -181,16 +169,15 @@ impl SettingsUpdate {
             settings.issuer = (!issuer.is_empty()).then(|| issuer.clone());
         }
 
-        if let Some(lifetime) = self.max_lifetime_seconds {
-            settings.max_lifetime_seconds = lifetime;
+        if let Some(lifetime) = self.max_lifetime_ms {
+            settings.max_lifetime_ms = lifetime;
         }
 
-        if let Some(lifetime) = self.default_lifetime_seconds {
-            settings.default_lifetime_seconds = lifetime;
+        if let Some(lifetime) = self.default_lifetime_ms {
+            settings.default_lifetime_ms = lifetime;
         }
 
-        settings.validate()?;
-        Ok(settings)
+        settings.validate()
     }
 }
 
@@ -239,6 +226,7 @@ pub struct RotateRequest {
 // A P-256 public key in JWK form (RFC 7517, RFC 7518 section 6.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Jwk {
     pub kty: String,
 
@@ -258,6 +246,7 @@ pub struct Jwk {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Jwks {
     pub keys: Vec<Jwk>,
 }
@@ -266,6 +255,7 @@ pub struct Jwks {
 // 1.0, section 3), with only what verifying a token needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Discovery {
     pub issuer: String,
 
@@ -292,6 +282,7 @@ impl Discovery {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Claims {
     pub iss: String,
 
@@ -314,6 +305,7 @@ pub struct Claims {
 // The attempt a credential names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct AttemptClaims {
     pub project: ProjectId,
 

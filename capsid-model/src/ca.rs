@@ -1,14 +1,15 @@
 use std::{collections::BTreeSet, str::FromStr};
 
 use capsid_core::{
-    len_u64, named_enum,
-    units::{DAY_MS, HOUR_MS, KIB, MINUTE_MS, SECOND_MS},
+    len_u64, named_enum, range,
+    units::{DAY_MS, HOUR_MS, KIB, MINUTE_MS},
 };
 use capsid_protocol::identity::Delivery;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AuthorityId, Name, ProjectId, Validate,
+    binding::{check_bindings, parse_binding},
     edge::validate_host,
     error::{Error, Result},
     time::UnixMillis,
@@ -21,8 +22,6 @@ pub const MAX_AUTHORITIES: u64 = 64;
 const MAX_DOMAINS: usize = 16;
 
 const MAX_NAMES: usize = 32;
-
-const MAX_BINDINGS: usize = 16;
 
 const MAX_CSR_BYTES: u64 = 16 * KIB;
 
@@ -37,9 +36,10 @@ const MIN_LIFETIME_MS: u64 = 10 * MINUTE_MS;
 const MIN_MAX_LIFETIME_MS: u64 = HOUR_MS;
 
 named_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Kind {
+        #[default]
         Tls = "tls",
         Ssh = "ssh",
     }
@@ -73,11 +73,13 @@ impl Kind {
 }
 
 named_enum! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "CaAccess"))]
     pub enum Access {
         // Only the bundle of roots, to verify what the authority issued.
         Trust = "trust",
+        #[default]
         Issue = "issue",
     }
 }
@@ -85,53 +87,30 @@ named_enum! {
 // An authority that an instance's launch or a script may use.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "CaBinding"))]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     pub name: Name,
 
-    #[serde(default = "issue_access")]
+    #[serde(default)]
     pub access: Access,
-}
-
-fn issue_access() -> Access {
-    Access::Issue
 }
 
 impl FromStr for Binding {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        let (name, access) = match value.split_once(':') {
-            None => (value, Access::Issue),
-            Some((name, access)) => (
-                name,
-                Access::from_name(access).ok_or_else(|| {
-                    Error::invalid("certificate authority access must be issue or trust")
-                })?,
-            ),
-        };
-        Ok(Self {
-            name: name.parse()?,
-            access,
-        })
+        let (name, access) = parse_binding(value)?;
+        Ok(Self { name, access })
     }
 }
 
 impl Binding {
-    pub fn validate_all<'a>(bindings: impl ExactSizeIterator<Item = &'a Self>) -> Result<()> {
-        if bindings.len() > MAX_BINDINGS {
-            return Err(Error::invalid(format!(
-                "at most {MAX_BINDINGS} certificate authorities may be bound"
-            )));
-        }
-
-        let mut seen = BTreeSet::new();
-        for binding in bindings {
-            if !seen.insert(binding.name.as_str()) {
-                return Err(Error::invalid("duplicate certificate authority binding"));
-            }
-        }
-        Ok(())
+    pub fn validate_all<'a>(bindings: impl IntoIterator<Item = &'a Self>) -> Result<()> {
+        check_bindings(
+            "certificate authority",
+            bindings.into_iter().map(|binding| &binding.name),
+        )
     }
 }
 
@@ -154,19 +133,12 @@ fn permits(domains: &[String], name: &str) -> bool {
 }
 
 fn validate_lifetimes(kind: Kind, default_ms: u64, max_ms: u64) -> Result<()> {
-    let highest = kind.lifetimes().highest_ms;
-    if !(MIN_MAX_LIFETIME_MS..=highest).contains(&max_ms) {
-        return Err(Error::invalid(format!(
-            "a {kind} authority's maximum lifetime is from an hour to {} hours",
-            highest / HOUR_MS
-        )));
-    }
-
-    if !(MIN_LIFETIME_MS..=max_ms).contains(&default_ms) {
-        return Err(Error::invalid(
-            "an authority's default lifetime is from 10 minutes to its maximum",
-        ));
-    }
+    range::check(
+        "max_lifetime_ms",
+        max_ms,
+        MIN_MAX_LIFETIME_MS..=kind.lifetimes().highest_ms,
+    )?;
+    range::check("default_lifetime_ms", default_ms, MIN_LIFETIME_MS..=max_ms)?;
     Ok(())
 }
 
@@ -176,7 +148,7 @@ fn validate_lifetimes(kind: Kind, default_ms: u64, max_ms: u64) -> Result<()> {
 pub struct AuthoritySpec {
     pub name: Name,
 
-    #[serde(default = "tls")]
+    #[serde(default)]
     pub kind: Kind,
 
     // The names the root may certify, fixed in its name constraints; for
@@ -193,10 +165,6 @@ pub struct AuthoritySpec {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_lifetime_ms: Option<u64>,
-}
-
-fn tls() -> Kind {
-    Kind::Tls
 }
 
 impl Validate for AuthoritySpec {
@@ -255,9 +223,9 @@ fn validate_principals(principals: &[String]) -> Result<()> {
                 .chars()
                 .any(|char| char.is_whitespace() || char.is_control() || char == ',')
         {
-            return Err(Error::invalid(
-                "a principal is 1 to 64 bytes without spaces or commas",
-            ));
+            return Err(Error::invalid(format!(
+                "a principal is 1 to {MAX_PRINCIPAL_BYTES} bytes without spaces or commas"
+            )));
         }
     }
     Ok(())
@@ -275,6 +243,28 @@ pub struct AuthorityUpdate {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub principals: Option<Vec<String>>,
+}
+
+impl AuthorityUpdate {
+    pub fn apply(&self, authority: &mut Authority) -> Result<()> {
+        let max = self.max_lifetime_ms.unwrap_or(authority.max_lifetime_ms);
+        let default = self
+            .default_lifetime_ms
+            .unwrap_or_else(|| authority.default_lifetime_ms.min(max));
+        validate_lifetimes(authority.kind, default, max)?;
+        if let Some(principals) = &self.principals {
+            if authority.kind != Kind::Ssh {
+                return Err(Error::invalid("only an SSH authority has principals"));
+            }
+
+            validate_principals(principals)?;
+            authority.principals.clone_from(principals);
+        }
+
+        authority.default_lifetime_ms = default;
+        authority.max_lifetime_ms = max;
+        Ok(())
+    }
 }
 
 // One root of an authority: a certificate in PEM, or for SSH a public key
@@ -362,18 +352,14 @@ impl Authority {
             .retain(|root| Some(root.number) == newest || root.trusted(now));
     }
 
-    // The lifetime of a certificate that asks for `requested_seconds`.
-    pub fn lifetime(&self, requested_seconds: Option<u32>) -> Result<u64> {
-        let lifetime = requested_seconds.map_or(self.default_lifetime_ms, |seconds| {
-            u64::from(seconds) * SECOND_MS
-        });
-        if !(MIN_LIFETIME_MS..=self.max_lifetime_ms).contains(&lifetime) {
-            return Err(Error::invalid(format!(
-                "a certificate of {} lives from 10 minutes to {} seconds",
-                self.name,
-                self.max_lifetime_ms / SECOND_MS
-            )));
-        }
+    // The lifetime of a certificate that asks for `requested`.
+    pub fn lifetime_ms(&self, requested: Option<u64>) -> Result<u64> {
+        let lifetime = requested.unwrap_or(self.default_lifetime_ms);
+        range::check(
+            "lifetime_ms",
+            lifetime,
+            MIN_LIFETIME_MS..=self.max_lifetime_ms,
+        )?;
         Ok(lifetime)
     }
 
@@ -415,30 +401,10 @@ impl Authority {
         }
         Ok(())
     }
-
-    pub fn apply(&mut self, update: &AuthorityUpdate) -> Result<()> {
-        let max = update.max_lifetime_ms.unwrap_or(self.max_lifetime_ms);
-        let default = update
-            .default_lifetime_ms
-            .unwrap_or_else(|| self.default_lifetime_ms.min(max));
-        validate_lifetimes(self.kind, default, max)?;
-        if let Some(principals) = &update.principals {
-            if self.kind != Kind::Ssh {
-                return Err(Error::invalid("only an SSH authority has principals"));
-            }
-
-            validate_principals(principals)?;
-            self.principals.clone_from(principals);
-        }
-
-        self.default_lifetime_ms = default;
-        self.max_lifetime_ms = max;
-        Ok(())
-    }
 }
 
 // The DNS names of the certificate files a launch asks for.
-pub fn validate_delivery(delivery: &Delivery) -> Result<()> {
+pub(crate) fn validate_delivery(delivery: &Delivery) -> Result<()> {
     for file in &delivery.certificates {
         file.ca.parse::<Name>()?;
         for name in &file.names {
@@ -466,7 +432,7 @@ pub struct SignRequest {
     pub principals: Vec<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifetime_seconds: Option<u32>,
+    pub lifetime_ms: Option<u64>,
 }
 
 // An SSH certificate as a line for `<key>-cert.pub`.
@@ -476,7 +442,7 @@ pub struct SignRequest {
 pub struct Signed {
     pub certificate: String,
 
-    pub expires_at_ms: u64,
+    pub expires_at: UnixMillis,
 }
 
 // The roots that verify an authority's certificates: PEM for TLS, and
@@ -490,9 +456,9 @@ pub struct Bundle {
 
 pub fn validate_csr(csr: &str) -> Result<()> {
     if len_u64(csr.len()) > MAX_CSR_BYTES {
-        return Err(Error::invalid(
-            "a certificate signing request is at most 16 KiB",
-        ));
+        return Err(Error::invalid(format!(
+            "a certificate signing request is at most {MAX_CSR_BYTES} bytes"
+        )));
     }
     Ok(())
 }

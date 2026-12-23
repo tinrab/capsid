@@ -25,7 +25,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             volumes::Remove {
                 target: volume(),
-                request_id: RequestId::new(),
+                request: idempotent(),
             },
             &mut world.core,
         ),
@@ -67,10 +67,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             volumes::SetPolicy {
                 target: volume(),
-                request: PolicyRequest {
-                    request_id: RequestId::new(),
-                    policy: None,
-                },
+                request: PolicyRequest { policy: None },
             },
             &mut world.core,
         ),
@@ -107,7 +104,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             volumes::RemoveBackup {
                 target: world.backup.id.to_string(),
-                request_id: RequestId::new(),
+                request: idempotent(),
             },
             &mut world.core,
         ),

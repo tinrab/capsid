@@ -1,10 +1,10 @@
 mod zero;
 
-use std::{collections::BTreeMap, process};
+use std::collections::BTreeMap;
 
 use capsid_authority::Authority;
 use capsid_core::{files, testing::Result};
-use capsid_host::StateRoot;
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{
     Instance, InstanceSpec, Name, NamedCreation, ObservedState, RequestId, Valid,
     autoscale::Direction,
@@ -14,7 +14,7 @@ use capsid_model::{
     versions,
     workload::{Replica, Spec, State},
 };
-use capsid_publication::{ConnectionMetrics, Snapshot};
+use capsid_publication::Snapshot;
 use capsid_store::testing::{self, new_instance};
 
 use super::*;
@@ -41,7 +41,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, replica: &Replica) -> 
         readiness: None,
         sidecars: Vec::new(),
     };
-    store.observe_instance(instance.id, instance.attempt, running)?;
+    store.observe_instance(instance.id, instance.attempt, running, UnixMillis::now())?;
     let bound = State::Bound {
         instance: instance.id,
     };
@@ -60,14 +60,10 @@ fn publish(state: &StateRoot, id: WorkloadId, policy: u64, waiting: u32, millis:
     let directory = state.publisher(id);
     files::private_directory(&directory)?;
     let snapshot = Snapshot {
-        metrics: Some(ConnectionMetrics {
-            schema_version: versions::STATE_RECORD,
-            collected_at: time(millis),
-        }),
+        collected_at: Some(time(millis)),
         schema_version: versions::STATE_RECORD,
         workload: id,
-        host_boot_id: capsid_host::boot_id()?,
-        process: capsid_host::process_identity(process::id())?,
+        process: ProcessOnBoot::current()?,
         generation: 1,
         bound: true,
         targets: Vec::new(),
@@ -242,7 +238,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     }
     assert!(matches!(
         store
-            .autoscale_queue(workload.id)?
+            .find_autoscale_queue(workload.id)?
             .retirement
             .ok_or("missing retirement")?
             .phase,

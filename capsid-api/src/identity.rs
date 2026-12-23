@@ -15,7 +15,7 @@ use crate::{
 };
 
 async fn inspect(state: ApiState) -> Result<Json<Status>> {
-    state.reply(control::Inspect).await
+    state.reply(control::Get).await
 }
 
 async fn set(state: ApiState, Json(update): Json<SettingsUpdate>) -> Result<Json<Settings>> {

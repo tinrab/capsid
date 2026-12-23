@@ -1,6 +1,6 @@
 use std::fmt;
 
-use capsid_core::{is_default, named_enum, units::MINUTE_MS};
+use capsid_core::{is_default, named_enum, range, units::MINUTE_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -17,7 +17,7 @@ pub const BUDGET_REASON: &str = "disruption budget";
 // answer a stop.
 pub const HANDOVER_REASON: &str = "handover";
 
-pub const MAX_HANDOVER_MS: u64 = 10 * MINUTE_MS;
+const MAX_HANDOVER_MS: u64 = 10 * MINUTE_MS;
 
 // What a workload asks of the voluntary disruptions of its replicas: a budget
 // of how many may be down, a time for each to hand over before it stops, and
@@ -53,11 +53,7 @@ impl Validate for Disruption {
             budget.validate()?;
         }
 
-        if self.handover_ms > MAX_HANDOVER_MS {
-            return Err(Error::invalid(format!(
-                "handover_ms must be 0..{MAX_HANDOVER_MS}"
-            )));
-        }
+        range::check("handover_ms", self.handover_ms, 0..=MAX_HANDOVER_MS)?;
         Ok(())
     }
 }
@@ -83,14 +79,14 @@ named_enum! {
     }
 }
 
-// A stop that waits for the replica to answer, until `deadline`.
+// A stop that waits for the replica to answer, until `deadline_at`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Handover {
     pub reason: StopReason,
 
-    pub deadline: UnixMillis,
+    pub deadline_at: UnixMillis,
 
     #[serde(default, skip_serializing_if = "is_default")]
     pub answered: bool,
@@ -99,7 +95,7 @@ pub struct Handover {
 impl Handover {
     // Whether the stop may go on.
     pub fn over(&self, now: UnixMillis) -> bool {
-        self.answered || self.deadline.reached_by(now)
+        self.answered || self.deadline_at.reached_by(now)
     }
 }
 
@@ -107,6 +103,7 @@ impl Handover {
 // moves, preemption, and rollouts that stop a replica before replacing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "DisruptionBudget"))]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Budget {
     MinReady(u16),
@@ -116,11 +113,11 @@ pub enum Budget {
 
 impl Validate for Budget {
     fn validate(&self) -> Result<()> {
-        let (Self::MinReady(count) | Self::MaxUnavailable(count)) = *self;
-        if count > MAX_REPLICAS {
-            return Err(Error::invalid(format!(
-                "disruption budget counts must be 0..{MAX_REPLICAS}"
-            )));
+        match *self {
+            Self::MinReady(count) => range::check("min_ready", count, 0..=MAX_REPLICAS)?,
+            Self::MaxUnavailable(count) => {
+                range::check("max_unavailable", count, 0..=MAX_REPLICAS)?;
+            }
         }
         Ok(())
     }

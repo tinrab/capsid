@@ -1,11 +1,21 @@
 use std::{collections::HashMap, sync::Arc};
 
+use capsid_artifact::ArtifactCache;
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
-use capsid_model::{api::RegistryLogin, time::UnixMillis};
+use capsid_model::{
+    PendingReason, Runtime, RuntimeMode, Valid,
+    image::{
+        ObjectSpec,
+        pull::{PullRequest, State},
+    },
+    registry::RegistryLogin,
+    time::UnixMillis,
+};
 use capsid_protocol::ContentDigest;
 use capsid_registry::RegistryClient;
+use capsid_runtime::testing::drivers;
 use capsid_store::testing::keyring;
 use serde_json::json;
 use tokio::{
@@ -14,6 +24,7 @@ use tokio::{
 };
 
 use super::*;
+use crate::BuilderConcurrency;
 
 const USERNAME: &str = "puller";
 
@@ -142,11 +153,11 @@ async fn test_a_private_image_one_project_pulled_is_refused_to_a_project_without
         UnixMillis::now(),
     )?;
     let reference: RegistryReference = format!("{registry}/team/app:latest").parse()?;
-    store.put_registry_login(&RegistryLogin {
+    store.put_registry_login(&Valid::create(RegistryLogin {
         registry: reference.registry().to_owned(),
         username: USERNAME.into(),
-        secret: "registry".into(),
-    })?;
+        secret: "registry".parse()?,
+    })?)?;
     let client = RegistryClient::create(registry_options(vec![registry], &[])?)?;
 
     let owner = registry_login(&store, &key, ProjectId::DEFAULT, &reference)?;
@@ -163,5 +174,67 @@ async fn test_a_private_image_one_project_pulled_is_refused_to_a_project_without
         matches!(refused, Err(capsid_registry::Error::Status(401))),
         "{refused:?}"
     );
+    Ok(())
+}
+
+struct Idle;
+
+impl AcquisitionAdmission for Idle {
+    fn reserve_acquisitions(&mut self, _reservations: Reservations) {}
+
+    fn acquisition_wait(&self) -> capsid_error::Result<Option<PendingReason>> {
+        Ok(None)
+    }
+}
+
+#[test]
+fn test_a_pull_that_can_not_be_imported_fails_and_lets_the_next_one_go_on() -> Result {
+    let temporary = tempfile::tempdir()?;
+    let root = StateRoot::new(temporary.path());
+    ArtifactCache::create(&root, None)?;
+    let mut store = ControllerStore::open(&Authority::isolated(&root.controller_db())?)?;
+    let key = keyring(&mut store)?;
+    let requests = [RequestId::new(), RequestId::new()];
+    let mut journal = PullJournal::open(&root)?;
+    for request_id in requests {
+        let operation = PullOperation {
+            request: PullRequest {
+                request_id,
+                reference: "registry.example/app:1".parse()?,
+                runtime: Runtime::Firecracker,
+            },
+            project: ProjectId::DEFAULT,
+            state: State::Transferring,
+            selection: None,
+            archive: Some(ObjectSpec {
+                digest: ContentDigest::of(b"archive"),
+                bytes: 7,
+            }),
+            preparation: None,
+        };
+        journal.insert_pull(request_id, ProjectId::DEFAULT, "app", &operation)?;
+    }
+
+    // The daemon restarted without its guest assets.
+    let mut images = Controller::open(
+        &root,
+        RuntimeMode::Confined,
+        drivers(),
+        None,
+        BuilderConcurrency::default(),
+    )?;
+    let mut pulls = Puller::open(&root, RegistryOptions::default())?;
+    pulls.poll(
+        &mut images,
+        Launch {
+            store: &mut store,
+            admission: &mut Idle,
+            keyring: &key,
+        },
+    )?;
+    for request in requests {
+        let state = pulls.find(request)?.state;
+        assert!(matches!(state, State::Failed { .. }), "{state:?}");
+    }
     Ok(())
 }

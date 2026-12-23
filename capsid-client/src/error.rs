@@ -1,6 +1,6 @@
 use std::{io, result};
 
-use capsid_core::{Categorized, Category, Failure, io_category, thread::Panicked};
+use capsid_core::{Categorized, Category, Failure, io_category};
 use capsid_model::api::{FailureBody, NOT_LEADER};
 use hyper::StatusCode;
 use tokio::task::JoinError;
@@ -31,10 +31,7 @@ pub enum Error {
     Protocol(#[from] capsid_protocol::Error),
 
     #[error(transparent)]
-    Digest(#[from] capsid_protocol::DigestError),
-
-    #[error(transparent)]
-    Files(#[from] capsid_file::Error),
+    Files(capsid_file::Error),
 
     #[error(transparent)]
     Image(#[from] capsid_image::Error),
@@ -43,20 +40,14 @@ pub enum Error {
 impl Error {
     capsid_core::failure_constructors!();
 
-    pub fn into_io(self) -> io::Error {
-        match self {
-            Self::Io(error) => error,
-            Self::Failure(failure) => failure.into_io(),
-            error => Failure::wrap(error).into_io(),
-        }
-    }
-
     pub fn category(&self) -> Category {
         match self {
             Self::Failure(failure) => failure.category(),
             Self::NotLeader => Category::Busy,
             Self::Io(error) => io_category(error),
-            Self::Json(_) | Self::Digest(_) => Category::InvalidInput,
+            // The JSON that this crate reads is what the daemon wrote, except a
+            // credentials file, which has an error of its own.
+            Self::Json(_) => Category::Internal,
             Self::Host(error) => error.category(),
             Self::Model(error) => error.category(),
             Self::Protocol(error) => error.category(),
@@ -87,26 +78,15 @@ impl Categorized for Error {
     }
 }
 
-impl From<capsid_host::Error> for Error {
-    fn from(error: capsid_host::Error) -> Self {
-        match error {
-            capsid_host::Error::Io(error) => Self::Io(error),
-            error => Self::Host(error),
-        }
-    }
-}
-
 impl From<JoinError> for Error {
     fn from(error: JoinError) -> Self {
         Self::internal("background task failed").with_source(error)
     }
 }
 
-impl From<Panicked> for Error {
-    fn from(error: Panicked) -> Self {
-        Self::internal(error.to_string())
-    }
-}
+capsid_core::wrapped_errors!(Error { Host(capsid_host), Files(capsid_file) });
+
+capsid_core::failure_conversions!(Error);
 
 capsid_core::errno_conversion!(Error);
 

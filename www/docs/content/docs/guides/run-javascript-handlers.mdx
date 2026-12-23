@@ -234,7 +234,7 @@ Each script can set [limits](/docs/reference/script#limits) for itself.
 To set them for a whole project, use its profile:
 
 ```sh
-capsid profile set free --ceiling script_cpu_ms=50 --default script_cpu_ms=10
+capsid profile put free --ceiling script_cpu_ms=50 --default script_cpu_ms=10
 ```
 
 No script in a project with this profile gets more than 50 ms of CPU for a request, and it gets 10 ms if it doesn't ask for more.

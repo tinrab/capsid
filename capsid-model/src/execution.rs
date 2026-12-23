@@ -1,5 +1,6 @@
 use std::num::NonZeroU64;
 
+use capsid_core::units::{KIB, bytes_usize};
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +16,7 @@ use crate::{
     worker::WorkerRecord,
 };
 
-pub const MAX_COMMAND_BYTES: usize = 64 * 1024;
+pub const MAX_COMMAND_BYTES: usize = bytes_usize(64 * KIB);
 
 // The instances that may run on one worker at a time.
 pub const ACTIVE_CAPACITY: u64 = 1024;
@@ -87,7 +88,7 @@ pub struct Receipt {
     pub digest: ContentDigest,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Completion {
@@ -96,7 +97,7 @@ pub struct Completion {
     pub serial: RetainedLog,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Observation {

@@ -2,8 +2,6 @@ mod artifact;
 mod error;
 mod image;
 mod push;
-#[cfg(test)]
-mod testing;
 mod transport;
 
 pub use artifact::ResolvedArtifact;

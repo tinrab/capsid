@@ -1,8 +1,10 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    DatasetId, RequestId,
-    dataset::{CreateRequest, Dataset, Inspection, Manifest, Missing, Version},
+    DatasetId, RequestId, Valid,
+    dataset::{
+        CreateRequest, Dataset, Inspection, Manifest, Missing, RemoveRequest, ShareRequest, Version,
+    },
 };
 
 pub(crate) struct Create {
@@ -34,11 +36,11 @@ impl Request for List {
     }
 }
 
-pub(crate) struct Inspect {
+pub(crate) struct Get {
     pub target: String,
 }
 
-impl Request for Inspect {
+impl Request for Get {
     type Reply = Inspection;
 
     fn run(self, context: Context<'_>) -> Result<Inspection> {
@@ -49,28 +51,32 @@ impl Request for Inspect {
 pub(crate) struct Share {
     pub target: String,
 
-    pub shared: bool,
+    pub request: ShareRequest,
 }
 
 impl Request for Share {
     type Reply = Dataset;
 
     fn run(self, context: Context<'_>) -> Result<Dataset> {
-        Ok(context.store.share_dataset(&self.target, self.shared)?)
+        Ok(context
+            .store
+            .share_dataset(&self.target, self.request.shared)?)
     }
 }
 
 pub(crate) struct Remove {
     pub target: String,
 
-    pub version: Option<u32>,
+    pub request: RemoveRequest,
 }
 
 impl Request for Remove {
     type Reply = Dataset;
 
     fn run(self, context: Context<'_>) -> Result<Dataset> {
-        Ok(context.store.remove_dataset(&self.target, self.version)?)
+        Ok(context
+            .store
+            .remove_dataset(&self.target, self.request.version)?)
     }
 }
 
@@ -81,15 +87,20 @@ pub(crate) struct Check {
     pub manifest: Manifest,
 }
 
-impl Request for Check {
-    type Reply = (Dataset, Manifest);
+pub(crate) struct Checked {
+    pub dataset: Dataset,
 
-    fn run(self, context: Context<'_>) -> Result<(Dataset, Manifest)> {
+    pub manifest: Valid<Manifest>,
+}
+
+impl Request for Check {
+    type Reply = Checked;
+
+    fn run(self, context: Context<'_>) -> Result<Checked> {
+        let manifest = Valid::create(self.manifest)?;
         let dataset = context.store.find_dataset(&self.target)?;
-        context
-            .store
-            .check_dataset_version(&dataset, &self.manifest)?;
-        Ok((dataset, self.manifest))
+        context.store.check_dataset_version(&dataset, &manifest)?;
+        Ok(Checked { dataset, manifest })
     }
 }
 
@@ -111,13 +122,20 @@ pub(crate) struct Receive {
     pub file: Missing,
 }
 
-impl Request for Receive {
-    type Reply = (Dataset, Option<u64>);
+pub(crate) struct Admitted {
+    pub dataset: Dataset,
 
-    fn run(self, context: Context<'_>) -> Result<(Dataset, Option<u64>)> {
+    // The most that the project may have in files here.
+    pub most: Option<u64>,
+}
+
+impl Request for Receive {
+    type Reply = Admitted;
+
+    fn run(self, context: Context<'_>) -> Result<Admitted> {
         let dataset = context.store.find_dataset(&self.target)?;
         let most = context.store.admit_dataset_file(&dataset, &self.file)?;
-        Ok((dataset, most))
+        Ok(Admitted { dataset, most })
     }
 }
 

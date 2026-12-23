@@ -15,6 +15,7 @@ use rustix::{
     thread::{self, LinkNameSpaceType},
     time::{self, ClockId},
 };
+use serde::{Deserialize, Serialize};
 
 use crate::{
     boot_time::BootTime,
@@ -30,10 +31,38 @@ const START_TOKEN: [u8; 1] = *b"G";
 // milliseconds, so their exit is checked often.
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
+// A service under systemd starts with 1024, and each connection it passes on
+// takes two.
+const SERVICE_DESCRIPTORS: u64 = 16_384;
+
 const OWN_NAMESPACES: &str = "/proc/self/ns";
 
 pub fn boot_id() -> io::Result<BootId> {
-    Ok(BootId::new(procfs::boot_id()?.to_string()))
+    Ok(BootId::from_uuid(procfs::boot_id()?))
+}
+
+// A process and the boot it started on. After a reboot another process may have
+// the same identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessOnBoot {
+    #[serde(flatten)]
+    pub process: ProcessIdentity,
+
+    pub boot: BootId,
+}
+
+impl ProcessOnBoot {
+    pub fn current() -> Result<Self> {
+        Ok(Self {
+            process: process_identity(process::getpid().as_raw_pid().unsigned_abs())?,
+            boot: boot_id()?,
+        })
+    }
+
+    // Whether the process still runs, on a host whose current boot is `boot`.
+    pub fn is_live(&self, boot: &BootId) -> Result<bool> {
+        Ok(self.boot == *boot && process_is_live(&self.process)?)
+    }
 }
 
 pub fn process_identity(pid: u32) -> Result<ProcessIdentity> {
@@ -167,7 +196,9 @@ pub fn boot_time() -> Result<BootTime> {
     let now = time::clock_gettime(ClockId::Boottime);
     Ok(BootTime {
         boot_id: boot_id()?,
-        ms: millis(Duration::try_from(now)?),
+        ms: millis(Duration::try_from(now).map_err(|error| {
+            Error::internal("the clock of this boot is out of range").with_source(error)
+        })?),
     })
 }
 
@@ -182,10 +213,6 @@ pub fn effective_capabilities() -> Result<u64> {
         Error::internal("process status has an invalid CapEff line").with_source(error)
     })
 }
-
-// A service under systemd starts with 1024, and each connection it passes on
-// takes two.
-const SERVICE_DESCRIPTORS: u64 = 16 * 1024;
 
 // Raises the open files this process may have, as far as the host allows it.
 pub fn raise_descriptor_limit() -> io::Result<()> {
@@ -229,6 +256,16 @@ mod tests {
     use rustix::{io::Errno, process};
 
     use super::*;
+
+    #[test]
+    fn test_a_process_is_live_only_on_its_own_boot() -> Result {
+        let current = ProcessOnBoot::current()?;
+        assert!(current.is_live(&boot_id()?)?);
+        assert!(!current.is_live(&BootId::new())?);
+        let stored = serde_json::to_vec(&current)?;
+        assert_eq!(serde_json::from_slice::<ProcessOnBoot>(&stored)?, current);
+        Ok(())
+    }
 
     #[test]
     fn test_termination_inspection_failure_does_not_certify_a_live_process_dead() -> Result {

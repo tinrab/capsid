@@ -26,9 +26,9 @@ how it stores its data:
 
 import contextlib
 import signal
+import sys
 import threading
 import time
-import uuid
 from collections.abc import Iterator
 from typing import Any, Protocol
 
@@ -66,28 +66,26 @@ class NotHolder(Conflict):
 class ReplicaWriter:
     """The holder's appends, inside `Replica.writing()`.
 
-    Each append must start right after the last entry the state applied, so
-    an append that a newer holder fenced fails rather than landing twice.
+    Each append must start at `next`, right after the last entry the state
+    applied and the writer's own before it, so an append that a newer holder
+    fenced fails rather than landing twice.
     """
 
     def __init__(self, replica: "Replica") -> None:
         self.replica = replica
-
-    @property
-    def next(self) -> int:
-        return self.replica.state.applied() + 1
+        self.next = replica.state.applied() + 1
 
     def append(self, *entries: bytes | str, request_id: str | None = None) -> Appended:
         replica = self.replica
         try:
-            return replica.ledger.append(
-                *entries,
-                expect_next=self.next,
-                request_id=request_id or str(uuid.uuid4()),
+            appended = replica.ledger.append(
+                *entries, expect_next=self.next, request_id=request_id
             )
         except Conflict as error:
             replica._lost()
             raise NotHolder(replica._holder()) from error
+        self.next = appended.end + 1
+        return appended
 
 
 class Replica:
@@ -96,8 +94,8 @@ class Replica:
     With `claim` false, the replica only follows, as on a `ledger:read`
     binding. The holder stores a snapshot every `snapshot_every` entries and
     trims the ledger to the oldest snapshot it keeps. A replica without the
-    claim looks for a holder every `interval` seconds, and a failed loop
-    waits as long before it tries again.
+    claim looks for a holder every `interval` seconds. A thread that fails, as
+    when the state's `apply` raises, prints why and tries again after as long.
     """
 
     def __init__(
@@ -167,8 +165,12 @@ class Replica:
         while not self.closed.is_set():
             try:
                 work()
-            except (CapsidError, OSError, ValueError):
-                self.closed.wait(self.interval)
+            except Exception as error:
+                if not self.closed.wait(self.interval):
+                    print(
+                        f"capsid: the replica of ledger {self.ledger.name} failed: {error}",
+                        file=sys.stderr,
+                    )
 
     def _follow(self) -> None:
         while not self.closed.is_set():

@@ -36,7 +36,9 @@ fn check_attributes(
 ) -> Vec<Diagnostic> {
     struct Check<'a> {
         context: &'a Context<'a>,
+
         inspect: fn(&MetaList, &Context<'_>) -> Option<Diagnostic>,
+
         findings: Vec<Diagnostic>,
     }
 

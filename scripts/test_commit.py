@@ -13,6 +13,7 @@ an OCI layout that imports again, and pushes to a registry it pulls back from.
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import CliSession
+from node_observer import NodeObserver
 from registry_fixture import RegistryFixture
 
 IDLE = "sleep 3600"
@@ -28,30 +29,20 @@ CHANGES = (
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
-    with suite(args, "capsid-c-") as report:
-        base = report.root
-        root = base / "s"
-        root.mkdir(mode=0o700)
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
+    with suite(args) as report:
         registry = RegistryFixture(args.layout)
         report.defer(registry.close)
         session = CliSession(
             args.capsid,
-            root,
+            report.state(),
             report.directory,
             args.assets,
-            daemon_args=["--registry-http-loopback", registry.authority],
+            daemon_args=("--registry-http-loopback", registry.authority),
         )
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
-        sandboxes = ["source", "copy", "defaults", "stacked", "pulled"]
-
-        # Leave no VM behind when a check failed midway.
-        @report.defer
-        def remove_sandboxes():
-            if not report.passed and session.daemon and session.daemon.poll() is None:
-                for name in sandboxes:
-                    remove(name, expected=None)
+        report.defer(session.remove_everything)
 
         def shell(name, script, expected=0):
             return session.execute(
@@ -59,13 +50,12 @@ def main():
             ).stdout
 
         def running(name):
-            return session.json("inspect", name)["observed"]["kind"] == "running"
+            return session.inspect(name)["observed"]["kind"] == "running"
 
         def start(name, image, *extra, argv=()):
             session.command(
                 "run", "-d", "--name", name, "--memory-mib", 128, "--writable-mib", 64,
                 "--egress", "none", *extra, image, *argv,
-                timeout=300,
             )  # fmt: skip
             session.wait(lambda: running(name), 120)
 
@@ -74,31 +64,27 @@ def main():
                 name, image, *extra, "--entrypoint", "/bin/sh", argv=("--", "-c", IDLE)
             )
 
-        def remove(name, expected=0):
-            session.execute("stop", name, expected=None, timeout=120)
-            session.execute("rm", name, expected=expected, timeout=120)
-
         def states(name):
             # The state field of each process's stat line follows its command name.
             stats = shell(name, "cat /proc/[0-9]*/stat 2>/dev/null; true")
             return [line.rsplit(")", 1)[1].split()[0] for line in stats.splitlines()]
 
         session.start()
-        session.command("image", "import", args.layout, "--name", "hello", timeout=300)
+        session.import_image(args.layout, "hello")
         idle("source", "hello", "-e", "LAUNCH_VALUE=only-in-the-source")
         shell("source", CHANGES)
-        attempt = session.json("inspect", "source")["attempt"]
+        attempt = session.inspect("source")["attempt"]
 
         committed = session.json("commit", "source", "snap", timeout=900)
         assert committed["state"]["kind"] == "ready", committed
         assert "snap" in {entry["name"] for entry in session.json("image", "ls")}
         # The source carries on in the same attempt, and the pause released
         # every process it stopped.
-        source = session.json("inspect", "source")
+        source = session.inspect("source")
         assert source["observed"]["kind"] == "running", source["observed"]
         assert source["attempt"] == attempt
         assert "T" not in states("source"), states("source")
-        report.check("a_running_sandbox_commits_and_keeps_running")
+        report.check("a running sandbox commits and keeps running")
 
         idle("copy", "snap")
         assert shell("copy", "cat /app/new.txt /app/new-hard") == "changed\nchanged\n"
@@ -108,14 +94,14 @@ def main():
         shell("copy", "test ! -e /state/hard-copy")
         assert shell("copy", "cat /state/hard-source") == "linked\n"
         assert shell("copy", "ls -A /state/opaque").split() == ["only"]
-        report.check("the_committed_image_holds_added_deleted_and_replaced_files")
+        report.check("the committed image holds added, deleted, and replaced files")
 
         unset = shell("copy", 'echo "${LAUNCH_VALUE-unset}"')
         assert unset.strip() == "unset", unset
         start("defaults", "snap")
-        spec = session.json("inspect", "defaults")["spec"]
+        spec = session.inspect("defaults")["spec"]
         assert spec["argv"] == ["/bin/sh", "-c", IDLE], spec["argv"]
-        report.check("the_image_runs_the_sources_command_with_the_base_environment")
+        report.check("the image runs the source's command with the base environment")
 
         shell("copy", "echo again > /app/second.txt && rm /app/new-symlink")
         session.json("commit", "copy", "snap:2", timeout=900)
@@ -124,32 +110,29 @@ def main():
             "changed\nagain\n"
         )
         shell("stacked", "test ! -e /app/new-symlink")
-        report.check("a_commit_of_a_committed_image_stacks_another_layer")
+        report.check("a commit of a committed image stacks another layer")
 
-        archive = base / "snap.tar"
+        archive = report.root / "snap.tar"
         digest = session.command("image", "export", "snap", archive).strip()
         assert digest.startswith("sha256:") and archive.stat().st_size > 0, digest
         session.refused("image", "export", "snap", archive, contains="exists")
-        reimported = session.json(
-            "image", "import", archive, "--name", "reimported", timeout=300
-        )
+        reimported = session.json("image", "import", archive, "--name", "reimported")
         assert reimported["state"]["kind"] == "ready", reimported
-        report.check("an_export_is_an_oci_layout_that_imports_again")
+        report.check("an export is an OCI layout that imports again")
 
         target = f"{registry.authority}/test/app:committed"
-        receipt = session.json("image", "push", "snap", target, timeout=300)
+        receipt = session.json("image", "push", "snap", target)
         assert registry.tags["committed"] == receipt["manifest"], receipt
-        session.command("pull", target, timeout=300)
+        session.command("pull", target)
         idle("pulled", target)
-        assert shell("pulled", "cat /app/new.txt") == "changed\n"
-        report.check("a_pushed_image_pulls_back_with_its_changes")
+        report.check(
+            "a pushed image pulls back with its changes",
+            shell("pulled", "cat /app/new.txt") == "changed\n",
+        )
 
-        session.command("stop", "stacked", timeout=120)
+        session.command("stop", "stacked")
         session.refused("commit", "stacked", "never", contains="running sandbox")
-        report.check("a_stopped_sandbox_has_nothing_to_commit")
-
-        for name in sandboxes:
-            remove(name)
+        report.check("a stopped sandbox has nothing to commit")
         report.succeed()
 
 

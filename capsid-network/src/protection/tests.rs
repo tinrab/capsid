@@ -1,11 +1,11 @@
 use std::{
+    fs,
     os::unix::fs::{PermissionsExt, symlink},
     path::Path,
-    process,
 };
 
 use capsid_core::testing::Result;
-use capsid_host::StateRoot;
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::AttemptId;
 
 use super::*;
@@ -68,9 +68,8 @@ fn test_update_preserves_old_protections_and_requires_table_and_subnet_ownership
     let lease = LeaseRecord {
         schema_version: versions::STATE_RECORD,
         attempt: AttemptId::new(),
-        host_boot_id: capsid_host::boot_id()?,
         parent_namespace: daemons::namespace(THREAD_NAMESPACE)?,
-        supervisor: capsid_host::process_identity(process::id())?,
+        supervisor: ProcessOnBoot::current()?,
         slot: Some(1),
         options: NetworkOptions::default(),
         mib_per_second: 8,

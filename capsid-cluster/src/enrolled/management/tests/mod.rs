@@ -13,7 +13,7 @@ use capsid_model::{
 };
 use capsid_protocol::copy;
 use capsid_runtime::{Drivers, testing};
-use capsid_store::testing::{enrolled_journal, new_instance, small_spec, store};
+use capsid_store::testing::{accept_execution, enrolled_journal, new_instance, small_spec, store};
 use capsid_worker::{Host, WorkerConfig};
 
 use super::*;
@@ -39,23 +39,32 @@ fn stopped(root: &StateRoot, drivers: Drivers) -> Result<(Worker, WorkerJournal,
     let parent = source
         .create_instance(new_instance(RequestId::new(), spec).on(node))?
         .instance;
-    source.request_operation(parent.id, RequestId::new(), OperationKind::Stop)?;
+    source.request_operation(
+        parent.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     source.observe_instance(
         parent.id,
         parent.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     let command = source.worker_command(node, None)?.ok_or("no command")?;
     let delivery = Delivery { session, command };
-    journal.accept_execution(&delivery)?;
-    journal.put(&WorkerRecord {
-        instance: parent.id,
-        attempt: parent.attempt,
-        host_boot_id: capsid_host::boot_id()?,
-        supervisor: None,
-        observed: ObservedState::Stopped { outcome: None },
-        cleanup: CleanupState::TerminationConfirmed,
-    })?;
+    accept_execution(&mut journal, &delivery)?;
+    journal.put_attempt(
+        &WorkerRecord {
+            instance: parent.id,
+            attempt: parent.attempt,
+            host_boot_id: capsid_host::boot_id()?,
+            supervisor: None,
+            observed: ObservedState::Stopped { outcome: None },
+            cleanup: CleanupState::TerminationConfirmed,
+        },
+        UnixMillis::now(),
+    )?;
     Ok((worker, journal, delivery))
 }
 
@@ -68,7 +77,7 @@ fn grant(journal: &mut WorkerJournal, delivery: &mut Delivery) -> Result<Intent>
         id: AttemptId::new(),
         instance: delivery.command.instance.id,
         source_attempt: delivery.command.instance.attempt,
-        request: RequestId::new(),
+        request_id: RequestId::new(),
         action_digest: protocol::action_digest(&action)?,
         created_at: now,
         expires_at: now.after(300_000),
@@ -77,7 +86,7 @@ fn grant(journal: &mut WorkerJournal, delivery: &mut Delivery) -> Result<Intent>
     delivery.command.sequence =
         NonZeroU64::new(delivery.command.sequence.get() + 1).ok_or("zero sequence")?;
     delivery.command.management.push(intent.clone());
-    journal.accept_execution(delivery)?;
+    accept_execution(journal, delivery)?;
     Ok(intent)
 }
 
@@ -85,7 +94,7 @@ fn request(intent: &Intent) -> copy::Request {
     copy::Request {
         version: capsid_protocol::VERSION,
         attempt_id: intent.id,
-        request_id: intent.request,
+        request_id: intent.request_id,
         action: copy::Action::Download {
             path: b"/tmp/result".to_vec(),
         },
@@ -166,7 +175,7 @@ fn test_cancelled_body_cannot_activate_a_pending_grant_and_source_close_releases
     delivery.command.sequence =
         NonZeroU64::new(delivery.command.sequence.get() + 1).ok_or("zero sequence")?;
     delivery.command.management[0].desired = Desired::Closed;
-    journal.accept_execution(&delivery)?;
+    accept_execution(&mut journal, &delivery)?;
     let deadline = Instant::now() + Duration::from_secs(3);
     while !Coordinator::fact(&journal, &intent)?.released() {
         assert!(Instant::now() < deadline, "source close did not converge");

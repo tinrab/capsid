@@ -10,7 +10,7 @@ use capsid_egress::{
 use capsid_host::StateRoot;
 use capsid_model::{
     EgressPolicy, Instance, InstanceSpec, NamedCreation, OperationKind, PendingReason, Valid,
-    job::RetryPolicy, time::UnixMillis, workload,
+    job::Retry, time::UnixMillis, workload,
 };
 use capsid_placement::node::Capability;
 use capsid_store::{
@@ -22,9 +22,13 @@ use super::*;
 
 struct Fixture {
     _root: tempfile::TempDir,
+
     state: StateRoot,
+
     core: Core,
+
     workload: Workload,
+
     instance: Instance,
 }
 
@@ -58,10 +62,11 @@ impl Fixture {
                     concurrent: 2,
                     requests: 3,
                     bytes: 20,
-                    lifetime_seconds: 60,
-                    idle_seconds: 1,
+                    lifetime_ms: 60_000,
+                    idle_ms: 1_000,
                 },
             }))?,
+            UnixMillis::from_ms(1),
         )?;
         let spec: workload::Spec = serde_json::from_value(serde_json::json!({
             "name":"batch", "kind":"job", "image":"hello",
@@ -125,9 +130,12 @@ impl Fixture {
 
     fn observe(&mut self, state: ObservedState) -> Result {
         let instance = self.core.store.find_instance(self.instance.id)?;
-        self.core
-            .store
-            .observe_instance(instance.id, instance.attempt, state)?;
+        self.core.store.observe_instance(
+            instance.id,
+            instance.attempt,
+            state,
+            UnixMillis::now(),
+        )?;
         Ok(())
     }
 }
@@ -145,6 +153,7 @@ fn test_terminal_startup_rejection_finishes_an_on_failure_job_without_allocating
             category: Some(Category::PermissionDenied),
             reason: "sanitized rejection".into(),
         },
+        UnixMillis::now(),
     )?;
     fixture.poll(2000)?;
     fixture.poll(3000)?;
@@ -195,6 +204,7 @@ fn test_blocked_worker_admission_keeps_job_preparing_and_cancelled_work_spends_n
         fixture.instance.id,
         RequestId::new(),
         OperationKind::Stop,
+        UnixMillis::now(),
     )?;
     fixture.observe(ObservedState::Stopped { outcome: None })?;
     fixture.poll(122_000)?;
@@ -235,7 +245,7 @@ fn test_preparation_survives_controller_reopen_without_spending_attempts_or_time
         fixture.run()?.state,
         State::Watching {
             attempt: fixture.instance.attempt,
-            started: boot_at(121_000)
+            started_at: boot_at(121_000)
         }
     );
     fixture.poll(121_099)?;
@@ -260,6 +270,7 @@ fn test_manual_stop_during_preparation_does_not_spend_an_application_attempt() -
         fixture.instance.id,
         RequestId::new(),
         OperationKind::Stop,
+        UnixMillis::now(),
     )?;
     fixture.poll(61000)?;
     let run = fixture.run()?;
@@ -342,6 +353,7 @@ fn test_a_retrying_job_moves_off_a_lost_worker_and_keeps_the_old_execution_for_r
         fixture.instance.id,
         RequestId::new(),
         OperationKind::Remove,
+        UnixMillis::now(),
     )?;
     fixture.workload = workload;
     fixture.poll(32000)?;
@@ -447,12 +459,13 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
     fixture
         .core
         .store
-        .remove_egress(RequestId::new(), grant.policy)?;
+        .remove_egress(RequestId::new(), grant.policy, UnixMillis::from_ms(1))?;
     let reused = fixture.core.store.put_egress(
         RequestId::new(),
         "agent",
         None,
         Valid::create(Definition::Policy(replacement))?,
+        UnixMillis::from_ms(1),
     )?;
     assert_ne!(reused.reference.id, grant.policy.id);
     fixture.observe(ObservedState::Stopped {
@@ -461,7 +474,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
     let current = fixture.run()?;
     let instance = fixture.core.store.find_instance(fixture.instance.id)?;
     let settings = Settings {
-        retry: RetryPolicy::OnFailure,
+        retry: Retry::OnFailure,
         max_attempts: 3,
         backoff_ms: 100,
         timeout_ms: Some(100),
@@ -493,7 +506,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
         fixture
             .core
             .store
-            .start_job(&retry, instance.id, plan, boot_at(1100), &[worker])?
+            .start_job(&retry, instance.id, plan, &[worker], boot_at(1100))?
     );
     let next = fixture.core.store.find_instance(instance.id)?;
     assert_ne!(next.attempt, instance.attempt);

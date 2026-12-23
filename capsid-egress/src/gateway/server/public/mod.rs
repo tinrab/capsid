@@ -4,7 +4,7 @@ use std::{
 };
 
 use capsid_core::sync::lock;
-use capsid_host::net;
+use capsid_host::net::{self, body::Body};
 use hyper::{
     Method, Request, Response, StatusCode,
     body::Incoming,
@@ -22,8 +22,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     error::{Error, Result},
     gateway::server::{
-        Body, Listener, MAX_CONNECTIONS, TUNNEL_DRAIN, body, exchange, finish_drivers, rejection,
-        request, response, server,
+        Handling, Listener, MAX_CONNECTIONS, TUNNEL_DRAIN_GRACE, exchange, finish_drivers,
+        rejection, request, response, server, without_trailers,
     },
     resolver::Resolver,
 };
@@ -38,7 +38,7 @@ pub async fn serve_public(
     stop: CancellationToken,
 ) -> Result<()> {
     let resolver = Arc::new(resolver);
-    Ok(net::serve_connections(
+    net::serve_connections(
         listener,
         MAX_CONNECTIONS,
         stop,
@@ -48,7 +48,8 @@ pub async fn serve_public(
             async move { connection(stream, resolver).await }
         },
     )
-    .await?)
+    .await;
+    Ok(())
 }
 
 async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
@@ -86,7 +87,7 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         let upgraded = upgrade
             .await
             .map_err(|error| Error::internal("guest CONNECT upgrade failed").with_source(error))?;
-        net::relay_with_drain(TokioIo::new(upgraded), upstream, TUNNEL_DRAIN).await?;
+        net::relay_with_drain(TokioIo::new(upgraded), upstream, TUNNEL_DRAIN_GRACE).await?;
     }
     Ok(())
 }
@@ -107,13 +108,20 @@ async fn forward(
         .await?
         .connect()
         .await?;
-    if prepared.tunnel {
+    if prepared.handling == Handling::Tunnel {
         *lock(tunnel) = Some((upgrade::on(&mut request), upstream));
         return Ok(response(StatusCode::OK, ""));
     }
 
-    let upstream = exchange(drivers, Box::new(upstream), request, prepared).await?;
-    Ok(upstream.map(|incoming| body(incoming, None)))
+    let reply = exchange(
+        drivers,
+        Box::new(upstream),
+        request,
+        prepared.origin,
+        prepared.headers,
+    )
+    .await?;
+    Ok(reply.map(|incoming| without_trailers(incoming, None)))
 }
 
 #[cfg(test)]

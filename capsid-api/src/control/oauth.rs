@@ -29,7 +29,7 @@ impl Request for Providers {
     type Reply = Vec<Provider>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<Provider>> {
-        Ok(context.store.browser_providers(self.project)?)
+        Ok(context.store.list_browser_providers(self.project)?)
     }
 }
 
@@ -71,7 +71,7 @@ fn browser_provider(
     id: OidcId,
 ) -> Result<Option<Provider>> {
     Ok(store
-        .browser_providers(project)?
+        .list_browser_providers(project)?
         .into_iter()
         .find(|provider| provider.id == id))
 }
@@ -104,7 +104,7 @@ impl Request for FindSignIn {
     fn run(self, context: Context<'_>) -> Result<Option<PendingSignIn>> {
         Ok(context
             .store
-            .find_authorization(self.key, &self.digest, context.wall)?)
+            .get_authorization(self.key, &self.digest, context.wall)?)
     }
 }
 
@@ -295,7 +295,7 @@ impl Request for RevokeRefresh {
 
     fn run(self, context: Context<'_>) -> Result<()> {
         let store = context.store;
-        if let Some(session) = store.refresh_token_session(&self.refresh_sha256)? {
+        if let Some(session) = store.get_refresh_token_session(&self.refresh_sha256)? {
             store.revoke_session(session, context.wall)?;
         }
         Ok(())
@@ -345,7 +345,7 @@ impl Request for RegisteredClient {
     type Reply = Option<Client>;
 
     fn run(self, context: Context<'_>) -> Result<Option<Client>> {
-        Ok(context.store.registered_client(&self.id, context.wall)?)
+        Ok(context.store.use_client(&self.id, context.wall)?)
     }
 }
 

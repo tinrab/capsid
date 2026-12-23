@@ -1,6 +1,6 @@
 use std::result;
 
-use capsid_core::{Categorized, Category, Failure, range::OutOfRange};
+use capsid_core::{Categorized, Category, Failure};
 use capsid_protocol::{DigestError, Error as ProtocolError};
 
 pub type Result<T, E = Error> = result::Result<T, E>;
@@ -33,7 +33,7 @@ pub enum Error {
 }
 
 impl Error {
-    capsid_core::failure_constructors!();
+    capsid_core::failure_constructors!(no Io);
 
     pub fn category(&self) -> Category {
         match self {
@@ -48,20 +48,10 @@ impl Error {
     }
 }
 
-impl From<capsid_core::UnknownName> for Error {
-    fn from(error: capsid_core::UnknownName) -> Self {
-        Self::invalid(error.to_string())
-    }
-}
-
-impl From<OutOfRange> for Error {
-    fn from(error: OutOfRange) -> Self {
-        Self::invalid(error.to_string())
-    }
-}
-
 impl Categorized for Error {
     fn category(&self) -> Category {
         Self::category(self)
     }
 }
+
+capsid_core::failure_conversions!(Error);

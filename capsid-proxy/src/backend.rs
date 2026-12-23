@@ -11,14 +11,19 @@ use capsid_worker_journal::WorkerJournal;
 // A guest port that a remote worker asked this worker to open.
 pub struct Backend {
     pub node: NodeId,
+
     pub instance: InstanceId,
+
     pub attempt: AttemptId,
+
     pub port: NonZeroU16,
 }
 
 pub struct Running {
     pub instance: Instance,
+
     pub config: SupervisorConfig,
+
     pub status: Snapshot,
 }
 
@@ -39,22 +44,19 @@ impl Backend {
             return Err(Error::denied("forwarded attempt is no longer active"));
         }
 
-        let directory = root.attempt(self.attempt);
+        let not_ready = || Error::denied("forwarding requires the current ready application VM");
         let running = Running {
             instance,
-            config: capsid_host::read_json(&directory.supervisor())?,
-            status: capsid_host::read_json(&directory.status())?,
+            config: SupervisorConfig::load(root, self.attempt)?,
+            status: Snapshot::load(root, self.attempt)?.ok_or_else(not_ready)?,
         };
         if running.config.instance != self.instance
-            || running.config.attempt != self.attempt
             || !running
                 .status
                 .observed
                 .serves_traffic(running.instance.spec.process.readiness.is_some())
         {
-            return Err(Error::denied(
-                "forwarding requires the current ready application VM",
-            ));
+            return Err(not_ready());
         }
 
         admits(&running)?;

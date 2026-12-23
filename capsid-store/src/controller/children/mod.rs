@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    ChildBudget, DesiredState, EgressPolicy, Instance, InstanceId, NAME, ObservedState, ProjectId,
+    ChildBudget, DesiredState, EgressPolicy, Instance, InstanceId, Name, ObservedState, ProjectId,
     RequestId, ScriptId, Valid, Validate, WorkloadId, bucket, bundle, event,
     ledger::{self, Access},
     placement::Rules,
@@ -15,28 +15,28 @@ use rusqlite::{Connection, params};
 use crate::{
     controller::{
         ControllerStore,
-        workloads::{self, Owner, deploy, owner, revision},
+        workloads::{self, Owner, deploy, find_revision, get_owner},
     },
     receipts::{self, RequestKind},
 };
 
-const CHILDREN: &str = "
+const LIST_CHILDREN: &str = "
     SELECT c.name, w.record FROM guest_children c
     JOIN workload_records w ON w.id = c.workload
     WHERE c.parent = ?1
     ORDER BY c.name";
 
 // A child's parent is an instance, or a script whose sandboxes they are.
-const ACTIVE_CHILDREN: &str = "
+const LIST_ACTIVE_CHILDREN: &str = "
     SELECT c.workload, i.record, s.state FROM guest_children c
     JOIN workloads w ON w.id = c.workload
     LEFT JOIN instances i ON i.id = c.parent
     LEFT JOIN scripts s ON s.id = c.parent
     WHERE w.state = 'active'";
 
-const PARENT: &str = "SELECT parent FROM guest_children WHERE workload = ?1";
+const PARENT_BY_WORKLOAD: &str = "SELECT parent FROM guest_children WHERE workload = ?1";
 
-const CHILD: &str = "
+const CHILD_BY_NAME: &str = "
     SELECT c.workload FROM guest_children c JOIN workloads w ON w.id = c.workload
     WHERE c.parent = ?1 AND c.name = ?2 AND w.state <> 'removed'";
 
@@ -44,8 +44,11 @@ const INSERT_CHILD: &str = "
     INSERT INTO guest_children (workload, parent, name) VALUES (?1, ?2, ?3)
     ON CONFLICT(workload) DO NOTHING";
 
+// How deep a tree of children goes.
+const MAX_DEPTH: usize = 4;
+
 pub struct Child {
-    pub name: String,
+    pub name: Name,
 
     pub workload: Workload,
 }
@@ -159,7 +162,7 @@ impl Parent<'_> {
 // A child's definition after its parent's checks, on the parent's runtime and
 // placement, so its image resolves against what will run.
 pub struct ChildDefinition {
-    name: String,
+    name: Name,
 
     spec: Valid<Spec>,
 }
@@ -167,7 +170,6 @@ pub struct ChildDefinition {
 impl ChildDefinition {
     pub fn create(parent: Parent<'_>, mut spec: Spec) -> Result<Self> {
         let name = spec.template.name.clone();
-        NAME.validate(&name)?;
         check_definition(parent, &spec)?;
         // A sandbox's children follow it: onto its runtime, no higher than
         // its priority, and onto workers that carry its labels. A script's
@@ -183,7 +185,7 @@ impl ChildDefinition {
             };
         }
 
-        spec.template.name = workload_name(&parent.key(), &name);
+        spec.template.name = workload_name(&parent.key(), &name)?;
         Ok(Self {
             name,
             spec: Valid::create(spec)?,
@@ -197,13 +199,13 @@ struct Charge {
     memory_mib: u32,
 }
 
-fn workload_name(parent: &str, name: &str) -> String {
-    format!("{name}-{}", &parent[..8])
+fn workload_name(parent: &str, name: &Name) -> Result<Name> {
+    Ok(Name::create(format!("{name}-{}", &parent[..8]))?)
 }
 
 fn current(connection: &Connection, parent: &str) -> Result<Vec<Child>> {
-    let rows = records::rows(connection, CHILDREN, [parent], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    let rows = records::rows(connection, LIST_CHILDREN, [parent], |row| {
+        Ok((row.get::<_, Name>(0)?, row.get::<_, String>(1)?))
     })?;
     let mut children = Vec::new();
     for (name, record) in rows {
@@ -214,8 +216,6 @@ fn current(connection: &Connection, parent: &str) -> Result<Vec<Child>> {
     }
     Ok(children)
 }
-
-const MAX_DEPTH: usize = 4;
 
 fn charge(template: &Template, replicas: u16) -> Charge {
     let replicas = u32::from(replicas);
@@ -237,8 +237,10 @@ fn charge(template: &Template, replicas: u16) -> Charge {
 
 fn depth(connection: &Connection, mut instance: InstanceId) -> Result<usize> {
     let mut depth = 0;
-    while let Some(workload) = owner(connection, instance)? {
-        let Some(parent) = records::value::<InstanceId>(connection, PARENT, [workload.id])? else {
+    while let Some(workload) = get_owner(connection, instance)? {
+        let Some(parent) =
+            records::value::<InstanceId>(connection, PARENT_BY_WORKLOAD, [workload.id])?
+        else {
             break;
         };
         instance = parent;
@@ -348,14 +350,12 @@ impl ControllerStore {
         parent: Parent<'_>,
         request_id: RequestId,
         child: ChildDefinition,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Child> {
         let ChildDefinition { name, spec } = child;
         let by = self.requester();
         let tx = self.connection.write()?;
-        if receipts::get::<workloads::Request>(&tx, self.scope, RequestKind::Workload, request_id)?
-            .is_none()
-        {
+        if !receipts::exists(&tx, self.scope, RequestKind::Workload, request_id)? {
             let budget = parent.budget()?;
             let depth = match parent {
                 Parent::Instance(instance) => depth(&tx, instance.id)?,
@@ -369,7 +369,7 @@ impl ControllerStore {
 
             let children = current(&tx, &parent.key())?;
             if children.iter().any(|child| child.name == name) {
-                return Err(StoreError::conflict(format!("child {name} already exists")));
+                return Err(StoreError::conflict(format!("child {name} exists already")));
             }
 
             if children.len() >= usize::from(budget.max) {
@@ -380,7 +380,7 @@ impl ControllerStore {
 
             let mut total = charge(&spec.template, spec.replicas);
             for child in &children {
-                let existing = revision(&tx, child.workload.revision)?.spec;
+                let existing = find_revision(&tx, child.workload.revision)?.spec;
                 let charged = charge(&existing, child.workload.desired_replicas);
                 total.vcpus += charged.vcpus;
                 total.memory_mib = total.memory_mib.saturating_add(charged.memory_mib);
@@ -399,7 +399,7 @@ impl ControllerStore {
             request_id,
             spec,
             Owner::Project,
-            wall,
+            now,
         )?;
         records::execute(&tx, INSERT_CHILD, params![workload.id, parent.key(), name])?;
         tx.commit()?;
@@ -412,13 +412,13 @@ impl ControllerStore {
 
     pub fn find_child(&self, parent: Parent<'_>, name: &str) -> Result<Workload> {
         let tx = self.connection.snapshot()?;
-        let id = records::value::<WorkloadId>(&tx, CHILD, params![parent.key(), name])?
+        let id = records::value::<WorkloadId>(&tx, CHILD_BY_NAME, params![parent.key(), name])?
             .ok_or_else(|| StoreError::missing(Resource::Workload, name))?;
         workloads::find(&tx, id)
     }
 
     pub fn list_orphaned_children(&self) -> Result<Vec<WorkloadId>> {
-        let rows = records::rows(&self.connection, ACTIVE_CHILDREN, [], |row| {
+        let rows = records::rows(&self.connection, LIST_ACTIVE_CHILDREN, [], |row| {
             Ok((
                 row.get::<_, WorkloadId>(0)?,
                 row.get::<_, Option<String>>(1)?,
@@ -433,12 +433,8 @@ impl ControllerStore {
                 (Some(record), _) => {
                     let parent: Instance = records::decode(&record)?;
                     parent.desired != DesiredState::Running
-                        || matches!(
-                            parent.observed,
-                            ObservedState::Stopped { .. }
-                                | ObservedState::Failed { .. }
-                                | ObservedState::Removed
-                        )
+                        || parent.observed.ended()
+                        || parent.observed == ObservedState::Removed
                 }
             };
             if ended {

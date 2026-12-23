@@ -13,8 +13,9 @@ use axum::{
     routing::MethodRouter,
 };
 use capsid_cluster::project_api::ApiCaller;
+use capsid_core::units::{MIB, bytes_usize};
 use capsid_error::{Error, Result};
-use capsid_host::net;
+use capsid_host::net::{self, read_body};
 use capsid_model::{
     access::{Action, Bearer, ObjectKind, Verb},
     api::PROJECT_HEADER,
@@ -324,6 +325,7 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Result<Option<Bearer>> {
         .ok()
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or_else(Error::invalid_token)?;
+    // no-slop-allow: no-discarded-error -- the answer never says what is wrong with a bearer
     Bearer::parse(value.trim())
         .map(Some)
         .map_err(|_| Error::invalid_token())
@@ -475,11 +477,17 @@ pub(crate) async fn authenticate(
 
         Ok(Some(authorized))
     };
-    let filter = match admitted.await {
-        Ok(None) => None,
+    let response = match admitted.await {
+        Ok(None) => next.run(Request::from_parts(parts, body)).await,
         Ok(Some(Authorized { caller, visible })) => {
             parts.extensions.insert(Arc::new(caller));
-            visible
+            let response = next.run(Request::from_parts(parts, body)).await;
+            match visible {
+                None => response,
+                Some(visible) => only_visible(response, &visible)
+                    .await
+                    .unwrap_or_else(IntoResponse::into_response),
+            }
         }
         Err(error) => {
             let mut response = error.into_response();
@@ -490,50 +498,48 @@ pub(crate) async fn authenticate(
                     .headers_mut()
                     .insert(header::WWW_AUTHENTICATE, challenge);
             }
-            return response;
+            response
         }
     };
-    let response = next.run(Request::from_parts(parts, body)).await;
     if let Some(path) = &matched {
         state.requests.count(path, response.status().as_u16());
     }
-
-    match filter {
-        None => response,
-        Some(visible) => only_visible(response, &visible)
-            .await
-            .unwrap_or_else(IntoResponse::into_response),
-    }
+    response
 }
 
 // The largest list a caller with access to some records of a kind reads.
-const MAX_FILTERED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_FILTERED_BYTES: usize = bytes_usize(64 * MIB);
 
 // Keeps the items of a listed kind that the caller holds the action on, by
-// their ID or name. A reply that is not a list is refused.
+// their ID, which a secret has inside its reference. A reply that is not a
+// list is refused.
 async fn only_visible(response: Response, visible: &BTreeSet<String>) -> Result<Response> {
     if !response.status().is_success() {
         return Ok(response);
     }
 
     let (parts, body) = response.into_parts();
-    let bytes = body::to_bytes(body, MAX_FILTERED_BYTES)
-        .await
-        .map_err(|_| Error::busy("the list is too large to filter"))?;
-    let items: Vec<serde_json::Value> = serde_json::from_slice(&bytes).map_err(|_| {
+    let bytes = read_body(
+        body,
+        MAX_FILTERED_BYTES,
+        "a list for a caller of some records",
+    )
+    .await?;
+    let items: Vec<serde_json::Value> = serde_json::from_slice(&bytes).map_err(|error| {
         Error::denied("this route needs its action on the whole project, not on some records")
+            .with_source(error)
     })?;
     let kept: Vec<serde_json::Value> = items
         .into_iter()
         .filter(|item| {
-            ["id", "name"].iter().any(|field| {
-                item.get(field)
+            ["/id", "/reference/id"].iter().any(|field| {
+                item.pointer(field)
                     .and_then(serde_json::Value::as_str)
                     .is_some_and(|value| visible.contains(value))
             })
         })
         .collect();
-    let body = serde_json::to_vec(&kept).map_err(|_| Error::internal("a list did not encode"))?;
+    let body = serde_json::to_vec(&kept)?;
     let mut response = Response::from_parts(parts, body::Body::from(body));
     response.headers_mut().remove(header::CONTENT_LENGTH);
     Ok(response)

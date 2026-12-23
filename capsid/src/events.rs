@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_client::Client;
+use capsid_client::{Client, Query};
 use capsid_core::millis;
 use capsid_error::Result;
 use capsid_model::{
@@ -20,7 +20,7 @@ use crate::{
 };
 
 // How long one read of `--follow` waits for news; the daemon caps it.
-const FOLLOW_WAIT: Duration = Duration::from_secs(30);
+const FOLLOW_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Args)]
 pub(crate) struct EventsArgs {
@@ -51,13 +51,13 @@ pub(crate) async fn run(args: EventsArgs, client: &Client, output: Output) -> Re
     }
 
     loop {
-        let wait_ms = args.follow.then(|| millis(FOLLOW_WAIT));
+        let wait_ms = args.follow.then(|| millis(FOLLOW_TIMEOUT));
         let page: Page = client.get(&path(&args, after, wait_ms)).await?;
         if page.truncated {
-            eprintln!(
+            output.progress(format_args!(
                 "events after {} were dropped before this read; re-read the records you follow",
                 after.unwrap_or_default()
-            );
+            ));
         }
 
         let full = page.events.len() >= to_usize(MAX_LIMIT, "event page limit")?;
@@ -82,28 +82,14 @@ pub(crate) async fn run(args: EventsArgs, client: &Client, output: Output) -> Re
 }
 
 fn path(args: &EventsArgs, after: Option<u64>, wait_ms: Option<u64>) -> String {
-    let mut query = vec![format!("limit={MAX_LIMIT}")];
-    if !args.kinds.is_empty() {
-        let kinds = args
-            .kinds
-            .iter()
-            .map(|kind| kind.as_str())
-            .collect::<Vec<_>>();
-        query.push(format!("kinds={}", kinds.join(",")));
-    }
-
-    if let Some(name) = &args.name {
-        query.push(format!("name={name}"));
-    }
-
-    if let Some(after) = after {
-        query.push(format!("after={after}"));
-    }
-
-    if let Some(wait_ms) = wait_ms {
-        query.push(format!("wait_ms={wait_ms}"));
-    }
-    format!("{}?{}", route::EVENTS, query.join("&"))
+    let kinds: Vec<&str> = args.kinds.iter().map(|kind| kind.as_str()).collect();
+    Query::new(route::EVENTS)
+        .with("limit", MAX_LIMIT)
+        .with_some("kinds", (!kinds.is_empty()).then(|| kinds.join(",")))
+        .with_some("name", args.name.as_deref())
+        .with_some("after", after)
+        .with_some("wait_ms", wait_ms)
+        .into_path()
 }
 
 // Following with `--json` prints one event per line.

@@ -1,11 +1,17 @@
-use std::{net::SocketAddr, num::NonZeroU64, sync::Arc};
+use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU64, sync::Arc};
 
 use capsid_authority::{Authority, FIRST_MEMBER, ReplicatedConnection, registry_path};
 use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, present};
 use capsid_identity::{Identity, PeerDigest};
-use capsid_model::{ClusterId, NodeId, access::ApiEndpoint, cluster::Endpoint, time::UnixMillis};
+use capsid_model::{
+    ClusterId, NodeId,
+    access::ApiEndpoint,
+    cluster::{Endpoint, WorkerSession},
+    time::UnixMillis,
+};
+use capsid_placement::node::Report;
 use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 use rusqlite::{Connection, Params, params};
@@ -20,11 +26,11 @@ const CONTROLLER_ADDRESSES: &str =
 
 const CONTROLLER_EPOCH: &str = "SELECT generation FROM controller_epoch WHERE id = 1";
 
-const IDENTITY_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM identity WHERE id = 1)";
+const IDENTITY_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM cluster_identity WHERE id = 1)";
 
-const INSERT_IDENTITY: &str = "INSERT INTO identity VALUES (1, ?1, ?2)";
+const INSERT_IDENTITY: &str = "INSERT INTO cluster_identity (id, cluster, ca) VALUES (1, ?1, ?2)";
 
-const INSERT_EPOCH: &str = "INSERT OR IGNORE INTO controller_epoch VALUES (1, 0)";
+const INSERT_EPOCH: &str = "INSERT OR IGNORE INTO controller_epoch (id, generation) VALUES (1, 0)";
 
 const INSERT_FIRST_CONTROLLER_NODE: &str = "INSERT INTO nodes (id, role) VALUES (?1, 'controller')";
 
@@ -34,11 +40,11 @@ const INSERT_FIRST_CONTROLLER: &str =
 const UPDATE_CONTROLLER_API: &str = "UPDATE controllers SET api = ?2 WHERE node = ?1";
 
 const IDENTITY_TABLE_EXISTS: &str =
-    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'identity')";
+    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'cluster_identity')";
 
-const ANY_IDENTITY: &str = "SELECT EXISTS(SELECT 1 FROM identity)";
+const ANY_IDENTITY: &str = "SELECT EXISTS(SELECT 1 FROM cluster_identity)";
 
-const IDENTITY: &str = "SELECT cluster, ca FROM identity WHERE id = 1";
+const IDENTITY: &str = "SELECT cluster, ca FROM cluster_identity WHERE id = 1";
 
 // A controller leaves through its own removal, which keeps the consensus
 // group's membership.
@@ -60,6 +66,7 @@ const CONTROLLER_REVOKED: &str = "SELECT revoked FROM nodes WHERE id = ?1 AND ro
 
 pub struct Registry {
     pub connection: ReplicatedConnection,
+
     pub identity: Arc<Identity>,
 }
 
@@ -84,9 +91,9 @@ pub fn controllers(connection: &Connection) -> Result<Vec<Endpoint>> {
     addresses
         .iter()
         .map(|address| {
-            let address: SocketAddr = address
-                .parse()
-                .map_err(|_| Error::internal("registry holds an invalid controller address"))?;
+            let address: SocketAddr = address.parse().map_err(|error| {
+                Error::corrupt("registry holds an invalid controller address").with_source(error)
+            })?;
             Ok(Endpoint::try_from(address)?)
         })
         .collect()
@@ -174,8 +181,7 @@ impl Registry {
             ));
         }
 
-        tx.commit()?;
-        Ok(())
+        Ok(tx.commit()?)
     }
 
     pub fn initialized(root: &StateRoot) -> Result<bool> {
@@ -192,7 +198,7 @@ impl Registry {
 
     pub fn open(authority: &Authority, identity: impl Into<Arc<Identity>>) -> Result<Self> {
         Self::open_existing(authority, identity)?.ok_or_else(|| {
-            Error::internal("cluster registry is missing; restore accepted enrollment history")
+            Error::corrupt("cluster registry is missing; restore accepted enrollment history")
         })
     }
 
@@ -213,7 +219,7 @@ impl Registry {
         if cluster != identity.info.id
             || ca != ContentDigest::of(identity.info.ca_certificate.as_bytes())
         {
-            return Err(Error::internal(
+            return Err(Error::corrupt(
                 "cluster registry and signing identity do not match",
             ));
         }
@@ -285,11 +291,61 @@ impl Registry {
 // An authenticated worker's call, with the registry and store it may change.
 pub struct Worker<'a> {
     pub root: &'a StateRoot,
+
     pub registry: &'a mut Registry,
+
     pub store: &'a mut ControllerStore,
+
     pub peer: &'a PeerDigest,
+
     pub epoch: NonZeroU64,
+
     pub now: Moment,
+}
+
+impl Worker<'_> {
+    // Runs a call of the worker's `session`, if that still holds, with what the
+    // worker last reported.
+    pub fn execute<T>(
+        self,
+        session: WorkerSession,
+        run: impl FnOnce(&mut ControllerStore, &Report) -> Result<T>,
+    ) -> Result<T> {
+        let Self {
+            registry,
+            store,
+            peer,
+            epoch,
+            now,
+            ..
+        } = self;
+        registry.with_execution(peer, session, epoch, now, |report| run(store, report))
+    }
+
+    // The same for a call that only an edge makes.
+    pub fn execute_edge<T>(
+        self,
+        session: WorkerSession,
+        run: impl FnOnce(&mut ControllerStore, &Report) -> Result<T>,
+    ) -> Result<T> {
+        let controllers = self.registry.controller_nodes()?;
+        self.execute(session, |store, report| {
+            check_edge(&controllers, store, session.node)?;
+            run(store, report)
+        })
+    }
+}
+
+// The workers beside controllers may run an edge, and those an operator allowed.
+pub fn check_edge(
+    controllers: &BTreeSet<NodeId>,
+    store: &ControllerStore,
+    node: NodeId,
+) -> Result<()> {
+    if !controllers.contains(&node) && !store.list_edge_nodes()?.contains(&node) {
+        return Err(Error::denied("the worker may not be an edge"));
+    }
+    Ok(())
 }
 
 // The time a registry check runs at: the wall clock dates certificates and
@@ -297,6 +353,7 @@ pub struct Worker<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct Moment {
     pub wall: UnixMillis,
+
     pub boot_ms: u64,
 }
 

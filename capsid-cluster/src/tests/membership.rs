@@ -22,7 +22,7 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
     let info = service
         .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
         .await?;
-    let grant = service.token(Role::Worker, 900).await?;
+    let grant = service.token(Role::Worker, 900_000).await?;
     let grant_path = root.path().join("grant.json");
     capsid_host::atomic_json(&grant_path, &grant)?;
     let state = StateRoot::new(root.path().join("worker"));
@@ -103,7 +103,7 @@ async fn test_copied_credentials_cannot_replace_another_workers_journal_identity
         .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
         .await?;
     for name in ["first", "second"] {
-        let grant = service.token(Role::Worker, 900).await?;
+        let grant = service.token(Role::Worker, 900_000).await?;
         join(
             &StateRoot::new(root.path().join(name)),
             grant,
@@ -163,7 +163,7 @@ async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -
     let info = service
         .initialize(controller, address, ControlTransport::Tcp)
         .await?;
-    let grant = service.token(Role::Worker, 900).await?;
+    let grant = service.token(Role::Worker, 900_000).await?;
     let grant_path = root.path().join("grant.json");
     capsid_host::atomic_json(&grant_path, &grant)?;
     let state = StateRoot::new(root.path().join("worker"));
@@ -229,7 +229,7 @@ async fn test_invalid_cluster_trust_rejects_before_creating_enrollment_state() -
         if missing_peer {
             info.control_transport = ControlTransport::Libp2p;
         } else {
-            info.version = versions::STATE_RECORD + 1;
+            info.schema_version = versions::STATE_RECORD + 1;
         }
         let grant = Grant {
             cluster: info,

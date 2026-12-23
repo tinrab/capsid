@@ -1,9 +1,12 @@
+use capsid_core::{named_enum, units::MIB};
+use capsid_protocol::workspace::validate_target;
 pub use capsid_protocol::workspace::{Access, Quota};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, Instance, InstanceId, Name, ObservedState, ProjectId, RequestId, StartupStage,
-    VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    Validate, VolumeId, WorkloadId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    error::Result,
 };
 
 pub fn client_ready(instance: &Instance) -> bool {
@@ -23,7 +26,7 @@ pub const MAX_NEW_REQUESTS: u64 = 4096;
 
 pub const MAX_REQUESTS: u64 = 3 * MAX_NEW_REQUESTS;
 
-pub const METADATA_BYTES: u64 = 4 * 1024 * 1024;
+pub const METADATA_BYTES: u64 = 4 * MIB;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -36,6 +39,12 @@ pub struct CreateRequest {
     pub storage: String,
 
     pub quota: Quota,
+}
+
+impl Validate for CreateRequest {
+    fn validate(&self) -> Result<()> {
+        Ok(self.quota.validate()?)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,13 +62,19 @@ pub struct AttachRequest {
     pub access: Access,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum DetachMode {
-    Graceful,
+impl Validate for AttachRequest {
+    fn validate(&self) -> Result<()> {
+        Ok(validate_target(&self.target)?)
+    }
+}
 
-    Revoke,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum DetachMode {
+        Graceful = "graceful",
+        Revoke = "revoke",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,9 +94,30 @@ pub enum State {
 
     Ready,
 
-    Deleting { request: RequestId },
+    Deleting { request_id: RequestId },
 
-    Removed { request: RequestId },
+    Removed { request_id: RequestId },
+}
+
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum StateKind {
+        Creating = "creating",
+        Ready = "ready",
+        Deleting = "deleting",
+        Removed = "removed",
+    }
+}
+
+impl State {
+    pub fn kind(&self) -> StateKind {
+        match self {
+            Self::Creating => StateKind::Creating,
+            Self::Ready => StateKind::Ready,
+            Self::Deleting { .. } => StateKind::Deleting,
+            Self::Removed { .. } => StateKind::Removed,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,7 +152,7 @@ pub enum Intent {
     Attached,
 
     Detached {
-        request: RequestId,
+        request_id: RequestId,
 
         mode: DetachMode,
     },
@@ -137,21 +173,42 @@ pub enum Grant {
     Revoked,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum MountState {
-    Pending,
+impl Grant {
+    // The storage execution that has the grant or may have it.
+    pub fn storage_attempt(self) -> Option<AttemptId> {
+        match self {
+            Self::Granting { storage_attempt }
+            | Self::Active { storage_attempt }
+            | Self::Revoking { storage_attempt } => Some(storage_attempt),
+            Self::Reserved | Self::Revoked => None,
+        }
+    }
 
-    Mounting,
+    // What the grant becomes when it has to end: the storage confirms the end
+    // of one it may have.
+    #[must_use]
+    pub fn revoke(self) -> Self {
+        match self {
+            Self::Granting { storage_attempt } | Self::Active { storage_attempt } => {
+                Self::Revoking { storage_attempt }
+            }
+            Self::Reserved => Self::Revoked,
+            Self::Revoking { .. } | Self::Revoked => self,
+        }
+    }
+}
 
-    Mounted,
-
-    Busy,
-
-    Detached,
-
-    Failed,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum MountState {
+        Pending = "pending",
+        Mounting = "mounting",
+        Mounted = "mounted",
+        Busy = "busy",
+        Detached = "detached",
+        Failed = "failed",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +261,7 @@ impl Attachment {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Inspection {
     pub runs: Vec<RequestId>,
 

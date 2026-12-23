@@ -15,25 +15,16 @@ is recorded as activity, and a revoked grant stops the next channel.
 
 import filecmp
 import os
-import shutil
-import socket
 import subprocess
 import urllib.request
 
 from acceptance_arguments import suite_parser
-from acceptance_http import unused_port
-from acceptance_suite import Blocked, suite
-from cli_session import EXIT_CODES, CliSession
-
-
-def keygen(*argv):
-    return subprocess.run(
-        ["ssh-keygen", *map(str, argv)],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=True,
-    )
+from acceptance_http import listening, unused_port
+from acceptance_process import stop
+from acceptance_suite import suite
+from certificate_fixture import ssh_key, ssh_keygen
+from cli_session import EXIT_CODES, CliSession, seal_key
+from host_prerequisites import prerequisites, tools
 
 
 class Client:
@@ -93,43 +84,28 @@ class Client:
         )
 
 
-def listening(port):
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1):
-            return True
-    except OSError:
-        return False
-
-
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
-    with suite(args, "capsid-ssh-") as report:
-        if shutil.which("ssh") is None or shutil.which("ssh-keygen") is None:
-            raise Blocked("OpenSSH's ssh and ssh-keygen are not on PATH")
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
 
+    def missing():
+        return tools("ssh", "sftp", "scp", "ssh-keygen") or prerequisites()
+
+    with suite(args, requires=missing) as report:
         root = report.root
-        state = root / "s"
-        state.mkdir(mode=0o700)
         port = unused_port()
+        gateway = f"127.0.0.1:{port}"
         # The leader makes the gateway's host key once the keyring is open.
-        seal = root / "seal.key"
-        subprocess.run(
-            [args.capsid, "keyring", "keygen", "--output", seal],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+        seal = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
-            args.capsid.resolve(),
-            state,
+            args.capsid,
+            report.state(),
             report.directory,
-            args.assets.resolve(),
-            daemon_args=("--seal-file", seal, "--ssh-listen", f"127.0.0.1:{port}"),
+            args.assets,
+            daemon_args=("--seal-file", seal, "--ssh-listen", gateway),
         )
         report.defer(session.stop_daemon)
         session.start()
-        session.command("image", "import", args.layout, "--name", "base", timeout=300)
+        session.import_image(args.layout, "base")
         session.command(
             *("run", "-d", "--name", "box", "--memory-mib", "128"),
             *("--writable-mib", "64", "--user", "0:0", "--entrypoint", "/bin/sh"),
@@ -138,13 +114,12 @@ def main():
             "-c",
             "mkdir -p /srv && echo forwarded > /srv/index.html"
             " && /bin/busybox httpd -p 8080 -h /srv && exec sleep 3600",
-            timeout=300,
         )
         session.wait(
-            lambda: session.json("inspect", "box")["observed"]["kind"] == "running",
+            lambda: session.inspect("box")["observed"]["kind"] == "running",
             120,
         )
-        session.wait(lambda: listening(port), 60)
+        session.wait(lambda: listening(gateway), 60)
 
         session.command(
             "ca", "create", "ops", "--kind", "ssh",
@@ -153,17 +128,12 @@ def main():
         keys = root / "keys"
         keys.mkdir(mode=0o700)
         user = keys / "alice"
-        keygen("-q", "-t", "ed25519", "-N", "", "-C", "alice@laptop", "-f", user)
+        public = ssh_key(user, "alice@laptop")
         (keys / "alice-cert.pub").write_text(
             session.command(
-                "ca",
-                "sign",
-                "ops",
-                "--public-key",
-                f"{user}.pub",
-                "--principal",
-                "alice",
-            )  # fmt: skip
+                *("ca", "sign", "ops", "--public-key", public),
+                *("--principal", "alice"),
+            )
         )
         known_hosts = keys / "known_hosts"
         known_hosts.write_text(
@@ -183,7 +153,7 @@ def main():
             " may instance.exec on instance box\n"
         ), denied.stderr
         report.check(
-            "a_principal_without_a_grant_is_told_why_and_exits_with_its_category"
+            "a principal without a grant is told why, and ssh exits with the category's code"
         )
 
         session.command(
@@ -195,7 +165,7 @@ def main():
         assert ran.stderr == "err\n", ran.stderr
         piped = ssh.run("box", "cat; echo done", input="piped input\n")
         assert (piped.returncode, piped.stdout) == (0, "piped input\ndone\n"), piped
-        report.check("a_command_runs_with_its_output_input_and_exit_status")
+        report.check("a command runs with its input, its output, and its exit code")
 
         terminal = ssh.run("box", "/bin/busybox tty; exit 4", tty=True, input="")
         assert terminal.returncode == 4, terminal
@@ -203,21 +173,22 @@ def main():
         shell = ssh.run("box", tty=True, input="echo shell-$((6 * 7))\nexit 5\n")
         assert shell.returncode == 5, shell
         assert "shell-42" in shell.stdout, shell.stdout
-        report.check("a_shell_and_a_command_run_on_a_terminal")
+        report.check("a shell and a command run on a terminal")
 
         plain = keys / "plain"
-        keygen("-q", "-t", "ed25519", "-N", "", "-f", plain)
+        ssh_key(plain)
         refused = ssh.run("box", "true", key=plain)
         assert refused.returncode == 255, refused
         assert "Permission denied" in refused.stderr, refused.stderr
         other = keys / "other-ca"
-        keygen("-q", "-t", "ed25519", "-N", "", "-f", other)
+        ssh_key(other)
         stranger = keys / "stranger"
-        keygen("-q", "-t", "ed25519", "-N", "", "-f", stranger)
-        keygen("-q", "-s", other, "-I", "stranger", "-n", "alice", f"{stranger}.pub")
+        ssh_keygen(
+            "-q", "-s", other, "-I", "stranger", "-n", "alice", ssh_key(stranger)
+        )
         refused = ssh.run("box", "true", key=stranger)
         assert refused.returncode == 255, refused
-        report.check("a_plain_key_and_another_authoritys_certificate_are_refused")
+        report.check("a plain key and another authority's certificate are refused")
 
         files = root / "files"
         files.mkdir()
@@ -244,7 +215,9 @@ def main():
         assert (files / "down.txt").read_text() == "uploaded\n"
         gone = ssh.run("box", "test -e /work; echo $?")
         assert gone.stdout == "1\n", gone
-        report.check("sftp_makes_puts_renames_chmods_lists_gets_and_removes")
+        report.check(
+            "SFTP makes, puts, renames, lists, gets, and removes files, and sets their modes"
+        )
 
         big = files / "big.bin"
         big.write_bytes(os.urandom(3 * 1024 * 1024 + 17))
@@ -268,18 +241,19 @@ def main():
         assert ssh.copy("-p", kept, "box@127.0.0.1:/kept.txt").returncode == 0
         stat = session.json("fs", "stat", "box", "/kept.txt")
         assert stat["mode"] & 0o7777 == 0o640, stat
-        assert stat["modified_ms"] == 1_700_000_000_000, stat
-        report.check("scp_copies_files_and_trees_both_ways_and_keeps_mode_and_time")
+        assert stat["modified_at"] == 1_700_000_000_000, stat
+        report.check(
+            "scp copies files and trees both ways and keeps their modes and times"
+        )
 
         local = unused_port()
         tunnel = ssh.forward("box", local, 8080)
         try:
-            session.wait(lambda: listening(local), 30)
+            session.wait(lambda: listening(f"127.0.0.1:{local}"), 30)
             with urllib.request.urlopen(f"http://127.0.0.1:{local}/", timeout=30) as r:
                 assert r.read() == b"forwarded\n"
         finally:
-            tunnel.terminate()
-            tunnel.wait(timeout=10)
+            stop(tunnel, 10)
         # Nothing listens on 9090, and 7377 is the guest API's.
         for refused in ("192.0.2.1:8080", "localhost:9090", "localhost:7377"):
             stdio = subprocess.run(
@@ -289,7 +263,7 @@ def main():
             )
             assert stdio.returncode == 255, (refused, stdio)
         report.check(
-            "ssh_forwards_to_an_undeclared_loopback_port_but_not_to_the_guest_api"
+            "SSH forwards to an undeclared loopback port but not to the guest API"
         )
 
         def connects():
@@ -305,31 +279,26 @@ def main():
         assert entry["principal"]["kind"] == "ssh", entry
         assert entry["principal"]["principal"] == "alice", entry
         assert entry["peer"].startswith("127.0.0.1:"), entry
-        report.check("each_sign_in_is_recorded_as_activity_with_the_principal_and_peer")
+        report.check("each sign-in is recorded as activity with its principal and peer")
 
         session.command(
-            "access",
-            "revoke",
-            "member",
-            "--on",
-            "instance/box",
-            "--from",
-            "ssh/ops/alice",
+            *("access", "revoke", "member"),
+            *("--on", "instance/box", "--from", "ssh/ops/alice"),
         )
         revoked = ssh.run("box", "true")
         assert revoked.returncode == EXIT_CODES["permission_denied"], revoked
         session.command(
             "access", "grant", "member", "--on", "instance/box", "--to", "ssh/ops/alice"
         )
-        report.check("a_revoked_grant_stops_the_next_channel")
+        report.check("a revoked grant stops the next channel")
 
         missing = ssh.run("nowhere", "true")
         assert missing.returncode == EXIT_CODES["not_found"], missing
-        session.command("stop", "box", timeout=120)
+        session.command("stop", "box")
         stopped = ssh.run("box", "true")
         assert stopped.returncode == EXIT_CODES["conflict"], stopped
         assert stopped.stderr.startswith("capsid: "), stopped.stderr
-        report.check("a_missing_or_stopped_sandbox_fails_with_its_category")
+        report.check("a missing or stopped sandbox fails with its category")
         report.succeed()
 
 

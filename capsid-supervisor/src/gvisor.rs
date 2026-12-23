@@ -14,15 +14,15 @@ use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_image::Owners;
 use capsid_model::{AttemptId, RuntimeMode};
-use capsid_network::NetworkLease;
+use capsid_network::{NetworkLease, command::THREAD_NAMESPACE};
 use capsid_runtime::{
-    DiskSource, Gvisor, LaunchSpec, Launcher, RuntimeConfig,
+    DiskSource, LaunchSpec, Launcher,
     gvisor::{self, Sandbox, Writable},
     host,
 };
-use capsid_task::{Invocation, Task};
+use capsid_task::{AttemptTask, Invocation};
 
-use crate::{host::read_config, outputs};
+use crate::{outputs, unpacking::unpack_image};
 
 const NAMESPACE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -49,7 +49,7 @@ pub(crate) fn prepare(
         files::private_directory(&directory)?;
     }
 
-    Ok(gvisor::prepare(state, launch, settings(config)?)?)
+    Ok(gvisor::prepare(state, launch, config.runtime.gvisor()?)?)
 }
 
 // Every instance of an image on this worker shares one unpacked copy. The
@@ -62,33 +62,17 @@ fn ensure_image(state: &StateRoot, config: &SupervisorConfig) -> Result<()> {
         return Ok(());
     }
 
-    let staging = gvisor::image_staging(state, &config.spec.image);
-    host::remove_root(&staging)?;
-    files::private_directory(&staging)?;
-    let output = Invocation::new(
+    unpack_image(
         state,
-        Task::GvisorUnpack {
-            attempt: config.attempt,
-        },
+        AttemptTask::GvisorUnpack,
+        config.attempt,
+        &gvisor::image_staging(state, &config.spec.image),
+        &root,
     )
-    .reexec()
-    .stdin(Stdio::null())
-    .output()?;
-    if !output.status.success() {
-        host::remove_root(&staging)?;
-        return Err(Error::invalid(format!(
-            "unpacking the image for gvisor failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-
-    fs::rename(host::unpacked(&staging), &root)?;
-    host::remove_root(&staging)?;
-    Ok(())
 }
 
 pub(crate) fn command(state: &StateRoot, attempt: AttemptId) -> Command {
-    let mut command = Invocation::new(state, Task::GvisorLaunch { attempt }).reexec();
+    let mut command = Invocation::of_attempt(state, AttemptTask::GvisorLaunch, attempt).reexec();
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -104,7 +88,7 @@ pub(crate) fn start(
     network: Option<&mut NetworkLease>,
 ) -> Result<Launcher> {
     if let Some(network) = network {
-        let own = namespace(Path::new("/proc/thread-self/ns/net"))?;
+        let own = namespace(Path::new(THREAD_NAMESPACE))?;
         let theirs = format!("/proc/{}/ns/net", launcher.id());
         poll_until(NAMESPACE_TIMEOUT, NAMESPACE_POLL_INTERVAL, || {
             if launcher.exited()? {
@@ -127,7 +111,7 @@ fn namespace(path: &Path) -> io::Result<u64> {
 }
 
 pub fn run_unpack(state: &StateRoot, attempt: AttemptId) -> Result<()> {
-    let config = read_config(state, attempt)?;
+    let config = SupervisorConfig::load(state, attempt)?;
     let image = image::container_image(state, &config.spec.image)?;
     let owners = match config.mode {
         RuntimeMode::Jailed => Owners::Kept,
@@ -142,10 +126,10 @@ pub fn run_unpack(state: &StateRoot, attempt: AttemptId) -> Result<()> {
 }
 
 pub fn run_launch(state: &StateRoot, attempt: AttemptId) -> Result<()> {
-    let config = read_config(state, attempt)?;
-    let sandbox = Sandbox::of(state, &config.launch(), settings(&config)?);
-    let init = Invocation::new(state, Task::GvisorInit { attempt }).reexec();
-    let saver = || Invocation::new(state, Task::GvisorSave { attempt }).reexec();
+    let config = SupervisorConfig::load(state, attempt)?;
+    let sandbox = Sandbox::of(state, &config.launch(), config.runtime.gvisor()?);
+    let init = Invocation::of_attempt(state, AttemptTask::GvisorInit, attempt).reexec();
+    let saver = || Invocation::of_attempt(state, AttemptTask::GvisorSave, attempt).reexec();
     let status = gvisor::launch(&sandbox, init, saver, io::stdin(), || {
         keep_datasets(state, &config, &sandbox);
     })?;
@@ -181,20 +165,19 @@ fn keep_datasets(state: &StateRoot, config: &SupervisorConfig, sandbox: &Sandbox
 }
 
 pub fn run_init(state: &StateRoot, attempt: AttemptId) -> Result<()> {
-    let config = read_config(state, attempt)?;
-    match gvisor::init(&Sandbox::of(state, &config.launch(), settings(&config)?))? {}
+    let config = SupervisorConfig::load(state, attempt)?;
+    match gvisor::init(&Sandbox::of(
+        state,
+        &config.launch(),
+        config.runtime.gvisor()?,
+    ))? {}
 }
 
 pub fn run_save(state: &StateRoot, attempt: AttemptId) -> Result<()> {
-    let config = read_config(state, attempt)?;
-    match gvisor::save(&Sandbox::of(state, &config.launch(), settings(&config)?))? {}
-}
-
-pub(crate) fn settings(config: &SupervisorConfig) -> Result<&Gvisor> {
-    match &config.runtime {
-        RuntimeConfig::Gvisor(gvisor) => Ok(gvisor),
-        RuntimeConfig::Firecracker(_) | RuntimeConfig::Docker(_) | RuntimeConfig::Host(_) => Err(
-            Error::internal("the attempt does not run in the gvisor runtime"),
-        ),
-    }
+    let config = SupervisorConfig::load(state, attempt)?;
+    match gvisor::save(&Sandbox::of(
+        state,
+        &config.launch(),
+        config.runtime.gvisor()?,
+    ))? {}
 }

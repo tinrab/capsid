@@ -2,10 +2,11 @@ mod catalogue;
 mod claims;
 mod members;
 
-use capsid_database::{Resource, Result, StoreError, records};
+use capsid_database::{Resource, Result, records, target::Target};
 use capsid_model::{
     PoolId, ProjectId, RequestId,
-    pool::{self, Pool, State},
+    event::{Detail, Kind as EventKind},
+    pool::{self, Change, Pool, State},
     time::UnixMillis,
 };
 use rusqlite::{Connection, params};
@@ -13,54 +14,84 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controller::events,
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
-    scope::{Scope, in_scope},
+    scope::Scope,
 };
 
 pub use self::claims::PoolAccess;
 pub(crate) use self::{
-    claims::{access, arm, delivered_secrets, observe_lease, owning_member},
-    members::{by_worker, launch_source, pool as member_pool, retire, waiting},
+    claims::{access, arm, delivered_secrets, get_owning_member, observe_lease},
+    members::{count_by_worker, get_member_pool, get_waiting_member, launch_source, retire},
 };
 
 const UPDATE_POOL: &str = "UPDATE sandbox_pools SET name = ?2, record = ?3 WHERE id = ?1";
 
-const CLAIMS: &str = "
+const COUNT_PROJECT_CLAIMS: &str = "
     SELECT COUNT(*) FROM pool_claims c JOIN sandbox_pools p ON p.id = c.pool
     WHERE p.project = ?1";
 
 const CLAIM_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM pool_claims WHERE request = ?1)";
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Receipt {
-    pool: PoolId,
-    input: String,
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Receipt {
+    Deploy {
+        pool: PoolId,
+
+        spec: Box<pool::Spec>,
+
+        recreate: bool,
+    },
+
+    Change {
+        pool: PoolId,
+
+        target: String,
+
+        change: Change,
+    },
 }
 
-impl Named for Pool {
-    type Id = PoolId;
+named::named!(Pool {
+    id: PoolId,
+    resource: Pool,
+    table: "sandbox_pools"
+});
 
-    const RESOURCE: Resource = Resource::Pool;
+impl events::Evented for Pool {
+    const KIND: EventKind = EventKind::Pool;
 
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM sandbox_pools
-        WHERE id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
+    fn project(&self) -> ProjectId {
+        self.project
+    }
 
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM sandbox_pools
-        WHERE name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
+    fn object(&self) -> String {
+        self.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.spec.name.to_string())
+    }
+
+    fn state(&self) -> String {
+        self.state.to_string()
+    }
+
+    fn details(before: Option<&Self>, after: &Self) -> Vec<Detail> {
+        let mut details = Vec::new();
+        if before.is_none_or(|before| before.revision != after.revision) {
+            details.push(Detail::Deployed {
+                revision: after.revision,
+            });
+        }
+
+        details.extend(events::new_reason(
+            before.and_then(|before| before.blocked.as_ref()),
+            after.blocked.as_ref(),
+        ));
+        details
+    }
 }
 
 const HAS_WAITING_CLAIMS: &str = "
@@ -81,7 +112,7 @@ fn find(connection: &Connection, id: PoolId) -> Result<Pool> {
     named::find_id::<Pool>(connection, &id)
 }
 
-fn update_pool(connection: &Connection, record: &Pool) -> Result<()> {
+fn update_pool(connection: &Connection, record: &Pool, now: UnixMillis) -> Result<()> {
     let before: Pool = named::find_id(connection, &record.id)?;
     records::update(
         connection,
@@ -94,45 +125,68 @@ fn update_pool(connection: &Connection, record: &Pool) -> Result<()> {
         Resource::Pool,
         record.id,
     )?;
-    events::record(connection, Some(&before), record, UnixMillis::now())
+    events::record(connection, Some(&before), record, now)
 }
 
 // A project's pool receipts and the claims on its pools share one request
 // budget.
-fn budget(connection: &Connection, project: ProjectId) -> Result<()> {
-    let claims = records::count(connection, CLAIMS, [project])?;
+fn check_budget(connection: &Connection, project: ProjectId, now: UnixMillis) -> Result<()> {
+    let claims = records::count(connection, COUNT_PROJECT_CLAIMS, [project])?;
     receipts::ensure_capacity(
         connection,
         RequestKind::Pool,
         Scope::Project(project),
         claims,
         u64::from(pool::MAX_REQUESTS),
+        now,
     )
 }
 
-fn previous(
+fn replay(
     connection: &Connection,
     scope: Scope,
     request: RequestId,
-    input: &str,
+    select: impl FnOnce(Receipt) -> Option<PoolId>,
 ) -> Result<Option<Pool>> {
-    let replayed = receipts::replay(
-        connection,
-        scope,
-        RequestKind::Pool,
-        request,
-        |old: Receipt| (old.input == input).then_some(old.pool),
-    )?;
-    if let Some(pool) = replayed {
+    if let Some(pool) = receipts::replay(connection, scope, RequestKind::Pool, request, select)? {
         return find(connection, pool).map(Some);
     }
 
     if records::exists(connection, CLAIM_EXISTS, [request])? {
-        return Err(StoreError::conflict(
-            "request ID already belongs to a pool claim",
-        ));
+        return Err(RequestKind::Pool.reused());
     }
     Ok(None)
+}
+
+fn replay_deploy(
+    connection: &Connection,
+    scope: Scope,
+    request: &pool::DeployRequest,
+) -> Result<Option<Pool>> {
+    replay(connection, scope, request.request_id, |old| match old {
+        Receipt::Deploy {
+            pool,
+            spec,
+            recreate,
+        } => (*spec == request.spec && recreate == request.recreate).then_some(pool),
+        Receipt::Change { .. } => None,
+    })
+}
+
+fn replay_change(
+    connection: &Connection,
+    scope: Scope,
+    target: &Target<PoolId>,
+    request: &pool::ChangeRequest,
+) -> Result<Option<Pool>> {
+    replay(connection, scope, request.request_id, |old| match old {
+        Receipt::Change {
+            pool,
+            target: original,
+            change,
+        } => (target.matches(&pool, &original) && change == request.change).then_some(pool),
+        Receipt::Deploy { .. } => None,
+    })
 }
 
 #[cfg(test)]

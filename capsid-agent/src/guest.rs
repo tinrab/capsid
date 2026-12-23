@@ -1,4 +1,5 @@
 use std::{
+    ffi::CString,
     fs,
     io::{self, Read, Write},
     net::{Shutdown, TcpListener, TcpStream},
@@ -6,23 +7,21 @@ use std::{
         fs::PermissionsExt,
         net::{UnixListener, UnixStream},
     },
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Arc,
     thread,
 };
 
 use capsid_core::{ErrorReport, diagnostic, thread::JoinExt as _};
-use capsid_guest::{Error, Result, transport::Transport};
+use capsid_guest::{Acceptor, Error, Result, transport::Transport};
 use capsid_protocol::{
-    boot::Platform,
+    boot::{Platform, RUN_OPTIONS},
     guest::{LOOPBACK, MAX_CONNECTIONS, SOCKET},
     ports,
 };
-use nix::mount::{MsFlags, mount};
+use rustix::mount::{MountFlags, mount};
 
 use crate::{
+    connections::{Connections, Entered},
     local_api::{self, Head},
     platform,
     storage::{self, Gateway, Storage},
@@ -48,13 +47,13 @@ pub(crate) fn start(transport: &Transport, wakefulness: &Arc<Wakefulness>) -> Re
     // Keep the socket off persistent application storage. A container runtime
     // mounts this tmpfs itself.
     if platform::current() == Platform::Vm {
+        let options = CString::new(RUN_OPTIONS).map_err(io::Error::from)?;
         mount(
-            Some("tmpfs"),
+            "tmpfs",
             directory,
-            Some("tmpfs"),
-            MsFlags::MS_NODEV | MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
-            // Sockets, identity files, and up to 16 secret files of 64 KiB.
-            Some("mode=0755,size=2m"),
+            "tmpfs",
+            MountFlags::NODEV | MountFlags::NOSUID | MountFlags::NOEXEC,
+            options.as_c_str(),
         )?;
     }
 
@@ -64,49 +63,62 @@ pub(crate) fn start(transport: &Transport, wakefulness: &Arc<Wakefulness>) -> Re
     );
     let unix = UnixListener::bind(&socket)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o666))?;
-    let active = Arc::new(AtomicUsize::new(0));
-    let shared = Arc::clone(&active);
+    let connections = Connections::default();
+    let shared = connections.clone();
     let answerers = Answerers {
         storage: Arc::clone(&storage),
         wakefulness: Arc::clone(wakefulness),
     };
     let host = transport.clone();
     let served = answerers.clone();
-    thread::spawn(move || serve(unix.incoming(), &shared, &host, &served));
+    thread::Builder::new()
+        .name("guest-api-unix".into())
+        .spawn(move || serve(unix.incoming(), &shared, &host, &served))?;
     // On the host the loopback address is the host's own, which every other
     // instance and process shares, so the API stays on the socket.
     if platform::current() != Platform::Host {
         let tcp = TcpListener::bind(LOOPBACK)?;
         let host = transport.clone();
-        thread::spawn(move || serve(tcp.incoming(), &active, &host, &answerers));
+        thread::Builder::new()
+            .name("guest-api-tcp".into())
+            .spawn(move || serve(tcp.incoming(), &connections, &host, &answerers))?;
     }
     Ok(storage)
 }
 
 fn serve<S: Local>(
     incoming: impl Iterator<Item = io::Result<S>>,
-    active: &Arc<AtomicUsize>,
+    connections: &Connections,
     transport: &Transport,
     answerers: &Answerers,
 ) {
+    let mut acceptor = Acceptor::new("guest API");
     for local in incoming {
-        let Ok(local) = local else { continue };
-        if active.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
-            active.fetch_sub(1, Ordering::AcqRel);
-            continue;
-        }
+        let answered = local.and_then(|local| {
+            connections
+                .enter_within(MAX_CONNECTIONS)
+                .map(|entered| spawn_answer(local, entered, transport.clone(), answerers.clone()))
+                .transpose()
+        });
+        acceptor.admit(answered);
+    }
+}
 
-        let active = Arc::clone(active);
-        let transport = transport.clone();
-        let answerers = answerers.clone();
-        thread::spawn(move || {
+fn spawn_answer<S: Local>(
+    local: S,
+    entered: Entered,
+    transport: Transport,
+    answerers: Answerers,
+) -> io::Result<()> {
+    thread::Builder::new()
+        .name("guest-api-call".into())
+        .spawn(move || {
+            let _entered = entered;
             if let Err(error) = answer(local, &transport, &answerers) {
                 diagnostic::warning!("local socket: {}", error.report());
             }
-
-            active.fetch_sub(1, Ordering::AcqRel);
-        });
-    }
+        })?;
+    Ok(())
 }
 
 // Answers a request to the storage or the lifecycle here, and passes any
@@ -160,15 +172,17 @@ fn splice<S: Local>(local: S, head: &Head, transport: &Transport) -> Result<()> 
     let mut upload_from = Local::try_clone(&local)?;
     let mut upload_to = host.try_clone()?;
     let hangup = head.hangup();
-    let upload = thread::spawn(move || {
-        let result = copy(&mut upload_from, &mut upload_to);
-        // The host takes the end of a request for a client that left, and one
-        // that only has no more to send still waits for its answer.
-        if hangup {
-            let _ = upload_to.shutdown(Shutdown::Both);
-        }
-        result
-    });
+    let upload = thread::Builder::new()
+        .name("guest-api-upload".into())
+        .spawn(move || {
+            let result = copy(&mut upload_from, &mut upload_to);
+            // The host takes the end of a request for a client that left, and
+            // one that only has no more to send still waits for its answer.
+            if hangup {
+                let _ = upload_to.shutdown(Shutdown::Both);
+            }
+            result
+        })?;
     let mut download_from = host;
     let mut download_to = local;
     let result = copy(&mut download_from, &mut download_to);

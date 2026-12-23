@@ -64,11 +64,15 @@ pub(crate) extern "C" fn near_heap_limit(
     current.saturating_mul(2)
 }
 
-extern "C" fn check_cpu(_isolate: v8::UnsafeRawIsolatePtr, _data: *mut c_void) {
-    if DEADLINE
+// Whether the turn that runs on this thread has used up its CPU time.
+pub(crate) fn is_cpu_spent() -> bool {
+    DEADLINE
         .get()
         .is_some_and(|deadline| thread_cpu() >= deadline)
-    {
+}
+
+extern "C" fn check_cpu(_isolate: v8::UnsafeRawIsolatePtr, _data: *mut c_void) {
+    if is_cpu_spent() {
         terminate(Breach::Cpu);
     }
 }

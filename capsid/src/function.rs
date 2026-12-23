@@ -7,13 +7,10 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::{
-    len_u64, millis,
-    units::{HOUR_MS, SECOND_MS},
-};
+use capsid_core::{len_u64, millis, units::HOUR_MS};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    AttemptId, CallId, FunctionId, Name, RequestId, Selector,
+    AttemptId, CallId, FunctionId, Selector,
     api::route,
     function::{
         Answer, AnswersRequest, Call, CallState, CancelRequest, DeployRequest, Format, Function,
@@ -22,24 +19,24 @@ use capsid_model::{
         SubmitRequest, Submitted, Summary,
     },
 };
-use capsid_protocol::GuestResult;
 use clap::Subcommand;
 use serde_json::{Map, Value, json};
 use tokio::time::sleep;
 
 use crate::{
     call_output::CallOutput,
-    cli::{PlacementArgs, TargetArgs, parse},
+    cli::{PlacementArgs, RequestArgs, TargetArgs, parse},
     conversion::to_usize,
     definition::read_definition,
-    instance,
-    output::{self, Output, Table},
+    instance::{
+        create, exec,
+        logs::{Log, Page},
+        shell,
+    },
+    output::{self, Output, Table, or_dash},
 };
 
-const COPY_WAIT_MS: u64 = 2 * SECOND_MS;
-
-// The main process of a sandbox that only a shell uses.
-const IDLE_SCRIPT: &str = "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done";
+const COPY_GRACE: Duration = Duration::from_secs(2);
 
 // Ends the sandbox of a shell whose client went away.
 const MAX_SHELL_MS: u64 = 8 * HOUR_MS;
@@ -63,8 +60,10 @@ pub(crate) enum Command {
         placement: PlacementArgs,
     },
 
+    #[command(about = "List the functions")]
     Ls,
 
+    #[command(about = "Show a function")]
     Inspect(TargetArgs),
 
     #[command(about = "Change how many sandboxes a function has, until its next deploy")]
@@ -82,8 +81,11 @@ pub(crate) enum Command {
     Rollback {
         target: Selector,
 
-        #[arg(long)]
+        #[arg(long, help = "The revision to deploy again")]
         revision: Option<u32>,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
     #[command(about = "Call a function with JSON arguments and print what it returns")]
@@ -109,12 +111,15 @@ pub(crate) enum Command {
         #[arg(
             long = "parameter",
             value_name = "NAME=VALUE",
-            value_parser = parse::label,
             help = "A value that the sandbox is set up with; each set of values has its own"
         )]
-        parameters: Vec<(String, String)>,
+        parameters: Vec<String>,
 
-        #[arg(long, help = "Print the call's ID instead of waiting for its result")]
+        #[arg(
+            short = 'd',
+            long,
+            help = "Print the call's ID instead of waiting for its result"
+        )]
         detach: bool,
 
         #[arg(
@@ -126,9 +131,7 @@ pub(crate) enum Command {
     },
 
     #[command(about = "Wait for a call and print what it returns")]
-    Result {
-        call: CallId,
-    },
+    Result { call: CallId },
 
     #[command(about = "Print what a call wrote")]
     Logs {
@@ -143,9 +146,7 @@ pub(crate) enum Command {
     },
 
     #[command(about = "Stop a call")]
-    Cancel {
-        call: CallId,
-    },
+    Cancel { call: CallId },
 
     #[command(about = "Send a call a message, which its wait of the same name receives")]
     Send {
@@ -187,9 +188,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 lease_ms: lease.map(millis),
             };
             let function: Function = client.post(route::FUNCTIONS, &request).await?;
-            output.show(&function, |out| {
-                writeln!(out, "{} revision {}", function.name, function.revision)
-            })?;
+            output.line(
+                &function,
+                format_args!("{} revision {}", function.name, function.revision),
+            )?;
         }
         Command::Ls => list(client, output).await?,
         Command::Inspect(args) => {
@@ -207,20 +209,29 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             };
             let path = route::function_scale(&target);
             let function: Function = client.post(&path, &request).await?;
-            output.show(&function, |out| {
-                writeln!(
-                    out,
+            output.line(
+                &function,
+                format_args!(
                     "{}: {} warm, at most {}",
                     function.name, function.warm, function.max_sandboxes
-                )
-            })?;
+                ),
+            )?;
         }
-        Command::Rollback { target, revision } => {
+        Command::Rollback {
+            target,
+            revision,
+            request,
+        } => {
+            let request = RollbackRequest {
+                request_id: request.announce("function rollback", output),
+                revision,
+            };
             let path = route::function_rollback(&target);
-            let function: Function = client.post(&path, &RollbackRequest { revision }).await?;
-            output.show(&function, |out| {
-                writeln!(out, "{} revision {}", function.name, function.revision)
-            })?;
+            let function: Function = client.post(&path, &request).await?;
+            output.line(
+                &function,
+                format_args!("{} revision {}", function.name, function.revision),
+            )?;
         }
         Command::Call {
             target,
@@ -242,7 +253,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 calls: vec![NewCall {
                     id,
                     input,
-                    parameters: Parameters(parameters.into_iter().collect()),
+                    parameters: Parameters(parse::variables("--parameter", parameters)?),
                     stream,
                 }],
                 keep_ms: keep.map(millis),
@@ -256,7 +267,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             }
 
             if detach {
-                output.show(&json!({ "call": id }), |out| writeln!(out, "{id}"))?;
+                output.line(&json!({ "call": id }), id)?;
             } else {
                 return finish(client, submitted.function, id, output).await;
             }
@@ -271,16 +282,15 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let request = CancelRequest {
                 calls: BTreeSet::from([call]),
             };
-            let () = client
-                .post(&route::function_cancel(record.function), &request)
+            client
+                .notify(&route::function_cancel(record.function), &request)
                 .await?;
+            let record: Call = client.get(&route::call(call)).await?;
+            output.line(&record, call)?;
         }
         Command::Send { call, name, value } => {
             let value = match value {
-                Some(text) => serde_json::from_str::<Value>(&text).map_err(|error| {
-                    Error::invalid(format!("{text} is not JSON; quote text as '\"{text}\"'"))
-                        .with_source(error)
-                })?,
+                Some(text) => parse::json(&text)?,
                 None => Value::Null,
             };
             let record: Call = client.get(&route::call(call)).await?;
@@ -293,16 +303,17 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     parts: Vec::new(),
                 },
             };
-            let () = client
-                .post(&route::function_messages(record.function), &request)
+            client
+                .notify(&route::function_messages(record.function), &request)
                 .await?;
+            output.line(&json!({ "call": call, "sent": true }), call)?;
         }
         Command::Shell { target, argv } => return shell(client, &target, argv, output).await,
         Command::Rm(args) => {
             let function: Function = client
                 .post_empty(&route::function_remove(&args.target))
                 .await?;
-            output.show(&function, |out| writeln!(out, "{}", function.name))?;
+            output.line(&function, &function.name)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -315,29 +326,16 @@ async fn shell(
     output: Output,
 ) -> Result<ExitCode> {
     let inspection: Inspection = client.get(&route::function(target)).await?;
-    let mut run = inspection.revision.spec.run();
-    let request = RequestId::new();
-    run.name = Name::create(format!("shell-{request}"))?;
-    run.auto_remove = true;
-    run.launch.entrypoint = Some("/bin/sh".to_owned());
-    run.launch.argv = vec!["-c".to_owned(), IDLE_SCRIPT.to_owned()];
-    run.launch.lifetime_ms = Some(MAX_SHELL_MS);
+    let mut launch = inspection.revision.spec.run().launch;
+    shell::idle(&mut launch);
+    launch.lifetime_ms = Some(MAX_SHELL_MS);
     // A shell looks around; what it writes is no version of a dataset.
-    run.launch.datasets.retain(|mount| !mount.writes());
-    let instance = instance::create::start(client, run, output).await?;
-    let outcome = instance::exec::terminal(client, &instance, argv).await;
-    let stopped = instance::change(
-        client,
-        instance.id,
-        instance::Change::Stop,
-        RequestId::new(),
-        None,
-        output,
-    )
-    .await;
-    let outcome = outcome?;
-    stopped?;
-    Ok(outcome)
+    launch.datasets.retain(|mount| !mount.writes());
+    let run = create::throwaway("shell", launch)?;
+    create::with_sandbox(client, run, output, async |sandbox| {
+        exec::terminal(client, sandbox, argv).await
+    })
+    .await
 }
 
 async fn list(client: &Client, output: Output) -> Result<()> {
@@ -358,7 +356,7 @@ async fn list(client: &Client, output: Output) -> Result<()> {
                 counts.queued,
                 counts.running,
                 counts.starting + counts.idle + counts.busy,
-                function.blocked.as_deref().unwrap_or("-")
+                or_dash(function.blocked.as_deref())
             ),
         );
     }
@@ -369,20 +367,14 @@ async fn list(client: &Client, output: Output) -> Result<()> {
 
 // The arguments as the runner of an SDK reads them.
 fn input(arguments: &[String], named: &[String], method: Option<&str>) -> Result<Vec<u8>> {
-    let value = |text: &str| -> Result<Value> {
-        serde_json::from_str(text).map_err(|error| {
-            Error::invalid(format!("{text} is not JSON; quote text as '\"{text}\"'"))
-                .with_source(error)
-        })
-    };
     let args = arguments
         .iter()
-        .map(|argument| value(argument))
+        .map(|argument| parse::json(argument))
         .collect::<Result<Vec<_>>>()?;
     let mut kwargs = Map::new();
     for argument in named {
         let (name, text) = parse::pair(argument, "--arg", "NAME=JSON")?;
-        kwargs.insert(name.to_owned(), value(text)?);
+        kwargs.insert(name.to_owned(), parse::json(text)?);
     }
     Ok(serde_json::to_vec(
         &json!({ "args": args, "kwargs": kwargs, "method": method }),
@@ -564,30 +556,24 @@ async fn print_output(
         ..
     } = place;
     // The host copies the output a moment after the call ended.
-    let wait_ms = output_to.map_or(0, |_| COPY_WAIT_MS);
+    let wait = output_to.map_or(Duration::ZERO, |_| COPY_GRACE);
+    let log = Log {
+        instance,
+        attempt,
+        serial: false,
+    };
     let mut out = output::stdout();
     while output_to.is_none_or(|end| offset < end) {
-        let page: GuestResult = client
-            .get(&format!(
-                "{}?offset={offset}&serial=false&attempt={attempt}&wait_ms={wait_ms}",
-                route::instance_logs(instance)
-            ))
-            .await?;
-        let GuestResult::Logs {
-            next_offset, bytes, ..
-        } = page
-        else {
-            return Err(Error::internal("unexpected log response"));
-        };
+        let Page { next, bytes, .. } = log.read(client, offset, wait).await?;
         if bytes.is_empty() {
             break;
         }
 
         // Another call of the same sandbox wrote what follows.
-        let beyond = output_to.map_or(0, |end| next_offset.saturating_sub(end));
+        let beyond = output_to.map_or(0, |end| next.saturating_sub(end));
         let kept = len_u64(bytes.len()).saturating_sub(beyond);
         shown.write(&bytes[..to_usize(kept, "output length")?], &mut out)?;
-        offset = next_offset;
+        offset = next;
     }
 
     out.flush()?;

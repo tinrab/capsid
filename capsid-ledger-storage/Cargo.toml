@@ -12,12 +12,17 @@ keywords = ["capsid", "log", "replication"]
 categories = ["database"]
 include.workspace = true
 
+[features]
+# Exposes the keys of a worker without a leader to the tests of the crates above.
+testing = []
+
 [dependencies]
 capsid-core.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
 capsid-model.workspace = true
 capsid-protocol.workspace = true
+capsid-quorum.workspace = true
 capsid-segment-log.workspace = true
 serde.workspace = true
 serde_json.workspace = true

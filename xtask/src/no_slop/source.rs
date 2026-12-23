@@ -5,7 +5,9 @@ use ra_ap_rustc_lexer::{self, FrontmatterAllowed, TokenKind};
 #[derive(Debug)]
 pub(crate) struct Comment<'a> {
     pub range: Range<usize>,
+
     pub text: &'a str,
+
     pub ordinary_line: bool,
 }
 

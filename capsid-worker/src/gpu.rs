@@ -6,7 +6,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport as _, diagnostic, sync::lock};
+use capsid_core::{
+    ErrorReport as _,
+    diagnostic::{self, Level, Repeated},
+    sync::lock,
+};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::StateRoot;
@@ -37,6 +41,8 @@ const ANSWER_GRACE: Duration = Duration::from_secs(90);
 const DRIVER_LIST_GRACE: Duration = Duration::from_hours(90 * 24);
 
 const FIRST_ANSWER_TIMEOUT: Duration = Duration::from_secs(25);
+
+const UNKNOWN: &str = "this host's GPUs are unknown";
 
 const SILENT: &str = "the driver does not answer";
 
@@ -109,7 +115,7 @@ struct Probe {
 
 impl Probe {
     fn watch(&self, inventory: &Weak<Mutex<Inventory>>, answered: &mpsc::SyncSender<()>) {
-        let mut failing = false;
+        let mut failure = Repeated::at(Level::Warning);
         let mut warned = false;
         loop {
             let (result, interval) = match fault::gpus(&self.root) {
@@ -127,7 +133,7 @@ impl Probe {
             };
             match result {
                 Ok(found) => {
-                    failing = false;
+                    failure.update(UNKNOWN, None);
                     let listed = self.options.drivers.updated_at;
                     if !warned
                         && !found.is_empty()
@@ -144,11 +150,7 @@ impl Probe {
                     inventory.found = with_lost(found, &inventory.found);
                     inventory.answered = Some(Instant::now());
                 }
-                Err(error) if !failing => {
-                    failing = true;
-                    diagnostic::warning!("this host's GPUs are unknown: {}", error.report());
-                }
-                Err(_) => {}
+                Err(error) => failure.update(UNKNOWN, Some(error.report().to_string())),
             }
 
             drop(inventory);
@@ -262,10 +264,12 @@ impl Probe {
             ));
         }
 
-        if let Some(missing) = CONTROL_NODES.iter().find(|node| !Path::new(node).exists()) {
-            return Err(Error::unsupported(format!(
-                "{missing} is missing; run nvidia-modprobe -u -c 0"
-            )));
+        for node in CONTROL_NODES {
+            if !Path::new(node).try_exists()? {
+                return Err(Error::unsupported(format!(
+                    "{node} is missing; run nvidia-modprobe -u -c 0"
+                )));
+            }
         }
         Ok(gpu::gvisor_abi(runsc, &version, accepted)?)
     }
@@ -300,7 +304,7 @@ impl Worker {
 
         let withdrawn: BTreeMap<String, String> =
             capsid_host::read_json_optional(&self.root.withdrawn_gpus())?.unwrap_or_default();
-        let holdings = self.journal.gpu_holdings()?;
+        let holdings = self.journal.list_gpu_holdings()?;
         for device in &mut found {
             let gpu = &mut device.gpu;
             if let Some(reason) = withdrawn.get(&gpu.uuid) {

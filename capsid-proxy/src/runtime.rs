@@ -1,33 +1,28 @@
-use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, future, sync::Arc, time::Duration};
 
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_identity::{Membership, private_read};
 use capsid_membership::{
-    self as membership, MemberLink, Renewer,
+    self as membership,
     p2p::{Network, PeerTraffic},
 };
 use capsid_model::{
-    AgentTag, AttemptId, NodeId, ProcessIdentity, PublishedPort, WorkloadId, cluster::Role,
-    time::BootId, versions,
+    AgentTag, AttemptId, NodeId, PublishedPort, WorkloadId, cluster::Role, versions,
 };
 use capsid_protocol::reason;
 use capsid_publication::{
     TcpPorts,
     routing::{Backends, Endpoint, Routing, Upstream},
 };
-use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
-use tokio::time::{self, Instant};
 
 use crate::{
     agent::{self, Agent},
     ingress::{self, Remote},
-    routes::{Close, Observation, Released, RouteAssignment, RoutePoll},
+    routes::{Close, MAX_SERVICE_BYTES, Observation, Released, RouteAssignment, RoutePoll},
 };
-
-const MAX_SERVICE_BYTES: usize = 128;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -37,18 +32,18 @@ const WAITING_INTERVAL: Duration = Duration::from_millis(50);
 #[serde(deny_unknown_fields)]
 struct Definition {
     service: String,
+
     ports: Vec<PublishedPort>,
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProxyStatus {
     pub node: NodeId,
 
     pub agent: AgentTag,
 
-    pub host_boot_id: BootId,
-
-    pub process: ProcessIdentity,
+    pub process: ProcessOnBoot,
 
     pub workload: Option<WorkloadId>,
 
@@ -68,13 +63,8 @@ pub struct ProxyStatus {
 }
 
 pub fn status(root: &StateRoot) -> Result<ProxyStatus> {
-    let member = membership::load_membership(root, Role::Proxy)?;
-    let mut status: ProxyStatus = private_read(&root.proxy_status())?;
-    if status.node != member.certificate.member.node {
-        return Err(Error::internal("proxy status belongs to another node"));
-    }
-
-    if !agent::running(&status.host_boot_id, &status.process)? {
+    let (mut status, running) = last_status(root)?;
+    if !running {
         status.bound = false;
         status.connected = false;
         status.error = Some("proxy process is not running".into());
@@ -82,13 +72,17 @@ pub fn status(root: &StateRoot) -> Result<ProxyStatus> {
     Ok(status)
 }
 
+fn last_status(root: &StateRoot) -> Result<(ProxyStatus, bool)> {
+    agent::read_status(root, &root.proxy_status(), |status: &ProxyStatus| {
+        (status.node, &status.process)
+    })
+}
+
 pub async fn release(root: &StateRoot) -> Result<()> {
     let _lock = membership::lock(root)?;
     let member = membership::load_membership(root, Role::Proxy)?;
-    let mut status: ProxyStatus = private_read(&root.proxy_status())?;
-    if status.node != member.certificate.member.node
-        || agent::running(&status.host_boot_id, &status.process)?
-    {
+    let (mut status, running) = last_status(root)?;
+    if running {
         return Err(Error::conflict(
             "stop this proxy process before confirming listener release",
         ));
@@ -120,7 +114,7 @@ fn validate(
 ) -> Result<()> {
     if snapshot.version != versions::CLUSTER_PROTOCOL
         || snapshot.cluster != member.cluster.id
-        || snapshot.node != member.certificate.member.node
+        || snapshot.node != member.node()
         || !snapshot.route.valid()
         || snapshot.route.version != versions::STATE_RECORD
         || snapshot.ingress.len() != snapshot.route.targets.len()
@@ -201,19 +195,21 @@ impl Definition {
 
 struct ServiceProxy<'a> {
     root: &'a StateRoot,
+
     definition: Definition,
-    link: MemberLink,
-    renewer: Renewer,
-    journal: WorkerJournal,
-    agent: AgentTag,
-    epoch: u64,
-    sequence: NonZeroU64,
-    pending: Option<RoutePoll>,
+
+    agent: Agent<RoutePoll>,
+
     observation: Observation,
+
     routing: Routing,
+
     publications: Option<TcpPorts>,
+
     accepted: Option<RouteAssignment>,
+
     previous: Option<RouteAssignment>,
+
     status: ProxyStatus,
 }
 
@@ -224,20 +220,13 @@ enum Next {
 
 impl<'a> ServiceProxy<'a> {
     fn start(root: &'a StateRoot, definition: Definition) -> Result<Self> {
-        let Agent {
-            renewer,
-            journal,
-            tag,
-            controller_epoch,
-            host_boot_id,
-            process,
-        } = Agent::begin(root)?;
-        let member = renewer.membership();
+        let agent = Agent::begin(root)?;
+        let member = agent.renewer.membership();
         let previous: Option<RouteAssignment> =
             private_read(&root.proxy_route()).ignore_not_found()?;
         if let Some(cached) = &previous {
             validate(cached, member, None, &definition.ports)?;
-            if cached.epoch.get() > controller_epoch {
+            if cached.epoch.get() > agent.epoch {
                 return Err(Error::conflict(
                     "proxy cache is newer than its accepted controller history",
                 ));
@@ -245,12 +234,11 @@ impl<'a> ServiceProxy<'a> {
         }
 
         let status = ProxyStatus {
-            node: member.certificate.member.node,
-            agent: tag,
-            host_boot_id,
-            process,
+            node: member.node(),
+            agent: agent.tag,
+            process: agent.process.clone(),
             workload: None,
-            controller_epoch,
+            controller_epoch: agent.epoch,
             generation: None,
             bound: false,
             connected: false,
@@ -261,13 +249,7 @@ impl<'a> ServiceProxy<'a> {
         let proxy = Self {
             root,
             definition,
-            link: MemberLink::new(root.to_owned(), Role::Proxy),
-            renewer,
-            journal,
-            agent: tag,
-            epoch: controller_epoch,
-            sequence: NonZeroU64::MIN,
-            pending: None,
+            agent,
             observation: Observation::Pending,
             routing: Routing::default(),
             publications: None,
@@ -301,18 +283,19 @@ impl<'a> ServiceProxy<'a> {
     // Until the next poll, which comes at once when a connection starts to
     // wait, so that the leader can wake the service.
     async fn pause(&mut self) -> Result<()> {
-        let next = Instant::now() + POLL_INTERVAL;
-        while Instant::now() < next {
-            time::sleep(WAITING_INTERVAL).await;
-            let Some(ports) = self.publications.as_mut() else {
-                continue;
-            };
-            ports.check()?;
-            if ports.load().0 > self.status.waiting {
-                return Ok(());
-            }
-        }
+        capsid_host::poll_until_async(POLL_INTERVAL, WAITING_INTERVAL, || {
+            future::ready(self.started_waiting())
+        })
+        .await?;
         Ok(())
+    }
+
+    fn started_waiting(&mut self) -> Result<Option<()>> {
+        let Some(ports) = self.publications.as_mut() else {
+            return Ok(None);
+        };
+        ports.check()?;
+        Ok((ports.load().0 > self.status.waiting).then_some(()))
     }
 
     // A failed acceptor is fatal; its consumed error must not become a ready route.
@@ -364,8 +347,8 @@ impl<'a> ServiceProxy<'a> {
     }
 
     async fn renew(&mut self) -> Result<()> {
-        self.renewer.renew().await?;
-        if let Some(error) = self.renewer.error() {
+        self.agent.renewer.renew().await?;
+        if let Some(error) = self.agent.renewer.error() {
             self.status.error = Some(error.to_owned());
         }
         Ok(())
@@ -380,40 +363,31 @@ impl<'a> ServiceProxy<'a> {
                 || self.definition.service.clone(),
                 |s| s.workload.to_string(),
             );
-        let request = self.pending.get_or_insert_with(|| RoutePoll {
-            version: versions::CLUSTER_PROTOCOL,
-            agent: self.agent,
-            sequence: self.sequence,
-            last_controller_epoch: self.epoch,
-            service,
-            ports: self.definition.ports.clone(),
-            observation: self.observation.clone(),
-        });
-        self.link.call_as(self.renewer.membership(), request).await
+        self.agent
+            .poll(|position| RoutePoll {
+                version: versions::CLUSTER_PROTOCOL,
+                agent: position.agent,
+                sequence: position.sequence,
+                last_controller_epoch: position.last_controller_epoch,
+                service,
+                ports: self.definition.ports.clone(),
+                observation: self.observation.clone(),
+            })
+            .await
     }
 
     fn accept(&mut self, snapshot: RouteAssignment) -> Result<Next> {
         validate(
             &snapshot,
-            self.renewer.membership(),
+            self.agent.renewer.membership(),
             self.previous.as_ref(),
             &self.definition.ports,
         )?;
-        self.journal.accept_controller_epoch(snapshot.epoch)?;
-        self.epoch = snapshot.epoch.get();
-        self.status.controller_epoch = self.epoch;
+        self.agent.accepted(snapshot.epoch, &snapshot.controllers)?;
+        self.status.controller_epoch = self.agent.epoch;
         self.status.workload = Some(snapshot.workload);
         self.status.connected = true;
-        self.sequence = self
-            .sequence
-            .checked_add(1)
-            .ok_or_else(|| Error::internal("proxy sequence exhausted"))?;
-        self.pending = None;
         capsid_host::atomic_json(&self.root.proxy_route(), &snapshot)?;
-        if !snapshot.controllers.is_empty() {
-            membership::save_controllers(self.root, &snapshot.controllers)?;
-        }
-
         self.previous = Some(snapshot.clone());
         if snapshot.stop {
             return Ok(Next::Stop);
@@ -500,11 +474,12 @@ impl<'a> ServiceProxy<'a> {
         if let Some(snapshot) = self.accepted.as_ref().or(self.previous.as_ref()) {
             let close = Close {
                 version: versions::CLUSTER_PROTOCOL,
-                agent: self.agent,
+                agent: self.agent.tag,
                 workload: Some(snapshot.workload),
             };
-            self.link
-                .call_as(self.renewer.membership(), &close)
+            self.agent
+                .link
+                .call_as(self.agent.renewer.membership(), &close)
                 .await
                 .map_err(|error| {
                     Error::failure(

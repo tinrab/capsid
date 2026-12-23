@@ -32,6 +32,7 @@ const LIFETIME_SECONDS: &str = "10";
 // More than a host has, but for one with a network for each container.
 const MAX_LINKS: usize = 32;
 
+// no-slop-allow: require-deny-unknown-fields -- `ip` writes it, and may say more
 #[derive(Debug, Deserialize)]
 struct Interface {
     // `ip` prints an empty object for each interface that is down.
@@ -42,6 +43,7 @@ struct Interface {
     addr_info: Vec<Assigned>,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `ip` writes it, and may say more
 #[derive(Debug, Deserialize)]
 struct Assigned {
     #[serde(default)]
@@ -58,6 +60,7 @@ impl Assigned {
     }
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `ip` writes it, and may say more
 #[derive(Debug, Deserialize)]
 struct Neighbor {
     dst: IpAddr,
@@ -68,6 +71,7 @@ struct Neighbor {
     lladdr: Option<String>,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `ip` writes it, and may say more
 #[derive(Debug, Deserialize)]
 struct Route {
     #[serde(default)]
@@ -78,6 +82,11 @@ struct Route {
 
     #[serde(default)]
     prefsrc: Option<IpAddr>,
+}
+
+// `address` as part of a name in the files of BIRD and nftables.
+pub(crate) fn name_part(address: IpAddr) -> String {
+    address.to_string().replace(['.', ':'], "_")
 }
 
 // The way to another host.
@@ -94,6 +103,7 @@ pub(crate) struct Way {
 #[derive(Debug)]
 pub(crate) struct Network {
     interfaces: Vec<Interface>,
+
     neighbors: Vec<Neighbor>,
 }
 
@@ -160,10 +170,8 @@ impl Network {
             .and_then(|neighbor| neighbor.lladdr.clone());
         if known.is_none() {
             // Whether the datagram arrives doesn't matter.
-            drop(
-                UdpSocket::bind((way.local, 0))
-                    .and_then(|socket| socket.send_to(&[], (host, DISCARD_PORT))),
-            );
+            let _ = UdpSocket::bind((way.local, 0))
+                .and_then(|socket| socket.send_to(&[], (host, DISCARD_PORT)));
         }
         known
     }
@@ -189,7 +197,7 @@ pub(crate) fn default_gateway() -> Result<Option<IpAddr>> {
 
 // What the helper changed on the host, kept in a file before each change, so
 // that the next one can undo it.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Changes {
     // On the loopback interface.
@@ -204,6 +212,7 @@ struct Changes {
 
 pub(crate) struct Applied {
     file: PathBuf,
+
     changes: Changes,
 }
 
@@ -220,6 +229,10 @@ impl Applied {
 
     fn save(&self) -> Result<()> {
         Ok(capsid_host::atomic_json(&self.file, &self.changes)?)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.changes == Changes::default()
     }
 
     // Whether the helper put `address` on an interface through keepalived.

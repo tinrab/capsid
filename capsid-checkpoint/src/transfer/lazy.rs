@@ -13,6 +13,7 @@ use capsid_core::{Scratch, files, len_u64, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_host::{
     FETCHED, MANIFEST, StateRoot,
+    net::Acceptor,
     secret::{PREFIX_LEN, header_bytes},
 };
 use capsid_model::CheckpointId;
@@ -34,7 +35,7 @@ const TOUCH_INTERVAL: Duration = Duration::from_mins(1);
 
 // The socket in a lazy copy's staging on which its restore's page server
 // asks for the pieces the guest touches.
-pub const PIECES_SOCKET: &str = "pieces.sock";
+pub(crate) const PIECES_SOCKET: &str = "pieces.sock";
 
 // Where a checkpoint is copied to this worker; while the copy is lazy, its
 // restore runs from here.
@@ -44,9 +45,9 @@ pub fn directory(root: &StateRoot, id: CheckpointId) -> PathBuf {
 
 // Whether a lazy copy has what a restore needs before its memory: the
 // manifest, the machine state, the disk, and the memory's header.
-pub fn ready(root: &StateRoot, id: CheckpointId) -> bool {
+pub fn ready(root: &StateRoot, id: CheckpointId) -> Result<bool> {
     let directory = directory(root, id);
-    directory.join(MANIFEST).is_file() && directory.join(PIECES_SOCKET).exists()
+    Ok(directory.join(MANIFEST).try_exists()? && directory.join(PIECES_SOCKET).try_exists()?)
 }
 
 // The byte ranges of the memory file that have arrived, as disjoint ranges
@@ -88,6 +89,7 @@ impl Coverage {
 #[derive(Default)]
 struct Arrivals {
     coverage: Coverage,
+
     asked: VecDeque<(u64, u64)>,
 }
 
@@ -164,12 +166,13 @@ where
         file.write_all(&bytes)
     })?;
     let socket = staging.directory().join(PIECES_SOCKET);
-    let listener = UnixListener::bind(&socket)?;
+    let mut listener = Acceptor::new(UnixListener::bind(&socket)?, "checkpoint pieces");
     fs::set_permissions(&socket, Permissions::from_mode(0o600))?;
     let serving = {
         let (shared, arrived) = (Arc::clone(&shared), arrived.clone());
         tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
+            loop {
+                let stream = listener.next().await;
                 let (shared, changes) = (Arc::clone(&shared), arrived.subscribe());
                 tokio::spawn(answer(shared, changes, stream));
             }

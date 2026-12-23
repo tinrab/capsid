@@ -2,6 +2,10 @@
 // host's runtime gives them. A script imports only types from here, so its
 // bundle carries nothing of this package.
 
+import type { Appended, SnapshotObject, SnapshotRef, Tail, Writer } from './generated/api.ts';
+
+export type { Appended, SnapshotObject, SnapshotRef, Tail as LedgerTail, Writer };
+
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
 export interface ExecutionContext {
@@ -146,19 +150,14 @@ export type Data = string | ArrayBuffer | ArrayBufferView;
 
 // A KMS key that `[kms]` binds.
 export interface KmsKey {
-  encrypt(data: Data, options?: { context?: Record<string, string> }): Promise<string>;
-  decrypt(ciphertext: string, options?: { context?: Record<string, string> }): Promise<Uint8Array>;
-  rewrap(ciphertext: string, options?: { context?: Record<string, string> }): Promise<string>;
-  dataKey(options?: {
-    context?: Record<string, string>;
-  }): Promise<{ plaintext: Uint8Array; ciphertext: string }>;
+  encrypt(data: Data, options?: { context?: Data }): Promise<string>;
+  decrypt(ciphertext: string, options?: { context?: Data }): Promise<Uint8Array>;
+  rewrap(ciphertext: string, options?: { context?: Data }): Promise<string>;
+  dataKey(options?: { context?: Data }): Promise<{ plaintext: Uint8Array; ciphertext: string }>;
   sign(data: Data): Promise<string>;
   verify(data: Data, signature: string): Promise<boolean>;
   publicKey(): Promise<{ publicKey: string; version: number }>;
 }
-
-// Who wrote an entry: the operator, or an attempt of a sandbox.
-export type Writer = { kind: 'operator' } | { kind: 'attempt'; instance: string; attempt: string };
 
 export interface LedgerEntry {
   index: number;
@@ -166,26 +165,10 @@ export interface LedgerEntry {
   epoch: number;
   kind: 'data' | 'claim' | 'release';
   writer: Writer;
-  request: string;
-  committed_ms: number;
+  request_id: string;
+  committed_at: number;
   size_bytes: number;
   data: Uint8Array;
-}
-
-export interface SnapshotRef {
-  index: number;
-  size_bytes: number;
-  digest: string;
-  epoch: number;
-  holder?: Writer;
-  objects?: boolean;
-}
-
-// A bucket object a snapshot names, at the ETag it had.
-export interface SnapshotObject {
-  bucket: string;
-  key: string;
-  etag: string;
 }
 
 export interface LedgerPage {
@@ -196,21 +179,6 @@ export interface LedgerPage {
   entries: LedgerEntry[];
 }
 
-export interface Appended {
-  start: number;
-  end: number;
-  tail: number;
-  epoch: number;
-}
-
-export interface LedgerTail {
-  first: number;
-  next: number;
-  epoch: number;
-  holder?: { writer: Writer; state: 'running' | 'stopped' | 'unknown' };
-  snapshot?: SnapshotRef;
-}
-
 // A ledger that `[ledgers]` binds. The binding keeps no epoch, since every
 // invocation shares it: a write under a claim names the epoch the claim
 // answered.
@@ -219,9 +187,9 @@ export interface Ledger {
     entries: Data | Data[],
     options?: { epoch?: number; expectNext?: number; requestId?: string },
   ): Promise<Appended>;
-  read(options?: { from?: number; limit?: number; wait?: number }): Promise<LedgerPage>;
-  follow(from?: number): AsyncIterable<LedgerEntry | { snapshot: SnapshotRef }>;
-  tail(options?: { linearizable?: boolean }): Promise<LedgerTail>;
+  read(options?: { from?: number; limit?: number; waitMs?: number }): Promise<LedgerPage>;
+  follow(options?: { from?: number }): AsyncIterable<LedgerEntry | { snapshot: SnapshotRef }>;
+  tail(options?: { linearizable?: boolean }): Promise<Tail>;
   claim(options?: {
     expectNext?: number;
     requestId?: string;
@@ -252,7 +220,7 @@ export interface Ledger {
 
 // A certificate authority that `[ca]` binds.
 export interface CertificateAuthority {
-  issue(options: { names?: string[]; csr?: string; lifetimeSeconds?: number }): Promise<{
+  issue(options: { names?: string[]; csr?: string; lifetimeMs?: number }): Promise<{
     certificate: string;
     key: string | null;
     bundle: string;
@@ -301,7 +269,7 @@ export interface Sandboxes {
   logs(
     name: string,
     options?: { offset?: number; waitMs?: number },
-  ): Promise<{ text: string; next_offset: number }>;
+  ): Promise<{ text: string; next: number }>;
   exec(name: string, argv: string[], options?: { waitMs?: number }): Promise<Record<string, Json>>;
   command(
     name: string,

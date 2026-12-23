@@ -15,19 +15,14 @@ pub enum Retention {
     Keep,
 }
 
-// Removes the staging that failed transfers left in directory
-// once STAGING_GRACE has passed since it was made.
+// Removes the staging that failed transfers left in directory once
+// STAGING_GRACE has passed since it was made.
 pub fn sweep_staging(directory: &Path) -> Result<()> {
-    let Some(entries) = fs::read_dir(directory).ignore_not_found()? else {
-        return Ok(());
-    };
-    for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name();
-        let staged = name
-            .to_string_lossy()
-            .strip_prefix('.')
-            .and_then(|name| name.rsplit_once('.'))
+    for path in capsid_host::sorted_entries(directory)? {
+        let staged = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix('.')?.rsplit_once('.'))
             .is_some_and(|(_, purpose)| {
                 // An import's staging is not swept: a long import writes into
                 // it without touching the directory's time.
@@ -35,8 +30,8 @@ pub fn sweep_staging(directory: &Path) -> Result<()> {
                     .iter()
                     .any(|kind| kind.as_str() == purpose)
             });
-        if staged && capsid_host::older_than(&entry.path(), STAGING_GRACE)? {
-            fs::remove_dir_all(entry.path()).ignore_not_found()?;
+        if staged && capsid_host::older_than(&path, STAGING_GRACE)? {
+            fs::remove_dir_all(&path).ignore_not_found()?;
         }
     }
     Ok(())
@@ -45,19 +40,17 @@ pub fn sweep_staging(directory: &Path) -> Result<()> {
 // Removes the fetched copies in directory that referenced does not name, and
 // the staging a failed transfer left. Whoever calls it also starts the fetches,
 // so a copy was named before it was fetched.
-pub fn sweep_fetched<Id>(directory: &Path, referenced: &BTreeSet<Id>) -> Result<usize>
+pub fn sweep_fetched<Id>(directory: &Path, referenced: &BTreeSet<Id>) -> Result<()>
 where
     Id: FromStr + Ord,
 {
     sweep_staging(directory)?;
-    let mut removed = 0;
     for (id, path) in capsid_host::named_entries::<Id>(directory, Entries::Skip)? {
         if referenced.contains(&id) || !path.join(FETCHED).is_file() {
             continue;
         }
 
         fs::remove_dir_all(&path).ignore_not_found()?;
-        removed += 1;
     }
-    Ok(removed)
+    Ok(())
 }

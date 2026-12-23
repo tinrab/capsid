@@ -29,7 +29,9 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(25);
 // sandboxes when the API stops.
 pub(crate) struct Forwarded {
     router: Router,
+
     network: Router,
+
     stop: CancellationToken,
 }
 

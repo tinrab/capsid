@@ -11,7 +11,7 @@ The sandboxes reach the bucket through the [guest API](/docs/reference/guest-api
 
 ```sh
 capsid bucket create crawl
-printf 'home\nabout\npricing\nblog\ndocs\ncareers\n' | capsid bucket put crawl pages.txt -
+printf 'home\nabout\npricing\nblog\ndocs\ncareers\n' | capsid bucket object put crawl pages.txt -
 ```
 
 ## Start the swarm
@@ -44,11 +44,11 @@ A sandbox can't reach a bucket that its launch doesn't name.
 ## Read the results
 
 ```sh
-capsid bucket objects crawl --prefix reports/
-capsid bucket get crawl reports/pricing.json -
+capsid bucket object ls crawl --prefix reports/
+capsid bucket object get crawl reports/pricing.json -
 ```
 
-`capsid bucket objects crawl --prefix claims/` shows one claim for each page, however many sandboxes tried it.
+`capsid bucket object ls crawl --prefix claims/` shows one claim for each page, however many sandboxes tried it.
 
 Another sandbox, such as the agent that started the swarm, reads them the same way, or with the [Python SDK](/docs/reference/python-sdk#buckets):
 
@@ -125,7 +125,7 @@ The first write of `total` uses `if_absent=True`.
 ```sh
 capsid route rm files
 capsid script rm files
-capsid bucket rm crawl
+capsid bucket rm crawl --yes
 ```
 
 `rm` removes the bucket with its objects, and refuses while a sandbox that names it is still retained.

@@ -119,7 +119,7 @@ idle = "checkpoint"
 ```
 
 ```sh
-capsid durable class update counter counter.toml
+capsid durable class set counter counter.toml
 capsid durable fetch counter/room-42 /hits   # 1
 # wait 30 seconds
 capsid durable fetch counter/room-42 /hits   # 2
@@ -130,7 +130,7 @@ This needs the Firecracker runtime.
 
 ## Change the class
 
-Edit the file and run `capsid durable class update counter counter.toml` again.
+Edit the file and run `capsid durable class set counter counter.toml` again.
 A sandbox that's running keeps the old version until it has stopped.
 To not wait for that, run `capsid durable restart counter/room-42`.
 
@@ -232,12 +232,12 @@ A sandbox reaches only the classes its launch lists in `durables`, which for an 
 ## Clean up
 
 ```sh
-capsid durable rm counter/room-42
-capsid durable rm counter/room-7
+capsid durable rm counter/room-42 --yes
+capsid durable rm counter/room-7 --yes
 capsid durable class rm counter
-capsid durable rm notes/kitchen
+capsid durable rm notes/kitchen --yes
 capsid durable class rm notes
-capsid durable rm chat-room/room-42
+capsid durable rm chat-room/room-42 --yes
 capsid durable class rm chat-room
 ```
 

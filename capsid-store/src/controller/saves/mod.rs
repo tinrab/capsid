@@ -3,9 +3,9 @@ pub(crate) mod takeover;
 use capsid_authority::{Authority, ReplicatedConnection};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    AttemptId, DesiredState, Instance, InstanceId, NodeId, RequestId, Standby,
+    AttemptId, DesiredState, Instance, InstanceId, NodeId, RequestId,
     checkpoint::{self, CreateRequest, Purpose},
-    standby::{Save, Saves, every_ms},
+    standby::{Save, Saves, Standby, every_ms},
     time::UnixMillis,
 };
 use rusqlite::Connection;
@@ -23,7 +23,7 @@ use crate::{
 
 // The sandboxes that have a standby while they run, and those that still have
 // a save.
-const SAVED: &str = "
+const LIST_SAVED: &str = "
     SELECT record FROM instances
     WHERE state <> 'removed' AND (
         json_extract(record, '$.spec.standby') = 'always'
@@ -31,9 +31,9 @@ const SAVED: &str = "
     )
     ORDER BY rowid";
 
-const LEASED: &str = "
+const LIST_LEASED: &str = "
     SELECT json_extract(record, '$.attempt') FROM instances
-    WHERE worker = ?1 AND state IN ('pending', 'running')
+    WHERE node = ?1 AND state IN ('pending', 'running')
         AND json_extract(record, '$.spec.standby') = 'always'
     ORDER BY rowid";
 
@@ -46,27 +46,27 @@ pub fn leased(authority: &Authority, node: NodeId) -> Result<Vec<AttemptId>> {
     if failure::loss(&connection, node)?.is_some() || failure::lost(&connection, node)? {
         return Ok(Vec::new());
     }
-    records::values(&connection, LEASED, [node])
+    records::values(&connection, LIST_LEASED, [node])
 }
 
-fn saved(connection: &Connection) -> Result<Vec<Instance>> {
-    records::list(connection, SAVED, [])
+fn list_saved(connection: &Connection) -> Result<Vec<Instance>> {
+    records::list(connection, LIST_SAVED, [])
 }
 
 // Gives up the save that is taken or copied now, if there is one, for something
 // that can't wait for it.
-pub(crate) fn give_way(tx: &Connection, instance: &mut Instance) -> Result<()> {
+pub(crate) fn give_way(connection: &Connection, instance: &mut Instance) -> Result<()> {
     if let Some(next) = instance.saves.next.take() {
-        checkpoints::drop_save(tx, next.checkpoint)?;
+        checkpoints::drop_save(connection, next.checkpoint)?;
     }
     Ok(())
 }
 
 // Gives up all saves of a sandbox that won't go on from one.
-pub(crate) fn discard(tx: &Connection, instance: &mut Instance) -> Result<()> {
-    give_way(tx, instance)?;
+pub(crate) fn discard(connection: &Connection, instance: &mut Instance) -> Result<()> {
+    give_way(connection, instance)?;
     if let Some(latest) = instance.saves.latest.take() {
-        checkpoints::drop_save(tx, latest.checkpoint)?;
+        checkpoints::drop_save(connection, latest.checkpoint)?;
     }
 
     instance.saves = Saves::default();
@@ -89,14 +89,6 @@ fn check_save_worker(connection: &Connection, node: NodeId) -> Result<()> {
     Ok(())
 }
 
-// Whether a worker takes new work, or an error if nobody can tell.
-fn admitted(admission: Result<()>) -> Result<bool> {
-    match admission {
-        Err(error) if error.is_infrastructure() => Err(error),
-        admission => Ok(admission.is_ok()),
-    }
-}
-
 // Whether the sandbox does what it was doing when its saves were taken, so that
 // it may still go on from one.
 fn goes_on(connection: &Connection, instance: &Instance) -> Result<bool> {
@@ -110,17 +102,17 @@ impl ControllerStore {
     // The running sandboxes whose next save is due.
     pub fn saves_due(&self, now: UnixMillis) -> Result<Vec<Instance>> {
         let mut due = Vec::new();
-        for instance in saved(&self.connection)? {
+        for instance in list_saved(&self.connection)? {
             let saves = &instance.saves;
             if instance.spec.standby == Standby::Always
                 && saves.next.is_none()
-                && saves.due.is_none_or(|at| at.reached_by(now))
+                && saves.due_at.is_none_or(|at| at.reached_by(now))
                 && instance.desired == DesiredState::Running
                 && instance.observed_ready()
                 && instance.sleep.is_none()
                 && relocations::moving(&self.connection, instance.id)?.is_none()
-                && admitted(placement::admit_node(&self.connection, instance.worker))?
-                && policy::standby(&self.connection, instance.project)?.0 == Standby::Always
+                && placement::admitted(placement::admit_node(&self.connection, instance.worker))?
+                && policy::standby(&self.connection, instance.project)? == Standby::Always
             {
                 due.push(instance);
             }
@@ -155,6 +147,7 @@ impl ControllerStore {
             &instance,
             None,
             Purpose::Save,
+            now,
         )?;
         checkpoints::copy_to(&tx, record.id, Some(node))?;
         instance.saves.next = Some(Save {
@@ -162,7 +155,7 @@ impl ControllerStore {
             node,
             taken_at: now,
         });
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         tx.commit()
     }
 
@@ -174,17 +167,17 @@ impl ControllerStore {
         let every = save_every_ms(&tx, &instance)?;
         give_way(&tx, &mut instance)?;
         instance.saves.failed(error, every, now);
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         tx.commit()
     }
 
     // The same for a sandbox that can't go on from its save yet.
-    pub fn explain_resume(&mut self, id: InstanceId, error: String) -> Result<()> {
+    pub fn explain_resume(&mut self, id: InstanceId, error: String, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
         if instance.saves.error.as_ref() != Some(&error) {
             instance.saves.error = Some(error);
-            update_instance(&tx, &instance)?;
+            update_instance(&tx, &instance, now)?;
             tx.commit()?;
         }
         Ok(())
@@ -193,12 +186,10 @@ impl ControllerStore {
     // Follows the saves there are: a newer one that is whole takes the place of
     // the last.
     pub fn advance_saves(&mut self, now: UnixMillis) -> Result<()> {
-        let scope = self.scope;
-        for instance in saved(&self.connection)? {
-            self.set_scope(Scope::Project(instance.project));
-            let advanced = self.advance_save(instance, now);
-            self.set_scope(scope);
-            advanced?;
+        for instance in list_saved(&self.connection)? {
+            self.in_scope(Scope::Project(instance.project), |store| {
+                store.advance_save(instance, now)
+            })?;
         }
         Ok(())
     }
@@ -219,7 +210,7 @@ impl ControllerStore {
             .is_some_and(|sleep| sleep.whole_standby().is_some());
         if asleep_elsewhere || !goes_on(&tx, &instance)? {
             discard(&tx, &mut instance)?;
-        } else if policy::standby(&tx, instance.project)?.0 < Standby::Always {
+        } else if policy::standby(&tx, instance.project)? < Standby::Always {
             discard(&tx, &mut instance)?;
             instance.saves.error =
                 Some("the project's profiles no longer allow a standby while it runs".to_owned());
@@ -228,7 +219,7 @@ impl ControllerStore {
         }
 
         if instance != old {
-            update_instance(&tx, &instance)?;
+            update_instance(&tx, &instance, now)?;
             tx.commit()?;
         }
         Ok(())
@@ -236,23 +227,23 @@ impl ControllerStore {
 }
 
 fn save_every_ms(connection: &Connection, instance: &Instance) -> Result<u64> {
-    let (_, shortest) = policy::standby(connection, instance.project)?;
+    let shortest = policy::standby_every_ms(connection, instance.project)?;
     Ok(every_ms(instance.spec.standby_every_ms, shortest))
 }
 
-fn advance(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<()> {
+fn advance(connection: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<()> {
     if let Some(latest) = instance.saves.latest {
-        if failure::lost(tx, latest.node)? && latest.node != instance.worker {
-            checkpoints::drop_save(tx, latest.checkpoint)?;
+        if failure::lost(connection, latest.node)? && latest.node != instance.worker {
+            checkpoints::drop_save(connection, latest.checkpoint)?;
             instance.saves.latest = None;
         }
 
         // The next one goes to another worker, and doesn't wait.
         if instance.saves.failures == 0
             && latest.node != instance.worker
-            && check_save_worker(tx, latest.node).is_err()
+            && placement::refusal(check_save_worker(connection, latest.node))?.is_some()
         {
-            instance.saves.due = None;
+            instance.saves.due_at = None;
         }
     }
 
@@ -260,11 +251,11 @@ fn advance(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<
         return Ok(());
     };
     // The take-over decides once its own worker is gone.
-    if failure::unavailable(tx, instance.worker)?.is_some() {
+    if failure::unavailable(connection, instance.worker)?.is_some() {
         return Ok(());
     }
 
-    let record = checkpoints::find(tx, next.checkpoint)?;
+    let record = checkpoints::find(connection, next.checkpoint)?;
     let copied = record.copy.as_ref().is_some_and(|copy| copy.whole);
     let error = match &record.state {
         checkpoint::State::Failed { error, .. } => Some(error.clone()),
@@ -272,29 +263,30 @@ fn advance(tx: &Connection, instance: &mut Instance, now: UnixMillis) -> Result<
         checkpoint::State::Creating
         | checkpoint::State::Captured
         | checkpoint::State::Ready
-        | checkpoint::State::Restoring { .. } => match check_save_worker(tx, next.node) {
-            Ok(()) => return Ok(()),
-            Err(error) if error.is_infrastructure() => return Err(error),
-            Err(error) => Some(error.to_string()),
-        },
+        | checkpoint::State::Restoring { .. } => {
+            match placement::refusal(check_save_worker(connection, next.node))? {
+                Some(refusal) => Some(refusal.to_string()),
+                None => return Ok(()),
+            }
+        }
         checkpoint::State::Deleting | checkpoint::State::Deleted => {
             Some("the save was removed".to_owned())
         }
     };
-    let every = save_every_ms(tx, instance)?;
+    let every = save_every_ms(connection, instance)?;
     if let Some(error) = error {
-        give_way(tx, instance)?;
+        give_way(connection, instance)?;
         instance.saves.failed(error, every, now);
         return Ok(());
     }
 
     if let Some(latest) = instance.saves.latest {
-        checkpoints::drop_save(tx, latest.checkpoint)?;
+        checkpoints::drop_save(connection, latest.checkpoint)?;
     }
 
     instance.saves = Saves {
         latest: Some(next),
-        due: Some(now.after(every)),
+        due_at: Some(now.after(every)),
         ..Saves::default()
     };
     Ok(())

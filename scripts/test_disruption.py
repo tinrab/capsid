@@ -7,13 +7,9 @@ replica that waits. A move past the budget is refused unless forced, and a
 stop-first update waits on the budget until it is loosened.
 """
 
-import os
-import traceback
-
 from acceptance_arguments import suite_parser
-from acceptance_http import unused_port
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession
+from cli_session import CliSession
 from cluster_fixture import Cluster
 
 BUDGET_REASON = "disruption budget"
@@ -35,45 +31,29 @@ def manifest(path, min_ready, value="one"):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
-    with suite(args, "capsid-dsr-") as report:
-        root, output = report.root, report.directory
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "s"
-        state.mkdir(mode=0o700)
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
+    with suite(args) as report:
+        root = report.root
         session = CliSession(
-            args.capsid.resolve(),
-            state,
-            output,
-            args.assets.resolve(),
+            args.capsid,
+            report.state(),
+            report.directory,
+            args.assets,
             worker=False,
         )
         cluster = Cluster(report, session, 2)
-        nodes = []
 
-        @report.defer
-        def diagnose():
-            if report.passed:
-                return
-            for key, argv in (
-                ("moves", ("moves",)),
-                ("db", ("workload", "inspect", "db")),
-                ("drain", ("cluster", "drain-status", nodes[0] if nodes else "-")),
-                ("volumes", ("volume", "ls")),
-                ("instances", ("ps",)),
-            ):
-                try:
-                    report[key] = session.json(*argv)
-                except Exception:
-                    report[key] = traceback.format_exc()
+        report.diagnose(
+            session,
+            {"db": ("workload", "inspect", "db"), "volumes": ("volume", "ls")},
+        )
 
         def inspect():
             return session.json("workload", "inspect", "db")
 
-        # The running replicas on the workload's revision by ordinal, once there
-        # are two of them.
         def running(inspection=None):
+            """The running replicas on the workload's revision by ordinal, once there
+            are two of them."""
             inspection = inspection or inspect()
             revision = inspection["workload"]["revision"]
             live = {}
@@ -105,20 +85,11 @@ def main():
                 and move["state"]["kind"] not in ("moved", "failed")
             ]
 
-        # Moves whose replica is down: a move that is removing its source has a
-        # ready replacement.
         def disrupting():
+            """The moves that stopped a replica, which runs until its move has found
+            a worker with room."""
             return [
-                move
-                for move in active_moves()
-                if move["state"]["kind"]
-                in (
-                    "checkpointing",
-                    "stopping",
-                    "moving_volumes",
-                    "starting",
-                    "restoring",
-                )
+                move for move in active_moves() if move["state"]["kind"] != "placing"
             ]
 
         def waiting(inspection):
@@ -130,23 +101,18 @@ def main():
                 .startswith(BUDGET_REASON)
             ]
 
-        session.start()
-        session.command("cluster", "init", "--endpoint", f"127.0.0.1:{unused_port()}")
-        for index in range(2):
-            nodes.append(cluster.join(index))
-            cluster.start(index, ["pool=compute"])
-        layout = args.layout.resolve()
-        session.command("image", "import", layout, "--name", "base", timeout=300)
+        nodes = cluster.up(labels=["pool=compute"])
+        session.import_image(args.layout, "base")
 
         # Both replicas start on the first worker while the second drains.
         session.json("cluster", "drain", nodes[1], "--timeout", "60s", "-d")
-        session.command("deploy", manifest(root / "db.toml", 1), timeout=300)
+        session.command("deploy", manifest(root / "db.toml", 1))
         session.wait(on(nodes[0]), timeout=300)
         session.command("cluster", "resume", nodes[1])
         disruption = inspect()["disruption"]
         assert disruption["budget"] == {"min_ready": 1}, disruption
         assert (disruption["ready"], disruption["required"]) == (2, 1), disruption
-        report.check("inspect_shows_the_budget_and_what_it_allows")
+        report.check("inspect shows the budget and what it allows")
 
         session.json("cluster", "drain", nodes[0], "--timeout", "600s", "-d")
         blockers = []
@@ -162,23 +128,22 @@ def main():
         session.wait(drained, timeout=900)
         assert most == 1, most
         assert blockers and blockers[0]["reason"].startswith(BUDGET_REASON), blockers
-        report.check("a_drain_moves_the_replicas_one_at_a_time_within_the_budget")
+        report.check("a drain moves the replicas one at a time within the budget")
 
         session.command("cluster", "resume", nodes[0])
         strict = manifest(root / "strict.toml", 2)
         plan = session.json("deploy", "--plan", strict)
         assert plan["action"] == "scale", plan
         assert any("keeps all 2 replicas" in w for w in plan["warnings"]), plan
-        session.command("deploy", strict, timeout=300)
-        refused = session.execute("workload", "move", "db", "-d", expected=FAILURE)
-        assert BUDGET_REASON in refused.stderr, refused.stderr
+        session.command("deploy", strict)
+        session.refused("workload", "move", "db", "-d", contains=BUDGET_REASON)
         session.json("workload", "move", "db", "--force", "-d")
         session.wait(lambda: not active_moves() and running(), timeout=600)
         assert {i["worker"] for i in running().values()} == set(nodes), running()
-        report.check("a_move_past_the_budget_needs_force")
+        report.check("a move past the budget needs force")
 
         session.command("deploy", "-d", manifest(root / "two.toml", 2, "two"))
-        marked = session.wait(lambda: waiting(inspect()) or None, timeout=120)
+        marked = session.wait(lambda: waiting(inspect()), timeout=120)
         assert sorted(marked) == [0, 1], marked
         assert not any(e["replica"].get("rollout") for e in inspect()["replicas"])
         session.command("deploy", manifest(root / "loose.toml", 1, "two"), timeout=600)
@@ -193,9 +158,9 @@ def main():
             )
 
         session.wait(updated, timeout=600)
-        report.check("a_stop_first_update_waits_on_the_budget_until_it_is_loosened")
+        report.check("a stop first update waits on the budget until it is loosened")
 
-        session.command("workload", "rm", "db", "--volumes", timeout=300)
+        session.command("workload", "rm", "db", "--volumes", "--yes")
         session.wait(
             lambda: all(
                 v["state"]["kind"] == "removed" for v in session.json("volume", "ls")

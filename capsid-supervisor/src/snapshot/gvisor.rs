@@ -9,8 +9,8 @@ use std::{
 };
 
 use capsid_attempt::SupervisorConfig;
-use capsid_checkpoint::{self as checkpoint, Gate};
-use capsid_core::{IgnoreNotFound as _, Scratch, files, poll_until};
+use capsid_checkpoint::{self as checkpoint, Gate, opened};
+use capsid_core::{IgnoreNotFound as _, files, poll_until};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{RuntimeMode, versions};
@@ -21,21 +21,18 @@ use capsid_protocol::{
     ports,
 };
 use capsid_runtime::{
-    Channel, Gvisor, Process,
+    Channel, Process,
     firecracker::PRIVATE_DISK,
-    gvisor::{Sandbox, Saved},
+    gvisor::{Gvisor, Sandbox, Saved},
     host::remove_root,
 };
 use rustix::fs::sync;
 
-use crate::{
-    gvisor,
-    snapshot::{Failure, Manifest},
-};
+use crate::snapshot::{Failure, Manifest, Plan};
 
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
-const SAVE_TIMEOUT: Duration = Duration::from_secs(120);
+const SAVE_TIMEOUT: Duration = Duration::from_mins(2);
 
 const MAX_SOCKETS: usize = 64;
 
@@ -70,23 +67,21 @@ pub(crate) fn claim(
     manifest: &Manifest,
     disk: &Path,
 ) -> Result<()> {
-    let sandbox = Sandbox::of(state, &config.launch(), gvisor::settings(config)?);
+    let sandbox = Sandbox::of(state, &config.launch(), config.runtime.gvisor()?);
     files::private_directory(&sandbox.directory)?;
     if config.mode == RuntimeMode::Jailed {
-        let staging = Scratch::new(disk.with_extension("snapshot.tmp"));
-        fs::remove_file(staging.path()).ignore_not_found()?;
-        capsid_host::clone_private(
+        opened::clone_disk(
             &source.join(PRIVATE_DISK),
-            staging.path(),
+            disk,
             Some(manifest.disk_bytes),
+            false,
         )?;
-        capsid_host::rename_durable(staging.path(), disk)?;
     }
     Ok(symlink(source.join(SAVED), sandbox.restored())?)
 }
 
 pub(crate) fn unclaim(state: &StateRoot, config: &SupervisorConfig) -> Result<()> {
-    let sandbox = Sandbox::of(state, &config.launch(), gvisor::settings(config)?);
+    let sandbox = Sandbox::of(state, &config.launch(), config.runtime.gvisor()?);
     fs::remove_file(sandbox.restored()).ignore_not_found()?;
     Ok(())
 }
@@ -139,12 +134,17 @@ fn relisten(state: &StateRoot, config: &SupervisorConfig) -> Result<()> {
 pub(crate) fn freeze(
     state: &StateRoot,
     config: &SupervisorConfig,
+    plan: &Plan,
     process: &mut Process,
     disk: &Path,
     staging: &Path,
     gate: &Gate,
 ) -> Result<Manifest, Failure> {
-    let sandbox = Sandbox::of(state, &config.launch(), gvisor::settings(config)?);
+    let sandbox = Sandbox::of(
+        state,
+        &config.launch(),
+        config.runtime.gvisor().map_err(Error::from)?,
+    );
     let channel = Channel::of(state, &config.launch());
     let checkpoint = CheckpointId::new();
     fs::remove_file(sandbox.channel.join(RELISTEN_FILE)).ignore_not_found()?;
@@ -161,10 +161,10 @@ pub(crate) fn freeze(
         let memory_bytes = save(config, process, &sandbox, disk, staging)?;
         Ok(Manifest {
             schema_version: versions::STATE_RECORD,
-            key: ContentDigest::of(b""),
+            key: plan.key.clone(),
             checkpoint,
             source_attempt: config.attempt,
-            after_setup: true,
+            after_setup: plan.after_setup,
             host_boot_id: capsid_host::boot_id()?,
             compatibility: None,
             sockets: sockets(&sandbox.channel)?,
@@ -178,22 +178,17 @@ pub(crate) fn freeze(
         })
     })();
     let released = relisten(state, config).and_then(|()| {
-        poll_until(RELEASE_TIMEOUT, POLL_INTERVAL, || {
-            Ok::<_, Error>(
-                checkpoint::guest(
-                    config,
-                    &channel,
-                    Action::Cancel {
-                        checkpoint,
-                        captured: false,
-                    },
-                    gate,
-                )
-                .ok()
-                .filter(|status| status.phase == Phase::Running),
-            )
-        })?
-        .ok_or_else(|| Error::timed_out("the sandbox did not go on after it was saved"))
+        let cancel = Action::Cancel {
+            checkpoint,
+            captured: false,
+        };
+        checkpoint::await_guest(
+            RELEASE_TIMEOUT,
+            POLL_INTERVAL,
+            || checkpoint::guest(config, &channel, cancel.clone(), gate),
+            |status| status.phase == Phase::Running,
+            Error::timed_out("the sandbox did not go on after it was saved"),
+        )
     });
     match released {
         Err(error) if prepared => Err(Failure::Fatal(error)),

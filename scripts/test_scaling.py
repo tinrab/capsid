@@ -1,42 +1,38 @@
 #!/usr/bin/env python3
 """Exercise declared replica counts, routing, draining, and recovery through real KVM."""
 
-import errno
+import concurrent.futures
 import http.client
-import json
 import socket
-import time
 import uuid
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 
-from acceptance_arguments import suite_parser
+from acceptance_arguments import IDENTITY_LAYOUT, LAYOUT, suite_parser
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
-from acceptance_process import kill, process, remember, wait_until
-from acceptance_suite import REPO, suite
-from cli_session import FAILURE, CliSession
+from acceptance_process import kill, process, terminal, wait_until
+from acceptance_suite import suite
+from cli_session import CliSession
+from manifest import write_manifest
+from node_observer import NodeObserver
+from patched_text import patched
 from registry_fixture import RegistryFixture
 from service_programs import PROGRAM
 
-PROGRAM = PROGRAM.replace(
-    "echo served > /tmp/www/data",
-    'printf "%s\\n" "$VALUE" > /tmp/www/data; cat /proc/sys/kernel/random/boot_id >> /tmp/www/data',
-)
-PROGRAM = PROGRAM.replace(
-    "while :; do echo tick", "cat /tmp/www/data; while :; do echo tick"
+PROGRAM = patched(
+    PROGRAM,
+    {
+        "echo served > /tmp/www/data": 'printf "%s\\n" "$VALUE" > /tmp/www/data; cat /proc/sys/kernel/random/boot_id >> /tmp/www/data',
+        "while :; do echo tick": "cat /tmp/www/data; while :; do echo tick",
+    },
 )
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
-    with suite(args, "capsid-scaling-") as report:
-        root = report.root
-        report["guest_assets"] = json.loads(args.assets.read_bytes())
-        registry = RegistryFixture(
-            REPO / "fixtures/oci/hello", REPO / "fixtures/oci/identity"
-        )
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
+    with suite(args) as report:
+        root = report.state()
+        registry = RegistryFixture(LAYOUT, IDENTITY_LAYOUT)
         report.defer(registry.close)
         session = CliSession(
             args.capsid,
@@ -45,23 +41,10 @@ def main():
             args.assets,
             daemon_args=("--registry-http-loopback", registry.authority),
         )
-        identities, clients = {}, []
-
-        @report.defer
-        def no_process_remains():
-            report["observed_processes"] = list(identities.values())
-            live = [record for record in identities.values() if process(record)]
-            assert not live, f"observed processes outlived the suite: {live}"
-
+        report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
-
-        @report.defer
-        def remove_workloads():
-            if session.daemon is None or session.daemon.poll() is not None:
-                session.start()
-            remember(root, identities)
-            for workload in session.json("workload", "ls"):
-                session.command("workload", "rm", workload["id"])
+        report.defer(session.remove_everything)
+        clients = []
 
         @report.defer
         def close_clients():
@@ -70,24 +53,38 @@ def main():
                 connection.close()
 
         def inspect(name="web"):
-            remember(root, identities)
             return session.json("workload", "inspect", name)
 
-        def definition(count, value="first", name="web", volume=None, read_only=False):
-            path = root / f"{name}-{value}-{count}.toml"
-            text = (
-                f'name="{name}"\nkind="service"\nimage="{registry.authority}/test/app:latest"\nreplicas={count}\n'
-                f'entrypoint="/bin/sh"\nargv=["-c",{json.dumps(PROGRAM)}]\n'
-                f'published_ports=["{port if name == "web" else unused_port()}:8080"]\nuser="0:0"\negress="none"\nrestart="never"\n'
-                f'[environment]\nVALUE="{value}"\n'
-                "[resources]\nvcpus=1\nmemory_mib=128\nwritable_mib=32\n"
-                "[update]\nready_timeout_ms=30000\ndrain_timeout_ms=10000\n"
-                '[readiness]\nkind="http"\nport=8080\npath="/data"\ninterval_ms=100\ntimeout_ms=100\nsuccess_threshold=1\nfailure_threshold=1\n'
-            )
+        def definition(count, name="web", volume=None, read_only=False):
+            spec = {
+                "name": name,
+                "kind": "service",
+                "image": f"{registry.authority}/test/app:latest",
+                "replicas": count,
+                "entrypoint": "/bin/sh",
+                "argv": ["-c", PROGRAM],
+                "published_ports": [f"{port if name == 'web' else unused_port()}:8080"],
+                "user": "0:0",
+                "egress": "none",
+                "restart": "never",
+                "environment": {"VALUE": "first"},
+                "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
+                "update": {"ready_timeout_ms": 30000, "drain_timeout_ms": 10000},
+                "readiness": {
+                    "kind": "http",
+                    "port": 8080,
+                    "path": "/data",
+                    "interval_ms": 100,
+                    "timeout_ms": 100,
+                    "success_threshold": 1,
+                    "failure_threshold": 1,
+                },
+            }
             if volume:
-                text += f'[[mounts]]\nvolume="{volume}"\ntarget="/data"\nread_only={str(read_only).lower()}\n'
-            path.write_text(text)
-            return path
+                spec["mounts"] = [
+                    {"volume": volume, "target": "/data", "read_only": read_only}
+                ]
+            return write_manifest(root, spec)
 
         def deploy(path, *options):
             return session.json("deploy", path, *options)
@@ -128,7 +125,7 @@ def main():
         assert registry.records == []
         assert fetch(port) is None
         report.check(
-            "zero_replica_declaration_reserves_listener_without_image_acquisition_or_vm"
+            "declaring no replicas holds the port without pulling an image or starting a VM"
         )
 
         first = scale(1)
@@ -153,14 +150,14 @@ def main():
         counts = Counter(fetch(port) for _ in range(18))
         assert len(counts) == 3 and set(counts.values()) == {6}, counts
         report.check(
-            "scale_one_to_three_keeps_original_attempt_and_pinned_revision_and_round_robins_ready_vms"
+            "scaling from one to three keeps the first attempt and the revision, and requests go to the VMs in turn"
         )
 
         # Replayed deploy/scale receipts return their historical selection only.
         replay = deploy(definition(0), "--request-id", request)
         assert replay["submission"]["replicas"] == 0
         assert replay["workload"]["desired_replicas"] == 3
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             replayed = list(
                 pool.map(lambda _: scale(3, "--request-id", scale_request), range(4))
             )
@@ -169,7 +166,7 @@ def main():
         )
         assert len(inspect()["replicas"]) == 3
         report.check(
-            "concurrent_receipt_replay_does_not_reassert_old_count_or_allocate_duplicate_replicas"
+            "repeating a request at once from four clients changes no count and starts no replica"
         )
 
         for _ in range(3):
@@ -224,12 +221,12 @@ def main():
         clients = [item for item in clients if item[2] == survivor_boot]
         session.wait(lambda: settled(1), timeout=20)
         report.check(
-            "scale_down_withdraws_new_routes_and_preserves_existing_streams_until_clients_close"
+            "scaling down takes no new requests on the retired replicas, whose streams go on until clients close them"
         )
 
         scale(0, "-d")
         pending = session.wait(lambda: draining(1))
-        deadline = pending["replicas"][0]["replica"]["state"]["phase"]["deadline"]
+        deadline_at = pending["replicas"][0]["replica"]["state"]["phase"]["deadline_at"]
         assert pending["publication"]["targets"] == []
         assert fetch(port) is None
         assert clients[0][1].readline() == b"tick\n"
@@ -239,22 +236,22 @@ def main():
         recovered = inspect()
         assert recovered["publication"]["process"] == publisher
         assert (
-            recovered["replicas"][0]["replica"]["state"]["phase"]["deadline"]
-            == deadline
+            recovered["replicas"][0]["replica"]["state"]["phase"]["deadline_at"]
+            == deadline_at
         )
         for connection, response, _ in clients:
             response.close()
             connection.close()
         clients.clear()
         session.wait(lambda: settled(0), timeout=20)
-        assert session.json("ps") == []
         report.check(
-            "scale_to_zero_recovers_same_drain_deadline_and_listener_after_controller_loss_then_removes_all_vms"
+            "after a daemon crash, scaling to zero keeps its drain deadline and its publisher, then removes every VM",
+            session.json("ps") == [],
         )
 
         registry.selected = registry.other
         before = len(registry.records)
-        session.command("--json", "image", "prune", "--all")
+        session.command("image", "prune", "--all")
         session.crash_daemon()
         session.start()
         two = scale(2)
@@ -269,7 +266,7 @@ def main():
         assert len(registry.records) == before
         assert two["publication"]["process"] == publisher
         report.check(
-            "scale_up_after_zero_prune_tag_movement_and_recovery_reuses_pinned_image_with_fresh_incarnations"
+            "scaling up from zero after a prune, a moved tag, and a crash uses the pinned image in new instances"
         )
 
         stopped = two["replicas"][0]["instance"]
@@ -284,26 +281,25 @@ def main():
         session.command("start", stopped["id"])
         session.wait(lambda: settled(2), timeout=30)
         report.check(
-            "manual_stop_remains_a_suspended_logical_replica_across_reconcile_and_controller_recovery"
+            "a replica stopped by hand stays stopped through a scale and a daemon crash"
         )
 
-        session.command("--json", "volume", "create", "data", "--size", "32MiB")
+        session.command("volume", "create", "data", "--size", "32MiB")
         for read_only in (False, True):
             name = "mounted-ro" if read_only else "mounted-rw"
             mounted = deploy(
                 definition(0, name=name, volume="data", read_only=read_only)
             )
             rejected_request = str(uuid.uuid4())
-            rejected = session.execute(
+            session.refused(
                 "scale",
                 name,
                 "--replicas",
                 "2",
                 "--request-id",
                 rejected_request,
-                expected=FAILURE,
+                contains="exclusive volumes",
             )
-            assert "exclusive volumes" in rejected.stderr
             after = inspect(name)
             assert (
                 after["workload"]["desired_replicas"] == 0 and after["replicas"] == []
@@ -311,12 +307,11 @@ def main():
             assert after["source"]["state"]["kind"] == "deferred"
             assert after["workload"]["revision"] == mounted["workload"]["revision"]
             session.command("workload", "rm", name)
-        session.command("volume", "rm", "data")
+        session.command("volume", "rm", "--yes", "data")
         report.check(
-            "exclusive_writable_and_read_only_volumes_reject_multi_replica_scale_before_acquisition_or_vm_creation"
+            "a workload that mounts a volume, also read-only, can't scale to two replicas"
         )
 
-        remember(root, identities)
         old_publisher = inspect()["publication"]["process"]
         session.stop_daemon()
         assert kill(old_publisher), old_publisher
@@ -325,20 +320,11 @@ def main():
         )
         with socket.socket() as foreign:
             foreign.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            # Observe listener release directly. A dead process leader can be
-            # visible before its last thread releases the shared descriptor table.
-            released_by = time.monotonic() + 5
-            while True:
-                try:
-                    foreign.bind(("127.0.0.1", port))
-                    break
-                except OSError as error:
-                    if (
-                        error.errno != errno.EADDRINUSE
-                        or time.monotonic() >= released_by
-                    ):
-                        raise
-                    time.sleep(0.02)
+            # A dead process leader can be visible before its last thread
+            # releases the shared descriptor table.
+            wait_until(
+                lambda: not foreign.bind(("127.0.0.1", port)), 5, ignored=(OSError,)
+            )
             foreign.listen()
             session.start()
 
@@ -361,22 +347,14 @@ def main():
             assert session.json("ps") == []
             assert foreign.getsockname()[1] == port
         session.wait(lambda: inspect()["publication"]["bound"])
-        report.check(
-            "scale_to_zero_completes_with_fenced_withdrawal_when_recovering_publisher_cannot_bind"
-        )
+        report.check("scaling to zero completes while another process holds the port")
 
-        remember(root, identities)
         session.command("workload", "rm", "web")
-        session.wait(
-            lambda: all(not process(record) for record in identities.values()),
-            timeout=20,
-        )
-        assert session.json("ps") == []
+        session.wait(lambda: terminal(root, ["attempts", "publishers"]), timeout=20)
         report.check(
-            "removal_terminates_every_observed_publisher_builder_and_application_process"
+            "removing the workload ends every process it had", session.json("ps") == []
         )
         report.succeed()
-        print(f"PASS: {len(report.checks)} scaling checks through real CLI and KVM")
 
 
 if __name__ == "__main__":

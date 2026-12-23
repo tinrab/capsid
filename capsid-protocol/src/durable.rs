@@ -6,6 +6,7 @@ use crate::{
     DurableClassId, Error, Result,
     conversion::to_usize,
     guest::{STORAGE_ALARMS_PATH, STORAGE_OBJECT_STATES_PATH, STORAGE_OBJECTS_PATH},
+    time::UnixMillis,
 };
 
 // The most page bytes one commit carries; a larger transaction resets its
@@ -58,7 +59,7 @@ pub struct Commit {
 
     // When the object's alarm is due after the commit, so that replicas index
     // alarms without opening the database.
-    pub alarm_at_ms: Option<u64>,
+    pub alarm_at: Option<UnixMillis>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,7 +93,7 @@ struct Header {
     pages: Vec<u32>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    alarm_at_ms: Option<u64>,
+    alarm_at: Option<UnixMillis>,
 }
 
 impl Commit {
@@ -117,7 +118,7 @@ impl Commit {
             page_size: self.page_size,
             size_pages: self.size_pages,
             pages: self.pages.iter().map(|page| page.number).collect(),
-            alarm_at_ms: self.alarm_at_ms,
+            alarm_at: self.alarm_at,
         };
         let mut encoded = serde_json::to_vec(&header)?;
         encoded.push(b'\n');
@@ -171,7 +172,7 @@ impl Commit {
             page_size: header.page_size,
             size_pages: header.size_pages,
             pages,
-            alarm_at_ms: header.alarm_at_ms,
+            alarm_at: header.alarm_at,
         };
         commit.validate()?;
         Ok(commit)
@@ -267,7 +268,7 @@ pub struct AlarmQuery {
 pub struct StoredAlarm {
     pub key: String,
 
-    pub due_at_ms: u64,
+    pub due_at: UnixMillis,
 }
 
 // The alarm a durable sandbox's storage holds as it opens, which its guest
@@ -277,7 +278,7 @@ pub struct StoredAlarm {
 #[serde(deny_unknown_fields)]
 pub struct NotedAlarm {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alarm_at_ms: Option<u64>,
+    pub alarm_at: Option<UnixMillis>,
 }
 
 // What the guest agent of a durable sandbox commits as: the key its sandbox
@@ -355,7 +356,7 @@ mod tests {
                     data: vec![3; 4096],
                 },
             ],
-            alarm_at_ms: Some(1_700_000_000_000),
+            alarm_at: Some(UnixMillis::from_ms(1_700_000_000_000)),
         }
     }
 

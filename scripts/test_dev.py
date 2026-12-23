@@ -31,10 +31,10 @@ import signal
 import subprocess
 
 from acceptance_arguments import suite_parser
-from acceptance_http import follow, unused_port
+from acceptance_http import follow, free_endpoint, unused_port
 from acceptance_suite import suite
-from cli_session import CliSession
-from cluster_fixture import free_endpoint
+from cli_session import FAILURE, CliSession, seal_key
+from node_observer import NodeObserver
 
 FILE = """[environment]
 name = "suite"
@@ -73,35 +73,26 @@ MANY = 300
 
 def main():
     args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
-    with suite(args, "capsid-dev-") as report:
-        root = report.root
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "s"
-        state.mkdir(mode=0o700)
-        key = root / "seal.key"
+    with suite(args) as report:
         edge = unused_port()
         session = CliSession(
-            args.capsid, state, report.directory, args.assets,
+            args.capsid,
+            report.state(),
+            report.directory,
+            args.assets,
             daemon_args=(
-                "--api-listen", free_endpoint(), "--seal-file", key,
-                "--edge", f"127.0.0.1:{edge}",
+                *("--api-listen", free_endpoint()),
+                *("--seal-file", seal_key(args.capsid, report.root / "seal.key")),
+                *("--edge", f"127.0.0.1:{edge}"),
             ),
-        )  # fmt: skip
-        report.defer(session.stop_daemon)
-        subprocess.run(
-            [args.capsid, "keyring", "keygen", "--output", key],
-            capture_output=True,
-            check=True,
-            timeout=10,
         )
+        report.defer(NodeObserver(session).close)
+        report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
         session.start()
         # Tokens reach the network API, which a cluster names.
-        session.command("cluster", "init", "--endpoint", free_endpoint())
-        session.command(
-            "image", "import", "--runtime", "firecracker", args.layout.resolve(),
-            "--name", "base",
-            timeout=600,
-        )  # fmt: skip
+        session.initialize_cluster()
+        session.import_image(args.layout, "base", runtime="firecracker")
         # The service runs the same image from the instance's project.
         session.command("image", "share", "base", "--with", "subtree")
 
@@ -118,16 +109,15 @@ def main():
             "--writable-mib", "32", "--egress", "none", "--network", "team",
             "--private-service", "db:8080", "--entrypoint", "/bin/sh", "base", "--",
             "-c", "mkdir -p /srv && echo team-db > /srv/value && exec /bin/busybox httpd -f -p 8080 -h /srv",
-            timeout=300,
         )  # fmt: skip
-        credentials = root / "developer.json"
+        credentials = report.root / "developer.json"
         session.command(
             "--project", "default", "token", "create", "suite-dev",
             "--role", "developer", "--credentials", credentials,
         )  # fmt: skip
         developer = session.with_credentials(credentials)
 
-        tree = root / "repository"
+        tree = report.root / "repository"
         (tree / "inputs").mkdir(parents=True)
         (tree / "scratch").mkdir()
         (tree / "capsid.toml").write_text(FILE)
@@ -151,12 +141,12 @@ def main():
                 "run", *box, *options, "--", "/bin/sh", "-c", script, expected=expected
             )
 
-        refused = dev("run", *box, "--", "/bin/sh", "-c", "true", expected=None)
-        assert refused.returncode != 0 and "capsid dev lock" in refused.stderr, refused
+        refused = dev("run", *box, "--", "/bin/sh", "-c", "true", expected=FAILURE)
+        assert "capsid dev lock" in refused.stderr, refused.stderr
         dev("lock", *box)
         lock = (tree / "capsid.lock").read_text()
         assert "manifest" in lock, lock
-        report.check("a_run_without_a_lock_is_refused_and_lock_writes_one")
+        report.check("a run without a lock is refused and lock writes one")
 
         # The team builds the environment and saves a warm box; a developer may
         # do neither in the team's project, and their builds reuse the team's.
@@ -177,29 +167,31 @@ def main():
         assert len(steps(session)) == 1, steps(session)
         seen = steps(developer, *instance)
         assert seen and all(image.get("shared") for image in seen), seen
-        report.check("the_team_builds_the_environment_once_and_an_instance_reuses_it")
+        report.check("the team builds the environment once and an instance reuses it")
 
         read = shell("cat /work/hello.txt; ls /work")
         assert read.stdout.startswith("from the laptop\n"), read.stdout
         listed = read.stdout.split()
         assert "build.log" not in listed and "scratch" not in listed, listed
         assert "capsid.toml" in listed, listed
-        report.check("a_run_reads_the_snapshot_without_ignored_and_excluded_paths")
+        report.check("a run reads the snapshot without ignored and excluded paths")
 
         failed = shell("exit 7", expected=7)
         assert failed.returncode == 7, failed
         changed = shell("echo changed > /work/hello.txt; cat /work/hello.txt")
         assert changed.stdout == "changed\n", changed.stdout
         assert (tree / "hello.txt").read_text() == "from the laptop\n"
-        report.check("a_run_passes_its_status_through_and_writes_only_its_overlay")
+        report.check("a run passes its status through and writes only its overlay")
 
         greeting = shell("echo $GREETING")
         assert greeting.stdout == "hello from the team\n", greeting.stdout
-        report.check("a_run_reads_a_secret_the_team_shares")
+        report.check("a run reads a secret the team shares")
 
         shell("echo result > /work/out/result.txt", "--out", "out/")
-        assert (tree / "out" / "result.txt").read_text() == "result\n"
-        report.check("a_run_writes_an_output_that_downloads_into_the_tree")
+        report.check(
+            "a run writes an output that downloads into the tree",
+            (tree / "out" / "result.txt").read_text() == "result\n",
+        )
 
         fanned = dev(
             "run", *box, "--each", "inputs/*.txt", "--concurrency", "4", "--out", "results/",
@@ -210,26 +202,26 @@ def main():
         for index in range(FILES):
             got = (tree / "results" / f"{index}.out").read_text()
             assert got == f"input {index}\n{FILES}\n", (index, got)
-        report.check("twenty_runs_fan_out_and_each_output_comes_back")
+        report.check("twenty runs fan out and each output comes back")
 
         up = dev("up", "suite-box", timeout=1200)
         preview = f"http://box-8000.suite-box.localhost:{edge}"
         assert up.stdout.split() == ["default/suite-box", preview], up.stdout
         got = dev("exec", *box, "--", "/bin/cat", "/work/prebuilt.txt")
         assert got.stdout == "prebuild\n", got.stdout
-        report.check("a_new_box_starts_from_the_prebuild")
+        report.check("a new box starts from the prebuild")
 
         team = dev(
             "exec", *box, "--", "/bin/sh", "-c",
             "echo $GREETING; /bin/busybox wget -qO- http://db:8080/value",
         )  # fmt: skip
         assert team.stdout == "hello from the team\nteam-db\n", team.stdout
-        report.check("the_box_reads_the_teams_secret_and_calls_its_shared_service")
+        report.check("the box reads the team's secret and calls its shared service")
 
         (tree / "new.txt").write_text("pushed\n")
         got = dev("exec", *box, "--", "/bin/sh", "-c", "cat /work/new.txt")
         assert got.stdout == "pushed\n", got.stdout
-        report.check("a_push_brings_a_new_file_to_the_box")
+        report.check("a push brings a new file to the box")
 
         dev(
             "exec",
@@ -245,7 +237,7 @@ def main():
             "test -e /work/new.txt && echo present; cat /work/scratch/own",
         )  # fmt: skip
         assert gone.stdout == "box\n", gone.stdout
-        report.check("a_removed_file_leaves_the_box_and_an_excluded_directory_stays")
+        report.check("a removed file leaves the box and an excluded directory stays")
 
         def in_box(script):
             got = dev("exec", *box, "--", "/bin/sh", "-c", f"cd /work; {script}")
@@ -261,7 +253,7 @@ def main():
         shutil.rmtree(many)
         assert in_box("ls many; cat many/node_modules/own") == "node_modules\nown\n"
         in_box("rm -r many")
-        report.check("a_push_of_many_files_and_their_removal_keep_the_boxs_own")
+        report.check("a push of many files and their removal keep the box's own")
 
         hello = tree / "hello.txt"
         before = in_box("cat .capsid-version").strip()
@@ -278,7 +270,7 @@ def main():
         hello.write_text("from the laptop\n")
         assert in_box("cat hello.txt") == "from the laptop\n"
         assert "+" not in in_box("cat .capsid-version")
-        report.check("a_push_repairs_what_an_interrupted_one_left")
+        report.check("a push repairs what an interrupted one left")
 
         (tree / "both.txt").write_text("both\n")
         pushes = [
@@ -293,7 +285,7 @@ def main():
         ended = [(push.communicate(timeout=300)[1], push.returncode) for push in pushes]
         assert [status for _, status in ended] == [0, 0], ended
         assert in_box("cat both.txt") == "both\n"
-        report.check("two_pushes_at_once_both_succeed")
+        report.check("two pushes at once both succeed")
 
         def kv(instance):
             return dev(
@@ -312,14 +304,15 @@ def main():
                 if entry["replica"]["state"]["kind"] == "bound"
             )
 
-        # Both replicas asleep; one that still settles a wake answers busy.
         def put_to_sleep():
+            """Put both replicas to sleep; one that still settles a wake answers
+            busy."""
             for name in ("box", "kv"):
                 target = replica(name)["id"]
                 developer.wait(
                     lambda target=target: (
                         developer.execute(
-                            *instance, "sleep", target, expected=None, timeout=150
+                            *instance, "sleep", target, expected=None
                         ).returncode
                         == 0
                     ),
@@ -346,7 +339,7 @@ def main():
         )
         assert alive.returncode == 0, alive
         assert all(replica(name)["attempt"] != slept[name] for name in slept), slept
-        report.check("exec_wakes_a_sleeping_box_and_its_call_wakes_the_service")
+        report.check("exec wakes a sleeping box and its call wakes the service")
 
         dev(
             "exec", *box, "--", "/bin/sh", "-c",
@@ -371,7 +364,7 @@ def main():
         assert "sleeping" in dev("ls").stdout
         seen = visit("/hello.txt", {"Cookie": cookie})
         assert seen == (200, "from the laptop\n"), seen
-        report.check("a_request_to_the_boxs_url_wakes_it_for_a_person_with_a_pass")
+        report.check("a request to the box's URL wakes it for a person with a pass")
 
         watch = subprocess.Popen(
             [developer.capsid, "dev", "sync", *box, "--watch"],
@@ -395,7 +388,7 @@ def main():
             arrived = developer.wait(
                 lambda: developer.execute(
                     *instance, "fs", "cat", replica("box")["id"], "/work/watched.txt",
-                    expected=None, timeout=150,
+                    expected=None,
                 ).stdout,
                 60,
                 1,
@@ -405,7 +398,7 @@ def main():
             watch.send_signal(signal.SIGINT)
             watch.wait(timeout=30)
         assert arrived == "after a sleep\n", arrived
-        report.check("a_watch_pushes_to_a_box_that_slept_since_it_started")
+        report.check("a watch pushes to a box that slept since it started")
 
         put_to_sleep()
         dev("fork", "--from", "suite-box", "--count", "2", timeout=1800)
@@ -421,14 +414,14 @@ def main():
         )  # fmt: skip
         got = dev("exec", *box, "--", "/bin/cat", "/work/scratch/own")
         assert got.stdout == "box\n", got.stdout
-        report.check("a_fork_copies_the_box_and_the_service_data_into_projects_below")
+        report.check("a fork copies the box and the service data into projects below")
 
         listed = dev("ls").stdout
         assert "suite-box" in listed and "suite-box/fork-2" in listed, listed
         assert "token suite-dev" in listed, listed
-        dev("down", *box, "--purge", timeout=600)
-        report.check("an_instance_lists_and_purges")
-        dev("prebuild", "--rm", timeout=600, who=session)
+        dev("down", *box, "--purge", "--yes")
+        report.check("an instance lists and purges")
+        dev("prebuild", "--rm", who=session)
         report.succeed()
 
 

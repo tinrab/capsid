@@ -12,6 +12,7 @@ use capsid_placement::{
 // back until the owners can be read again.
 pub(crate) struct Admission {
     pub(crate) management: Option<Reservations>,
+
     pub(crate) volumes: Option<Reservations>,
 }
 

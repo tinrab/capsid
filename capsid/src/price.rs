@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use capsid_client::Client;
+use capsid_client::{Client, Query};
 use capsid_error::Result;
 use capsid_model::{
     api::route,
@@ -9,7 +9,10 @@ use capsid_model::{
 };
 use clap::Subcommand;
 
-use crate::output::{Output, Table};
+use crate::{
+    cli::ProjectTarget,
+    output::{Output, Table},
+};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -23,7 +26,7 @@ pub(crate) enum Command {
             value_name = "PROJECT",
             help = "The project that pays them, with the projects below it; the whole cluster without one"
         )]
-        project: Option<String>,
+        project: Option<ProjectTarget>,
 
         #[arg(
             long,
@@ -37,11 +40,16 @@ pub(crate) enum Command {
     },
 
     #[command(
-        about = "The prices that apply to a project: its own first, then those above it, then the cluster's"
+        about = "List the prices that apply to a project: its own first, then those above it, then the cluster's"
     )]
     Ls {
-        #[arg(id = "for", long = "for", value_name = "PROJECT")]
-        project: Option<String>,
+        #[arg(
+            id = "for",
+            long = "for",
+            value_name = "PROJECT",
+            help = "The project whose prices to list"
+        )]
+        project: Option<ProjectTarget>,
     },
 }
 
@@ -73,18 +81,16 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             prices,
         } => {
             let request = SetRequest {
-                project,
+                project: project.map(ProjectTarget::into_named),
                 from,
                 prices,
             };
             vec![client.post(route::PRICES, &request).await?]
         }
         Command::Ls { project } => {
-            let path = match project {
-                Some(project) => format!("{}?project={project}", route::PRICES),
-                None => route::PRICES.to_owned(),
-            };
-            client.get(&path).await?
+            let query = Query::new(route::PRICES)
+                .with_some("project", project.map(ProjectTarget::into_named));
+            client.get(&query.into_path()).await?
         }
     };
     output.table(&levels, table(&levels))?;

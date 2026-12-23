@@ -1,3 +1,4 @@
+use capsid_core::units::{KIB, bytes_usize};
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
     JobGroupId, RequestId, Valid,
@@ -11,8 +12,7 @@ use rusqlite::{Connection, params};
 use crate::{
     ControllerStore,
     controller::{
-        events,
-        job_groups::{INSERT_MEMBER, Request, find, insert_receipt, next_order},
+        job_groups::{INSERT_JOB_GROUP_MEMBER, Request, find, insert, insert_receipt, next_order},
         projects::quota,
         workloads::{self, Owner},
     },
@@ -21,32 +21,22 @@ use crate::{
     scope::Scope,
 };
 
-const JOB_GROUP_NAME_TAKEN: &str =
-    "SELECT EXISTS(SELECT 1 FROM job_groups WHERE name = ?1 AND project = ?2)";
-
-const INSERT_JOB_GROUP: &str = "
-    INSERT INTO job_groups (id, name, record, project)
-    VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
-
 // A removed member's place is free at once, though the reaper keeps its row
 // for the retention.
-const UNFINISHED: &str = "
+const COUNT_UNFINISHED_MEMBERS: &str = "
     SELECT COUNT(*) FROM job_group_members m
     JOIN workloads w ON w.id = m.workload
     JOIN job_runs r ON r.id = json_extract(w.record, '$.job')
     WHERE m.group_id = ?1 AND w.state <> 'removed' AND r.state <> 'finished'";
 
-const KEPT: &str = "
+const COUNT_KEPT_MEMBERS: &str = "
     SELECT COUNT(*) FROM job_group_members m
     JOIN workloads w ON w.id = m.workload
     WHERE m.group_id = ?1 AND w.state <> 'removed'";
 
-const WORKLOAD_NAME_TAKEN: &str =
-    "SELECT EXISTS(SELECT 1 FROM workloads WHERE name = ?1 AND project = ?2)";
+const MAX_SUBMISSION_BYTES: usize = bytes_usize(64 * KIB);
 
-const MAX_SUBMISSION_BYTES: usize = 64 * 1024;
-
-fn submitted(
+fn replayed_submission(
     connection: &Connection,
     scope: Scope,
     target: &Target<JobGroupId>,
@@ -80,10 +70,15 @@ impl ControllerStore {
         spec: &Spec,
     ) -> Result<Option<Workload>> {
         let target = target.into();
-        submitted(&self.connection, self.scope, &target, id, spec)
+        replayed_submission(&self.connection, self.scope, &target, id, spec)
     }
 
-    pub fn create_job_group(&mut self, id: RequestId, spec: Valid<group::Spec>) -> Result<Group> {
+    pub fn create_job_group(
+        &mut self,
+        id: RequestId,
+        spec: Valid<group::Spec>,
+        now: UnixMillis,
+    ) -> Result<Group> {
         let project = self.project();
         let spec = spec.into_inner();
         let tx = self.connection.write()?;
@@ -103,10 +98,8 @@ impl ControllerStore {
             return find(&tx, group);
         }
 
+        named::ensure_free::<Group>(&tx, project, spec.name.as_str())?;
         quota::admit_record(&tx, self.home, project, Limit::JobGroups)?;
-        if records::exists(&tx, JOB_GROUP_NAME_TAKEN, params![&spec.name, project])? {
-            return Err(StoreError::conflict("job-group name is already in use"));
-        }
 
         let group = Group {
             id: JobGroupId::new(),
@@ -115,12 +108,7 @@ impl ControllerStore {
             state: State::Active,
             last_dispatch: 0,
         };
-        records::execute(
-            &tx,
-            INSERT_JOB_GROUP,
-            params![group.id, group.spec.name, records::encode(&group)?],
-        )?;
-        events::record(&tx, None, &group, UnixMillis::now())?;
+        insert(&tx, &group, now)?;
         insert_receipt(
             &tx,
             self.scope,
@@ -129,6 +117,7 @@ impl ControllerStore {
                 spec,
                 group: group.id,
             },
+            now,
         )?;
         tx.commit()?;
         Ok(group)
@@ -139,7 +128,7 @@ impl ControllerStore {
         target: impl Into<Target<JobGroupId>>,
         id: RequestId,
         spec: Valid<Spec>,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Workload> {
         let target = target.into();
         if spec.template.kind != Kind::Job {
@@ -147,12 +136,14 @@ impl ControllerStore {
         }
 
         if serde_json::to_vec(&*spec)?.len() > MAX_SUBMISSION_BYTES {
-            return Err(StoreError::invalid("group job definition exceeds 64 KiB"));
+            return Err(StoreError::invalid(format!(
+                "a group's job definition has at most {MAX_SUBMISSION_BYTES} bytes"
+            )));
         }
 
         let by = self.requester();
         let tx = self.connection.write()?;
-        if let Some(workload) = submitted(&tx, self.scope, &target, id, &spec)? {
+        if let Some(workload) = replayed_submission(&tx, self.scope, &target, id, &spec)? {
             return Ok(workload);
         }
 
@@ -163,31 +154,32 @@ impl ControllerStore {
             ));
         }
 
-        records::ensure_capacity(&tx, UNFINISHED, [group.id], group::MAX_UNFINISHED, || {
-            StoreError::quota_exceeded(format!(
-                "a job group holds at most {} unfinished jobs; submit more as they finish",
-                group::MAX_UNFINISHED
-            ))
-        })?;
-        records::ensure_capacity(&tx, KEPT, [group.id], group::MAX_MEMBERS, || {
-            StoreError::quota_exceeded(format!(
-                "a job group keeps at most {} jobs; remove finished ones, or use another group",
-                group::MAX_MEMBERS
-            ))
-        })?;
-        if records::exists(
+        named::ensure_free::<Workload>(&tx, group.project, spec.template.name.as_str())?;
+        records::ensure_capacity(
             &tx,
-            WORKLOAD_NAME_TAKEN,
-            params![&spec.template.name, group.project],
-        )? {
-            return Err(StoreError::conflict(
-                "group submission requires a new job name",
-            ));
-        }
-
-        if receipts::get::<workloads::Request>(&tx, self.scope, RequestKind::Workload, id)?
-            .is_some()
-        {
+            COUNT_UNFINISHED_MEMBERS,
+            [group.id],
+            group::MAX_UNFINISHED,
+            || {
+                StoreError::quota_exceeded(format!(
+                    "a job group holds at most {} unfinished jobs; submit more as they finish",
+                    group::MAX_UNFINISHED
+                ))
+            },
+        )?;
+        records::ensure_capacity(
+            &tx,
+            COUNT_KEPT_MEMBERS,
+            [group.id],
+            group::MAX_MEMBERS,
+            || {
+                StoreError::quota_exceeded(format!(
+                    "a job group keeps at most {} jobs; remove finished ones, or use another group",
+                    group::MAX_MEMBERS
+                ))
+            },
+        )?;
+        if receipts::exists(&tx, self.scope, RequestKind::Workload, id)? {
             return Err(StoreError::conflict(
                 "submission ID already belongs to an ordinary workload request",
             ));
@@ -200,12 +192,12 @@ impl ControllerStore {
             id,
             spec.clone(),
             Owner::JobGroup,
-            wall,
+            now,
         )?;
         let order = next_order(&tx)?;
         records::execute(
             &tx,
-            INSERT_MEMBER,
+            INSERT_JOB_GROUP_MEMBER,
             params![
                 workload.id,
                 group.id,
@@ -225,6 +217,7 @@ impl ControllerStore {
                 spec: Box::new(spec.into_inner()),
                 workload: workload.id,
             },
+            now,
         )?;
         tx.commit()?;
         Ok(workload)

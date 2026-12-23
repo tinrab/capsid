@@ -9,6 +9,7 @@ bundles there.
 """
 
 import base64
+import contextlib
 import hashlib
 import http.client
 import http.server
@@ -16,6 +17,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import socketserver
 import sqlite3
 import stat
@@ -31,9 +33,10 @@ import urllib.parse
 import uuid
 from functools import partial
 from pathlib import Path
+from unittest import mock
 
 from acceptance_http import unused_port
-from acceptance_suite import REPO
+from repository import REPO
 
 SDK = REPO / "sdk/python"
 sys.path.insert(0, str(SDK))
@@ -272,7 +275,7 @@ def order(counter):
 def impatient():
     try:
         capsid.receive("never", timeout=0.3)
-    except TimeoutError:
+    except capsid.TimedOut:
         return "gave up"
 
 
@@ -282,6 +285,8 @@ def batched(items):
 """
 
 ROOMS = """
+import asyncio
+
 import capsid
 
 app = capsid.App("rooms", durables=["chat-rooms"])
@@ -310,6 +315,10 @@ class Room:
 
     def alarm(self):
         self.storage.put("alarmed", True)
+
+    async def loop(self):
+        kept, self.kept = getattr(self, "kept", None), asyncio.get_running_loop()
+        return kept is self.kept
 
     def fail(self):
         raise KeyError("no such room")
@@ -347,6 +356,37 @@ def fake(argv):
         with (state / "steps.jsonl").open("a") as built:
             built.write(json.dumps({"base": options["--base"], "steps": steps}) + "\n")
         print(json.dumps({"image": name, "built": len(steps), "kept": 0}))
+        return 0
+    if command == "deploy":
+        definition = tomllib.loads(Path(rest[0]).read_text())
+        services = state / "services"
+        services.mkdir(exist_ok=True)
+        (services / definition["name"]).write_text(json.dumps(definition))
+        print("{}")
+        return 0
+    if command == "workload":
+        service = state / "services" / rest[1]
+        if rest[0] == "rm":
+            service.unlink()
+        else:
+            print(json.dumps({"revision": {"spec": json.loads(service.read_text())}}))
+        return 0
+    if command == "route":
+        routes = state / "routes"
+        routes.mkdir(exist_ok=True)
+        if rest[0] == "rm":
+            (routes / rest[1]).unlink()
+        elif rest[0] == "put":
+            target = {"kind": "service", "service": rest[rest.index("--service") + 1]}
+            route = {"name": rest[1], "url": f"http://{rest[1]}.example"}
+            route["spec"] = {"target": target}
+            (routes / rest[1]).write_text(json.dumps(route))
+            print(json.dumps(route))
+        else:
+            print(json.dumps([json.loads(p.read_text()) for p in routes.iterdir()]))
+        return 0
+    if command == "sleep":
+        time.sleep(5)
         return 0
     if command == "inspect":
         print(json.dumps({"name": rest[0], "observed": {"kind": "running"}}))
@@ -537,7 +577,7 @@ class Daemon:
             files[operation["to"]] = files.pop(operation["from"])
         return done
 
-    def durable_class(self, parts, body):
+    def durable_class(self, method, parts, body):
         if len(parts) == 1:
             self.classes[body["spec"]["name"]] = body["spec"]
             return 200, body["spec"]
@@ -545,10 +585,10 @@ class Daemon:
         if name not in self.classes:
             return missing("durable class")
         if len(parts) == 2:
+            if method == "POST":
+                self.classes[name] = body["spec"]
             return 200, {"spec": self.classes[name]}
-        if parts[2] == "update":
-            self.classes[name] = body["spec"]
-        elif parts[2] == "remove":
+        if parts[2] == "remove":
             self.removed_classes.append(self.classes.pop(name))
         elif parts[2] == "durables":
             return 200, []
@@ -567,7 +607,7 @@ class Daemon:
         if parts[0] == "instances" and parts[-1] == "fs":
             return self.file_operation(body["operation"])
         if parts[0] == "durable-classes":
-            return self.durable_class(parts, body)
+            return self.durable_class(method, parts, body)
         if path == "functions":
             name = body["spec"]["name"]
             self.functions[name] = {"id": str(uuid.uuid4()), **body}
@@ -741,15 +781,12 @@ class Daemon:
 
     def sleep(self, call):
         """Wait until a suspended call is due."""
-
-        def due():
-            kind, name, until = self.waiting[call]
-            return time.time() >= until or (
-                kind == "message" and (call, name) in self.messages
-            )
-
         with self.changed:
-            self.changed.wait_for(due, 60)
+            kind, name, until = self.waiting[call]
+            self.changed.wait_for(
+                lambda: kind == "message" and (call, name) in self.messages,
+                max(0, until - time.time()),
+            )
 
     def step(self, call, kind, name, body):
         """What a call's attempt reads or records under a name."""
@@ -909,6 +946,13 @@ class Agent:
         return {"columns": columns, "rows": rows}
 
 
+def end_api(cli):
+    if cli._api is not None:
+        cli._api.stdin.close()
+        cli._api.stdout.close()
+        cli._api.wait()
+
+
 class Sdk(unittest.TestCase):
     def setUp(self):
         self.directory = Path(tempfile.mkdtemp(prefix="capsid-sdk-"))
@@ -932,10 +976,7 @@ class Sdk(unittest.TestCase):
         capsid.Cli._default = self.cli
 
     def tearDown(self):
-        if self.cli._api is not None:
-            self.cli._api.stdin.close()
-            self.cli._api.stdout.close()
-            self.cli._api.wait()
+        end_api(self.cli)
         self.daemon.close()
         sys.path.remove(str(self.project))
         for module in ("tasks", "packages", "classes", "steps", "rooms"):
@@ -980,8 +1021,14 @@ class Sdk(unittest.TestCase):
         try:
             os.environ["CAPSID_SOCKET"] = str(self.directory / "guest.sock")
             capsid.objects("postgres", cli=capsid.Cli()).get("main")
-            named = capsid.Cli(context="elsewhere")
-            self.assertFalse(named._in_sandbox(os.environ["CAPSID_SOCKET"]))
+            # Credentials lead elsewhere, from an argument or the environment.
+            named = capsid.Cli(credentials="credentials.json")
+            self.addCleanup(end_api, named)
+            self.assertEqual(capsid.objects("cache", cli=named).list(), [])
+            with mock.patch.dict(os.environ, CAPSID_CREDENTIALS="credentials.json"):
+                self.assertEqual(capsid.objects("cache").list(), [])
+                client = capsid.call._client(None)
+                self.assertIs(client, self.cli.client())
         finally:
             guest.shutdown()
             guest.server_close()
@@ -1035,6 +1082,33 @@ class Sdk(unittest.TestCase):
         self.assertTrue(asked[0]["all"])
         self.assertEqual(asked[1]["after"], 7)
 
+    def test_an_operator_tries_again_when_its_own_code_finds_nothing(self):
+        found = {"id": "a", "name": "one", "spec": {}, "revision": 1}
+        asked, runs = [], []
+        stop = threading.Event()
+
+        def answer(method, path, body):
+            asked.append(path)
+            objects = [found] if len(asked) == 1 else []
+            work = {"held": True, "objects": objects, "next": 1, "more": False}
+            return 200, work | {"resync_every_ms": 600_000}
+
+        def reconcile(found, ctx):
+            runs.append(found["name"])
+            if len(runs) == 2:
+                stop.set()
+            raise capsid.NotFound("no such child")
+
+        guest = Server(self.directory / "guest.sock", answer)
+        self.addCleanup(guest.server_close)
+        self.addCleanup(guest.shutdown)
+        client = capsid.Client(str(self.directory / "guest.sock"))
+        with mock.patch.object(sys.modules["capsid.operator"], "RETRY_DELAY", 0.01):
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                capsid.operator("counter", reconcile, client=client, stop=stop)
+        self.assertEqual(runs, ["one", "one"])
+        self.assertIn("reconciling counter/one failed", said.getvalue())
+
     def test_failures_raise_the_class_of_their_category(self):
         with self.assertRaises(capsid.NotFound) as missing:
             self.cli.output("rm", "missing")
@@ -1067,7 +1141,7 @@ class Sdk(unittest.TestCase):
         start = always.index("--standby")
         self.assertEqual(
             always[start : start + 4],
-            ["--standby", "always", "--standby-every", "300s"],
+            ["--standby", "always", "--standby-every", "300000ms"],
         )
 
     def test_a_sandboxs_files_are_read_and_written_in_pieces(self):
@@ -1150,7 +1224,7 @@ class Sdk(unittest.TestCase):
     def test_ends_without_a_value_say_why(self):
         tasks = self.module("tasks", TASKS)
         with tasks.app.run():
-            with self.assertRaisesRegex(TimeoutError, "longer than 0.5 s"):
+            with self.assertRaisesRegex(capsid.TimedOut, "longer than 0.5 s"):
                 tasks.slow.remote()
             with self.assertRaises(capsid.RemoteError) as raised:
                 tasks.unsent.remote()
@@ -1202,7 +1276,7 @@ class Sdk(unittest.TestCase):
         tasks = self.module("tasks", TASKS)
         with tasks.app.run():
             call = tasks.slow.spawn()
-            with self.assertRaisesRegex(TimeoutError, "still going"):
+            with self.assertRaisesRegex(capsid.TimedOut, "still going"):
                 call.get(timeout=0.05)
             call.cancel()
             with self.assertRaises(capsid.RemoteError) as raised:
@@ -1291,6 +1365,10 @@ class Sdk(unittest.TestCase):
         self.assertEqual(spec["environment"]["CAPSID_CALLS"], "4")
         with self.assertRaises(ValueError):
             app.function(timezone="UTC")
+        with self.assertRaisesRegex(TypeError, "no option 'cpu'"):
+            app.function(cpu=2)
+        with self.assertRaisesRegex(TypeError, "no option 'gpu'"):
+            app.durable(gpu="any")
 
     def test_an_endpoint_is_a_service_that_may_call_the_functions(self):
         module = self.module("tasks", TASKS)
@@ -1310,6 +1388,68 @@ class Sdk(unittest.TestCase):
             module.app.endpoint(min=2, max=1)
         self.assertEqual(definition["environment"]["QUOTED"], 'a "b"')
         self.assertIn("tests-size", definition["functions"])
+
+    def test_a_temporary_endpoint_leaves_the_deployed_one_alone(self):
+        module = self.module("tasks", TASKS)
+        serve = module.app.endpoint(min=0, public=True, env={"FACE": "\U0001f642"})(
+            module.add.function
+        )
+        urls = module.app.deploy()
+        self.assertEqual(serve.workload, "tests-add")
+        # Its routes start as those of `tests` do.
+        other = capsid.App("tests-admin")
+        other.endpoint(min=0, public=True)(module.size.function)
+        other.deploy()
+        with module.app.run():
+            self.assertRegex(serve.workload, "^tests-add-[0-9a-f]{8}$")
+            self.assertEqual(capsid.App.lookup("tests"), urls)
+        self.assertEqual(capsid.App.lookup("tests"), urls)
+        self.assertEqual(urls, {"add": "http://tests-add.example"})
+        [service] = (self.state / "services").glob("tests-add*")
+        environment = json.loads(service.read_text())["environment"]
+        self.assertEqual(environment["FACE"], "\U0001f642")
+
+    def test_a_command_that_takes_too_long_is_a_failure_of_capsid(self):
+        with self.assertRaisesRegex(capsid.TimedOut, "took over 0.05 s"):
+            self.cli.output("sleep", timeout=0.05)
+
+    def test_a_reply_that_breaks_off_is_a_dropped_connection(self):
+        path = self.directory / "broken.sock"
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(str(path))
+        listener.listen()
+        self.addCleanup(listener.close)
+
+        def answer():
+            for reply in (
+                b"",
+                *[b"HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\nhalf"] * 3,
+            ):
+                connection, _ = listener.accept()
+                connection.recv(4096)
+                connection.sendall(reply)
+                connection.close()
+
+        threading.Thread(target=answer, daemon=True).start()
+        client = capsid.Client(str(path))
+        for _ in range(2):
+            with self.assertRaises(ConnectionError):
+                client.call("GET", "/self")
+        with self.assertRaises(ConnectionError):
+            capsid.Bucket("b", client=client).get("key")
+        with self.assertRaises(ConnectionError):
+            capsid.Bucket("b", client=client).download(
+                "key", str(self.directory / "file")
+            )
+
+    def test_a_lookup_in_a_sandbox_keeps_the_cli_it_was_given(self):
+        os.environ["CAPSID_SOCKET"] = str(self.directory / "guest.sock")
+        for found in (capsid.Function, capsid.Class):
+            self.assertIs(found.lookup("a", "b", cli=self.cli)._cli, self.cli)
+            self.assertIsNone(found.lookup("a", "b")._cli)
+        tasks = self.module("tasks", TASKS)
+        tasks.app._cli = self.cli
+        self.assertIsNone(tasks.add._cli)
 
     def test_unchanged_code_keeps_its_bundle_and_skips_unwanted_files(self):
         tasks = self.module("tasks", TASKS)
@@ -1633,6 +1773,8 @@ class Sdk(unittest.TestCase):
         with self.assertRaises(AttributeError):
             room._hidden  # noqa: B018
         self.assertEqual(room.remind.remote(1234.5), 1234.5)
+        # What an async method keeps works in the next call.
+        self.assertEqual([room.loop.remote() for _ in range(2)], [False, True])
 
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         connection.request("POST", "/__capsid/alarm", body=b"")

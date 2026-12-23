@@ -24,8 +24,9 @@ use tokio::task;
 use crate::{
     dataset::{newest_manifest, publish, send_file},
     dev::snapshot::ensure_dataset,
-    image::wait_preparation,
+    image::{PREPARATION_TIMEOUT, wait_preparation},
     output::Output,
+    version::VERSION,
 };
 
 // The cache every file trusts after its own.
@@ -37,15 +38,13 @@ const DEFAULT_KEY: &str = "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFG
 // project environments are built in.
 const STORE_DATASET: &str = "nix-store";
 
-const MAX_CLOSURE: usize = 16 * 1024;
+const MAX_CLOSURE: usize = 16_384;
 
 // How many `.narinfo` files are fetched at once.
 const FETCHES: usize = 16;
 
 // The directory of the store dataset that holds the archives.
 const ARCHIVES: &str = "nar";
-
-const USER_AGENT: &str = concat!("capsid/", env!("CARGO_PKG_VERSION"));
 
 struct Trusted {
     url: String,
@@ -99,7 +98,7 @@ fn trusted(caches: &[Cache]) -> Result<Vec<Trusted>> {
 
 fn http() -> Result<reqwest::Client> {
     reqwest::Client::builder()
-        .user_agent(USER_AGENT)
+        .user_agent(format!("capsid/{VERSION}"))
         .build()
         .map_err(|error| Error::internal("the HTTP client failed to start").with_source(error))
 }
@@ -390,6 +389,6 @@ pub(crate) async fn layer(
         paths,
     };
     let preparation: Preparation = client.post(route::NIX_LAYERS, &body).await?;
-    wait_preparation(client, preparation, output).await?;
+    wait_preparation(client, preparation, PREPARATION_TIMEOUT, output).await?;
     Ok(())
 }

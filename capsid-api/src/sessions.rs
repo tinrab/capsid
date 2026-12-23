@@ -47,6 +47,7 @@ impl Sessions {
 
 struct Slot {
     sessions: Arc<Sessions>,
+
     projects: Vec<ProjectId>,
 }
 
@@ -67,6 +68,7 @@ impl Drop for Slot {
 // A session's place in the daemon-wide limit and in its project's.
 pub(crate) struct Permit {
     _global: OwnedSemaphorePermit,
+
     _project: Option<Slot>,
 }
 

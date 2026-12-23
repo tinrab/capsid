@@ -2,9 +2,9 @@ use capsid_model::{ClusterId, NodeId, cluster::Role, time::UnixMillis};
 use x509_parser::extensions::GeneralName;
 
 use crate::{
-    authority::unix_millis,
     error::{Error, Result},
     names::{grant_uri, worker_name},
+    params::unix_millis,
     pem::leaf,
 };
 
@@ -20,21 +20,25 @@ pub enum SubjectName {
 #[derive(Debug, Clone)]
 pub struct Inspection {
     pub is_ca: bool,
+
     pub client_auth: bool,
+
     pub server_auth: bool,
+
     pub names: Vec<SubjectName>,
+
     pub expires_at: UnixMillis,
 }
 
 pub fn inspect(der: &[u8]) -> Result<Inspection> {
     let (_, certificate) = x509_parser::parse_x509_certificate(der)
-        .map_err(|_| Error::denied("certificate is not valid X.509"))?;
+        .map_err(|error| Error::denied("certificate is not valid X.509").with_source(error))?;
     let usage = certificate
         .extended_key_usage()
-        .map_err(|_| Error::denied("certificate has invalid key usages"))?;
+        .map_err(|error| Error::denied("certificate has invalid key usages").with_source(error))?;
     let names = certificate
         .subject_alternative_name()
-        .map_err(|_| Error::denied("certificate has invalid names"))?
+        .map_err(|error| Error::denied("certificate has invalid names").with_source(error))?
         .map_or_default(|names| {
             names
                 .value

@@ -1,6 +1,6 @@
 use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
-use capsid_model::{ClusterId, NodeId, time::UnixMillis};
+use capsid_model::{AuthorityEpoch, ClusterId, NodeId, time::UnixMillis};
 
 use super::*;
 use crate::ReplicatedConnection;
@@ -9,7 +9,9 @@ const IDENTITY: &[u8] = br#"{"cluster":"fixture"}"#;
 
 struct Saved {
     bytes: Vec<u8>,
+
     root: SealingKey,
+
     epoch: AuthorityEpoch,
 }
 
@@ -38,7 +40,7 @@ fn save(schema: u32) -> Result<Saved> {
         format: 0,
         id: snapshot_id(),
         cluster: ClusterId::new(),
-        authority: backup.epoch.uuid(),
+        authority: backup.epoch,
         controller: NodeId::new(),
         member: backup.member,
         index: backup.index,
@@ -60,7 +62,7 @@ fn save(schema: u32) -> Result<Saved> {
 fn test_a_restored_controller_is_the_only_voter_in_a_new_era() -> Result {
     let saved = save(versions::STORE_SCHEMA)?;
     let header = read_header(&mut saved.bytes.as_slice())?;
-    assert_eq!(header.authority, saved.epoch.uuid());
+    assert_eq!(header.authority, saved.epoch);
 
     let target = tempfile::tempdir()?;
     let path = StateRoot::new(target.path()).controller_db();
@@ -133,6 +135,23 @@ fn test_a_snapshot_refuses_another_key_a_cut_file_and_another_schema() -> Result
         |_| Ok(()),
     );
     assert!(truncated.is_err());
+
+    let mut records = saved.bytes.as_slice();
+    read_header(&mut records)?;
+    // The first record starts with its flags and its length.
+    let sealed = saved.bytes.len() - records.len() + 5;
+    let mut damaged = saved.bytes.clone();
+    damaged[sealed] ^= 1;
+    let damaged = restore_snapshot(
+        &mut damaged.as_slice(),
+        &target.path().join("damaged.db"),
+        &saved.root,
+        |_| Ok(()),
+    );
+    assert!(
+        matches!(&damaged, Err(error) if error.category() == Category::InvalidInput),
+        "{damaged:?}"
+    );
 
     // The header is readable but not editable: changing the member it names
     // no longer matches the encrypted copy.

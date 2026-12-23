@@ -7,7 +7,10 @@ use std::{
 };
 
 use capsid_authority::Changed;
-use capsid_core::is_default;
+use capsid_core::{
+    is_default,
+    units::{MIB, bytes_usize},
+};
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Validate,
@@ -16,6 +19,7 @@ use capsid_model::{
     logs::LogStream,
     management::Intent,
     pool::Arm,
+    time::UnixMillis,
     versions,
     worker::{CleanupState, WorkerRecord},
 };
@@ -36,9 +40,9 @@ use crate::{
 // What one poll carries to a worker.
 const MAX_PENDING_COMMANDS: usize = 64;
 
-const MAX_PENDING_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PENDING_BYTES: usize = bytes_usize(2 * MIB);
 
-const REFERENCED_IMAGES: &str = "
+const LIST_REFERENCED_IMAGES: &str = "
     SELECT json_extract(record, '$.spec.image') FROM instances
     UNION
     SELECT json_extract(record, '$.state.resolved.image') FROM workload_sources
@@ -53,14 +57,14 @@ const REFERENCED_IMAGES: &str = "
     UNION
     SELECT image FROM image_names";
 
-const NODE_INSTANCES: &str = "SELECT id FROM instances WHERE worker = ?1 ORDER BY rowid";
+const LIST_INSTANCES_ON_WORKER: &str = "SELECT id FROM instances WHERE node = ?1 ORDER BY rowid";
 
 const PUT_ASSIGNMENT: &str = "
-    INSERT INTO execution_assignments VALUES (?1, ?2)
+    INSERT INTO execution_assignments (instance, record) VALUES (?1, ?2)
     ON CONFLICT(instance) DO UPDATE SET record = excluded.record";
 
 const PUT_CHANNEL: &str = "
-    INSERT INTO execution_channels VALUES (?1, ?2)
+    INSERT INTO execution_channels (node, record) VALUES (?1, ?2)
     ON CONFLICT(node) DO UPDATE SET record = excluded.record";
 
 const EXECUTION_ASSIGNMENT_BY_INSTANCE: &str =
@@ -68,15 +72,12 @@ const EXECUTION_ASSIGNMENT_BY_INSTANCE: &str =
 
 const EXECUTION_CHANNEL_BY_NODE: &str = "SELECT record FROM execution_channels WHERE node = ?1";
 
-const UPDATE_EXECUTION_ASSIGNMENT: &str =
-    "UPDATE execution_assignments SET record = ?1 WHERE instance = ?2";
-
 const DELETE_EXECUTION_ASSIGNMENT_BY_INSTANCE: &str =
     "DELETE FROM execution_assignments WHERE instance = ?1";
 
 const DELETE_ATTEMPT_HISTORY_BY_INSTANCE: &str = "DELETE FROM attempt_history WHERE instance = ?1";
 
-const ATTEMPT_HISTORY_BY_INSTANCE: &str = "SELECT record FROM attempt_history WHERE instance = ?1";
+const LIST_ATTEMPT_HISTORY: &str = "SELECT record FROM attempt_history WHERE instance = ?1";
 
 const ATTEMPT_HISTORY_BY_ID: &str =
     "SELECT record FROM attempt_history WHERE id = ?1 AND instance = ?2";
@@ -116,8 +117,11 @@ struct Channel {
 struct Assignment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     collection: Option<Collection>,
+
     command: NonZeroU64,
+
     fingerprint: String,
+
     observation: Option<Observed>,
 }
 
@@ -125,7 +129,9 @@ struct Assignment {
 #[serde(deny_unknown_fields)]
 struct Observed {
     sequence: NonZeroU64,
+
     digest: String,
+
     observation: Observation,
 }
 
@@ -137,6 +143,7 @@ pub struct RecoveryOwnership {
 
 struct CollectedAttempt {
     attempt: AttemptId,
+
     history: Option<Attempt>,
 }
 
@@ -144,21 +151,28 @@ struct CollectedAttempt {
 #[serde(deny_unknown_fields)]
 struct Collection {
     command: NonZeroU64,
+
     attempts: Vec<AttemptId>,
 }
 
 struct Extras {
     management: Vec<Intent>,
+
     checkpoints: Vec<Checkpoint>,
+
     restore: Option<RestoreSource>,
+
     arm: Option<Arm>,
 }
 
 // What a worker should know of an instance.
 struct Order {
     instance: Instance,
+
     attempts: Vec<Attempt>,
+
     collect: Vec<AttemptId>,
+
     extras: Extras,
 }
 
@@ -169,7 +183,10 @@ fn fingerprint(order: &Order) -> io::Result<String> {
         collect,
         extras,
     } = order;
-    let mut ids = attempts.iter().map(|a| a.id).collect::<Vec<_>>();
+    let mut ids = attempts
+        .iter()
+        .map(|attempt| attempt.id)
+        .collect::<Vec<_>>();
     ids.sort_unstable();
     let base = ContentDigest::of(&serde_json::to_vec(&(
         instance.id,
@@ -210,18 +227,23 @@ fn assignment(connection: &Connection, id: InstanceId) -> Result<Option<Assignme
     records::get(connection, EXECUTION_ASSIGNMENT_BY_INSTANCE, [id])
 }
 
+fn put_assignment(connection: &Connection, id: InstanceId, assignment: &Assignment) -> Result<()> {
+    records::execute(
+        connection,
+        PUT_ASSIGNMENT,
+        params![id, records::encode(assignment)?],
+    )?;
+    Ok(())
+}
+
 // Takes a worker's accepted sequence as the base of its assignments and
 // clears their fingerprints, so each instance gets a new command after it.
 fn adopt(connection: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<()> {
-    for id in records::values::<InstanceId>(connection, NODE_INSTANCES, [node])? {
+    for id in records::values::<InstanceId>(connection, LIST_INSTANCES_ON_WORKER, [node])? {
         if let Some(mut entry) = assignment(connection, id)? {
             entry.command = entry.command.max(accepted);
             entry.fingerprint.clear();
-            records::execute(
-                connection,
-                PUT_ASSIGNMENT,
-                params![id, records::encode(&entry)?],
-            )?;
+            put_assignment(connection, id, &entry)?;
         }
     }
     departures::adopt(connection, node, accepted)
@@ -264,12 +286,18 @@ pub(crate) fn recovery_ownership(
 
 impl ControllerStore {
     pub fn referenced_images(&self) -> Result<BTreeSet<ContentDigest>> {
-        let images: Vec<Option<String>> = records::values(&self.connection, REFERENCED_IMAGES, [])?;
-        Ok(images
+        let images: Vec<Option<String>> =
+            records::values(&self.connection, LIST_REFERENCED_IMAGES, [])?;
+        images
             .into_iter()
             .flatten()
-            .filter_map(|image| image.parse().ok())
-            .collect())
+            .map(|image| {
+                image.parse::<ContentDigest>().map_err(|error| {
+                    StoreError::corrupt("a record names its image by something other than a digest")
+                        .with_source(error)
+                })
+            })
+            .collect()
     }
 
     pub fn accepted_execution_instance(
@@ -416,7 +444,12 @@ impl ControllerStore {
         Ok((current.pending, rest))
     }
 
-    pub fn worker_observation(&mut self, node: NodeId, observation: &Observation) -> Result<()> {
+    pub fn worker_observation(
+        &mut self,
+        node: NodeId,
+        observation: &Observation,
+        now: UnixMillis,
+    ) -> Result<()> {
         let id = observation.instance.id;
         check_sequences(observation)?;
         check_accepted(&self.connection, node, observation)?;
@@ -433,7 +466,7 @@ impl ControllerStore {
             current => current?,
         };
         if current.worker != node {
-            if self.observe_departure(node, observation)? {
+            if self.observe_departure(node, observation, now)? {
                 return Ok(());
             }
             // A controller restored from before the instance came here.
@@ -470,10 +503,10 @@ impl ControllerStore {
         if observation.command_sequence == assigned.command
             && observation.instance.attempt == current.attempt
         {
-            self.observe_current(observation, &current, proof)?;
+            self.observe_current(observation, &current, proof, now)?;
         }
 
-        self.prune_collected(&mut assigned, collected)?;
+        self.prune_collected(&mut assigned, collected, now)?;
         assigned.observation = Some(Observed {
             sequence: observation.sequence,
             digest,
@@ -481,7 +514,7 @@ impl ControllerStore {
         });
         let tx = self.connection.write()?;
         management::apply_observations(&tx, &management)?;
-        checkpoints::observe_worker(&tx, id, &observation.checkpoints)?;
+        checkpoints::observe_worker(&tx, id, &observation.checkpoints, now)?;
         pools::observe_lease(&tx, id, observation.lease.as_ref())?;
         if let Some(span) = observation.held
             && observation.instance.attempt == current.attempt
@@ -489,13 +522,8 @@ impl ControllerStore {
             metering::observe(&tx, &current, span)?;
         }
 
-        records::execute(
-            &tx,
-            UPDATE_EXECUTION_ASSIGNMENT,
-            params![records::encode(&assigned)?, id],
-        )?;
-        tx.commit()?;
-        Ok(())
+        put_assignment(&tx, id, &assigned)?;
+        tx.commit()
     }
 
     // An instance made after the snapshot this controller was restored
@@ -529,10 +557,11 @@ impl ControllerStore {
         &mut self,
         assigned: &mut Assignment,
         collected: Vec<CollectedAttempt>,
+        now: UnixMillis,
     ) -> Result<()> {
         for collected in collected {
             if let Some(history) = &collected.history {
-                self.prune_attempt(history)?;
+                self.prune_attempt(history, now)?;
             }
             if let Some(grant) = &mut assigned.collection {
                 grant.attempts.retain(|id| *id != collected.attempt);
@@ -554,12 +583,11 @@ impl ControllerStore {
         observation: &Observation,
         current: &Instance,
         proof: bool,
+        now: UnixMillis,
     ) -> Result<()> {
         let id = current.id;
-        let terminal = matches!(
-            observation.instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. } | ObservedState::Removed
-        );
+        let observed = &observation.instance.observed;
+        let terminal = observed.ended() || *observed == ObservedState::Removed;
         if terminal && !proof {
             return Ok(());
         }
@@ -568,14 +596,19 @@ impl ControllerStore {
             && !observation
                 .ownership
                 .as_ref()
-                .is_some_and(|r| r.cleanup == CleanupState::ResourcesRemoved)
+                .is_some_and(|ownership| ownership.cleanup == CleanupState::ResourcesRemoved)
         {
             return Err(StoreError::conflict(
                 "worker removal has no resource cleanup proof",
             ));
         }
 
-        self.observe_instance(id, current.attempt, observation.instance.observed.clone())?;
+        self.observe_instance(
+            id,
+            current.attempt,
+            observation.instance.observed.clone(),
+            now,
+        )?;
         if terminal {
             self.observe_workspace_termination(id, current.attempt)?;
         }
@@ -589,6 +622,7 @@ impl ControllerStore {
                 current.attempt,
                 &completion.application,
                 &completion.serial,
+                now,
             )?;
         }
         Ok(())
@@ -596,8 +630,15 @@ impl ControllerStore {
 
     // Plays the worker's report that the attempt ended and its resources went.
     #[cfg(any(test, feature = "testing"))]
-    pub fn end_attempt(&mut self, instance: &Instance, observed: ObservedState) -> Result<()> {
-        self.observe_instance(instance.id, instance.attempt, observed.clone())?;
+    pub fn end_attempt(
+        &mut self,
+        instance: &Instance,
+        observed: ObservedState,
+        now: UnixMillis,
+    ) -> Result<()> {
+        use capsid_model::time::BootId;
+
+        self.observe_instance(instance.id, instance.attempt, observed.clone(), now)?;
         let sequence = NonZeroU64::MIN;
         let tx = self.connection.write()?;
         let entry = Assignment {
@@ -618,7 +659,7 @@ impl ControllerStore {
                     ownership: Some(WorkerRecord {
                         instance: instance.id,
                         attempt: instance.attempt,
-                        host_boot_id: "test".into(),
+                        host_boot_id: BootId::new(),
                         supervisor: None,
                         observed,
                         cleanup: CleanupState::ResourcesRemoved,
@@ -628,11 +669,7 @@ impl ControllerStore {
                 },
             }),
         };
-        records::execute(
-            &tx,
-            PUT_ASSIGNMENT,
-            params![instance.id, records::encode(&entry)?],
-        )?;
+        put_assignment(&tx, instance.id, &entry)?;
         tx.commit()
     }
 
@@ -640,13 +677,17 @@ impl ControllerStore {
         terminated(&self.connection, instance)
     }
 
-    pub fn capture_service_completion(&mut self, instance: &Instance) -> Result<bool> {
+    pub fn capture_service_completion(
+        &mut self,
+        instance: &Instance,
+        now: UnixMillis,
+    ) -> Result<bool> {
         if !self.restart_ready(instance)? {
             return Ok(false);
         }
 
         let completion = assignment(&self.connection, instance.id)?
-            .and_then(|a| a.observation)
+            .and_then(|assignment| assignment.observation)
             .and_then(|observed| observed.observation.completion);
         // A lost worker never sends its logs; the service keeps what reached
         // the controller.
@@ -665,6 +706,7 @@ impl ControllerStore {
                 .get_remote_completion_log(instance.id, instance.attempt, LogStream::Serial)?
                 .unwrap_or(completion.serial),
             Capture::Service,
+            now,
         )?;
         Ok(true)
     }
@@ -677,7 +719,7 @@ impl ControllerStore {
 
         Ok(self.restart_ready(instance)?
             && assignment(&self.connection, instance.id)?
-                .and_then(|a| a.observation)
+                .and_then(|assignment| assignment.observation)
                 .is_some_and(|observed| observed.observation.completion.is_some()))
     }
 }
@@ -689,13 +731,13 @@ pub(crate) fn terminated(connection: &Connection, instance: &Instance) -> Result
     }
 
     Ok(assignment(connection, instance.id)?
-        .and_then(|a| a.observation)
-        .is_some_and(|Observed { observation: o, .. }| {
-            o.instance.attempt == instance.attempt
-                && o.ownership.is_some_and(|p| {
-                    p.instance == instance.id
-                        && p.attempt == instance.attempt
-                        && p.cleanup != CleanupState::Pending
+        .and_then(|assignment| assignment.observation)
+        .is_some_and(|Observed { observation, .. }| {
+            observation.instance.attempt == instance.attempt
+                && observation.ownership.is_some_and(|ownership| {
+                    ownership.instance == instance.id
+                        && ownership.attempt == instance.attempt
+                        && ownership.cleanup != CleanupState::Pending
                 })
         }))
 }
@@ -741,15 +783,15 @@ fn put_channel(connection: &Connection, node: NodeId, channel: &Channel) -> Resu
 // Adds a command for each changed instance, up to what one poll carries.
 // Returns whether it added any, and the instances left for a later poll.
 fn issue(
-    tx: &Connection,
+    connection: &Connection,
     node: NodeId,
     channel: &mut Channel,
     work: Changed<InstanceId>,
 ) -> Result<(bool, Changed<InstanceId>)> {
     let changed: Vec<InstanceId> = match work {
-        Changed::All => records::values(tx, NODE_INSTANCES, [node])?
+        Changed::All => records::values(connection, LIST_INSTANCES_ON_WORKER, [node])?
             .into_iter()
-            .chain(departures::departed(tx, node)?)
+            .chain(departures::departed(connection, node)?)
             .collect(),
         Changed::Only(changed) => changed.into_iter().collect(),
     };
@@ -774,9 +816,9 @@ fn issue(
         }
 
         let last = channel.last_sequence();
-        let command = match instances::get(tx, id)? {
-            Some(instance) if instance.worker == node => next_command(tx, last, instance)?,
-            _ => departures::next_command(tx, last, node, id)?,
+        let command = match instances::get(connection, id)? {
+            Some(instance) if instance.worker == node => next_command(connection, last, instance)?,
+            _ => departures::next_command(connection, last, node, id)?,
         };
         if let Some(command) = command {
             bytes += serde_json::to_vec(&command)?.len();
@@ -787,30 +829,34 @@ fn issue(
     Ok((issued, rest))
 }
 
-fn next_command(tx: &Connection, last: u64, instance: Instance) -> Result<Option<Command>> {
+fn next_command(connection: &Connection, last: u64, instance: Instance) -> Result<Option<Command>> {
     // The worker has nothing of it until it starts there or goes.
     if instance.arrived && instance.desired == DesiredState::Stopped {
         return Ok(None);
     }
 
-    let old = assignment(tx, instance.id)?;
-    let mut attempts: Vec<Attempt> = records::list(tx, ATTEMPT_HISTORY_BY_INSTANCE, [instance.id])?;
+    let old = assignment(connection, instance.id)?;
+    let mut attempts: Vec<Attempt> =
+        records::list(connection, LIST_ATTEMPT_HISTORY, [instance.id])?;
     attempts.push(Attempt {
         id: instance.attempt,
         instance: instance.id,
         observed: instance.observed.clone(),
     });
-    let collect = match old.as_ref().and_then(|a| a.collection.as_ref()) {
+    let collect = match old
+        .as_ref()
+        .and_then(|assignment| assignment.collection.as_ref())
+    {
         Some(collection) => collection.attempts.clone(),
         None if instance.desired != DesiredState::Absent => {
-            retention::remote_candidates(tx, &instance)?
+            retention::remote_candidates(connection, &instance)?
         }
         None => Vec::new(),
     };
-    let management = management::intents(tx, instance.id)?;
-    let checkpoints = checkpoints::worker_work(tx, instance.id, instance.worker)?;
-    let restore = checkpoints::restore_source(tx, instance.id, instance.attempt)?;
-    let arm = pools::arm(tx, instance.id)?;
+    let management = management::intents(connection, instance.id)?;
+    let checkpoints = checkpoints::worker_work(connection, instance.id, instance.worker)?;
+    let restore = checkpoints::restore_source(connection, instance.id, instance.attempt)?;
+    let arm = pools::arm(connection, instance.id)?;
     let id = instance.id;
     let order = Order {
         instance,
@@ -826,8 +872,8 @@ fn next_command(tx: &Connection, last: u64, instance: Instance) -> Result<Option
     let Some((command, entry)) = compose(last, old, order)? else {
         return Ok(None);
     };
-    records::execute(tx, PUT_ASSIGNMENT, params![id, records::encode(&entry)?])?;
-    management::publish(tx, id, command.sequence)?;
+    put_assignment(connection, id, &entry)?;
+    management::publish(connection, id, command.sequence)?;
     Ok(Some(command))
 }
 
@@ -839,7 +885,10 @@ fn compose(
     order: Order,
 ) -> Result<Option<(Command, Assignment)>> {
     let hash = fingerprint(&order)?;
-    if old.as_ref().is_some_and(|a| a.fingerprint == hash) {
+    if old
+        .as_ref()
+        .is_some_and(|assignment| assignment.fingerprint == hash)
+    {
         return Ok(None);
     }
 
@@ -847,8 +896,8 @@ fn compose(
         .ok_or_else(|| StoreError::corrupt("stored worker command sequence is corrupt"))?;
     let collection = old
         .as_ref()
-        .and_then(|a| a.collection.as_ref())
-        .map_or(sequence, |g| g.command);
+        .and_then(|assignment| assignment.collection.as_ref())
+        .map_or(sequence, |collection| collection.command);
     let entry = Assignment {
         collection: (!order.collect.is_empty()).then(|| Collection {
             command: collection,
@@ -856,7 +905,7 @@ fn compose(
         }),
         command: sequence,
         fingerprint: hash,
-        observation: old.and_then(|a| a.observation),
+        observation: old.and_then(|assignment| assignment.observation),
     };
     let command = Command {
         management: order.extras.management,
@@ -902,8 +951,10 @@ fn replayed(assigned: &Assignment, observation: &Observation, digest: &str) -> R
 
 fn check_ownership(observation: &Observation, current: &Instance) -> Result<bool> {
     let id = current.id;
-    let proof = observation.ownership.as_ref().is_some_and(|r| {
-        r.instance == id && r.attempt == current.attempt && r.cleanup != CleanupState::Pending
+    let proof = observation.ownership.as_ref().is_some_and(|ownership| {
+        ownership.instance == id
+            && ownership.attempt == current.attempt
+            && ownership.cleanup != CleanupState::Pending
     });
     if let Some(owner) = &observation.ownership
         && (owner.instance != id || owner.attempt != observation.instance.attempt)
@@ -998,11 +1049,12 @@ fn without_log_tails(observation: &Observation) -> Observation {
 }
 
 fn check_accepted(connection: &Connection, node: NodeId, observation: &Observation) -> Result<()> {
-    let channel = channel(connection, node)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    let channel = channel(connection, node)?
+        .ok_or_else(|| StoreError::conflict("the worker was never given a command"))?;
     if channel
         .accepted
         .as_ref()
-        .is_none_or(|r| observation.command_sequence > r.sequence)
+        .is_none_or(|accepted| observation.command_sequence > accepted.sequence)
     {
         return Err(StoreError::conflict(
             "worker observation precedes durable command acceptance",

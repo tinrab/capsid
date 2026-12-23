@@ -1,18 +1,15 @@
 """The guest storage service over vsock: protocol constants, RPCs, routes, and the storage guest."""
 
 import base64
-import json
-import os
 import select
-import shutil
-import socket
-import struct
+import subprocess
 import threading
 import uuid
 
-from acceptance_process import resources, wait_until
-from guest_images import rust_constant
-from guest_vm import Guest, exact, finish, launch
+from acceptance_process import wait_until
+from guest_channel import connect, receive, send
+from guest_images import make_disk, rust_constant
+from guest_vm import Guest, launch
 
 
 def execute(guest, command, *, success=True):
@@ -41,157 +38,8 @@ def identity():
     return str(uuid.uuid4())
 
 
-class Observer:
-    """Sample every owned VMM, including the storage replacement during recovery."""
-
-    def __init__(self, guests, work):
-        self.guests, self.work = guests, work
-        self.stop = threading.Event()
-        self.errors = []
-        self.peak_vms = self.peak_rss_kib = 0
-        self.minimum_free_bytes = shutil.disk_usage(work).free
-        self.thread = threading.Thread(target=self.run)
-        self.thread.start()
-
-    def run(self):
-        try:
-            while not self.stop.is_set():
-                live = [
-                    g
-                    for g in self.guests
-                    if g.process is not None and g.process.poll() is None
-                ]
-                rss = resources(os.getpid())["rss_kib"]
-                for guest in live:
-                    try:
-                        rss += resources(guest.process.pid)["rss_kib"]
-                    except (FileNotFoundError, ProcessLookupError, KeyError):
-                        if guest.process.poll() is None:
-                            raise
-                self.peak_vms = max(self.peak_vms, len(live))
-                self.peak_rss_kib = max(self.peak_rss_kib, rss)
-                self.minimum_free_bytes = min(
-                    self.minimum_free_bytes, shutil.disk_usage(self.work).free
-                )
-                assert len(live) <= 3, "three-VMM service fixture ceiling exceeded"
-                assert rss <= 8 * 1024**2, "eight-GiB runtime memory budget exceeded"
-                assert self.minimum_free_bytes >= 20 * 1024**3, (
-                    "disk headroom exhausted"
-                )
-                self.stop.wait(0.05)
-        except BaseException as error:
-            self.errors.append(repr(error))
-
-    def close(self):
-        self.stop.set()
-        self.thread.join(timeout=5)
-        assert not self.thread.is_alive(), "resource observer did not stop"
-        return {
-            "peak_live_vms": self.peak_vms,
-            "peak_runtime_rss_kib": self.peak_rss_kib,
-            "minimum_free_bytes": self.minimum_free_bytes,
-            "errors": self.errors,
-        }
-
-
-def connect(guest, port):
-    stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        stream.settimeout(3)
-        stream.connect(str(guest.root / "vsock.sock"))
-        stream.sendall(f"CONNECT {port}\n".encode())
-        reply = bytearray()
-        while not reply.endswith(b"\n") and len(reply) < 64:
-            reply.extend(exact(stream, 1))
-        assert reply.startswith(b"OK "), reply
-        return stream
-    except BaseException:
-        stream.close()
-        raise
-
-
-def send(stream, value):
-    payload = json.dumps(value).encode()
-    assert len(payload) <= 65536
-    stream.sendall(struct.pack(">I", len(payload)) + payload)
-
-
-def receive(stream):
-    length = struct.unpack(">I", exact(stream, 4))[0]
-    assert 0 < length <= 65536
-    return json.loads(exact(stream, length))
-
-
-class GuestStream:
-    """The host's end of a stream that a guest opened, as `capsid-protocol`'s
-    `stream` frames it. Its connection is never cut here, so none resumes."""
-
-    DATA, END, TAKEN, STOP, PING, GONE = range(6)
-    WINDOW = 256 * 1024
-    MAX_DATA = 16 * 1024
-
-    @classmethod
-    def accept(cls, wire):
-        opened = receive(wire)
-        assert opened["version"] == VERSION, opened
-        if opened["resumes"]:
-            wire.sendall(struct.pack(">BQ", cls.GONE, 0))
-            return None
-        return cls(wire)
-
-    def __init__(self, wire):
-        self.wire = wire
-        self.buffer = bytearray()
-        self.ended = False
-        self.taken = self.sent = self.acknowledged = 0
-        # Each side says first what it has, and sends data after that.
-        self.put(self.TAKEN, 0)
-        self.frame()
-
-    def fileno(self):
-        return self.wire.fileno()
-
-    def put(self, kind, value, data=b""):
-        self.wire.sendall(struct.pack(">BQ", kind, value) + data)
-
-    def frame(self):
-        kind, value = struct.unpack(">BQ", exact(self.wire, 9))
-        if kind == self.DATA:
-            self.buffer += exact(self.wire, value)
-            self.taken += value
-            self.put(self.TAKEN, self.taken)
-        elif kind == self.END:
-            self.ended = True
-            self.taken += 1
-            self.put(self.TAKEN, self.taken)
-        elif kind == self.TAKEN:
-            self.acknowledged = value
-
-    def recv(self, count):
-        while not self.buffer and not self.ended:
-            self.frame()
-        data = bytes(self.buffer[:count])
-        del self.buffer[:count]
-        return data
-
-    def sendall(self, data):
-        for start in range(0, len(data), self.MAX_DATA):
-            piece = data[start : start + self.MAX_DATA]
-            while self.sent + len(piece) - self.acknowledged > self.WINDOW:
-                self.frame()
-            self.put(self.DATA, len(piece), piece)
-            self.sent += len(piece)
-
-    def end(self):
-        """Say that nothing follows, and wait until the guest has taken all."""
-        self.put(self.END, 0)
-        self.sent += 1
-        while self.acknowledged < self.sent:
-            self.frame()
-
-
 def rpc(storage, action, *, lose_response=False, error=False):
-    with connect(storage, CONTROL_PORT) as stream:
+    with connect(storage.root, CONTROL_PORT) as stream:
         send(
             stream,
             {"version": VERSION, "storage_attempt": storage.id, "action": action},
@@ -229,7 +77,7 @@ class Route:
                     pass
             else:
                 return
-            with client, connect(self.storage, DATA_PORT) as server:
+            with client, connect(self.storage.root, DATA_PORT) as server:
                 send(
                     server,
                     {
@@ -262,16 +110,16 @@ class Route:
         assert self.error is None, self.error
 
 
-def mount(client, storage, port, grant, routes, target="/mnt/alpha"):
+def mount(report, client, storage, port, grant, target="/mnt/alpha"):
     execute(
         client,
         f"mkdir -p {target}; /bin/busybox mount -t tmpfs -o ro,nodev,nosuid,size=4k unavailable {target}",
     )
-    routes.append(Route(client, storage, port, grant))
+    report.defer(Route(client, storage, port, grant).close)
     result = client.request(
         {
             "kind": "exec",
-            "argv": ["/bin/workspace-probe", "mount", str(port), target, "/data", ""],
+            "argv": ["/bin/workspace-probe", "mount", str(port), target],
         },
         f"mount-{port}",
     )
@@ -327,14 +175,24 @@ def start_service(storage, number):
     )
 
 
-def storage_guest(work, prepared, disk, guests):
-    assert sum(g.process.poll() is None for g in guests) < 3
+def quota_disk(path, size_mib):
+    """An empty ext4 disk with user quotas. No filesystem tool of the host touches
+    it once a guest has mounted it."""
+    make_disk(path, size_mib=size_mib)
+    subprocess.run(
+        ["tune2fs", "-O", "quota", "-Q", "usrquota", "-m", "10", str(path)],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    return path
+
+
+def storage_guest(report, prepared, disk):
     storage = Guest(
-        work,
+        report,
         prepared,
-        guests,
         memory_mib=512,
-        attempt_id=identity(),
         extra_drives=[
             {
                 "drive_id": "workspaces",
@@ -357,13 +215,3 @@ def storage_guest(work, prepared, disk, guests):
     launch(storage, "storage")
     start_service(storage, 1)
     return storage
-
-
-def stop_guest(guest):
-    guest.request({"kind": "stop", "grace_ms": 2000})
-    terminal = guest.wait(
-        {"kind": "status"},
-        lambda r: r.get("state", {}).get("kind") == "exited",
-        timeout=10,
-    )
-    finish(guest, terminal["state"]["outcome"])

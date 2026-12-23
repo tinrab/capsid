@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use aws_lc_rs::{
     rand::SystemRandom,
     signature::{
@@ -6,21 +8,19 @@ use aws_lc_rs::{
     },
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use capsid_core::units::{KIB, bytes_usize};
 use capsid_model::{
     edge::passes::PassClaims,
     identity::{ALGORITHM, Claims, Jwk, Jwks},
     time::UnixMillis,
 };
-use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
-    Issuer, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, SanType,
-};
+use rcgen::{ExtendedKeyUsagePurpose, KeyPair, PKCS_ECDSA_P256_SHA256, SanType};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use zeroize::Zeroizing;
 
 use crate::{
-    authority::{CLOCK_SKEW, certificate_time, unix_millis},
     error::{Error, Result},
+    params::{self, issuer, whole_seconds},
 };
 
 // An uncompressed P-256 point: the tag, then x and y.
@@ -30,12 +30,12 @@ const UNCOMPRESSED: u8 = 0x04;
 
 const COORDINATE_BYTES: usize = 32;
 
-const AUTHORITY_TTL: time::Duration = time::Duration::days(365);
+const AUTHORITY_TTL: Duration = Duration::from_hours(365 * 24);
 
 // Verifiers accept a token this far past its expiry or before its start.
 const TOKEN_LEEWAY_SECONDS: u64 = 60;
 
-const MAX_TOKEN_BYTES: usize = 8 * 1024;
+const MAX_TOKEN_BYTES: usize = bytes_usize(8 * KIB);
 
 const TOKEN_TYPE: &str = "JWT";
 
@@ -44,6 +44,7 @@ const TOKEN_TYPE: &str = "JWT";
 const PASS_TYPE: &str = "capsid-pass+jwt";
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Header {
     alg: String,
 
@@ -63,16 +64,17 @@ pub struct NewKey {
 // A P-256 key that signs tokens; `private` is PKCS#8 DER.
 pub fn generate_token_key() -> Result<NewKey> {
     let document =
-        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
-            .map_err(|_| Error::internal("token key generation failed"))?;
+        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())?;
     let private = Zeroizing::new(document.as_ref().to_vec());
     let public = token_key(&private)?.public_key().as_ref().to_vec();
     Ok(NewKey { private, public })
 }
 
 fn token_key(private: &[u8]) -> Result<EcdsaKeyPair> {
-    EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, private)
-        .map_err(|_| Error::internal("invalid token signing key"))
+    Ok(EcdsaKeyPair::from_pkcs8(
+        &ECDSA_P256_SHA256_FIXED_SIGNING,
+        private,
+    )?)
 }
 
 pub fn jwk(kid: &str, public: &[u8]) -> Result<Jwk> {
@@ -128,9 +130,7 @@ fn sign(private: &[u8], kid: &str, typ: &str, claims: &impl Serialize) -> Result
     let mut token = encode_json(&header)?;
     token.push('.');
     token.push_str(&encode_json(claims)?);
-    let signature = token_key(private)?
-        .sign(&SystemRandom::new(), token.as_bytes())
-        .map_err(|_| Error::internal("token signing failed"))?;
+    let signature = token_key(private)?.sign(&SystemRandom::new(), token.as_bytes())?;
     token.push('.');
     token.push_str(&URL_SAFE_NO_PAD.encode(signature.as_ref()));
     Ok(token)
@@ -143,8 +143,9 @@ fn encode_json(value: &impl Serialize) -> Result<String> {
 fn decode_json<T: DeserializeOwned>(part: &str) -> Result<T> {
     let bytes = URL_SAFE_NO_PAD
         .decode(part)
-        .map_err(|_| Error::denied("the token is not a compact JWS"))?;
-    serde_json::from_slice(&bytes).map_err(|_| Error::denied("the token is not a Capsid identity"))
+        .map_err(|error| Error::denied("the token is not a compact JWS").with_source(error))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|error| Error::denied("the token is not a Capsid identity").with_source(error))
 }
 
 // What a token must say besides its signature.
@@ -181,13 +182,13 @@ fn verify<T: DeserializeOwned>(token: &str, keys: &Jwks, typ: &str) -> Result<T>
         .find(|key| key.kid == decoded.kid)
         .and_then(point)
         .ok_or_else(|| Error::denied("no published key signed the token"))?;
-    let signature = URL_SAFE_NO_PAD
-        .decode(signature)
-        .map_err(|_| Error::denied("the token signature is not base64url"))?;
+    let signature = URL_SAFE_NO_PAD.decode(signature).map_err(|error| {
+        Error::denied("the token signature is not base64url").with_source(error)
+    })?;
     let signed = &token[..header.len() + 1 + body.len()];
     UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, point)
         .verify(signed.as_bytes(), &signature)
-        .map_err(|_| Error::denied("the token signature does not verify"))?;
+        .map_err(|error| Error::denied("the token signature does not verify").with_source(error))?;
     decode_json(body)
 }
 
@@ -235,19 +236,7 @@ pub fn verify_token(
 // names no trust domain, so changing the domain keeps it.
 pub fn generate_authority(now: UnixMillis) -> Result<NewKey> {
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
-    let mut params = CertificateParams::default();
-    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
-    params.key_usages = vec![
-        KeyUsagePurpose::KeyCertSign,
-        KeyUsagePurpose::CrlSign,
-        KeyUsagePurpose::DigitalSignature,
-    ];
-    let mut name = DistinguishedName::new();
-    name.push(DnType::CommonName, "Capsid workload CA");
-    params.distinguished_name = name;
-    let start = certificate_time(now)?;
-    params.not_before = start - CLOCK_SKEW;
-    params.not_after = start + AUTHORITY_TTL;
+    let params = params::authority("Capsid workload CA", now, AUTHORITY_TTL)?;
     let certificate = params.self_signed(&key)?;
     Ok(NewKey {
         private: Zeroizing::new(key.serialize_der()),
@@ -271,26 +260,24 @@ pub fn issue_certificate(
     private: &[u8],
     spiffe_id: &str,
     now: UnixMillis,
-    lifetime_seconds: u32,
+    ttl: Duration,
 ) -> Result<WorkloadCertificate> {
-    let issuer = Issuer::from_ca_cert_pem(authority, KeyPair::try_from(private)?)?;
     let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
-    let mut params = CertificateParams::default();
-    params.subject_alt_names = vec![SanType::URI(spiffe_id.try_into()?)];
-    params.extended_key_usages = vec![
-        ExtendedKeyUsagePurpose::ServerAuth,
-        ExtendedKeyUsagePurpose::ClientAuth,
-    ];
-    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    let start = certificate_time(now)?;
-    params.not_before = start - CLOCK_SKEW;
-    params.not_after = start + time::Duration::seconds(i64::from(lifetime_seconds));
-    let expires_at = unix_millis(params.not_after)?;
-    let certificate = params.signed_by(&key, &issuer)?;
+    let params = params::leaf(
+        None,
+        vec![SanType::URI(spiffe_id.try_into()?)],
+        vec![
+            ExtendedKeyUsagePurpose::ServerAuth,
+            ExtendedKeyUsagePurpose::ClientAuth,
+        ],
+        now,
+        ttl,
+    )?;
+    let certificate = params.signed_by(&key, &issuer(authority, private)?)?;
     Ok(WorkloadCertificate {
         certificate: certificate.pem(),
         key: Zeroizing::new(key.serialize_pem()),
-        expires_at,
+        expires_at: whole_seconds(now + ttl),
     })
 }
 

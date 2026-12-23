@@ -6,9 +6,9 @@ use std::{
     task::{Context, Poll, ready},
 };
 
-use capsid_core::len_u64;
-use capsid_host::net::Activity;
-use capsid_model::{EgressGrantId, RequestId};
+use capsid_core::{len_u64, units::KIB};
+use capsid_host::net::{Activity, Tracked};
+use capsid_model::{EgressGrantId, RequestId, time::UnixMillis};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     time::Instant,
@@ -21,21 +21,28 @@ use crate::{
     grants::{Action, OperationState, Reply, Reservation},
 };
 
-const CREDIT_CHUNK: u64 = 4096;
+const CREDIT_CHUNK_BYTES: u64 = 4 * KIB;
 
 type Pending = Pin<Box<dyn Future<Output = Result<Authorized>> + Send>>;
 
 pub(crate) struct Metered<S, A> {
-    inner: S,
+    inner: Tracked<S>,
+
     authority: Arc<A>,
+
     operation: RequestId,
+
     grant: EgressGrantId,
+
     deadline: Instant,
-    deadline_ms: i64,
+
+    expires_at: UnixMillis,
+
     reserved: u64,
+
     used: u64,
+
     pending: Option<Pending>,
-    activity: Activity,
 }
 
 impl<S, A: Authority> Metered<S, A> {
@@ -52,16 +59,15 @@ impl<S, A: Authority> Metered<S, A> {
             ));
         }
         Ok(Self {
-            inner,
+            inner: Tracked::new(inner, activity),
             authority,
             operation: reservation.id,
             grant: reservation.grant,
             deadline,
-            deadline_ms: reservation.deadline_ms,
+            expires_at: reservation.expires_at,
             reserved: 0,
             used: 0,
             pending: None,
-            activity,
         })
     }
 
@@ -81,7 +87,7 @@ impl<S, A: Authority> Metered<S, A> {
             let id = self.operation;
             let through_bytes = self
                 .reserved
-                .checked_add(CREDIT_CHUNK)
+                .checked_add(CREDIT_CHUNK_BYTES)
                 .ok_or_else(|| Error::internal("gateway byte credit overflow"))?;
             self.pending = Some(Box::pin(async move {
                 authority
@@ -97,16 +103,16 @@ impl<S, A: Authority> Metered<S, A> {
         let result = ready!(pending.as_mut().poll(cx));
         self.pending = None;
         let authorized = result?;
-        self.deadline = self.deadline.min(authorized.deadline(self.deadline_ms)?);
+        self.deadline = self.deadline.min(authorized.deadline(self.expires_at)?);
         let Reply::Reservation(reservation) = authorized.response.reply else {
-            return Poll::Ready(Err(Error::internal("invalid gateway credit response")));
+            return Poll::Ready(Err(Error::unexpected_reply("the egress authority")));
         };
         if reservation.id != self.operation
             || reservation.grant != self.grant
-            || reservation.deadline_ms != self.deadline_ms
+            || reservation.expires_at != self.expires_at
             || reservation.state != OperationState::Dispatched
             || reservation.bytes < self.reserved
-            || reservation.bytes - self.reserved > CREDIT_CHUNK
+            || reservation.bytes - self.reserved > CREDIT_CHUNK_BYTES
         {
             return Poll::Ready(Err(Error::internal("invalid gateway byte credit binding")));
         }
@@ -140,9 +146,6 @@ impl<S: AsyncRead + Unpin, A: Authority> AsyncRead for Metered<S, A> {
         let length = limited.filled().len();
         buffer.advance(length);
         this.used += len_u64(length);
-        if length != 0 {
-            this.activity.touch();
-        }
         Poll::Ready(Ok(()))
     }
 }
@@ -162,9 +165,6 @@ impl<S: AsyncWrite + Unpin, A: Authority> AsyncWrite for Metered<S, A> {
         let length =
             ready!(Pin::new(&mut this.inner).poll_write(cx, &bytes[..credit.min(bytes.len())]))?;
         this.used += len_u64(length);
-        if length != 0 {
-            this.activity.touch();
-        }
         Poll::Ready(Ok(length))
     }
 

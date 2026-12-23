@@ -19,18 +19,19 @@ use uuid::Uuid;
 
 use crate::controller::{ControllerStore, WorkerContact};
 
-const WORKERS: &str = "SELECT node FROM blob_workers ORDER BY node";
+const LIST_WORKERS: &str = "SELECT node FROM blob_workers ORDER BY node";
 
-const CLEAR_WORKERS: &str = "DELETE FROM blob_workers";
+const DELETE_WORKERS: &str = "DELETE FROM blob_workers";
 
-const PUT_WORKER: &str = "INSERT INTO blob_workers (node) VALUES (?1)";
+const INSERT_WORKER: &str = "INSERT INTO blob_workers (node) VALUES (?1)";
 
-const HELD_BY: &str = "
+const LIST_HOLDERS: &str = "
     SELECT node FROM blob_holders
     WHERE project = ?1 AND digest = ?2 AND held = 1
     ORDER BY node";
 
-const ROWS_OF: &str = "SELECT node FROM blob_holders WHERE project = ?1 AND digest = ?2";
+const LIST_ASSIGNED_HOLDERS: &str =
+    "SELECT node FROM blob_holders WHERE project = ?1 AND digest = ?2";
 
 const PUT_HELD: &str = "
     INSERT INTO blob_holders (project, digest, node, bytes, held) VALUES (?1, ?2, ?3, ?4, 1)
@@ -43,7 +44,7 @@ const PUT_WANTED: &str = "
 const MARK_HELD: &str =
     "UPDATE blob_holders SET held = 1 WHERE project = ?1 AND digest = ?2 AND node = ?3";
 
-const COPIES: &str = "
+const LIST_WANTED_COPIES: &str = "
     SELECT project, digest, bytes FROM blob_holders
     WHERE node = ?1 AND held = 0
     ORDER BY project, digest
@@ -52,28 +53,28 @@ const COPIES: &str = "
 const KEEPS: &str = "
     SELECT EXISTS(SELECT 1 FROM blob_holders WHERE project = ?1 AND digest = ?2 AND node = ?3)";
 
-const FORGET_UNNAMED: &str = "
+const DELETE_UNNAMED: &str = "
     DELETE FROM blob_holders
     WHERE NOT EXISTS (
         SELECT 1 FROM bucket_objects o
         WHERE o.project = blob_holders.project AND o.digest = blob_holders.digest)";
 
 // Blobs with fewer than `?2` rows on the live workers `?1`, a JSON list.
-const SHORT: &str = "
+const LIST_SHORT_BLOBS: &str = "
     SELECT project, digest, MAX(bytes) FROM blob_holders
     GROUP BY project, digest
     HAVING SUM(node IN (SELECT value FROM json_each(?1))) < ?2
     LIMIT ?3";
 
 // Blobs that `?2` live workers hold, with rows on workers that aren't live.
-const SETTLED: &str = "
+const LIST_SETTLED_BLOBS: &str = "
     SELECT project, digest FROM blob_holders
     GROUP BY project, digest
     HAVING SUM(held = 1 AND node IN (SELECT value FROM json_each(?1))) >= ?2
         AND SUM(node NOT IN (SELECT value FROM json_each(?1))) > 0
     LIMIT ?3";
 
-const FORGET_GONE: &str = "
+const DELETE_GONE_HOLDERS: &str = "
     DELETE FROM blob_holders
     WHERE project = ?1 AND digest = ?2 AND node NOT IN (SELECT value FROM json_each(?3))";
 
@@ -82,7 +83,7 @@ const FORGET_GONE: &str = "
 const BATCH: u32 = 64;
 
 fn workers(connection: &Connection) -> Result<Vec<NodeId>> {
-    records::values(connection, WORKERS, [])
+    records::values(connection, LIST_WORKERS, [])
 }
 
 // The order in which workers take a new blob: by a hash of each with `seed`,
@@ -104,7 +105,7 @@ fn held_by(
     project: ProjectId,
     digest: &ContentDigest,
 ) -> Result<Vec<NodeId>> {
-    records::values(connection, HELD_BY, params![project, digest])
+    records::values(connection, LIST_HOLDERS, params![project, digest])
 }
 
 // Records that `holders` hold a blob, as a write commits it.
@@ -128,12 +129,14 @@ fn json(nodes: &[NodeId]) -> Result<String> {
 impl ControllerStore {
     // The workers a write sends a blob to, the first of which takes its
     // bytes: those that already hold the blob, then others by a hash of it,
-    // with the writer's own worker first for a new upload.
+    // with the writer's own worker first for a new upload. Those past the
+    // first `HOLDERS` are next in line, as `most` allows.
     pub fn blob_holders(
         &self,
         project: ProjectId,
         digest: Option<&ContentDigest>,
         writer: Option<NodeId>,
+        most: usize,
     ) -> Result<Vec<NodeId>> {
         let live = workers(&self.connection)?;
         if live.is_empty() {
@@ -155,7 +158,7 @@ impl ControllerStore {
             Uuid::new_v4().to_string()
         };
         for node in ranked(&seed, &live) {
-            if holders.len() >= HOLDERS {
+            if holders.len() >= most {
                 break;
             }
 
@@ -176,10 +179,12 @@ impl ControllerStore {
 
     // The blobs that the leader asks `node` to copy, with where from.
     pub fn blob_copies(&self, node: NodeId) -> Result<Vec<BlobCopy>> {
-        let wanted: Vec<(ProjectId, ContentDigest, u64)> =
-            records::rows(&self.connection, COPIES, params![node, BATCH], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })?;
+        let wanted: Vec<(ProjectId, ContentDigest, u64)> = records::rows(
+            &self.connection,
+            LIST_WANTED_COPIES,
+            params![node, BATCH],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
         wanted
             .into_iter()
             .map(|(project, digest, bytes)| {
@@ -202,11 +207,11 @@ impl ControllerStore {
 
         let tx = self.connection.write()?;
         for blob in copied {
+            // The object may have gone while its blob was copied.
             records::execute(&tx, MARK_HELD, params![blob.project, blob.digest, node])?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     // Which of the blobs on `node` it keeps; it deletes the others.
@@ -245,27 +250,29 @@ impl ControllerStore {
 
         let tx = self.connection.write()?;
         if workers(&tx)? != candidates {
-            records::execute(&tx, CLEAR_WORKERS, [])?;
+            records::execute(&tx, DELETE_WORKERS, [])?;
             for node in &candidates {
-                records::execute(&tx, PUT_WORKER, [node])?;
+                records::execute(&tx, INSERT_WORKER, [node])?;
             }
         }
 
-        records::execute(&tx, FORGET_UNNAMED, [])?;
+        records::execute(&tx, DELETE_UNNAMED, [])?;
         // With no worker live, nothing is copied and no holder forgotten.
         if live.is_empty() {
-            tx.commit()?;
-            return Ok(());
+            return tx.commit();
         }
 
-        let short: Vec<(ProjectId, ContentDigest, u64)> =
-            records::rows(&tx, SHORT, params![live_json, target, BATCH], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })?;
+        let short: Vec<(ProjectId, ContentDigest, u64)> = records::rows(
+            &tx,
+            LIST_SHORT_BLOBS,
+            params![live_json, target, BATCH],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
         for (project, digest, bytes) in short {
-            let rows: BTreeSet<NodeId> = records::values(&tx, ROWS_OF, params![project, digest])?
-                .into_iter()
-                .collect();
+            let rows: BTreeSet<NodeId> =
+                records::values(&tx, LIST_ASSIGNED_HOLDERS, params![project, digest])?
+                    .into_iter()
+                    .collect();
             let sources = held_by(&tx, project, &digest)?;
             if !sources.iter().any(|node| live.contains(node)) {
                 continue;
@@ -284,15 +291,20 @@ impl ControllerStore {
             }
         }
 
-        let settled: Vec<(ProjectId, ContentDigest)> =
-            records::rows(&tx, SETTLED, params![live_json, target, BATCH], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?;
+        let settled: Vec<(ProjectId, ContentDigest)> = records::rows(
+            &tx,
+            LIST_SETTLED_BLOBS,
+            params![live_json, target, BATCH],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
         for (project, digest) in settled {
-            records::execute(&tx, FORGET_GONE, params![project, digest, live_json])?;
+            records::execute(
+                &tx,
+                DELETE_GONE_HOLDERS,
+                params![project, digest, live_json],
+            )?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }

@@ -7,37 +7,37 @@ mod workspaces;
 
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
-use capsid_authority::Authority;
 use capsid_cluster_protocol::{
-    Audience, BULK_PROTOCOL, BindRequest, Call, Check, Enrollment, HostEnrollment, LEADER_HEADER,
-    Renewal, Route, Traffic,
+    Audience, BULK_PROTOCOL, BindRequest, Call, Check, Enrollment, HostEnrollment, IdentityQuery,
+    LEADER_HEADER, Renewal, Route, Traffic,
+    relay::RelayPoll,
     sessions::{Connect, Disconnect, Heartbeat},
 };
 use capsid_cluster_registry::{Moment, Registry};
-use capsid_core::ErrorReport;
+use capsid_core::{ErrorReport as _, OCTET_STREAM, units::bytes_usize};
 use capsid_egress_authority::AuthorityRoute;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
-use capsid_host::{StateRoot, net, secret::Value};
+use capsid_host::{
+    StateRoot,
+    net::{self, hop},
+    secret::Value,
+};
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AttemptId, NodeId,
-    api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER},
-    cluster::Role,
-    edge::calls::Reply as EdgeReply,
-    time::UnixMillis,
-    versions,
+    AttemptId, NodeId, edge::calls::Reply as EdgeReply, time::UnixMillis, versions,
 };
 use capsid_p2p::PeerId;
 use capsid_proxy::routes::{Close, RoutePoll};
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
 use hyper::{
     body::{Bytes, Incoming},
     http::{
         HeaderValue, Request, Response, StatusCode,
         header::{CACHE_CONTROL, CONTENT_TYPE},
     },
+    upgrade::{self, OnUpgrade},
 };
 use serde::{Serialize, de::DeserializeOwned};
 use zeroize::Zeroizing;
@@ -54,7 +54,7 @@ use crate::{
     egress_authority::{self, EgressCall, Reply as EgressReply, SecretBody},
     keys::LedgerKeyRequest,
     log_export::LogSinksRequest,
-    transport::{Connection, require_peer},
+    transport::Connection,
 };
 
 // How long a client has to take over the connection after an upgrade answer.
@@ -65,34 +65,83 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 const JSON: &str = "application/json";
 
-const BINARY: &str = "application/octet-stream";
-
 // What a registry route knows about its caller.
 struct Member {
     peer: PeerDigest,
+
     epoch: NonZeroU64,
+
     transport: Option<PeerId>,
-    now: UnixMillis,
+
+    now: Moment,
+}
+
+type Reply = Response<Full<Bytes>>;
+
+// A request to one route, before its caller is admitted.
+pub(crate) struct Received<'a> {
+    request: Request<Incoming>,
+
+    route: Route,
+
+    peer: Option<PeerDigest>,
+
+    connection: &'a Connection,
+}
+
+impl Received<'_> {
+    // Reads the message of a member, once its certificate admits it.
+    async fn admit<T: DeserializeOwned>(self) -> Result<(PeerDigest, T)> {
+        let peer = self.connection.admit(self.route, self.peer).await?;
+        Ok((peer, read(self.request, self.route).await?))
+    }
+
+    // The same for a request that takes its connection over for `protocol`,
+    // with the upgrade that the connection becomes.
+    async fn admit_upgrade<T: DeserializeOwned>(
+        mut self,
+        protocol: &str,
+    ) -> Result<(PeerDigest, T, OnUpgrade)> {
+        let upgrade = upgrade::on(&mut self.request);
+        let upgrading = hop::requests_upgrade(self.request.headers(), protocol);
+        let route = self.route;
+        let (peer, message) = self.admit().await?;
+        if !upgrading {
+            return Err(Error::invalid(format!(
+                "{} takes the connection over with an upgrade to {protocol}",
+                route.path()
+            )));
+        }
+        Ok((peer, message, upgrade))
+    }
 }
 
 pub(crate) async fn handle(
     request: Request<Incoming>,
     peer: Option<PeerDigest>,
     connection: Connection,
-) -> Response<Full<Bytes>> {
-    let Some(route) = Route::parse(request.uri().path()) else {
-        return failure(&Error::denied(
-            "endpoint is not authorized on the cluster worker listener",
-        ));
-    };
+) -> Reply {
+    respond(request, peer, &connection)
+        .await
+        .unwrap_or_else(|error| failure(&error))
+}
+
+async fn respond(
+    request: Request<Incoming>,
+    peer: Option<PeerDigest>,
+    connection: &Connection,
+) -> Result<Reply> {
+    let route = Route::parse(request.uri().path()).ok_or_else(|| {
+        Error::denied("endpoint is not authorized on the cluster worker listener")
+    })?;
     if !traffic_allows(connection.transport_protocol, route.traffic()) {
-        return failure(&Error::denied(
+        return Err(Error::denied(
             "request uses the wrong management traffic class",
         ));
     }
 
     if request.method() != route.method() {
-        return failure(&Error::denied("endpoint uses another method"));
+        return Err(Error::denied("endpoint uses another method"));
     }
 
     if route.audience() == Audience::Leader && !connection.leading {
@@ -100,181 +149,153 @@ pub(crate) async fn handle(
         // a reset instead of the redirect unless the body is read first.
         let _ = body(request, route).await;
         // Only the leading controller serves nodes; followers replicate.
-        return failure(&Error::not_leader(connection.leader.clone()));
+        return Err(Error::not_leader(connection.leader.clone()));
     }
 
-    let connection = &connection;
+    let received = Received {
+        request,
+        route,
+        peer,
+        connection,
+    };
     match route {
-        Route::JoinController => json_reply(join(request, connection).await),
-        Route::Raft => reply(raft(request, connection).await, JSON),
-        Route::ControllerArtifact => reply(controller_artifact(request, connection).await, JSON),
-        Route::ControllerKeyring => reply(controller_keyring(request, connection).await, JSON),
-        Route::EnrollHost => reply(enroll_host(request, connection).await, JSON),
-        Route::Enroll => reply(enroll(request, connection).await, JSON),
-        Route::Guest => json_reply(guest(request, peer, connection).await),
-        Route::Edge => json_reply(edge_call(request, peer, connection).await),
-        Route::EdgeCertificate => json_reply(edge_certificate(request, peer, connection).await),
-        Route::EdgeApi => edge_api::serve(request, peer, connection)
-            .await
-            .unwrap_or_else(|error| failure(&error)),
-        Route::EdgePass => {
-            worker_call::<EnterRequest>(request, route, peer, connection, "invalid ticket request")
-                .await
+        Route::JoinController => json(&join(received).await?),
+        Route::Raft => {
+            controller_member(connection).await?;
+            let request = read(received.request, route).await?;
+            json(&connection.authority.serve_raft(request).await)
         }
-        Route::LedgerKey => {
-            worker_call::<LedgerKeyRequest>(
-                request,
-                route,
-                peer,
-                connection,
-                "invalid ledger key request",
-            )
-            .await
+        Route::ControllerArtifact => Ok(binary(controller_artifact(received).await?)),
+        Route::ControllerKeyring => {
+            controller_member(connection).await?;
+            read::<()>(received.request, route).await?;
+            Ok(binary(keyring::serve(&connection.keyring)?))
         }
-        Route::LogSinks => {
-            worker_call::<LogSinksRequest>(
-                request,
-                route,
-                peer,
-                connection,
-                "invalid log sink request",
-            )
-            .await
+        Route::EnrollHost => {
+            let node = controller_member(connection).await?;
+            let request: HostEnrollment = read(received.request, route).await?;
+            let enrolled = connection
+                .registry(move |registry| {
+                    registry.enroll_host(node, &request.csr, UnixMillis::now())
+                })
+                .await?;
+            json(&enrolled)
         }
-        Route::WorkspaceData => workspaces::open(request, peer, connection.clone())
-            .await
-            .unwrap_or_else(|error| failure(&error)),
-        Route::Attachments => json_reply(polls::attachments(request, peer, connection).await),
-        Route::Attachment => attachments::serve(request, peer, connection.clone())
-            .await
-            .unwrap_or_else(|error| failure(&error)),
-        Route::Egress | Route::EgressCredential => egress(request, route, peer, connection).await,
-        Route::Execution => json_reply(polls::execution(request, peer, connection).await),
-        Route::Observations => {
-            worker_call::<WorkerReport>(request, route, peer, connection, "invalid worker report")
-                .await
+        Route::Enroll => {
+            let request: Enrollment = read(received.request, route).await?;
+            let enrolled = connection
+                .registry(move |registry| registry.enroll(&request, UnixMillis::now()))
+                .await?;
+            json(&enrolled)
         }
-        Route::Image => {
-            worker_call::<ImageRequest>(request, route, peer, connection, "invalid image request")
-                .await
-        }
-        Route::Artifact => reply(transfers::artifact(request, peer, connection).await, BINARY),
-        Route::Upload => json_reply(transfers::upload(request, peer, connection).await),
-        Route::DatasetUpload => {
-            json_reply(transfers::upload_dataset(request, peer, connection).await)
-        }
-        Route::Blobs => {
-            worker_call::<BlobsRequest>(request, route, peer, connection, "invalid blobs request")
-                .await
-        }
-        Route::ProjectApi => json_reply(project_api::forward(request, peer, connection).await),
-        Route::GuestApi => project_api::stream(request, peer, connection)
-            .await
-            .unwrap_or_else(|error| failure(&error)),
-        Route::DirectAttachment => reply(direct(request, route, peer, connection).await, JSON),
-        Route::ProxyRoutes | Route::ProxyOutbound => {
-            worker_call::<RoutePoll>(request, route, peer, connection, "invalid proxy route poll")
-                .await
-        }
-        Route::ProxyClose => {
-            worker_call::<Close>(
-                request,
-                route,
-                peer,
-                connection,
-                "invalid proxy close request",
-            )
+        Route::Guest => json(&guest(received).await?),
+        Route::Edge => json(&edge_call(received).await?),
+        Route::EdgeCertificate => json(&edge_certificate(received).await?),
+        Route::EdgeApi => edge_api::serve(received).await,
+        Route::EdgePass => worker_call::<EnterRequest>(received).await,
+        Route::LedgerKey => worker_call::<LedgerKeyRequest>(received).await,
+        Route::LogSinks => worker_call::<LogSinksRequest>(received).await,
+        Route::WorkspaceData => workspaces::open(received).await,
+        Route::Attachments => json(&polls::attachments(received).await?),
+        Route::Attachment => attachments::serve(received).await,
+        Route::Egress | Route::EgressCredential => egress(received).await,
+        Route::Execution => json(&polls::execution(received).await?),
+        Route::Observations => worker_call::<WorkerReport>(received).await,
+        Route::Image => worker_call::<ImageRequest>(received).await,
+        Route::Artifact => Ok(binary(transfers::artifact(received).await?)),
+        Route::Upload => json(&transfers::upload(received).await?),
+        Route::DatasetUpload => json(&transfers::upload_dataset(received).await?),
+        Route::Blobs => worker_call::<BlobsRequest>(received).await,
+        Route::ProjectApi => json(&project_api::forward(received).await?),
+        Route::GuestApi => project_api::stream(received).await,
+        Route::DirectAttachment => direct(received).await,
+        Route::ProxyRoutes | Route::ProxyOutbound => worker_call::<RoutePoll>(received).await,
+        Route::ProxyClose => worker_call::<Close>(received).await,
+        Route::ProxyRelay => {
+            registry(received, |registry, request: RelayPoll, member| {
+                registry.poll_relay(&member.peer, member.epoch, request, member.now)
+            })
             .await
         }
-        Route::ProxyRelay => reply(
-            registry(request, route, peer, connection, proxy_relay).await,
-            JSON,
-        ),
-        Route::PeerAuthority(role) => reply(
-            registry(
-                request,
-                route,
-                peer,
-                connection,
-                move |registry, body, member| peer_authority(registry, body, member, role),
-            )
-            .await,
-            JSON,
-        ),
-        Route::Identity(role) => reply(
-            registry(
-                request,
-                route,
-                peer,
-                connection,
-                move |registry, _, member| {
-                    json(&registry.authorize(&member.peer, member.now, role)?)
-                },
-            )
-            .await,
-            JSON,
-        ),
-        Route::Renew(role) => reply(
-            registry(
-                request,
-                route,
-                peer,
-                connection,
-                move |registry, body, member| renew(registry, body, member, role),
-            )
-            .await,
-            JSON,
-        ),
-        Route::PeerBinding(role) => reply(
-            registry(
-                request,
-                route,
-                peer,
-                connection,
-                move |registry, body, member| peer_binding(registry, body, member, role),
-            )
-            .await,
-            JSON,
-        ),
-        Route::Connect => reply(
-            registry(request, route, peer, connection, connect).await,
-            JSON,
-        ),
+        Route::PeerAuthority(role) => {
+            registry(received, move |registry, request: Check, member| {
+                registry.authorize(&member.peer, member.now.wall, role)?;
+                if request.version != versions::STATE_RECORD {
+                    return Err(Error::invalid("unsupported peer authority request"));
+                }
+                registry.binding_for_peer(request.peer, member.now.wall)
+            })
+            .await
+        }
+        Route::Identity(role) => {
+            registry(received, move |registry, _: IdentityQuery, member| {
+                registry.authorize(&member.peer, member.now.wall, role)
+            })
+            .await
+        }
+        Route::Renew(role) => {
+            registry(received, move |registry, request: Renewal, member| {
+                registry.renew(&member.peer, &request, member.now.wall, role)
+            })
+            .await
+        }
+        Route::PeerBinding(role) => {
+            registry(received, move |registry, request: BindRequest, member| {
+                if member
+                    .transport
+                    .is_some_and(|transport| transport != request.peer)
+                {
+                    return Err(Error::denied("binding proof differs from Noise peer"));
+                }
+                registry.bind_peer(&member.peer, role, &request, member.now.wall)
+            })
+            .await
+        }
+        Route::Connect => {
+            registry(received, |registry, request: Connect, member| {
+                registry.connect(&member.peer, &request, member.epoch, member.now)
+            })
+            .await
+        }
         Route::Heartbeat => {
             let authority = connection.authority.clone();
-            reply(
-                registry(
-                    request,
-                    route,
-                    peer,
-                    connection,
-                    move |registry, body, member| heartbeat(registry, &authority, body, member),
-                )
-                .await,
-                JSON,
-            )
+            registry(received, move |registry, request: Heartbeat, member| {
+                let leases = capsid_store::leased(&authority, request.session.node)?;
+                registry.heartbeat(&member.peer, &request, member.epoch, member.now, leases)
+            })
+            .await
         }
-        Route::Disconnect => reply(
-            registry(request, route, peer, connection, disconnect).await,
-            JSON,
-        ),
+        Route::Disconnect => {
+            registry(received, |registry, request: Disconnect, member| {
+                registry.disconnect(&member.peer, &request, member.epoch, member.now)
+            })
+            .await
+        }
     }
 }
 
 async fn body(request: Request<Incoming>, route: Route) -> Result<Bytes> {
-    Ok(Limited::new(request.into_body(), route.request_limit())
+    let limit = route.max_request_bytes();
+    let body = Limited::new(request.into_body(), bytes_usize(limit))
         .collect()
         .await
-        .map_err(|_| Error::invalid("cluster request exceeds its size limit"))?
-        .to_bytes())
+        .map_err(|error| {
+            if error.is::<LengthLimitError>() {
+                Error::invalid(format!(
+                    "a request to {} holds at most {limit} bytes",
+                    route.path()
+                ))
+            } else {
+                Error::busy("the client stopped sending its request").with_source(error)
+            }
+        })?;
+    Ok(body.to_bytes())
 }
 
-fn parse<T: DeserializeOwned>(body: &[u8], message: &'static str) -> Result<T> {
-    serde_json::from_slice(body).map_err(|error| Error::invalid(message).with_source(error))
-}
-
-fn json(value: &impl Serialize) -> Result<Vec<u8>> {
-    Ok(serde_json::to_vec(value)?)
+async fn read<T: DeserializeOwned>(request: Request<Incoming>, route: Route) -> Result<T> {
+    serde_json::from_slice(&body(request, route).await?).map_err(|error| {
+        Error::invalid(format!("invalid request to {}", route.path())).with_source(error)
+    })
 }
 
 async fn submit<C: WorkerCall>(
@@ -289,58 +310,34 @@ async fn submit<C: WorkerCall>(
     connection.call(WorkerRequest { caller, call }).await
 }
 
-async fn worker<C: WorkerCall + DeserializeOwned>(
-    request: Request<Incoming>,
-    route: Route,
-    peer: Option<PeerDigest>,
-    connection: &Connection,
-    invalid: &'static str,
-) -> Result<C::Reply> {
-    let peer = connection.admit(route, peer).await?;
-    let call: C = parse(&body(request, route).await?, invalid)?;
+async fn worker<C: WorkerCall + DeserializeOwned>(received: Received<'_>) -> Result<C::Reply> {
+    let connection = received.connection;
+    let (peer, call) = received.admit::<C>().await?;
     submit(connection, peer, call).await
 }
 
 // A worker call that answers with the reply its client's `Call` expects.
-async fn worker_call<C>(
-    request: Request<Incoming>,
-    route: Route,
-    peer: Option<PeerDigest>,
-    connection: &Connection,
-    invalid: &'static str,
-) -> Response<Full<Bytes>>
+async fn worker_call<C>(received: Received<'_>) -> Result<Reply>
 where
     C: Call + WorkerCall<Reply = <C as Call>::Reply> + DeserializeOwned,
     <C as Call>::Reply: Serialize,
 {
-    json_reply(worker::<C>(request, route, peer, connection, invalid).await)
+    json(&worker::<C>(received).await?)
 }
 
-async fn direct(
-    request: Request<Incoming>,
-    route: Route,
-    peer: Option<PeerDigest>,
-    connection: &Connection,
-) -> Result<Vec<u8>> {
-    let peer = connection.admit(route, peer).await?;
+async fn direct(received: Received<'_>) -> Result<Reply> {
+    let connection = received.connection;
+    let (peer, request) = received.admit().await?;
     let call = DirectCall {
-        request: parse(
-            &body(request, route).await?,
-            "invalid direct attachment request",
-        )?,
+        request,
         broker: Arc::clone(&connection.attachments),
     };
     json(&submit(connection, peer, call).await?)
 }
 
-async fn guest(
-    request: Request<Incoming>,
-    peer: Option<PeerDigest>,
-    connection: &Connection,
-) -> Result<GuestReply> {
-    let peer = require_peer(peer)?;
-    let request: GuestCallRequest =
-        parse(&body(request, Route::Guest).await?, "invalid guest request")?;
+async fn guest(received: Received<'_>) -> Result<GuestReply> {
+    let connection = received.connection;
+    let (peer, request) = received.admit::<GuestCallRequest>().await?;
     let owner = connection.owner()?;
     guest::answer(
         &owner.commits,
@@ -351,16 +348,9 @@ async fn guest(
     .await
 }
 
-async fn edge_certificate(
-    request: Request<Incoming>,
-    peer: Option<PeerDigest>,
-    connection: &Connection,
-) -> Result<certificates::Answer> {
-    let peer = connection.admit(Route::EdgeCertificate, peer).await?;
-    let request: certificates::CertificateRequest = parse(
-        &body(request, Route::EdgeCertificate).await?,
-        "invalid certificate request",
-    )?;
+async fn edge_certificate(received: Received<'_>) -> Result<certificates::Answer> {
+    let connection = received.connection;
+    let (peer, request) = received.admit().await?;
     let caller = Caller {
         peer,
         epoch: connection.epoch,
@@ -370,16 +360,9 @@ async fn edge_certificate(
         .await
 }
 
-async fn edge_call(
-    request: Request<Incoming>,
-    peer: Option<PeerDigest>,
-    connection: &Connection,
-) -> Result<EdgeReply> {
-    let peer = require_peer(peer)?;
-    let request: RouteCallRequest = parse(
-        &body(request, Route::Edge).await?,
-        "invalid call through a route",
-    )?;
+async fn edge_call(received: Received<'_>) -> Result<EdgeReply> {
+    let connection = received.connection;
+    let (peer, request) = received.admit::<RouteCallRequest>().await?;
     let owner = connection.owner()?;
     calls::answer(
         &owner.commits,
@@ -390,44 +373,32 @@ async fn edge_call(
     .await
 }
 
-async fn egress(
-    request: Request<Incoming>,
-    route: Route,
-    peer: Option<PeerDigest>,
-    connection: &Connection,
-) -> Response<Full<Bytes>> {
-    let permit = match net::admit(&connection.operations.egress, "gateway authority") {
-        Ok(permit) => permit,
-        Err(error) => return failure(&error.into()),
-    };
-    let bytes = match grant(request, route, peer, connection).await {
-        Ok(bytes) => bytes,
-        Err(error) => return failure(&error),
-    };
+async fn egress(received: Received<'_>) -> Result<Reply> {
+    let route = received.route;
+    let permit = net::admit(&received.connection.operations.egress, "gateway authority")?;
+    let bytes = grant(received).await?;
     let body = Bytes::from_owner(SecretBody::new(Value::new(Zeroizing::new(bytes)), permit));
     if route != Route::EgressCredential {
-        return respond(StatusCode::OK, body, JSON);
+        return Ok(typed(StatusCode::OK, body, JSON));
     }
 
-    let mut response = respond(StatusCode::OK, body, BINARY);
-    let headers = response.headers_mut();
-    headers.insert(
-        CREDENTIAL_VERSION_HEADER,
-        HeaderValue::from_static(CREDENTIAL_VERSION),
-    );
-    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let mut response = typed(StatusCode::OK, body, OCTET_STREAM);
     response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
-async fn grant(
-    request: Request<Incoming>,
-    route: Route,
-    peer: Option<PeerDigest>,
-    connection: &Connection,
-) -> Result<Vec<u8>> {
+async fn grant(received: Received<'_>) -> Result<Vec<u8>> {
+    let Received {
+        request,
+        route,
+        peer,
+        connection,
+    } = received;
     let peer = connection.admit(route, peer).await?;
     let body = body(request, route).await?;
-    // A malformed request reads like every other refusal.
+    // no-slop-allow: no-discarded-error -- a malformed request reads like every other refusal
     let request = serde_json::from_slice(&body).map_err(|_| egress_authority::denied())?;
     let channel = if route == Route::EgressCredential {
         AuthorityRoute::Credential
@@ -466,126 +437,31 @@ async fn grant_faults(
     Ok(())
 }
 
-async fn enroll(request: Request<Incoming>, connection: &Connection) -> Result<Vec<u8>> {
-    let body = body(request, Route::Enroll).await?;
-    connection
-        .registry(move |registry| {
-            let request: Enrollment = parse(&body, "invalid enrollment request")?;
-            json(&registry.enroll(&request, UnixMillis::now())?)
-        })
-        .await
-}
-
-async fn enroll_host(request: Request<Incoming>, connection: &Connection) -> Result<Vec<u8>> {
-    let node = controller_member(connection).await?;
-    let body = body(request, Route::EnrollHost).await?;
-    connection
-        .registry(move |registry| {
-            let request: HostEnrollment = parse(&body, "invalid host enrollment")?;
-            json(&registry.enroll_host(node, &request.csr, UnixMillis::now())?)
-        })
-        .await
-}
-
 // Registry metadata, such as relay liveness, must not wait behind image
 // preparation or execution work in the controller actor.
-async fn registry(
-    request: Request<Incoming>,
-    route: Route,
-    peer: Option<PeerDigest>,
-    connection: &Connection,
-    operation: impl FnOnce(&mut Registry, &[u8], &Member) -> Result<Vec<u8>> + Send + 'static,
-) -> Result<Vec<u8>> {
-    let peer = connection.admit(route, peer).await?;
-    let body = body(request, route).await?;
-    let epoch = connection.epoch;
-    let transport = connection
-        .transport_peer
-        .as_ref()
-        .map(|transport| transport.id);
-    connection
-        .registry(move |registry| {
-            let member = Member {
-                peer,
-                epoch,
-                transport,
-                now: UnixMillis::now(),
-            };
-            operation(registry, &body, &member)
-        })
-        .await
-}
-
-fn proxy_relay(registry: &mut Registry, body: &[u8], member: &Member) -> Result<Vec<u8>> {
-    let request = parse(body, "invalid proxy relay poll")?;
-    let now = Moment {
-        wall: member.now,
-        boot_ms: capsid_host::boot_time()?.ms,
+async fn registry<T, R>(
+    received: Received<'_>,
+    operation: impl FnOnce(&mut Registry, T, &Member) -> Result<R> + Send + 'static,
+) -> Result<Reply>
+where
+    T: DeserializeOwned + Send + 'static,
+    R: Serialize + Send + 'static,
+{
+    let connection = received.connection;
+    let (peer, request) = received.admit::<T>().await?;
+    let member = Member {
+        peer,
+        epoch: connection.epoch,
+        transport: connection
+            .transport_peer
+            .as_ref()
+            .map(|transport| transport.id),
+        now: Moment::now()?,
     };
-    json(&registry.poll_relay(&member.peer, member.epoch, request, now)?)
-}
-
-fn peer_authority(
-    registry: &Registry,
-    body: &[u8],
-    member: &Member,
-    role: Role,
-) -> Result<Vec<u8>> {
-    registry.authorize(&member.peer, member.now, role)?;
-    let request: Check = parse(body, "invalid peer authority request")?;
-    if request.version != versions::STATE_RECORD {
-        return Err(Error::invalid("unsupported peer authority request"));
-    }
-    json(&registry.binding_for_peer(request.peer, member.now)?)
-}
-
-fn renew(registry: &mut Registry, body: &[u8], member: &Member, role: Role) -> Result<Vec<u8>> {
-    let request: Renewal = parse(body, "invalid renewal request")?;
-    json(&registry.renew(&member.peer, &request, member.now, role)?)
-}
-
-fn peer_binding(
-    registry: &mut Registry,
-    body: &[u8],
-    member: &Member,
-    role: Role,
-) -> Result<Vec<u8>> {
-    let request: BindRequest = parse(body, "invalid peer binding request")?;
-    if member
-        .transport
-        .is_some_and(|transport| transport != request.peer)
-    {
-        return Err(Error::denied("binding proof differs from Noise peer"));
-    }
-    json(&registry.bind_peer(&member.peer, role, &request, member.now)?)
-}
-
-fn connect(registry: &mut Registry, body: &[u8], member: &Member) -> Result<Vec<u8>> {
-    let request: Connect = parse(body, "invalid worker connection request")?;
-    json(&registry.connect(&member.peer, &request, member.epoch, member.now)?)
-}
-
-fn heartbeat(
-    registry: &mut Registry,
-    authority: &Authority,
-    body: &[u8],
-    member: &Member,
-) -> Result<Vec<u8>> {
-    let request: Heartbeat = parse(body, "invalid worker observation")?;
-    let leases = capsid_store::leased(authority, request.session.node)?;
-    json(&registry.heartbeat(
-        &member.peer,
-        &request,
-        member.epoch,
-        member.now,
-        capsid_host::boot_time()?.ms,
-        leases,
-    )?)
-}
-
-fn disconnect(registry: &mut Registry, body: &[u8], member: &Member) -> Result<Vec<u8>> {
-    let request: Disconnect = parse(body, "invalid worker disconnect")?;
-    json(&registry.disconnect(&member.peer, &request, member.epoch, member.now)?)
+    let answer = connection
+        .registry(move |registry| operation(registry, request, &member))
+        .await?;
+    json(&answer)
 }
 
 fn traffic_allows(protocol: Option<&str>, traffic: Traffic) -> bool {
@@ -621,15 +497,10 @@ fn controller_listener(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
-async fn join(
-    request: Request<Incoming>,
-    connection: &Connection,
-) -> Result<controllers::JoinReply> {
+async fn join(received: Received<'_>) -> Result<controllers::JoinReply> {
+    let connection = received.connection;
     controller_listener(connection)?;
-    let request = parse(
-        &body(request, Route::JoinController).await?,
-        "invalid join request",
-    )?;
+    let request = read(received.request, received.route).await?;
     let (authority, identity) = (
         connection.authority.clone(),
         Arc::clone(&connection.identity),
@@ -640,46 +511,30 @@ async fn join(
         .await
 }
 
-async fn raft(request: Request<Incoming>, connection: &Connection) -> Result<Vec<u8>> {
+async fn controller_artifact(received: Received<'_>) -> Result<Vec<u8>> {
+    let connection = received.connection;
     controller_member(connection).await?;
-    let request = parse(&body(request, Route::Raft).await?, "invalid raft request")?;
-    json(&connection.authority.serve_raft(request).await)
-}
-
-async fn controller_artifact(
-    request: Request<Incoming>,
-    connection: &Connection,
-) -> Result<Vec<u8>> {
-    controller_member(connection).await?;
-    let body = body(request, Route::ControllerArtifact).await?;
+    let fetch = read(received.request, received.route).await?;
     let root = Arc::clone(&connection.root);
     connection
         .operations
-        .run(move || artifacts::serve(&root, &body))
+        .run(move || artifacts::serve(&root, fetch))
         .await
 }
 
-async fn controller_keyring(
-    request: Request<Incoming>,
-    connection: &Connection,
-) -> Result<Vec<u8>> {
-    controller_member(connection).await?;
-    body(request, Route::ControllerKeyring).await?;
-    keyring::serve(&connection.keyring)
+fn json(value: &impl Serialize) -> Result<Reply> {
+    Ok(typed(
+        StatusCode::OK,
+        Bytes::from(serde_json::to_vec(value)?),
+        JSON,
+    ))
 }
 
-fn json_reply(result: Result<impl Serialize>) -> Response<Full<Bytes>> {
-    reply(result.and_then(|value| json(&value)), JSON)
+fn binary(bytes: Vec<u8>) -> Reply {
+    typed(StatusCode::OK, Bytes::from(bytes), OCTET_STREAM)
 }
 
-fn reply(result: Result<Vec<u8>>, content_type: &'static str) -> Response<Full<Bytes>> {
-    match result {
-        Ok(bytes) => respond(StatusCode::OK, Bytes::from(bytes), content_type),
-        Err(error) => failure(&error),
-    }
-}
-
-fn respond(status: StatusCode, body: Bytes, content_type: &'static str) -> Response<Full<Bytes>> {
+fn typed(status: StatusCode, body: Bytes, content_type: &'static str) -> Reply {
     let mut response = Response::new(Full::new(body));
     *response.status_mut() = status;
     response
@@ -690,13 +545,13 @@ fn respond(status: StatusCode, body: Bytes, content_type: &'static str) -> Respo
 
 // Every refusal is the JSON error body with the status of its category,
 // except a follower's, which names the leader when it knows one.
-pub(crate) fn failure(error: &Error) -> Response<Full<Bytes>> {
+pub(crate) fn failure(error: &Error) -> Reply {
     let body =
         serde_json::to_vec(error).unwrap_or_else(|_| error.report().to_string().into_bytes());
     let Some(leader) = error.leader() else {
-        return respond(error.status(), Bytes::from(body), JSON);
+        return typed(error.status(), Bytes::from(body), JSON);
     };
-    let mut response = respond(StatusCode::MISDIRECTED_REQUEST, Bytes::from(body), JSON);
+    let mut response = typed(StatusCode::MISDIRECTED_REQUEST, Bytes::from(body), JSON);
     if let Some(leader) = leader.and_then(|leader| HeaderValue::from_str(leader).ok()) {
         response.headers_mut().insert(LEADER_HEADER, leader);
     }

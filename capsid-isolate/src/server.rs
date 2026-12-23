@@ -1,6 +1,6 @@
 use std::{convert::Infallible, sync::Arc, time::Duration};
 
-use capsid_core::ErrorReport;
+use capsid_core::{ErrorReport, diagnostic::Repeated};
 use capsid_model::{
     DurableClassId,
     durable::{CLASS_HEADER, DELETE_HEADER, FAILURE_HEADER, INSPECT_HEADER, KEY_HEADER},
@@ -16,18 +16,22 @@ use hyper::{
     upgrade::{self, OnUpgrade},
 };
 use hyper_util::rt::TokioIo;
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, time};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
 use crate::{
     body::{Body, Upload},
-    catalog::{Catalog, Target},
+    catalog::Catalog,
     connection,
     error::Result,
     executor::Job,
-    invocation::{Answer, Event, Failure, HttpRequest, HttpResponse, ObjectEvent, Record, failure},
+    invocation::{Answer, Event, FETCH, Failure, HttpRequest, HttpResponse, ObjectEvent, failure},
     sockets::{SOCKET_HEADER, parse_id},
 };
+
+// How long the host waits after a failed accept, such as while it is out of
+// file descriptors.
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 // Headers that route a request on this host and never reach a script.
 const ROUTING: [&str; 6] = [
@@ -59,9 +63,21 @@ type Reply = Response<Body>;
 // Serves the control port. A request names its script in the script header,
 // which edges and `capsid script fetch` set, or an object by its class and key
 // in the durable headers, which the worker sets.
-pub(crate) async fn serve(listener: TcpListener, catalog: Arc<Catalog>) -> Result<()> {
+pub(crate) async fn serve(listener: TcpListener, catalog: Arc<Catalog>) {
+    let mut refused = Repeated::default();
     loop {
-        let (stream, _) = listener.accept().await?;
+        let accepted = listener.accept().await;
+        refused.update(
+            "capsid-isolate: accepting a connection failed",
+            accepted
+                .as_ref()
+                .err()
+                .map(|error| error.report().to_string()),
+        );
+        let Ok((stream, _)) = accepted else {
+            time::sleep(ACCEPT_RETRY_DELAY).await;
+            continue;
+        };
         let catalog = Arc::clone(&catalog);
         tokio::spawn(async move {
             let service = service_fn(move |request| {
@@ -113,24 +129,8 @@ async fn respond(catalog: &Arc<Catalog>, request: Request<Incoming>) -> Result<R
         return respond_durable(catalog, request, host.as_deref(), class, &key).await;
     }
 
-    let Target { name, active } = target(catalog, &request)?;
-    let active = active.ok_or_else(|| {
-        failure(
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!("script {name} has no version loaded yet"),
-        )
-    })?;
-    if let Some(reason) = catalog.refused() {
-        Record::refused(&name, &active, &reason, None).print();
-        return Err(failure(StatusCode::TOO_MANY_REQUESTS, reason));
-    }
-
-    let version = catalog.version(active.clone()).await.map_err(|error| {
-        failure(
-            StatusCode::BAD_GATEWAY,
-            format!("script {name} could not be loaded: {}", error.report()),
-        )
-    })?;
+    let name = script(catalog, &request)?;
+    let version = catalog.admit(&name, FETCH, None).await?;
     let event = Event::Fetch(incoming(request, host.as_deref().unwrap_or(&name)));
     let wall = Duration::from_millis(version.limits.wall_ms);
     let answer = catalog
@@ -160,8 +160,12 @@ async fn respond_durable(
 
     if request.headers().contains_key(INSPECT_HEADER) {
         let state = catalog.inspect(class, key).await?;
-        let body = serde_json::to_vec(&state)
-            .map_err(|error| failure(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        let body = serde_json::to_vec(&state).map_err(|error| {
+            failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                error.report().to_string(),
+            )
+        })?;
         let mut reply = Response::new(Body::from(body));
         reply.headers_mut().insert(
             header::CONTENT_TYPE,
@@ -205,10 +209,13 @@ fn durable(request: &Request<Incoming>) -> Result<Option<(DurableClassId, String
     };
     match (header(CLASS_HEADER), header(KEY_HEADER)) {
         (Some(class), Some(key)) => {
-            let class = class.parse().map_err(|error| {
+            let class = class.parse::<DurableClassId>().map_err(|error| {
                 failure(
                     StatusCode::BAD_REQUEST,
-                    format!("{CLASS_HEADER} holds a durable class ID: {error}"),
+                    format!(
+                        "{CLASS_HEADER} holds a durable class ID: {}",
+                        error.report()
+                    ),
                 )
             })?;
             Ok(Some((class, key)))
@@ -313,7 +320,7 @@ fn switched(
 }
 
 // The script that a request names.
-fn target(catalog: &Catalog, request: &Request<Incoming>) -> Result<Target, Failure> {
+fn script(catalog: &Catalog, request: &Request<Incoming>) -> Result<String, Failure> {
     let name = request
         .headers()
         .get(SCRIPT_HEADER)
@@ -324,9 +331,14 @@ fn target(catalog: &Catalog, request: &Request<Incoming>) -> Result<Target, Fail
                 format!("a request names its script in {SCRIPT_HEADER}"),
             )
         })?;
-    catalog
-        .named(name)
-        .ok_or_else(|| failure(StatusCode::NOT_FOUND, format!("script {name} not found")))
+    if !catalog.has_script(name) {
+        return Err(failure(
+            StatusCode::NOT_FOUND,
+            format!("script {name} not found"),
+        ));
+    }
+
+    Ok(name.to_owned())
 }
 
 // The request a script or an object receives for `request`, addressed to

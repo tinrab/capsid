@@ -1,11 +1,11 @@
 use std::num::NonZeroU16;
 
-use capsid_core::named_enum;
+use capsid_core::{named_enum, range};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, InstanceId, JobGroupId, Name, NodeId, ProjectId, RequestId, Validate, WorkloadId,
-    error::{Error, Result},
+    error::Result,
     job::Run,
     placement::Blocked,
     workload::{self, MAX_REPLICAS},
@@ -39,11 +39,7 @@ pub struct Spec {
 
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
-        if self.concurrency.get() > MAX_CONCURRENCY {
-            return Err(Error::invalid(format!(
-                "group concurrency must be 1..{MAX_CONCURRENCY}"
-            )));
-        }
+        range::check("concurrency", self.concurrency.get(), 1..=MAX_CONCURRENCY)?;
         Ok(())
     }
 }
@@ -80,6 +76,7 @@ named_enum! {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Group {
     pub id: JobGroupId,
 
@@ -107,10 +104,11 @@ named_enum! {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Member {
     pub workload: WorkloadId,
 
-    pub name: String,
+    pub name: Name,
 
     pub submission: RequestId,
 
@@ -133,6 +131,7 @@ pub struct Member {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Inspection {
     pub group: Group,
 

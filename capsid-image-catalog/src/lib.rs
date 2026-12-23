@@ -3,12 +3,14 @@ mod pulls;
 
 use std::fmt::Display;
 
-use capsid_database::{Result, StoreError, records, schema, sql::Transactions};
+use capsid_core::units::DAY_MS;
+use capsid_database::{Resource, Result, StoreError, records, schema, sql::Transactions};
 use capsid_host::StateRoot;
 use capsid_model::{
     PreparationId, ProjectId, RequestId, Runtime,
     image::{NameKey, NamedImage},
     project::{Lineage, Share},
+    time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, Row, params};
@@ -17,25 +19,53 @@ use serde::{Serialize, de::DeserializeOwned};
 pub use prunes::PruneJournal;
 pub use pulls::PullJournal;
 
+// How long what settled stays, for clients that ask again under its request ID.
+const RETENTION_MS: u64 = DAY_MS;
+
 const SCHEMA: &str = include_str!("images.sql");
 
 const PREPARATION_BY_ID: &str = "SELECT record FROM preparations WHERE id = ?1";
 
 const LIST_PREPARATIONS: &str = "SELECT record FROM preparations ORDER BY rowid";
 
-const KEYED_PREPARATIONS: &str = "SELECT id, record FROM preparations";
+const LIST_KEYED_PREPARATIONS: &str = "SELECT id, record FROM preparations";
 
-const REUSABLE: &str = "
+const REUSABLE_PREPARATION: &str = "
     SELECT record FROM preparations
     WHERE cache_key = ?1
-        AND json_extract(record, '$.state.kind') != 'failed'
+        AND json_extract(record, '$.state.kind') <> 'failed'
         AND COALESCE(json_extract(record, '$.availability'), 'available') = 'available'
     ORDER BY rowid LIMIT 1";
 
 const INSERT_PREPARATION: &str =
     "INSERT INTO preparations (id, cache_key, record) VALUES (?1, ?2, ?3)";
 
-const UPDATE_PREPARATION: &str = "UPDATE preparations SET record = ?1 WHERE id = ?2";
+const UPDATE_PREPARATION: &str = "UPDATE preparations SET record = ?2 WHERE id = ?1";
+
+// A failed preparation or one that a prune evicted serves nobody once its
+// builder's resources are gone and no name is left on it. It counts from the
+// first sweep that finds it so.
+const SETTLE_PREPARATIONS: &str = "
+    UPDATE preparations SET settled_at = CASE WHEN settled_at IS NULL THEN ?1 END
+    WHERE (settled_at IS NULL) = (
+        json_extract(record, '$.cleanup') = 'resources_removed'
+        AND (json_extract(record, '$.state.kind') = 'failed'
+            OR json_extract(record, '$.availability') = 'evicted')
+        AND id NOT IN (SELECT preparation FROM image_names))";
+
+const LIST_EXPIRED_PREPARATIONS: &str = "
+    SELECT id FROM preparations
+    WHERE settled_at < ?1 AND id NOT IN (SELECT preparation FROM imports)";
+
+const DELETE_PREPARATION: &str = "DELETE FROM preparations WHERE id = ?1";
+
+const SETTLE_IMPORTS: &str = "
+    UPDATE imports SET settled_at = ?1
+    WHERE settled_at IS NULL AND preparation IN (
+        SELECT id FROM preparations
+        WHERE json_extract(record, '$.state.kind') IN ('ready', 'failed'))";
+
+const DELETE_EXPIRED_IMPORTS: &str = "DELETE FROM imports WHERE settled_at < ?1";
 
 const IMPORT_BY_REQUEST: &str = "SELECT spec, preparation FROM imports WHERE request = ?1";
 
@@ -53,7 +83,7 @@ const LIST_NAMES: &str = "
     SELECT n.project, n.name, n.runtime, n.share, n.published, p.cache_key, p.record
     FROM image_names n JOIN preparations p ON p.id = n.preparation";
 
-const PUBLISHED: &str = "
+const MARK_PUBLISHED: &str = "
     UPDATE image_names SET published = 1
     WHERE project = ?1 AND name = ?2 AND runtime = ?3";
 
@@ -94,12 +124,12 @@ macro_rules! with_seen {
 }
 
 // Every project's names, for a caller across every project.
-const CATALOG_ALL: &str = "
+const LIST_NAMED_PREPARATIONS: &str = "
     SELECT image_names.project, image_names.name, 0, preparations.record
     FROM image_names JOIN preparations ON preparations.id = image_names.preparation
     ORDER BY image_names.name, image_names.runtime";
 
-const CATALOG: &str = with_seen!(
+const LIST_VISIBLE_NAMES: &str = with_seen!(
     "
     SELECT best.project, best.name, best.rank > 0, preparations.record
     FROM (SELECT project, name, runtime, preparation, MIN(rank) AS rank
@@ -113,15 +143,15 @@ const UPDATE_SHARE: &str = "
 
 // The project's own name comes before a shared one, and a nearer project's
 // before a farther one's.
-const RESOLVE: &str = with_seen!(
+const VISIBLE_NAME: &str = with_seen!(
     "
     SELECT seen.project, seen.rank > 0, preparations.record
     FROM seen JOIN preparations ON preparations.id = seen.preparation
     WHERE seen.name = ?3 AND (?4 IS NULL OR seen.runtime = ?4)
-    ORDER BY seen.rank, seen.runtime != 'firecracker' LIMIT 1"
+    ORDER BY seen.rank, seen.runtime <> 'firecracker' LIMIT 1"
 );
 
-const HOLDS: &str = with_seen!(
+const HAS_VISIBLE_NAME: &str = with_seen!(
     "
     SELECT EXISTS(SELECT 1 FROM seen WHERE seen.preparation = ?3)"
 );
@@ -170,23 +200,26 @@ impl ImageCatalog {
         Ok(ImageTransaction(self.connection.write()?))
     }
 
-    pub fn preparation<T: DeserializeOwned>(&self, id: PreparationId) -> Result<Option<T>> {
+    pub fn get_preparation<T: DeserializeOwned>(&self, id: PreparationId) -> Result<Option<T>> {
         records::get(&self.connection, PREPARATION_BY_ID, [id])
     }
 
-    pub fn preparations<T: DeserializeOwned>(&self) -> Result<Vec<T>> {
+    pub fn list_preparations<T: DeserializeOwned>(&self) -> Result<Vec<T>> {
         records::list(&self.connection, LIST_PREPARATIONS, [])
     }
 
-    pub fn reusable<T: DeserializeOwned>(&self, cache_key: &ContentDigest) -> Result<Option<T>> {
-        records::get(&self.connection, REUSABLE, [cache_key.hex()])
+    pub fn get_reusable_preparation<T: DeserializeOwned>(
+        &self,
+        cache_key: &ContentDigest,
+    ) -> Result<Option<T>> {
+        records::get(&self.connection, REUSABLE_PREPARATION, [cache_key.hex()])
     }
 
     pub fn update_preparation<T: Serialize>(&self, id: PreparationId, record: &T) -> Result<()> {
         update_preparation(&self.connection, id, record)
     }
 
-    pub fn import<T: DeserializeOwned>(
+    pub fn get_import<T: DeserializeOwned>(
         &self,
         request: RequestId,
     ) -> Result<Option<(T, PreparationId)>> {
@@ -207,7 +240,7 @@ impl ImageCatalog {
         put_name(&self.connection, project, name, runtime, preparation)
     }
 
-    pub fn names<T: DeserializeOwned>(&self) -> Result<Vec<LocalName<T>>> {
+    pub fn list_names<T: DeserializeOwned>(&self) -> Result<Vec<LocalName<T>>> {
         records::rows(&self.connection, LIST_NAMES, [], |row| {
             Ok((
                 NameKey {
@@ -235,15 +268,16 @@ impl ImageCatalog {
     }
 
     pub fn mark_published(&self, key: &NameKey) -> Result<()> {
-        records::execute(
+        records::update(
             &self.connection,
-            PUBLISHED,
+            MARK_PUBLISHED,
             params![key.project, key.name, key.runtime],
-        )?;
-        Ok(())
+            Resource::Preparation,
+            &key.name,
+        )
     }
 
-    pub fn remove_name(&self, key: &NameKey) -> Result<()> {
+    pub fn delete_name(&self, key: &NameKey) -> Result<()> {
         records::execute(
             &self.connection,
             DELETE_NAME,
@@ -253,7 +287,7 @@ impl ImageCatalog {
     }
 
     // Takes over a name that another controller published.
-    pub fn adopt(&mut self, named: &NamedImage) -> Result<()> {
+    pub fn adopt_name(&mut self, named: &NamedImage) -> Result<()> {
         let (key, preparation) = (&named.key, &named.preparation);
         let tx = self.connection.write()?;
         records::execute(
@@ -280,7 +314,7 @@ impl ImageCatalog {
     }
 
     // The names a project sees, or every name without a lineage.
-    pub fn catalog<T: DeserializeOwned>(
+    pub fn list_visible_names<T: DeserializeOwned>(
         &self,
         lineage: Option<&Lineage>,
     ) -> Result<Vec<CatalogName<T>>> {
@@ -295,11 +329,11 @@ impl ImageCatalog {
         let rows = match lineage {
             Some(lineage) => records::rows(
                 &self.connection,
-                CATALOG,
+                LIST_VISIBLE_NAMES,
                 params![lineage.project(), ancestors(lineage)?],
                 row,
             )?,
-            None => records::rows(&self.connection, CATALOG_ALL, [], row)?,
+            None => records::rows(&self.connection, LIST_NAMED_PREPARATIONS, [], row)?,
         };
         rows.into_iter()
             .map(|(project, name, shared, record)| {
@@ -313,7 +347,7 @@ impl ImageCatalog {
             .collect()
     }
 
-    pub fn resolve<T: DeserializeOwned>(
+    pub fn get_visible_name<T: DeserializeOwned>(
         &self,
         lineage: &Lineage,
         name: &str,
@@ -321,7 +355,7 @@ impl ImageCatalog {
     ) -> Result<Option<CatalogName<T>>> {
         records::row(
             &self.connection,
-            RESOLVE,
+            VISIBLE_NAME,
             params![lineage.project(), ancestors(lineage)?, name, runtime],
             |row| {
                 Ok((
@@ -343,22 +377,41 @@ impl ImageCatalog {
     }
 
     // Whether a name the project sees names this preparation.
-    pub fn holds(&self, lineage: &Lineage, preparation: PreparationId) -> Result<bool> {
+    pub fn has_visible_name(&self, lineage: &Lineage, preparation: PreparationId) -> Result<bool> {
         records::exists(
             &self.connection,
-            HOLDS,
+            HAS_VISIBLE_NAME,
             params![lineage.project(), ancestors(lineage)?, preparation],
         )
     }
 
     // Sets who else sees a name of the project.
-    pub fn share(&self, project: ProjectId, name: &str, share: Share) -> Result<bool> {
+    pub fn share_name(&self, project: ProjectId, name: &str, share: Share) -> Result<bool> {
         let changed = records::execute(
             &self.connection,
             UPDATE_SHARE,
             params![project, name, share.as_str()],
         )?;
         Ok(changed > 0)
+    }
+
+    // Forgets the imports that settled a day ago, and lists the preparations
+    // that did and that nothing refers to. The caller removes their files
+    // before it deletes them.
+    pub fn sweep(&mut self, now: UnixMillis) -> Result<Vec<PreparationId>> {
+        let horizon = now.before(RETENTION_MS);
+        let tx = self.connection.write()?;
+        records::execute(&tx, SETTLE_IMPORTS, [now])?;
+        records::execute(&tx, DELETE_EXPIRED_IMPORTS, [horizon])?;
+        records::execute(&tx, SETTLE_PREPARATIONS, [now])?;
+        let expired = records::values(&tx, LIST_EXPIRED_PREPARATIONS, [horizon])?;
+        tx.commit()?;
+        Ok(expired)
+    }
+
+    pub fn delete_preparation(&self, id: PreparationId) -> Result<()> {
+        records::execute(&self.connection, DELETE_PREPARATION, [id])?;
+        Ok(())
     }
 }
 
@@ -368,7 +421,7 @@ pub fn offline_preparations<T: DeserializeOwned, K: Display>(
     key: impl Fn(&T) -> K,
 ) -> Result<Vec<T>> {
     let connection = schema::open_offline(&root.images_db())?;
-    records::keyed(&connection, KEYED_PREPARATIONS, key)
+    records::keyed(&connection, LIST_KEYED_PREPARATIONS, key)
 }
 
 // The ancestors of a lineage, nearest first, as the JSON array `seen` reads.
@@ -380,7 +433,7 @@ fn ancestors(lineage: &Lineage) -> Result<String> {
 pub struct ImageTransaction<'a>(rusqlite::Transaction<'a>);
 
 impl ImageTransaction<'_> {
-    pub fn name_owner<T: DeserializeOwned>(
+    pub fn get_name_owner<T: DeserializeOwned>(
         &self,
         project: ProjectId,
         name: &str,
@@ -438,7 +491,7 @@ impl ImageTransaction<'_> {
         put_name(&self.0, project, name, runtime, preparation)
     }
 
-    pub fn remove_names(&self, preparation: PreparationId) -> Result<()> {
+    pub fn delete_names(&self, preparation: PreparationId) -> Result<()> {
         records::execute(&self.0, DELETE_NAMES, [preparation])?;
         Ok(())
     }
@@ -453,12 +506,13 @@ fn update_preparation<T: Serialize>(
     id: PreparationId,
     record: &T,
 ) -> Result<()> {
-    records::execute(
+    records::update(
         connection,
         UPDATE_PREPARATION,
-        params![records::encode(record)?, id],
-    )?;
-    Ok(())
+        params![id, records::encode(record)?],
+        Resource::Preparation,
+        id,
+    )
 }
 
 fn put_name(

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { CapsidError, failure, Internal, TimedOut } from './errors.ts';
+import { Conflict, failure, Internal, NotFound, TimedOut, Unsupported } from './errors.ts';
 import type {
   Checkpoint as CheckpointRecord,
   Creation,
@@ -16,7 +16,14 @@ import type {
   RunSpec,
   Size,
 } from './generated/api.ts';
-import { EXEC_PROTOCOL, Session } from './session.ts';
+import {
+  EXEC_PROTOCOL,
+  GUEST_PROTOCOL_VERSION,
+  MAX_FILE_PIECE_BYTES,
+} from './generated/constants.ts';
+import { segment } from './route.ts';
+import { Session } from './session.ts';
+import { deadline, milliseconds, sleep } from './time.ts';
 import type { Transport } from './transport.ts';
 
 // The main process waits until it is stopped, with any image's /bin/sh.
@@ -28,27 +35,19 @@ const STOP_TIMEOUT = 60;
 
 const CHECKPOINT_TIMEOUT = 300;
 
-const POLL_MS = 200;
+const POLL_INTERVAL = 0.2;
 
 // What a command gets when it runs past its timeout; the guest forwards no
 // SIGKILL.
 const SIGTERM = 15;
 
-// A read or a write moves at most this much, as `capsid_protocol::fs::MAX_DATA_BYTES`.
-const MAX_DATA_BYTES = 1024 * 1024;
-
 // How long an attach waits for the command's earlier attachment to let go.
-const ATTACH_TIMEOUT_MS = 5000;
+const ATTACH_TIMEOUT = 5;
 
-const ATTACH_PAUSE_MS = 50;
+const ATTACH_INTERVAL = 0.05;
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function milliseconds(seconds: number): number {
-  return Math.round(seconds * 1000);
-}
+// How long one read of a followed log waits for output.
+const LOG_WAIT = 2;
 
 // Polls `probe` until it returns a value, for at most `timeout` seconds.
 async function until<T>(
@@ -56,31 +55,27 @@ async function until<T>(
   what: string,
   probe: () => Promise<T | undefined>,
 ): Promise<T> {
-  const deadline = Date.now() + milliseconds(timeout);
+  const end = deadline(timeout);
   while (true) {
     const found = await probe();
     if (found !== undefined) {
       return found;
     }
-    if (Date.now() > deadline) {
-      throw new TimedOut('timed_out', `${what} took longer than ${timeout} s`);
+    if (Date.now() > end) {
+      throw new TimedOut(`${what} took longer than ${timeout} s`);
     }
-    await sleep(POLL_MS);
+    await sleep(POLL_INTERVAL);
   }
 }
 
-function segment(value: string): string {
-  return encodeURIComponent(value);
-}
-
 // Waits for an operation to complete, and throws the error of its failure.
-export async function waitOperation(
+async function waitOperation(
   transport: Transport,
   id: string,
   timeout: number,
 ): Promise<Operation> {
   return until(timeout, `operation ${id}`, async () => {
-    const operation = await transport.call<Operation>('GET', `/operations/${id}`);
+    const operation = await transport.call<Operation>('GET', `/operations/${segment(id)}`);
     if (operation.state.kind === 'failed') {
       throw failure(operation.state.category ?? 'internal', operation.state.reason);
     }
@@ -141,45 +136,50 @@ function exitCode(outcome: ExitOutcome): number {
 // A command started with `spawn`, which runs whether or not anything is
 // attached to it.
 export class Process {
-  readonly sandbox: Sandbox;
+  private readonly transport: Transport;
+
+  readonly sandbox: string;
 
   readonly request: string;
 
   readonly attempt: string;
 
-  constructor(sandbox: Sandbox, request: string, attempt: string) {
+  constructor(transport: Transport, sandbox: string, request: string, attempt: string) {
+    this.transport = transport;
     this.sandbox = sandbox;
     this.request = request;
     this.attempt = attempt;
   }
 
+  private route(suffix: string): string {
+    return `/instances/${segment(this.sandbox)}/exec-sessions/${this.request}${suffix}`;
+  }
+
   // Attaches to the command, with its output from `offset`.
-  async attach(offset = 0): Promise<Session> {
-    const route = `/instances/${segment(this.sandbox.name)}/exec-sessions/${this.request}/attach`;
-    const deadline = Date.now() + ATTACH_TIMEOUT_MS;
+  async attach(options: { offset?: number } = {}): Promise<Session> {
+    const offset = options.offset ?? 0;
+    const end = deadline(ATTACH_TIMEOUT);
     while (true) {
       try {
-        const { socket, head } = await this.sandbox.transport.upgrade(route, EXEC_PROTOCOL, {
-          query: { offset, attempt: this.attempt },
-        });
+        const { socket, head } = await this.transport.upgrade(
+          this.route('/attach'),
+          EXEC_PROTOCOL,
+          { query: { offset, attempt: this.attempt } },
+        );
         return new Session(socket, head, offset);
       } catch (error) {
         // The command's last attachment may not have let go yet.
-        if (
-          !(error instanceof CapsidError) ||
-          error.category !== 'conflict' ||
-          Date.now() > deadline
-        ) {
+        if (!(error instanceof Conflict) || Date.now() > end) {
           throw error;
         }
-        await sleep(ATTACH_PAUSE_MS);
+        await sleep(ATTACH_INTERVAL);
       }
     }
   }
 
   // Waits for the command and returns what it wrote from `offset`.
-  async wait(offset = 0): Promise<ExecResult> {
-    return collect(await this.attach(offset));
+  async wait(options: { offset?: number } = {}): Promise<ExecResult> {
+    return collect(await this.attach(options));
   }
 }
 
@@ -200,7 +200,7 @@ async function collect(session: Session, timeout?: number): Promise<ExecResult> 
     while (true) {
       const next = await events.next().catch((error: unknown) => {
         if (expired) {
-          throw new TimedOut('timed_out', `the command ran longer than ${timeout} s`);
+          throw new TimedOut(`the command ran longer than ${timeout} s`);
         }
         throw error;
       });
@@ -219,55 +219,55 @@ async function collect(session: Session, timeout?: number): Promise<ExecResult> 
   }
 }
 
-// The files of a running sandbox; paths are absolute or relative to the
-// working directory of its main process.
+// The files of a running sandbox, by absolute path.
 export class Files {
-  private readonly sandbox: Sandbox;
+  private readonly transport: Transport;
 
-  constructor(sandbox: Sandbox) {
+  readonly sandbox: string;
+
+  constructor(transport: Transport, sandbox: string) {
+    this.transport = transport;
     this.sandbox = sandbox;
   }
 
   private operation(operation: FsOperation): Promise<FsReply> {
-    return this.sandbox.transport.call('POST', `/instances/${segment(this.sandbox.name)}/fs`, {
+    return this.transport.call('POST', `/instances/${segment(this.sandbox)}/fs`, {
       body: { operation },
     });
   }
 
-  async stat(path: string, follow = false): Promise<Entry> {
-    const reply = await this.operation({ op: 'stat', path, follow });
+  // What the path is; with `follow`, what a link leads to.
+  async stat(path: string, options: { follow?: boolean } = {}): Promise<Entry> {
+    const reply = await this.operation({ op: 'stat', path, follow: options.follow ?? false });
     if (reply.kind !== 'stat') {
-      throw new Internal('internal', `stat answered ${reply.kind}`);
+      throw new Internal(`stat answered ${reply.kind}`);
     }
     return reply.entry;
   }
 
-  async list(path = '.'): Promise<Entry[]> {
-    const entries: Entry[] = [];
+  // The entries of a directory.
+  async *list(path: string): AsyncGenerator<Entry> {
     let after: string | undefined;
-    while (true) {
+    do {
       const reply = await this.operation({ op: 'list', path, after });
       if (reply.kind !== 'listed') {
-        throw new Internal('internal', `list answered ${reply.kind}`);
+        throw new Internal(`list answered ${reply.kind}`);
       }
-      entries.push(...reply.entries);
-      if (reply.next === undefined || reply.next === null) {
-        return entries;
-      }
-      after = reply.next;
-    }
+      yield* reply.entries;
+      after = reply.next ?? undefined;
+    } while (after !== undefined);
   }
 
   // The file's bytes from `offset`, `length` of them or to its end.
-  async read(path: string, offset = 0, length?: number): Promise<Buffer> {
+  async read(path: string, options: { offset?: number; length?: number } = {}): Promise<Buffer> {
     const parts: Buffer[] = [];
-    let at = offset;
-    let left = length ?? Number.POSITIVE_INFINITY;
+    let at = options.offset ?? 0;
+    let left = options.length ?? Number.POSITIVE_INFINITY;
     while (left > 0) {
-      const want = Math.min(left, MAX_DATA_BYTES);
+      const want = Math.min(left, MAX_FILE_PIECE_BYTES);
       const reply = await this.operation({ op: 'read', path, offset: at, length: want });
       if (reply.kind !== 'read') {
-        throw new Internal('internal', `read answered ${reply.kind}`);
+        throw new Internal(`read answered ${reply.kind}`);
       }
       const part = Buffer.from(reply.data, 'base64');
       parts.push(part);
@@ -280,6 +280,18 @@ export class Files {
     return Buffer.concat(parts);
   }
 
+  // How long the file is, or 0 if there is none.
+  private async size(path: string): Promise<number> {
+    try {
+      return (await this.stat(path, { follow: true })).size;
+    } catch (error) {
+      if (error instanceof NotFound) {
+        return 0;
+      }
+      throw error;
+    }
+  }
+
   // Writes the file whole, or after its end with `append`.
   async write(
     path: string,
@@ -287,10 +299,10 @@ export class Files {
     options: { append?: boolean; mode?: number } = {},
   ): Promise<void> {
     const bytes = typeof data === 'string' ? Buffer.from(data) : Buffer.from(data);
-    let offset = options.append ? (await this.stat(path).catch(() => ({ size: 0 }))).size : 0;
+    let offset = options.append ? await this.size(path) : 0;
     let start = 0;
     do {
-      const piece = bytes.subarray(start, start + MAX_DATA_BYTES);
+      const piece = bytes.subarray(start, start + MAX_FILE_PIECE_BYTES);
       await this.operation({
         op: 'write',
         path,
@@ -309,8 +321,8 @@ export class Files {
     await this.operation({ op: 'set', path, mode });
   }
 
-  async mkdir(path: string, parents = false): Promise<void> {
-    await this.operation({ op: 'mkdir', path, parents });
+  async mkdir(path: string, options: { parents?: boolean } = {}): Promise<void> {
+    await this.operation({ op: 'mkdir', path, parents: options.parents ?? false });
   }
 
   async remove(
@@ -341,13 +353,17 @@ export class Checkpoint {
     this.id = id;
   }
 
+  private route(suffix = ''): string {
+    return `/checkpoints/${segment(this.id)}${suffix}`;
+  }
+
   inspect(): Promise<CheckpointRecord> {
-    return this.transport.call('GET', `/checkpoints/${this.id}`);
+    return this.transport.call('GET', this.route());
   }
 
   // New sandboxes from the checkpoint, running once this returns.
   async fork(names: string[]): Promise<Sandbox[]> {
-    const created = await this.transport.call<Creation[]>('POST', `/checkpoints/${this.id}/fork`, {
+    const created = await this.transport.call<Creation[]>('POST', this.route('/fork'), {
       body: { request_id: randomUUID(), names },
     });
     const sandboxes = created.map((creation) => new Sandbox(this.transport, creation.instance.id));
@@ -367,27 +383,23 @@ export class Checkpoint {
 
   // Restores the sandbox it came from to this checkpoint.
   async restore(): Promise<void> {
-    const reply = await this.transport.call<RestoreReply>(
-      'POST',
-      `/checkpoints/${this.id}/restore`,
-      {
-        body: { request_id: randomUUID() },
-      },
-    );
+    const reply = await this.transport.call<RestoreReply>('POST', this.route('/restore'), {
+      body: { request_id: randomUUID() },
+    });
     await waitOperation(this.transport, reply.operation.id, CHECKPOINT_TIMEOUT);
     await new Sandbox(this.transport, reply.operation.instance).waitRunning();
   }
 
   // Makes the checkpoint movable to other hosts.
   async export(): Promise<void> {
-    await this.transport.call('POST', `/checkpoints/${this.id}/export`);
+    await this.transport.call('POST', this.route('/export'));
     await until(CHECKPOINT_TIMEOUT * 2, `export of ${this.id}`, async () =>
       (await this.inspect()).export === 'ready' ? true : undefined,
     );
   }
 
   async remove(): Promise<void> {
-    await this.transport.call('POST', `/checkpoints/${this.id}/remove`, {
+    await this.transport.call('POST', this.route('/remove'), {
       body: { request_id: randomUUID() },
     });
   }
@@ -395,7 +407,7 @@ export class Checkpoint {
 
 // A long-lived sandbox, by name or ID.
 export class Sandbox {
-  readonly transport: Transport;
+  private readonly transport: Transport;
 
   readonly name: string;
 
@@ -404,7 +416,7 @@ export class Sandbox {
   constructor(transport: Transport, name: string) {
     this.transport = transport;
     this.name = name;
-    this.fs = new Files(this);
+    this.fs = new Files(transport, name);
   }
 
   // Starts a sandbox from an image whose main process waits until it is
@@ -430,9 +442,8 @@ export class Sandbox {
       egress: options.egress ?? 'none',
       environment: options.env ?? {},
       working_directory: options.workdir,
-      lifetime_ms: options.lifetime === undefined ? undefined : milliseconds(options.lifetime),
-      sleep_after_ms:
-        options.sleepAfter === undefined ? undefined : milliseconds(options.sleepAfter),
+      lifetime_ms: milliseconds(options.lifetime),
+      sleep_after_ms: milliseconds(options.sleepAfter),
       placement: options.labels === undefined ? undefined : { labels: options.labels },
       ...options.spec,
     };
@@ -445,10 +456,10 @@ export class Sandbox {
         return reply;
       }
       if (reply.state.kind === 'failed') {
-        throw new Internal('internal', reply.state.reason);
+        throw new Internal(reply.state.reason);
       }
       if (reply.state.kind === 'cancelled') {
-        throw new Internal('internal', `the run of ${name} was cancelled`);
+        throw new Internal(`the run of ${name} was cancelled`);
       }
       reply = await transport.call<RunResponse>('GET', `/runs/${requestId}`);
       return undefined;
@@ -468,8 +479,8 @@ export class Sandbox {
   }
 
   // Returns once the sandbox runs, and throws if it stopped or failed.
-  async waitRunning(timeout = START_TIMEOUT): Promise<Instance> {
-    return until(timeout, `the start of ${this.name}`, async () => {
+  async waitRunning(options: { timeout?: number } = {}): Promise<Instance> {
+    return until(options.timeout ?? START_TIMEOUT, `the start of ${this.name}`, async () => {
       const instance = await this.inspect();
       const observed = instance.observed;
       switch (observed.kind) {
@@ -480,7 +491,7 @@ export class Sandbox {
         case 'stopped':
         case 'unknown':
         case 'removed':
-          throw new Internal('internal', `${this.name} is ${observed.kind}`);
+          throw new Internal(`${this.name} is ${observed.kind}`);
         default:
           return undefined;
       }
@@ -492,7 +503,7 @@ export class Sandbox {
   async spawn(argv: string[], options: ExecOptions & { stdin?: boolean } = {}): Promise<Process> {
     const woken = await this.transport.call<Instance>('POST', this.route('/wake'));
     if (woken.attempt === undefined || woken.attempt === null) {
-      throw new Internal('internal', `${this.name} has no attempt`);
+      throw new Internal(`${this.name} has no attempt`);
     }
     const request = randomUUID();
     const result = await this.transport.call<GuestResult>('POST', this.route('/exec-sessions'), {
@@ -515,7 +526,12 @@ export class Sandbox {
     if (result.kind === 'error') {
       throw failure(result.category, result.message);
     }
-    return new Process(this, request, woken.attempt);
+    if (result.kind !== 'exec_session' || result.version !== GUEST_PROTOCOL_VERSION) {
+      throw new Unsupported(
+        `the sandbox's guest agent doesn't speak version ${GUEST_PROTOCOL_VERSION} of the protocol`,
+      );
+    }
+    return new Process(this.transport, this.name, request, woken.attempt);
   }
 
   // Runs `argv` and waits for it to exit.
@@ -536,28 +552,41 @@ export class Sandbox {
     return started.attach();
   }
 
-  // The output of the main process from `offset`, and where the next read
-  // starts.
-  async logs(offset = 0, wait = 0): Promise<{ text: string; next: number }> {
+  private async output(offset: number, wait: number): Promise<{ bytes: Buffer; next: number }> {
     const result = await this.transport.call<GuestResult>('GET', this.route('/logs'), {
       query: { offset, wait_ms: milliseconds(wait) },
     });
-    if (result.kind !== 'logs') {
-      throw new Internal('internal', `logs answered ${result.kind}`);
+    if (result.kind === 'error') {
+      throw failure(result.category, result.message);
     }
-    return { text: Buffer.from(result.bytes, 'base64').toString(), next: result.next_offset };
+    if (result.kind !== 'logs') {
+      throw new Internal(`logs answered ${result.kind}`);
+    }
+    return { bytes: Buffer.from(result.bytes, 'base64'), next: result.next };
+  }
+
+  // The output of the main process from `offset`, and where the next read
+  // starts.
+  async logs(
+    options: { offset?: number; wait?: number } = {},
+  ): Promise<{ text: string; next: number }> {
+    const { bytes, next } = await this.output(options.offset ?? 0, options.wait ?? 0);
+    return { text: bytes.toString(), next };
   }
 
   // The output of the main process as it comes, until it stops.
-  async *follow(offset = 0): AsyncGenerator<string> {
-    let next = offset;
+  async *follow(options: { offset?: number } = {}): AsyncGenerator<string> {
+    // A character may be split over two pages.
+    const decoder = new TextDecoder();
+    let next = options.offset ?? 0;
     while (true) {
-      const page = await this.logs(next, 2);
-      if (page.text) {
-        yield page.text;
+      const page = await this.output(next, LOG_WAIT);
+      const text = decoder.decode(page.bytes, { stream: true });
+      if (text) {
+        yield text;
       }
       next = page.next;
-      if (!page.text && (await this.inspect()).observed.kind !== 'running') {
+      if (page.bytes.byteLength === 0 && (await this.inspect()).observed.kind !== 'running') {
         return;
       }
     }
@@ -574,19 +603,15 @@ export class Sandbox {
         keep_running: options.keepRunning ?? true,
       },
     });
+    const checkpoint = new Checkpoint(this.transport, created.id);
     await until(CHECKPOINT_TIMEOUT, `checkpoint ${created.id}`, async () => {
-      const checkpoint = await this.transport.call<CheckpointRecord>(
-        'GET',
-        `/checkpoints/${created.id}`,
-      );
-      if (checkpoint.state.kind === 'failed') {
-        throw new Internal('internal', checkpoint.state.error);
+      const { state } = await checkpoint.inspect();
+      if (state.kind === 'failed') {
+        throw new Internal(state.error);
       }
-      return checkpoint.state.kind === 'creating' || checkpoint.state.kind === 'captured'
-        ? undefined
-        : checkpoint;
+      return state.kind === 'creating' || state.kind === 'captured' ? undefined : true;
     });
-    return new Checkpoint(this.transport, created.id);
+    return checkpoint;
   }
 
   // New sandboxes from a checkpoint of this one, which goes on running; the
@@ -612,7 +637,7 @@ export class Sandbox {
     try {
       return (await this.inspect()).observed.kind;
     } catch (error) {
-      if (error instanceof CapsidError && error.category === 'not_found') {
+      if (error instanceof NotFound) {
         return undefined;
       }
       throw error;

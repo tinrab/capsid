@@ -7,7 +7,7 @@ pub enum Error {
     #[error(transparent)]
     Failure(Failure),
 
-    #[error("copy I/O")]
+    #[error(transparent)]
     Io(#[from] io::Error),
 
     #[error("copy JSON")]

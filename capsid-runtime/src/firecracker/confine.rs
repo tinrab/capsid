@@ -7,27 +7,25 @@ use std::{
     path::Path,
 };
 
-use nix::{
-    mount::{MntFlags, MsFlags, mount, umount2},
-    sched::CloneFlags,
-    sys::prctl,
-    unistd::{chdir, fexecve, pivot_root},
+use nix::{sched::CloneFlags, unistd::fexecve};
+use rustix::{
+    mount::{MountFlags, mount, mount_bind},
+    thread::{self, CapabilitySet},
 };
-use rustix::thread::{self as capabilities, CapabilitySet};
 
 use crate::{
     Error, Result,
-    host::{bind, directory_in, enter_user_namespace, file_in},
+    host::{directory_in, enter_root, enter_user_namespace, file_in, mount_privately},
 };
 
 // What every confined VMM opens of the host's `/dev`.
-pub const DEVICES: [&str; 3] = ["kvm", "null", "urandom"];
+pub(crate) const DEVICES: [&str; 3] = ["kvm", "null", "urandom"];
 
 // A VMM with a network opens its tap through this.
-pub const TUN: &str = "net/tun";
+pub(crate) const TUN: &str = "net/tun";
 
 // A VMM whose memory a page server fills creates its userfaultfd through this.
-pub const USERFAULTFD: &str = "userfaultfd";
+pub(crate) const USERFAULTFD: &str = "userfaultfd";
 
 // Runs `program` shut in `root`, the VM's directory, as the jailer does for a
 // jailed VMM: in user and mount namespaces of its own, with only `devices` of
@@ -41,31 +39,22 @@ pub fn confine(root: &Path, devices: &[String], program: &[OsString]) -> Result<
     let arguments = arguments_of(path, arguments)?;
 
     enter_user_namespace(CloneFlags::CLONE_NEWNS)?;
-    mount(
-        None::<&str>,
-        "/",
-        None::<&str>,
-        MsFlags::MS_REC | MsFlags::MS_PRIVATE,
-        None::<&str>,
-    )?;
-    bind(root, root, false)?;
+    mount_privately()?;
+    mount_bind(root, root)?;
     let dev = directory_in(root, "dev")?;
     mount(
-        Some("tmpfs"),
+        "tmpfs",
         &dev,
-        Some("tmpfs"),
-        MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
-        Some("mode=0755,size=64k"),
+        "tmpfs",
+        MountFlags::NOSUID | MountFlags::NOEXEC,
+        c"mode=0755,size=64k",
     )?;
     for device in devices {
         let target = file_in(root, &format!("dev/{device}"))?;
-        bind(&Path::new("/dev").join(device), &target, false)?;
+        mount_bind(Path::new("/dev").join(device), &target)?;
     }
 
-    chdir(root)?;
-    pivot_root(".", ".")?;
-    umount2(".", MntFlags::MNT_DETACH)?;
-    chdir("/")?;
+    enter_root(root)?;
     drop_capabilities()?;
     let Err(error) = fexecve(&executable, &arguments, &[] as &[CString]);
     Err(Error::internal("the confined program did not start").with_source(error))
@@ -86,12 +75,12 @@ fn arguments_of(path: &OsString, arguments: &[OsString]) -> Result<Vec<CString>>
 // program; an empty bounding set and `no_new_privs` leave it with none.
 fn drop_capabilities() -> Result<()> {
     for capability in CapabilitySet::all().iter() {
-        if capabilities::capability_is_in_bounding_set(capability).unwrap_or(false) {
-            capabilities::remove_capability_from_bounding_set(capability)?;
+        if thread::capability_is_in_bounding_set(capability).unwrap_or(false) {
+            thread::remove_capability_from_bounding_set(capability)?;
         }
     }
 
-    capabilities::clear_ambient_capability_set()?;
-    prctl::set_no_new_privs()?;
+    thread::clear_ambient_capability_set()?;
+    thread::set_no_new_privs(true)?;
     Ok(())
 }

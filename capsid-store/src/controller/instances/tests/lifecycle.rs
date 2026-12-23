@@ -1,4 +1,5 @@
 use capsid_core::Category;
+use capsid_model::time::BootId;
 
 use super::*;
 use crate::testing::new_instance;
@@ -16,19 +17,27 @@ fn test_known_exit_cannot_be_replaced_by_a_weaker_or_conflicting_observation() -
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
-    assert!(store.observe_instance(instance.id, instance.attempt, known.clone())?);
+    assert!(store.observe_instance(
+        instance.id,
+        instance.attempt,
+        known.clone(),
+        UnixMillis::now()
+    )?);
     assert!(!store.observe_instance(
         instance.id,
         instance.attempt,
-        ObservedState::Stopped { outcome: None }
+        ObservedState::Stopped { outcome: None },
+        UnixMillis::now()
     )?);
     assert!(!store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Stopped {
             outcome: Some(capsid_protocol::ExitOutcome::Code(0))
-        }
+        },
+        UnixMillis::now()
     )?);
     assert_eq!(store.find_instance(instance.id)?.observed, known);
     Ok(())
@@ -45,11 +54,17 @@ fn test_known_startup_failure_keeps_its_diagnostic_during_termination_recovery()
         stage: StartupStage::Application,
         reason: "executable missing".into(),
     };
-    store.observe_instance(instance.id, instance.attempt, known.clone())?;
+    store.observe_instance(
+        instance.id,
+        instance.attempt,
+        known.clone(),
+        UnixMillis::now(),
+    )?;
     assert!(!store.observe_instance(
         instance.id,
         instance.attempt,
-        ObservedState::Stopped { outcome: None }
+        ObservedState::Stopped { outcome: None },
+        UnixMillis::now()
     )?);
     assert_eq!(store.find_instance(instance.id)?.observed, known);
     Ok(())
@@ -69,12 +84,12 @@ fn test_automatic_completion_survives_reopen_and_name_reuse_without_reexecuting(
     let observed = ObservedState::Stopped {
         outcome: Some(capsid_protocol::ExitOutcome::Code(23)),
     };
-    store.observe_instance(id, attempt, observed.clone())?;
+    store.observe_instance(id, attempt, observed.clone(), UnixMillis::now())?;
     let mut app = RetainedLog::default();
     app.append(9, b"once\n")?;
     let mut serial = RetainedLog::default();
     serial.append(0, b"boot\n")?;
-    assert!(store.begin_auto_remove(id, attempt, &app, &serial)?);
+    assert!(store.begin_auto_remove(id, attempt, &app, &serial, UnixMillis::now())?);
     let pending = store.find_instance(id)?;
     assert_eq!(pending.desired, DesiredState::Absent);
     assert_eq!(pending.observed, ObservedState::Deleting);
@@ -82,7 +97,13 @@ fn test_automatic_completion_survives_reopen_and_name_reuse_without_reexecuting(
         store.find_operation(pending.operation)?.action,
         OperationKind::Remove
     );
-    assert!(!store.begin_auto_remove(id, attempt, &Default::default(), &Default::default())?);
+    assert!(!store.begin_auto_remove(
+        id,
+        attempt,
+        &Default::default(),
+        &Default::default(),
+        UnixMillis::now()
+    )?);
     drop(store);
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(
@@ -99,7 +120,7 @@ fn test_automatic_completion_survives_reopen_and_name_reuse_without_reexecuting(
             .bytes,
         b"boot\n"
     );
-    store.observe_instance(id, attempt, ObservedState::Removed)?;
+    store.observe_instance(id, attempt, ObservedState::Removed, UnixMillis::now())?;
     let replacement = store
         .create_instance(new_instance(RequestId::new(), spec("ephemeral")))?
         .instance;
@@ -136,6 +157,7 @@ fn test_receipt_and_removal_intent_roll_back_together_when_the_transaction_fails
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     store.connection.execute_batch_unreplicated(
         "CREATE TRIGGER deny_remove BEFORE INSERT ON operations WHEN
@@ -148,7 +170,8 @@ fn test_receipt_and_removal_intent_roll_back_together_when_the_transaction_fails
                 instance.id,
                 instance.attempt,
                 &Default::default(),
-                &Default::default()
+                &Default::default(),
+                UnixMillis::now()
             )
             .is_err()
     );
@@ -169,7 +192,8 @@ fn test_receipt_and_removal_intent_roll_back_together_when_the_transaction_fails
         instance.id,
         instance.attempt,
         &Default::default(),
-        &Default::default()
+        &Default::default(),
+        UnixMillis::now()
     )?);
     Ok(())
 }
@@ -187,7 +211,8 @@ fn test_unknown_or_active_attempts_cannot_complete_and_auto_remove_policy_forbid
         instance.id,
         instance.attempt,
         &Default::default(),
-        &Default::default()
+        &Default::default(),
+        UnixMillis::now()
     )?);
     store.observe_instance(
         instance.id,
@@ -195,28 +220,37 @@ fn test_unknown_or_active_attempts_cannot_complete_and_auto_remove_policy_forbid
         ObservedState::Unknown {
             reason: "lost VMM".into(),
         },
+        UnixMillis::now(),
     )?;
     assert!(!store.begin_auto_remove(
         instance.id,
         instance.attempt,
         &Default::default(),
-        &Default::default()
+        &Default::default(),
+        UnixMillis::now()
     )?);
     store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     assert!(
         store
-            .request_operation(instance.id, RequestId::new(), OperationKind::Start)
+            .request_operation(
+                instance.id,
+                RequestId::new(),
+                OperationKind::Start,
+                UnixMillis::now()
+            )
             .is_err()
     );
     assert!(!store.begin_auto_remove(
         instance.id,
         AttemptId::new(),
         &Default::default(),
-        &Default::default()
+        &Default::default(),
+        UnixMillis::now()
     )?);
     let bad = RetainedLog {
         start: 0,
@@ -225,7 +259,13 @@ fn test_unknown_or_active_attempts_cannot_complete_and_auto_remove_policy_forbid
     };
     assert!(
         store
-            .begin_auto_remove(instance.id, instance.attempt, &bad, &Default::default())
+            .begin_auto_remove(
+                instance.id,
+                instance.attempt,
+                &bad,
+                &Default::default(),
+                UnixMillis::now()
+            )
             .is_err()
     );
     assert!(store.find_instance(instance.id)?.completion.is_none());
@@ -256,9 +296,21 @@ fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes() -> R
             ObservedState::Stopped {
                 outcome: Some(capsid_protocol::ExitOutcome::Code(37)),
             },
+            UnixMillis::now(),
         )?;
-        assert!(store.begin_auto_remove(instance.id, instance.attempt, &app, &app)?);
-        store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
+        assert!(store.begin_auto_remove(
+            instance.id,
+            instance.attempt,
+            &app,
+            &app,
+            UnixMillis::now()
+        )?);
+        store.observe_instance(
+            instance.id,
+            instance.attempt,
+            ObservedState::Removed,
+            UnixMillis::now(),
+        )?;
     }
     let (rows, bytes): (usize, usize) = store.connection.query_row(
         "SELECT COUNT(*), SUM(length(application) + length(serial)) FROM completion_logs",
@@ -298,15 +350,25 @@ fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Res
         .create_instance(new_instance(RequestId::new(), spec("restart")))?
         .instance;
     assert!(matches!(
-        store.request_operation(original.id, RequestId::new(), OperationKind::Start),
+        store.request_operation(original.id, RequestId::new(), OperationKind::Start, UnixMillis::now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
     let first_result = ObservedState::Stopped {
         outcome: Some(capsid_protocol::ExitOutcome::Code(7)),
     };
-    store.observe_instance(original.id, original.attempt, first_result.clone())?;
+    store.observe_instance(
+        original.id,
+        original.attempt,
+        first_result.clone(),
+        UnixMillis::now(),
+    )?;
     let request = RequestId::new();
-    let start = store.request_operation(original.id, request, OperationKind::Start)?;
+    let start = store.request_operation(
+        original.id,
+        request,
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     let second = store.find_instance("restart")?;
     assert_eq!(second.id, original.id);
     assert_eq!(second.spec, original.spec);
@@ -320,7 +382,8 @@ fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Res
             readiness: None,
             application_ready: true,
             sidecars: Vec::new(),
-        }
+        },
+        UnixMillis::now()
     )?);
     assert_eq!(
         store.find_operation(start.id)?.state,
@@ -329,13 +392,27 @@ fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Res
     let second_result = ObservedState::Stopped {
         outcome: Some(capsid_protocol::ExitOutcome::Code(23)),
     };
-    store.observe_instance(second.id, second.attempt, second_result.clone())?;
+    store.observe_instance(
+        second.id,
+        second.attempt,
+        second_result.clone(),
+        UnixMillis::now(),
+    )?;
     drop(store);
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    let third_start =
-        store.request_operation(original.id, RequestId::new(), OperationKind::Start)?;
+    let third_start = store.request_operation(
+        original.id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     let third = store.find_instance("restart")?;
-    let retry = store.request_operation(original.id, request, OperationKind::Start)?;
+    let retry = store.request_operation(
+        original.id,
+        request,
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     assert_eq!(retry.id, start.id);
     assert_eq!(retry.attempt, Some(second.attempt));
     assert_eq!(retry.state, OperationState::Complete);
@@ -351,26 +428,42 @@ fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Res
     );
     assert!(store.find_attempt("restart", AttemptId::new()).is_err());
     assert!(matches!(
-        store.request_operation(original.id, request, OperationKind::Stop),
+        store.request_operation(original.id, request, OperationKind::Stop, UnixMillis::now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
     store.observe_instance(
         third.id,
         third.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
-    store.request_operation(third.id, RequestId::new(), OperationKind::Remove)?;
-    store.observe_instance(third.id, third.attempt, ObservedState::Removed)?;
+    store.request_operation(
+        third.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
+    store.observe_instance(
+        third.id,
+        third.attempt,
+        ObservedState::Removed,
+        UnixMillis::now(),
+    )?;
     let replacement = store
         .create_instance(new_instance(RequestId::new(), spec("restart")))?
         .instance;
     assert!(matches!(
-        store.request_operation(replacement.id, request, OperationKind::Start),
+        store.request_operation(replacement.id, request, OperationKind::Start, UnixMillis::now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(
         store
-            .request_operation(original.id, request, OperationKind::Start)?
+            .request_operation(
+                original.id,
+                request,
+                OperationKind::Start,
+                UnixMillis::now()
+            )?
             .attempt,
         Some(second.attempt)
     );
@@ -386,13 +479,14 @@ fn test_stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_exec
         .create_instance(new_instance(RequestId::new(), spec("hello")))?
         .instance;
     let request = RequestId::new();
-    let stop = store.request_operation(instance.id, request, OperationKind::Stop)?;
+    let stop =
+        store.request_operation(instance.id, request, OperationKind::Stop, UnixMillis::now())?;
     drop(store);
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
     assert_eq!(store.find_instance("hello")?.desired, DesiredState::Stopped);
     assert_eq!(
         store
-            .request_operation(instance.id, request, OperationKind::Stop)?
+            .request_operation(instance.id, request, OperationKind::Stop, UnixMillis::now())?
             .id,
         stop.id
     );
@@ -403,12 +497,14 @@ fn test_stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_exec
             readiness: None,
             application_ready: true,
             sidecars: Vec::new(),
-        }
+        },
+        UnixMillis::now()
     )?);
     store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     assert!(!store.observe_instance(
         instance.id,
@@ -417,7 +513,8 @@ fn test_stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_exec
             readiness: None,
             application_ready: true,
             sidecars: Vec::new(),
-        }
+        },
+        UnixMillis::now()
     )?);
     assert_eq!(
         store.find_operation(stop.id)?.state,
@@ -436,13 +533,24 @@ fn test_removal_preserves_request_tombstone_while_allowing_name_reuse() -> Resul
         old.id,
         old.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
-    let remove = store.request_operation(old.id, RequestId::new(), OperationKind::Remove)?;
+    let remove = store.request_operation(
+        old.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
     assert_eq!(
         store.find_instance("hello")?.observed,
         ObservedState::Deleting
     );
-    store.observe_instance(old.id, old.attempt, ObservedState::Removed)?;
+    store.observe_instance(
+        old.id,
+        old.attempt,
+        ObservedState::Removed,
+        UnixMillis::now(),
+    )?;
     let new = store
         .create_instance(new_instance(RequestId::new(), spec("hello")))?
         .instance;
@@ -464,7 +572,7 @@ fn test_worker_journal_is_independent_of_controller_lifetime() -> Result {
     let record = WorkerRecord {
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
-        host_boot_id: "boot".into(),
+        host_boot_id: BootId::new(),
         supervisor: None,
         observed: ObservedState::Pending {
             stage: StartupStage::Boot,
@@ -473,10 +581,10 @@ fn test_worker_journal_is_independent_of_controller_lifetime() -> Result {
         cleanup: CleanupState::Pending,
     };
     let path = StateRoot::new(dir.path()).worker_db();
-    WorkerJournal::open(&path)?.put(&record)?;
+    WorkerJournal::open(&path)?.put_attempt(&record, UnixMillis::now())?;
     let journal = WorkerJournal::open(&path)?;
     assert_eq!(
-        journal.get(record.attempt)?.map(|r| r.instance),
+        journal.get_attempt(record.attempt)?.map(|r| r.instance),
         Some(record.instance)
     );
     Ok(())
@@ -487,12 +595,23 @@ fn test_repeated_stop_requests_all_complete_and_do_not_leave_creation_pending() 
     let mut store = testing::store()?;
     let creation = store.create_instance(new_instance(RequestId::new(), spec("hello")))?;
     let instance = creation.instance;
-    let first = store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
-    let second = store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    let first = store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
+    let second = store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     assert_eq!(
         store.find_operation(first.id)?.state,

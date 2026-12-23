@@ -6,10 +6,10 @@ mod segments;
 
 use std::collections::BTreeMap;
 
-use capsid_core::units::MIB;
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
     LedgerId, Name, ProjectId, RequestId, Valid,
+    event::{Detail, Kind as EventKind},
     ledger::{Binding, DEFAULT_KEEP_SNAPSHOTS, DEFAULT_MAX_MIB, Fork, Ledger, Spec, State, Writer},
     project::Limit,
     time::UnixMillis,
@@ -25,21 +25,20 @@ pub(crate) use self::{
 };
 use crate::{
     controller::{
-        ControllerStore, measures,
+        ControllerStore,
+        bindings::{self, Bound},
+        events,
+        ledgers::keys::LEDGER_KEYS,
+        measures,
         projects::{self, quota},
     },
-    named::{self, Named},
+    named,
     receipts::{self, RequestKind},
     scope::{Scope, in_scope},
 };
 
-const FORGET_KEY: &str = "DELETE FROM ledger_keys WHERE ledger = ?1";
-
-const NAME_TAKEN: &str = "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name = ?1 AND project = ?2)";
-
-const INSERT_LEDGER: &str = "
-    INSERT INTO ledgers (id, name, record, project)
-    VALUES (?1, ?2, ?3, json_extract(?3, '$.project'))";
+const INSERT_LEDGER: &str =
+    "INSERT INTO ledgers (id, project, name, record) VALUES (?1, ?2, ?3, ?4)";
 
 const LEDGER_BY_ID: &str = "SELECT record FROM ledgers WHERE id = ?1";
 
@@ -53,16 +52,16 @@ const LIST_LEDGERS: &str = concat!(
     ORDER BY name"
 );
 
-const ACTIVE_LEDGERS: &str = "
+const LIST_ACTIVE_LEDGERS: &str = "
     SELECT record FROM ledgers
     WHERE json_extract(record, '$.state') = 'active'
     ORDER BY rowid";
 
-const ANY_LEDGER: &str = "SELECT EXISTS(SELECT 1 FROM ledgers)";
+const LEDGER_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM ledgers)";
 
 // What the active ledgers of the projects in `?1` store, as their sequencers
 // last reported.
-const STORED: &str = concat!(
+const STORED_BYTES: &str = concat!(
     "
     SELECT COALESCE(SUM(json_extract(record, '$.reported.stored_bytes')), 0) FROM ledgers
     WHERE json_extract(record, '$.state') = 'active'
@@ -71,86 +70,87 @@ const STORED: &str = concat!(
     ")"
 );
 
-const UPDATE_LEDGER: &str = "UPDATE ledgers SET record = ?2 WHERE id = ?1";
+const UPDATE_LEDGER: &str = "UPDATE ledgers SET name = ?2, record = ?3 WHERE id = ?1";
 
-const RELEASE_NAME: &str = "UPDATE ledgers SET name = NULL, record = ?2 WHERE id = ?1";
-
-const BINDINGS: &str = "
-    SELECT
-        (SELECT COUNT(*) FROM instances, json_each(instances.record, '$.spec.ledgers')
-            WHERE json_extract(json_each.value, '$.ledger') = ?1
-                AND instances.state <> 'removed')
-        + (SELECT COUNT(*) FROM run_intents, json_each(run_intents.record, '$.run.ledgers')
-            WHERE run_intents.project = ?3
-                AND json_extract(json_each.value, '$.name') = ?2
-                AND json_extract(run_intents.record, '$.state.kind') = 'pending')
-        + (SELECT COUNT(*) FROM workload_revisions r
-            JOIN workloads w ON w.id = r.workload,
-            json_each(r.record, '$.spec.ledgers')
-            WHERE w.project = ?3 AND w.name IS NOT NULL
-                AND json_extract(json_each.value, '$.name') = ?2)
-        + (SELECT COUNT(*) FROM script_versions v
-            JOIN scripts s ON s.id = v.script,
-            json_each(v.record, '$.spec.ledgers')
-            WHERE s.removed_at IS NULL
-                AND json_extract(json_each.value, '$.ledger') = ?1)";
-
-impl Named for Ledger {
-    type Id = LedgerId;
-
-    const RESOURCE: Resource = Resource::Ledger;
-
-    const BY_ID: &'static str = concat!(
-        "
-        SELECT record FROM ledgers
-        WHERE name IS NOT NULL AND id = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-
-    const BY_NAME: &'static str = concat!(
-        "
-        SELECT record FROM ledgers
-        WHERE name IS NOT NULL AND name = ?1
-            AND (",
-        in_scope!("?2"),
-        ")"
-    );
-}
+named::named!(Ledger {
+    id: LedgerId,
+    resource: Ledger,
+    table: "ledgers",
+    held
+});
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Receipt {
     Create {
         spec: Spec,
-        ledger: Ledger,
-    },
 
-    Remove {
-        target: String,
-        ledger: Ledger,
+        ledger: LedgerId,
     },
 
     Fork {
         source: LedgerId,
-        name: String,
+
+        name: Name,
+
         at: u64,
-        ledger: Ledger,
+
+        ledger: LedgerId,
+    },
+
+    Remove {
+        target: String,
+
+        ledger: LedgerId,
     },
 }
 
-fn insert(connection: &Connection, ledger: &Ledger) -> Result<()> {
-    records::execute(
-        connection,
-        INSERT_LEDGER,
-        params![ledger.id, ledger.name, records::encode(ledger)?],
-    )?;
-    Ok(())
+impl events::Evented for Ledger {
+    const KIND: EventKind = EventKind::Ledger;
+
+    fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    fn object(&self) -> String {
+        self.id.to_string()
+    }
+
+    fn name(&self) -> Option<String> {
+        Some(self.name.to_string())
+    }
+
+    fn state(&self) -> String {
+        self.state.to_string()
+    }
+
+    // A move is noted where its reason is known.
+    fn details(_before: Option<&Self>, _after: &Self) -> Vec<Detail> {
+        Vec::new()
+    }
 }
 
-fn load(connection: &Connection, id: LedgerId) -> Result<Ledger> {
-    records::find(connection, LEDGER_BY_ID, [id], Resource::Ledger, id)
+// A ledger with the default limits, which waits for its workers.
+fn new_ledger(project: ProjectId, name: Name) -> Ledger {
+    Ledger {
+        id: LedgerId::new(),
+        project,
+        name,
+        max_mib: DEFAULT_MAX_MIB,
+        spread: None,
+        keep_snapshots: DEFAULT_KEEP_SNAPSHOTS,
+        state: State::Active,
+        generation: 0,
+        sequencer: None,
+        replicas: Vec::new(),
+        previous: Vec::new(),
+        segments: Vec::new(),
+        snapshots: Vec::new(),
+        fork: None,
+        reported: None,
+        waiting: Some("the leader has not yet chosen its workers".to_owned()),
+        moved_at: UnixMillis::from_ms(0),
+    }
 }
 
 // The named ledgers of the projects in `scope`.
@@ -159,100 +159,101 @@ pub(crate) fn in_scope(connection: &Connection, scope: Scope) -> Result<Vec<Ledg
 }
 
 pub(crate) fn active(connection: &Connection) -> Result<Vec<Ledger>> {
-    records::list(connection, ACTIVE_LEDGERS, [])
+    records::list(connection, LIST_ACTIVE_LEDGERS, [])
 }
 
-// What the ledgers of the projects in `scope` store.
+// What the ledgers of the projects in `scope` store. Sizes come from the
+// sequencers' reports, so a project can go over its quota by what it appends
+// between two of them.
 pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
-    let bytes: Option<u64> = records::value(connection, STORED, [scope.glob()])?;
-    Ok(bytes.unwrap_or_default().div_ceil(MIB))
+    quota::stored_mib(connection, STORED_BYTES, scope)
 }
 
-// Whether the ledgers of the project, or of the subtree of a level above it,
-// hold as much as that level's `ledger_mib` quota, so appends and claims are
-// refused. Sizes come from the sequencers' reports, so a project can go over
-// by what it appends between two of them.
-fn storage_full(connection: &Connection, project: ProjectId) -> Result<bool> {
-    let terms = projects::terms(connection, project)?;
-    for (level, at) in terms.levels.iter().enumerate() {
-        if let Some(bound) = terms.level_limit(level, Limit::LedgerMib)
-            && stored_mib(connection, Scope::Subtree(at.project))? >= bound.value
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
+// A removed ledger too, unlike a lookup through `Named`.
 pub(crate) fn get(connection: &Connection, id: LedgerId) -> Result<Option<Ledger>> {
     records::get(connection, LEDGER_BY_ID, [id])
 }
 
-pub(crate) fn save(connection: &Connection, ledger: &Ledger) -> Result<()> {
+fn insert(connection: &Connection, ledger: &Ledger, now: UnixMillis) -> Result<()> {
+    records::execute(
+        connection,
+        INSERT_LEDGER,
+        params![
+            ledger.id,
+            ledger.project,
+            ledger.name,
+            records::encode(ledger)?
+        ],
+    )?;
+    events::record(connection, None, ledger, now)
+}
+
+pub(crate) fn update(connection: &Connection, ledger: &Ledger, now: UnixMillis) -> Result<()> {
+    let before = get(connection, ledger.id)?;
+    if before.as_ref() == Some(ledger) {
+        return Ok(());
+    }
+
     records::update(
         connection,
         UPDATE_LEDGER,
-        params![ledger.id, records::encode(ledger)?],
+        params![
+            ledger.id,
+            (ledger.state == State::Active).then_some(&ledger.name),
+            records::encode(ledger)?
+        ],
         Resource::Ledger,
         ledger.id,
-    )
+    )?;
+    events::record(connection, before.as_ref(), ledger, now)
+}
+
+// The ledger that an earlier attempt of the request made or removed.
+fn replayed(
+    connection: &Connection,
+    scope: Scope,
+    request: RequestId,
+    select: impl FnOnce(Receipt) -> Option<LedgerId>,
+) -> Result<Option<Ledger>> {
+    receipts::replay(connection, scope, RequestKind::Ledger, request, select)?
+        .map(|id| records::find(connection, LEDGER_BY_ID, [id], Resource::Ledger, id))
+        .transpose()
 }
 
 impl ControllerStore {
-    pub fn create_ledger(&mut self, request: RequestId, spec: Valid<Spec>) -> Result<Ledger> {
+    pub fn create_ledger(
+        &mut self,
+        request: RequestId,
+        spec: Valid<Spec>,
+        now: UnixMillis,
+    ) -> Result<Ledger> {
         let project = self.project();
         let spec = spec.into_inner();
         let tx = self.connection.write()?;
-        let mut admitted = spec.clone();
-        projects::terms_for(&tx, project, self.home)?.admit_ledger(&mut admitted)?;
-        if let Some(ledger) = receipts::replay(
-            &tx,
-            self.scope,
-            RequestKind::Ledger,
-            request,
-            |old: Receipt| match old {
-                Receipt::Create { spec: old, ledger } if old == spec => Some(ledger),
-                _ => None,
-            },
-        )? {
+        let replayed = replayed(&tx, self.scope, request, |receipt| match receipt {
+            Receipt::Create { spec: old, ledger } if old == spec => Some(ledger),
+            _ => None,
+        })?;
+        if let Some(ledger) = replayed {
             return Ok(ledger);
         }
 
-        if records::exists(&tx, NAME_TAKEN, params![spec.name.as_str(), project])? {
-            return Err(StoreError::conflict("ledger name is already in use"));
-        }
-
+        let mut admitted = spec.clone();
+        projects::terms_for(&tx, project, self.home)?.admit_ledger(&mut admitted)?;
+        named::ensure_free::<Ledger>(&tx, project, spec.name.as_str())?;
         quota::admit_record(&tx, self.home, project, Limit::Ledgers)?;
         let ledger = Ledger {
-            id: LedgerId::new(),
-            project,
-            name: spec.name.clone(),
             max_mib: admitted.max_mib.unwrap_or(DEFAULT_MAX_MIB),
             spread: spec.spread.clone(),
             keep_snapshots: spec.keep_snapshots.unwrap_or(DEFAULT_KEEP_SNAPSHOTS),
-            state: State::Active,
-            generation: 0,
-            sequencer: None,
-            replicas: Vec::new(),
-            previous: Vec::new(),
-            segments: Vec::new(),
-            snapshots: Vec::new(),
-            fork: None,
-            reported: None,
-            waiting: Some("the leader has not yet chosen its workers".to_owned()),
-            moved_at: UnixMillis::from_ms(0),
+            ..new_ledger(project, spec.name.clone())
         };
-        insert(&tx, &ledger)?;
-        receipts::insert(
-            &tx,
-            self.scope,
-            RequestKind::Ledger,
-            request,
-            &Receipt::Create {
-                spec,
-                ledger: ledger.clone(),
-            },
-        )?;
+        insert(&tx, &ledger, now)?;
+        let receipt = Receipt::Create {
+            spec,
+            ledger: ledger.id,
+        };
+        receipts::insert(&tx, self.scope, RequestKind::Ledger, request, &receipt, now)?;
         tx.commit()?;
         Ok(ledger)
     }
@@ -264,92 +265,67 @@ impl ControllerStore {
     pub fn fork_ledger(
         &mut self,
         request: RequestId,
-        source: impl Into<Target<LedgerId>>,
+        source: LedgerId,
         name: &Name,
         at: u64,
+        now: UnixMillis,
     ) -> Result<Ledger> {
         let tx = self.connection.write()?;
-        let source: Ledger = named::find_named(&tx, self.scope, source)?;
-        let fork = Fork {
-            source: source.id,
-            at,
-        };
-        if let Some(ledger) = receipts::replay(
-            &tx,
-            self.scope,
-            RequestKind::Ledger,
-            request,
-            |old: Receipt| match old {
-                Receipt::Fork {
-                    source: old,
-                    name: named,
-                    at: old_at,
-                    ledger,
-                } if old == source.id && named == name.as_str() && old_at == at => Some(ledger),
-                _ => None,
-            },
-        )? {
+        let replayed = replayed(&tx, self.scope, request, |receipt| match receipt {
+            Receipt::Fork {
+                source: old_source,
+                name: old_name,
+                at: old_at,
+                ledger,
+            } if (old_source, &old_name, old_at) == (source, name, at) => Some(ledger),
+            _ => None,
+        })?;
+        if let Some(ledger) = replayed {
             return Ok(ledger);
         }
 
-        let existing: Option<Ledger> = named::get_named(
-            &tx,
-            Scope::Project(source.project),
-            &Target::Name(name.to_string()),
-        )?;
-        if let Some(existing) = existing {
-            if existing.fork == Some(fork) {
-                return Ok(existing);
-            }
-            return Err(StoreError::conflict("ledger name is already in use"));
-        }
-
-        quota::admit_record(&tx, self.home, source.project, Limit::Ledgers)?;
-        let ledger = Ledger {
-            id: LedgerId::new(),
-            project: source.project,
-            name: name.clone(),
-            max_mib: source.max_mib,
-            spread: source.spread.clone(),
-            keep_snapshots: source.keep_snapshots,
-            state: State::Active,
-            generation: 0,
-            sequencer: None,
-            replicas: Vec::new(),
-            previous: Vec::new(),
-            segments: Vec::new(),
-            snapshots: Vec::new(),
-            fork: Some(fork),
-            reported: None,
-            waiting: Some("the leader has not yet chosen its workers".to_owned()),
-            moved_at: UnixMillis::from_ms(0),
+        let source: Ledger = named::find_named(&tx, self.scope, source)?;
+        let fork = Some(Fork {
+            source: source.id,
+            at,
+        });
+        let unfinished: Option<Ledger> =
+            named::get_in(&tx, source.project, name)?.filter(|named: &Ledger| named.fork == fork);
+        let ledger = if let Some(ledger) = unfinished {
+            ledger
+        } else {
+            named::ensure_free::<Ledger>(&tx, source.project, name.as_str())?;
+            quota::admit_record(&tx, self.home, source.project, Limit::Ledgers)?;
+            let ledger = Ledger {
+                max_mib: source.max_mib,
+                spread: source.spread.clone(),
+                keep_snapshots: source.keep_snapshots,
+                fork,
+                ..new_ledger(source.project, name.clone())
+            };
+            insert(&tx, &ledger, now)?;
+            ledger
         };
-        insert(&tx, &ledger)?;
-        receipts::insert(
-            &tx,
-            self.scope,
-            RequestKind::Ledger,
-            request,
-            &Receipt::Fork {
-                source: source.id,
-                name: name.to_string(),
-                at,
-                ledger: ledger.clone(),
-            },
-        )?;
+        let receipt = Receipt::Fork {
+            source: source.id,
+            name: name.clone(),
+            at,
+            ledger: ledger.id,
+        };
+        receipts::insert(&tx, self.scope, RequestKind::Ledger, request, &receipt, now)?;
         tx.commit()?;
         Ok(ledger)
     }
 
     // Ends a fork's copy, so the ledger takes every call.
-    pub fn finish_fork(&mut self, ledger: LedgerId) -> Result<Ledger> {
+    pub fn finish_fork(&mut self, ledger: LedgerId, now: UnixMillis) -> Result<Ledger> {
         let tx = self.connection.write()?;
-        let mut found: Ledger = named::find_named(&tx, self.scope, ledger)?;
-        if found.fork.take().is_some() {
-            save(&tx, &found)?;
+        let mut ledger: Ledger = named::find_named(&tx, self.scope, ledger)?;
+        if ledger.fork.take().is_some() {
+            update(&tx, &ledger, now)?;
             tx.commit()?;
         }
-        Ok(found)
+        Ok(ledger)
     }
 
     pub fn list_ledgers(&self) -> Result<Vec<Ledger>> {
@@ -363,7 +339,7 @@ impl ControllerStore {
     // Whether a worker's routes may come to name a ledger, so that a change
     // to them answers its poll.
     pub fn has_ledger_routes(&self) -> Result<bool> {
-        records::exists(&self.connection, ANY_LEDGER, [])
+        records::exists(&self.connection, LEDGER_EXISTS, [])
     }
 
     // Removes a ledger that nothing binds; its workers delete its entries
@@ -372,57 +348,37 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<LedgerId>>,
         request: RequestId,
+        now: UnixMillis,
     ) -> Result<Ledger> {
         let target = target.into();
         let tx = self.connection.write()?;
-        if let Some(ledger) = receipts::replay(
-            &tx,
-            self.scope,
-            RequestKind::Ledger,
-            request,
-            |old: Receipt| match old {
-                Receipt::Remove {
-                    target: old,
-                    ledger,
-                } if target.to_string() == old => Some(ledger),
-                _ => None,
-            },
-        )? {
+        let replayed = replayed(&tx, self.scope, request, |receipt| match receipt {
+            Receipt::Remove {
+                target: old,
+                ledger,
+            } if target.matches(&ledger, &old) => Some(ledger),
+            _ => None,
+        })?;
+        if let Some(ledger) = replayed {
             return Ok(ledger);
         }
 
         let mut ledger: Ledger = named::find_named(&tx, self.scope, &target)?;
-        if bound(&tx, &ledger)? {
-            return Err(StoreError::conflict(
-                "ledger is still bound by a retained sandbox, pending run, or workload",
-            ));
-        }
-
+        bindings::ensure_unused(&tx, ledger.project, Bound::Ledger(ledger.id))?;
         objects::forget(&tx, ledger.id)?;
-        records::execute(&tx, FORGET_KEY, [ledger.id])?;
+        LEDGER_KEYS.delete(&tx, ledger.id)?;
+        measures::forget(&tx, &ledger.id.to_string())?;
         ledger.state = State::Removed;
         ledger.sequencer = None;
         ledger.replicas.clear();
         ledger.previous.clear();
         ledger.waiting = None;
-        records::update(
-            &tx,
-            RELEASE_NAME,
-            params![ledger.id, records::encode(&ledger)?],
-            Resource::Ledger,
-            ledger.id,
-        )?;
-        receipts::insert(
-            &tx,
-            self.scope,
-            RequestKind::Ledger,
-            request,
-            &Receipt::Remove {
-                target: target.to_string(),
-                ledger: ledger.clone(),
-            },
-        )?;
-        measures::forget(&tx, &ledger.id.to_string())?;
+        update(&tx, &ledger, now)?;
+        let receipt = Receipt::Remove {
+            target: target.to_string(),
+            ledger: ledger.id,
+        };
+        receipts::insert(&tx, self.scope, RequestKind::Ledger, request, &receipt, now)?;
         tx.commit()?;
         Ok(ledger)
     }
@@ -433,7 +389,7 @@ pub(crate) fn pin(
     project: ProjectId,
     bindings: &mut [Binding],
 ) -> Result<()> {
-    Binding::validate_all(bindings)?;
+    Binding::validate_all(&*bindings)?;
     for binding in bindings {
         let ledger: Ledger =
             named::find_named(connection, Scope::Project(project), binding.name.as_str())?;
@@ -464,14 +420,6 @@ pub(crate) fn check(
     bindings: &[Binding],
 ) -> Result<()> {
     pin(connection, project, &mut bindings.to_vec())
-}
-
-fn bound(connection: &Connection, ledger: &Ledger) -> Result<bool> {
-    Ok(records::count(
-        connection,
-        BINDINGS,
-        params![ledger.id, ledger.name, ledger.project],
-    )? != 0)
 }
 
 #[cfg(test)]

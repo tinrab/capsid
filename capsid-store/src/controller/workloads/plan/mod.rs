@@ -1,26 +1,29 @@
 use capsid_database::Result;
 use capsid_model::{
-    ProjectId, RequestId, Valid,
+    RequestId, Valid,
     placement::{Blocked, Rules},
     time::UnixMillis,
     workload::{
         AcquisitionState, Action, Change, DeployPlan, PlannedReplica, Revision, Spec, State,
-        UpdateStrategy, Workload, changed_paths,
+        Workload, changed_paths,
     },
 };
 use capsid_placement::{Candidate, Demand};
 use rusqlite::Connection;
 
-use crate::controller::{
-    ControllerStore,
-    placement::{self, Planned},
-    projects::policy,
-    workload_sources,
-    workloads::{
-        created,
-        deploy::{Owner, admit_replicas, deploy, existing},
-        revision, system,
+use crate::{
+    controller::{
+        ControllerStore,
+        instances::get_created,
+        placement::{self, Launches, Planned},
+        projects::policy,
+        workload_sources,
+        workloads::{
+            deploy::{Owner, admit_replicas, deploy},
+            find_revision, system,
+        },
     },
+    named,
 };
 
 impl ControllerStore {
@@ -31,15 +34,15 @@ impl ControllerStore {
         &mut self,
         spec: Valid<Spec>,
         candidates: &[Candidate],
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<DeployPlan> {
         let project = self.project();
         let by = self.requester();
         let tx = self.connection.write()?;
-        let before = existing(&tx, project, &spec.template.name)?;
+        let before = named::get_in::<Workload>(&tx, project, &spec.template.name)?;
         let previous = before
             .as_ref()
-            .map(|workload| revision(&tx, workload.revision))
+            .map(|workload| find_revision(&tx, workload.revision))
             .transpose()?;
         admit_replicas(&tx, self.home, project, &spec, before.as_ref())?;
         let changes = match &previous {
@@ -56,13 +59,13 @@ impl ControllerStore {
             RequestId::new(),
             spec,
             Owner::Project,
-            wall,
+            now,
         )?;
         if after.system {
-            system::follow_workers(&tx, &mut after, candidates)?;
+            system::follow_workers(&tx, &mut after, candidates, now)?;
         }
 
-        let current = revision(&tx, after.revision)?;
+        let current = find_revision(&tx, after.revision)?;
         let action = match &before {
             None => Action::Create,
             Some(before) if before.revision != after.revision => Action::Update,
@@ -88,7 +91,7 @@ impl ControllerStore {
                 rules: &current.spec.launch.placement,
                 candidates: &candidates,
             };
-            preview.place(&tx, project, &mut replicas)?;
+            preview.place(&tx, &mut replicas, now)?;
         }
 
         let warnings = warnings(&after);
@@ -114,7 +117,7 @@ impl ControllerStore {
     }
 }
 
-fn planned_replicas(tx: &Connection, after: &Workload) -> Result<Vec<PlannedReplica>> {
+fn planned_replicas(connection: &Connection, after: &Workload) -> Result<Vec<PlannedReplica>> {
     let mut replicas = Vec::with_capacity(after.replicas.len());
     for replica in &after.replicas {
         let change = match replica.state {
@@ -127,7 +130,7 @@ fn planned_replicas(tx: &Connection, after: &Workload) -> Result<Vec<PlannedRepl
         let instance = match replica.state {
             State::Bound { instance } => Some(instance),
             State::Retiring { .. } | State::Deleting { .. } => {
-                created(tx, replica.run_request)?.map(|instance| instance.id)
+                get_created(connection, replica.run_request)?.map(|instance| instance.id)
             }
             _ => None,
         };
@@ -148,9 +151,13 @@ fn planned_replicas(tx: &Connection, after: &Workload) -> Result<Vec<PlannedRepl
 
 struct Preview<'a> {
     workload: &'a Workload,
+
     revision: &'a Revision,
+
     demand: &'a Demand,
+
     rules: &'a Rules,
+
     candidates: &'a [&'a Candidate],
 }
 
@@ -158,9 +165,9 @@ impl Preview<'_> {
     // Where each launching replica would go, or why it could not.
     fn place(
         &self,
-        tx: &Connection,
-        project: ProjectId,
+        connection: &Connection,
         replicas: &mut [PlannedReplica],
+        now: UnixMillis,
     ) -> Result<()> {
         let launching = replicas
             .iter_mut()
@@ -174,17 +181,14 @@ impl Preview<'_> {
                     .filter(|_| replica.change == Change::Replace)
             })
             .collect::<Vec<_>>();
-        let placed = placement::preview(
-            tx,
-            project,
-            self.workload.id,
-            self.demand,
-            self.rules,
-            &self.revision.mounts,
-            self.candidates,
-            &replacing,
-            self.workload.update.strategy == UpdateStrategy::StopBeforeStart,
-        )?;
+        let launches = Launches {
+            workload: self.workload,
+            demand: self.demand,
+            rules: self.rules,
+            mounts: &self.revision.mounts,
+            replacing: &replacing,
+        };
+        let placed = placement::preview(connection, &launches, self.candidates, now)?;
         for (replica, Planned { choice, preemption }) in launching.into_iter().zip(placed) {
             match choice {
                 Ok(choice) => replica.worker = Some(choice.node),

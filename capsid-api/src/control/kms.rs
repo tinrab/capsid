@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    Valid,
+    IdempotentRequest, RequestId, Valid,
     kms::{Answer, KeySpec, KeyUpdate, KmsKey, Operation},
 };
 
@@ -30,29 +30,15 @@ impl Request for List {
     }
 }
 
-pub(crate) struct Inspect {
+pub(crate) struct Get {
     pub target: String,
 }
 
-impl Request for Inspect {
+impl Request for Get {
     type Reply = KmsKey;
 
     fn run(self, context: Context<'_>) -> Result<KmsKey> {
-        Ok(context.store.kms_key(&self.target)?)
-    }
-}
-
-pub(crate) struct Rotate {
-    pub target: String,
-}
-
-impl Request for Rotate {
-    type Reply = KmsKey;
-
-    fn run(self, context: Context<'_>) -> Result<KmsKey> {
-        Ok(context
-            .store
-            .rotate_kms_key(context.keyring, &self.target, context.wall)?)
+        Ok(context.store.find_kms_key(&self.target)?)
     }
 }
 
@@ -68,6 +54,29 @@ impl Request for Update {
     fn run(self, context: Context<'_>) -> Result<KmsKey> {
         let update = Valid::create(self.update)?;
         Ok(context.store.update_kms_key(&self.target, update)?)
+    }
+}
+
+pub(crate) struct Rotate {
+    pub target: String,
+
+    pub request: IdempotentRequest,
+}
+
+impl Request for Rotate {
+    type Reply = KmsKey;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<KmsKey> {
+        Ok(context.store.rotate_kms_key(
+            context.keyring,
+            &self.target,
+            self.request.request_id,
+            context.wall,
+        )?)
     }
 }
 
@@ -94,9 +103,9 @@ impl Request for Use {
 
     fn run(self, context: Context<'_>) -> Result<Answer> {
         let operation = Valid::create(self.operation)?;
-        let project = context.store.project();
+        let scope = context.store.scope();
         Ok(context
             .store
-            .use_kms_key(context.keyring, project, &self.target, &operation)?)
+            .use_kms_key(context.keyring, scope, &self.target, &operation)?)
     }
 }

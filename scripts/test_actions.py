@@ -9,12 +9,10 @@ runs the actions but cannot exec into the replicas, and a viewer runs
 neither.
 """
 
-import socket
-import subprocess
-
-from acceptance_arguments import suite_parser
-from acceptance_suite import REPO, suite
-from cli_session import CliSession
+from acceptance_arguments import LAYOUT, suite_parser
+from acceptance_http import listening
+from acceptance_suite import suite
+from cli_session import CliSession, seal_key
 from cluster_fixture import free_endpoint
 from registry_fixture import RegistryFixture
 
@@ -37,51 +35,27 @@ def manifest(path, image):
     return path
 
 
-def listening(endpoint):
-    host, port = endpoint.rsplit(":", 1)
-    with socket.socket() as probe:
-        return probe.connect_ex((host, int(port))) == 0
-
-
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
-    with suite(args, "capsid-act-") as report:
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
+    with suite(args) as report:
         root = report.root
-        registry = RegistryFixture(REPO / "fixtures/oci/hello")
+        registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
         image = f"{registry.authority}/test/app:latest"
         api = free_endpoint()
-        key = root / "seal.key"
-        (root / "s").mkdir(mode=0o700)
-        subprocess.run(
-            [args.capsid, "keyring", "keygen", "--output", key],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+        key = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
             args.capsid,
-            root / "s",
+            report.state(),
             report.directory,
             args.assets,
             daemon_args=(
-                "--registry-http-loopback",
-                registry.authority,
-                "--api-listen",
-                api,
-                "--seal-file",
-                key,
+                *("--registry-http-loopback", registry.authority),
+                *("--api-listen", api, "--seal-file", key),
             ),
         )
         report.defer(session.stop_daemon)
-
-        # Leave no VM behind when a check failed midway.
-        @report.defer
-        def remove_workloads():
-            if not report.passed and session.daemon and session.daemon.poll() is None:
-                for workload in session.json("workload", "ls"):
-                    session.command("workload", "rm", workload["id"], timeout=300)
+        report.defer(session.remove_everything)
 
         def token(name, role):
             credentials = root / f"{name}.json"
@@ -101,10 +75,8 @@ def main():
             ]
 
         session.start()
-        session.command("cluster", "init", "--endpoint", free_endpoint())
-        listed = session.command(
-            "deploy", manifest(root / "web.toml", image), timeout=300
-        )
+        session.initialize_cluster()
+        listed = session.command("deploy", manifest(root / "web.toml", image))
         assert "actions\tfail,greet" in listed, listed
         deployed = session.json("workload", "inspect", "web")
         assert deployed["revision"]["spec"]["actions"].keys() == {"greet", "fail"}
@@ -113,23 +85,20 @@ def main():
         assert greeted.stdout.strip() == "hi from /tmp", greeted.stdout
         failed = session.execute("workload", "action", "web", "fail", expected=3)
         assert "broken" in failed.stderr, failed.stderr
-        report.check("an_action_runs_with_its_manifest_settings_and_exit_status")
+        report.check("an action runs with its manifest settings and exit status")
 
         session.command("workload", "action", "web", "greet", "--replica", "1")
         ran = actions()
         assert [d["ordinal"] for d in ran] == [0, 0, 1], ran
         assert [d["action"] for d in ran] == ["greet", "fail", "greet"], ran
         session.refused("workload", "action", "web", "nope", contains="not found")
-        report.check("replica_picks_the_replica_and_each_run_is_an_event")
+        report.check("replica picks the replica and each run is an event")
 
         session.command(
             "role",
-            "create",
+            "put",
             "web-actions",
-            "--action",
-            "workload.read",
-            "--action",
-            "workload.act",
+            *("--action", "workload.read", "--action", "workload.act"),
         )
         # The listener starts once the cluster identity exists.
         session.wait(lambda: listening(api), 30)
@@ -141,9 +110,7 @@ def main():
         actor.refused("exec", replica, "--", "/bin/true", contains="may not")
         viewer.refused("workload", "action", "web", "greet", contains="may not")
         assert actions()[-1]["by"].startswith("token actor"), actions()
-        report.check("workload_act_runs_actions_without_exec")
-
-        session.command("workload", "rm", "web", timeout=300)
+        report.check("workload act runs actions without exec")
         report.succeed()
 
 

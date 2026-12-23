@@ -42,7 +42,7 @@ capsid build app -t hello --egress public --push registry.example.com/team/hello
 The folder goes to the sandbox as a [code bundle](/docs/concepts/images#code-bundles), so it holds at most 64 MiB, `.git` included; a `.dockerignore` in it leaves files out of the build, but not out of the upload.
 BuildKit, runc, and the wrapper that runs them come from the guest assets on the host, as the guest agent does, so a project can't change the program that builds.
 
-The sandbox has 2 vCPUs, 4 GiB of memory, and a 20 GiB disk; `--cpus`, `--memory-mib`, and `--disk-mib` change them.
+The sandbox has 2 vCPUs, 4 GiB of memory, and a 20 GiB disk; `--cpus`, `--memory-mib`, and `--writable-mib` change them.
 Its egress is `none` unless you pass `--egress` or `--egress-policy`, so a Dockerfile that starts `FROM scratch` needs none, and one that pulls a base image or installs packages needs a policy that reaches them.
 
 The sandbox goes when the build ends, whether it passed or not.

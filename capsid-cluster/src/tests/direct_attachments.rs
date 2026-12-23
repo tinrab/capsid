@@ -1,6 +1,5 @@
 use std::{
     net::IpAddr,
-    num::NonZeroU64,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -13,11 +12,12 @@ use capsid_attachment::{
 };
 use capsid_cluster_protocol::{Binding, relay::Plan};
 use capsid_core::{Category, testing::Result};
+use capsid_error::{self as error, Error};
 use capsid_host::net::{read_frame, write_frame};
 use capsid_identity::{PeerDigest, ScopedGrant, SigningRequest};
 use capsid_membership::testing::origin;
 use capsid_model::{
-    AgentId, AgentTag, AttemptId, ClusterId, InstanceId, NodeId, TicketId,
+    AttemptId, ClusterId, InstanceId, NodeId, TicketId,
     cluster::{Role, WorkerSession},
     logs::LogStream,
     time::UnixMillis,
@@ -28,9 +28,8 @@ use capsid_store::testing::reporting;
 use rustls::pki_types;
 use tokio::{io, time};
 use uuid::Uuid;
-use {capsid_error as error, capsid_error::Error};
 
-use crate::testing::Cluster;
+use crate::testing::{Cluster, tag};
 
 #[tokio::test]
 async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> Result {
@@ -41,7 +40,7 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
     let server = capsid_identity::server(&fixture.cluster.identity, UnixMillis::now())?;
     let client = capsid_identity::client(
         &fixture.cluster.identity.info,
-        Some(delegation.credentials()),
+        Some(delegation.issued.credentials()),
     )?;
     let (client_socket, server_socket) = io::duplex(32 * 1024);
     let serving = async {
@@ -104,6 +103,7 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
 
 struct Fixture {
     cluster: Cluster,
+
     plan: Plan,
 }
 
@@ -157,7 +157,7 @@ impl Fixture {
     }
 
     fn request(&self, value: &Delegation) -> Result<DirectRequest> {
-        let leaf = capsid_identity::certificates(&value.certificate)?.remove(0);
+        let leaf = capsid_identity::certificates(&value.issued.certificate)?.remove(0);
         Ok(DirectRequest {
             session: WorkerSession {
                 cluster: self.cluster.identity.info.id,
@@ -170,13 +170,6 @@ impl Fixture {
             action: Action::Claim,
         })
     }
-}
-
-fn tag(generation: u64) -> Result<AgentTag> {
-    Ok(AgentTag {
-        id: AgentId::new(),
-        generation: NonZeroU64::new(generation).ok_or_else(|| Error::internal("zero"))?,
-    })
 }
 
 struct Scope(Arc<AtomicBool>);
@@ -219,7 +212,7 @@ async fn test_delegation_certificate_binds_cluster_worker_instance_attempt_ticke
         }
         assert!(changed.validate().is_err(), "changed {field} accepted");
     }
-    let der = capsid_identity::certificates(&value.certificate)?.remove(0);
+    let der = capsid_identity::certificates(&value.issued.certificate)?.remove(0);
     let cert = capsid_identity::inspect(der.as_ref())?;
     assert!(cert.client_auth && !cert.server_auth);
     let ordinary = capsid_identity::sign(

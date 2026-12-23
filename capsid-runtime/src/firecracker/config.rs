@@ -1,22 +1,29 @@
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
+use capsid_core::named_enum;
 use capsid_protocol::network;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 
 const GUEST_CID: u32 = 3;
+
 const KERNEL_ARGUMENTS: &str = "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init";
 
 #[derive(Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct VmConfig {
     boot_source: BootSource,
+
     machine_config: MachineConfig,
+
     drives: Vec<Drive>,
+
     vsock: Vsock,
+
     #[serde(skip_serializing_if = "Vec::is_empty")]
     network_interfaces: Vec<NetworkInterface>,
+
     balloon: Balloon,
 }
 
@@ -26,48 +33,61 @@ pub struct VmConfig {
 #[derive(Serialize)]
 struct Balloon {
     amount_mib: u64,
+
     deflate_on_oom: bool,
+
     free_page_reporting: bool,
 }
 
 #[derive(Serialize)]
 struct BootSource {
     kernel_image_path: String,
+
     boot_args: String,
 }
 
 #[derive(Serialize)]
 struct MachineConfig {
     vcpu_count: u64,
+
     mem_size_mib: u64,
 }
 
 #[derive(Serialize)]
 pub struct Drive {
     drive_id: String,
+
     path_on_host: String,
+
     is_root_device: bool,
+
     is_read_only: bool,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     cache_type: Option<CacheType>,
 }
 
 // Firecracker spells its cache types in PascalCase.
-#[derive(Serialize)]
-enum CacheType {
-    Writeback,
+named_enum! {
+    #[derive(Clone, Copy, Serialize, Deserialize)]
+    enum CacheType {
+        Writeback = "Writeback",
+    }
 }
 
 #[derive(Serialize)]
 struct Vsock {
     guest_cid: u32,
+
     uds_path: String,
 }
 
 #[derive(Serialize)]
 struct NetworkInterface {
     iface_id: &'static str,
+
     host_dev_name: &'static str,
+
     guest_mac: &'static str,
 }
 

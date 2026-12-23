@@ -3,9 +3,9 @@ use capsid_core::{
     testing::Result,
     units::{DAY_MS, HOUR_MS},
 };
-use capsid_identity::project_ca::test_request;
+use capsid_identity::testing::signing_request;
 use capsid_model::{
-    RequestId,
+    Name,
     access::{MEMBER, Object, Principal, Relationship, Subject, SubjectKind, SubjectTarget},
     ca::{CertificateKind, Kind},
 };
@@ -34,7 +34,7 @@ fn names(names: &[&str]) -> IssueRequest {
     IssueRequest {
         names: names.iter().map(|name| (*name).to_owned()).collect(),
         csr: None,
-        lifetime_seconds: None,
+        lifetime_ms: None,
     }
 }
 
@@ -44,18 +44,18 @@ fn test_an_authority_issues_for_its_domains_only() -> Result {
     let authority = create(&mut store, &keyring)?;
     let issued = store.issue_ca_certificate(
         &keyring,
-        project,
+        Scope::Project(project),
         "internal",
         &names(&["api.internal.acme.example"]),
         NOW,
     )?;
     assert!(issued.key.is_some());
     assert_eq!(issued.bundle, authority.root()?.certificate);
-    assert_eq!(issued.expires_at_ms, NOW.after(DAY_MS).as_ms());
+    assert_eq!(issued.expires_at, NOW.after(DAY_MS));
 
     let outside = store.issue_ca_certificate(
         &keyring,
-        project,
+        Scope::Project(project),
         "internal",
         &names(&["bank.example"]),
         NOW,
@@ -65,12 +65,12 @@ fn test_an_authority_issues_for_its_domains_only() -> Result {
         Some(Category::PermissionDenied)
     );
     let long = IssueRequest {
-        lifetime_seconds: Some(365 * 24 * 3600),
+        lifetime_ms: Some(365 * DAY_MS),
         ..names(&["api.internal.acme.example"])
     };
     assert!(
         store
-            .issue_ca_certificate(&keyring, project, "internal", &long, NOW)
+            .issue_ca_certificate(&keyring, Scope::Project(project), "internal", &long, NOW)
             .is_err()
     );
     Ok(())
@@ -81,19 +81,20 @@ fn test_a_request_is_signed_for_the_names_it_asks() -> Result {
     let (mut store, keyring, project) = testing::keyed_project()?;
     create(&mut store, &keyring)?;
     let request = IssueRequest {
-        csr: Some(test_request(&["db.internal.acme.example"])?),
+        csr: Some(signing_request(&["db.internal.acme.example"])?),
         ..IssueRequest::default()
     };
-    let issued = store.issue_ca_certificate(&keyring, project, "internal", &request, NOW)?;
+    let issued =
+        store.issue_ca_certificate(&keyring, Scope::Project(project), "internal", &request, NOW)?;
     assert!(issued.key.is_none());
 
     let outside = IssueRequest {
-        csr: Some(test_request(&["db.other.example"])?),
+        csr: Some(signing_request(&["db.other.example"])?),
         ..IssueRequest::default()
     };
     assert!(
         store
-            .issue_ca_certificate(&keyring, project, "internal", &outside, NOW)
+            .issue_ca_certificate(&keyring, Scope::Project(project), "internal", &outside, NOW)
             .is_err()
     );
     Ok(())
@@ -103,8 +104,13 @@ fn test_a_request_is_signed_for_the_names_it_asks() -> Result {
 fn test_a_rotation_keeps_the_old_root_trusted_for_the_longest_lifetime() -> Result {
     let (mut store, keyring, _) = testing::keyed_project()?;
     let first = create(&mut store, &keyring)?;
-    let rotated = store.rotate_ca(&keyring, "internal", NOW)?;
+    let request = RequestId::new();
+    let rotated = store.rotate_ca(&keyring, "internal", request, NOW)?;
     assert_eq!(rotated.root()?.number, 2);
+    assert_eq!(
+        store.rotate_ca(&keyring, "internal", request, NOW)?,
+        rotated
+    );
     let old = &first.root()?.certificate;
     assert_eq!(
         rotated.bundle(NOW),
@@ -113,7 +119,7 @@ fn test_a_rotation_keeps_the_old_root_trusted_for_the_longest_lifetime() -> Resu
     let later = NOW.after(rotated.max_lifetime_ms);
     assert_eq!(rotated.bundle(later), rotated.root()?.certificate);
 
-    let again = store.rotate_ca(&keyring, "internal", later)?;
+    let again = store.rotate_ca(&keyring, "internal", RequestId::new(), later)?;
     assert_eq!(
         again
             .roots
@@ -136,7 +142,7 @@ fn test_a_project_key_rotation_moves_root_keys_and_they_still_sign() -> Result {
     assert_eq!(store.keyring_status(&keyring)?.authority_keys_to_rewrap, 0);
     store.issue_ca_certificate(
         &keyring,
-        project,
+        Scope::Project(project),
         "internal",
         &names(&["api.internal.acme.example"]),
         NOW,
@@ -170,11 +176,11 @@ fn test_an_ssh_authority_signs_allowed_principals_and_host_names() -> Result {
     let request = |principals: &[&str]| SignRequest {
         public_key: public_key.clone(),
         principals: principals.iter().map(|name| (*name).to_owned()).collect(),
-        lifetime_seconds: None,
+        lifetime_ms: None,
     };
     let signed = store.sign_ca_ssh_certificate(
         &keyring,
-        project,
+        Scope::Project(project),
         "ops",
         CertificateKind::User,
         &request(&["alice"]),
@@ -185,10 +191,17 @@ fn test_an_ssh_authority_signs_allowed_principals_and_host_names() -> Result {
             .certificate
             .starts_with("ssh-ed25519-cert-v01@openssh.com ")
     );
-    assert_eq!(signed.expires_at_ms, NOW.after(8 * HOUR_MS).as_ms());
+    assert_eq!(signed.expires_at, NOW.after(8 * HOUR_MS));
     let sign = |kind, principals: &[&str]| {
         store
-            .sign_ca_ssh_certificate(&keyring, project, "ops", kind, &request(principals), NOW)
+            .sign_ca_ssh_certificate(
+                &keyring,
+                Scope::Project(project),
+                "ops",
+                kind,
+                &request(principals),
+                NOW,
+            )
             .map_err(|error| error.category())
             .err()
     };
@@ -208,7 +221,7 @@ fn test_an_ssh_authority_signs_allowed_principals_and_host_names() -> Result {
         store
             .issue_ca_certificate(
                 &keyring,
-                project,
+                Scope::Project(project),
                 "ops",
                 &names(&["db.internal.acme.example"]),
                 NOW
@@ -264,7 +277,7 @@ fn test_grants_to_an_ssh_principal_resolve_and_leave_with_the_authority() -> Res
             object: Object::project(project),
             project: Some(project),
             object_name: None,
-            role: MEMBER.into(),
+            role: Name::built_in(MEMBER),
             subject: subject.clone(),
             subject_name: Some(name),
             created_at: NOW,
@@ -272,8 +285,8 @@ fn test_grants_to_an_ssh_principal_resolve_and_leave_with_the_authority() -> Res
             expires_at: None,
         },
     )?;
-    assert_eq!(store.relationships_of(&subject, NOW)?.len(), 1);
+    assert_eq!(store.list_relationships_of(&subject, NOW)?.len(), 1);
     store.remove_ca("ops")?;
-    assert_eq!(store.relationships_of(&subject, NOW)?, []);
+    assert_eq!(store.list_relationships_of(&subject, NOW)?, []);
     Ok(())
 }

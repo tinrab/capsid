@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_host::with_deadline;
+use capsid_host::{net, with_deadline};
 use hickory_resolver::{
     TokioResolver,
     config::{LookupIpStrategy, NameServerConfig, ResolveHosts, ResolverConfig},
@@ -21,13 +21,21 @@ use crate::{
 };
 
 const MAX_LOOKUPS: usize = 8;
+
 const MAX_ADDRESSES: usize = 16;
-const DNS_DEADLINE: Duration = Duration::from_secs(3);
-const CONNECT_DEADLINE: Duration = Duration::from_secs(3);
-const ADDRESS_DEADLINE: Duration = Duration::from_secs(1);
+
+const DNS_TIMEOUT: Duration = Duration::from_secs(3);
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+const ADDRESS_TIMEOUT: Duration = Duration::from_secs(1);
+
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+
 const CACHE_SIZE: u64 = 64;
+
 const MAX_POSITIVE_TTL: Duration = Duration::from_secs(30);
+
 const MAX_NEGATIVE_TTL: Duration = Duration::from_secs(5);
 
 // Addresses protected now, read again before every screen and connection because they change
@@ -53,16 +61,12 @@ impl fmt::Debug for LiveProtection {
 
 #[derive(Debug)]
 pub struct Resolved {
-    destination: Destination,
     addresses: Vec<SocketAddrV4>,
+
     protection: Option<LiveProtection>,
 }
 
 impl Resolved {
-    pub fn destination(&self) -> &Destination {
-        &self.destination
-    }
-
     fn check_current_protection(&self) -> Result<()> {
         if let Some(protection) = &self.protection {
             let protected = protection.current()?;
@@ -79,14 +83,14 @@ impl Resolved {
 
     pub async fn connect(&self) -> Result<TcpStream> {
         with_deadline(
-            CONNECT_DEADLINE,
+            CONNECT_TIMEOUT,
             "restricted destination connection",
             async {
                 let mut last_error = None;
                 for address in &self.addresses {
                     self.check_current_protection()?;
                     // One unresponsive address cannot consume every fallback attempt.
-                    match time::timeout(ADDRESS_DEADLINE, TcpStream::connect(*address)).await {
+                    match time::timeout(ADDRESS_TIMEOUT, TcpStream::connect(*address)).await {
                         Ok(Ok(stream)) => {
                             self.check_current_protection()?;
                             return Ok(stream);
@@ -105,9 +109,13 @@ impl Resolved {
 
 pub struct Resolver {
     resolver: TokioResolver,
-    slots: Semaphore,
+
+    slots: Arc<Semaphore>,
+
     blocked: Vec<Ipv4Net>,
+
     protected: BTreeSet<Ipv4Addr>,
+
     protection: Option<LiveProtection>,
 }
 
@@ -140,7 +148,7 @@ impl Resolver {
             resolver: builder.build().map_err(|error| {
                 Error::internal("restricted DNS resolver configuration failed").with_source(error)
             })?,
-            slots: Semaphore::new(MAX_LOOKUPS),
+            slots: Arc::new(Semaphore::new(MAX_LOOKUPS)),
             blocked,
             protected,
             protection: None,
@@ -191,19 +199,15 @@ impl Resolver {
             ));
         }
         Ok(Resolved {
-            destination: destination.clone(),
             addresses: checked.into_iter().collect(),
             protection: self.protection.clone(),
         })
     }
 
     pub async fn resolve(&self, destination: &Destination) -> Result<Resolved> {
-        let _slot = self
-            .slots
-            .try_acquire()
-            .map_err(|_| Error::busy("restricted DNS capacity exhausted"))?;
+        let _slot = net::admit(&self.slots, "restricted DNS")?;
         let answers = with_deadline(
-            DNS_DEADLINE,
+            DNS_TIMEOUT,
             "restricted DNS lookup",
             self.resolver
                 .lookup_ip(format!("{}.", destination.host.as_str())),
@@ -211,7 +215,7 @@ impl Resolver {
         .await?
         .map_err(|error| match error {
             NetError::Timeout => Error::timed_out("restricted DNS lookup timed out"),
-            NetError::Busy => Error::busy("restricted DNS capacity exhausted"),
+            NetError::Busy => Error::busy("restricted DNS capacity is unavailable"),
             error => Error::internal("restricted DNS lookup failed").with_source(error),
         })?;
         self.screen(destination, answers.iter())

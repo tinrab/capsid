@@ -2,7 +2,7 @@ use capsid_cluster_registry::placement;
 use capsid_controller::{Context, Request};
 use capsid_error::{Error, Result};
 use capsid_model::{
-    NodeId, RequestId, Runtime, Valid,
+    IdempotentRequest, NodeId, RequestId, Valid,
     kind::Owned,
     relocation::MoveRequest,
     volume::{
@@ -12,6 +12,7 @@ use capsid_model::{
 };
 use capsid_placement::node::Capability;
 use capsid_relocation as relocation;
+use capsid_store::VolumeInput;
 
 use crate::control::kinds::Owner;
 
@@ -50,34 +51,32 @@ fn create(context: &mut Context<'_>, request: CreateRequest) -> Result<Volume> {
         }
         None => None,
     };
-    let spec = Valid::create(spec)?;
-    let policy = request.backups.map(Valid::create).transpose()?;
+    let input = VolumeInput {
+        spec: Valid::create(spec)?,
+        backup,
+        backups: request.backups.map(Valid::create).transpose()?,
+        owner: None,
+    };
     if let Some(volume) =
         context
             .store
-            .replay_create_volume(request.request_id, &spec, request.worker)?
+            .replay_create_volume(request.request_id, &input, request.worker)?
     {
         return Ok(volume);
     }
 
-    if policy.is_some() && spec.runtime == Runtime::Docker {
-        return Err(Error::invalid(
-            "backups cover Firecracker volumes; Docker manages its own volumes",
-        ));
-    }
-
     let worker = if let Some(node) = request.worker {
-        admit_on(context, node, spec.size_mib)?
+        admit_on(context, node, input.spec.size_mib)?
     } else {
         let candidates = placement::placement_candidates(context.root, context.store)?;
         let project = context.store.project();
         context
             .store
-            .place_volume(project, &spec, &candidates, None)?
+            .place_volume(project, &input.spec, &candidates, None)?
     };
     Ok(context
         .store
-        .create_volume_with(request.request_id, spec, worker, backup, policy)?)
+        .create_volume(request.request_id, input, worker, context.wall)?)
 }
 
 pub(crate) struct List;
@@ -110,11 +109,11 @@ impl Request for Get {
             _ => None,
         };
         Ok(Inspection {
-            owner: context.store.owner_of(Owned::Volume(volume.id))?,
+            owner: context.store.get_owner(Owned::Volume(volume.id))?,
             backups: context.store.list_backups(Some(volume.id))?,
             restored_from,
-            workspaces: context.store.list_volume_workspaces(volume.id)?,
-            workloads: context.store.list_volume_workloads(volume.id)?,
+            workspaces: references.workspaces,
+            workloads: references.workloads,
             volume,
             instances: references.instances,
             runs: references.runs,
@@ -125,24 +124,20 @@ impl Request for Get {
 pub(crate) struct Remove {
     pub target: String,
 
-    pub request_id: RequestId,
+    pub request: IdempotentRequest,
 }
 
 impl Request for Remove {
     type Reply = Volume;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<Volume> {
-        if let Some(volume) = context
+        Ok(context
             .store
-            .replay_remove_volume(&self.target, self.request_id)?
-        {
-            return Ok(volume);
-        }
-        Ok(context.store.remove_volume(&self.target, self.request_id)?)
+            .remove_volume(&self.target, self.request.request_id, context.wall)?)
     }
 }
 
@@ -160,16 +155,22 @@ impl Request for Move {
     }
 
     fn run(self, context: Context<'_>) -> Result<Volume> {
+        if let Some(volume) = context
+            .store
+            .replay_move_volume(&self.target, &self.request)?
+        {
+            return Ok(volume);
+        }
+
         let volume = context.store.find_volume(&self.target)?;
         let node = match self.request.node {
-            Some(node) if volume.moving.is_some() => node,
             Some(node) => admit_on(&context, node, volume.spec.size_mib)?,
             None => relocation::volume_target(context.root, context.store, &volume)?
                 .ok_or_else(|| Error::busy("no other online worker has room for the volume"))?,
         };
         Ok(context
             .store
-            .move_volume(&self.target, &self.request, node, None)?)
+            .move_volume(&self.target, &self.request, node, context.wall)?)
     }
 }
 
@@ -225,18 +226,20 @@ impl Request for GetBackup {
 pub(crate) struct RemoveBackup {
     pub target: String,
 
-    pub request_id: RequestId,
+    pub request: IdempotentRequest,
 }
 
 impl Request for RemoveBackup {
     type Reply = Backup;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<Backup> {
-        Ok(context.store.remove_backup(&self.target, self.request_id)?)
+        Ok(context
+            .store
+            .remove_backup(&self.target, self.request.request_id, context.wall)?)
     }
 }
 
@@ -249,13 +252,11 @@ pub(crate) struct SetPolicy {
 impl Request for SetPolicy {
     type Reply = Volume;
 
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
-    }
-
     fn run(self, context: Context<'_>) -> Result<Volume> {
         let policy = self.request.policy.map(Valid::create).transpose()?;
-        Ok(context.store.set_backup_policy(&self.target, policy)?)
+        Ok(context
+            .store
+            .set_backup_policy(&self.target, policy, context.wall)?)
     }
 }
 
@@ -277,7 +278,7 @@ impl Request for Restore {
     fn run(self, context: Context<'_>) -> Result<Volume> {
         if let Some(volume) = context
             .store
-            .replay_restore_volume(&self.target, self.request.request_id)?
+            .replay_restore_volume(&self.target, &self.request)?
         {
             return Ok(volume);
         }
@@ -292,7 +293,7 @@ impl Request for Restore {
         };
         Ok(context
             .store
-            .restore_volume(&self.target, &self.request, node, None)?)
+            .restore_volume(&self.target, &self.request, node, None, context.wall)?)
     }
 }
 

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use capsid_core::OCTET_STREAM;
 use capsid_host::with_deadline;
 use capsid_model::api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route, valid_credential};
 use http_body_util::{BodyExt, Full};
@@ -34,16 +35,9 @@ impl Client {
                 return Err(reply.rejection().await);
             }
 
-            let headers = reply.response.headers();
-            if headers
-                .get(CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                != Some("application/octet-stream")
-                || headers
-                    .get(CREDENTIAL_VERSION_HEADER)
-                    .and_then(|value| value.to_str().ok())
-                    != Some(CREDENTIAL_VERSION)
-                || headers.contains_key(CONTENT_ENCODING)
+            if reply.header(CONTENT_TYPE) != Some(OCTET_STREAM)
+                || reply.header(CREDENTIAL_VERSION_HEADER) != Some(CREDENTIAL_VERSION)
+                || reply.response.headers().contains_key(CONTENT_ENCODING)
             {
                 return Err(Error::internal("invalid credential authority response"));
             }

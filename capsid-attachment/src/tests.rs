@@ -1,7 +1,7 @@
 use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
 use capsid_cluster_protocol::Claim;
-use capsid_core::{Category, sync, testing::Result};
+use capsid_core::{Category, sync, testing::Result, units};
 use capsid_error::{self as error, Error};
 use capsid_model::{
     AttemptId, InstanceId, NodeId, ProjectId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId,
@@ -179,7 +179,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
             Capability::WorkspaceData,
         ]),
     )?;
-    assert!(serde_json::to_vec(&tickets)?.len() <= MAX_OFFER_BYTES);
+    assert!(serde_json::to_vec(&tickets)?.len() <= units::bytes_usize(MAX_OFFER_BYTES));
     // The worker has the control tickets from the first poll, and claims them.
     assert!(!tickets.is_empty());
     assert!(tickets.iter().all(|ticket| ticket.operation.is_data()));
@@ -423,6 +423,7 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     let target = Target {
         project: ProjectId::DEFAULT,
@@ -457,7 +458,12 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
         )
         .is_err()
     );
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert!(check(&store, &target, Access::Application, UnixMillis::now()).is_err());
     check(&store, &target, Access::Logs, UnixMillis::now())?;
     Ok(())
@@ -483,6 +489,7 @@ fn test_attempt_checks_reject_an_attempt_of_another_instance() -> Result {
                 readiness: None,
                 sidecars: Vec::new(),
             },
+            UnixMillis::now(),
         )?;
         running.push(instance);
     }
@@ -514,6 +521,7 @@ fn test_workspace_startup_admits_workspace_control_without_application_access() 
             stage: StartupStage::Boot,
             reason: None,
         },
+        UnixMillis::now(),
     )?;
     let target = Target {
         project: ProjectId::DEFAULT,
@@ -529,6 +537,7 @@ fn test_workspace_startup_admits_workspace_control_without_application_access() 
             stage: StartupStage::Workspaces,
             reason: None,
         },
+        UnixMillis::now(),
     )?;
     check(&store, &target, Access::WorkspaceClient, UnixMillis::now())?;
     assert!(check(&store, &target, Access::Application, UnixMillis::now()).is_err());
@@ -565,7 +574,7 @@ async fn test_global_capacity_and_command_bytes_are_bounded_before_publication()
             Operation::Control {
                 request_id: RequestId::new().to_string(),
                 action: GuestAction::Exec {
-                    argv: vec!["x".repeat(MAX_TICKET_BYTES)],
+                    argv: vec!["x".repeat(units::bytes_usize(MAX_TICKET_BYTES))],
                     overrides: Default::default(),
                 },
             },
@@ -745,10 +754,9 @@ async fn test_revoking_a_node_ends_its_open_and_pending_attachments_only() -> Re
 #[test]
 fn test_management_channel_requires_a_live_grant_and_never_authorizes_application_exec() -> Result {
     let mut f = Fixture::create()?;
-    let mut request = f.request();
+    let request = f.request()?;
     let now = UnixMillis::now();
-    request.now = now;
-    let lease = f.source.begin_management(&request, &f.report)?;
+    let lease = f.source.begin_management(&request, &f.report, now)?;
     let target = Target {
         project: ProjectId::DEFAULT,
         node: lease.node,

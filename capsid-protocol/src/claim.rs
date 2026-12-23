@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use capsid_core::units::{KIB, bytes_usize};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -10,9 +11,9 @@ use crate::{
 
 // What a claim's environment and files may take together. They travel in the
 // command that tells a worker of the claim; `capsid cp` copies larger files.
-pub const MAX_SETTINGS_BYTES: usize = 32 * 1024;
+const MAX_SETTINGS_BYTES: usize = bytes_usize(32 * KIB);
 
-pub const MAX_FILES: usize = 32;
+pub(crate) const MAX_FILES: usize = 32;
 
 // What a claim brings to the sandbox it gets. The application that waited there
 // keeps its own environment; commands that start later see the claim's.
@@ -44,7 +45,9 @@ impl Settings {
         self.secrets.validate()?;
         self.identity.validate()?;
         if self.files.len() > MAX_FILES {
-            return Err(Error::invalid("a claim brings at most 32 files"));
+            return Err(Error::invalid(format!(
+                "a claim brings at most {MAX_FILES} files"
+            )));
         }
 
         for path in self.files.keys() {
@@ -67,9 +70,9 @@ impl Settings {
             .map(|(name, value)| name.len() + value.len())
             .sum();
         if bytes > MAX_SETTINGS_BYTES {
-            return Err(Error::invalid(
-                "a claim's environment and files take at most 32 KiB; copy larger files with `capsid cp`",
-            ));
+            return Err(Error::invalid(format!(
+                "a claim's environment and files take at most {MAX_SETTINGS_BYTES} bytes; copy larger files with `capsid cp`"
+            )));
         }
         Ok(())
     }

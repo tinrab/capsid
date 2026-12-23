@@ -2,10 +2,11 @@ use capsid_cluster_protocol::sessions::{FRESH_MS, LIVE_MS};
 use capsid_core::testing::Result;
 use capsid_model::{
     ClusterId, DesiredState, Instance, InstanceId, InstanceSpec, NodeId, OperationKind, RequestId,
-    SleepCopy, Standby,
+    SleepCopy, Valid,
     drain::DrainRequest,
     project::Limit,
     relocation::{MoveRequest, State},
+    standby::Standby,
     time::UnixMillis,
     volume,
 };
@@ -58,7 +59,7 @@ impl World {
         };
         self.core
             .store
-            .drain_node(node, request, UnixMillis::now())?;
+            .drain_node(node, Valid::create(request)?, UnixMillis::now())?;
         Ok(())
     }
 
@@ -68,7 +69,9 @@ impl World {
             node: Some(node),
             force: false,
         };
-        self.core.store.create_relocation(id, &request, None)?;
+        self.core
+            .store
+            .move_instance(id, &request, UnixMillis::now())?;
         Ok(())
     }
 
@@ -215,9 +218,19 @@ fn test_another_user_of_its_volume_ends_a_standby() -> Result {
     assert_eq!(world.standby(sandbox.id)?, None);
 
     let store = &mut world.core.store;
-    store.request_operation(other.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        other.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     world.workers.run(store, world.home)?;
-    store.request_operation(other.id, RequestId::new(), OperationKind::Remove)?;
+    store.request_operation(
+        other.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
     world.settle()?;
     assert_eq!(world.whole_standby(sandbox.id)?.node, world.away);
     Ok(())
@@ -266,7 +279,7 @@ fn test_a_sandbox_wakes_at_its_standby_when_its_worker_is_unavailable() -> Resul
     world.settle()?;
     let told = &world.workers.told[&(world.home, sandbox.id)];
     assert_eq!(told.instance.desired, DesiredState::Absent);
-    assert_eq!(world.core.store.departures(world.home)?, []);
+    assert_eq!(world.core.store.list_departures(world.home)?, []);
     assert_eq!(world.kept()?, [world.away]);
     assert!(world.find(sandbox.id)?.serves_traffic());
     Ok(())

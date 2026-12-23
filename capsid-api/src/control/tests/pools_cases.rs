@@ -25,7 +25,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         ),
     );
     cases.hidden(
-        &[route::POOL_MUTATE],
+        &[route::POOL],
         dispatch(
             pools::Change {
                 target: "agents".into(),
@@ -63,11 +63,11 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     let claimed = || world.claim.id.to_string();
     cases.hidden(
         &[route::CLAIM],
-        dispatch(pools::ClaimStatus { target: claimed() }, &mut world.core),
+        dispatch(pools::GetClaim { target: claimed() }, &mut world.core),
     );
     cases.hidden(
         &[route::CLAIM_CANCEL],
-        dispatch(pools::ClaimCancel { target: claimed() }, &mut world.core),
+        dispatch(pools::CancelClaim { target: claimed() }, &mut world.core),
     );
     cases.hidden(
         &[route::CLAIM_RENEW],
@@ -84,7 +84,9 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             pools::Release {
                 target: claimed(),
-                attempt: world.instance.attempt,
+                request: ClaimRelease {
+                    expected_attempt: world.instance.attempt,
+                },
             },
             &mut world.core,
         ),

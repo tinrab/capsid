@@ -12,6 +12,7 @@ use capsid_controller::Context;
 use capsid_core::{ErrorReport, diagnostic, throttle::Every};
 use capsid_error::Result;
 use capsid_model::certificate::RenewalWindow;
+use capsid_protocol::reason;
 use capsid_store::{AcmePlan, Due, Ordered, Renewal};
 use zeroize::Zeroizing;
 
@@ -24,7 +25,7 @@ const MAX_RUNNING: usize = 4;
 // Let's Encrypt's 300 new orders in three hours for an account.
 const MAX_ORDERS_PER_HOUR: usize = 100;
 
-const HOUR: Duration = Duration::from_hours(1);
+const ORDER_LIMIT_INTERVAL: Duration = Duration::from_hours(1);
 
 // How often the leader brings certificates in line with the routes.
 const PLAN_INTERVAL: Duration = Duration::from_secs(2);
@@ -32,7 +33,7 @@ const PLAN_INTERVAL: Duration = Duration::from_secs(2);
 enum Done {
     Registered {
         directory: String,
-        credentials: result::Result<Zeroizing<String>, String>,
+        credentials: Result<Zeroizing<String>>,
     },
 
     Ordered {
@@ -44,7 +45,7 @@ enum Done {
     Checked {
         host: String,
         renewal_id: String,
-        window: result::Result<Option<RenewalWindow>, String>,
+        window: Result<Option<RenewalWindow>>,
     },
 }
 
@@ -60,7 +61,7 @@ impl From<capsid_acme::Error> for Failure {
     fn from(error: capsid_acme::Error) -> Self {
         Self {
             missing_account: error.is_missing_account(),
-            reason: error.report().to_string(),
+            reason: reason::of(&error),
         }
     }
 }
@@ -69,10 +70,15 @@ impl From<capsid_acme::Error> for Failure {
 // order on a thread of its own, so the control actor never waits on the CA.
 pub(crate) struct Certificates {
     running: BTreeSet<String>,
+
     registering: bool,
+
     started: VecDeque<Instant>,
+
     planned: Every,
+
     sender: Sender<Done>,
+
     done: Receiver<Done>,
 }
 
@@ -103,7 +109,7 @@ impl Certificates {
         let edges = edge_tls(context.root, context.store)?;
         let Some(plan) = context
             .store
-            .acme_plan(context.keyring, &edges, context.wall)?
+            .plan_acme(context.keyring, &edges, context.wall)?
         else {
             return Ok(());
         };
@@ -125,8 +131,11 @@ impl Certificates {
                     Ok(credentials) => {
                         store.record_registration(keyring, &directory, Some(&credentials))?;
                     }
-                    Err(reason) => {
-                        diagnostic::error!("the ACME CA refused to register the account: {reason}");
+                    Err(error) => {
+                        diagnostic::error!(
+                            "the ACME CA refused to register the account: {}",
+                            error.report()
+                        );
                     }
                 }
             }
@@ -168,8 +177,8 @@ impl Certificates {
                 let renewal = match window {
                     Ok(Some(window)) => Renewal::Window(window),
                     Ok(None) => Renewal::Unsupported,
-                    Err(reason) => {
-                        diagnostic::warning!("renewal information for {host}: {reason}");
+                    Err(error) => {
+                        diagnostic::warning!("renewal information for {host}: {}", error.report());
                         Renewal::Failed
                     }
                 };
@@ -191,7 +200,7 @@ impl Certificates {
             return;
         };
 
-        let hour_ago = Instant::now().checked_sub(HOUR);
+        let hour_ago = Instant::now().checked_sub(ORDER_LIMIT_INTERVAL);
         while self
             .started
             .front()
@@ -247,8 +256,7 @@ impl Certificates {
             let binding = binding.map(|(key_id, hmac_key)| Binding { key_id, hmac_key });
             let credentials = runtime::block_on(async {
                 Ok(capsid_acme::register(&directory, &contact, binding.as_ref()).await?)
-            })
-            .map_err(|error| error.report().to_string());
+            });
             let _ = sender.send(Done::Registered {
                 directory: directory.url,
                 credentials,
@@ -260,8 +268,11 @@ impl Certificates {
 
 struct Task {
     directory: Directory,
+
     credentials: Zeroizing<String>,
+
     challenges: Challenges,
+
     due: Due,
 }
 
@@ -279,8 +290,7 @@ impl Task {
             Due::Check { host, renewal_id } => {
                 let window = runtime::block_on(async {
                     Ok(capsid_acme::renewal(&directory, &credentials, &renewal_id).await?)
-                })
-                .map_err(|error| error.report().to_string());
+                });
                 return Done::Checked {
                     host,
                     renewal_id,
@@ -299,7 +309,7 @@ impl Task {
             .await)
         })
         .map_err(|error| Failure {
-            reason: error.report().to_string(),
+            reason: reason::of(&error),
             missing_account: false,
         })
         .and_then(|ordered| ordered.map_err(Failure::from));

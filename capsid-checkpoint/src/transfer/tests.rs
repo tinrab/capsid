@@ -9,6 +9,7 @@ use std::{
 };
 
 use capsid_core::{sync::lock, testing::Result};
+use capsid_error::Error;
 use capsid_host::{
     StateRoot,
     secret::{MAX_SECRET_BYTES, SealingKey, seal_file},
@@ -91,9 +92,9 @@ async fn test_a_checkpoint_uploads_to_a_controller_and_a_worker_fetches_it() -> 
     )?);
     let other = StateRoot::new(other.path());
     assert!(other.checkpoint(id).join(FETCHED).is_file());
-    assert_eq!(sweep(&other, &BTreeSet::from([id]))?, 0);
+    sweep(&other, &BTreeSet::from([id]))?;
     assert!(present(&other, id));
-    assert_eq!(sweep(&other, &BTreeSet::new())?, 1);
+    sweep(&other, &BTreeSet::new())?;
     assert!(!present(&other, id));
 
     discard(&StateRoot::new(controller.path()), id)?;
@@ -198,11 +199,12 @@ async fn test_a_lazy_copy_fetches_what_is_asked_first_and_publishes_the_whole_co
     };
 
     let ready = time::timeout(Duration::from_secs(10), async {
-        while !lazy::ready(&reader, id) {
+        while !lazy::ready(&reader, id)? {
             time::sleep(Duration::from_millis(5)).await;
         }
+        Ok::<_, Error>(())
     });
-    ready.await?;
+    ready.await??;
     assert!(!present(&reader, id));
     let mut asking =
         UnixStream::connect(lazy::directory(&reader, id).join(lazy::PIECES_SOCKET)).await?;

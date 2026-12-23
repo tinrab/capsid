@@ -14,21 +14,11 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.empty(&[route::ROUTES], dispatch(List, &mut world.core))?;
     cases.hidden(
         &[route::EDGE_ROUTE],
-        dispatch(
-            Get {
-                target: "web".into(),
-            },
-            &mut world.core,
-        ),
+        dispatch(Get { name: "web".into() }, &mut world.core),
     );
     cases.hidden(
         &[route::EDGE_ROUTE_REMOVE],
-        dispatch(
-            Remove {
-                target: "web".into(),
-            },
-            &mut world.core,
-        ),
+        dispatch(Remove { name: "web".into() }, &mut world.core),
     );
     cases.hidden(
         &[route::ROUTE_PASSES],
@@ -45,7 +35,9 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         Put {
             caller: world.caller.clone(),
             name: "web".parse()?,
-            spec: web_route("/other")?,
+            request: edge::PutRouteRequest {
+                spec: web_route("/other")?,
+            },
         },
         &mut world.core,
     );
@@ -57,18 +49,13 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.empty(&[route::API_KEYS], dispatch(ListKeys, &mut world.core))?;
     cases.hidden(
         &[route::API_KEY_REMOVE],
-        dispatch(
-            RemoveKey {
-                target: "app".into(),
-            },
-            &mut world.core,
-        ),
+        dispatch(RemoveKey { name: "app".into() }, &mut world.core),
     );
     // A key opens only routes of its own project.
     let foreign = dispatch(
         CreateKey {
-            request: edge::CreateKey {
-                request: RequestId::new(),
+            request: edge::CreateKeyRequest {
+                request_id: RequestId::new(),
                 name: "theirs".parse()?,
                 grant: KeyGrant {
                     routes: ["web".parse()?].into(),

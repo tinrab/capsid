@@ -10,10 +10,9 @@ the leader unless the request carries a CSR, whose key stays here.
     open("cert.pem", "w").write(issued.certificate)
 """
 
-import urllib.parse
 from dataclasses import dataclass
 
-from capsid.guest import Client
+from capsid.guest import Client, _client, _milliseconds, _segment
 
 
 @dataclass(frozen=True)
@@ -21,24 +20,18 @@ class Issued:
     certificate: str
     key: str | None
     bundle: str
-    expires_at_ms: int
+    expires_at: int
 
 
 class CertificateAuthority:
     """A certificate authority that the sandbox's launch binds."""
 
-    def __init__(
-        self,
-        name: str,
-        client: Client | None = None,
-        socket_path: str | None = None,
-        timeout: float = 45,
-    ) -> None:
+    def __init__(self, name: str, client: Client | None = None) -> None:
         self.name = name
-        self.client = client or Client(socket_path, timeout)
+        self.client = _client(client)
 
     def _path(self, route: str) -> str:
-        return f"/ca/{urllib.parse.quote(self.name)}/{route}"
+        return f"/ca/{_segment(self.name)}/{route}"
 
     def issue(
         self,
@@ -56,13 +49,13 @@ class CertificateAuthority:
         if csr is not None:
             body["csr"] = csr
         if lifetime is not None:
-            body["lifetime_seconds"] = round(lifetime)
+            body["lifetime_ms"] = _milliseconds(lifetime)
         reply = self.client.call("POST", self._path("issue"), body=body)
         return Issued(
             certificate=reply["certificate"],
             key=reply.get("key"),
             bundle=reply["bundle"],
-            expires_at_ms=reply["expires_at_ms"],
+            expires_at=reply["expires_at"],
         )
 
     def sign_host(
@@ -72,7 +65,7 @@ class CertificateAuthority:
         valid for `names`, as a line for `<key>-cert.pub`."""
         body: dict = {"public_key": public_key, "principals": list(names)}
         if lifetime is not None:
-            body["lifetime_seconds"] = round(lifetime)
+            body["lifetime_ms"] = _milliseconds(lifetime)
         return self.client.call("POST", self._path("sign-host"), body=body)[
             "certificate"
         ]

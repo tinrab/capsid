@@ -20,14 +20,23 @@ use crate::{Admission, Failures, PoolClaimWaiters};
 // What the control actor owns and lends to requests and controllers as a `Context`.
 pub struct Core {
     pub root: StateRoot,
+
     pub store: ControllerStore,
+
     pub admission: Admission,
+
     pub images: preparation::Controller,
+
     pub pulls: Puller,
+
     pub pruner: Pruner,
+
     pub pool_claims: PoolClaimWaiters,
+
     pub failures: Failures,
+
     pub keyring: Keyring,
+
     pub challenges: Challenges,
 }
 
@@ -52,17 +61,28 @@ impl Core {
 
 pub struct Context<'a> {
     pub root: &'a StateRoot,
+
     pub store: &'a mut ControllerStore,
+
     pub admission: &'a mut Admission,
+
     pub images: &'a mut preparation::Controller,
+
     pub pulls: &'a mut Puller,
+
     pub pruner: &'a mut Pruner,
+
     pub pool_claims: &'a mut PoolClaimWaiters,
+
     pub failures: &'a mut Failures,
+
     pub keyring: &'a Keyring,
+
     // The TLS-ALPN-01 challenges the leader's ACME orders wait on.
     pub challenges: &'a Challenges,
+
     pub now: Instant,
+
     pub wall: UnixMillis,
 }
 

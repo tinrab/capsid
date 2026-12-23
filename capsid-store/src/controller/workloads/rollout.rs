@@ -2,12 +2,10 @@ use std::collections::BTreeMap;
 
 use capsid_database::{Result, StoreError, records, target::Target};
 use capsid_model::{
-    AttemptId, DesiredState, InstanceId, OperationKind, ReplicaId, RequestId, RevisionId,
-    WorkloadId,
+    AttemptId, DesiredState, InstanceId, ReplicaId, RequestId, RevisionId, WorkloadId,
     drain::Mode,
     placement::Blocked,
     publication::PublicationTarget,
-    run::State as RunState,
     time::UnixMillis,
     workload::{
         Lifecycle, Migration, Replica, Revision, Rollout, Selection, State, UpdatePhase,
@@ -19,22 +17,22 @@ use rusqlite::{Connection, params};
 
 use crate::{
     controller::{
-        ControllerStore, drain,
-        instances::{self, get_intent, update_intent},
+        ControllerStore, drain, instances,
         scripts::refuse_managed,
         workload_sources,
         workloads::{
-            budget, cleanup_request, created,
+            Request, budget,
             deploy::insert_revision,
-            find, handover, manual_stop, progress, revision,
+            find, find_revision, handover, manual_stop, progress,
             scaling::{self, increment, reconcile_slots, start_rollout, validate_count},
-            update_workload,
+            stop_launch, update_workload,
         },
     },
     named,
+    receipts::{self, RequestKind},
 };
 
-const INSERT_WORKLOAD_LAUNCH: &str =
+const INSERT_LAUNCH: &str =
     "INSERT INTO workload_launches (request, workload, revision) VALUES (?1, ?2, ?3)";
 
 pub(crate) fn insert_launch(
@@ -44,7 +42,7 @@ pub(crate) fn insert_launch(
 ) -> Result<()> {
     records::execute(
         connection,
-        INSERT_WORKLOAD_LAUNCH,
+        INSERT_LAUNCH,
         params![selected.run_request, workload, selected.revision],
     )?;
     Ok(())
@@ -52,7 +50,12 @@ pub(crate) fn insert_launch(
 
 // Puts a replica whose rollout aborts back on the instance it had, and
 // cancels the candidate.
-fn restore_previous(tx: &Connection, replica: &mut Replica, rollout: &Rollout) -> Result<()> {
+fn restore_previous(
+    connection: &Connection,
+    replica: &mut Replica,
+    rollout: &Rollout,
+    now: UnixMillis,
+) -> Result<()> {
     if replica.run_request == rollout.selection.run_request {
         replica.generation = rollout.previous_generation;
         replica.revision = rollout.previous.revision;
@@ -62,24 +65,22 @@ fn restore_previous(tx: &Connection, replica: &mut Replica, rollout: &Rollout) -
         };
     }
 
-    if let Some(mut intent) = get_intent(tx, rollout.selection.run_request)?
-        && matches!(intent.state, RunState::Pending { .. })
-    {
-        intent.state = RunState::Cancelled;
-        update_intent(tx, &intent)?;
-    }
-
-    if let Some(created) = created(tx, rollout.selection.run_request)?
-        && created.desired != DesiredState::Absent
-    {
-        cleanup_request(tx, created.id, rollout.cancel_stop, OperationKind::Stop)?;
-    }
-    Ok(())
+    stop_launch(
+        connection,
+        rollout.selection.run_request,
+        rollout.cancel_stop,
+        now,
+    )
 }
 
 // Aborts a replica's rollout that has not yet stopped the instance it
 // replaces; one already retiring finishes.
-pub(crate) fn abort_rollout(tx: &Connection, replica: &mut Replica, reason: &str) -> Result<()> {
+pub(crate) fn abort_rollout(
+    connection: &Connection,
+    replica: &mut Replica,
+    reason: &str,
+    now: UnixMillis,
+) -> Result<()> {
     let Some(rollout) = replica.rollout.clone() else {
         return Ok(());
     };
@@ -94,7 +95,7 @@ pub(crate) fn abort_rollout(tx: &Connection, replica: &mut Replica, reason: &str
         return Ok(());
     }
 
-    restore_previous(tx, replica, &rollout)?;
+    restore_previous(connection, replica, &rollout, now)?;
     replica.rollout = Some(Rollout {
         phase: UpdatePhase::Aborting {
             reason: reason.to_owned(),
@@ -105,12 +106,13 @@ pub(crate) fn abort_rollout(tx: &Connection, replica: &mut Replica, reason: &str
 }
 
 pub(crate) fn begin_rollout(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     replica_id: ReplicaId,
     selected: Selection,
     settings: UpdateSettings,
-    wall: UnixMillis,
+    migration: Option<Migration>,
+    now: UnixMillis,
 ) -> Result<()> {
     let replica = workload
         .replicas
@@ -120,10 +122,10 @@ pub(crate) fn begin_rollout(
     let State::Bound { instance } = replica.state else {
         return Err(StoreError::conflict("service has no serving instance"));
     };
-    insert_launch(tx, workload.id, &selected)?;
+    insert_launch(connection, workload.id, &selected)?;
     workload.revision = selected.revision;
     replica.rollout = Some(Rollout {
-        migration: None,
+        migration,
         generation: workload.template_generation,
         previous_generation: replica.generation,
         selection: selected,
@@ -139,33 +141,35 @@ pub(crate) fn begin_rollout(
         cancel_stop: RequestId::new(),
         cancel_remove: RequestId::new(),
     });
-    update_workload(tx, workload, wall)
+    update_workload(connection, workload, now)
 }
 
 // Replaces each workload's replicas one at a time, as a rollout of the same
 // template does, when its revision restarts on a new revision of `secret`.
 pub(crate) fn restart_for_secret(
-    tx: &Connection,
+    connection: &Connection,
     workloads: &[WorkloadId],
     secret: &str,
-    wall: UnixMillis,
+    now: UnixMillis,
 ) -> Result<()> {
     for id in workloads {
-        let mut workload = find(tx, *id)?;
+        let mut workload = find(connection, *id)?;
         if workload.state != Lifecycle::Active {
             continue;
         }
 
-        let current = revision(tx, workload.revision)?;
+        let current = find_revision(connection, workload.revision)?;
         if !current.spec.launch.secrets.bindings().any(|binding| {
-            binding.secret == secret && binding.follows() && binding.on_change == OnChange::Restart
+            binding.secret.as_str() == secret
+                && binding.follows()
+                && binding.on_change == OnChange::Restart
         }) {
             continue;
         }
 
-        renew_revision(tx, &mut workload, &current)?;
-        start_rollout(tx, &mut workload, wall)?;
-        update_workload(tx, &workload, wall)?;
+        renew_revision(connection, &mut workload, &current)?;
+        start_rollout(connection, &mut workload, now)?;
+        update_workload(connection, &workload, now)?;
     }
     Ok(())
 }
@@ -173,13 +177,19 @@ pub(crate) fn restart_for_secret(
 // Moves a workload to a new revision of `current`'s spec that runs the same
 // image, for a rollout that replaces every replica.
 pub(crate) fn renew_revision(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     current: &Revision,
 ) -> Result<()> {
     let next = RevisionId::new();
-    insert_revision(tx, workload.project, next, workload.id, &current.spec)?;
-    workload_sources::carry(tx, current.id, &revision(tx, next)?)?;
+    insert_revision(
+        connection,
+        workload.project,
+        next,
+        workload.id,
+        &current.spec,
+    )?;
+    workload_sources::carry(connection, current.id, &find_revision(connection, next)?)?;
     workload.revision = next;
     workload.template_generation = increment(workload.template_generation)?;
     workload.generation = increment(workload.generation)?;
@@ -190,17 +200,18 @@ fn migration_blocked(connection: &Connection, workload: &Workload) -> Result<boo
     if workload.job.is_some()
         || workload.system
         || workload.state != Lifecycle::Active
-        || workload.replicas.iter().any(|r| {
-            r.rollout
-                .as_ref()
-                .is_some_and(|rollout| !rollout.phase.terminal())
-                || matches!(r.state, State::Retiring { .. } | State::Deleting { .. })
+        || workload.replicas.iter().any(|replica| {
+            replica.active_rollout().is_some()
+                || matches!(
+                    replica.state,
+                    State::Retiring { .. } | State::Deleting { .. }
+                )
         })
     {
         return Ok(true);
     }
 
-    let definition = revision(connection, workload.revision)?;
+    let definition = find_revision(connection, workload.revision)?;
     Ok(definition.spec.launch.has_exclusive_storage()
         || !workload.managed_publications() && !definition.spec.launch.published_ports.is_empty())
 }
@@ -214,7 +225,7 @@ struct MigrationTarget {
 fn migration_target(
     connection: &Connection,
     workload: &Workload,
-    wall: UnixMillis,
+    now: UnixMillis,
 ) -> Result<Option<MigrationTarget>> {
     // The holder of the workload's ledger moves after the others.
     let holder = handover::holder(connection, workload)?;
@@ -235,10 +246,10 @@ fn migration_target(
         let Some(cause) = drain::draining(connection, node)? else {
             continue;
         };
-        let Some(policy) = drain::policy(connection, node)? else {
+        let Some(policy) = drain::get_policy(connection, node)? else {
             continue;
         };
-        if matches!(policy.mode, Mode::Draining { deadline } if wall >= deadline)
+        if matches!(policy.mode, Mode::Draining { deadline_at } if now >= deadline_at)
             || instance.desired != DesiredState::Running
             || instance.spec.has_exclusive_storage()
             || manual_stop(connection, &instance)?
@@ -261,16 +272,21 @@ fn migration_target(
     Ok(None)
 }
 
-fn start_node_migration(tx: &Connection, workload: &mut Workload, wall: UnixMillis) -> Result<()> {
-    if migration_blocked(tx, workload)? {
+fn start_node_migration(
+    connection: &Connection,
+    workload: &mut Workload,
+    now: UnixMillis,
+) -> Result<()> {
+    if migration_blocked(connection, workload)? {
         return Ok(());
     }
 
-    let Some(MigrationTarget { replica, cause }) = migration_target(tx, workload, wall)? else {
+    let Some(MigrationTarget { replica, cause }) = migration_target(connection, workload, now)?
+    else {
         return Ok(());
     };
     begin_rollout(
-        tx,
+        connection,
         workload,
         replica,
         Selection {
@@ -278,24 +294,16 @@ fn start_node_migration(tx: &Connection, workload: &mut Workload, wall: UnixMill
             run_request: RequestId::new(),
         },
         workload.update.clone(),
-        wall,
-    )?;
-    if let Some(rollout) = workload
-        .replicas
-        .iter_mut()
-        .find(|r| r.id == replica)
-        .and_then(|r| r.rollout.as_mut())
-    {
-        rollout.migration = Some(cause);
-    }
-
-    update_workload(tx, workload, wall)
+        Some(cause),
+        now,
+    )
 }
 
 pub(crate) fn retire_selected(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     target: &PublicationTarget,
+    now: UnixMillis,
 ) -> Result<()> {
     let replica = workload
         .replicas
@@ -308,21 +316,21 @@ pub(crate) fn retire_selected(
                 && replica.revision == target.revision
         })
         .ok_or_else(|| StoreError::conflict("selected idle replica is no longer current"))?;
-    let instance = instances::find(tx, target.instance)?;
+    let instance = instances::find(connection, target.instance)?;
     if instance.attempt != target.attempt || instance.desired != DesiredState::Running {
         return Err(StoreError::conflict(
             "selected idle attempt is no longer current",
         ));
     }
-    scaling::retire(tx, replica, workload.update.drain_timeout_ms)
+    scaling::retire(connection, replica, workload.update.drain_timeout_ms, now)
 }
 
 pub(crate) fn scale_in_transaction(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     replicas: u16,
     busy: &BTreeMap<AttemptId, u32>,
-    wall: UnixMillis,
+    now: UnixMillis,
 ) -> Result<()> {
     if workload.state != Lifecycle::Active || workload.job.is_some() || workload.system {
         return Err(StoreError::conflict(
@@ -330,52 +338,79 @@ pub(crate) fn scale_in_transaction(
         ));
     }
 
-    let template = revision(tx, workload.revision)?;
+    let template = find_revision(connection, workload.revision)?;
     validate_count(replicas, &template.spec)?;
     if workload.desired_replicas != replicas {
         workload.generation = increment(workload.generation)?;
     }
 
     workload.desired_replicas = replicas;
-    scaling::retire_excess(tx, workload, busy)?;
-    reconcile_slots(tx, workload)?;
-    start_rollout(tx, workload, wall)?;
-    update_workload(tx, workload, wall)?;
-    Ok(())
+    scaling::retire_excess(connection, workload, busy, now)?;
+    reconcile_slots(connection, workload, now)?;
+    start_rollout(connection, workload, now)?;
+    update_workload(connection, workload, now)
 }
 
 impl ControllerStore {
-    pub fn reconcile_workload(&mut self, id: WorkloadId, wall: UnixMillis) -> Result<()> {
+    pub fn reconcile_workload(&mut self, id: WorkloadId, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workload = find(&tx, id)?;
         if workload.state != Lifecycle::Active || workload.job.is_some() {
             return Ok(());
         }
 
-        scaling::retire_unavailable(&tx, &mut workload)?;
-        reconcile_slots(&tx, &mut workload)?;
-        start_rollout(&tx, &mut workload, wall)?;
-        progress::revert(&tx, &mut workload, wall)?;
-        start_node_migration(&tx, &mut workload, wall)?;
+        scaling::retire_unavailable(&tx, &mut workload, now)?;
+        reconcile_slots(&tx, &mut workload, now)?;
+        start_rollout(&tx, &mut workload, now)?;
+        progress::revert(&tx, &mut workload, now)?;
+        start_node_migration(&tx, &mut workload, now)?;
         budget::mark(&tx, &mut workload)?;
-        update_workload(&tx, &workload, wall)?;
-        tx.commit()?;
-        Ok(())
+        update_workload(&tx, &workload, now)?;
+        tx.commit()
     }
 
     pub fn promote_workload(
         &mut self,
         target: impl Into<Target<WorkloadId>>,
-        wall: UnixMillis,
+        id: RequestId,
+        now: UnixMillis,
     ) -> Result<Workload> {
         let target = target.into();
         let tx = self.connection.write()?;
+        let replayed = receipts::replay(
+            &tx,
+            self.scope,
+            RequestKind::Workload,
+            id,
+            |old: Request| match old {
+                Request::Promote {
+                    target: original,
+                    workload,
+                } if target.matches(&workload, &original) => Some(workload),
+                _ => None,
+            },
+        )?;
+        if let Some(workload) = replayed {
+            return find(&tx, workload);
+        }
+
         let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         refuse_managed(&workload)?;
-        progress::track(&tx, &mut workload, wall)?;
-        progress::promote(&mut workload, wall)?;
-        start_rollout(&tx, &mut workload, wall)?;
-        update_workload(&tx, &workload, wall)?;
+        progress::track(&tx, &mut workload, now)?;
+        progress::promote(&mut workload, now)?;
+        start_rollout(&tx, &mut workload, now)?;
+        update_workload(&tx, &workload, now)?;
+        receipts::insert(
+            &tx,
+            self.scope,
+            RequestKind::Workload,
+            id,
+            &Request::Promote {
+                target: target.to_string(),
+                workload: workload.id,
+            },
+            now,
+        )?;
         tx.commit()?;
         Ok(workload)
     }
@@ -384,15 +419,15 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<WorkloadId>>,
         percent: u8,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Workload> {
         let target = target.into();
         let tx = self.connection.write()?;
         let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         refuse_managed(&workload)?;
-        progress::track(&tx, &mut workload, wall)?;
+        progress::track(&tx, &mut workload, now)?;
         progress::set_traffic(&mut workload, percent)?;
-        update_workload(&tx, &workload, wall)?;
+        update_workload(&tx, &workload, now)?;
         tx.commit()?;
         Ok(workload)
     }
@@ -404,7 +439,7 @@ impl ControllerStore {
         expected: &Rollout,
         phase: UpdatePhase,
         promote: Option<InstanceId>,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workload = find(&tx, id)?;
@@ -426,7 +461,7 @@ impl ControllerStore {
         }
 
         if let UpdatePhase::Aborting { .. } = &phase {
-            restore_previous(&tx, replica, expected)?;
+            restore_previous(&tx, replica, expected, now)?;
         }
 
         if let Some(instance) = promote {
@@ -440,9 +475,8 @@ impl ControllerStore {
             phase,
             ..expected.clone()
         });
-        update_workload(&tx, &workload, wall)?;
-        tx.commit()?;
-        Ok(())
+        update_workload(&tx, &workload, now)?;
+        tx.commit()
     }
 
     pub fn observe_replica(
@@ -451,7 +485,7 @@ impl ControllerStore {
         replica_id: ReplicaId,
         expected: &State,
         state: State,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workload = find(&tx, id)?;
@@ -468,11 +502,10 @@ impl ControllerStore {
         {
             replica.state = state;
             replica.blocked = None;
-            update_workload(&tx, &workload, wall)?;
+            update_workload(&tx, &workload, now)?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn block_replica(
@@ -480,7 +513,7 @@ impl ControllerStore {
         id: WorkloadId,
         replica_id: ReplicaId,
         blocked: Option<Blocked>,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
         let mut workload = find(&tx, id)?;
@@ -493,10 +526,9 @@ impl ControllerStore {
             && replica.blocked != blocked
         {
             replica.blocked = blocked;
-            update_workload(&tx, &workload, wall)?;
+            update_workload(&tx, &workload, now)?;
         }
 
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }

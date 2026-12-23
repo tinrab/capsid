@@ -1,5 +1,6 @@
 use std::str::FromStr;
 
+use capsid_core::units::MIB;
 use capsid_protocol::{ContentDigest, copy, path};
 use serde::{Deserialize, Serialize};
 
@@ -8,14 +9,12 @@ use crate::{
     error::{Error, Result},
 };
 
-pub const MAX_BUNDLES: usize = 4;
+const MAX_BUNDLES: usize = 4;
 
 // Bundles carry code; data belongs in volumes.
-pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_BYTES: u64 = 64 * MIB;
 
 pub const MAX_ENTRIES: usize = copy::MAX_ENTRIES;
-
-const RESERVED: [&str; 4] = ["/dev", "/proc", "/sys", "/run/capsid"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -44,6 +43,7 @@ pub struct PullRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "BundleMount"))]
 #[serde(deny_unknown_fields)]
 pub struct Mount {
     pub bundle: ContentDigest,
@@ -91,7 +91,7 @@ impl FromStr for Mount {
 // The guest publishes a bundle into an existing parent directory, so the
 // target names a new or replaceable directory below one.
 fn validate_target(target: &str) -> Result<()> {
-    if !path::is_guest_target(target, &RESERVED) {
+    if !path::is_guest_target(target) {
         return Err(Error::invalid("invalid or reserved bundle target"));
     }
     Ok(())

@@ -16,16 +16,19 @@ fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal() -> R
         original.instance.id,
         original.instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     store.request_operation(
         original.instance.id,
         RequestId::new(),
         OperationKind::Remove,
+        UnixMillis::now(),
     )?;
     store.observe_instance(
         original.instance.id,
         original.instance.attempt,
         ObservedState::Removed,
+        UnixMillis::now(),
     )?;
     drop(store);
     let mut reopened = ControllerStore::open(&Authority::isolated(&path)?)?;

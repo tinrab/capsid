@@ -7,12 +7,12 @@ use capsid_identity::{ControlTransport, Identity, ScopedGrant, SigningRequest, p
 use capsid_model::{
     AttemptId, ClusterId, InstanceId, NodeId, RevisionId, WorkloadId,
     cluster::{Endpoint, Role},
-    publication::PublicationTarget,
     time::UnixMillis,
     versions,
 };
 use capsid_placement::node::Ingress;
-use capsid_proxy::ingress::{credentials::IngressGrant, *};
+use capsid_proxy::ingress::*;
+use capsid_store::testing::publication_target;
 
 use crate::testing::initialize;
 
@@ -73,11 +73,7 @@ fn fixture() -> Result<(tempfile::TempDir, Configuration)> {
         ControlTransport::Tcp,
     )?;
     let workload = WorkloadId::new();
-    let target = PublicationTarget {
-        revision: RevisionId::new(),
-        instance: InstanceId::new(),
-        attempt: AttemptId::new(),
-    };
+    let target = publication_target();
     let ports = vec!["127.0.0.1:18080:8080".parse()?];
     prepare(
         &state,
@@ -135,7 +131,7 @@ fn test_changing_any_cached_route_identity_cannot_reuse_a_certificate_for_a_diff
             3 => changed.target.revision = RevisionId::new(),
             4 => changed.target.instance = InstanceId::new(),
             5 => changed.target.attempt = AttemptId::new(),
-            6 => changed.expires = changed.expires + Duration::from_secs(1),
+            6 => changed.expires_at = changed.expires_at + Duration::from_secs(1),
             _ => {
                 let credential = changed
                     .ports
@@ -176,8 +172,8 @@ fn test_ordinary_worker_certificates_cannot_authorize_an_ingress_port_and_scoped
     let parsed = capsid_identity::inspect(der[0].as_ref())?;
     assert!(parsed.client_auth && !parsed.server_auth);
     assert!(!parsed.is_ca);
-    let (grant, expires) = IngressGrant::read(der[0].as_ref())?;
-    assert_eq!(expires, config.expires);
+    let (grant, expires_at) = IngressGrant::read(der[0].as_ref())?;
+    assert_eq!(expires_at, config.expires_at);
     assert_eq!(grant.node, config.node);
     Ok(())
 }

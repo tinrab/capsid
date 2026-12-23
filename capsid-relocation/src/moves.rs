@@ -7,7 +7,8 @@ use capsid_error::{Error, Result};
 use capsid_model::{
     DesiredState, Instance, NodeId, ObservedState, RequestId, SleepReason,
     checkpoint::{self, Checkpoint},
-    relocation::{MoveRequest, Relocation, Restored, State, VolumeMove},
+    relocation::{Relocation, Restored, State, VolumeMove},
+    time::UnixMillis,
     volume::{self, Volume, backup::RestoreRequest},
     workload::StopReason,
 };
@@ -36,7 +37,7 @@ pub(crate) fn fail(state: State, error: &Error) -> State {
 pub(crate) fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result<()> {
     let instance = context.store.find_instance(record.instance)?;
     if instance.desired == DesiredState::Absent {
-        *record = context.store.abandon_relocation(record)?;
+        *record = context.store.abandon_relocation(record, context.wall)?;
         return Ok(());
     }
 
@@ -47,7 +48,11 @@ pub(crate) fn step(context: &mut Context<'_>, record: &mut Relocation) -> Result
         State::Copying => copying(context, record, &instance),
         State::Landing => landing(context, record, &instance),
         State::Returning { reason } => {
-            if let Some(returned) = context.store.return_relocation(record, &reason)? {
+            if let Some(returned) =
+                context
+                    .store
+                    .return_relocation(record, &reason, context.wall)?
+            {
                 *record = returned;
             }
             Ok(())
@@ -75,7 +80,7 @@ fn placing(context: &mut Context<'_>, record: &mut Relocation, instance: &Instan
         return leave_cold(context, record, instance);
     }
 
-    if let Some(checkpoint) = context.store.resumable_checkpoint(instance)? {
+    if let Some(checkpoint) = context.store.get_resumable_checkpoint(instance)? {
         return leave_asleep(context, record, instance, &checkpoint);
     }
 
@@ -138,7 +143,7 @@ fn copy_target(
     let candidates = copy_candidates(context, checkpoint)?;
     Ok(context
         .store
-        .place_relocation(instance, named, awake, &candidates)?)
+        .place_relocation(instance, named, awake, &candidates, context.wall)?)
 }
 
 // Moves a sandbox at rest for somebody who waits for it, to the `named` worker
@@ -148,7 +153,7 @@ pub(crate) fn leave_to_wake(
     instance: &Instance,
     named: Option<NodeId>,
 ) -> Result<()> {
-    if let Some(moving) = context.store.pending_relocation(instance.id)? {
+    if let Some(moving) = context.store.moving(instance.id)? {
         if let Some(blocked) = moving.blocked {
             return Err(Error::busy(blocked));
         }
@@ -165,17 +170,10 @@ pub(crate) fn leave_to_wake(
     // before there is a worker for it.
     let checkpoint = context
         .store
-        .resumable_checkpoint(instance)?
+        .get_resumable_checkpoint(instance)?
         .ok_or_else(|| Error::busy("the sandbox is not at rest"))?;
     copy_target(context, instance, &checkpoint, named, true)?;
-    let request = MoveRequest {
-        request_id: RequestId::new(),
-        node: None,
-        force: false,
-    };
-    let record = context
-        .store
-        .create_relocation(instance.id, &request, None)?;
+    let record = context.store.create_relocation(instance.id, None)?;
     let mut next = Relocation {
         wake: true,
         ..record.clone()
@@ -201,9 +199,10 @@ fn leave_running(
         return leave_cold(context, record, instance);
     }
 
-    let node = context
-        .store
-        .place_relocation(instance, record.node, true, &candidates)?;
+    let node =
+        context
+            .store
+            .place_relocation(instance, record.node, true, &candidates, context.wall)?;
     let slept = context.store.sleep_instance(
         instance.id,
         record.request_id,
@@ -246,11 +245,12 @@ fn leave_cold(
     }
 
     let candidates = placement_candidates(context.root, context.store)?;
-    let node = context
-        .store
-        .place_relocation(instance, record.node, true, &candidates)?;
+    let node =
+        context
+            .store
+            .place_relocation(instance, record.node, true, &candidates, context.wall)?;
     if !lost {
-        context.store.stop_for_relocation(record)?;
+        context.store.stop_for_relocation(record, context.wall)?;
     }
 
     set_out(record, instance, node);
@@ -322,11 +322,7 @@ fn sleeping(context: &mut Context<'_>, record: &mut Relocation, instance: &Insta
 }
 
 fn stopping(context: &Context<'_>, record: &mut Relocation, instance: &Instance) -> Result<()> {
-    let stopped = instance.desired == DesiredState::Stopped
-        && matches!(
-            instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        );
+    let stopped = instance.desired == DesiredState::Stopped && instance.observed.ended();
     if stopped && context.store.restart_ready(instance)? {
         record.state = State::Copying;
     }
@@ -349,7 +345,7 @@ fn copying(context: &mut Context<'_>, record: &mut Relocation, instance: &Instan
         if volume.to.is_none()
             && context.store.find_volume(volume.from)?.state == volume::State::Lost
         {
-            volume.to = Some(restore_lost(context.store, volume, node, instance)?.id);
+            volume.to = Some(restore_lost(context.store, volume, node, instance, context.wall)?.id);
             lost = true;
         }
     }
@@ -359,9 +355,11 @@ fn copying(context: &mut Context<'_>, record: &mut Relocation, instance: &Instan
         return Ok(());
     }
 
-    *record = context.store.copy_for_relocation(record)?;
+    *record = context.store.copy_for_relocation(record, context.wall)?;
     if context.store.relocation_copied(record)? {
-        *record = context.store.hand_over_relocation(record, &candidates)?;
+        *record = context
+            .store
+            .hand_over_relocation(record, &candidates, context.wall)?;
     } else if context.store.worker_lost(record.from)? && record.checkpoint.is_some() {
         return Err(Error::conflict(
             "its worker was lost before the sandbox was copied",
@@ -390,7 +388,7 @@ fn landing(context: &mut Context<'_>, record: &mut Relocation, instance: &Instan
         _ => return Ok(()),
     }
 
-    if let Some(landed) = context.store.land_relocation(record)? {
+    if let Some(landed) = context.store.land_relocation(record, context.wall)? {
         *record = landed;
     }
     Ok(())
@@ -403,6 +401,7 @@ fn restore_lost(
     volume: &mut VolumeMove,
     node: NodeId,
     source: &Instance,
+    now: UnixMillis,
 ) -> Result<Volume> {
     let backup = store.newest_backup(volume.from)?.ok_or_else(|| {
         Error::conflict(format!(
@@ -419,5 +418,5 @@ fn restore_lost(
         backup: backup.id.to_string(),
         node: Some(node),
     };
-    Ok(store.restore_volume(volume.from, &request, node, Some(source.id))?)
+    Ok(store.restore_volume(volume.from, &request, node, Some(source.id), now)?)
 }

@@ -21,13 +21,13 @@ use crate::{
 // time its bytes may take to reach the sequencer after they were kept.
 const UPLOAD_GRACE_MS: u64 = 15 * MINUTE_MS;
 
-const KEEP: &str = "
+const PUT_LEDGER_OBJECT: &str = "
     INSERT INTO ledger_objects (ledger, snapshot, bucket, object_key, etag, kept_at)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
     ON CONFLICT(ledger, snapshot, bucket, object_key) DO UPDATE SET
         etag = excluded.etag, kept_at = excluded.kept_at";
 
-const KEEPER: &str = "
+const OBJECT_KEEPER: &str = "
     SELECT l.name, o.snapshot FROM ledger_objects o
     JOIN ledgers l ON l.id = o.ledger
     WHERE o.bucket = ?1 AND o.object_key = ?2
@@ -41,18 +41,17 @@ const BUCKET_KEEPER: &str = "
     ORDER BY o.object_key
     LIMIT 1";
 
-// The rows of snapshots below the oldest one kept, and of snapshots no
-// report lists whose grace has passed.
-const KEPT: &str = "SELECT snapshot, kept_at FROM ledger_objects WHERE ledger = ?1";
+const LIST_KEPT_SNAPSHOTS: &str = "SELECT snapshot, kept_at FROM ledger_objects WHERE ledger = ?1";
 
-const DROP_SNAPSHOT: &str = "DELETE FROM ledger_objects WHERE ledger = ?1 AND snapshot = ?2";
+const DELETE_SNAPSHOT_OBJECTS: &str =
+    "DELETE FROM ledger_objects WHERE ledger = ?1 AND snapshot = ?2";
 
-const DROP_LEDGER: &str = "DELETE FROM ledger_objects WHERE ledger = ?1";
+const DELETE_LEDGER_OBJECTS: &str = "DELETE FROM ledger_objects WHERE ledger = ?1";
 
 // Refuses to overwrite or delete `key` of `bucket` while a snapshot keeps it.
 pub(crate) fn check_unkept(connection: &Connection, bucket: &Bucket, key: &str) -> Result<()> {
     let keeper: Option<(String, u64)> =
-        records::row(connection, KEEPER, params![bucket.id, key], |row| {
+        records::row(connection, OBJECT_KEEPER, params![bucket.id, key], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
     match keeper {
@@ -79,8 +78,9 @@ pub(crate) fn check_bucket_unkept(connection: &Connection, bucket: &Bucket) -> R
     }
 }
 
-// Drops the objects of the snapshots a ledger no longer keeps, by what its
-// sequencer reported at `now`.
+// Lets go of the objects of the snapshots a ledger no longer keeps, by what its
+// sequencer reported at `now`: those of snapshots below the oldest one kept, and
+// of snapshots that no report lists and whose grace has passed.
 pub(crate) fn sweep(
     connection: &Connection,
     ledger: LedgerId,
@@ -88,21 +88,26 @@ pub(crate) fn sweep(
     now: UnixMillis,
 ) -> Result<()> {
     let oldest = snapshots.first().map_or(0, |snapshot| snapshot.index);
-    let kept: Vec<(u64, u64)> = records::rows(connection, KEPT, [ledger], |row| {
-        Ok((row.get(0)?, row.get(1)?))
-    })?;
+    let kept: Vec<(u64, UnixMillis)> =
+        records::rows(connection, LIST_KEPT_SNAPSHOTS, [ledger], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
     for (snapshot, kept_at) in kept {
         let listed = snapshots.iter().any(|known| known.index == snapshot);
-        let overdue = now.as_ms().saturating_sub(kept_at) >= UPLOAD_GRACE_MS;
+        let overdue = kept_at.after(UPLOAD_GRACE_MS).reached_by(now);
         if snapshot < oldest || !listed && overdue {
-            records::execute(connection, DROP_SNAPSHOT, params![ledger, snapshot])?;
+            records::execute(
+                connection,
+                DELETE_SNAPSHOT_OBJECTS,
+                params![ledger, snapshot],
+            )?;
         }
     }
     Ok(())
 }
 
 pub(crate) fn forget(connection: &Connection, ledger: LedgerId) -> Result<()> {
-    records::execute(connection, DROP_LEDGER, [ledger])?;
+    records::execute(connection, DELETE_LEDGER_OBJECTS, [ledger])?;
     Ok(())
 }
 
@@ -121,7 +126,7 @@ pub(crate) fn keep(
             object.bucket.as_str(),
         )?;
         let digest = bucket::parse_etag(&object.etag)?;
-        let current = buckets::object(connection, found.id, &object.key)?
+        let current = buckets::get_object(connection, found.id, &object.key)?
             .ok_or_else(|| StoreError::missing(Resource::Object, object.key.clone()))?;
         if current.digest != digest {
             return Err(StoreError::conflict(format!(
@@ -135,15 +140,8 @@ pub(crate) fn keep(
 
         records::execute(
             connection,
-            KEEP,
-            params![
-                ledger.id,
-                index,
-                found.id,
-                object.key,
-                current.etag(),
-                now.as_ms()
-            ],
+            PUT_LEDGER_OBJECT,
+            params![ledger.id, index, found.id, object.key, current.etag(), now],
         )?;
     }
     Ok(())
@@ -163,7 +161,6 @@ impl ControllerStore {
         let tx = self.connection.write()?;
         let ledger: Ledger = named::find_named(&tx, self.scope, ledger)?;
         keep(&tx, &ledger, index, objects, now)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }

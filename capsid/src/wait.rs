@@ -1,23 +1,27 @@
 use std::time::Duration;
 
-use capsid_client::Client;
+use capsid_client::{Client, Query};
 use capsid_core::millis;
 use capsid_error::{Error, Result};
-use capsid_model::{api::route, event::Page};
+use capsid_model::{
+    api::route,
+    event::{MAX_LIMIT, Page},
+};
 use serde::de::DeserializeOwned;
 use tokio::time::{Instant, sleep};
 
-pub(crate) const INTERVAL: Duration = Duration::from_millis(100);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-const SETTLE: Duration = Duration::from_millis(50);
+const SETTLE_DELAY: Duration = Duration::from_millis(50);
 
 // A record that a probe reads can also change without an event, such as the
 // progress of a checkpoint, and is looked at again after this long.
-const EVENT_WAIT: Duration = Duration::from_secs(1);
+const EVENT_TIMEOUT: Duration = Duration::from_secs(1);
 
 // The position in the daemon's events after which a probe looked.
 struct Cursor<'a> {
     client: &'a Client,
+
     after: u64,
 }
 
@@ -33,15 +37,12 @@ impl<'a> Cursor<'a> {
     }
 
     async fn read(&mut self, wait: Duration) -> Result<()> {
-        let page: Page = self
-            .client
-            .get(&format!(
-                "{}?limit=1000&after={}&wait_ms={}",
-                route::EVENTS,
-                self.after,
-                millis(wait)
-            ))
-            .await?;
+        let path = Query::new(route::EVENTS)
+            .with("limit", MAX_LIMIT)
+            .with("after", self.after)
+            .with("wait_ms", millis(wait))
+            .into_path();
+        let page: Page = self.client.get(&path).await?;
         self.after = page.next;
         Ok(())
     }
@@ -77,9 +78,9 @@ pub(crate) async fn poll_changes<T>(
             return Ok(None);
         }
 
-        cursor.read(EVENT_WAIT.min(remaining)).await?;
+        cursor.read(EVENT_TIMEOUT.min(remaining)).await?;
         // Events come in groups, and one look covers them.
-        sleep(SETTLE.min(remaining)).await;
+        sleep(SETTLE_DELAY.min(remaining)).await;
     }
 }
 
@@ -102,7 +103,7 @@ pub(crate) async fn poll<T>(
             return Ok(None);
         }
 
-        sleep(INTERVAL.min(remaining)).await;
+        sleep(POLL_INTERVAL.min(remaining)).await;
     }
 }
 
@@ -120,7 +121,9 @@ pub(crate) async fn until<T>(
 // fetched from `path`.
 pub(crate) struct Observed<'a, T> {
     client: &'a Client,
+
     path: String,
+
     first: Option<T>,
 }
 

@@ -23,6 +23,7 @@ fn duplicate(outer: &ExprMethodCall) -> bool {
 pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {
         context: &'a Context<'a>,
+
         findings: Vec<Diagnostic>,
     }
 

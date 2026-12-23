@@ -7,6 +7,7 @@ use capsid_model::RuntimeMode;
 use crate::Uplink;
 
 const CAP_NET_ADMIN: u32 = 12;
+
 const CAP_SYS_ADMIN: u32 = 21;
 
 const TOOLS: [&str; 7] = [
@@ -33,7 +34,7 @@ pub(crate) enum Mode {
 
 impl Mode {
     pub(crate) fn of(uplink: &Uplink) -> Self {
-        if uplink.exists() {
+        if uplink.is_present() {
             Self::Egress
         } else {
             Self::Private

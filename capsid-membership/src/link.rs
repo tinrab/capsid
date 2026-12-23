@@ -3,6 +3,8 @@ use capsid_error::Result;
 use capsid_host::StateRoot;
 use capsid_identity::Membership;
 use capsid_model::cluster::Role;
+use hyper::upgrade::Upgraded;
+use hyper_util::rt::TokioIo;
 use serde::Serialize;
 
 use crate::load_membership;
@@ -12,7 +14,9 @@ use crate::load_membership;
 #[derive(Clone)]
 pub struct MemberLink {
     root: StateRoot,
+
     role: Role,
+
     link: Link,
 }
 
@@ -47,6 +51,24 @@ impl MemberLink {
                 &membership.cluster,
                 Some(membership.credentials()),
                 route,
+                body,
+            )
+            .await
+    }
+
+    pub async fn upgrade(
+        &self,
+        membership: &Membership,
+        route: Route,
+        protocol: &str,
+        body: &impl Serialize,
+    ) -> Result<TokioIo<Upgraded>> {
+        self.link
+            .upgrade(
+                &membership.cluster,
+                membership.credentials(),
+                route,
+                protocol,
                 body,
             )
             .await

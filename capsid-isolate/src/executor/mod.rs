@@ -5,6 +5,7 @@ mod durable_ops;
 mod failure;
 mod heap;
 mod isolate;
+mod kept;
 mod limits;
 mod modules;
 pub(crate) mod objects;
@@ -13,6 +14,7 @@ mod state;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
+    fs,
     hash::{DefaultHasher, Hash, Hasher},
     mem,
     path::PathBuf,
@@ -21,12 +23,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport, diagnostic, len_u64, sync::lock};
+use capsid_core::{ErrorReport, IgnoreNotFound as _, diagnostic, len_u64, sync::lock};
 use capsid_model::script::LoadedVersion;
 use capsid_protocol::{ContentDigest, DurableClassId};
 pub(crate) use failure::LoadError;
 pub(crate) use heap::{Heap, host_budget_mib};
 pub(crate) use limits::Breach;
+#[cfg(test)]
+pub(crate) use state::MAX_TIMERS;
 pub(crate) use state::{Invocation, LogLine};
 use tokio::{
     runtime,
@@ -45,18 +49,20 @@ use crate::{
         clients::Clients,
         isolate::{Input, ScriptIsolate},
         limits::Watchdog,
-        objects::{Object, Objects, Queued},
+        objects::{DATABASES, Object, Objects, Queued},
         state::{AlarmMark, Completion, Links, Signal, State, Wake},
     },
     guest::Api,
-    invocation::{Address, Answer, Call, Event, Leaving, ObjectEvent, ObjectName, Outcome, Record},
+    invocation::{
+        Address, Answer, Call, Encoded, Event, Leaving, ObjectEvent, ObjectName, Outcome, Record,
+    },
     meters::Meters,
     sockets::Sockets,
     storage::Committer,
 };
 
 // CPU time a version may use to evaluate its modules.
-const STARTUP_CPU: Duration = Duration::from_secs(1);
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(1);
 
 // Isolates one executor keeps; the least recently used idle one goes first.
 const MAX_ISOLATES: usize = 64;
@@ -161,6 +167,8 @@ impl Pool {
             V8::initialize_platform(platform);
             V8::initialize();
         });
+        // What an earlier process kept is no one's to count or remove later.
+        fs::remove_dir_all(durables.root.join(DATABASES)).ignore_not_found()?;
         let watchdog = Watchdog::start(executors)?;
         let heap = Arc::new(heap);
         let meters = Arc::new(Meters::new());
@@ -186,13 +194,31 @@ impl Pool {
         Ok(Self { senders, meters })
     }
 
-    pub(crate) fn submit(&self, job: Job) -> Result<()> {
+    // Runs `job` and waits for what it replies.
+    pub(crate) async fn ask<T>(&self, job: impl FnOnce(oneshot::Sender<T>) -> Job) -> Result<T> {
+        let (reply, answer) = oneshot::channel();
+        self.submit(job(reply))?;
+        answer.await.map_err(|error| stopped().with_source(error))
+    }
+
+    // Runs `event` with `version` and waits for how it ended.
+    pub(crate) async fn invoke(&self, version: Arc<LoadedVersion>, event: Event) -> Result<Answer> {
+        self.ask(|reply| Job::Invoke {
+            version,
+            event,
+            reply,
+        })
+        .await
+    }
+
+    fn submit(&self, job: Job) -> Result<()> {
         let mut hasher = DefaultHasher::new();
         job.version().script.hash(&mut hasher);
         let slot = to_usize(
             hasher.finish() % len_u64(self.senders.len()),
             "executor slot",
         )?;
+        // no-slop-allow: no-discarded-error -- it carries only the order that was not sent
         self.senders[slot]
             .send(Order::Run(Box::new(job)))
             .map_err(|_| stopped())
@@ -207,7 +233,7 @@ impl Pool {
     }
 }
 
-pub(crate) fn stopped() -> Error {
+fn stopped() -> Error {
     Error::internal("the script executor stopped")
 }
 
@@ -329,7 +355,7 @@ impl Executor {
             tokio::select! {
                 order = orders.recv() => match order {
                     Some(Order::Run(job)) => self.job(*job),
-                    Some(Order::Keep(owned)) => lock(&self.objects).keep(&owned),
+                    Some(Order::Keep(owned)) => lock(&self.objects).keep(owned),
                     None => break,
                 },
                 Some(wake) = woken.recv() => self.wake(wake),
@@ -352,10 +378,12 @@ impl Executor {
                 version,
                 event,
                 reply,
-            } => {
-                let (kind, meta, body) = event.encode();
-                self.run(&version, kind, &meta, body, reply, None);
-            }
+            } => match event.encode() {
+                Ok(event) => self.run(&version, event, reply, None),
+                Err(error) => {
+                    let _ = reply.send(Answer::Unavailable(unencoded(&error)));
+                }
+            },
             Job::Durable {
                 version,
                 address,
@@ -423,7 +451,7 @@ impl Executor {
                 let loaded = isolate::create(version, state).and_then(|raw| {
                     let turn =
                         self.watchdog
-                            .enter(self.slot, raw.thread_safe_handle(), STARTUP_CPU);
+                            .enter(self.slot, raw.thread_safe_handle(), STARTUP_TIMEOUT);
                     let loaded = ScriptIsolate::load(raw, version);
                     let (_, breach) = turn.finish();
                     match breach {
@@ -512,12 +540,11 @@ impl Executor {
     fn run(
         &mut self,
         version: &LoadedVersion,
-        kind: &'static str,
-        meta: &str,
-        body: Option<Body>,
+        event: Encoded,
         reply: oneshot::Sender<Answer>,
         object: Option<(ObjectName, Option<AlarmMark>)>,
     ) {
+        let Encoded { kind, meta, body } = event;
         let isolate = match self.prepare(version) {
             Ok(isolate) => isolate,
             Err(error) => {
@@ -549,7 +576,7 @@ impl Executor {
             return;
         };
         self.turn(&version.id, Some(id), |isolate| {
-            isolate.dispatch(Some(id), kind, meta, input);
+            isolate.dispatch(Some(id), kind, &meta, input);
         });
     }
 
@@ -598,10 +625,23 @@ impl Executor {
 
     // Tells invocation `id` that nobody waits for its answer any more.
     fn leave(&mut self, version: &ContentDigest, id: u32, leaving: Leaving) {
-        let (kind, meta) = leaving.encode();
-        self.turn(version, Some(id), |isolate| {
-            isolate.dispatch(Some(id), kind, &meta, Input::None);
-        });
+        self.tell(version, Some(id), leaving.encode());
+    }
+
+    // Runs an event that nothing answers, about invocation `id` when it is
+    // about one.
+    fn tell(
+        &mut self,
+        version: &ContentDigest,
+        id: Option<u32>,
+        event: serde_json::Result<Encoded>,
+    ) {
+        match event {
+            Ok(Encoded { kind, meta, .. }) => self.turn(version, id, |isolate| {
+                isolate.dispatch(id, kind, &meta, Input::None);
+            }),
+            Err(error) => diagnostic::warning!("capsid-isolate: {}", unencoded(&error)),
+        }
     }
 
     // Ends a turn of `version`'s isolate: commits or rolls back the
@@ -663,6 +703,10 @@ impl Executor {
 
         self.sweep_objects(now);
     }
+}
+
+fn unencoded(error: &serde_json::Error) -> String {
+    format!("the event could not be encoded: {}", error.report())
 }
 
 // Applies what a turn reported to the invocations waiting on it, and answers

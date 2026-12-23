@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::ErrorReport;
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_file::{Snapshot, send_failure, send_with_reply};
 use capsid_protocol::{
@@ -43,7 +43,7 @@ pub fn run<T: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<()> {
     let mut wire = SyncIoBridge::new(DeadlineIo {
         inner,
-        deadline: Box::pin(time::sleep(copy::DEADLINE)),
+        deadline: Box::pin(time::sleep(copy::TRANSFER_TIMEOUT)),
         cancel: Box::pin(cancel.cancelled_owned()),
     });
     let mut may_have_written = false;
@@ -55,17 +55,13 @@ pub fn run<T: AsyncRead + AsyncWrite + Unpin>(
         &mut may_have_written,
     );
     let closed = control.finish(transfer.as_ref().ok().map(|(receipt, _)| receipt));
-    let transfer = match (transfer, closed) {
-        (Ok(result), Ok(())) => Ok(result),
-        (Err(error), Err(cleanup)) => Err(Error::failure(
-            error.category(),
-            format!(
-                "{}; helper cleanup remains pending: {cleanup}",
-                error.report()
-            ),
-        )),
-        (Err(error), _) | (_, Err(error)) => Err(error),
-    };
+    if transfer.is_err()
+        && let Err(cleanup) = &closed
+    {
+        diagnostic::error!("the helper of a copy remains: {}", cleanup.report());
+    }
+
+    let transfer = transfer.and_then(|result| closed.map(|()| result));
     match transfer {
         Ok((receipt, snapshot)) => deliver(&mut wire, &receipt, snapshot),
         Err(error) => report_failure(wire, &request.action, &error, may_have_written),
@@ -102,7 +98,7 @@ fn transfer<T: AsyncRead + AsyncWrite + Unpin>(
         }
     };
     let channel = control.ready()?;
-    let mut guest = channel.open(ports::COPY, copy::DEADLINE)?;
+    let mut guest = channel.open(ports::COPY, copy::TRANSFER_TIMEOUT)?;
     write_frame(&mut guest, request)?;
     let first: Response = read_frame(&mut guest)?;
     match (&request.action, upload, first) {
@@ -130,7 +126,7 @@ fn transfer<T: AsyncRead + AsyncWrite + Unpin>(
         }
         (_, _, reply) => {
             completed(reply, may_have_written)?;
-            Err(Error::internal("invalid management copy response"))
+            Err(Error::unexpected_reply("the guest agent"))
         }
     }
 }
@@ -229,7 +225,7 @@ fn completed(reply: Response, may_have_written: &mut bool) -> Result<Receipt> {
             *may_have_written = true;
             Err(Error::internal(message))
         }
-        Response::Ready => Err(Error::internal("unexpected management copy ready response")),
+        Response::Ready => Err(Error::unexpected_reply("the guest agent")),
     }
 }
 
@@ -257,7 +253,9 @@ fn acknowledge(guest: &mut DeadlineStream, receipt: &Receipt) -> Result<()> {
 
 struct DeadlineIo<T> {
     inner: T,
+
     deadline: Pin<Box<Sleep>>,
+
     cancel: Pin<Box<WaitForCancellationFutureOwned>>,
 }
 

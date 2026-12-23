@@ -6,12 +6,13 @@ use std::{process::ExitCode, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use capsid_client::Client;
-use capsid_core::{ErrorReport as _, len_u64, uuid::Uuid};
+use capsid_core::{ErrorReport as _, len_u64, millis, uuid::Uuid};
 use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, DesiredState, Instance, InstanceId, Name, RequestId, Selector,
-    api::{FailureBody, FsOperation, FsReply, route},
+    api::{FailureBody, route},
     checkpoint::{Checkpoint, CreateRequest, ForkRequest},
+    files::{FsOperation, FsReply},
 };
 use capsid_protocol::fs::{Entry, MAX_DATA_BYTES};
 use clap::Parser;
@@ -34,6 +35,7 @@ use crate::{
     cli::parse,
     instance::{self, Change, create::RunArgs, files::Files},
     output::Output,
+    version::VERSION,
 };
 
 const INSTRUCTIONS: &str = "\
@@ -370,7 +372,7 @@ impl Tools {
 impl ServerHandler for Tools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("capsid", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new("capsid", VERSION))
             .with_instructions(INSTRUCTIONS)
     }
 }
@@ -471,12 +473,12 @@ impl Call {
 
     async fn exec(&self, input: input::Exec) -> Result<exec::Finished> {
         let timeout = input
-            .timeout_seconds
-            .map_or(exec::DEFAULT_TIMEOUT, Duration::from_secs);
+            .timeout_ms
+            .map_or(exec::DEFAULT_TIMEOUT, Duration::from_millis);
         if timeout.is_zero() || timeout > exec::MAX_TIMEOUT {
             return Err(Error::invalid(format!(
-                "timeout_seconds is from 1 to {}",
-                exec::MAX_TIMEOUT.as_secs()
+                "timeout_ms is from 1 to {}",
+                millis(exec::MAX_TIMEOUT)
             )));
         }
 
@@ -532,7 +534,8 @@ impl Call {
             name: None,
             keep_running: true,
         };
-        let record = checkpoint::capture(&self.client, &capture).await?;
+        let record =
+            checkpoint::capture(&self.client, &capture, checkpoint::CREATE_TIMEOUT).await?;
         let fork = ForkRequest {
             request_id: step(request_id, 2),
             names: names.clone(),
@@ -540,7 +543,13 @@ impl Call {
             network: None,
         };
         let forked = checkpoint::start_forks(&self.client, record.id, &fork, QUIET).await;
-        let removed = checkpoint::discard(&self.client, record.id, step(request_id, 3)).await;
+        let removed = checkpoint::discard(
+            &self.client,
+            record.id,
+            step(request_id, 3),
+            Some(checkpoint::REMOVE_TIMEOUT),
+        )
+        .await;
         forked?;
         removed?;
         Ok(Forks { names, request_id })
@@ -646,14 +655,15 @@ impl Call {
             name: input.name,
             keep_running: input.keep_running.unwrap_or(true),
         };
-        let record = checkpoint::capture(&self.client, &request).await?;
+        let record =
+            checkpoint::capture(&self.client, &request, checkpoint::CREATE_TIMEOUT).await?;
         let mut summary = summary(&record);
         summary["request_id"] = json!(request_id);
         Ok(summary)
     }
 
     async fn list_checkpoints(&self) -> Result<Vec<Value>> {
-        let records: Vec<Checkpoint> = self.client.get(route::CHECKPOINTS).await?;
+        let records: Vec<Checkpoint> = self.client.list(route::CHECKPOINTS).await?;
         Ok(records.iter().map(summary).collect())
     }
 
@@ -669,7 +679,13 @@ impl Call {
                 .await?;
         }
 
-        let restored = checkpoint::resume(&self.client, record.id, request_id).await?;
+        let restored = checkpoint::resume(
+            &self.client,
+            record.id,
+            request_id,
+            checkpoint::RESTORE_TIMEOUT,
+        )
+        .await?;
         Ok(json!({
             "id": restored.operation.instance,
             "attempt": restored.operation.attempt,
@@ -678,7 +694,13 @@ impl Call {
     }
 
     async fn discard(&self, input: input::Checkpoint) -> Result<Value> {
-        let record = checkpoint::discard(&self.client, &input.checkpoint, RequestId::new()).await?;
+        let record = checkpoint::discard(
+            &self.client,
+            &input.checkpoint,
+            RequestId::new(),
+            Some(checkpoint::REMOVE_TIMEOUT),
+        )
+        .await?;
         Ok(summary(&record))
     }
 

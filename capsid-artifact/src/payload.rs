@@ -2,21 +2,19 @@ use std::{
     collections::BTreeSet,
     fs::{self, File},
     io::Write as _,
-    result,
-    str::FromStr,
     time::SystemTime,
 };
 
-use capsid_core::{IgnoreNotFound as _, files, units::GIB};
+use capsid_core::{IgnoreNotFound as _, files, len_u64};
 use capsid_error::{Error, Result};
 use capsid_host::{Entries, STAGING_GRACE, StateRoot};
 use capsid_model::{
     Validate as _,
     function::{Content, KeptPart, MAX_INLINE_BYTES, Part, Payload, Stored},
 };
-use capsid_protocol::{ContentDigest, DigestError};
+use capsid_protocol::{ContentDigest, HexDigest};
 
-const MIN_FREE_BYTES: u64 = GIB;
+use crate::pieces::ensure_room;
 
 // Puts an input or result where its record can name it: in the record itself,
 // or in a file when it is larger.
@@ -114,12 +112,7 @@ fn write(root: &StateRoot, digest: &ContentDigest, data: &[u8]) -> Result<()> {
         touch(root, digest)?;
     } else {
         // The controller's own records are on this disk too.
-        if capsid_host::available_disk_bytes(&root.payloads())? < MIN_FREE_BYTES {
-            return Err(Error::quota_exceeded(
-                "the controller has no room for the values of calls",
-            ));
-        }
-
+        ensure_room(&root.payloads(), len_u64(data.len()))?;
         files::atomic_write(&path, |file| file.write_all(data))?;
     }
     Ok(())
@@ -128,24 +121,12 @@ fn write(root: &StateRoot, digest: &ContentDigest, data: &[u8]) -> Result<()> {
 // Removes the files that no call names. A new one gets a while, since it is
 // written before its record.
 pub fn sweep(root: &StateRoot, referenced: &BTreeSet<ContentDigest>) -> Result<()> {
-    if !root.payloads().is_dir() {
-        return Ok(());
-    }
-
-    for (Hex(digest), path) in capsid_host::named_entries::<Hex>(&root.payloads(), Entries::Skip)? {
+    let directory = root.payloads();
+    capsid_host::sweep_temporaries(&directory)?;
+    for (HexDigest(digest), path) in capsid_host::named_entries(&directory, Entries::Skip)? {
         if !referenced.contains(&digest) && capsid_host::older_than(&path, STAGING_GRACE)? {
             fs::remove_file(path).ignore_not_found()?;
         }
     }
     Ok(())
-}
-
-struct Hex(ContentDigest);
-
-impl FromStr for Hex {
-    type Err = DigestError;
-
-    fn from_str(name: &str) -> result::Result<Self, Self::Err> {
-        ContentDigest::from_hex(name).map(Self)
-    }
 }

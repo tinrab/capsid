@@ -6,16 +6,17 @@ pub mod children;
 pub mod durables;
 pub mod gateway;
 pub mod ledgers;
+pub mod objects;
 mod operation;
 mod reply;
 mod streams;
 
-pub use authority::{answer, decide_waiting, execute};
+pub use authority::{answer, execute};
 pub use operation::{
-    Broker, BucketOperation, CaOperation, ChildOperation, FunctionOperation, GuestCall,
-    GuestOperation, KindOperation, MAX_DECISION_WAIT, ScriptOperation,
+    BucketOperation, CaOperation, ChildOperation, DECISION_TIMEOUT, FunctionOperation, GuestCall,
+    GuestOperation, KindOperation, ScriptOperation,
 };
-pub use reply::{GuestReply, Reach};
+pub use reply::{Admitted, GuestReply, Reach};
 pub use streams::Streams;
 
 #[cfg(test)]

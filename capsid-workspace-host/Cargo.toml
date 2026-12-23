@@ -13,12 +13,12 @@ categories = ["filesystem"]
 include.workspace = true
 
 [dependencies]
-capsid-core.workspace = true
 capsid-attachment.workspace = true
 capsid-attempt.workspace = true
 capsid-client.workspace = true
 capsid-cluster-registry.workspace = true
 capsid-controller.workspace = true
+capsid-core.workspace = true
 capsid-error.workspace = true
 capsid-fault.workspace = true
 capsid-host.workspace = true
@@ -29,12 +29,11 @@ capsid-relay.workspace = true
 capsid-runtime.workspace = true
 capsid-store.workspace = true
 capsid-worker.workspace = true
-http-body-util.workspace = true
+futures-util.workspace = true
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 serde.workspace = true
-serde_json.workspace = true
 tokio = { workspace = true, features = [
     "rt-multi-thread",
     "macros",

@@ -9,7 +9,8 @@ use std::{
 };
 
 use capsid_core::{ErrorReport as _, diagnostic, sync};
-use capsid_database::{AuthorityEpoch, Result, StoreError, records, schema};
+use capsid_database::{Result, StoreError, records, schema};
+use capsid_model::AuthorityEpoch;
 use capsid_raft::{BasicNode, ChangeMembers, MemberId, replicated_tables};
 use rusqlite::{
     Connection as Sqlite, TransactionBehavior,
@@ -35,8 +36,11 @@ const INSERT_HISTORY: &str = "INSERT OR IGNORE INTO controller_history (id, epoc
 
 pub struct ReplicatedConnection {
     pub(crate) projection: Sqlite,
+
     pub(crate) replica: Arc<Replica>,
+
     database: Database,
+
     permit: Arc<AtomicBool>,
 }
 
@@ -48,12 +52,12 @@ pub(crate) fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>> {
 }
 
 impl ReplicatedConnection {
-    pub fn epoch(&self) -> &AuthorityEpoch {
-        &self.replica.epoch
+    pub fn epoch(&self) -> AuthorityEpoch {
+        self.replica.epoch
     }
 
     pub fn status(&self) -> ControllerStatus {
-        let metrics = self.replica.group.raft.metrics().borrow().clone();
+        let metrics = self.replica.group.metrics();
         let membership = metrics.membership_config.membership();
         ControllerStatus {
             member: metrics.id,
@@ -71,7 +75,7 @@ impl ReplicatedConnection {
     pub fn open_controller(authority: &Authority) -> Result<Self> {
         let mut connection = Self::open_named(authority, Database::Controller)?;
         if history(&connection.projection)?.is_none() && connection.leader() {
-            let epoch = connection.replica.epoch.clone();
+            let epoch = connection.replica.epoch;
             let tx = connection.write()?;
             records::execute(&tx, INSERT_HISTORY, [epoch])?;
             tx.commit()?;
@@ -84,7 +88,7 @@ impl ReplicatedConnection {
     }
 
     pub fn peer_addresses(&self) -> Vec<String> {
-        let metrics = self.replica.group.raft.metrics().borrow().clone();
+        let metrics = self.replica.group.metrics();
         let mut peers: Vec<_> = metrics
             .membership_config
             .membership()
@@ -98,13 +102,7 @@ impl ReplicatedConnection {
 
     // The address other controllers reach this one at.
     pub fn own_address(&self) -> Option<String> {
-        let metrics = self.replica.group.raft.metrics().borrow().clone();
-        metrics
-            .membership_config
-            .membership()
-            .nodes()
-            .find(|(id, _)| **id == self.replica.member)
-            .map(|(_, node)| node.addr.clone())
+        self.replica.group.address(self.replica.member)
     }
 
     pub fn leadership(&self) -> Leadership {
@@ -125,17 +123,7 @@ impl ReplicatedConnection {
     }
 
     pub fn set_address(&self, address: &str) -> Result<()> {
-        let current = self
-            .replica
-            .group
-            .raft
-            .metrics()
-            .borrow()
-            .membership_config
-            .membership()
-            .get_node(&self.replica.member)
-            .map(|node| node.addr.clone());
-        if current.as_deref() == Some(address) {
+        if self.own_address().as_deref() == Some(address) {
             return Ok(());
         }
         self.change(ChangeMembers::SetNodes(BTreeMap::from([(
@@ -152,7 +140,7 @@ impl ReplicatedConnection {
     }
 
     pub fn promote_caught_up(&self) -> Result<Vec<MemberId>> {
-        let metrics = self.replica.group.raft.metrics().borrow().clone();
+        let metrics = self.replica.group.metrics();
         let Some(replication) = &metrics.replication else {
             return Ok(Vec::new());
         };
@@ -177,17 +165,7 @@ impl ReplicatedConnection {
     }
 
     pub fn remove_member(&self, member: MemberId) -> Result<()> {
-        let voters: BTreeSet<MemberId> = self
-            .replica
-            .group
-            .raft
-            .metrics()
-            .borrow()
-            .membership_config
-            .membership()
-            .voter_ids()
-            .collect();
-        if voters.contains(&member) {
+        if self.replica.group.voters().contains(&member) {
             self.change(ChangeMembers::RemoveVoters(BTreeSet::from([member])))?;
         }
         self.change(ChangeMembers::RemoveNodes(BTreeSet::from([member])))
@@ -282,6 +260,7 @@ impl ReplicatedConnection {
 
 struct MutationPermit {
     flag: Arc<AtomicBool>,
+
     previous: bool,
 }
 
@@ -310,12 +289,19 @@ impl Deref for ReplicatedConnection {
 
 pub struct Transaction<'a> {
     transaction: rusqlite::Transaction<'a>,
+
     session: Session<'a>,
+
     replica: &'a Replica,
+
     database: Database,
+
     projection: &'a Sqlite,
+
     secrets: Cell<bool>,
+
     _permit: MutationPermit,
+
     // Held until the changeset is applied, so no writer starts from older state.
     _writer: MutexGuard<'a, ()>,
 }

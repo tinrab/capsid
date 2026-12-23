@@ -2,14 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_core::{
     is_default, named_enum, one, range, string_newtype,
-    units::{DAY_MS, MINUTE_MS, SECOND_MS},
+    units::{DAY_MS, KIB, MIB, MINUTE_MS, SECOND_MS, bytes_usize},
 };
 use capsid_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, CallId, FunctionId, InstanceId, InstanceSpec, Launch, Name, ProjectId, RequestId,
-    RunSpec, Standby, Validate,
+    RunSpec, Validate,
     access::Principal,
     dataset,
     error::{Error, Result},
@@ -19,7 +19,7 @@ use crate::{
     time::UnixMillis,
 };
 
-pub const MAX_FUNCTIONS: u64 = 1024;
+pub(crate) const MAX_FUNCTIONS: u64 = 1024;
 
 pub const MAX_SANDBOXES: u16 = 256;
 
@@ -33,7 +33,7 @@ pub const MAX_UNFINISHED_CALLS: u64 = 100_000;
 pub const MAX_BATCH: usize = 256;
 
 // Larger inputs and results are files beside the store.
-pub const MAX_INLINE_BYTES: usize = 4096;
+pub const MAX_INLINE_BYTES: usize = bytes_usize(4 * KIB);
 
 pub const MAX_PAYLOAD_BYTES: usize = MAX_RESULT_BYTES;
 
@@ -47,11 +47,11 @@ pub const MAX_WAIT_MS: u64 = 30 * SECOND_MS;
 
 pub const MAX_RETRIES: u16 = 10;
 
-pub const MAX_CALLS_PER_SANDBOX: u16 = 64;
+const MAX_CALLS_PER_SANDBOX: u16 = 64;
 
-pub const MIN_TIMEOUT_MS: u64 = 100;
+pub(crate) const MIN_TIMEOUT_MS: u64 = 100;
 
-pub const MAX_TIMEOUT_MS: u64 = DAY_MS;
+pub(crate) const MAX_TIMEOUT_MS: u64 = DAY_MS;
 
 pub const DEFAULT_KEEP_MS: u64 = DAY_MS;
 
@@ -60,13 +60,13 @@ const MAX_KEEP_MS: u64 = 7 * DAY_MS;
 // How long an expired call still says so.
 pub const EXPIRED_RETENTION_MS: u64 = 7 * DAY_MS;
 
-pub const MIN_SETUP_TIMEOUT_MS: u64 = SECOND_MS;
+pub(crate) const MIN_SETUP_TIMEOUT_MS: u64 = SECOND_MS;
 
-pub const MAX_SETUP_TIMEOUT_MS: u64 = 60 * MINUTE_MS;
+pub(crate) const MAX_SETUP_TIMEOUT_MS: u64 = 60 * MINUTE_MS;
 
-pub const MIN_IDLE_MS: u64 = SECOND_MS;
+pub(crate) const MIN_IDLE_MS: u64 = SECOND_MS;
 
-pub const MAX_IDLE_MS: u64 = DAY_MS;
+pub(crate) const MAX_IDLE_MS: u64 = DAY_MS;
 
 const MIN_AGE_MS: u64 = MINUTE_MS;
 
@@ -77,15 +77,15 @@ pub const KEPT_REVISIONS: u32 = 10;
 
 const MAX_PARAMETERS: usize = 16;
 
-const MAX_PARAMETER_BYTES: usize = 1024;
+const MAX_PARAMETER_BYTES: usize = bytes_usize(KIB);
 
 const MAX_PARAMETER_SETS: u16 = 256;
 
 // The part of a traceback that says why a setup failed.
-pub const MAX_SETUP_ERROR_BYTES: usize = 8 * 1024;
+pub const MAX_SETUP_ERROR_BYTES: usize = bytes_usize(8 * KIB);
 
 // How much of a stream a worker holds for a reader that is behind.
-pub const MAX_STREAM_BYTES: usize = 1024 * 1024;
+pub const MAX_STREAM_BYTES: usize = bytes_usize(MIB);
 
 // What a sandbox that has parameters finds in its environment, as JSON.
 pub const PARAMETERS_VARIABLE: &str = "CAPSID_PARAMETERS";
@@ -168,6 +168,7 @@ impl Validate for Parameters {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "FunctionSpec"))]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
     pub name: Name,
@@ -258,39 +259,35 @@ impl Schedule {
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
         range::check(
-            "function timeout_ms",
+            "timeout_ms",
             self.timeout_ms,
             MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS,
         )?;
-        range::check("function retries", self.retries, 0..=MAX_RETRIES)?;
+        range::check("retries", self.retries, 0..=MAX_RETRIES)?;
         range::check(
-            "function calls_per_sandbox",
+            "calls_per_sandbox",
             self.calls_per_sandbox,
             1..=MAX_CALLS_PER_SANDBOX,
         )?;
+        range::check("max_sandboxes", self.max_sandboxes, 1..=MAX_SANDBOXES)?;
+        range::check("warm", self.warm, 0..=self.max_sandboxes)?;
         range::check(
-            "function max_sandboxes",
-            self.max_sandboxes,
-            1..=MAX_SANDBOXES,
-        )?;
-        range::check("function warm", self.warm, 0..=self.max_sandboxes)?;
-        range::check(
-            "function setup_timeout_ms",
+            "setup_timeout_ms",
             self.setup_timeout_ms,
             MIN_SETUP_TIMEOUT_MS..=MAX_SETUP_TIMEOUT_MS,
         )?;
-        range::check("function idle_ms", self.idle_ms, MIN_IDLE_MS..=MAX_IDLE_MS)?;
+        range::check("idle_ms", self.idle_ms, MIN_IDLE_MS..=MAX_IDLE_MS)?;
         range::check(
-            "function max_parameter_sets",
+            "max_parameter_sets",
             self.max_parameter_sets,
             1..=MAX_PARAMETER_SETS,
         )?;
         if let Some(age) = self.max_age_ms {
-            range::check("function max_age_ms", age, MIN_AGE_MS..=MAX_AGE_MS)?;
+            range::check("max_age_ms", age, MIN_AGE_MS..=MAX_AGE_MS)?;
         }
 
         if let Some(target) = self.target_calls {
-            range::check("function target_calls", target, 1..=self.calls_per_sandbox)?;
+            range::check("target_calls", target, 1..=self.calls_per_sandbox)?;
         }
 
         if self.calls_per_sandbox > 1 && !self.reuse {
@@ -321,9 +318,9 @@ impl Validate for Spec {
         if let Some(schedule) = &self.schedule {
             schedule.slots()?;
             if schedule.input.data.len() > MAX_INLINE_BYTES || !schedule.input.parts.is_empty() {
-                return Err(Error::invalid(
-                    "the input of a schedule holds at most 4 KiB",
-                ));
+                return Err(Error::invalid(format!(
+                    "the input of a schedule holds at most {MAX_INLINE_BYTES} bytes, without parts"
+                )));
             }
         }
         self.run().validate()
@@ -337,14 +334,7 @@ impl Spec {
     }
 
     pub fn run(&self) -> RunSpec {
-        RunSpec {
-            name: self.name.clone(),
-            auto_remove: false,
-            sleep_after_ms: None,
-            standby: Standby::None,
-            standby_every_ms: None,
-            launch: self.launch.clone(),
-        }
+        RunSpec::new(self.name.clone(), self.launch.clone())
     }
 }
 
@@ -383,9 +373,9 @@ pub struct Payload {
 impl Validate for Payload {
     fn validate(&self) -> Result<()> {
         if self.data.len() > MAX_PAYLOAD_BYTES {
-            return Err(Error::invalid(
-                "the input or result of a call holds at most 1 MiB; send a larger one in parts",
-            ));
+            return Err(Error::invalid(format!(
+                "the input or result of a call holds at most {MAX_PAYLOAD_BYTES} bytes; send a larger one in parts"
+            )));
         }
 
         if (!self.parts.is_empty() && !self.data.is_empty()) || self.parts.len() > MAX_PARTS {
@@ -408,9 +398,11 @@ pub struct Part {
 
 impl Validate for Part {
     fn validate(&self) -> Result<()> {
-        if self.data.is_empty() || self.data.len() > MAX_PAYLOAD_BYTES {
-            return Err(Error::invalid("a part of a value has 1 byte to 1 MiB"));
-        }
+        range::check(
+            "the size of a value's part in bytes",
+            self.data.len(),
+            1..=MAX_PAYLOAD_BYTES,
+        )?;
         Ok(())
     }
 }
@@ -444,6 +436,7 @@ pub struct Stored {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "FunctionContent"))]
 #[serde(rename_all = "snake_case")]
 pub enum Content {
     Inline(
@@ -471,7 +464,7 @@ pub struct DeployRequest {
 impl Validate for DeployRequest {
     fn validate(&self) -> Result<()> {
         if let Some(lease) = self.lease_ms {
-            range::check("function lease_ms", lease, MIN_LEASE_MS..=MAX_LEASE_MS)?;
+            range::check("lease_ms", lease, MIN_LEASE_MS..=MAX_LEASE_MS)?;
         }
         self.spec.validate()
     }
@@ -480,6 +473,7 @@ impl Validate for DeployRequest {
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "FunctionState"))]
     pub enum State {
         Active = "active",
         Removing = "removing",
@@ -543,6 +537,15 @@ pub struct Function {
     pub blocked: Option<String>,
 }
 
+impl Function {
+    // Lets sandboxes start again at once after some that failed to.
+    pub fn clear_failures(&mut self) {
+        self.failures = 0;
+        self.retry_at = None;
+        self.blocked = None;
+    }
+}
+
 // In a sandbox that runs several calls at the same time, the SDK's runner starts
 // each line of output with a mark. Returns the call, and the line without it.
 pub fn marked(line: &[u8]) -> Option<(CallId, &[u8])> {
@@ -601,6 +604,8 @@ pub struct ScaleRequest {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RollbackRequest {
+    pub request_id: RequestId,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u32>,
 }
@@ -668,7 +673,7 @@ pub struct Runner {
     // Counts from the time that its program started, so copying an image or a
     // dataset doesn't use it up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_deadline: Option<UnixMillis>,
+    pub start_deadline_at: Option<UnixMillis>,
 }
 
 impl Runner {
@@ -694,7 +699,7 @@ pub struct Place {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", schemars(rename = "{P}Outcome"))]
 pub enum Outcome<P = Stored> {
     Returned { value: P },
@@ -709,14 +714,25 @@ pub enum Outcome<P = Stored> {
     Cancelled,
 }
 
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum OutcomeKind {
+        Returned = "returned",
+        Raised = "raised",
+        TimedOut = "timed_out",
+        Failed = "failed",
+        Cancelled = "cancelled",
+    }
+}
+
 impl<P> Outcome<P> {
-    pub fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> OutcomeKind {
         match self {
-            Self::Returned { .. } => "returned",
-            Self::Raised { .. } => "raised",
-            Self::TimedOut { .. } => "timed out",
-            Self::Failed { .. } => "failed",
-            Self::Cancelled => "cancelled",
+            Self::Returned { .. } => OutcomeKind::Returned,
+            Self::Raised { .. } => OutcomeKind::Raised,
+            Self::TimedOut { .. } => OutcomeKind::TimedOut,
+            Self::Failed { .. } => OutcomeKind::Failed,
+            Self::Cancelled => OutcomeKind::Cancelled,
         }
     }
 
@@ -741,7 +757,7 @@ impl<P> Outcome<P> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CallState {
     Queued {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -902,9 +918,9 @@ impl Validate for SubmitRequest {
 
         let bytes: usize = self.calls.iter().map(|call| call.input.data.len()).sum();
         if bytes > MAX_BATCH_BYTES {
-            return Err(Error::invalid(
-                "the calls of one request hold at most 1.25 MiB of input; send them in several",
-            ));
+            return Err(Error::invalid(format!(
+                "the calls of one request hold at most {MAX_BATCH_BYTES} bytes of input; send them in several"
+            )));
         }
         Ok(())
     }
@@ -941,7 +957,9 @@ pub struct AnswersRequest {
 impl Validate for AnswersRequest {
     fn validate(&self) -> Result<()> {
         if self.calls.len().max(self.received.len()) > MAX_BATCH {
-            return Err(batch_size());
+            return Err(Error::invalid(format!(
+                "a request names at most {MAX_BATCH} calls"
+            )));
         }
 
         range::check("wait_ms", self.wait_ms, 0..=MAX_WAIT_MS)?;
@@ -976,14 +994,8 @@ impl Validate for CancelRequest {
 }
 
 fn check_batch(calls: usize) -> Result<()> {
-    if calls == 0 || calls > MAX_BATCH {
-        return Err(batch_size());
-    }
+    range::check("the number of calls in a request", calls, 1..=MAX_BATCH)?;
     Ok(())
-}
-
-fn batch_size() -> Error {
-    Error::invalid(format!("a request names 1 to {MAX_BATCH} calls"))
 }
 
 // What a runner gets when it asks for a call.
@@ -1079,7 +1091,9 @@ pub struct StreamPart {
 impl Validate for StreamPart {
     fn validate(&self) -> Result<()> {
         if self.data.len() > MAX_STREAM_BYTES {
-            return Err(Error::invalid("a part of a stream has at most 1 MiB"));
+            return Err(Error::invalid(format!(
+                "a part of a stream has at most {MAX_STREAM_BYTES} bytes"
+            )));
         }
         Ok(())
     }
@@ -1198,6 +1212,7 @@ pub struct RunnerInspection {
 // Why a call is out of its sandbox until a time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "FunctionWaiting"))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Waiting {
     Sleep { name: StepName, until: UnixMillis },
@@ -1222,7 +1237,6 @@ string_newtype! {
     error = Error;
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(StepName);
 
 impl StepName {
@@ -1251,7 +1265,6 @@ named_enum! {
     }
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(StepKind);
 
 // What a call recorded under a name.
@@ -1273,9 +1286,9 @@ pub enum Recorded<P = Stored> {
 // A step's result, or a message: one value of at most `MAX_STEP_BYTES`.
 pub fn check_step_value(value: &Payload) -> Result<()> {
     if !value.parts.is_empty() || value.data.len() > MAX_STEP_BYTES {
-        return Err(Error::invalid(
-            "a step's result and a message hold at most 1 MiB, without parts",
-        ));
+        return Err(Error::invalid(format!(
+            "a step's result and a message hold at most {MAX_STEP_BYTES} bytes, without parts"
+        )));
     }
     Ok(())
 }
@@ -1289,7 +1302,7 @@ pub struct SleepRequest {
 
 impl Validate for SleepRequest {
     fn validate(&self) -> Result<()> {
-        range::check("sleep ms", self.ms, 0..=MAX_SLEEP_MS)?;
+        range::check("ms", self.ms, 0..=MAX_SLEEP_MS)?;
         Ok(())
     }
 }
@@ -1313,7 +1326,7 @@ pub struct ReceiveRequest {
 
 impl Validate for ReceiveRequest {
     fn validate(&self) -> Result<()> {
-        range::check("receive timeout_ms", self.timeout_ms, 0..=MAX_SLEEP_MS)?;
+        range::check("timeout_ms", self.timeout_ms, 0..=MAX_SLEEP_MS)?;
         Ok(())
     }
 }

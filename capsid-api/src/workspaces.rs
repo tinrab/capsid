@@ -37,7 +37,7 @@ async fn attach(
     state.reply(control::Attach { target, request }).await
 }
 
-async fn attachment(
+async fn inspect_attachment(
     state: ApiState,
     Path(id): Path<WorkspaceAttachmentId>,
 ) -> Result<Json<Attachment>> {
@@ -57,12 +57,7 @@ async fn remove(
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Workspace>> {
-    state
-        .reply(control::Remove {
-            target,
-            request_id: request.request_id,
-        })
-        .await
+    state.reply(control::Remove { target, request }).await
 }
 
 pub(crate) fn routes() -> Routes {
@@ -90,7 +85,7 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::WORKSPACE_ATTACHMENT,
             collection(ObjectKind::Workspace),
-            get(attachment),
+            get(inspect_attachment),
         )
         .route(
             route::WORKSPACE_DETACH,

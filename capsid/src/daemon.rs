@@ -30,10 +30,17 @@ use crate::{cli::parse, exit, mcp::remote};
 
 #[derive(Args)]
 pub(crate) struct RuntimeArgs {
-    #[arg(long, env = "CAPSID_GUEST_ASSETS")]
+    #[arg(
+        long,
+        env = "CAPSID_GUEST_ASSETS",
+        help = "The guest asset bundle whose kernel and agent guests start with"
+    )]
     guest_assets: Option<PathBuf>,
 
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "The Docker socket to run containers through; the docker runtime is off without it"
+    )]
     docker_socket: Option<PathBuf>,
 
     #[arg(
@@ -49,10 +56,10 @@ pub(crate) struct RuntimeArgs {
     )]
     allow_host_runtime: bool,
 
-    #[arg(long, default_value_t = DEFAULT_DNS_UPSTREAM)]
+    #[arg(long, default_value_t = DEFAULT_DNS_UPSTREAM, help = "The DNS server that guests' names are resolved at")]
     dns_upstream: Ipv4Addr,
 
-    #[arg(long)]
+    #[arg(long, help = "An address that no guest reaches; repeat for several")]
     egress_deny: Vec<Ipv4Addr>,
 
     #[arg(
@@ -162,7 +169,7 @@ impl From<RuntimeArgs> for RuntimeOptions {
 
 #[derive(Args)]
 struct LabelArgs {
-    #[arg(long = "label", value_parser = parse::label)]
+    #[arg(long = "label", value_parser = parse::label, value_name = "KEY=VALUE", help = "A label that placement rules can name; repeat for several")]
     labels: Vec<(String, String)>,
 
     #[arg(
@@ -189,7 +196,7 @@ struct LabelArgs {
         long,
         requires = "edge",
         conflicts_with = "edge_behind_tls",
-        help = "Serve certificates the leader gets from the cluster's ACME CA for the hosts of routes, and answer the CA's TLS-ALPN-01 challenges; `capsid certificate acme set` configures the CA"
+        help = "Serve certificates the leader gets from the cluster's ACME CA for the hosts of routes, and answer the CA's TLS-ALPN-01 challenges; `capsid certificate acme put` configures the CA"
     )]
     edge_acme: bool,
 
@@ -237,19 +244,33 @@ impl LabelArgs {
 
 #[derive(Args)]
 pub(crate) struct DaemonArgs {
-    #[arg(long, default_value = "/var/lib/capsid")]
+    #[arg(
+        long,
+        default_value = "/var/lib/capsid",
+        help = "Where the daemon keeps its state"
+    )]
     state_dir: StateRoot,
 
-    #[arg(long)]
+    #[arg(long, help = "The file with the key that opens the keyring")]
     seal_file: Option<PathBuf>,
 
-    #[arg(long, default_value = "2")]
+    #[arg(
+        long,
+        default_value = "2",
+        help = "How many images are prepared at once"
+    )]
     builder_concurrency: BuilderConcurrency,
 
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "A registry on this host to reach over plain HTTP, as HOST:PORT; repeat for several"
+    )]
     registry_http_loopback: Vec<String>,
 
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "A CA certificate in PEM to trust at registries; repeat for several"
+    )]
     registry_ca: Vec<PathBuf>,
 
     #[arg(
@@ -280,19 +301,26 @@ pub(crate) struct DaemonArgs {
 
 #[derive(Args)]
 pub(crate) struct WorkerArgs {
-    #[arg(long)]
+    #[arg(long, help = "Where the daemon keeps its state")]
     state_dir: StateRoot,
 
     #[command(flatten)]
     labels: LabelArgs,
 
-    #[arg(long, conflicts_with = "libp2p_ingress")]
+    #[arg(
+        long,
+        conflicts_with = "libp2p_ingress",
+        help = "The private address and port where other hosts reach this worker's instances"
+    )]
     ingress_endpoint: Option<Endpoint>,
 
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Let other hosts reach this worker's instances through libp2p"
+    )]
     libp2p_ingress: bool,
 
-    #[arg(long, conflicts_with_all = ["ingress_endpoint", "libp2p_ingress"])]
+    #[arg(long, conflicts_with_all = ["ingress_endpoint", "libp2p_ingress"], help = "Let no other host reach this worker's instances")]
     control_only: bool,
 
     #[command(flatten)]

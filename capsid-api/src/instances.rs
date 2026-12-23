@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use axum::{
-    Json, body,
+    Json,
     extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request},
     handler::Handler as _,
     http::HeaderMap,
@@ -14,16 +14,21 @@ use capsid_attachment::{
     selection::{Purpose, Selection},
 };
 use capsid_controller::reject_internal;
-use capsid_core::len_u64;
+use capsid_core::{
+    len_u64,
+    units::{MIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
+use capsid_host::net::read_body;
 use capsid_model::{
     Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId,
     access::ObjectKind,
     admission::Operation as AdmissionOperation,
     api::{
         CopyRequest, CreateRequest, Creation, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest,
-        FILES_PROTOCOL, FsOperation, FsReply, FsRequest, InstanceRequest, RunRequest, route,
+        FILES_PROTOCOL, InstanceRequest, RunRequest, route,
     },
+    files::{FsOperation, FsReply, FsRequest},
     logs::LogStream,
     placement::Pending,
     run::{MAX_RESULT_BYTES, RunIntent, RunResponse},
@@ -54,13 +59,13 @@ const START_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 const COPY_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 // A write's data, base64 in JSON, and the rest of the request.
-const MAX_FS_BODY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_FS_BODY_BYTES: usize = bytes_usize(2 * MIB);
 
 // A status request with `wait_ms` asks the guest again at this interval until
 // the command exits, so a waiting client sends one request instead of many.
 const STATUS_INTERVAL: Duration = Duration::from_millis(20);
 
-const MAX_STATUS_WAIT: Duration = Duration::from_secs(10);
+const MAX_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 
 async fn create(state: ApiState, Json(mut request): Json<CreateRequest>) -> Result<Json<Creation>> {
     let name = request.spec.name.to_string();
@@ -105,7 +110,10 @@ async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Ins
     state.reply(control::Get { target }).await
 }
 
-async fn operation(state: ApiState, Path(id): Path<OperationId>) -> Result<Json<Operation>> {
+async fn inspect_operation(
+    state: ApiState,
+    Path(id): Path<OperationId>,
+) -> Result<Json<Operation>> {
     state.reply(control::GetOperation { id }).await
 }
 
@@ -163,11 +171,11 @@ async fn wake(state: ApiState, Path(target): Path<String>) -> Result<Json<Instan
     state.awake(&target).await.map(Json)
 }
 
-async fn attempts(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Attempt>>> {
-    state.reply(control::Attempts { target }).await
+async fn list_attempts(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Attempt>>> {
+    state.reply(control::ListAttempts { target }).await
 }
 
-async fn attempt(
+async fn inspect_attempt(
     state: ApiState,
     Path((target, attempt)): Path<(String, AttemptId)>,
 ) -> Result<Json<Attempt>> {
@@ -244,6 +252,7 @@ async fn exec_session(
 #[serde(deny_unknown_fields)]
 pub(crate) struct SessionQuery {
     attempt: Option<AttemptId>,
+
     #[serde(default)]
     offset: u64,
 }
@@ -256,7 +265,7 @@ async fn session_attach(
     mut request: Request,
 ) -> Result<Response> {
     let client = Client::accept(&mut request, &peer, EXEC_PROTOCOL, "streaming exec")?;
-    let permit = state.session(&state.sessions, "streaming attachment")?;
+    let permit = state.session(&state.session_permits, "streaming attachment")?;
     let selection = state
         .attachment_target(target, query.attempt, Purpose::Command)
         .await?;
@@ -271,13 +280,12 @@ async fn copy_files(
 ) -> Result<Response> {
     let client = Client::accept(&mut request, &peer, FILES_PROTOCOL, "file copy")?;
     let permit = state.session(&state.copies, "file copy")?;
-    let bytes = time::timeout(
+    let bytes = capsid_host::with_deadline(
         COPY_REQUEST_TIMEOUT,
-        body::to_bytes(request.into_body(), MAX_FRAME_BYTES),
+        "copy request body",
+        read_body(request.into_body(), MAX_FRAME_BYTES, "a copy request"),
     )
-    .await
-    .map_err(|_| Error::timed_out("copy request body timed out"))?
-    .map_err(|error| Error::invalid("invalid copy request body").with_source(error))?;
+    .await??;
     let request: CopyRequest = serde_json::from_slice(&bytes)
         .map_err(|error| Error::invalid("invalid copy request").with_source(error))?;
     request
@@ -347,7 +355,7 @@ impl ApiState {
                 },
             )
             .await?;
-        capsid_host::with_deadline(fs::DEADLINE, "file operation", async {
+        capsid_host::with_deadline(fs::OPERATION_TIMEOUT, "file operation", async {
             channel.write_all(&sent).await?;
             channel.flush().await?;
             let reply: fs::Reply = channel.read_frame().await?;
@@ -379,6 +387,7 @@ fn reply_of(reply: fs::Reply) -> Result<FsReply> {
 #[serde(deny_unknown_fields)]
 pub(crate) struct StatusQuery {
     attempt: Option<AttemptId>,
+
     #[serde(default)]
     wait_ms: u64,
 }
@@ -405,7 +414,7 @@ pub(crate) async fn exec_outcome(
     let action = GuestAction::ExecStatus {
         exec_id: id.to_string(),
     };
-    let deadline = time::Instant::now() + Duration::from_millis(wait_ms).min(MAX_STATUS_WAIT);
+    let deadline = time::Instant::now() + Duration::from_millis(wait_ms).min(MAX_STATUS_TIMEOUT);
     let target = match state
         .attachment_target(target, attempt, Purpose::Status)
         .await?
@@ -442,12 +451,16 @@ pub(crate) async fn exec_outcome(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct LogQuery {
     #[serde(default)]
     offset: u64,
+
     #[serde(default)]
     serial: bool,
+
     attempt: Option<AttemptId>,
+
     #[serde(default)]
     wait_ms: u64,
 }
@@ -486,6 +499,7 @@ async fn logs(
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ResultQuery {
     attempt: Option<AttemptId>,
 }
@@ -593,12 +607,12 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::INSTANCE_ATTEMPTS,
             record(ObjectKind::Instance),
-            get(attempts),
+            get(list_attempts),
         )
         .route(
             route::INSTANCE_ATTEMPT,
             record(ObjectKind::Instance),
-            get(attempt),
+            get(inspect_attempt),
         )
         .route(
             route::INSTANCE_REMOVE,
@@ -653,6 +667,6 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::OPERATION,
             collection(ObjectKind::Project),
-            get(operation),
+            get(inspect_operation),
         )
 }

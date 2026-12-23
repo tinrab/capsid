@@ -52,13 +52,14 @@ pub(crate) fn install(state: &StateRoot, driver: &str) -> Result<()> {
         return Ok(());
     }
 
+    let library = format!("libcuda.so.{driver}");
     let source = PLACES
         .iter()
         .map(Path::new)
-        .find(|place| place.join(format!("libcuda.so.{driver}")).exists())
+        .find(|place| place.join(&library).is_file())
         .ok_or_else(|| {
             Error::unsupported(format!(
-                "libcuda.so.{driver} is in none of the directories where distributions put it"
+                "{library} is in none of the directories where distributions put it"
             ))
         })?;
     let staging = directory.with_added_extension("tmp");

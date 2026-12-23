@@ -14,12 +14,10 @@ mod process;
 pub mod testing;
 
 pub use artifact::{Artifact, ArtifactError};
-pub use channel::{Channel, DeadlineStream, attached, label};
+pub(crate) use channel::reset_channel;
+pub use channel::{Channel, DeadlineStream, attached, check_channel, label};
 pub use drivers::{DockerDriver, Drivers, GuestAssets};
 pub use error::{Error, Result};
-pub use firecracker::Firecracker;
-pub use gvisor::Gvisor;
-pub use host::Host;
 pub(crate) use launch::boot_config;
 pub use launch::{
     BootFiles, DiskSource, LaunchSpec, Purpose, RuntimeConfig, directory, guest_network,

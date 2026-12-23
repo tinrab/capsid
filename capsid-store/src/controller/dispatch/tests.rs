@@ -8,6 +8,7 @@ use capsid_model::{
     AttemptId, DesiredState, OperationKind, RequestId,
     execution::{ACTIVE_CAPACITY, Completion},
     logs::{LogStream, RetainedLog},
+    time::{BootId, UnixMillis},
     worker::WorkerRecord,
 };
 
@@ -69,7 +70,12 @@ fn test_accepted_execution_requires_current_assignment_acknowledgement_and_runni
                 .is_err()
         );
     }
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert!(
         store
             .accepted_execution_instance(node, instance.id, instance.attempt, command.sequence)
@@ -156,7 +162,7 @@ fn observation(
     let ownership = Some(WorkerRecord {
         instance: instance.id,
         attempt: instance.attempt,
-        host_boot_id: "boot".into(),
+        host_boot_id: BootId::new(),
         supervisor: None,
         observed: state,
         cleanup,
@@ -191,7 +197,12 @@ fn test_command_retries_and_controller_recovery_preserve_the_original_pending_pa
     let first = store.worker_command(node, None)?.ok_or("no command")?;
     assert_eq!(first.instance.id, created.instance.id);
     let bytes = serde_json::to_vec(&first)?;
-    store.request_operation(created.instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        created.instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     assert_eq!(
         serde_json::to_vec(&store.worker_command(node, None)?.ok_or("lost pending")?)?,
         bytes
@@ -236,24 +247,32 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
         },
         CleanupState::Pending,
     )?;
-    assert!(store.worker_observation(node, &running).is_err());
+    assert!(
+        store
+            .worker_observation(node, &running, UnixMillis::from_ms(1))
+            .is_err()
+    );
     store.worker_command(node, Some(&command.receipt()?))?;
-    store.worker_observation(node, &running)?;
+    store.worker_observation(node, &running, UnixMillis::from_ms(1))?;
     assert!(matches!(
         store.find_instance("remote")?.observed,
         ObservedState::Running { .. }
     ));
     let mut conflict = running.clone();
     conflict.instance.observed = ObservedState::Stopped { outcome: None };
-    assert!(store.worker_observation(node, &conflict).is_err());
-    store.worker_observation(node, &running)?;
+    assert!(
+        store
+            .worker_observation(node, &conflict, UnixMillis::from_ms(1))
+            .is_err()
+    );
+    store.worker_observation(node, &running, UnixMillis::from_ms(1))?;
     let pending = observation(
         &command,
         2,
         ObservedState::Stopped { outcome: None },
         CleanupState::Pending,
     )?;
-    store.worker_observation(node, &pending)?;
+    store.worker_observation(node, &pending, UnixMillis::from_ms(1))?;
     assert!(matches!(
         store.find_instance("remote")?.observed,
         ObservedState::Running { .. }
@@ -267,13 +286,13 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
         },
         CleanupState::TerminationConfirmed,
     )?;
-    store.worker_observation(node, &stopped)?;
+    store.worker_observation(node, &stopped, UnixMillis::from_ms(1))?;
     assert!(matches!(
         store.find_instance("remote")?.observed,
         ObservedState::Stopped { .. }
     ));
     assert!(store.restart_ready(&instance)?);
-    store.worker_observation(node, &running)?;
+    store.worker_observation(node, &running, UnixMillis::from_ms(1))?;
     assert!(matches!(
         store.find_instance("remote")?.observed,
         ObservedState::Stopped { .. }
@@ -282,7 +301,12 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
     let stop = store
         .worker_command(node, Some(&accepted))?
         .ok_or("no terminal intent")?;
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Start)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     let start = store
         .worker_command(node, Some(&stop.receipt()?))?
         .ok_or("no restart")?;
@@ -292,7 +316,7 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
         ObservedState::Stopped { outcome: None },
         CleanupState::TerminationConfirmed,
     )?;
-    store.worker_observation(node, &delayed)?;
+    store.worker_observation(node, &delayed, UnixMillis::from_ms(1))?;
     assert_eq!(
         store.find_instance("remote")?.attempt,
         start.instance.attempt
@@ -301,7 +325,11 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
         store.find_instance("remote")?.observed,
         ObservedState::Pending { .. }
     ));
-    assert!(store.worker_observation(NodeId::new(), &stopped).is_err());
+    assert!(
+        store
+            .worker_observation(NodeId::new(), &stopped, UnixMillis::from_ms(1))
+            .is_err()
+    );
     Ok(())
 }
 
@@ -333,9 +361,9 @@ fn test_completion_logs_cause_authoritative_removal_only_after_termination_proof
         },
         serial: RetainedLog::default(),
     });
-    store.worker_observation(node, &completed)?;
+    store.worker_observation(node, &completed, UnixMillis::from_ms(1))?;
     assert_eq!(store.find_instance("remote")?.desired, DesiredState::Absent);
-    store.worker_observation(node, &completed)?;
+    store.worker_observation(node, &completed, UnixMillis::from_ms(1))?;
     let remove = store
         .worker_command(node, Some(&receipt))?
         .ok_or("no removal")?;
@@ -380,11 +408,17 @@ fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_bloc
             .id,
         instance.id
     );
-    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
     store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
     // Stopped, it no longer counts, though the worker keeps it.
     store.create_instance(new_instance(request, small_spec("remote")).on(node))?;
@@ -413,13 +447,17 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
-    let record = store.create_checkpoint(&CreateRequest {
-        request_id: RequestId::new(),
-        instance: "remote".into(),
-        name: Some("parked".into()),
-        keep_running: false,
-    })?;
+    let record = store.create_checkpoint(
+        &CreateRequest {
+            request_id: RequestId::new(),
+            instance: "remote".into(),
+            name: Some("parked".into()),
+            keep_running: false,
+        },
+        UnixMillis::from_ms(1),
+    )?;
     let capture = store
         .worker_command(node, Some(&first.receipt()?))?
         .ok_or("no capture command")?;
@@ -448,12 +486,12 @@ fn test_worker_commands_carry_checkpoint_work_and_fork_restores_and_progress_ret
     let mut captured = capture.checkpoints[0].clone();
     captured.state = State::Captured;
     progress.checkpoints = vec![captured];
-    store.worker_observation(node, &progress)?;
+    store.worker_observation(node, &progress, UnixMillis::from_ms(1))?;
     let mut ready = store.find_checkpoint("parked")?;
     assert_eq!(ready.state, State::Captured);
 
     ready.state = State::Ready;
-    store.observe_checkpoint(&ready)?;
+    store.observe_checkpoint(&ready, UnixMillis::from_ms(1))?;
     let fork = store
         .create_instance(
             new_instance(RequestId::new(), small_spec("fork"))
@@ -498,13 +536,17 @@ fn test_a_fork_on_another_worker_sends_no_export_and_an_operators_export_reaches
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
-    let record = store.create_checkpoint(&CreateRequest {
-        request_id: RequestId::new(),
-        instance: "remote".into(),
-        name: Some("parked".into()),
-        keep_running: false,
-    })?;
+    let record = store.create_checkpoint(
+        &CreateRequest {
+            request_id: RequestId::new(),
+            instance: "remote".into(),
+            name: Some("parked".into()),
+            keep_running: false,
+        },
+        UnixMillis::from_ms(1),
+    )?;
     let mut accepted = first.receipt()?;
     let mut drain = |store: &mut ControllerStore| -> Result<Vec<Command>> {
         let mut commands = Vec::new();
@@ -517,7 +559,7 @@ fn test_a_fork_on_another_worker_sends_no_export_and_an_operators_export_reaches
     drain(&mut store)?;
     let mut ready = store.find_checkpoint("parked")?;
     ready.state = State::Ready;
-    store.observe_checkpoint(&ready)?;
+    store.observe_checkpoint(&ready, UnixMillis::from_ms(1))?;
     drain(&mut store)?;
 
     store.create_instance(
@@ -594,12 +636,12 @@ fn test_after_a_restore_a_worker_channel_adopts_its_receipt_and_names_strays() -
     }
     assert!(store.take_worker_resend(node)?);
     assert!(!store.take_worker_resend(node)?);
-    store.worker_observation(node, &unknown)?;
+    store.worker_observation(node, &unknown, UnixMillis::from_ms(1))?;
     assert_eq!(store.worker_strays(node)?, [unknown.instance.id]);
 
     // Once the worker reports it stopped, it is no longer a stray.
     unknown.instance.observed = ObservedState::Stopped { outcome: None };
-    store.worker_observation(node, &unknown)?;
+    store.worker_observation(node, &unknown, UnixMillis::from_ms(1))?;
     assert_eq!(store.worker_strays(node)?, []);
     Ok(())
 }

@@ -7,7 +7,6 @@ use capsid_model::{
     },
     placement::Blocked,
     restart::Origin,
-    run,
     time::UnixMillis,
     workload::{Lifecycle, Replica, State as ReplicaState},
 };
@@ -16,8 +15,8 @@ use rusqlite::Connection;
 use crate::{
     controller::{
         ControllerStore,
-        instances::{get_intent, request_in_transaction, update_intent},
-        job_groups::{Membership, Request, find, insert_receipt, members, update_group},
+        instances::{self, cancel_intent, request_in_transaction},
+        job_groups::{Membership, Request, find, insert_receipt, member_run, members, update},
         jobs, workloads,
     },
     named,
@@ -62,17 +61,11 @@ fn blocked_reason(
 }
 
 fn inspect_member(connection: &Connection, group: &Group, member: Membership) -> Result<Member> {
-    let workload = workloads::find(connection, member.workload)?;
-    let run = jobs::find(
-        connection,
-        workload
-            .job
-            .ok_or_else(|| StoreError::conflict("group member is not a finite job"))?,
-    )?;
+    let (workload, run) = member_run(connection, &member)?;
     let replica = workload
         .job_replica()
         .ok_or_else(|| StoreError::conflict("group member lost its allocation"))?;
-    let instance = workloads::created(connection, replica.run_request)?;
+    let instance = instances::get_created(connection, replica.run_request)?;
     let blocked = blocked_reason(group, &member, &run, replica);
     Ok(Member {
         workload: workload.id,
@@ -137,7 +130,7 @@ impl ControllerStore {
     pub fn inspect_job_group(&self, target: impl Into<Target<JobGroupId>>) -> Result<Inspection> {
         let tx = self.connection.snapshot()?;
         let group = named::find_named::<Group>(&tx, self.scope, target)?;
-        let values = members(&tx, Some(group.id))?
+        let values = members(&tx, group.id)?
             .into_iter()
             .map(|member| inspect_member(&tx, &group, member))
             .collect::<Result<Vec<_>, _>>()?;
@@ -165,7 +158,7 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<JobGroupId>>,
         id: RequestId,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Group> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -192,17 +185,11 @@ impl ControllerStore {
 
         if group.state == State::Active {
             group.state = State::Cancelling;
-            update_group(&tx, &group)?;
+            update(&tx, &group, now)?;
         }
 
-        for member in members(&tx, Some(group.id))? {
-            let mut workload = workloads::find(&tx, member.workload)?;
-            let mut run = jobs::find(
-                &tx,
-                workload
-                    .job
-                    .ok_or_else(|| StoreError::conflict("group member is not a finite job"))?,
-            )?;
+        for member in members(&tx, group.id)? {
+            let (mut workload, mut run) = member_run(&tx, &member)?;
             if matches!(run.state, JobState::Finished { .. }) || workload.state != Lifecycle::Active
             {
                 continue;
@@ -211,7 +198,7 @@ impl ControllerStore {
             let replica = workload
                 .job_replica()
                 .ok_or_else(|| StoreError::conflict("group member lost its allocation"))?;
-            if let Some(instance) = workloads::created(&tx, replica.run_request)? {
+            if let Some(instance) = instances::get_created(&tx, replica.run_request)? {
                 run.state = JobState::Stopping {
                     attempt: instance.attempt,
                     stop: member.cancel,
@@ -224,15 +211,10 @@ impl ControllerStore {
                     member.cancel,
                     OperationKind::Stop,
                     Origin::Job { previous: None },
+                    now,
                 )?;
             } else {
-                if let Some(mut intent) = get_intent(&tx, replica.run_request)?
-                    && matches!(intent.state, run::State::Pending { .. })
-                {
-                    intent.state = run::State::Cancelled;
-                    update_intent(&tx, &intent)?;
-                }
-
+                cancel_intent(&tx, replica.run_request, now)?;
                 for replica in &mut workload.replicas {
                     if replica.failure.is_some() {
                         continue;
@@ -243,13 +225,13 @@ impl ControllerStore {
                     };
                 }
 
-                workloads::update_workload(&tx, &workload, wall)?;
+                workloads::update_workload(&tx, &workload, now)?;
                 run.state = JobState::Finished {
                     result: Outcome::Cancelled { attempt: None },
                 };
             }
 
-            jobs::update_run(&tx, &run)?;
+            jobs::update_run(&tx, &run, now)?;
         }
 
         insert_receipt(
@@ -260,6 +242,7 @@ impl ControllerStore {
                 target: target.to_string(),
                 group: group.id,
             },
+            now,
         )?;
         tx.commit()?;
         Ok(group)
@@ -269,6 +252,7 @@ impl ControllerStore {
         &mut self,
         target: impl Into<Target<JobGroupId>>,
         id: RequestId,
+        now: UnixMillis,
     ) -> Result<Group> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -289,14 +273,8 @@ impl ControllerStore {
         }
 
         let mut group = named::find_named::<Group>(&tx, self.scope, &target)?;
-        for member in members(&tx, Some(group.id))? {
-            let workload = workloads::find(&tx, member.workload)?;
-            let run = jobs::find(
-                &tx,
-                workload
-                    .job
-                    .ok_or_else(|| StoreError::conflict("group member is not a finite job"))?,
-            )?;
+        for member in members(&tx, group.id)? {
+            let (workload, run) = member_run(&tx, &member)?;
             if member.slot.is_some()
                 || workload.state != Lifecycle::Removed
                     && !matches!(
@@ -312,7 +290,7 @@ impl ControllerStore {
 
         if group.state != State::Removed {
             group.state = State::Removing;
-            update_group(&tx, &group)?;
+            update(&tx, &group, now)?;
         }
 
         insert_receipt(
@@ -323,6 +301,7 @@ impl ControllerStore {
                 target: target.to_string(),
                 group: group.id,
             },
+            now,
         )?;
         tx.commit()?;
         Ok(group)

@@ -11,6 +11,7 @@ use std::{
 };
 
 use capsid_core::{testing::Result, thread::JoinExt as _};
+use capsid_model::api;
 
 fn execute(command: &mut Command) -> io::Result<Output> {
     command
@@ -21,12 +22,14 @@ fn execute(command: &mut Command) -> io::Result<Output> {
         .wait_with_output()
 }
 
-const HEALTH: &[u8] = br#"{"api_version":1,"mode":"confined","keyring_sealed":false,"limits":{"workloads":4096,"replicas":256,"pool_members":256,"pool_wait_ms":20000,"function_sandboxes":256,"unfinished_calls":100000,"group_concurrency":256,"instances_per_worker":1024,"published_ports":16,"connections_per_replica":128,"attempt_history":16}}"#;
+// What a daemon says of itself after its API version.
+const HEALTH: &str = r#""mode":"confined","keyring_sealed":false,"limits":{"workloads":4096,"replicas":256,"pool_members":256,"pool_wait_ms":20000,"function_sandboxes":256,"unfinished_calls":100000,"group_concurrency":256,"instances_per_worker":1024,"published_ports":16,"connections_per_replica":128,"attempt_history":16}}"#;
 
 // A user service with a mock systemctl that reports it loaded and running as
 // the test process.
 struct Service {
     root: tempfile::TempDir,
+
     socket: PathBuf,
 }
 
@@ -73,11 +76,8 @@ impl Service {
         command
     }
 
-    fn health(
-        &self,
-        body: &'static [u8],
-        connections: usize,
-    ) -> Result<JoinHandle<io::Result<()>>> {
+    fn health(&self, version: u32, connections: usize) -> Result<JoinHandle<io::Result<()>>> {
+        let body = format!(r#"{{"api_version":{version},{HEALTH}"#);
         let listener = UnixListener::bind(&self.socket)?;
         listener.set_nonblocking(true)?;
         Ok(thread::spawn(move || -> io::Result<()> {
@@ -118,7 +118,7 @@ impl Service {
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 )?;
-                stream.write_all(body)?;
+                stream.write_all(body.as_bytes())?;
             }
             Ok(())
         }))
@@ -141,7 +141,7 @@ fn test_up_uses_the_selected_service_and_ignores_active_remote_context() -> Resu
             .success()
     );
     assert!(service.run(&["context", "use", "remote"])?.status.success());
-    let server = service.health(HEALTH, 2)?;
+    let server = service.health(api::VERSION, 2)?;
     let output = execute(&mut service.up())?;
     server.join_named("health server")??;
     assert!(
@@ -165,7 +165,7 @@ fn test_up_uses_the_selected_service_and_ignores_active_remote_context() -> Resu
 #[test]
 fn test_up_rejects_a_socket_owned_by_a_different_process() -> Result {
     let service = Service::create()?;
-    let server = service.health(HEALTH, 1)?;
+    let server = service.health(api::VERSION, 1)?;
     let output = execute(service.up().env("CAPSID_TEST_MAIN_PID", "1"))?;
     server.join_named("health server")??;
     // permission_denied
@@ -179,7 +179,7 @@ fn test_up_rejects_a_socket_owned_by_a_different_process() -> Result {
 #[test]
 fn test_up_rejects_an_unsupported_health_api_version() -> Result {
     let service = Service::create()?;
-    let server = service.health(br#"{"api_version":99,"mode":"confined","keyring_sealed":false,"limits":{"workloads":4096,"replicas":256,"pool_members":256,"pool_wait_ms":20000,"function_sandboxes":256,"unfinished_calls":100000,"group_concurrency":256,"instances_per_worker":1024,"published_ports":16,"connections_per_replica":128,"attempt_history":16}}"#, 1)?;
+    let server = service.health(99, 1)?;
     let output = execute(&mut service.up())?;
     server.join_named("health server")??;
     // unsupported

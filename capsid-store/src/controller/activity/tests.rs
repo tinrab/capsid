@@ -3,7 +3,6 @@ use capsid_model::{
     ProjectId, TokenId,
     access::Principal,
     activity::{Entry, MAX_ENTRIES, RETENTION_MS},
-    project,
     time::UnixMillis,
 };
 
@@ -40,18 +39,7 @@ fn test_activity_filters_by_project_token_principal_and_time() -> Result {
         id: TokenId::new(),
         name: "ci".into(),
     };
-    let other = store
-        .create_project(
-            &project::CreateRequest {
-                request_id: capsid_model::RequestId::new(),
-                path: "team-a".into(),
-                kind: None,
-                profile: None,
-                labels: Default::default(),
-            },
-            UnixMillis::from_ms(1),
-        )?
-        .id;
+    let other = testing::project(&mut store, "team-a")?;
     store.record_activity(&entry(10, Principal::Root, Some(ProjectId::DEFAULT)))?;
     store.record_activity(&entry(20, token.clone(), Some(ProjectId::DEFAULT)))?;
     store.record_activity(&entry(30, token.clone(), Some(other)))?;
@@ -104,7 +92,7 @@ fn test_activity_drops_entries_past_retention_and_the_row_limit() -> Result {
 
     // A row at the limit's sequence pushes the older rows out by count.
     store.connection.execute_unreplicated(
-        "INSERT INTO activity (sequence, at, principal, record) VALUES (?1, ?2, '{}', ?3)",
+        "INSERT INTO activity (sequence, recorded_at, principal, record) VALUES (?1, ?2, '{}', ?3)",
         rusqlite::params![
             MAX_ENTRIES + 1,
             RETENTION_MS,

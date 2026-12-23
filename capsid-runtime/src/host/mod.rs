@@ -1,6 +1,8 @@
 use std::{
     convert::Infallible,
+    ffi::{CStr, CString},
     fs::{self, File},
+    io,
     os::unix::{fs::symlink, process::CommandExt},
     path::{Component, Path, PathBuf},
     process::{Command, ExitStatus},
@@ -13,20 +15,23 @@ use capsid_image::{ImageLimits, Owners, VerifiedImage, apply_layer, unpack_trans
 use capsid_model::InstanceId;
 use capsid_protocol::{
     ContentDigest,
-    boot::{BOOT_FILE, CONTAINER_CHANNEL, CONTAINER_DATA, Platform},
+    boot::{
+        BOOT_FILE, CONTAINER_AGENT, CONTAINER_CHANNEL, CONTAINER_DATA, Platform, RUN_DIRECTORY,
+        RUN_OPTIONS,
+    },
 };
-use nix::{
-    mount::{MntFlags, MsFlags, mount, umount2},
-    sched::{CloneFlags, unshare},
-    sys::{prctl, signal::Signal},
-    unistd::{Gid, Uid, chdir, chroot, pivot_root, sethostname},
+use nix::sched::{CloneFlags, unshare};
+use rustix::{
+    mount::{
+        MountFlags, MountPropagationFlags, UnmountFlags, mount, mount_bind, mount_bind_recursive,
+        mount_change, unmount,
+    },
+    process::{Signal, chdir, chroot, getgid, getuid, pivot_root, set_parent_process_death_signal},
+    system::sethostname,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, LaunchSpec, Result, boot_config, docker::reset_channel};
-
-// Where the agent binary appears inside the root, as in a container.
-const AGENT: &str = ".capsid/agent";
+use crate::{Error, LaunchSpec, Result, boot_config, reset_channel};
 
 const RESOLVER: &str = "/etc/resolv.conf";
 
@@ -160,7 +165,7 @@ pub fn unpacked(staging: &Path) -> PathBuf {
 // every process in the namespace when its first process exits, and this
 // process and `init` both die with their parent.
 pub fn launch(mut init: Command) -> Result<ExitStatus> {
-    prctl::set_pdeathsig(Signal::SIGKILL)?;
+    set_parent_process_death_signal(Some(Signal::KILL))?;
     enter_user_namespace(
         CloneFlags::CLONE_NEWNS
             | CloneFlags::CLONE_NEWPID
@@ -173,55 +178,40 @@ pub fn launch(mut init: Command) -> Result<ExitStatus> {
 // Runs as the namespace's first process: builds the instance's view of the
 // filesystem around its root, moves into it, and becomes the guest agent.
 pub fn init(sandbox: &Sandbox) -> Result<Infallible> {
-    prctl::set_pdeathsig(Signal::SIGKILL)?;
+    set_parent_process_death_signal(Some(Signal::KILL))?;
     let root = &sandbox.root;
     let resolver = fs::read(RESOLVER).ok();
+    mount_privately()?;
+    mount_bind_recursive(root, root)?;
+    let quiet = MountFlags::NOSUID | MountFlags::NODEV | MountFlags::NOEXEC;
     mount(
-        None::<&str>,
-        "/",
-        None::<&str>,
-        MsFlags::MS_REC | MsFlags::MS_PRIVATE,
-        None::<&str>,
-    )?;
-    bind(root, root, true)?;
-    let quiet = MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC;
-    mount(
-        Some("proc"),
-        &directory_in(root, "proc")?,
-        Some("proc"),
+        "proc",
+        directory_in(root, "proc")?,
+        "proc",
         quiet,
-        None::<&str>,
+        None::<&CStr>,
     )?;
-    bind(Path::new("/sys"), &directory_in(root, "sys")?, true)?;
+    mount_bind_recursive("/sys", directory_in(root, "sys")?)?;
     mount_devices(root)?;
+    let options = CString::new(RUN_OPTIONS).map_err(io::Error::from)?;
     mount(
-        Some("tmpfs"),
-        &directory_in(root, "run/capsid")?,
-        Some("tmpfs"),
+        "tmpfs",
+        directory_in(root, RUN_DIRECTORY)?,
+        "tmpfs",
         quiet,
-        // Sockets, identity files, and up to 16 secret files of 64 KiB, as
-        // in a VM or a container.
-        Some("mode=0755,size=2m"),
+        options.as_c_str(),
     )?;
-    bind(
-        &sandbox.channel,
-        &directory_in(root, CONTAINER_CHANNEL)?,
-        false,
-    )?;
-    bind(&sandbox.data, &directory_in(root, CONTAINER_DATA)?, false)?;
-    let agent = file_in(root, AGENT)?;
-    bind(&sandbox.agent, &agent, false)?;
-    sethostname(&sandbox.hostname)?;
+    mount_bind(&sandbox.channel, directory_in(root, CONTAINER_CHANNEL)?)?;
+    mount_bind(&sandbox.data, directory_in(root, CONTAINER_DATA)?)?;
+    mount_bind(&sandbox.agent, file_in(root, CONTAINER_AGENT)?)?;
+    sethostname(sandbox.hostname.as_bytes())?;
 
-    chdir(root.as_path())?;
-    pivot_root(".", ".")?;
-    umount2(".", MntFlags::MNT_DETACH)?;
-    chdir("/")?;
+    enter_root(root)?;
     if let Some(resolver) = resolver {
         write_resolver(&resolver)?;
     }
 
-    let error = Command::new(Path::new("/").join(AGENT))
+    let error = Command::new(CONTAINER_AGENT)
         .env_clear()
         .current_dir("/")
         .exec();
@@ -229,7 +219,7 @@ pub fn init(sandbox: &Sandbox) -> Result<Infallible> {
 }
 
 pub(crate) fn enter_user_namespace(flags: CloneFlags) -> Result<()> {
-    let (uid, gid) = (Uid::current(), Gid::current());
+    let (uid, gid) = (getuid().as_raw(), getgid().as_raw());
     unshare(CloneFlags::CLONE_NEWUSER | flags)?;
     // An unprivileged process may map only itself, and only after it gives
     // up `setgroups` in the namespace.
@@ -239,53 +229,62 @@ pub(crate) fn enter_user_namespace(flags: CloneFlags) -> Result<()> {
     Ok(())
 }
 
+// Keeps this process's mounts out of the namespace it came from.
+pub(crate) fn mount_privately() -> Result<()> {
+    mount_change(
+        "/",
+        MountPropagationFlags::REC | MountPropagationFlags::PRIVATE,
+    )?;
+    Ok(())
+}
+
+// Makes `root`, which is a mount point, the root of this process's mount
+// namespace, and lets go of the old one.
+pub(crate) fn enter_root(root: &Path) -> Result<()> {
+    chdir(root)?;
+    pivot_root(".", ".")?;
+    unmount(".", UnmountFlags::DETACH)?;
+    chdir("/")?;
+    Ok(())
+}
+
 fn mount_devices(root: &Path) -> Result<()> {
     let devices = directory_in(root, "dev")?;
     mount(
-        Some("tmpfs"),
+        "tmpfs",
         &devices,
-        Some("tmpfs"),
-        MsFlags::MS_NOSUID,
-        Some("mode=0755,size=64k"),
+        "tmpfs",
+        MountFlags::NOSUID,
+        c"mode=0755,size=64k",
     )?;
     for name in DEVICES {
         File::create(devices.join(name))?;
-        bind(&Path::new("/dev").join(name), &devices.join(name), false)?;
+        mount_bind(Path::new("/dev").join(name), devices.join(name))?;
     }
 
     let terminals = devices.join("pts");
     fs::create_dir(&terminals)?;
     mount(
-        Some("devpts"),
+        "devpts",
         &terminals,
-        Some("devpts"),
-        MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
-        Some("newinstance,ptmxmode=0666,mode=0620"),
+        "devpts",
+        MountFlags::NOSUID | MountFlags::NOEXEC,
+        c"newinstance,ptmxmode=0666,mode=0620",
     )?;
     symlink("pts/ptmx", devices.join("ptmx"))?;
     let shared = devices.join("shm");
     fs::create_dir(&shared)?;
     mount(
-        Some("tmpfs"),
+        "tmpfs",
         &shared,
-        Some("tmpfs"),
-        MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
-        Some("mode=1777"),
+        "tmpfs",
+        MountFlags::NOSUID | MountFlags::NODEV,
+        c"mode=1777",
     )?;
     symlink("/proc/self/fd", devices.join("fd"))?;
     for (index, name) in ["stdin", "stdout", "stderr"].into_iter().enumerate() {
         symlink(format!("/proc/self/fd/{index}"), devices.join(name))?;
     }
-    Ok(())
-}
-
-pub(crate) fn bind(source: &Path, target: &Path, recursive: bool) -> Result<()> {
-    let mut flags = MsFlags::MS_BIND;
-    if recursive {
-        flags |= MsFlags::MS_REC;
-    }
-
-    mount(Some(source), target, None::<&str>, flags, None::<&str>)?;
     Ok(())
 }
 

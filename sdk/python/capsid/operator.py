@@ -24,23 +24,22 @@ twice as long each time, up to five minutes.
 """
 
 import concurrent.futures
-import http.client
 import sys
 import threading
 import time
-import urllib.parse
 from collections.abc import Callable
 from typing import Any
 
+from capsid.constants import MAX_WORK_WAIT_MS
 from capsid.errors import CapsidError, NotFound
-from capsid.guest import Client, _client, _milliseconds
+from capsid.guest import Client, _client, _milliseconds, _segment
 
 # How long a failed `reconcile` waits first, and at most.
-RETRY = 1.0
-MOST_RETRY = 300.0
+RETRY_DELAY = 1.0
+MAX_RETRY_DELAY = 300.0
 
-# The longest one ask for work waits, as the gateway allows.
-MAX_WAIT = 10.0
+# The longest one ask for work waits.
+MAX_WAIT = MAX_WORK_WAIT_MS / 1000
 
 # How long a replica that doesn't hold the kind waits before it asks again.
 STANDBY_WAIT = 5.0
@@ -79,7 +78,16 @@ def _run(
     found = {"status": None, "removing_since": None, "finalizers": [], **found}
     ctx = Context()
     again = reconcile(found, ctx)
-    path = f"/kinds/{urllib.parse.quote(kind)}/objects/{found['id']}"
+    try:
+        _write(client, kind, found, ctx)
+    except NotFound:
+        # The object went while `reconcile` ran.
+        return None
+    return again
+
+
+def _write(client: Client, kind: str, found: dict[str, Any], ctx: Context) -> None:
+    path = f"/kinds/{_segment(kind)}/objects/{found['id']}"
     if ctx._set_status and ctx._status != found.get("status"):
         body = {"status": ctx._status, "if_revision": found["revision"]}
         client.call("POST", path + "/status", body=body)
@@ -88,7 +96,6 @@ def _run(
     changes += [(name, False) for name in ctx._release if name in held]
     for name, hold in changes:
         client.call("POST", path + "/finalizer", body={"name": name, "held": hold})
-    return again
 
 
 def operator(
@@ -102,7 +109,7 @@ def operator(
     """Reconcile the objects of `kind` up to `workers` at once, until `stop` is set."""
     client = _client(client)
     stop = stop or threading.Event()
-    path = f"/kinds/{urllib.parse.quote(kind)}/work"
+    path = f"/kinds/{_segment(kind)}/work"
     after: int | None = None
     more = False
     resync_at: float | None = None
@@ -118,15 +125,12 @@ def operator(
                 del busy[key]
                 try:
                     again = future.result()
-                except NotFound:
-                    # The object went while `reconcile` ran.
-                    continue
                 except Exception as error:
                     print(
                         f"capsid: reconciling {kind}/{found['name']} failed: {error}",
                         file=sys.stderr,
                     )
-                    wait = min(RETRY * 2**failures, MOST_RETRY)
+                    wait = min(RETRY_DELAY * 2**failures, MAX_RETRY_DELAY)
                     due.setdefault(key, (found, now + wait, failures + 1))
                     continue
                 if again is not None:
@@ -135,7 +139,7 @@ def operator(
             everything = resync_at is None or resync_at <= now
             # A run that ends may have changed an object or asked to run
             # again soon, so the ask waits no more than a retry while one runs.
-            longest = RETRY if busy else MAX_WAIT
+            longest = RETRY_DELAY if busy else MAX_WAIT
             waits = [at - now for key, (_, at, _) in due.items() if key not in busy]
             wait = 0.0 if more else max(0.0, min([longest, *waits]))
             claim: dict[str, Any] = {"all": everything, "wait_ms": _milliseconds(wait)}
@@ -143,7 +147,7 @@ def operator(
                 claim["after"] = after
             try:
                 work = client.call("POST", path, body=claim)
-            except (CapsidError, OSError, http.client.HTTPException) as error:
+            except (CapsidError, OSError) as error:
                 if not stop.is_set():
                     print(
                         f"capsid: asking for the objects of kind {kind} failed: {error}",

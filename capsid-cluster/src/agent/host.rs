@@ -27,7 +27,9 @@ const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 // operator with a token.
 pub struct HostWorker {
     root: StateRoot,
+
     settings: Settings,
+
     services: Services,
 }
 

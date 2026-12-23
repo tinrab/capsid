@@ -4,6 +4,7 @@ use capsid_model::{
     access::{Object, Principal, Relationship, Subject, Token},
     profile::{Level, Profile, Terms},
     project::Project,
+    testing::valid_name,
     time::UnixMillis,
 };
 use capsid_store::{ControllerStore, Scope};
@@ -44,7 +45,7 @@ pub(crate) fn caller(
     let id = TokenId::new();
     let token = Token {
         id,
-        name: name.into(),
+        name: valid_name(name),
         project: Some(project),
         project_name: None,
         created_at: UnixMillis::from_ms(0),
@@ -56,7 +57,7 @@ pub(crate) fn caller(
         object: Object::project(project),
         project: Some(project),
         object_name: None,
-        role: role.into(),
+        role: valid_name(role),
         subject: Subject::Token { id },
         subject_name: None,
         created_at: UnixMillis::from_ms(0),

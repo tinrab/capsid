@@ -1,7 +1,7 @@
 use capsid_controller::{Context, InstanceUse, Request};
 use capsid_error::Result;
 use capsid_model::{
-    RequestId, WorkspaceAttachmentId,
+    IdempotentRequest, RequestId, Valid, WorkspaceAttachmentId,
     workspace::{AttachRequest, Attachment, CreateRequest, DetachRequest, Inspection, Workspace},
 };
 
@@ -17,7 +17,8 @@ impl Request for Create {
     }
 
     fn run(self, context: Context<'_>) -> Result<Workspace> {
-        Ok(context.store.create_workspace(self.request)?)
+        let request = Valid::create(self.request)?;
+        Ok(context.store.create_workspace(request, context.wall)?)
     }
 }
 
@@ -61,7 +62,10 @@ impl Request for Attach {
     }
 
     fn run(self, context: Context<'_>) -> Result<Attachment> {
-        Ok(context.store.attach_workspace(&self.target, self.request)?)
+        let request = Valid::create(self.request)?;
+        Ok(context
+            .store
+            .attach_workspace(&self.target, request, context.wall)?)
     }
 }
 
@@ -91,26 +95,28 @@ impl Request for Detach {
     }
 
     fn run(self, context: Context<'_>) -> Result<Attachment> {
-        Ok(context.store.detach_workspace(self.id, self.request)?)
+        Ok(context
+            .store
+            .detach_workspace(self.id, self.request, context.wall)?)
     }
 }
 
 pub(crate) struct Remove {
     pub target: String,
 
-    pub request_id: RequestId,
+    pub request: IdempotentRequest,
 }
 
 impl Request for Remove {
     type Reply = Workspace;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<Workspace> {
         Ok(context
             .store
-            .remove_workspace(&self.target, self.request_id)?)
+            .remove_workspace(&self.target, self.request.request_id, context.wall)?)
     }
 }

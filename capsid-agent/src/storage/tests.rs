@@ -25,7 +25,7 @@ struct Replicas {
 
     failing: bool,
 
-    noted: Vec<Option<u64>>,
+    noted: Vec<Option<UnixMillis>>,
 
     // The statuses the application answers its alarm with, in turn.
     answers: VecDeque<u16>,
@@ -96,8 +96,8 @@ impl Host for FakeHost {
         Ok(())
     }
 
-    fn note_alarm(&self, alarm_at_ms: Option<u64>) -> Result<(), Error> {
-        lock(&self.replicas).noted.push(alarm_at_ms);
+    fn note_alarm(&self, alarm_at: Option<UnixMillis>) -> Result<(), Error> {
+        lock(&self.replicas).noted.push(alarm_at);
         Ok(())
     }
 
@@ -321,18 +321,10 @@ fn test_only_the_storage_paths_stay_in_the_guest() -> Result {
     Ok(())
 }
 
-fn wall() -> u64 {
-    millis(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default(),
-    )
-}
-
 #[test]
 fn test_an_alarm_is_delivered_when_due_and_retried_with_backoff() -> Result {
     let fixture = Fixture::create()?;
-    let later = wall() + 60_000;
+    let later = UnixMillis::now().after(60_000);
     let (status, _) = fixture.request("PUT", "/v1/alarm", Some(&json!({"time": later})))?;
     assert_eq!(status, 204);
     let (_, alarm) = fixture.request("GET", "/v1/alarm", None)?;
@@ -340,37 +332,39 @@ fn test_an_alarm_is_delivered_when_due_and_retried_with_backoff() -> Result {
     assert_eq!(lock(&fixture.host.replicas).noted, vec![None]);
 
     // Not yet due: the loop sleeps until it is.
-    let mut delivery = Delivery::default();
+    let mut delivery = Delivery::new(None);
     let start = Instant::now();
     let wait = fixture.storage.alarm_step(&mut delivery, start)?;
     assert!(wait > Duration::from_secs(50) && wait <= Duration::from_secs(60));
 
     // Due, and refused twice, then taken.
-    fixture.storage.set_alarm(Some(wall() - 1))?;
+    fixture
+        .storage
+        .set_alarm(Some(UnixMillis::now().before(1)))?;
     lock(&fixture.host.replicas).answers = VecDeque::from([500, 503]);
     assert_eq!(
         fixture.storage.alarm_step(&mut delivery, start)?,
-        ALARM_BACKOFF
+        ALARM_DELAY
     );
     // Before the backoff passes, nothing is sent.
     assert_eq!(
         fixture.storage.alarm_step(&mut delivery, start)?,
-        ALARM_BACKOFF
+        ALARM_DELAY
     );
     assert_eq!(
         fixture
             .storage
-            .alarm_step(&mut delivery, start + ALARM_BACKOFF)?,
-        ALARM_BACKOFF * 2
+            .alarm_step(&mut delivery, start + ALARM_DELAY)?,
+        ALARM_DELAY * 2
     );
     fixture
         .storage
-        .alarm_step(&mut delivery, start + ALARM_BACKOFF * 3)?;
+        .alarm_step(&mut delivery, start + ALARM_DELAY * 3)?;
     assert_eq!(lock(&fixture.host.replicas).delivered, 3);
     assert_eq!(fixture.storage.alarm()?, None);
     assert_eq!(
         fixture.storage.alarm_step(&mut delivery, start)?,
-        ALARM_RECHECK
+        ALARM_INTERVAL
     );
     Ok(())
 }
@@ -378,9 +372,11 @@ fn test_an_alarm_is_delivered_when_due_and_retried_with_backoff() -> Result {
 #[test]
 fn test_an_alarm_the_sandbox_never_takes_is_dropped() -> Result {
     let fixture = Fixture::create()?;
-    fixture.storage.set_alarm(Some(wall() - 1))?;
+    fixture
+        .storage
+        .set_alarm(Some(UnixMillis::now().before(1)))?;
     lock(&fixture.host.replicas).answers = VecDeque::from([500; 6]);
-    let mut delivery = Delivery::default();
+    let mut delivery = Delivery::new(None);
     let mut now = Instant::now();
     for _ in 0..ALARM_ATTEMPTS {
         now += fixture.storage.alarm_step(&mut delivery, now)?;

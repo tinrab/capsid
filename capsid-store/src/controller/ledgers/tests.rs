@@ -8,8 +8,7 @@ use capsid_core::{
 use capsid_database::records;
 use capsid_host::secret::Keyring;
 use capsid_model::{
-    InstanceSpec, LedgerId, NodeId, RequestId, Runtime, Standby,
-    cluster::Labels,
+    InstanceSpec, LedgerId, NodeId, RequestId, Valid,
     drain::{Blocker, DrainRequest},
     event::{Detail, Kind},
     ledger::{
@@ -27,7 +26,7 @@ use crate::{
     ControllerStore, EventFilter, WorkerContact,
     controller::ledgers::*,
     scope::Scope,
-    testing::{self, limited_project, new_instance, valid_name},
+    testing::{self, contact, limited_project, new_instance, online, silent, valid_name},
 };
 
 fn spec(name: &str) -> Spec {
@@ -49,16 +48,6 @@ fn workers(count: usize) -> Vec<NodeId> {
     nodes
 }
 
-fn contact(node: NodeId) -> WorkerContact {
-    WorkerContact {
-        node,
-        online: true,
-        silent_ms: 0,
-        labels: Labels::default(),
-        ingress: true,
-    }
-}
-
 fn zoned(node: NodeId, zone: &str) -> Result<WorkerContact> {
     Ok(WorkerContact {
         labels: format!("zone={zone}").parse()?,
@@ -66,22 +55,8 @@ fn zoned(node: NodeId, zone: &str) -> Result<WorkerContact> {
     })
 }
 
-fn online(nodes: &[NodeId]) -> Vec<WorkerContact> {
-    nodes.iter().map(|node| contact(*node)).collect()
-}
-
-fn silent(node: NodeId, silent_ms: u64) -> WorkerContact {
-    WorkerContact {
-        node,
-        online: false,
-        silent_ms,
-        labels: Labels::default(),
-        ingress: true,
-    }
-}
-
 fn create(store: &mut ControllerStore, name: &str) -> Result<Ledger> {
-    Ok(store.create_ledger(RequestId::new(), Valid::create(spec(name))?)?)
+    Ok(store.create_ledger(RequestId::new(), Valid::create(spec(name))?, now())?)
 }
 
 fn settle(store: &mut ControllerStore, ledger: LedgerId, end: u64) -> Result<Ledger> {
@@ -94,6 +69,7 @@ fn settle(store: &mut ControllerStore, ledger: LedgerId, end: u64) -> Result<Led
             generation: current.generation,
             end,
         }],
+        now(),
     )?;
     Ok(store.find_ledger(ledger.to_string())?)
 }
@@ -102,26 +78,26 @@ fn settle(store: &mut ControllerStore, ledger: LedgerId, end: u64) -> Result<Led
 fn test_create_and_remove_replay_and_reject_reused_request_ids() -> Result {
     let mut store = testing::store()?;
     let request = RequestId::new();
-    let ledger = store.create_ledger(request, Valid::create(spec("tasks"))?)?;
+    let ledger = store.create_ledger(request, Valid::create(spec("tasks"))?, now())?;
     assert_eq!(ledger.max_mib, DEFAULT_MAX_MIB);
     assert_eq!(
-        store.create_ledger(request, Valid::create(spec("tasks"))?)?,
+        store.create_ledger(request, Valid::create(spec("tasks"))?, now())?,
         ledger
     );
     assert!(matches!(
-        store.create_ledger(request, Valid::create(spec("other"))?),
+        store.create_ledger(request, Valid::create(spec("other"))?, now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert!(matches!(
-        store.create_ledger(RequestId::new(), Valid::create(spec("tasks"))?),
+        store.create_ledger(RequestId::new(), Valid::create(spec("tasks"))?, now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
     assert_eq!(store.find_ledger("tasks")?, ledger);
 
     let removal = RequestId::new();
-    let removed = store.remove_ledger("tasks", removal)?;
+    let removed = store.remove_ledger("tasks", removal, now())?;
     assert_eq!(removed.state, State::Removed);
-    assert_eq!(store.remove_ledger("tasks", removal)?, removed);
+    assert_eq!(store.remove_ledger("tasks", removal, now())?, removed);
     assert!(store.find_ledger("tasks").is_err());
     assert_ne!(create(&mut store, "tasks")?.id, ledger.id);
     Ok(())
@@ -185,6 +161,7 @@ fn test_replicas_spread_over_zones() -> Result {
             spread: Some("zone".to_owned()),
             ..spec("tasks")
         })?,
+        now(),
     )?;
     let nodes = workers(5);
     let zones = ["a", "a", "b", "b", "c"];
@@ -246,6 +223,7 @@ fn test_a_lost_sequencer_moves_after_the_gone_time_and_keeps_previous() -> Resul
             generation: 1,
             end: 9,
         }],
+        now(),
     )?;
     assert_eq!(store.find_ledger("tasks")?, moved);
 
@@ -288,7 +266,7 @@ fn test_forget_drops_a_worker_from_every_ledger() -> Result {
     let nodes = workers(3);
     store.assign_ledgers(now(), &online(&nodes))?;
     let tx = store.connection.write()?;
-    forget(&tx, nodes[1])?;
+    forget(&tx, nodes[1], now())?;
     tx.commit()?;
     let forgotten = store.find_ledger(ledger.to_string())?;
     assert!(!forgotten.replicas.contains(&nodes[1]));
@@ -297,7 +275,7 @@ fn test_forget_drops_a_worker_from_every_ledger() -> Result {
     // until the next pass, and its replicas hold on to their entries.
     let sequencer = forgotten.sequencer.ok_or("no sequencer")?;
     let tx = store.connection.write()?;
-    forget(&tx, sequencer)?;
+    forget(&tx, sequencer, now())?;
     let keeper = forgotten
         .replicas
         .iter()
@@ -312,42 +290,8 @@ fn test_forget_drops_a_worker_from_every_ledger() -> Result {
 
 fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
     InstanceSpec {
-        datasets: Vec::new(),
-        tags: Default::default(),
-        image_mib: 0,
-        lifetime_ms: None,
-        sleep_after_ms: None,
-        standby: Standby::None,
-        standby_every_ms: None,
-        runtime: Runtime::Firecracker,
-        workspaces: Vec::new(),
-        private_network: None,
-        secrets: Default::default(),
-        buckets: Vec::new(),
-        kms: Default::default(),
-        ca: Default::default(),
         ledgers: bindings,
-        children: None,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: Vec::new(),
-        bundles: Vec::new(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
-        exposed_ports: Vec::new(),
-        events: Default::default(),
-        functions: Default::default(),
-        durables: Default::default(),
-        name: valid_name(name),
-        image: testing::image_id('0'),
-        argv: vec!["/app/hello".to_owned()],
-        environment: Default::default(),
-        process: Default::default(),
-        resources: Default::default(),
-        identity: Default::default(),
-        placement: Default::default(),
-        priority: Default::default(),
-        preemptible: false,
+        ..testing::spec(name)
     }
 }
 
@@ -375,7 +319,7 @@ fn test_bound_ledgers_cannot_be_removed_and_missing_ledgers_cannot_be_bound() ->
         bound_spec("agent", vec![binding("tasks", Access::Read)]),
     ))?;
     assert!(matches!(
-        store.remove_ledger("tasks", RequestId::new()),
+        store.remove_ledger("tasks", RequestId::new(), now()),
         Err(ref error) if error.category() == Category::Conflict
     ));
     Ok(())
@@ -458,13 +402,13 @@ fn test_new_generations_are_events_and_a_drain_waits_for_the_move() -> Result {
 
     store.drain_node(
         sequencer,
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         now(),
     )?;
-    let blockers = store.node_drain(sequencer, now())?.blockers;
+    let blockers = store.inspect_node_drain(sequencer, now())?.blockers;
     assert!(
         blockers
             .iter()
@@ -476,14 +420,24 @@ fn test_new_generations_are_events_and_a_drain_waits_for_the_move() -> Result {
     assert_ne!(moved.sequencer, Some(sequencer));
     assert!(!moved.replicas.contains(&sequencer));
     // The drain still waits for the new sequencer to settle.
-    assert!(!store.node_drain(sequencer, now())?.blockers.is_empty());
+    assert!(
+        !store
+            .inspect_node_drain(sequencer, now())?
+            .blockers
+            .is_empty()
+    );
     settle(&mut store, ledger, 0)?;
-    assert!(store.node_drain(sequencer, now())?.blockers.is_empty());
+    assert!(
+        store
+            .inspect_node_drain(sequencer, now())?
+            .blockers
+            .is_empty()
+    );
 
     let page = store.list_events(&EventFilter {
         scope: Scope::All,
         after: None,
-        kinds: vec![Kind::LedgerSegment],
+        kinds: vec![Kind::Ledger],
         name: None,
         limit: 100,
     })?;
@@ -527,6 +481,7 @@ fn test_reports_meter_appends_and_fill_the_quota_and_ceilings_reach_routes() -> 
             max_mib: Some(1024),
             ..spec("big")
         })?,
+        now(),
     );
     assert_eq!(
         refused.err().map(|error| error.category()),
@@ -557,7 +512,7 @@ fn test_reports_meter_appends_and_fill_the_quota_and_ceilings_reach_routes() -> 
     store.report_ledgers(sequencer, &report(1, MIB), now())?;
     // The same report again, as after a lost answer, counts nothing more.
     store.report_ledgers(sequencer, &report(1, MIB), now())?;
-    assert_eq!(store.project_usage(team.id)?.ledger_mib, 1);
+    assert_eq!(store.project_usage(team.id)?.get(Limit::LedgerMib), 1);
     let measures = store.measures(Scope::All)?;
     assert_eq!(
         (
@@ -623,11 +578,11 @@ fn test_the_cluster_holds_max_ledgers_spread_over_its_workers() -> Result {
             name: valid_name(format!("shard-{number}")),
             ..first.clone()
         };
-        insert(&tx, &ledger)?;
+        insert(&tx, &ledger, now())?;
     }
 
     tx.commit()?;
-    let refused = store.create_ledger(RequestId::new(), Valid::create(spec("one-more"))?);
+    let refused = store.create_ledger(RequestId::new(), Valid::create(spec("one-more"))?, now());
     assert!(matches!(
         refused,
         Err(ref error) if error.category() == Category::QuotaExceeded
@@ -658,10 +613,11 @@ fn test_a_fork_copies_its_sources_limits_and_copies_until_finished() -> Result {
             keep_snapshots: Some(4),
             ..spec("orders")
         })?,
+        now(),
     )?;
     let name = valid_name("orders-copy");
     let request = RequestId::new();
-    let fork = store.fork_ledger(request, source.id, &name, 7)?;
+    let fork = store.fork_ledger(request, source.id, &name, 7, now())?;
     assert_eq!((fork.max_mib, fork.keep_snapshots), (64, 4));
     assert_eq!(
         fork.fork,
@@ -670,14 +626,15 @@ fn test_a_fork_copies_its_sources_limits_and_copies_until_finished() -> Result {
             at: 7
         })
     );
+    let joined = RequestId::new();
     // The same fork again goes on with the same ledger; another one under
     // the name is refused.
-    assert_eq!(store.fork_ledger(request, source.id, &name, 7)?, fork);
     assert_eq!(
-        store.fork_ledger(RequestId::new(), source.id, &name, 7)?,
+        store.fork_ledger(request, source.id, &name, 7, now())?,
         fork
     );
-    let other = store.fork_ledger(RequestId::new(), source.id, &name, 6);
+    assert_eq!(store.fork_ledger(joined, source.id, &name, 7, now())?, fork);
+    let other = store.fork_ledger(RequestId::new(), source.id, &name, 6, now());
     assert!(matches!(other, Err(ref error) if error.category() == Category::Conflict));
 
     let nodes = workers(3);
@@ -692,14 +649,46 @@ fn test_a_fork_copies_its_sources_limits_and_copies_until_finished() -> Result {
     assert!(route.copying);
     drop(tx);
 
-    let finished = store.finish_fork(fork.id)?;
+    let finished = store.finish_fork(fork.id, now())?;
     assert_eq!(finished.fork, None);
     let tx = store.connection.write()?;
     let (routes, _) = ledger_routes(&tx, assigned.replicas[0])?;
     assert!(routes.iter().all(|route| !route.copying));
     drop(tx);
-    let again = store.fork_ledger(RequestId::new(), source.id, &name, 7);
+    let again = store.fork_ledger(RequestId::new(), source.id, &name, 7, now());
     assert!(matches!(again, Err(ref error) if error.category() == Category::Conflict));
+    // A request that found the unfinished fork is still answered with it, also
+    // once its source is gone.
+    store.remove_ledger(source.id, RequestId::new(), now())?;
+    assert_eq!(
+        store.fork_ledger(joined, source.id, &name, 7, now())?.id,
+        fork.id
+    );
+    Ok(())
+}
+
+#[test]
+fn test_an_accepted_ledger_is_answered_again_after_its_limits_were_lowered() -> Result {
+    let mut store = testing::store()?;
+    let team = limited_project(&mut store, "team", Vec::new())?;
+    store.set_scope(Scope::Project(team.id));
+    let big = || {
+        Valid::create(Spec {
+            max_mib: Some(1024),
+            ..spec("big")
+        })
+    };
+    let request = RequestId::new();
+    let ledger = store.create_ledger(request, big()?, now())?;
+    store.restrict_project(&LimitsUpdate {
+        ceilings: vec![(Ceiling::LedgerStorageMib, Some(512))],
+        ..LimitsUpdate::default()
+    })?;
+    assert_eq!(store.create_ledger(request, big()?, now())?, ledger);
+    assert!(matches!(
+        store.create_ledger(RequestId::new(), big()?, now()),
+        Err(ref error) if error.category() == Category::PermissionDenied
+    ));
     Ok(())
 }
 
@@ -746,7 +735,7 @@ fn test_a_ledger_key_goes_only_to_its_keepers_and_is_sealed_once_a_keyring_exist
             .is_err()
     );
 
-    store.remove_ledger("tasks", RequestId::new())?;
+    store.remove_ledger("tasks", RequestId::new(), now())?;
     assert!(store.ledger_key(&unsealed, keeper, ledger).is_err());
     let left: u64 = records::count(&store.connection, "SELECT COUNT(*) FROM ledger_keys", [])?;
     assert_eq!(left, 0);

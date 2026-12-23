@@ -8,10 +8,14 @@ use crate::output::Output;
 
 #[derive(Args)]
 pub(crate) struct DoctorArgs {
-    #[arg(long, default_value = ".")]
+    #[arg(
+        long,
+        default_value = ".",
+        help = "The directory a daemon would keep its state in"
+    )]
     storage_path: PathBuf,
 
-    #[arg(long)]
+    #[arg(long, help = "The Docker socket to check")]
     docker_socket: Option<PathBuf>,
 
     #[arg(
@@ -23,13 +27,13 @@ pub(crate) struct DoctorArgs {
 
     #[arg(
         long,
-        help = "Checks what the host runtime needs, as `daemon --allow-host-runtime`"
+        help = "Check what the host runtime needs, as `daemon --allow-host-runtime`"
     )]
     host_runtime: bool,
 
     #[arg(
         long,
-        help = "Checks what addresses shared between edges need, as `daemon --edge-shared`"
+        help = "Check what addresses shared between edges need, as `daemon --edge-shared`"
     )]
     edge_shared: bool,
 
@@ -57,7 +61,7 @@ pub(crate) fn run(args: DoctorArgs, output: Output) -> Result<ExitCode> {
                 CheckStatus::Failed => "FAIL",
             };
             writeln!(out, "{label} {}: {}", check.name, check.detail)?;
-            if let Some(remedy) = check.remedy {
+            if let Some(remedy) = &check.remedy {
                 writeln!(out, "  {remedy}")?;
             }
         }

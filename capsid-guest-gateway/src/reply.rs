@@ -1,11 +1,12 @@
 use capsid_error::{Error, Result};
 use capsid_model::{
     DurableClassId, FunctionId, NodeId, ProjectId, ScriptId, WorkloadId,
-    bucket::{Bucket, Listing, Object},
+    bucket::{Bucket, Listing, NO_HOLDERS, Object},
     ca,
     durable::SandboxCall,
     event,
     function::{Answer, KeptPart, Next, Part, Payload, Receipt, Slept, StreamPage, Submitted},
+    guest_api::{Broker, Child, ChildCommand, ChildLogs},
     kind::{CustomObject, Work},
     kms, ledger,
     private_network::ServiceView,
@@ -19,10 +20,10 @@ use capsid_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    Broker,
-    children::{self, Child, ChildCommand, ChildLogs},
-};
+use crate::children;
+
+// Who an unexpected reply comes from.
+const AUTHORITY: &str = "the guest authority";
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -74,10 +75,7 @@ pub enum GuestReply {
 
     Service(ServiceView),
 
-    Next {
-        function: FunctionId,
-        next: Next,
-    },
+    Next { function: FunctionId, next: Next },
 
     Submitted(Submitted),
 
@@ -99,13 +97,7 @@ pub enum GuestReply {
 
     Buckets(Vec<Bucket>),
 
-    // The project of a bucket the instance may use, the most one of its
-    // objects may hold, and the workers that hold the blob or are to.
-    Admitted {
-        project: ProjectId,
-        most: u64,
-        holders: Vec<NodeId>,
-    },
+    Admitted(Admitted),
 
     Object(Box<Object>),
 
@@ -144,8 +136,26 @@ pub enum Reach {
     Starting { blocked: Option<String> },
 }
 
-pub(crate) fn unexpected() -> Error {
-    Error::internal("guest authority returned an unexpected reply")
+// What the leader admits of a step on an object's bytes.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Admitted {
+    pub project: ProjectId,
+
+    // The most bytes one object of the bucket may hold.
+    pub most: u64,
+
+    // The workers that hold the blob or are to.
+    pub holders: Vec<NodeId>,
+}
+
+impl Admitted {
+    pub(crate) fn first(&self) -> Result<NodeId> {
+        self.holders
+            .first()
+            .copied()
+            .ok_or_else(|| Error::busy(NO_HOLDERS))
+    }
 }
 
 // Each kind of answer from the reply that carries it; any other reply is an
@@ -159,7 +169,7 @@ macro_rules! replies {
                 fn try_from(reply: GuestReply) -> Result<Self> {
                     match reply {
                         GuestReply::$variant($value) => Ok($unwrap),
-                        _ => Err(unexpected()),
+                        _ => Err(Error::unexpected_reply(AUTHORITY)),
                     }
                 }
             }
@@ -198,6 +208,7 @@ replies! {
     Slept(slept) => Slept = slept;
     Receipt(receipt) => Receipt = receipt;
     Buckets(buckets) => Vec<Bucket> = buckets;
+    Admitted(admitted) => Admitted = admitted;
     Object(object) => Object = *object;
     Deleted(object) => Option<Object> = object.map(|object| *object);
     Listing(listing) => Listing = listing;
@@ -215,7 +226,7 @@ impl TryFrom<GuestReply> for Next {
     fn try_from(reply: GuestReply) -> Result<Self> {
         match reply {
             GuestReply::Next { next, .. } => Ok(next),
-            _ => Err(unexpected()),
+            _ => Err(Error::unexpected_reply(AUTHORITY)),
         }
     }
 }
@@ -226,7 +237,7 @@ impl TryFrom<GuestReply> for () {
     fn try_from(reply: GuestReply) -> Result<Self> {
         match reply {
             GuestReply::Done => Ok(()),
-            _ => Err(unexpected()),
+            _ => Err(Error::unexpected_reply(AUTHORITY)),
         }
     }
 }

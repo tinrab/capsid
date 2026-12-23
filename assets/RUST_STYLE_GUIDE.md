@@ -20,13 +20,15 @@ Where older code differs, change it to match when you touch it.
 
 - **Platform.** Capsid builds for Linux only. Do not gate individual items on `target_os`.
 - **Shared code.** A helper that two crates need lives in `capsid-core`, the bottom crate, which also builds for the musl guests.
-  It holds the `named_enum!`, `uuid_id!`, `string_newtype!`, `sql_text!`, `checked_conversions!`, and `failure_constructors!` macros, `Category` and `Failure`, `sync::{lock, read, write}`, `poll_until`, `IgnoreNotFound`, `files`, `procfs`, `frame`, `range::check`, `Scratch`, `thread::JoinExt`, `throttle::Every`, `diagnostic`, `ErrorReport`, `units`, and `testing::Result`.
+  It holds the `named_enum!`, `uuid_id!`, `string_newtype!`, `sql_text!`, `checked_conversions!`, `failure_constructors!`, and `wrapped_errors!` macros, `Category` and `Failure`, `sync::{lock, read, write}`, `poll_until`, `IgnoreNotFound`, `files`, `procfs`, `frame`, `range::check`, `Scratch`, `thread::JoinExt`, `throttle::Every`, `diagnostic`, `ErrorReport`, `units`, and `testing::{Result, Rng}`.
   No other crate writes its own copy of one of these.
 - **Integer conversions.** Conversions between integer types are checked and named: each crate declares `capsid_core::checked_conversions!(Error { to_u64 -> u64, ... })` in its `conversion.rs` and calls `to_u64(value, "what")?`, which returns the crate's out-of-range error.
   `usize` to `u64` goes through `capsid_core::len_u64`, and a `Duration` to milliseconds through `capsid_core::millis`.
   Do not write `as` between integer types or clamp with `try_from(..).unwrap_or(X::MAX)`; where saturating is the meaning, write `saturating_*` with a comment.
-  Unit factors are the `capsid_core::units` constants, such as `SECOND_MS` and `MIB`, never written-out `* 1000`.
-- **Constants and names.** A literal duration is a named constant whose name ends in `_TIMEOUT`, `_INTERVAL`, `_GRACE`, or `_DELAY`, never a `Duration::from_secs(5)` in a function body.
+  Unit factors are the `capsid_core::units` constants, such as `SECOND_MS` and `MIB`, never written-out `* 1000` or `* 1024`; a byte cap is a `u64`, and `units::bytes_usize` turns it into a `usize` in a constant for an API that takes one.
+  A number that must lie in a range is checked with `capsid_core::range::check`, which names the field and prints the limits.
+- **Constants and names.** A literal duration is a named constant whose name says its subject and ends in its kind, never a `Duration::from_secs(5)` in a function body.
+  The kinds are `_TIMEOUT` for the longest wait, `_INTERVAL` for repeated work, `_DELAY` for a pause before trying again, `_GRACE` for the time something may still take after it should have ended, `_TTL` for the lifetime of a certificate, ticket, or lease, and `_MARGIN` for clock and renewal margins.
   A unit is part of a field's name (`_ms`, `_bytes`, `_mib`); a cap compared with a count is a `u64` named `MAX_X`.
   A `fmt` method names its formatter `formatter`, and a module that implements formatting writes `use std::fmt;` and then `fmt::Display`, `fmt::Formatter`, and `fmt::Result`.
   A module is named for its responsibility, never `utils`, `helpers`, `helper`, `common`, or `misc`.
@@ -36,28 +38,31 @@ Where older code differs, change it to match when you touch it.
   Storage crates return `capsid_database::{Result, StoreError}`.
   Node-runtime, cluster, controller, and binary crates return `capsid_error::{Error, Result}`, whose `capsid_core::Category` decides the HTTP status through `Error::status()`; `Error::is_infrastructure()` tells a poller whether to retry.
   Every error has the same shape: a `#[error(transparent)] Failure(capsid_core::Failure)` variant beside typed `#[from]` variants for other crates' errors, `capsid_core::failure_constructors!()` for the `invalid`, `not_found`, `conflict`, `denied`, `busy`, `quota_exceeded`, `timed_out`, `corrupt`, `internal`, `with_source`, `is_not_found`, and `is_busy` methods, a `category()`, and `impl Categorized`.
-  A conversion wraps the other crate's error and unwraps only its `Io` variant.
+  A conversion wraps the other crate's error and unwraps only its `Io` variant, as `capsid_core::wrapped_errors!` writes it for each crate whose error has one.
   Stored state that is missing or does not parse is `corrupt`; `conflict` is for a real ownership or version mismatch.
   A type-erased error is classified by `capsid_core::category_of` or `io_category`, which find the `Failure` in its chain; an error crosses an `io::Result` boundary through `Failure::into_io` so its category survives.
-  No variant carries only a `&'static str` or a `String` message, and there are no free `invalid(..)` functions; a message-only failure is a constructor call such as `Error::conflict("...")`.
+  No variant carries only a `&'static str` or a `String` message; a message-only failure is a constructor call such as `Error::conflict("...")`, and a peer's reply of the wrong kind is `Error::unexpected_reply(who)`.
+  A free function builds an error only when it takes arguments, or when several places fail the same way and it returns the crate's own error type; what one place calls is written there.
   Branch on an error with `is_not_found()`, `is_busy()`, or `category()`, not by matching another crate's variants, and turn an absent file or record into `None` with `capsid_core::IgnoreNotFound::ignore_not_found()`.
   `io::Error` is for I/O. Do not build `io::Error::other` for validation, conflicts, or missing records, do not carry a category in an `ErrorKind`, and do not `map_err(io::Error::other)` a typed error that already converts.
-  An error's message leaves out its source; code that turns an error into text for a person or a peer formats it with `capsid_core::ErrorReport::report`, which appends each `source()` as `a: b: c`.
+  `map_err(|_| ..)` loses a cause: convert with `#[from]`, or build the error and add `.with_source(error)`.
+  Stored state that breaks its own rules is `corrupt`, a broken invariant of the code is `internal`, and `not_found` is only for what a caller named.
+  An error's message leaves out its source, so an error is never printed into another error's message; code that turns an error into text for a person or a peer formats it with `capsid_core::ErrorReport::report`, which appends each `source()` as `a: b: c`.
   Error text sent across a boundary is cut with `capsid_core::truncate` or `Report::truncated`, with the limit that boundary owns, and text stored in a record goes through `reason::of`.
 - **Reader names.** `find` returns `Result<T>` and fails when the record is missing, `get` returns `Option<T>`, and `list` returns a collection.
-  An update of an existing record is `update_*` and fails when no row changed; an insert-or-replace is `put_*`.
+  A new record is `insert_*`, an update of an existing one is `update_*` and fails when no row changed, an insert-or-replace is `put_*`, and a removal is `delete_*`.
   Fallible constructors are `create`.
 - **Time.** Use `Duration` and `Instant` inside a process.
-  A wall-clock instant in a record, a wire message, or an SQL column is a `capsid_model::time::UnixMillis`, named with an `_at` suffix, which serializes as milliseconds since the epoch.
+  A wall-clock instant in a record, a wire message, a reply, or an SQL column is a `capsid_model::time::UnixMillis`, named with an `_at` suffix, which serializes as milliseconds since the epoch.
   A deadline that must not outlive the host's boot is a `BootTime`, which pairs a `BootId` with milliseconds since boot; `reached_by` is false across two boots.
   Name a `BootTime` binding `boot`, never `now`.
   Any other millisecond value in a record or wire message is a `u64` field ending in `_ms`, and retry delays come from `Backoff { initial_ms, max_ms }`.
   A CLI flag that takes a duration is named for what it limits (`--timeout`, `--lease`) and takes a value with a unit (`500ms`, `30s`, `5m`).
-  Pass the current time into code that needs it instead of reading the clock inside store or registry methods; a controller request reads `now`, `wall`, and `boot` from its `capsid_controller::Context`.
+  Below the controller the wall clock is a parameter `now: UnixMillis`, never read inside a method; a controller request reads `now`, `wall`, and `boot` from its `capsid_controller::Context`.
 - **IDs and names.** Typed IDs are UUID newtypes made with `capsid_core::uuid_id!`: `capsid-protocol` declares the IDs its messages carry and `capsid-model` the rest, and `capsid_model` re-exports both. Their SQL conversions come from `capsid_core::sql_text!` behind each crate's `sql` feature.
   Pass an ID as its type, never as a string, to look a record up or to bind it in SQL.
   A user-chosen name is a `capsid_model::Name`, which validates when it is created.
-  An enum with wire or text names is a `capsid_core::named_enum!`, which generates the serde names, `as_str`, `ALL`, `Display`, and a `FromStr` that lists the accepted names; a validated string type is a `capsid_core::string_newtype!` with a `create` constructor.
+  An enum of unit variants with wire or text names, also when only serde uses them, is a `capsid_core::named_enum!`, which generates the serde names, `as_str`, `ALL`, `Display`, and a `FromStr` that lists the accepted names; a validated string type is a `capsid_core::string_newtype!` with a `create` constructor.
   State names come from the model's `kind()` methods, not from serializing a value to read its tag.
   A prepared image is identified by its `ContentDigest`: JSON and URLs carry the `sha256:<hex>` form, and file and directory names under `images/` and `artifacts/` use the bare hex.
   The store looks a record up by ID or name through `capsid_database::target::Target<Id>`; its methods take `impl Into<Target<Id>>`.
@@ -65,15 +70,23 @@ Where older code differs, change it to match when you touch it.
   Control messages and store methods take `Valid<T>` and do not validate it again.
   Wire messages in `capsid-protocol` validate themselves with an inherent `validate()` where they are decoded.
   The store still validates what reaches it from outside the API: records read back from the database, worker reports, and guest input.
-- **Idempotency.** A mutation that carries a `RequestId` replays through the store's receipts: the store's `replay_*` methods return the recorded result for a matching receipt, `None` for a new ID, and a conflict when the ID was used for a different request.
+- **Idempotency.** A mutation takes a `RequestId` when repeating it would change something again or start an operation twice; setting a value takes none, and neither does a remove that ends at once.
+  An ID that is taken always replays, through `receipts::replay`, as the first step inside the write transaction: it returns the recorded result for a matching receipt, `None` for a new ID, and a conflict when the ID was used for a different request.
+  A receipt stores the ID of the record it made, and its digest covers the whole request.
+  A CLI command offers `--request-id` when its route takes one.
 - **API routes.** Each daemon API path is declared once in the `routes!` table in `capsid_model::api::route`: each API module mounts its handlers with their access rule from it, and `capsid-client` uses its builders, which take typed arguments such as `Selector` and cannot fail.
   Do not write `"/v1/…"` literals.
+  A handler passes its target and the whole request on to the control request, which validates it with `Valid::create`; the control request that reads a record is called `Get`.
+  An update is a `POST` on the item's path, a remove answers with the removed record and with 404 when there is none, and an action with nothing to say answers 204.
+  An item's route is guarded by `record(..)`, a list's by `collection(..)`.
   A handler answers through `ApiState::reply`, parses a header with `capsid_host::net::header::<T>`, and sends bytes with `octet_stream`; a guest channel is opened through `capsid_attempt::local_channel`, which checks the attempt.
   A cluster call implements `capsid_cluster_protocol::Call`, which ties its route to its request and reply types.
   A bodyless POST from a client is `Client::post_empty(path)`.
 - **CLI.** Commands that talk to a daemon are variants of `cli::DaemonCommands`, dispatched by its one `run`.
   Arguments are parsed into typed values by clap through `FromStr`: a target is a `capsid_model::Selector`, a model enum parses through its `named_enum!` `FromStr`, and labels, pairs, durations, and rates parse in `cli/parse.rs`.
-  Help text is `#[arg(help = "...")]` and `#[command(about = "...")]`, not `//` comments.
+  The verbs are `create` for a new record, `put` to create or replace, `set` to change an existing one, `deploy` for a version, `inspect`, `ls`, and `rm`; what destroys stored data asks for `--yes`.
+  A mutation prints one line through `show`, a list a table with its header in capitals, and a command that starts an operation waits for it unless `--detach` is given, for at most `--timeout`.
+  Help text is imperative, as `#[arg(help = "...")]` and `#[command(about = "...")]`, not `//` comments.
   Output goes through `Output { json }`: `show`, `describe`, `table`, and `progress`.
   Host logic belongs in `capsid-daemon`, not in the CLI crate.
 - **Controller.** The control actor runs each `capsid_controller::Request` against one `capsid_controller::Context`, which holds the state root, the store, the worker, the image, pull, pruning, and management controllers, the pool-claim waiters, the keyring, and the request's time (`now`, `wall`, `boot`).
@@ -81,8 +94,10 @@ Where older code differs, change it to match when you touch it.
   Other tasks reach the actor only through `capsid_controller::Channel` or the `ExecutionHandle` it hands out.
   Domain entry points take `&mut Context<'_>`, or `&Context<'_>` for reads, and pass it down instead of destructuring it.
   Functions below the controller layer take the state root first and the store second, `(root, store)`.
-- **Store.** Each record module exposes `find` (fails when missing) and `get` (returns `Option`) by ID; scoped lookups by name go through `named::find_named`.
-  Statements that select a project subtree use the `in_scope!` and `in_projects!` clauses, capacity checks go through `records::ensure_capacity` with a `quota_exceeded` error, and the events of a record come from its `Evented` implementation through one generic `record` writer.
+- **Store.** Each record module exposes `find_x` (fails when missing) and `get_x` (returns `Option`) by ID; scoped lookups by name go through `Named` and `named::find_named`, and a taken name is refused by `named::ensure_free`.
+  A create runs in one write transaction in this order: replay the receipt, check the name, check the quota, insert.
+  The write helper of a record that changes state by itself records its event, so no caller can forget it; a setting has no events.
+  Statements that select a project subtree use the `in_scope!` and `in_projects!` clauses, whatever belongs to a project is counted by `quota::admit_record`, which also refuses a project that is being purged, caps of the cluster go through `records::ensure_capacity`, and the events of a record come from its `Evented` implementation through one generic `record` writer.
   A helper takes `&Connection`; only the callers of the commit hooks (`ledger_appended`, `secret_changed`) hold a `Transaction`.
   A method that reads several tables reads them inside one `connection.snapshot()` read transaction.
 - **State paths.** Paths under the state root come from `capsid_host::StateRoot` and its directory types, such as `AttemptDir`, `ImageDir`, `PreparationDir`, and `PublisherDir`.
@@ -93,13 +108,18 @@ Where older code differs, change it to match when you touch it.
   `capsid_core::files::atomic_write` for a durable replacement, `capsid_core::Scratch` for a temporary path removed however the work ends (`persist` keeps it), `capsid_host::clone_private` to clone into a private file, `capsid_host::named_entries` to scan a directory of ID-named entries, and `capsid_host::older_than` with `STAGING_GRACE` to sweep leftovers.
   A child process is launched through `capsid_task::spawn_helper` after `write_launch_intent()`, bound to its owner with `capsid_host::bind_to_owner` and the start token, recorded with `capsid_attempt::process::run_recorded`, waited for with `capsid_host::wait_bounded`, and stopped with `terminate_and_confirm`.
   Whether a recorded process still runs is `ProcessState::is_live()`, or `Snapshot::live(&boot)` for a supervisor; `/proc` is read only through `capsid_core::procfs`.
+  Ask whether a file is there with `try_exists()?`, since `exists()` answers false when the path can't be read.
   A transfer between hosts implements `capsid_transfer::Manifest` and uses the generic `fetch`, `upload`, and `receive`.
-- **Serde.** Enums use `snake_case`. Records, requests, and wire messages use `deny_unknown_fields`.
+- **Serde.** Enums use `snake_case`.
+  Records, requests, replies, and wire messages use `deny_unknown_fields`; only a document that another party writes, such as a registry's or an OIDC provider's, leaves it out, with a comment that says whose it is.
   Byte fields in JSON are base64 strings, serialized with the `capsid_core::encoding` module.
   String types serialize with `#[serde(try_from = "String", into = "String")]`, and serde default functions are named `default_<field>`.
-  A stored record carries a `schema_version` field and is read through `capsid_host::read_record` and the `Versioned` trait; its boot field is `host_boot_id`.
-- **SQL.** Statements are named constants (`PUT_X`, `INSERT_X`, `UPDATE_X`, `DELETE_X`, `X_BY_ID`, `LIST_X`) and run through `capsid_database::records`; schemas live in `.sql` files beside their owner, loaded with `include_str!`.
+  A stored record carries a `schema_version` field and is read through `capsid_host::read_record` and the `Versioned` trait.
+  A record of a process holds a `ProcessOnBoot`; one that only a boot ends names that boot in `host_boot_id`.
+- **SQL.** Statements are named constants (`PUT_X`, `INSERT_X`, `UPDATE_X`, `DELETE_X`, `X_BY_ID`, `LIST_X`), except `PRAGMA` and transaction statements, and run through `capsid_database::records`; schemas live in `.sql` files beside their owner, loaded with `include_str!`.
+  An `INSERT` names its columns and binds each one, instead of reading it back out of the record with `json_extract`.
   `u64` and `NonZeroU64` bind directly through rusqlite's `fallible_uint`, and caps compared with `records::count` are `u64`.
+  A list that a program can grow without a person (instances, workloads, job groups, checkpoints, and egress entries) pages by ID through `records::page`; every other list answers whole, and a cap on its records bounds it.
 - **Crate roots.** Modules are private, and `lib.rs` re-exports the crate's API with explicit `pub use`.
   `pub mod` is for a namespace that callers name as one, such as `route::` or `testing`.
   Never expose an item both ways.
@@ -112,7 +132,7 @@ Where older code differs, change it to match when you touch it.
   Do not use `#[path]` for tests.
   Tests return `capsid_core::testing::Result`; shared fixtures live once in the crate's `testing` module, and a `testing` feature exposes fixtures that other crates' tests use.
   Tests live in the crate that owns the code they test.
-  An inline test module over about 100 lines moves to `name/tests.rs`.
+  An inline test module over 120 lines moves to `name/tests.rs`.
   Do not write tests that parse source text to keep lists in step; derive the lists from one table instead.
 - **Visibility.** `lib.rs` makes a module `pub` only when another crate uses it. Everything else is private or `pub(crate)`.
   The workspace enables `unreachable_pub`, so an item that no other crate can reach is `pub(crate)` even inside a private module.
@@ -121,6 +141,9 @@ Where older code differs, change it to match when you touch it.
   The control actor and SQLite work stay synchronous.
   A process builds its Tokio runtime once, in its entry point; `capsid-daemon/src/runtime.rs` is the helper for its helper processes.
   On the host, a long-running process waits for SIGTERM or SIGINT with `capsid_host::Shutdown`, and an await whose timeout is an error goes through `capsid_host::with_deadline`.
+  A listener survives a failed `accept`: the helper in `capsid_host::net` logs it, waits `ACCEPT_RETRY_DELAY`, and goes on.
+  A call to another worker goes through `PeerConnections` and has a deadline.
+  A control loop that walks records hands one record's failure to `context.failures.isolate` and goes on with the next.
   A thread's panic becomes an error through `capsid_core::thread::JoinExt::join_named("what")`; a wait for a condition is `capsid_core::poll_until` or `capsid_host::poll_until_async`, not a hand loop of `sleep` and deadline checks.
   Periodic work runs through `capsid_core::throttle::Every`, and a loop that keeps failing reports through `capsid_core::diagnostic::Repeated`, which logs once per change.
   A bounded pool of work takes its permit through `capsid_host::net::admit`, which answers `busy` when the pool is full.
@@ -220,7 +243,7 @@ Keep substantive behavior out of CLI argument handling. Put shared host and gues
 
 Run `just format` and let Rustfmt determine line breaks, trailing commas, and indentation. Use the project's formatter configuration. Do not manually align unrelated statements or maintain a competing layout.
 
-Use a single blank line between logical steps. Keep related statements together. Do not use decorative comment banners or large blocks of empty lines to organize a file; use modules and ordinary headings in documentation.
+Use a single blank line between logical steps. Keep related statements together. Do not use decorative comment banners or large blocks of empty lines to organize a file; use modules and ordinary headings in documentation. Separate the fields of a struct with blank lines; `cargo xtask no-slop --fix` writes them.
 
 Use `#[rustfmt::skip]` only when the layout itself communicates something important, such as a deliberately aligned data table. Explain that reason. Personal preference is not sufficient.
 

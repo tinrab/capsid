@@ -1,17 +1,20 @@
+mod capacity;
+
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
+pub(crate) use capacity::committed;
 use capsid_core::units::MINUTE_MS;
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    DesiredState, Instance, InstanceId, InstanceSpec, NodeId, ObservedState, OperationKind,
-    ProjectId, RequestId, VolumeMount, WorkloadId,
+    DesiredState, Instance, InstanceId, InstanceSpec, NodeId, OperationKind, ProjectId, RequestId,
+    VolumeMount, WorkloadId,
     cluster::Labels,
     event::Detail,
     placement::{Class, Kind, Refusal, Rules},
     restart::{Origin, Phase},
     time::UnixMillis,
     volume,
-    workload::{Lifecycle, State},
+    workload::{Lifecycle, State, UpdateStrategy, Workload},
 };
 use capsid_placement::{
     self as placement, Candidate, Choice, Demand, Inputs, Node, Preemption, Request, Resident,
@@ -35,25 +38,25 @@ use crate::controller::{
 // long enough for its victims to drain and stop.
 const HOLD_MS: u64 = 5 * MINUTE_MS;
 
-const HOLDS: &str = "SELECT record FROM placement_holds WHERE expires_at > ?1";
+const LIST_HOLDS: &str = "SELECT record FROM placement_holds WHERE expires_at > ?1";
 
-const HOLDING: &str = "
+const HOLD_EXISTS: &str = "
     SELECT EXISTS(SELECT 1 FROM placement_holds WHERE request = ?1 AND expires_at > ?2)";
 
-const INSERT_HOLD: &str = "
+const PUT_HOLD: &str = "
     INSERT OR REPLACE INTO placement_holds (request, node, expires_at, record)
     VALUES (?1, ?2, ?3, ?4)";
 
-const RELEASE: &str = "DELETE FROM placement_holds WHERE request = ?1 OR expires_at <= ?2";
+const DELETE_HOLDS: &str = "DELETE FROM placement_holds WHERE request = ?1 OR expires_at <= ?2";
 
-const WORKLOAD_ID: &str = "SELECT id FROM workloads WHERE project = ?1 AND name = ?2";
+const WORKLOAD_ID_BY_NAME: &str = "SELECT id FROM workloads WHERE project = ?1 AND name = ?2";
 
-const LIVE_INSTANCES: &str = "SELECT record FROM instances WHERE state <> 'removed'";
+const LIST_LIVE_INSTANCES: &str = "SELECT record FROM instances WHERE state <> 'removed'";
 
-const WORKER_IMAGES: &str = "SELECT DISTINCT worker, image FROM instances";
+const LIST_WORKER_IMAGES: &str = "SELECT DISTINCT node, image FROM instances";
 
-const WORKER_DATASETS: &str = "
-    SELECT DISTINCT i.worker, json_extract(d.value, '$.pinned.content.manifest')
+const LIST_WORKER_DATASETS: &str = "
+    SELECT DISTINCT i.node, json_extract(d.value, '$.pinned.content.manifest')
     FROM instances i, json_each(i.record, '$.spec.datasets') d
     WHERE json_extract(d.value, '$.pinned.content.manifest') IS NOT NULL";
 
@@ -63,9 +66,13 @@ const WORKER_DATASETS: &str = "
 #[serde(deny_unknown_fields)]
 struct Hold {
     request: RequestId,
+
     node: NodeId,
+
     project: ProjectId,
+
     demand: Demand,
+
     expires_at: UnixMillis,
 }
 
@@ -78,9 +85,13 @@ pub(crate) enum Placed<T = Choice> {
 
 pub(crate) struct Refused {
     pub(crate) entry: Option<Waiting>,
+
     pub(crate) shares: Shares,
+
     pub(crate) refusal: Refusal,
+
     pub(crate) preemption: Option<Preemption>,
+
     // A worker to keep free for the instance, which waited long.
     pub(crate) reservation: Option<Choice>,
 }
@@ -89,35 +100,46 @@ pub(crate) struct Refused {
 // would preempt to make room.
 pub(crate) struct Planned {
     pub(crate) choice: Result<Choice, Refusal>,
+
     pub(crate) preemption: Option<Preemption>,
 }
 
 // What one placement is for, besides the instance's demand.
 struct Subject<'a> {
     project: ProjectId,
+
     request: Option<RequestId>,
+
     workload: Option<WorkloadId>,
+
     restarting: Option<InstanceId>,
+
     rules: &'a Rules,
+
+    now: UnixMillis,
 }
 
 // The inputs for one placement, with the taints the instance tolerates and
 // the workloads it avoids.
 struct Prepared<'a> {
     inputs: Inputs<'a>,
+
     tolerate: Labels,
+
     avoid: Vec<WorkloadId>,
+
     demand: Demand,
 }
 
 impl<'s> Subject<'s> {
-    fn again(instance: &'s Instance) -> Self {
+    fn again(instance: &'s Instance, now: UnixMillis) -> Self {
         Self {
             project: instance.project,
             request: None,
             workload: instance.publisher,
             restarting: Some(instance.id),
             rules: &instance.spec.placement,
+            now,
         }
     }
 
@@ -132,11 +154,10 @@ impl<'s> Subject<'s> {
         let tolerate = policy::tolerations(connection, self.project)?.under(&self.rules.tolerate);
         let mut avoid = Vec::with_capacity(self.rules.avoid.len());
         for name in &self.rules.avoid {
-            let id: Option<WorkloadId> = records::row(
+            let id: Option<WorkloadId> = records::value(
                 connection,
-                WORKLOAD_ID,
+                WORKLOAD_ID_BY_NAME,
                 params![self.project, name.as_str()],
-                |row| row.get(0),
             )?;
             avoid.extend(id);
         }
@@ -180,31 +201,61 @@ pub(crate) fn admit_node(connection: &Connection, node: NodeId) -> Result<()> {
     failure::admit(connection, node)
 }
 
+// Why an admission refuses, if it does. A failure to read the records is no
+// refusal.
+pub(crate) fn refusal<T>(admission: Result<T>) -> Result<Option<StoreError>> {
+    match admission {
+        Ok(_) => Ok(None),
+        Err(error) if error.is_infrastructure() => Err(error),
+        Err(error) => Ok(Some(error)),
+    }
+}
+
+// Whether an admission accepts.
+pub(crate) fn admitted<T>(admission: Result<T>) -> Result<bool> {
+    Ok(refusal(admission)?.is_none())
+}
+
 // Whether a node gives up what it runs: it drains, or went away.
 pub(crate) fn leaving(connection: &Connection, node: NodeId) -> Result<bool> {
     Ok(drain::draining(connection, node)?.is_some()
         || failure::unavailable(connection, node)?.is_some())
 }
 
-// The worker for a new instance among `allowed`, with room left for what goes
+// A new instance that waits for a worker among `allowed`.
+pub(crate) struct Incoming<'a> {
+    pub(crate) project: ProjectId,
+
+    pub(crate) request: RequestId,
+
+    pub(crate) spec: &'a InstanceSpec,
+
+    pub(crate) allowed: BTreeSet<NodeId>,
+}
+
+// The worker for a new instance, with room left for what goes
 // before it. A refusal for lack of room names the instances of a lower priority
 // whose stop would make it, unless the request already holds a worker.
 pub(crate) fn select(
     connection: &Connection,
     queue: &Queue,
-    project: ProjectId,
-    request: RequestId,
-    spec: &InstanceSpec,
+    incoming: Incoming<'_>,
     candidates: &[Candidate],
-    allowed: BTreeSet<NodeId>,
+    now: UnixMillis,
 ) -> Result<Placed> {
-    let now = UnixMillis::now();
+    let Incoming {
+        project,
+        request,
+        spec,
+        allowed,
+    } = incoming;
     let subject = Subject {
         project,
         request: Some(request),
         workload: workloads::publisher(connection, request)?,
         restarting: None,
         rules: &spec.placement,
+        now,
     };
     let Prepared {
         mut inputs,
@@ -212,9 +263,9 @@ pub(crate) fn select(
         avoid,
         demand,
     } = subject.prepare(connection, Demand::from(spec), &spec.mounts, candidates)?;
-    let pool = pools::member_pool(connection, request)?;
+    let pool = pools::get_member_pool(connection, request)?;
     if let Some(pool) = pool {
-        inputs.siblings = Some(pools::by_worker(connection, pool)?);
+        inputs.siblings = Some(pools::count_by_worker(connection, pool)?);
     }
 
     let purpose = waiting::purpose(connection, request, &spec.name, now)?;
@@ -239,7 +290,7 @@ pub(crate) fn select(
         refusal: Refusal::new(Vec::new()),
     };
     let shares = Shares::of_inputs(connection, &inputs)?;
-    let holds = records::exists(connection, HOLDING, params![request, now])?;
+    let holds = records::exists(connection, HOLD_EXISTS, params![request, now])?;
     // A worker that is kept for this request is its own.
     if !holds {
         queue.reserve_ahead(&entry, &shares, &mut inputs, now);
@@ -281,9 +332,9 @@ fn ending(connection: &Connection, inputs: &Inputs<'_>) -> Result<BTreeSet<Insta
         let instance = instances::find(connection, id)?;
         if instance.desired != DesiredState::Running
             || instance.spec.lifetime_ms.is_some()
-            || workloads::owner(connection, id)?.is_some_and(|workload| workload.job.is_some())
+            || workloads::get_owner(connection, id)?.is_some_and(|workload| workload.job.is_some())
             || functions::owning_runner(connection, id)?.is_some()
-            || pools::owning_member(connection, id)?.is_some()
+            || pools::get_owning_member(connection, id)?.is_some()
         {
             ending.insert(id);
         }
@@ -300,16 +351,18 @@ pub(crate) fn select_worker(
     spec: &InstanceSpec,
     candidates: &[Candidate],
 ) -> Result<NodeId> {
-    let nodes = candidates.iter().map(|candidate| candidate.node).collect();
-    let project = ProjectId::DEFAULT;
+    let incoming = Incoming {
+        project: ProjectId::DEFAULT,
+        request,
+        spec,
+        allowed: candidates.iter().map(|candidate| candidate.node).collect(),
+    };
     match select(
         connection,
         &Queue::default(),
-        project,
-        request,
-        spec,
+        incoming,
         candidates,
-        nodes,
+        UnixMillis::now(),
     )? {
         Placed::Worker(choice) => Ok(choice.node),
         Placed::Refused(refused) => Err(StoreError::unplaced(refused.refusal)),
@@ -332,13 +385,13 @@ fn spare(connection: &Connection, project: ProjectId, inputs: &mut Inputs<'_>) -
 
 // Keeps room on `node` for `request`.
 pub(crate) fn hold(
-    tx: &Connection,
+    connection: &Connection,
     project: ProjectId,
     request: RequestId,
     spec: &InstanceSpec,
     choice: &Choice,
+    now: UnixMillis,
 ) -> Result<()> {
-    let now = UnixMillis::now();
     let hold = Hold {
         request,
         node: choice.node,
@@ -349,10 +402,10 @@ pub(crate) fn hold(
         },
         expires_at: now.after(HOLD_MS),
     };
-    records::execute(tx, RELEASE, params![request, now])?;
+    records::execute(connection, DELETE_HOLDS, params![request, now])?;
     records::execute(
-        tx,
-        INSERT_HOLD,
+        connection,
+        PUT_HOLD,
         params![request, hold.node, hold.expires_at, records::encode(&hold)?],
     )?;
     Ok(())
@@ -361,21 +414,21 @@ pub(crate) fn hold(
 // Holds the worker for `request` and stops the victims: a service replica
 // retires and its workload starts another, and any other instance stops.
 pub(crate) fn preempt(
-    tx: &Connection,
+    connection: &Connection,
     project: ProjectId,
     request: RequestId,
     spec: &InstanceSpec,
     preemption: &Preemption,
+    now: UnixMillis,
 ) -> Result<()> {
-    let now = UnixMillis::now();
-    hold(tx, project, request, spec, &preemption.choice)?;
+    hold(connection, project, request, spec, &preemption.choice, now)?;
     let reason = format!(
         "preempted for {} of priority {}",
         spec.name,
         spec.priority.get()
     );
     for &victim in &preemption.victims {
-        displace(tx, victim, &reason, now)?;
+        displace(connection, victim, &reason, now)?;
     }
     Ok(())
 }
@@ -383,18 +436,18 @@ pub(crate) fn preempt(
 // Stops an instance whose place is needed or no longer good. Its owner starts
 // another one; one without an owner stays stopped.
 pub(crate) fn displace(
-    tx: &Connection,
+    connection: &Connection,
     victim: InstanceId,
     reason: &str,
     now: UnixMillis,
 ) -> Result<()> {
-    let mut instance = instances::find(tx, victim)?;
-    if let Some(member) = pools::waiting(tx, victim)? {
+    let mut instance = instances::find(connection, victim)?;
+    if let Some(member) = pools::get_waiting_member(connection, victim)? {
         // The pool removes it, and its next member finds this worker held.
-        pools::retire(tx, &member)?;
-    } else if let Some(runner) = functions::idle(tx, victim)? {
-        functions::retire(tx, &runner)?;
-    } else if let Some(mut workload) = workloads::owner(tx, victim)? {
+        pools::retire(connection, &member)?;
+    } else if let Some(runner) = functions::idle(connection, victim)? {
+        functions::retire(connection, &runner)?;
+    } else if let Some(mut workload) = workloads::get_owner(connection, victim)? {
         let Some(index) = workload
             .replicas
             .iter()
@@ -403,28 +456,30 @@ pub(crate) fn displace(
             return Ok(());
         };
         scaling::retire(
-            tx,
+            connection,
             &mut workload.replicas[index],
             workload.update.drain_timeout_ms,
+            now,
         )?;
-        scaling::add_replica(tx, &mut workload, RequestId::new(), None)?;
-        workloads::update_workload(tx, &workload, now)?;
+        scaling::add_replica(connection, &mut workload, RequestId::new(), None)?;
+        workloads::update_workload(connection, &workload, now)?;
     } else {
         // A preempted instance stays stopped until someone starts it.
         instance.restart.phase = Phase::Suspended;
-        update_instance(tx, &instance)?;
+        update_instance(connection, &instance, now)?;
         request_in_transaction(
-            tx,
+            connection,
             None,
             victim,
             RequestId::new(),
             OperationKind::Stop,
             Origin::Rollout,
+            now,
         )?;
     }
 
     events::noted(
-        tx,
+        connection,
         &instance,
         Detail::Reason {
             reason: reason.to_owned(),
@@ -434,8 +489,8 @@ pub(crate) fn displace(
 }
 
 // Gives up the worker held for `request`, which now has its instance.
-pub(crate) fn release(connection: &Connection, request: RequestId) -> Result<()> {
-    records::execute(connection, RELEASE, params![request, UnixMillis::now()])?;
+pub(crate) fn release(connection: &Connection, request: RequestId, now: UnixMillis) -> Result<()> {
+    records::execute(connection, DELETE_HOLDS, params![request, now])?;
     Ok(())
 }
 
@@ -456,6 +511,7 @@ pub(crate) fn select_with_volumes<'a>(
     volumes: NewVolumes,
     spec: &InstanceSpec,
     candidates: impl IntoIterator<Item = &'a Candidate>,
+    now: UnixMillis,
 ) -> Result<NodeId> {
     let (workload, siblings) = volumes.siblings.unzip();
     let subject = Subject {
@@ -464,6 +520,7 @@ pub(crate) fn select_with_volumes<'a>(
         workload,
         restarting: None,
         rules: &spec.placement,
+        now,
     };
     let Prepared {
         mut inputs,
@@ -487,6 +544,7 @@ pub(crate) fn admit_restart(
     connection: &Connection,
     instance: &Instance,
     candidates: &[Candidate],
+    now: UnixMillis,
 ) -> Result<Choice> {
     let lost = failure::lost(connection, instance.worker)?;
     if lost && !instance.spec.mounts.is_empty() {
@@ -498,7 +556,7 @@ pub(crate) fn admit_restart(
     let candidates = candidates
         .iter()
         .filter(|candidate| lost || candidate.node == instance.worker);
-    let subject = Subject::again(instance);
+    let subject = Subject::again(instance, now);
     let prepared = subject.prepare(
         connection,
         Demand::from(&instance.spec),
@@ -518,6 +576,7 @@ pub(crate) fn admit_move(
     volumes_mib: u64,
     awake: bool,
     candidates: &[Candidate],
+    now: UnixMillis,
 ) -> Result<NodeId> {
     let allowed = policy::placement(connection, instance.project, candidates, None)?;
     let mut demand = Demand {
@@ -536,7 +595,7 @@ pub(crate) fn admit_move(
     };
     let subject = Subject {
         rules: &rules,
-        ..Subject::again(instance)
+        ..Subject::again(instance, now)
     };
     let prepared = subject.prepare(connection, demand, &[], allowed)?;
     let request = Request {
@@ -548,29 +607,47 @@ pub(crate) fn admit_move(
         .map_err(StoreError::unplaced)
 }
 
-// Where each new replica of a workload would go, in the order the scheduler
-// launches them, each counting the ones placed before it, with the instances
-// a refused one would preempt. A replica that replaces `Some(instance)` frees
-// it before its launch when `stop_first`, as a stop-before-start update does,
-// and after it otherwise.
-#[expect(clippy::too_many_arguments, reason = "one plan input each")]
+// The replicas of a workload that a plan launches.
+pub(crate) struct Launches<'a> {
+    pub(crate) workload: &'a Workload,
+
+    pub(crate) demand: &'a Demand,
+
+    pub(crate) rules: &'a Rules,
+
+    pub(crate) mounts: &'a [VolumeMount],
+
+    // One for each launch, in the scheduler's order: the instance the new
+    // replica replaces, if there is one.
+    pub(crate) replacing: &'a [Option<InstanceId>],
+}
+
+// Where each launch would go, each counting the ones placed before it, with the
+// instances a refused one would preempt. A replaced instance frees its place
+// before the launch if the workload's update stops it first, and after it
+// otherwise.
 pub(crate) fn preview(
     connection: &Connection,
-    project: ProjectId,
-    workload: WorkloadId,
-    demand: &Demand,
-    rules: &Rules,
-    mounts: &[VolumeMount],
+    launches: &Launches<'_>,
     candidates: &[&Candidate],
-    replacing: &[Option<InstanceId>],
-    stop_first: bool,
+    now: UnixMillis,
 ) -> Result<Vec<Planned>> {
+    let Launches {
+        workload,
+        demand,
+        rules,
+        mounts,
+        replacing,
+    } = *launches;
+    let project = workload.project;
+    let stop_first = workload.update.strategy == UpdateStrategy::StopBeforeStart;
     let subject = Subject {
         project,
         request: None,
-        workload: Some(workload),
+        workload: Some(workload.id),
         restarting: None,
         rules,
+        now,
     };
     let Prepared {
         mut inputs,
@@ -612,7 +689,7 @@ pub(crate) fn preview(
                 id: None,
                 worker: taken.node,
                 project,
-                workload: Some(workload),
+                workload: Some(workload.id),
                 budget: None,
                 demand: Demand {
                     gpu_kind: taken.gpu.clone(),
@@ -663,18 +740,15 @@ fn gather<'a>(
         .map(|candidate| {
             let unavailable = failure::unavailable(connection, candidate.node)?.is_some()
                 || drain::draining(connection, candidate.node)?.is_some();
-            let management =
-                management::reservations(connection, candidate.node, &candidate.report)?;
-            let volumes = volumes::reservations(connection, candidate.node)?;
             Ok(Node {
                 candidate,
                 unavailable,
-                reserved: management + volumes,
+                reserved: capacity::set_aside(connection, candidate.node, &candidate.report)?,
             })
         })
         .collect::<Result<Vec<_>>>()?;
     let on_candidate = |worker: NodeId| nodes.iter().any(|node| node.candidate.node == worker);
-    let instances: Vec<Instance> = records::list(connection, LIVE_INSTANCES, [])?;
+    let instances: Vec<Instance> = records::list(connection, LIST_LIVE_INSTANCES, [])?;
     let mut residents = Vec::new();
     let mut spare = BTreeMap::new();
     for instance in instances {
@@ -705,20 +779,20 @@ fn gather<'a>(
 
     // Removed instances count here: their images are likely still there.
     let mut images: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
-    for (worker, image) in records::rows(connection, WORKER_IMAGES, [], |row| {
+    for (worker, image) in records::rows(connection, LIST_WORKER_IMAGES, [], |row| {
         Ok((row.get::<_, NodeId>(0)?, row.get(1)?))
     })? {
         images.entry(worker).or_default().insert(image);
     }
 
     let mut datasets: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
-    for (worker, manifest) in records::rows(connection, WORKER_DATASETS, [], |row| {
+    for (worker, manifest) in records::rows(connection, LIST_WORKER_DATASETS, [], |row| {
         Ok((row.get::<_, NodeId>(0)?, row.get(1)?))
     })? {
         datasets.entry(worker).or_default().insert(manifest);
     }
 
-    let holds: Vec<Hold> = records::list(connection, HOLDS, [UnixMillis::now()])?;
+    let holds: Vec<Hold> = records::list(connection, LIST_HOLDS, [subject.now])?;
     for hold in holds {
         if Some(hold.request) == subject.request || !on_candidate(hold.node) {
             continue;
@@ -757,7 +831,7 @@ fn budgeted(
         return Ok(None);
     }
 
-    let Some(workload) = workloads::owner(connection, instance.id)? else {
+    let Some(workload) = workloads::get_owner(connection, instance.id)? else {
         return Ok(None);
     };
     if let btree_map::Entry::Vacant(entry) = spare.entry(workload.id) {
@@ -772,16 +846,12 @@ fn budgeted(
 // Whether the instance stays as it is until someone starts it again. Its
 // worker keeps its disk, and checks for room again when it starts.
 pub(crate) fn ended(connection: &Connection, instance: &Instance) -> Result<bool> {
-    let stopped = matches!(
-        instance.observed,
-        ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-    );
     let restarts = instance.desired == DesiredState::Running
         && matches!(
             instance.restart.phase,
             Phase::Watching { .. } | Phase::Backoff { .. }
         );
-    Ok(stopped && !restarts && terminated(connection, instance)?)
+    Ok(instance.observed.ended() && !restarts && terminated(connection, instance)?)
 }
 
 // Whether an instance counts against its worker and whether preemption may
@@ -799,7 +869,7 @@ fn standing(
     }
 
     if instance.desired == DesiredState::Running {
-        if pools::waiting(connection, instance.id)?.is_some() {
+        if pools::get_waiting_member(connection, instance.id)?.is_some() {
             return Ok(Standing::Yielding);
         }
 
@@ -820,7 +890,7 @@ fn standing(
     }
 
     // A replica that already retires is on its way out.
-    let displaceable = match workloads::owner(connection, instance.id)? {
+    let displaceable = match workloads::get_owner(connection, instance.id)? {
         Some(workload) => {
             workload.job.is_none()
                 && !workload.system

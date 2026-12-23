@@ -1,21 +1,22 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
-use capsid_model::issuer::{
-    Credential, Issuer, IssuerInspection, IssuerSpec, validate_issuer_name,
+use capsid_model::{
+    Name, Valid,
+    issuer::{Credential, Issuer, IssuerInspection, PutIssuerRequest},
 };
 
 pub(crate) struct Put {
-    pub name: String,
+    pub name: Name,
 
-    pub spec: IssuerSpec,
+    pub request: PutIssuerRequest,
 }
 
 impl Request for Put {
     type Reply = Issuer;
 
     fn run(self, context: Context<'_>) -> Result<Issuer> {
-        validate_issuer_name(&self.name)?;
-        Ok(context.store.put_issuer(&self.name, self.spec)?)
+        let spec = Valid::create(self.request.spec)?;
+        Ok(context.store.put_issuer(&self.name, spec)?)
     }
 }
 
@@ -29,28 +30,26 @@ impl Request for List {
     }
 }
 
-pub(crate) struct Inspect {
-    pub name: String,
+pub(crate) struct Get {
+    pub name: Name,
 }
 
-impl Request for Inspect {
+impl Request for Get {
     type Reply = IssuerInspection;
 
     fn run(self, context: Context<'_>) -> Result<IssuerInspection> {
-        validate_issuer_name(&self.name)?;
         Ok(context.store.inspect_issuer(&self.name)?)
     }
 }
 
 pub(crate) struct Remove {
-    pub name: String,
+    pub name: Name,
 }
 
 impl Request for Remove {
     type Reply = Issuer;
 
     fn run(self, context: Context<'_>) -> Result<Issuer> {
-        validate_issuer_name(&self.name)?;
         Ok(context.store.remove_issuer(&self.name)?)
     }
 }
@@ -64,6 +63,6 @@ impl Request for InstanceCredentials {
 
     fn run(self, context: Context<'_>) -> Result<Vec<Credential>> {
         let instance = context.store.find_instance(&self.target)?;
-        Ok(context.store.instance_credentials(instance.id)?)
+        Ok(context.store.list_instance_credentials(instance.id)?)
     }
 }

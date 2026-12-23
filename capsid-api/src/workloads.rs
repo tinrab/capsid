@@ -6,7 +6,6 @@ use axum::{
     routing::{get, post},
 };
 use capsid_attachment::selection::Purpose;
-use capsid_controller::reject_internal;
 use capsid_error::Result;
 use capsid_model::{
     JobRunId, Name, RequestId,
@@ -39,7 +38,7 @@ async fn deploy(
     Json(mut request): Json<DeployRequest>,
 ) -> Result<Json<Inspection>> {
     let owner = kinds::owner(&state, &headers)?;
-    let name = request.spec.template.name.clone();
+    let name = request.spec.template.name.to_string();
     request.spec = admission::admit(
         &state,
         Operation::Deploy,
@@ -77,19 +76,30 @@ async fn remove(
     state.reply(control::Remove { target, request }).await
 }
 
-async fn revisions(
+async fn list_revisions(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Vec<RevisionInspection>>> {
-    state.reply(control::Revisions { target }).await
+    state.reply(control::ListRevisions { target }).await
 }
 
-async fn runs(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Run>>> {
-    state.reply(control::JobRuns { target }).await
+async fn list_runs(
+    state: ApiState,
+    Path(target): Path<String>,
+    Query(query): Query<PageQuery>,
+) -> Result<Listed<Run>> {
+    let after = query.after;
+    state
+        .call(control::ListRuns { target, after })
+        .await
+        .map(Listed)
 }
 
-async fn run(state: ApiState, Path((target, run)): Path<(String, JobRunId)>) -> Result<Json<Run>> {
-    state.reply(control::JobRun { target, run }).await
+async fn inspect_run(
+    state: ApiState,
+    Path((target, run)): Path<(String, JobRunId)>,
+) -> Result<Json<Run>> {
+    state.reply(control::GetRun { target, run }).await
 }
 
 async fn retry(
@@ -97,7 +107,7 @@ async fn retry(
     Path(target): Path<String>,
     Json(request): Json<RetryRequest>,
 ) -> Result<Json<Inspection>> {
-    state.reply(control::JobRetry { target, request }).await
+    state.reply(control::Retry { target, request }).await
 }
 
 async fn rollback(
@@ -168,12 +178,12 @@ async fn action(
     Path((target, action)): Path<(String, Name)>,
     Json(request): Json<ActionRequest>,
 ) -> Result<Json<ActionStarted>> {
-    reject_internal(request.request_id)?;
+    let request_id = request.request_id;
     let run = state
         .call(control::StartAction {
             target,
             action,
-            ordinal: request.ordinal,
+            request,
         })
         .await?;
     let attempt = run.instance.attempt;
@@ -183,7 +193,7 @@ async fn action(
     let result = state
         .guest_result(
             selection,
-            request.request_id.to_string(),
+            request_id.to_string(),
             GuestAction::Exec {
                 argv: run.action.argv.clone(),
                 overrides: run.action.overrides(),
@@ -237,14 +247,18 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::WORKLOAD_REVISIONS,
             record(ObjectKind::Workload),
-            get(revisions),
+            get(list_revisions),
         )
         .route(
             route::WORKLOAD_RUNS,
             record(ObjectKind::Workload),
-            get(runs),
+            get(list_runs),
         )
-        .route(route::WORKLOAD_RUN, record(ObjectKind::Workload), get(run))
+        .route(
+            route::WORKLOAD_RUN,
+            record(ObjectKind::Workload),
+            get(inspect_run),
+        )
         .route(
             route::WORKLOAD_RETRY,
             record(ObjectKind::Workload),

@@ -5,6 +5,7 @@ use axum::{
     http::{HeaderMap, header},
     routing::{get, post},
 };
+use capsid_core::OCTET_STREAM;
 use capsid_error::{Error, Result};
 use capsid_host::{net, secret};
 use capsid_model::{
@@ -16,7 +17,7 @@ use capsid_model::{
 };
 
 use crate::{
-    ApiState, OCTET_STREAM,
+    ApiState,
     access::{Routes, collection, record},
     control::secrets as control,
 };
@@ -27,11 +28,8 @@ async fn put(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<SecretMetadata>> {
-    if headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        != Some(OCTET_STREAM)
-    {
+    let content_type: Option<String> = net::header(&headers, header::CONTENT_TYPE, "Content-Type")?;
+    if content_type.as_deref() != Some(OCTET_STREAM) {
         return Err(Error::invalid(
             "secret input requires application/octet-stream",
         ));
@@ -60,7 +58,7 @@ async fn list(state: ApiState) -> Result<Json<Vec<SecretMetadata>>> {
 }
 
 async fn inspect(state: ApiState, Path(name): Path<String>) -> Result<Json<SecretInspection>> {
-    state.reply(control::Inspect { name }).await
+    state.reply(control::Get { name }).await
 }
 
 async fn remove(state: ApiState, Path(name): Path<String>) -> Result<Json<SecretMetadata>> {
@@ -72,12 +70,7 @@ async fn share(
     Path(name): Path<String>,
     Json(request): Json<SecretShareRequest>,
 ) -> Result<Json<SecretMetadata>> {
-    state
-        .reply(control::Share {
-            name,
-            shared: request.shared,
-        })
-        .await
+    state.reply(control::Share { name, request }).await
 }
 
 pub(crate) fn routes() -> Routes {
@@ -86,7 +79,7 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::SECRET,
             record(ObjectKind::Secret),
-            get(inspect).post(put),
+            get(inspect).put(put),
         )
         .route(
             route::SECRET_REMOVE,

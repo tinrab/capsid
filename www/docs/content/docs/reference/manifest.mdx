@@ -264,11 +264,11 @@ There can be at most 4.
 
 `[identity]` asks for proofs of who the workload is, in `/run/capsid/identity/`:
 
-| Field          | Meaning                                                                                                                                                                                                  |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `certificate`  | `true` writes `certificate.pem`, `key.pem`, and `bundle.pem`                                                                                                                                             |
-| `tokens`       | Up to 8 tables with `name`, `audience`, and optionally `lifetime_seconds`. Each is written to `NAME.jwt`                                                                                                 |
-| `certificates` | Up to 16 tables with `name`, `ca`, `names`, and optionally `lifetime_seconds`: a certificate of the project's [authority](/docs/reference/ca#bindings) `ca`, written to `/run/capsid/certificates/NAME/` |
+| Field          | Meaning                                                                                                                                                                                             |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `certificate`  | `true` writes `certificate.pem`, `key.pem`, and `bundle.pem`                                                                                                                                        |
+| `tokens`       | Up to 8 tables with `name`, `audience`, and optionally `lifetime_ms`. Each is written to `NAME.jwt`                                                                                                 |
+| `certificates` | Up to 16 tables with `name`, `ca`, `names`, and optionally `lifetime_ms`: a certificate of the project's [authority](/docs/reference/ca#bindings) `ca`, written to `/run/capsid/certificates/NAME/` |
 
 ## Placement
 

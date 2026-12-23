@@ -7,16 +7,11 @@ use std::{
 };
 
 use capsid_client::Attachment;
-use capsid_cluster_protocol::{
-    BLOB_ALPN, CHECKPOINT_ALPN, Call, DURABLE_ALPN, EDGE_ALPN, INGRESS_ALPN, LEDGER_ALPN,
-    PRIVATE_SERVICE_ALPN, REPLICA_ALPN, REQUEST_TIMEOUT, Route, SEGMENT_ALPN, relay::Plan,
-};
-use capsid_core::sync;
+use capsid_cluster_protocol::{Call, REQUEST_TIMEOUT, Route, WorkerProtocol, relay::Plan};
+use capsid_core::{len_u64, sync};
 use capsid_error::{Error, Result};
-use capsid_host::net::{SESSION_LIFETIME, read_frame, write_frame};
-use capsid_identity::{
-    Credentials, GRANT_CLOCK_SKEW, Identity, Info, PeerDigest, ScopedGrant, grant_live,
-};
+use capsid_host::net::{SESSION_TTL, read_frame, write_frame};
+use capsid_identity::{Identity, Info, Issued, PeerDigest, ScopedGrant, grant_live};
 use capsid_membership::p2p::Origin;
 use capsid_model::{
     AttemptId, ClusterId, InstanceId, NodeId, TicketId, cluster::WorkerSession, time::UnixMillis,
@@ -30,58 +25,53 @@ use tokio_rustls::client::TlsStream;
 
 use crate::{
     Access, Broker, ClaimState, Delegated, Destination, Entry, Failure, MAX_TICKET_BYTES,
-    Operation, Target, Ticket, at_capacity,
+    Operation, PREPARE_TTL, Target, Ticket, at_capacity,
 };
-
-pub const ALPN: &[u8] = b"capsid-attachment-v3";
-
-// What a worker serves to others. A controller and a relay pass these on to it
-// without reading them.
-pub const WORKER_PROTOCOLS: [&[u8]; 10] = [
-    ALPN,
-    PRIVATE_SERVICE_ALPN,
-    EDGE_ALPN,
-    DURABLE_ALPN,
-    REPLICA_ALPN,
-    SEGMENT_ALPN,
-    LEDGER_ALPN,
-    CHECKPOINT_ALPN,
-    BLOB_ALPN,
-    INGRESS_ALPN,
-];
 
 pub const GRANT_TTL: Duration = Duration::from_secs(60);
 
-const DRAIN: Duration = Duration::from_secs(3);
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
+const DRAIN_GRACE: Duration = Duration::from_secs(3);
+
 const CLAIM_TTL: Duration = Duration::from_secs(10);
+
 const MANAGED_CLAIM_TTL: Duration = Duration::from_secs(45);
+
 const REAP_INTERVAL: Duration = Duration::from_millis(500);
 
 // A valid check may use the full control request budget after its polling delay.
-const LEASE: Duration = REQUEST_TIMEOUT.saturating_add(Duration::from_secs(2));
+const SERVING_TTL: Duration = REQUEST_TIMEOUT.saturating_add(Duration::from_secs(2));
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Delegation {
     pub version: u32,
+
     pub cluster: Info,
+
     pub proxy: NodeId,
+
     pub destination: NodeAddress,
+
     pub ticket: Ticket,
-    pub certificate: String,
-    pub key: String,
+
+    pub issued: Issued,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DirectGrant {
     pub cluster: ClusterId,
+
     pub node: NodeId,
+
     instance: InstanceId,
+
     attempt: AttemptId,
+
     ticket: TicketId,
+
     // The bare hex of the operation's `ContentDigest`; SPIFFE paths do not allow its `sha256:` prefix.
     operation: String,
+
     pub proxy: NodeId,
 }
 
@@ -100,17 +90,15 @@ impl DirectGrant {
             proxy,
         })
     }
-}
 
-impl DirectGrant {
     // Reads the grant a client presented and checks that the authenticated data
     // peer, when there is one, is the proxy the grant delegates to.
     pub fn read_from(origin: Option<&Origin>, certificate: &[u8]) -> Result<(Self, UnixMillis)> {
-        let (grant, expires) = Self::read(certificate)?;
+        let (grant, expires_at) = Self::read(certificate)?;
         if let Some(origin) = origin {
             origin.proxy(Some(grant.proxy))?;
         }
-        Ok((grant, expires))
+        Ok((grant, expires_at))
     }
 }
 
@@ -138,8 +126,9 @@ impl ScopedGrant for DirectGrant {
                 "certificate does not authorize an attachment",
             ));
         };
-        let operation = ContentDigest::from_hex(operation)
-            .map_err(|_| capsid_identity::Error::denied("noncanonical attachment grant"))?;
+        let operation = ContentDigest::from_hex(operation).map_err(|error| {
+            capsid_identity::Error::denied("noncanonical attachment grant").with_source(error)
+        })?;
         Ok(Self {
             cluster,
             node: capsid_identity::field(node)?,
@@ -153,18 +142,11 @@ impl ScopedGrant for DirectGrant {
 }
 
 impl Delegation {
-    pub fn credentials(&self) -> Credentials<'_> {
-        Credentials {
-            certificate: &self.certificate,
-            key: &self.key,
-        }
-    }
-
     pub fn validate(&self) -> Result<()> {
-        let (grant, expires) = DirectGrant::read_leaf(&self.certificate)?;
+        let (grant, expires_at) = DirectGrant::read_leaf(&self.issued.certificate)?;
         if self.version != versions::CLUSTER_PROTOCOL
             || grant != DirectGrant::create(self.cluster.id, &self.ticket, self.proxy)?
-            || !grant_live(expires, UnixMillis::now(), GRANT_TTL)
+            || !grant_live(expires_at, UnixMillis::now(), GRANT_TTL)
             || self.destination.validate().is_err()
         {
             return Err(Error::denied(
@@ -196,25 +178,32 @@ impl Held {
 // What the broker keeps for a delegated ticket in `Delegated::grant`.
 pub(crate) struct Grant {
     plan: Plan,
+
     fingerprint: PeerDigest,
+
     slot: Option<Box<dyn Send>>,
+
     _scope: Box<dyn Send>,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Action {
-    Claim,
-    Check,
-    Close,
+capsid_core::named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Action {
+        Claim = "claim",
+        Check = "check",
+        Close = "close",
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DirectRequest {
     pub session: WorkerSession,
+
     pub ticket: TicketId,
+
     pub certificate_sha256: PeerDigest,
+
     pub action: Action,
 }
 
@@ -262,9 +251,9 @@ fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a Gran
 // attachment may run.
 fn windows(operation: &Operation) -> (Duration, Duration) {
     match operation {
-        Operation::ManagedCopy { .. } => (MANAGED_CLAIM_TTL, copy::DEADLINE),
+        Operation::ManagedCopy { .. } => (MANAGED_CLAIM_TTL, copy::TRANSFER_TIMEOUT),
         Operation::Copy { action, .. } => (CLAIM_TTL, action.deadline()),
-        _ => (CLAIM_TTL, SESSION_LIFETIME),
+        _ => (CLAIM_TTL, SESSION_TTL),
     }
 }
 
@@ -278,7 +267,7 @@ impl Broker {
         held: Held,
     ) -> Result<Delegation> {
         let operation_bytes = serde_json::to_vec(&operation)?;
-        if operation_bytes.len() > MAX_TICKET_BYTES || target.node != plan.worker {
+        if len_u64(operation_bytes.len()) > MAX_TICKET_BYTES || target.node != plan.worker {
             return Err(Error::invalid(
                 "invalid attachment operation size or worker",
             ));
@@ -289,12 +278,12 @@ impl Broker {
             target: Destination::Attempt(target),
             operation,
         };
-        let current = UnixMillis::now();
+        let now = UnixMillis::now();
         let issued = capsid_identity::issue_grant(
             identity,
             DirectGrant::create(identity.info.id, &ticket, plan.proxy)?.uri(),
-            current - GRANT_CLOCK_SKEW,
-            current + GRANT_TTL,
+            now,
+            GRANT_TTL,
         )?;
         let fingerprint = issued.fingerprint()?;
         let delegation = Delegation {
@@ -303,8 +292,7 @@ impl Broker {
             proxy: plan.proxy,
             destination: plan.destination,
             ticket,
-            certificate: issued.certificate,
-            key: issued.key,
+            issued,
         };
         let id = delegation.ticket.id;
         let mut entries = sync::lock(&self.entries);
@@ -406,10 +394,6 @@ impl Broker {
             .direct
             .as_mut()
             .ok_or_else(|| Error::internal("attachment grant missing"))?;
-        if entry.deadline <= Instant::now() {
-            return Err(Error::denied("attachment grant expired"));
-        }
-
         match request.action {
             Action::Claim => {
                 if state.claim != ClaimState::Pending {
@@ -422,7 +406,7 @@ impl Broker {
 
                 state.claim = ClaimState::Serving;
                 entry.session = Some(request.session);
-                entry.deadline = (Instant::now() + LEASE).min(state.limit);
+                entry.deadline = (Instant::now() + SERVING_TTL).min(state.limit);
             }
             Action::Check => {
                 if state.claim != ClaimState::Serving || !ready {
@@ -431,7 +415,7 @@ impl Broker {
                     ));
                 }
 
-                entry.deadline = (Instant::now() + LEASE).min(state.limit);
+                entry.deadline = (Instant::now() + SERVING_TTL).min(state.limit);
             }
             Action::Close => match state.claim {
                 ClaimState::Pending => {
@@ -444,7 +428,7 @@ impl Broker {
                     // on the data path. Retain ownership while that tail drains,
                     // but give the caller its slot back for its next operation.
                     state.claim = ClaimState::Draining;
-                    entry.deadline = entry.deadline.min(Instant::now() + DRAIN);
+                    entry.deadline = entry.deadline.min(Instant::now() + DRAIN_GRACE);
                     state.grant.slot = None;
                 }
                 ClaimState::Draining => {}
@@ -456,22 +440,30 @@ impl Broker {
 
 pub async fn connect(delegation: &Delegation, socket: Attachment) -> Result<TlsStream<Attachment>> {
     delegation.validate()?;
-    let mut stream = capsid_host::with_deadline(
-        HANDSHAKE_TIMEOUT,
-        "worker attachment TLS handshake",
-        capsid_cluster_protocol::connect_worker(
-            &delegation.cluster,
-            delegation.credentials(),
-            delegation.ticket.target.node(),
-            ALPN,
-            socket,
-        ),
+    let ticket = &delegation.ticket;
+    let mut stream = capsid_cluster_protocol::connect_worker(
+        &delegation.cluster,
+        delegation.issued.credentials(),
+        ticket.target.node(),
+        WorkerProtocol::Attachment,
+        socket,
+    )
+    .await?;
+    let handshake = async {
+        write_frame(&mut stream, ticket).await?;
+        let answer: Handshake = read_frame(&mut stream).await?;
+        match answer.failure {
+            Some(failure) => Err(failure.error()),
+            None => Ok(()),
+        }
+    };
+    // The worker claims the ticket and prepares its side before it answers.
+    let (claim, _) = windows(&ticket.operation);
+    capsid_host::with_deadline(
+        claim + PREPARE_TTL,
+        "worker attachment handshake",
+        handshake,
     )
     .await??;
-    write_frame(&mut stream, &delegation.ticket).await?;
-    let handshake: Handshake = read_frame(&mut stream).await?;
-    if let Some(failure) = handshake.failure {
-        return Err(failure.error());
-    }
     Ok(stream)
 }

@@ -18,7 +18,9 @@ import time
 from pathlib import Path
 
 from acceptance_arguments import CAPSID
-from acceptance_suite import BLOCKED, REPO
+from acceptance_suite import BLOCKED
+from cli_session import fault_injection
+from repository import REPO
 
 # (name, group, script, arguments); every suite defaults to the binaries and
 # fixtures that build() produces, so the arguments name only what differs.
@@ -40,9 +42,16 @@ HOST = [
     ("sandboxes-cluster", "cluster", "test_sandboxes.py", ["--cluster"]),
     ("typescript-sdk", "core", "test_typescript_sdk.py", []),
     ("web", "core", "test_web.py", []),
+    ("web-packages", "images", "test_web.py", ["--packages"]),
     ("schedules", "core", "test_schedules.py", []),
     ("logs", "core", "test_logs.py", []),
     ("function-snapshots", "core", "test_function_snapshots.py", []),
+    (
+        "function-snapshots-gpu",
+        "images",
+        "test_function_snapshots.py",
+        ["--runtime", "gvisor", "--gpu", "any"],
+    ),
     ("snapshots", "core", "test_snapshots.py", []),
     ("durables", "core", "test_durables.py", []),
     ("durables-cluster", "cluster", "test_durables.py", ["--cluster"]),
@@ -89,7 +98,7 @@ HOST = [
     ("ha", "cluster", "test_ha.py", []),
     ("scale", "cluster", "test_scale.py", []),
     ("p2p-network", "cluster", "test_p2p.py", []),
-    ("p2p-capsid-proxy", "cluster", "test_p2p_capsid.py", ["--proxy", "--files"]),
+    ("p2p-capsid", "cluster", "test_p2p_capsid.py", []),
     ("p2p-capsid-relay", "cluster", "test_p2p_capsid.py", ["--relay"]),
     ("autoscale", "cluster", "test_autoscale.py", []),
     ("edge", "cluster", "test_edge.py", []),
@@ -121,75 +130,43 @@ HOST = [
         "job-groups-injected",
         "cluster",
         "test_job_groups.py",
-        ["--case", "core", "--inject-failure"],
+        ["--injected"],
     ),
-    ("workspace-backend", "workspaces", "test_workspace_backend.py", []),
     ("workspace-service", "workspaces", "test_workspace_service.py", []),
     ("workspace-control", "workspaces", "test_workspace_control.py", []),
-    (
-        "workspace-catalogue",
-        "workspaces",
-        "test_workspace_catalogue.py",
-        [],
-    ),
     ("workspace-mounts", "workspaces", "test_workspace_mounts.py", []),
-    (
-        "workspace-workflow",
-        "workspaces",
-        "test_workspace_workflow.py",
-        [],
-    ),
+    ("workspace-workflow", "workspaces", "test_workspace_workflow.py", []),
     ("private-network", "network", "test_private_network.py", []),
-    (
-        "private-network-faults",
-        "network",
-        "test_private_network.py",
-        ["--fault-injection"],
-    ),
     ("private-workers", "network", "test_private_workers.py", []),
     ("edge-address", "network", "test_edge_address.py", []),
     ("edge-address-floating", "network", "test_edge_address.py", ["--floating"]),
-    ("capabilities", "network", "test_private_network_capabilities.py", []),
+    (
+        "private-network-capabilities",
+        "network",
+        "test_private_network_capabilities.py",
+        [],
+    ),
     ("claim-egress", "network", "test_claim_egress.py", []),
     ("egress", "network", "test_egress.py", []),
     ("egress-faults", "network", "test_egress_faults.py", []),
     ("egress-proxy", "network", "test_egress_proxy.py", []),
-    (
-        "restricted-workloads",
-        "network",
-        "test_restricted_network.py",
-        ["--vm", "--broker", "--workloads", "--scripts"],
-    ),
-    (
-        "restricted-enrolled",
-        "network",
-        "test_restricted_network.py",
-        ["--vm", "--broker", "--workloads", "--enrolled"],
-    ),
-    (
-        "restricted-admission-busy",
-        "network",
-        "test_restricted_network.py",
-        ["--vm", "--broker", "--workloads", "--admission-busy"],
-    ),
     *(
         (
-            f"restricted-preparation-{category.replace('_', '-')}",
+            f"restricted-{case}",
             "network",
             "test_restricted_network.py",
-            [
-                "--vm",
-                "--broker",
-                "--workloads",
-                "--enrolled",
-                "--preparation-rejected",
-                category,
-            ],
+            ["--case", case],
         )
-        for category in ("permission_denied", "quota_exceeded")
+        for case in (
+            "workloads",
+            "enrolled",
+            "admission-busy",
+            "grant-denied",
+            "grant-quota",
+        )
     ),
-    ("ssh", "network", "test_remote.py", []),
-    ("ingress", "network", "test_remote_ingress.py", []),
+    ("remote", "network", "test_remote.py", []),
+    ("remote-ingress", "network", "test_remote_ingress.py", []),
     ("public-api", "network", "test_public_api.py", []),
 ]
 
@@ -198,27 +175,39 @@ DOCKER = ["--runtime", "docker"]
 GVISOR = ["--runtime", "gvisor"]
 
 ROOT = [
+    ("functions-packages", "root", "test_functions.py", ["--packages"]),
     ("containers-docker-jailed", "root", "test_containers.py", DOCKER),
     ("containers-gvisor-jailed", "root", "test_containers.py", GVISOR),
     ("egress-docker", "root", "test_egress.py", DOCKER),
     ("egress-gvisor", "root", "test_egress.py", GVISOR),
-    (
-        "restricted-network-docker",
-        "root",
-        "test_restricted_network.py",
-        ["--vm", "--broker", *DOCKER],
-    ),
-    (
-        "restricted-network-gvisor-jailed",
-        "root",
-        "test_restricted_network.py",
-        ["--vm", "--broker", *GVISOR],
-    ),
-    (
-        "brokered-network-docker",
-        "root",
-        "test_restricted_network.py",
-        ["--vm", "--broker", "--brokered", *DOCKER],
+    *(
+        (
+            f"restricted-{case}",
+            "root",
+            "test_restricted_network.py",
+            ["--case", case],
+        )
+        for case in (
+            "sandbox",
+            "sandbox-gvisor",
+            "sandbox-docker",
+            "sandbox-docker-brokered",
+            "sandbox-revocation",
+            "tap",
+            "agents",
+            "capacity",
+            "recovery",
+            "recovery-relay",
+            "pressure",
+            "owner-proxy",
+            "owner-supervisor",
+            "cleanup-stop",
+            "cleanup-remove",
+            "accounting-loss",
+            "grant-loss",
+            "grant-stop",
+            "grant-remove",
+        )
     ),
     ("publisher-unit", "root", "test_publisher_unit.py", []),
     ("gvisor", "root", "test_gvisor.py", []),
@@ -237,12 +226,6 @@ ROOT = [
         ["--enrolled"],
     ),
     (
-        "restricted-network",
-        "root",
-        "test_restricted_network.py",
-        ["--vm", "--broker"],
-    ),
-    (
         "crawler-swarm",
         "root",
         "test_crawler_swarm.py",
@@ -253,13 +236,13 @@ ROOT = [
     ("jobs-jailed", "jailed", "test_jobs.py", []),
     ("autoscale-jailed", "jailed", "test_autoscale.py", []),
     ("queue-autoscale-jailed", "jailed", "test_queue_autoscale.py", []),
-    ("ingress-jailed", "jailed", "test_remote_ingress.py", []),
+    ("remote-ingress-jailed", "jailed", "test_remote_ingress.py", []),
     ("private-network-jailed", "jailed", "test_private_network.py", []),
     (
         "restricted-workloads-jailed",
         "jailed",
         "test_restricted_network.py",
-        ["--vm", "--broker", "--workloads", "--scripts"],
+        ["--case", "workloads"],
     ),
     ("ledgers-cluster-jailed", "jailed", "test_ledgers.py", ["--cluster"]),
     ("stateful-cluster-jailed", "jailed", "test_stateful_cluster.py", []),
@@ -348,10 +331,7 @@ def main():
         build()
     # The fault suites need a fault-injection build; a plain cargo build or
     # cargo test of the capsid package replaces target/debug/capsid with one without it.
-    version = json.loads(
-        subprocess.check_output([str(CAPSID), "--json", "version"], text=True)
-    )
-    if not version.get("fault_injection"):
+    if not fault_injection(CAPSID):
         parser.error(
             f"{CAPSID} lacks fault injection; build with --features capsid/fault-injection"
         )

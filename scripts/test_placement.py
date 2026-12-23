@@ -10,11 +10,8 @@ allow, and a project that fills a worker with jobs does not keep another out.
 """
 
 import json
-import os
-import traceback
 
 from acceptance_arguments import suite_parser
-from acceptance_http import unused_port
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
@@ -61,9 +58,7 @@ def share_a_full_worker(session, root, layout):
     """Two projects want more of one worker than it has."""
     for project in ("crowd", "few"):
         session.command("project", "create", project)
-        session.command(
-            "--project", project, "image", "import", layout, "--name", "base"
-        )
+        session.import_image(layout, "base", "--project", project)
 
     def submit(project, count):
         for index in range(count):
@@ -103,47 +98,36 @@ def share_a_full_worker(session, root, layout):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
-    with suite(args, "capsid-plc-") as report:
-        root, output = report.root, report.directory
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "s"
-        state.mkdir(mode=0o700)
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
+    with suite(args) as report:
+        root = report.root
         session = CliSession(
-            args.capsid.resolve(),
-            state,
-            output,
-            args.assets.resolve(),
+            args.capsid,
+            report.state(),
+            report.directory,
+            args.assets,
             worker=False,
         )
         cluster = Cluster(report, session, len(WORKERS), cpus=CPUS_PER_WORKER)
 
-        @report.defer
-        def diagnose():
-            if report.passed:
-                return
-            for key, argv in (
-                ("workloads", ("workload", "ls")),
-                ("instances", ("ps",)),
-                ("nodes", ("cluster", "nodes")),
-                ("events", ("events",)),
-            ):
-                try:
-                    report[key] = session.json(*argv)
-                except Exception:
-                    report[key] = traceback.format_exc()
+        report.diagnose(
+            session,
+            {
+                "workloads": ("workload", "ls"),
+                "events": ("events",),
+            },
+        )
 
         def deploy(name, replicas, placement, priority=None):
             path = root / f"{name}.toml"
             path.write_text(manifest(name, replicas, placement, priority))
-            session.command("deploy", "-d", path, timeout=300)
+            session.command("deploy", "-d", path)
 
         def replicas(name):
             return session.json("workload", "inspect", name)["replicas"]
 
-        # The workers of the running replicas, once there are `count` of them.
         def running(name, count):
+            """The workers of the running replicas, once there are `count` of them."""
             live = []
             for entry in replicas(name):
                 instance = entry.get("instance") or {}
@@ -154,35 +138,34 @@ def main():
                     live.append(instance["worker"])
             return live if len(live) == count else None
 
-        # The reasons pending replicas give, once one does.
         def blocked(name):
+            """The reasons pending replicas give, once one does."""
             reasons = [
                 entry["replica"]["blocked"]["reason"]
                 for entry in replicas(name)
                 if entry["replica"].get("blocked")
             ]
-            return reasons or None
+            return reasons
 
         def remove(name):
-            session.command("workload", "rm", name, timeout=300)
+            session.command("workload", "rm", name)
             session.wait(
                 lambda: name not in {w["name"] for w in session.json("workload", "ls")},
                 timeout=120,
             )
 
-        session.start()
-        session.command("cluster", "init", "--endpoint", f"127.0.0.1:{unused_port()}")
-        nodes = []
-        for index, spec in enumerate(WORKERS):
-            nodes.append(cluster.join(index))
-            arguments = []
-            for taint in spec["taints"]:
-                arguments += ["--taint", taint]
-            cluster.start(index, spec["labels"], arguments=arguments)
+        nodes = cluster.up(
+            [
+                {
+                    "labels": spec["labels"],
+                    "arguments": [f"--taint={taint}" for taint in spec["taints"]],
+                }
+                for spec in WORKERS
+            ]
+        )
         listed = session.command("cluster", "nodes")
         assert "pool=x" in listed and "zone=b" in listed, listed
-        layout = args.layout.resolve()
-        session.command("image", "import", layout, "--name", "base", timeout=300)
+        session.import_image(args.layout, "base")
 
         deploy("web", 2, 'spread = "zone"\nmax_per_worker = 1')
         live = session.wait(lambda: running("web", 2), timeout=300)
@@ -192,7 +175,7 @@ def main():
         assert any("most replicas" in reason for reason in reasons), reasons
         assert sorted(running("web", 2)) == sorted(nodes[:2])
         deploy("web", 2, 'spread = "zone"\nmax_per_worker = 1')
-        report.check("replicas_spread_over_zones_and_never_exceed_max_per_worker")
+        report.check("replicas spread over zones and never exceed max per worker")
 
         deploy("plain", 1, '[placement.labels]\npool = "x"')
         reasons = session.wait(lambda: blocked("plain"), timeout=120)
@@ -203,16 +186,20 @@ def main():
             1,
             '[placement.labels]\npool = "x"\n[placement.tolerate]\npool = "x"',
         )
-        assert session.wait(lambda: running("dedicated", 1), timeout=300) == [nodes[2]]
-        report.check("only_tolerating_work_lands_on_the_tainted_worker")
+        report.check(
+            "only tolerating work lands on the tainted worker",
+            session.wait(lambda: running("dedicated", 1), timeout=300) == [nodes[2]],
+        )
 
         deploy(
             "preferred",
             1,
             '[[placement.prefer]]\nweight = 50\n[placement.prefer.labels]\nzone = "b"',
         )
-        assert session.wait(lambda: running("preferred", 1), timeout=300) == [nodes[1]]
-        report.check("a_preferred_label_wins_while_it_has_room")
+        report.check(
+            "a preferred label wins while it has room",
+            session.wait(lambda: running("preferred", 1), timeout=300) == [nodes[1]],
+        )
 
         deploy(
             "apart",
@@ -220,8 +207,10 @@ def main():
             'avoid = ["preferred"]\n[[placement.prefer]]\nweight = 100\n'
             '[placement.prefer.labels]\nzone = "b"',
         )
-        assert session.wait(lambda: running("apart", 1), timeout=300) == [nodes[0]]
-        report.check("avoid_keeps_two_workloads_apart_over_a_preference")
+        report.check(
+            "avoid keeps two workloads apart over a preference",
+            session.wait(lambda: running("apart", 1), timeout=300) == [nodes[0]],
+        )
 
         # The pool worker has four CPUs: `dedicated` holds one and `batch`
         # the other three, so `urgent` needs a preemption.
@@ -238,7 +227,7 @@ def main():
         assert session.wait(preempted, timeout=120) == [nodes[2]] * 2
         events = json.dumps(session.json("events", "--kind", "instance"))
         assert "preempted for" in events, events
-        report.check("a_higher_priority_service_preempts_a_lower_replica")
+        report.check("a higher priority service preempts a lower replica")
         for name in ("batch", "urgent", "dedicated", "preferred", "apart"):
             remove(name)
 
@@ -259,11 +248,11 @@ def main():
         assert session.json("cluster", "drain-status", nodes[0])["phase"] != "drained"
         assert sorted(running("web", 2)) == sorted(nodes[:2])
         session.command("cluster", "resume", nodes[0])
-        report.check("a_drain_moves_a_replica_only_where_its_rules_allow")
+        report.check("a drain moves a replica only where its rules allow")
 
         remove("web")
-        report["shared"] = share_a_full_worker(session, root, layout)
-        report.check("two_projects_share_a_full_worker")
+        report["shared"] = share_a_full_worker(session, root, args.layout)
+        report.check("two projects share a full worker")
         report.succeed()
 
 

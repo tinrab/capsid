@@ -92,11 +92,11 @@ fn test_only_an_allowed_worker_gets_the_routes_and_keys_of_every_project() -> Re
     // It says that it is one, which is not enough.
     assert_eq!(keys(&store, edge)?, None);
     assert_eq!(keys(&store, controller)?, Some(1));
-    store.allow_edge(edge, true)?;
-    store.allow_edge(plain, true)?;
+    store.allow_edge(edge)?;
+    store.allow_edge(plain)?;
     assert_eq!(keys(&store, edge)?, Some(1));
     assert_eq!(keys(&store, plain)?, None);
-    store.allow_edge(edge, false)?;
+    store.deny_edge(edge)?;
     assert_eq!(keys(&store, edge)?, None);
     Ok(())
 }

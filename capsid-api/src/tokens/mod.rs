@@ -156,7 +156,7 @@ pub(crate) fn authenticate(
             Identity {
                 principal: Principal::Token {
                     id: token.id,
-                    name: token.name,
+                    name: token.name.to_string(),
                 },
                 subject: Some(Subject::Token { id: token.id }),
                 groups: Vec::new(),
@@ -267,7 +267,7 @@ impl Request for AuthorizeSsh {
         }
 
         let authority = store
-            .find_ssh_authority(&self.signing_key, now)?
+            .get_ssh_authority(&self.signing_key, now)?
             .ok_or_else(|| {
                 Error::unauthenticated("no SSH authority of the cluster signed the certificate")
             })?;
@@ -313,7 +313,7 @@ impl AuthorizeSsh {
             .filter(|session| self.principals.contains(&session.person))
             .ok_or_else(|| {
                 Error::unauthenticated(
-                    "the certificate's session has ended; run capsid login and capsid ssh setup",
+                    "the certificate's session has ended; run `capsid login` and `capsid ssh setup`",
                 )
             })?;
         let (project, sandbox) = match self.login.rsplit_once('/') {
@@ -408,9 +408,13 @@ fn session_identity(session: Session) -> Identity {
 // Who a request comes from, before it selects a project.
 struct Identity {
     principal: Principal,
+
     subject: Option<Subject>,
+
     groups: Vec<Subject>,
+
     home: Option<ProjectId>,
+
     expires_at: Option<UnixMillis>,
 }
 

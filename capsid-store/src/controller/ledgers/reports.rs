@@ -10,7 +10,7 @@ use capsid_model::{
 
 use crate::controller::{
     ControllerStore,
-    ledgers::{load, objects, save},
+    ledgers::{get, objects, update},
     measures::{Counted, Counter},
     metering::{self, Owner},
 };
@@ -44,7 +44,7 @@ impl ControllerStore {
 
         let mut meters = metering::Ledger::open(&tx)?;
         for used in &report.ledgers {
-            let Ok(mut ledger) = load(&tx, used.ledger) else {
+            let Some(mut ledger) = get(&tx, used.ledger)? else {
                 continue;
             };
             // Appends are billed whoever sequenced them, unless the ledger
@@ -105,12 +105,11 @@ impl ControllerStore {
             }
 
             if compared != before {
-                save(&tx, &ledger)?;
+                update(&tx, &ledger, now)?;
             }
         }
 
         meters.write(&tx)?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 }

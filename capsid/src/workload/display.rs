@@ -6,18 +6,19 @@ use std::{
 
 use capsid_error::Result;
 use capsid_model::{
-    Instance, Name, RevisionId,
+    Instance, RevisionId,
     autoscale::Status,
     job::{Outcome, Run, State as JobState},
     placement::Blocked,
+    time::UnixMillis,
     workload::{
-        AcquisitionState, Action, Change, DeployPlan, Inspection, Lifecycle, RevisionInspection,
-        State, UpdatePhase, UpdateSettings, UpdateState, UpdateStatus, UpdateStrategy, Workload,
+        AcquisitionState, Change, DeployPlan, Inspection, Lifecycle, RevisionInspection, State,
+        UpdatePhase, UpdateSettings, UpdateState, UpdateStatus, Workload,
     },
 };
 use capsid_protocol::ExitOutcome;
 
-use crate::output::{Output, Table};
+use crate::output::{Output, Table, joined, or_dash};
 
 pub(crate) const WORKLOAD_COLUMNS: &str = "NAME\tID\tREVISION\tSTATE\tSYSTEM";
 
@@ -32,19 +33,14 @@ pub(crate) fn plan(plan: &DeployPlan, file: &Path, output: Output) -> Result<()>
 }
 
 fn describe_plan(out: &mut impl Write, plan: &DeployPlan, file: &Path) -> io::Result<()> {
-    let action = match plan.action {
-        Action::Create => "create",
-        Action::Update => "update",
-        Action::Scale => "scale",
-        Action::Unchanged => "unchanged",
-    };
     let generation = plan
         .generation
         .map_or_else(|| "new".to_owned(), |generation| generation.to_string());
     writeln!(
         out,
-        "{}\t{action}\tgeneration={generation}\treplicas={}->{}\t{}",
+        "{}\t{}\tgeneration={generation}\treplicas={}->{}\t{}",
         plan.name,
+        plan.action,
         plan.replicas_before,
         plan.replicas_after,
         update_settings(&plan.update)
@@ -65,14 +61,11 @@ fn describe_plan(out: &mut impl Write, plan: &DeployPlan, file: &Path) -> io::Re
     let mut canaries = usize::from(plan.update.canary);
     for replica in &plan.replicas {
         let change = match replica.change {
-            Change::Keep => "keep",
-            Change::Launch => "launch",
             Change::Replace if canaries > 0 => {
                 canaries -= 1;
                 "replace\tcanary"
             }
-            Change::Replace => "replace",
-            Change::Retire => "retire",
+            change => change.as_str(),
         };
         write!(out, "replica\t{}\t{change}", replica.ordinal)?;
         if let Some(instance) = replica.instance {
@@ -84,8 +77,7 @@ fn describe_plan(out: &mut impl Write, plan: &DeployPlan, file: &Path) -> io::Re
         }
 
         if !replica.preempts.is_empty() {
-            let victims: Vec<String> = replica.preempts.iter().map(ToString::to_string).collect();
-            write!(out, "\tpreempts={}", victims.join(","))?;
+            write!(out, "\tpreempts={}", joined(&replica.preempts))?;
         }
 
         writeln!(out)?;
@@ -149,11 +141,7 @@ fn describe_update(
 
 // The update settings, leaving out those at their defaults.
 fn update_settings(settings: &UpdateSettings) -> String {
-    let strategy = match settings.strategy {
-        UpdateStrategy::Rolling => "rolling",
-        UpdateStrategy::StopBeforeStart => "stop_before_start",
-    };
-    let mut fields = vec![format!("strategy={strategy}")];
+    let mut fields = vec![format!("strategy={}", settings.strategy)];
     if settings.max_parallel > 1 {
         fields.push(format!("max_parallel={}", settings.max_parallel));
     }
@@ -222,12 +210,14 @@ pub(crate) fn revisions(revisions: &[RevisionInspection]) -> Table {
     let mut table = Table::new("REVISION\tIMAGE\tMANIFEST");
     for value in revisions {
         let manifest = match &value.source.state {
-            AcquisitionState::Ready { manifest, .. } => manifest.to_string(),
-            _ => "-".into(),
+            AcquisitionState::Ready { manifest, .. } => Some(manifest),
+            _ => None,
         };
         table.row(format_args!(
             "{}\t{}\t{}",
-            value.revision.id, value.revision.spec.launch.image, manifest,
+            value.revision.id,
+            value.revision.spec.launch.image,
+            or_dash(manifest),
         ));
     }
     table
@@ -245,20 +235,18 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
         && let Some(pattern) = &job.schedule
         && let Some(state) = &inspection.workload.schedule
     {
-        let next = state
-            .next_slot
-            .map_or_else(|| "-".to_owned(), |slot| slot.as_ms().to_string());
         writeln!(
             out,
-            "schedule	{pattern}	timezone={}	last_slot_ms={}	next_slot_ms={next}	started={}	skipped={}	pending={}",
+            "schedule\t{pattern}\ttimezone={}\tlast_slot_ms={}\tnext_slot_ms={}\tstarted={}\tskipped={}\tpending={}",
             job.timezone.as_deref().unwrap_or("UTC"),
             state.last_slot.as_ms(),
+            or_dash(state.next_slot.map(UnixMillis::as_ms)),
             state.started,
             state.skipped,
             state.pending,
         )?;
         if let Some(blocked) = &state.blocked {
-            writeln!(out, "schedule_blocked	{blocked}")?;
+            writeln!(out, "schedule_blocked\t{blocked}")?;
         }
     }
 
@@ -297,14 +285,8 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
     }
 
     if !inspection.revision.spec.actions.is_empty() {
-        let names: Vec<&str> = inspection
-            .revision
-            .spec
-            .actions
-            .keys()
-            .map(Name::as_str)
-            .collect();
-        writeln!(out, "actions\t{}", names.join(","))?;
+        let names = inspection.revision.spec.actions.keys();
+        writeln!(out, "actions\t{}", joined(names))?;
     }
 
     for entry in &inspection.replicas {
@@ -336,7 +318,7 @@ fn describe(out: &mut impl Write, inspection: &Inspection) -> io::Result<()> {
                     "handover\t{}\treason={}\tdeadline={}\tanswered={}",
                     entry.replica.id,
                     handover.reason,
-                    handover.deadline.timestamp(),
+                    handover.deadline_at.timestamp(),
                     handover.answered
                 )?;
             }
@@ -373,18 +355,13 @@ fn describe_job(out: &mut impl Write, run: &Run) -> io::Result<()> {
 
 pub(crate) fn job_state_name(state: &JobState) -> &'static str {
     match state {
-        JobState::Pending => "pending",
-        JobState::Preparing { .. } => "preparing",
         JobState::Watching { .. } => "running",
         JobState::Stopping {
             timed_out: true, ..
         } => "timing-out",
-        JobState::Stopping { .. } => "stopping",
         JobState::Retrying {
             blocked: Some(_), ..
         } => "retry-blocked",
-        JobState::Retrying { .. } => "retrying",
-        JobState::Unknown { .. } => "unknown",
         JobState::Finished {
             result:
                 Outcome::Exited {
@@ -399,6 +376,7 @@ pub(crate) fn job_state_name(state: &JobState) -> &'static str {
             result: Outcome::Cancelled { .. },
         } => "cancelled",
         JobState::Finished { .. } => "failed",
+        state => state.kind().as_str(),
     }
 }
 

@@ -1,13 +1,16 @@
 use std::{array, thread, time::Instant};
 
 use capsid_cluster_protocol::sessions::LIVE_MS;
-use capsid_core::{testing::Result, units::DAY_MS};
+use capsid_core::{
+    testing::{Result, Rng},
+    units::DAY_MS,
+};
 use capsid_model::{
     DesiredState, Instance, InstanceId, InstanceSpec, NodeId, ObservedState, OperationKind,
-    RequestId, SleepReason, Standby,
+    RequestId, SleepReason,
     failure::GRACE_MS,
     relocation::{MoveRequest, State},
-    standby::LEASE_MS,
+    standby::{LEASE_MS, Standby},
     time::UnixMillis,
     volume,
     worker::CleanupState,
@@ -34,33 +37,19 @@ const STEPS: usize = 250;
 // How often the sandbox may have to be started again before it runs.
 const STARTS: usize = 6;
 
-struct Rng(u64);
-
-impl Rng {
-    fn below(&mut self, count: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0 % count
-    }
-
-    fn of(&mut self, nodes: [NodeId; 3]) -> NodeId {
-        match self.below(3) {
-            0 => nodes[0],
-            1 => nodes[1],
-            _ => nodes[2],
-        }
-    }
-}
-
 // What the seeds came through, so that a change can't leave the test idle.
 #[derive(Debug, Default)]
 struct Seen {
     moves: usize,
+
     failed_landings: usize,
+
     standbys: usize,
+
     failovers: usize,
+
     takeovers: usize,
+
     paused: usize,
 }
 
@@ -174,7 +163,7 @@ fn call(world: &mut World, id: InstanceId) -> Result {
     if let Some(next) = next {
         // Refused while it still cleans up, or moves.
         let store = &mut world.core.store;
-        let _ = store.request_operation(id, RequestId::new(), next);
+        let _ = store.request_operation(id, RequestId::new(), next, UnixMillis::now());
     }
     Ok(())
 }
@@ -182,7 +171,7 @@ fn call(world: &mut World, id: InstanceId) -> Result {
 // Does one thing that can happen next, to the sandbox or to a worker. The
 // controller and the workers act more often than things go wrong.
 fn step(world: &mut World, rng: &mut Rng, id: InstanceId, nodes: [NodeId; 3]) -> Result {
-    let node = rng.of(nodes);
+    let node = nodes[rng.index(nodes.len())];
     let always = world.find(id)?.spec.standby == Standby::Always;
     if always && rng.below(4) == 0 {
         return disturb(world, rng, id, node);
@@ -207,7 +196,10 @@ fn step(world: &mut World, rng: &mut Rng, id: InstanceId, nodes: [NodeId; 3]) ->
                 node: Some(node),
                 force: false,
             };
-            let _ = world.core.store.create_relocation(id, &request, None);
+            let _ = world
+                .core
+                .store
+                .move_instance(id, &request, UnixMillis::from_ms(0));
         }
         5 | 6 => call(world, id)?,
         7..=9 if always => {
@@ -248,7 +240,7 @@ fn step(world: &mut World, rng: &mut Rng, id: InstanceId, nodes: [NodeId; 3]) ->
 }
 
 fn play(seed: u64, standby: Standby, seen: &mut Seen) -> Result {
-    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let mut rng = Rng::new(seed);
     let mut world = World::create()?;
     let third = NodeId::new();
     world.online(report(third))?;
@@ -329,7 +321,7 @@ fn play(seed: u64, standby: Standby, seen: &mut Seen) -> Result {
     world.pass(1)?;
     assert_eq!(runners(&world, id)?, [instance.worker], "seed {seed}");
     for node in nodes {
-        assert_eq!(world.core.store.departures(node)?, [], "seed {seed}");
+        assert_eq!(world.core.store.list_departures(node)?, [], "seed {seed}");
     }
     seen.add(&world.states()?);
     Ok(())

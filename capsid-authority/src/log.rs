@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use capsid_database::{AuthorityEpoch, Result, StoreError};
+use capsid_database::{Result, StoreError};
 use capsid_host::{FileKind, file_kind};
+use capsid_model::AuthorityEpoch;
 use capsid_raft::{LogStore, MemberId, caught_up};
 use rusqlite::Connection as Sqlite;
 
@@ -40,22 +41,9 @@ pub(crate) fn label(path: &Path) -> Result<AuthorityEpoch> {
         .label(EPOCH_LABEL)?
         .ok_or_else(|| StoreError::authority("controller log has no history identity"))?
         .parse()
-}
-
-pub fn check_bound_epoch(controller: &Path, expected: &AuthorityEpoch) -> Result<()> {
-    let path = log_path(controller);
-    if !regular(&path)? {
-        return Err(StoreError::authority(
-            "bound controller log is missing; restore its accepted history before starting this node",
-        ));
-    }
-
-    if label(&path)? != *expected {
-        return Err(StoreError::authority(
-            "bound controller history differs from worker journal",
-        ));
-    }
-    Ok(())
+        .map_err(|error| {
+            StoreError::corrupt("invalid controller authority epoch").with_source(error)
+        })
 }
 
 pub fn check_recovery_projection(source: &Sqlite, controller: &Path) -> Result<()> {
@@ -75,7 +63,7 @@ pub fn check_recovery_projection(source: &Sqlite, controller: &Path) -> Result<(
     Ok(())
 }
 
-pub fn prepare_join(controller: &Path, member: MemberId, epoch: &AuthorityEpoch) -> Result<()> {
+pub fn prepare_join(controller: &Path, member: MemberId, epoch: AuthorityEpoch) -> Result<()> {
     let log = log_path(controller);
     if regular(&log)? || regular(controller)? {
         return Err(StoreError::authority(

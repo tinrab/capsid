@@ -4,7 +4,7 @@ use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_model::{
-    InstanceSpec, Name, NamedCreation, RequestId, Valid, VolumeMountRequest,
+    InstanceSpec, Name, NamedCreation, RequestId, VolumeMountRequest,
     api::Creation,
     checkpoint::{Checkpoint, State},
     image::PreparedRecord,
@@ -14,7 +14,7 @@ use capsid_model::{
 };
 use capsid_preparation::acquisition::{self, Progress, Selection};
 use capsid_protocol::{ContentDigest, reason};
-use capsid_store::{ClaimVolumes, ControllerStore, NewInstance};
+use capsid_store::{ClaimVolumes, ClaimedVolume, ControllerStore, NewInstance};
 
 pub fn poll(context: &mut Context<'_>) -> Result<()> {
     for source in context.store.list_acquiring_sources()? {
@@ -215,7 +215,8 @@ pub fn launch(
     spec.environment.extend(identity);
     spec.mounts = mounts;
     fault::service_capacity(context.root, request)?;
-    let instance = NewInstance::new(request, spec).run(NamedCreation { run, manifest });
+    let instance =
+        NewInstance::new(request, spec, context.wall).run(NamedCreation { run, manifest });
     if let Some(seed) = seed {
         return seeded(context, revision, replica, instance, seed);
     }
@@ -254,18 +255,20 @@ fn seeded(
         .manifest
         .as_ref()
         .ok_or_else(|| Error::conflict("the seed has no complete manifest"))?;
-    let claims = revision.spec.claims(replica.ordinal)?;
-    let mut owners = Vec::new();
+    let claims = revision.spec.claims(replica.ordinal);
+    let mut claimed = Vec::new();
     for mount in &manifest.spec.mounts {
         let (owner, claim) = claims
             .iter()
             .find(|(_, claim)| claim.path == mount.target)
             .ok_or_else(|| Error::conflict("the seed's volumes are not the workload's claims"))?;
-        let backups = claim.backups.clone().map(Valid::create).transpose()?;
-        owners.push((owner.clone(), backups.map(Valid::into_inner)));
+        claimed.push(ClaimedVolume {
+            owner: owner.clone(),
+            backups: claim.backups.clone(),
+        });
     }
 
-    let mut instance = instance.fork(record.id).claimed(owners);
+    let mut instance = instance.fork(record.id).claimed(claimed);
     instance.spec.mounts.clone_from(&manifest.spec.mounts);
     let candidates = restore_candidates(context.root, context.store, &record, manifest)?;
     if candidates.is_empty() {
@@ -307,13 +310,21 @@ fn create_volumes(
             return Ok(Launched::Waiting(None));
         };
         let candidates = placement_candidates(context.root, context.store)?;
-        context
-            .store
-            .place_replica(workload.id, &revision.spec, &spec, &candidates)?
+        context.store.place_replica(
+            workload.id,
+            &revision.spec,
+            &spec,
+            &candidates,
+            context.wall,
+        )?
     };
-    context
-        .store
-        .create_replica_volumes(workload.id, &revision.spec, replica.ordinal, worker)?;
+    context.store.create_replica_volumes(
+        workload.id,
+        &revision.spec,
+        replica.ordinal,
+        worker,
+        context.wall,
+    )?;
     Ok(Launched::Waiting(Some(format!(
         "creating the volumes of replica {}",
         replica.ordinal

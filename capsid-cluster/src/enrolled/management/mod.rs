@@ -24,20 +24,24 @@ use tokio_util::sync::CancellationToken;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);
+
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 // What wakes the worker thread before its next pass is due.
-pub enum Message {
+pub(crate) enum Message {
     // The journal has new commands.
     Accepted,
 
     Management(Request),
 }
 
-pub struct Request {
+pub(crate) struct Request {
     id: AttemptId,
+
     operation: Operation,
+
     reply: mpsc::Sender<Result<Status>>,
 }
 
@@ -54,6 +58,7 @@ enum Operation {
 
 struct Owner {
     lifetime: Weak<()>,
+
     cancel: CancellationToken,
 }
 
@@ -69,16 +74,17 @@ impl Owner {
 
 pub(crate) struct Status {
     pub guest: management::State,
+
     pub confirmed: bool,
 }
 
 #[derive(Clone)]
-pub struct Handle {
+pub(crate) struct Handle {
     sender: mpsc::SyncSender<Message>,
 }
 
 impl Handle {
-    pub fn new(sender: mpsc::SyncSender<Message>) -> Self {
+    pub(crate) fn new(sender: mpsc::SyncSender<Message>) -> Self {
         Self { sender }
     }
 
@@ -113,7 +119,7 @@ impl Handle {
             })?
     }
 
-    pub fn acquire(
+    pub(crate) fn acquire(
         &self,
         id: AttemptId,
         request: copy::Request,
@@ -139,10 +145,13 @@ impl Handle {
     }
 }
 
-pub struct Session {
+pub(crate) struct Session {
     id: AttemptId,
+
     handle: Handle,
+
     cancel: CancellationToken,
+
     _lifetime: Arc<()>,
 }
 
@@ -157,7 +166,7 @@ impl management::transfer::Control for Session {
 }
 
 impl Session {
-    pub fn ready(&self) -> Result<Channel> {
+    pub(crate) fn ready(&self) -> Result<Channel> {
         capsid_core::poll_until(STARTUP_TIMEOUT, POLL_INTERVAL, || {
             if self.cancel.is_cancelled() {
                 return Err(Error::internal("worker management transfer was cancelled"));
@@ -176,7 +185,7 @@ impl Session {
         .ok_or_else(|| Error::timed_out("worker management startup timed out"))
     }
 
-    pub fn finish(&self, receipt: Option<&copy::Receipt>) -> Result<()> {
+    pub(crate) fn finish(&self, receipt: Option<&copy::Receipt>) -> Result<()> {
         self.handle.call(
             self.id,
             Operation::Close {
@@ -201,7 +210,9 @@ impl Session {
 
 pub(crate) struct Coordinator {
     jobs: Controller,
+
     owners: HashMap<AttemptId, Owner>,
+
     recovered: HashSet<AttemptId>,
 }
 
@@ -247,7 +258,7 @@ impl Coordinator {
                 .iter()
                 .any(|intent| intent.id == id && jobs.matches(intent))
             {
-                return Err(Error::internal(
+                return Err(Error::corrupt(
                     "management recovery metadata has no matching accepted worker grant",
                 ));
             }
@@ -303,7 +314,7 @@ impl Coordinator {
                     if owner.closing()
                         || request.version != capsid_protocol::VERSION
                         || request.attempt_id != intent.id
-                        || request.request_id != intent.request
+                        || request.request_id != intent.request_id
                         || protocol::action_digest(&request.action)? != intent.action_digest
                         || !intent.open_at(UnixMillis::now())
                         || Self::fact(journal, &intent)?.terminated()
@@ -384,7 +395,7 @@ impl Coordinator {
         let fact = Self::fact(journal, intent)?;
         if self.jobs.ids().contains(&intent.id) {
             if !self.jobs.matches(intent) {
-                return Err(Error::internal(
+                return Err(Error::corrupt(
                     "management job differs from accepted intent",
                 ));
             }
@@ -407,7 +418,7 @@ impl Coordinator {
             }
         } else if !fact.terminated() {
             if journal.management_started(intent.id)? {
-                return Err(Error::internal(
+                return Err(Error::corrupt(
                     "launched management helper lost its recovery metadata; ownership remains fenced",
                 ));
             }
@@ -418,7 +429,7 @@ impl Coordinator {
                     worker.root.jail(intent.id),
                 ] {
                     if fs::symlink_metadata(path).ignore_not_found()?.is_some() {
-                        return Err(Error::internal(
+                        return Err(Error::corrupt(
                             "unstarted management intent has execution artifacts",
                         ));
                     }

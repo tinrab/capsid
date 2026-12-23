@@ -1,17 +1,23 @@
 use std::{
+    any::Any,
     collections::{BTreeMap, HashMap},
     fmt::Write as _,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
 use axum::{
-    body::{self, Body},
+    body::Body,
     extract::{Request, State},
     http::{HeaderMap, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use capsid_core::{Category, sync::lock};
+use capsid_core::{
+    Category, encoding,
+    sync::lock,
+    units::{MIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
+use capsid_host::net::read_body;
 use capsid_model::{
     AttemptId, Name, UploadId,
     bucket::{
@@ -19,17 +25,17 @@ use capsid_model::{
         parse_etag,
     },
 };
-use capsid_protocol::{ContentDigest, guest::PATH_PREFIX};
+use capsid_protocol::{ContentDigest, guest::PATH_PREFIX, reason};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 
 use crate::{
-    BucketOperation,
-    blobs::{BlobReply, BlobStep},
+    Admitted, BucketOperation,
+    blobs::{self, BlobReply, BlobStep},
     gateway::{
         Context, UNKNOWN_ENDPOINT,
-        buckets::{self, Admitted, Description, Uploaded},
+        buckets::{self, Description, Uploaded},
     },
-    reply::unexpected,
+    objects,
 };
 
 const NAMESPACE: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
@@ -47,10 +53,10 @@ const METADATA_DIRECTIVE: &str = "x-amz-metadata-directive";
 const CONTENT_SHA256: &str = "x-amz-content-sha256";
 
 // A `DeleteObjects` body names at most 1,000 keys of up to 1 KiB, escaped.
-const MAX_DELETE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_DELETE_BYTES: usize = bytes_usize(8 * MIB);
 
 // A `CompleteMultipartUpload` body lists up to 10,000 parts.
-const MAX_COMPLETE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_COMPLETE_BYTES: usize = bytes_usize(2 * MIB);
 
 const MAX_DELETE_KEYS: usize = 1_000;
 
@@ -72,6 +78,9 @@ struct Multipart {
     admitted: Admitted,
 
     parts: BTreeMap<u32, (ContentDigest, u64)>,
+
+    // Goes when the attempt is served no longer.
+    owner: Weak<dyn Any + Send + Sync>,
 }
 
 #[derive(Default)]
@@ -80,6 +89,7 @@ pub(crate) struct Multiparts(Mutex<HashMap<UploadId, Multipart>>);
 impl Multiparts {
     fn start(&self, upload: UploadId, multipart: Multipart) -> Result<()> {
         let mut multiparts = lock(&self.0);
+        multiparts.retain(|_, multipart| multipart.owner.strong_count() > 0);
         if multiparts.len() >= MAX_MULTIPARTS {
             return Err(Error::busy("too many multipart uploads are in progress"));
         }
@@ -189,14 +199,8 @@ fn encode(text: &str) -> String {
     utf8_percent_encode(text, NON_ALPHANUMERIC).to_string()
 }
 
-// A listing's continuation token: the key it continues after, in hex.
-fn token(key: &str) -> String {
-    key.bytes().fold(String::new(), |mut hex, byte| {
-        let _ = write!(hex, "{byte:02x}");
-        hex
-    })
-}
-
+// The key a listing continues after, from its continuation token, which is the
+// key in hex.
 fn untoken(token: &str) -> Result<String> {
     let invalid = || Error::invalid("the continuation token is not valid");
     let bytes = (0..token.len())
@@ -283,9 +287,9 @@ fn element(xml: &str, tag: &str) -> Option<String> {
 
 // A request body of XML, at most `limit` bytes.
 async fn xml_body(body: Body, limit: usize, what: &str) -> Result<String> {
-    let body = body::to_bytes(body, limit)
+    let body = read_body(body, limit, what)
         .await
-        .map_err(|error| Error::invalid(format!("{what} is too long")).with_source(error))?;
+        .map_err(|error| Error::invalid("the request's XML is unreadable").with_source(error))?;
     String::from_utf8(body.to_vec())
         .map_err(|error| Error::invalid("the request is not UTF-8").with_source(error))
 }
@@ -302,7 +306,7 @@ fn with_etag(etag: &str) -> Result<Response> {
     let mut response = StatusCode::OK.into_response();
     response
         .headers_mut()
-        .insert(header::ETAG, buckets::header_value(etag)?);
+        .insert(header::ETAG, objects::header_value(etag)?);
     Ok(response)
 }
 
@@ -329,7 +333,7 @@ fn failure(error: &Error, target: &Target) -> Response {
     let (status, code) = code(error, target.key.is_some());
     let mut body = format!(
         "<Code>{code}</Code><Message>{}</Message>",
-        escape(&error.to_string())
+        escape(&reason::of(error))
     );
     if let Some(bucket) = &target.bucket {
         let _ = write!(body, "<BucketName>{}</BucketName>", escape(bucket));
@@ -383,7 +387,7 @@ async fn handle(context: Arc<Context>, target: &Target, request: Request) -> Res
             Method::GET => list_objects(&context, &bucket, target).await,
             Method::POST if target.has("delete") => delete_objects(&context, &bucket, body).await,
             _ => Err(unsupported(
-                "bucket changes; create buckets with capsid bucket create",
+                "bucket changes; create buckets with `capsid bucket create`",
             )),
         };
     };
@@ -534,7 +538,7 @@ async fn list_objects(context: &Context, bucket: &Name, target: &Target) -> Resu
         let _ = write!(
             body,
             "<NextContinuationToken>{}</NextContinuationToken>",
-            token(next)
+            encoding::hex(next.as_bytes())
         );
     }
 
@@ -622,7 +626,7 @@ async fn delete_object(
     key: &str,
     headers: &HeaderMap,
 ) -> Result<Response> {
-    let mut conditions = buckets::conditions(headers)?;
+    let mut conditions = objects::conditions(headers, None)?;
     conditions.if_none_match = None;
     let operation = BucketOperation::Delete {
         key: key.to_owned(),
@@ -666,7 +670,7 @@ async fn delete_objects(context: &Context, bucket: &Name, body: Body) -> Result<
                     answer,
                     "<Error><Key>{}</Key><Code>{code}</Code><Message>{}</Message></Error>",
                     escape(&key),
-                    escape(&error.to_string())
+                    escape(&reason::of(&error))
                 );
             }
         }
@@ -693,6 +697,7 @@ async fn create_multipart(
         description,
         admitted,
         parts: BTreeMap::new(),
+        owner: Arc::downgrade(&context.attempt) as Weak<dyn Any + Send + Sync>,
     };
     context.gateway.multiparts.start(upload, multipart)?;
     let body = format!(
@@ -787,7 +792,7 @@ async fn complete_multipart(
             ))
         })?;
     let description = Description {
-        conditions: buckets::conditions(headers)?,
+        conditions: objects::conditions(headers, None)?,
         ..description
     };
     let total = parts.iter().map(|(_, bytes)| bytes).sum();
@@ -802,7 +807,7 @@ async fn complete_multipart(
     };
     let BlobReply::Blob { digest, bytes } = buckets::step(context, &admitted, first, join).await?
     else {
-        return Err(unexpected());
+        return Err(Error::unexpected_reply(blobs::HOLDER));
     };
     let uploaded = Uploaded {
         admitted,

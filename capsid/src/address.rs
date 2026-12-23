@@ -7,10 +7,10 @@ use std::{
 use capsid_client::Client;
 use capsid_error::Result;
 use capsid_model::{
-    Name, NodeId, Validate as _,
+    Name, NodeId, Selector, Validate as _,
     api::route,
     edge::addresses::{
-        AddressInspection, AddressStatus, BgpPassword, PutAddress, SharedAddress, Sharing,
+        AddressInspection, AddressStatus, BgpPassword, PutAddressRequest, SharedAddress, Sharing,
     },
     time::UnixMillis,
 };
@@ -18,7 +18,7 @@ use clap::Subcommand;
 
 use crate::{
     definition::{read_definition, read_secret},
-    output::{Output, Table},
+    output::{Output, Table, or_dash},
 };
 
 #[derive(Subcommand)]
@@ -41,17 +41,14 @@ pub(crate) enum Command {
         password_file: Option<PathBuf>,
     },
 
+    #[command(about = "List the addresses")]
     Ls,
 
     #[command(about = "Show which edges have an address, and why another doesn't")]
-    Inspect {
-        address: String,
-    },
+    Inspect { target: Selector },
 
     #[command(about = "Remove an address; its edges withdraw it at once")]
-    Rm {
-        address: String,
-    },
+    Rm { target: Selector },
 }
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
@@ -61,7 +58,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             file,
             password_file,
         } => {
-            let wanted = PutAddress {
+            let wanted = PutAddressRequest {
                 spec: read_definition(&file)?,
                 password: password_file
                     .map(|path| -> Result<_> { Ok(BgpPassword::create(read_secret(&path)?)?) })
@@ -69,7 +66,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             };
             wanted.validate()?;
             let put: SharedAddress = client.post(&route::cluster_address(&name), &wanted).await?;
-            output.describe(&put)?;
+            output.line(&put, &put.name)?;
         }
         Command::Ls => {
             let found: Vec<AddressInspection> = client.get(route::CLUSTER_ADDRESSES).await?;
@@ -88,15 +85,15 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
 
             output.table(&found, table)?;
         }
-        Command::Inspect { address } => {
-            let found: AddressInspection = client.get(&route::cluster_address(&address)).await?;
+        Command::Inspect { target } => {
+            let found: AddressInspection = client.get(&route::cluster_address(&target)).await?;
             output.show(&found, |out| show(out, &found))?;
         }
-        Command::Rm { address } => {
+        Command::Rm { target } => {
             let removed: SharedAddress = client
-                .post_empty(&route::cluster_address_remove(&address))
+                .post_empty(&route::cluster_address_remove(&target))
                 .await?;
-            output.describe(&removed)?;
+            output.line(&removed, &removed.name)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -118,20 +115,18 @@ fn show(out: &mut impl Write, inspection: &AddressInspection) -> io::Result<()> 
         address.spec.address,
         kind(&address.spec.sharing)
     )?;
-    writeln!(out, "NODE\tSTATE\tSINCE\tCONNECTIONS\tREASON")?;
+    let mut table = Table::new("NODE\tSTATE\tSINCE\tCONNECTIONS\tREASON");
     for (node, status) in edges {
-        writeln!(
-            out,
+        table.row(format_args!(
             "{node}\t{}\t{}\t{}\t{}",
             status.state,
-            status
-                .since
-                .map_or_else(|| "-".to_owned(), UnixMillis::timestamp),
+            or_dash(status.since.map(UnixMillis::timestamp)),
             status.connections,
-            status.reason.as_deref().unwrap_or("-"),
-        )?;
+            or_dash(status.reason.as_deref()),
+        ));
     }
 
+    table.write(out)?;
     for (node, status) in edges {
         for session in &status.sessions {
             writeln!(

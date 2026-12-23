@@ -1,22 +1,18 @@
-use capsid_core::named_enum;
+use capsid_core::{named_enum, range, units::SECOND_MS};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BackupId, NodeId, ProjectId, RequestId, Validate, VolumeId,
-    access::Principal,
-    error::{Error, Result},
-    job::schedule::Schedule,
-    time::UnixMillis,
-    volume::Spec,
+    BackupId, NodeId, ProjectId, RequestId, Validate, VolumeId, access::Principal, error::Result,
+    job::schedule::Schedule, time::UnixMillis, volume::Spec,
 };
 
 // Manual and scheduled backups of one volume together.
 pub const MAX_PER_VOLUME: u64 = 64;
 
-pub const MAX_KEEP: u16 = 32;
+const MAX_KEEP: u16 = 32;
 
 // How long a guest keeps a volume frozen while its worker copies it.
-pub const FREEZE_MS: u64 = 30_000;
+pub const FREEZE_MS: u64 = 30 * SECOND_MS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -83,7 +79,7 @@ pub struct Backup {
     pub state: State,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CreateRequest {
@@ -96,6 +92,7 @@ pub struct CreateRequest {
 // Backups on a cron schedule, of which the newest `keep` stay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "BackupPolicy"))]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     pub schedule: String,
@@ -112,11 +109,7 @@ impl Policy {
 impl Validate for Policy {
     fn validate(&self) -> Result<()> {
         self.schedule()?;
-        if self.keep == 0 || self.keep > MAX_KEEP {
-            return Err(Error::invalid(format!(
-                "a backup schedule keeps between 1 and {MAX_KEEP} backups"
-            )));
-        }
+        range::check("keep", self.keep, 1..=MAX_KEEP)?;
         Ok(())
     }
 }
@@ -125,12 +118,10 @@ impl Validate for Policy {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PolicyRequest {
-    pub request_id: RequestId,
-
     pub policy: Option<Policy>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RestoreRequest {

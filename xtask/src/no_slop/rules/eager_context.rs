@@ -104,7 +104,9 @@ fn deferrable_arguments(mac: &Macro) -> bool {
 pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {
         context: &'a Context<'a>,
+
         closure_bindings: Vec<String>,
+
         findings: Vec<Diagnostic>,
     }
 

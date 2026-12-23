@@ -12,12 +12,16 @@ use std::{
 
 use axum::{
     Json,
-    body::{self, Body},
+    body::Body,
     http::{HeaderMap, HeaderValue, StatusCode, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
 };
-use capsid_core::{Category, ErrorReport as _, len_u64, units::KIB};
+use capsid_core::{
+    Category, ErrorReport as _, OCTET_STREAM, len_u64,
+    units::{KIB, MIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
+use capsid_host::net::read_body;
 use capsid_model::{
     LedgerId, RequestId,
     ledger::{
@@ -40,10 +44,16 @@ pub trait LedgerCalls: Send + Sync + 'static {
 }
 
 // The most an append's body holds: the entries and their frames' lengths.
-pub const MAX_APPEND_BODY: usize = (MAX_BATCH_KIB as usize) * 1024 + MAX_BATCH_ENTRIES * 4;
+pub(crate) const MAX_APPEND_BODY: usize =
+    bytes_usize(MAX_BATCH_KIB as u64 * KIB) + MAX_BATCH_ENTRIES * 4;
 
-// The most a snapshot of objects holds: its JSON list, 4 MiB.
-const MAX_OBJECTS_BODY: usize = 4 << 20;
+// The most a snapshot of objects holds: its JSON list.
+const MAX_OBJECTS_BODY: usize = bytes_usize(4 * MIB);
+
+const PART_BYTES: usize = bytes_usize(SNAPSHOT_PART_BYTES);
+
+// Who an unexpected reply comes from.
+const SEQUENCER: &str = "the ledger's sequencer";
 
 // A snapshot's body, and the bucket objects it names when its content type
 // says it is a list of them, which the caller keeps before the snapshot goes
@@ -61,14 +71,7 @@ pub async fn snapshot_objects(
         return Ok((body, None));
     }
 
-    let bytes = body::to_bytes(body, MAX_OBJECTS_BODY)
-        .await
-        .map_err(|error| {
-            Error::invalid(format!(
-                "a snapshot of objects holds at most {MAX_OBJECTS_BODY} bytes"
-            ))
-            .with_source(error)
-        })?;
+    let bytes = read_body(body, MAX_OBJECTS_BODY, "a snapshot of objects").await?;
     let list = SnapshotObject::parse_list(&bytes)?;
     Ok((Body::from(bytes), Some(list)))
 }
@@ -188,7 +191,7 @@ impl Ledger {
 
     pub async fn append(
         &self,
-        request: RequestId,
+        request_id: RequestId,
         query: AppendQuery,
         headers: &HeaderMap,
         body: Body,
@@ -199,38 +202,38 @@ impl Ledger {
         };
         let call = Call::Append {
             writer: self.writer,
-            request,
+            request_id,
             epoch: query.epoch,
             expect_next: query.expect_next,
         };
         self.write(call, batch).await
     }
 
-    pub async fn claim(&self, request: RequestId, query: ClaimQuery) -> Response {
+    pub async fn claim(&self, request_id: RequestId, query: ClaimQuery) -> Response {
         let call = Call::Claim {
             writer: self.writer,
-            request,
+            request_id,
             expect_next: query.expect_next,
         };
         self.write(call, Vec::new()).await
     }
 
-    pub async fn release(&self, request: RequestId, query: EpochQuery) -> Response {
+    pub async fn release(&self, request_id: RequestId, query: EpochQuery) -> Response {
         let Some(epoch) = query.epoch else {
             return Error::invalid("a release names the epoch it holds").into_response();
         };
         let call = Call::Release {
             writer: self.writer,
-            request,
+            request_id,
             epoch,
         };
         self.write(call, Vec::new()).await
     }
 
-    pub async fn trim(&self, request: RequestId, query: TrimQuery) -> Response {
+    pub async fn trim(&self, request_id: RequestId, query: TrimQuery) -> Response {
         let call = Call::Trim {
             writer: self.writer,
-            request,
+            request_id,
             epoch: query.epoch,
             through: query.through,
         };
@@ -295,7 +298,7 @@ impl Ledger {
         };
         let (answer, bodies) = self.ask(call, Vec::new()).await?;
         let Answer::Page(header) = answer else {
-            return Err(Error::internal("a ledger read answered something else"));
+            return Err(Error::unexpected_reply(SEQUENCER));
         };
         let next = header.next;
         if follow && header.entries.is_empty() && header.snapshot.is_none() {
@@ -309,14 +312,14 @@ impl Ledger {
     // objects, which the caller kept.
     pub async fn put_snapshot(
         &self,
-        request: RequestId,
+        request_id: RequestId,
         index: u64,
         query: EpochQuery,
         objects: bool,
         body: Body,
     ) -> Response {
         match self
-            .upload(request, index, query.epoch, objects, body)
+            .upload(request_id, index, query.epoch, objects, body)
             .await
         {
             Ok(snapshot) => Json(snapshot).into_response(),
@@ -326,27 +329,26 @@ impl Ledger {
 
     async fn upload(
         &self,
-        request: RequestId,
+        request_id: RequestId,
         index: u64,
         epoch: Option<u64>,
         objects: bool,
         body: Body,
     ) -> Result<SnapshotRef> {
-        let part_bytes = usize::try_from(SNAPSHOT_PART_BYTES)?;
         let mut stream = body.into_data_stream();
         let mut part: Vec<u8> = Vec::new();
         let mut offset = 0;
         let mut ended = false;
         loop {
-            while !ended && part.len() < part_bytes {
+            while !ended && part.len() < PART_BYTES {
                 match stream.next().await {
                     Some(chunk) => part.extend_from_slice(&chunk?),
                     None => ended = true,
                 }
             }
 
-            let rest = if part.len() > part_bytes {
-                part.split_off(part_bytes)
+            let rest = if part.len() > PART_BYTES {
+                part.split_off(PART_BYTES)
             } else {
                 Vec::new()
             };
@@ -354,7 +356,7 @@ impl Ledger {
             let size = len_u64(part.len());
             let call = Call::PutSnapshot {
                 writer: self.writer,
-                request,
+                request_id,
                 epoch,
                 index,
                 offset,
@@ -367,7 +369,7 @@ impl Ledger {
                 Answer::Part { offset: taken } if !last && taken == offset + size => {
                     offset = taken;
                 }
-                _ => return Err(Error::internal("a snapshot part answered something else")),
+                _ => return Err(Error::unexpected_reply(SEQUENCER)),
             }
         }
     }
@@ -391,7 +393,7 @@ impl Ledger {
                 (snapshot, bodies.remove(0))
             }
             Ok(_) => {
-                return Error::internal("a snapshot read answered something else").into_response();
+                return Error::unexpected_reply(SEQUENCER).into_response();
             }
             Err(error) => return error.into_response(),
         };
@@ -425,12 +427,12 @@ impl Ledger {
         let kind = if snapshot.objects {
             SNAPSHOT_OBJECTS_TYPE
         } else {
-            "application/octet-stream"
+            OCTET_STREAM
         };
         headers.insert(CONTENT_TYPE, HeaderValue::from_static(kind));
         headers.insert(SNAPSHOT_INDEX_HEADER, HeaderValue::from(snapshot.index));
 
-        if let Ok(value) = HeaderValue::from_str(&snapshot.digest) {
+        if let Ok(value) = HeaderValue::from_str(&snapshot.digest.to_string()) {
             headers.insert(SNAPSHOT_DIGEST_HEADER, value);
         }
         response
@@ -446,7 +448,7 @@ fn json(answer: &Answer) -> Response {
         Answer::Snapshot(snapshot) => Json(snapshot).into_response(),
         Answer::Snapshots { snapshots } => Json(snapshots).into_response(),
         Answer::Page(_) | Answer::Part { .. } | Answer::SnapshotPart { .. } => {
-            Error::internal("a ledger call answered something else").into_response()
+            Error::unexpected_reply(SEQUENCER).into_response()
         }
     }
 }
@@ -461,12 +463,7 @@ fn frames(encoded: Vec<u8>) -> Response {
 
 // The entries of an append, read from its body.
 async fn read_batch(headers: &HeaderMap, body: Body) -> Result<Vec<Vec<u8>>> {
-    let body = body::to_bytes(body, MAX_APPEND_BODY)
-        .await
-        .map_err(|error| {
-            Error::invalid(format!("an append holds at most {MAX_APPEND_BODY} bytes"))
-                .with_source(error)
-        })?;
+    let body = read_body(body, MAX_APPEND_BODY, "an append").await?;
     batch(headers, &body)
 }
 

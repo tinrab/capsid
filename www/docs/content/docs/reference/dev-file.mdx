@@ -77,17 +77,17 @@ A cache's `key` is its Ed25519 public key as Nix writes it, `NAME:BASE64`.
 Each step is a shell script that runs in a sandbox of the image so far and is committed as an image of its own.
 A step's image is named `step-` and the SHA-256 of the previous step's key, the script, and the contents of its inputs, so a step runs again only when one of those changes.
 
-| Field             | Default  | Range or values  | Meaning                                                                                                                    |
-| ----------------- | -------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `run`             | required | at most 64 KiB   | Runs with `/bin/sh -e`                                                                                                     |
-| `inputs`          | none     | at most 64       | Paths and globs relative to the file's directory; a directory names every file below it                                    |
-| `egress`          | `public` |                  | What the step may reach                                                                                                    |
-| `secrets`         | none     |                  | Secrets of the project as variables, as a [manifest's `secrets`](/docs/reference/manifest#secrets-and-identity) binds them |
-| `vcpus`           | `2`      |                  |                                                                                                                            |
-| `memory_mib`      | `2048`   |                  |                                                                                                                            |
-| `writable_mib`    | `16384`  |                  |                                                                                                                            |
-| `gpu`             | none     | as `--gpu` takes | A GPU for the step                                                                                                         |
-| `timeout_seconds` | `1800`   |                  | The script fails after this long                                                                                           |
+| Field          | Default   | Range or values  | Meaning                                                                                                                    |
+| -------------- | --------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `run`          | required  | at most 64 KiB   | Runs with `/bin/sh -e`                                                                                                     |
+| `inputs`       | none      | at most 64       | Paths and globs relative to the file's directory; a directory names every file below it                                    |
+| `egress`       | `public`  |                  | What the step may reach                                                                                                    |
+| `secrets`      | none      |                  | Secrets of the project as variables, as a [manifest's `secrets`](/docs/reference/manifest#secrets-and-identity) binds them |
+| `vcpus`        | `2`       |                  |                                                                                                                            |
+| `memory_mib`   | `2048`    |                  |                                                                                                                            |
+| `writable_mib` | `16384`   |                  |                                                                                                                            |
+| `gpu`          | none      | as `--gpu` takes | A GPU for the step                                                                                                         |
+| `timeout_ms`   | `1800000` |                  | The script fails after this long                                                                                           |
 
 The inputs are copied to `/tmp/capsid-step`, where the script starts, and removed before the commit.
 A file has at most 64 steps, and a step reads at most 4,096 files.
@@ -176,7 +176,7 @@ Creating it takes a role that may create projects in the current one, such as [`
 | Command                                                 | What it does                                                                                                                                                |
 | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `dev up [NAME] [--gpu KIND:N]`                          | Creates the project, its network `dev`, the file's services, the box, and a route for people, `box-PORT`, for each port in `[dev] forward`; prints the URLs |
-| `dev down [--purge]`                                    | Removes the box, its routes, and the services, keeping the project and the box's `/work`; `--purge` removes all                                             |
+| `dev down [--purge --yes]`                              | Removes the box, its routes, and the services, keeping the project and the box's `/work`; `--purge` removes all                                             |
 | `dev ls`                                                | The instances below the current project, `running`, `sleeping`, or `stopped`, with who created each                                                         |
 | `dev exec -- COMMAND`                                   | Pushes, then runs `COMMAND` in the box, with a terminal when there is one                                                                                   |
 | `dev shell`                                             | Pushes, then starts a login shell in the box                                                                                                                |

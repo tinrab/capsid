@@ -10,14 +10,17 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
-use capsid_core::{IgnoreNotFound as _, diagnostic, sync::lock};
+use capsid_core::{
+    ErrorReport as _,
+    diagnostic::{Level, Repeated},
+    sync::lock,
+};
 use capsid_error::{Error, Result};
-use capsid_host::{StateRoot, secret::LedgerCipher};
+use capsid_host::{Entries, StateRoot, secret::LedgerCipher};
 use capsid_model::{
     LedgerId, NodeId,
     fault::ReplicaFault,
@@ -25,15 +28,14 @@ use capsid_model::{
     private_network::{LedgerRoute, Routes},
     time::UnixMillis,
 };
-use capsid_segment_log::{
-    Peers, Reply, Request, Routed, SegmentRoute, SegmentStore, Sending, Sequencer, serve,
-};
-use tokio::{sync, task, time};
+use capsid_quorum::{Peers, Pending, Sending, Slots};
+use capsid_segment_log::{Reply, Request, Routed, SegmentRoute, SegmentStore, Sequencer, serve};
+use tokio::{task, time};
 
 use crate::{keys::LedgerKeys, sequencing::Sequencing};
 
 // How long a sequencer that failed to start waits before it claims again.
-const START_RETRY: Duration = Duration::from_millis(200);
+const START_RETRY_DELAY: Duration = Duration::from_millis(200);
 
 const LOG_PREFIX: &str = "ledger/";
 
@@ -53,32 +55,36 @@ struct State {
 
     routes: BTreeMap<LedgerId, LedgerRoute>,
 
-    stores: BTreeMap<LedgerId, Arc<Mutex<SegmentStore>>>,
-
     // The sequencer of each ledger this worker sequences, once started.
     sequencing: BTreeMap<LedgerId, Arc<Sequencing>>,
 
     // The generations a sequencer is starting at.
     starting: BTreeSet<(LedgerId, u64)>,
 
-    // The report the leader hasn't taken yet, sent again until it does.
-    pending: Option<LedgerReport>,
-
-    sequence: u64,
+    reports: Pending<LedgerReport>,
 }
 
 struct Inner {
     root: StateRoot,
 
-    peers: Arc<dyn Peers>,
+    peers: Arc<dyn Peers<Request, Reply>>,
 
     keys: Arc<dyn LedgerKeys>,
 
-    // Held while a store opens, so two first uses of a ledger don't both
-    // recover its directory while one of them already appends.
-    opening: sync::Mutex<()>,
-
     state: Mutex<State>,
+
+    // The replicas open here. A sequencer keeps its own handle on its store.
+    slots: Slots<LedgerId, Arc<Mutex<SegmentStore>>>,
+}
+
+impl State {
+    // The newest route of `route`'s ledger, while worker `node` still
+    // sequences it at the same generation.
+    fn current(&self, node: NodeId, route: &LedgerRoute) -> Option<&LedgerRoute> {
+        self.routes
+            .get(&route.ledger)
+            .filter(|now| now.generation == route.generation && now.sequencer == node)
+    }
 }
 
 #[derive(Clone)]
@@ -88,7 +94,7 @@ pub struct Ledgers(Arc<Inner>);
 // to the sends to some replicas. It holds the routes weakly, since they hold
 // the sequencer.
 struct FaultedPeers {
-    peers: Arc<dyn Peers>,
+    peers: Arc<dyn Peers<Request, Reply>>,
 
     inner: Weak<Inner>,
 
@@ -110,8 +116,8 @@ impl FaultedPeers {
     }
 }
 
-impl Peers for FaultedPeers {
-    fn send(&self, node: NodeId, request: Request) -> Sending<'_> {
+impl Peers<Request, Reply> for FaultedPeers {
+    fn send(&self, node: NodeId, request: Request) -> Sending<'_, Reply> {
         let fault = self.fault(node);
         Box::pin(async move {
             match fault.map(|fault| fault.delay_ms) {
@@ -127,13 +133,17 @@ impl Peers for FaultedPeers {
 }
 
 impl Ledgers {
-    pub fn new(root: StateRoot, peers: Arc<dyn Peers>, keys: Arc<dyn LedgerKeys>) -> Self {
+    pub fn new(
+        root: StateRoot,
+        peers: Arc<dyn Peers<Request, Reply>>,
+        keys: Arc<dyn LedgerKeys>,
+    ) -> Self {
         Self(Arc::new(Inner {
             root,
             peers,
             keys,
-            opening: sync::Mutex::new(()),
-            state: Mutex::new(State::default()),
+            state: Mutex::default(),
+            slots: Slots::default(),
         }))
     }
 
@@ -150,6 +160,7 @@ impl Ledgers {
     pub fn route(&self, node: NodeId, routes: &Routes) -> Result<()> {
         let mut starts = Vec::new();
         let kept: BTreeSet<LedgerId>;
+        let left: BTreeMap<LedgerId, Arc<Mutex<SegmentStore>>>;
         {
             let mut state = lock(&self.0.state);
             state.node = Some(node);
@@ -162,7 +173,6 @@ impl Ledgers {
                 routes: current,
                 sequencing,
                 starting,
-                stores,
                 ..
             } = &mut *state;
             sequencing.retain(|ledger, running| {
@@ -193,12 +203,21 @@ impl Ledgers {
                 .map(|route| route.ledger)
                 .chain(routes.held_ledgers.iter().copied())
                 .collect();
-            stores.retain(|ledger, _| kept.contains(ledger));
+            left = self
+                .0
+                .slots
+                .keep(|ledger| kept.contains(ledger))
+                .into_iter()
+                .collect();
         }
 
-        for ledger in on_disk(&self.0.root)? {
+        for (ledger, directory) in
+            capsid_host::named_entries::<LedgerId>(&self.0.root.ledgers(), Entries::Skip)?
+        {
             if !kept.contains(&ledger) {
-                fs::remove_dir_all(self.0.root.ledger(ledger)).ignore_not_found()?;
+                // The sequencer that just stopped may still be writing.
+                let _idle = left.get(&ledger).map(|store| lock(store));
+                capsid_host::remove_tree(&directory)?;
             }
         }
 
@@ -209,64 +228,83 @@ impl Ledgers {
         Ok(())
     }
 
-    // The ledger's store, opened with its key from the leader on first use.
+    // The store of a ledger that this worker's routes say it keeps, opened
+    // with its key from the leader on first use.
     async fn store(&self, ledger: LedgerId) -> Result<Arc<Mutex<SegmentStore>>> {
-        if let Some(store) = lock(&self.0.state).stores.get(&ledger) {
-            return Ok(Arc::clone(store));
+        let gone = || Error::conflict(format!("this worker no longer keeps ledger {ledger}"));
+        let slot = {
+            let state = lock(&self.0.state);
+            let kept = state
+                .node
+                .zip(state.routes.get(&ledger))
+                .is_some_and(|(node, route)| route.keeps(node));
+            if !kept {
+                return Err(gone());
+            }
+
+            self.0.slots.slot(ledger)
+        };
+        if let Some(store) = slot.opened() {
+            return Ok(store);
         }
 
         let cipher = LedgerCipher::create(&self.0.keys.key(ledger).await?)?;
-        let _opening = self.0.opening.lock().await;
-        if let Some(store) = lock(&self.0.state).stores.get(&ledger) {
-            return Ok(Arc::clone(store));
-        }
-
         let directory = self.0.root.ledger(ledger);
-        let opened = task::spawn_blocking(move || SegmentStore::open(&directory, cipher)).await??;
-        let store = Arc::new(Mutex::new(opened));
-        lock(&self.0.state)
-            .stores
-            .insert(ledger, Arc::clone(&store));
-        Ok(store)
+        let store = task::spawn_blocking(move || {
+            slot.with(
+                || {
+                    let store = SegmentStore::open(&directory, cipher)?;
+                    Ok(Arc::new(Mutex::new(store)))
+                },
+                |store| Ok(Arc::clone(store)),
+            )
+        })
+        .await??;
+        store.ok_or_else(gone)
     }
 
     // Claims the route's generation and starts its sequencer, again after a
     // failure while the route stays current.
     async fn start(&self, node: NodeId, route: LedgerRoute) {
-        let key = (route.ledger, route.generation);
-        let mut logged = String::new();
-        loop {
-            let current = self
-                .route_of(route.ledger)
-                .is_some_and(|now| now.generation == route.generation && now.sequencer == node);
-            if !current {
-                break;
-            }
-
+        let what = format!(
+            "sequencer of ledger {} at generation {} did not start",
+            route.ledger, route.generation
+        );
+        let mut failures = Repeated::at(Level::Warning);
+        while self.is_starting(node, &route) {
             match self.try_start(node, &route).await {
-                Ok(sequencing) => {
-                    lock(&self.0.state)
-                        .sequencing
-                        .insert(route.ledger, Arc::new(sequencing));
-                    break;
-                }
+                Ok(sequencing) => return self.started(node, &route, sequencing),
                 Err(error) => {
-                    let text = error.to_string();
-                    if text != logged {
-                        diagnostic::warning!(
-                            "sequencer of ledger {} at generation {} did not start: {text}",
-                            route.ledger,
-                            route.generation
-                        );
-                        logged = text;
-                    }
-
-                    time::sleep(START_RETRY).await;
+                    failures.update(&what, Some(error.report().to_string()));
+                    time::sleep(START_RETRY_DELAY).await;
                 }
             }
         }
+    }
 
-        lock(&self.0.state).starting.remove(&key);
+    // Whether the routes still ask for the sequencer that starts for `route`.
+    // The answer and `starting` change under one lock, so that a route which
+    // comes back starts it again.
+    fn is_starting(&self, node: NodeId, route: &LedgerRoute) -> bool {
+        let mut state = lock(&self.0.state);
+        let current = state.current(node, route).is_some();
+        if !current {
+            state.starting.remove(&(route.ledger, route.generation));
+        }
+        current
+    }
+
+    // Takes a sequencer that started for `route`, unless the routes changed
+    // while it did.
+    fn started(&self, node: NodeId, route: &LedgerRoute, sequencing: Sequencing) {
+        let mut state = lock(&self.0.state);
+        state.starting.remove(&(route.ledger, route.generation));
+        if let Some(current) = state.current(node, route) {
+            sequencing.update(current);
+            state.sequencing.insert(route.ledger, Arc::new(sequencing));
+        } else {
+            sequencing.sequencer.stop();
+        }
     }
 
     async fn try_start(&self, node: NodeId, route: &LedgerRoute) -> Result<Sequencing> {
@@ -284,17 +322,8 @@ impl Ledgers {
             inner: Arc::downgrade(&self.0),
             ledger: route.ledger,
         });
-        let (sequencer, end) = Sequencer::start(segment, node, store, peers).await?;
-        let current = self.route_of(route.ledger).unwrap_or_else(|| route.clone());
-        match Sequencing::open(
-            route.ledger,
-            sequencer.clone(),
-            end,
-            current,
-            UnixMillis::now(),
-        )
-        .await
-        {
+        let sequencer = Sequencer::start(segment, node, store, peers).await?;
+        match Sequencing::open(sequencer.clone(), route.clone(), UnixMillis::now()).await {
             Ok(sequencing) => Ok(sequencing),
             Err(error) => {
                 sequencer.stop();
@@ -393,7 +422,7 @@ impl Ledgers {
             .map(|sequencing| LedgerSettled {
                 ledger: sequencing.ledger,
                 generation: sequencing.generation(),
-                end: sequencing.end,
+                end: sequencing.sequencer.end(),
             })
             .collect()
     }
@@ -402,36 +431,24 @@ impl Ledgers {
     // sequence number, or the last one again until the leader takes it.
     pub fn report(&self) -> Option<LedgerReport> {
         let mut state = lock(&self.0.state);
-        if let Some(pending) = &state.pending {
-            return Some(pending.clone());
-        }
-
-        if state.sequencing.is_empty() {
-            return None;
-        }
-
-        state.sequence += 1;
-        let report = LedgerReport {
-            sequence: state.sequence,
-            ledgers: state
-                .sequencing
-                .values()
-                .map(|sequencing| sequencing.report())
-                .collect(),
-        };
-        state.pending = Some(report.clone());
-        Some(report)
+        let State {
+            sequencing,
+            reports,
+            ..
+        } = &mut *state;
+        reports.next(|sequence| {
+            (!sequencing.is_empty()).then(|| LedgerReport {
+                sequence,
+                ledgers: sequencing
+                    .values()
+                    .map(|sequencing| sequencing.report())
+                    .collect(),
+            })
+        })
     }
 
     pub fn reported(&self, sequence: u64) {
-        let mut state = lock(&self.0.state);
-        if state
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.sequence == sequence)
-        {
-            state.pending = None;
-        }
+        lock(&self.0.state).reports.taken(sequence);
     }
 }
 
@@ -447,25 +464,6 @@ fn writer(call: &Call) -> Option<Writer> {
         }
         Call::Read { .. } | Call::Tail { .. } | Call::GetSnapshot { .. } | Call::Snapshots => None,
     }
-}
-
-// The ledgers that have a directory here.
-fn on_disk(root: &StateRoot) -> Result<Vec<LedgerId>> {
-    let Some(entries) = fs::read_dir(root.ledgers()).ignore_not_found()? else {
-        return Ok(Vec::new());
-    };
-    let mut ledgers = Vec::new();
-    for entry in entries {
-        let name = entry?.file_name();
-        match name.to_str().and_then(|name| name.parse().ok()) {
-            Some(ledger) => ledgers.push(ledger),
-            None => diagnostic::warning!(
-                "{} holds an unknown entry {name:?}",
-                root.ledgers().display()
-            ),
-        }
-    }
-    Ok(ledgers)
 }
 
 #[cfg(test)]

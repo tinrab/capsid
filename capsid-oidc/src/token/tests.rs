@@ -16,7 +16,7 @@ const ISSUER: &str = "https://login.example";
 
 const CLIENT: &str = "capsid";
 
-const NOW: u64 = 1_700_000_000;
+const NOW: UnixMillis = UnixMillis::from_secs(1_700_000_000);
 
 const EXPECTED: Expected<'static> = Expected {
     issuer: ISSUER,
@@ -106,8 +106,8 @@ fn claims() -> Value {
         "email": "alice@acme.example",
         "email_verified": true,
         "groups": ["platform", "oncall"],
-        "iat": NOW - 10,
-        "exp": NOW + 3600,
+        "iat": NOW.as_secs() - 10,
+        "exp": NOW.as_secs() + 3600,
     })
 }
 
@@ -159,8 +159,8 @@ fn test_a_token_must_name_the_issuer_the_client_and_a_live_window() -> Result {
         changed("aud", json!("someone-else"))?,
         changed("aud", json!([CLIENT, "api"]))?,
         changed("azp", json!("someone-else"))?,
-        changed("exp", json!(NOW - 61))?,
-        changed("iat", json!(NOW + 61))?,
+        changed("exp", json!(NOW.as_secs() - 61))?,
+        changed("iat", json!(NOW.as_secs() + 61))?,
     ] {
         assert_eq!(
             category(verify(&token, &keys, EXPECTED, NOW)),
@@ -171,7 +171,12 @@ fn test_a_token_must_name_the_issuer_the_client_and_a_live_window() -> Result {
     several["aud"] = json!([CLIENT, "api"]);
     several["azp"] = json!(CLIENT);
     verify(&signer.sign("k1", &several)?, &keys, EXPECTED, NOW)?;
-    verify(&changed("exp", json!(NOW - 30))?, &keys, EXPECTED, NOW)?;
+    verify(
+        &changed("exp", json!(NOW.as_secs() - 30))?,
+        &keys,
+        EXPECTED,
+        NOW,
+    )?;
 
     let unsigned = format!(
         "{}.{}.",

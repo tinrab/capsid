@@ -1,8 +1,9 @@
 use std::{error, time::Duration};
 
 use capsid_core::testing::Result;
-use http_body_util::{BodyExt as _, Empty};
-use hyper::upgrade;
+use capsid_model::testing::valid_name;
+use http_body_util::{BodyExt as _, Empty, Full};
+use hyper::{body::Bytes, client::conn::http1 as client, upgrade};
 use tokio::{
     io::{self, AsyncReadExt as _, AsyncWriteExt as _, DuplexStream},
     time,
@@ -10,7 +11,7 @@ use tokio::{
 
 use super::*;
 
-const DEADLINE: Duration = Duration::from_secs(10);
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 
 // A backend that answers each request with its method, target, and caller.
 fn echo(stream: DuplexStream) {
@@ -25,7 +26,7 @@ fn echo(stream: DuplexStream) {
             let body = format!("{} {} {caller}", request.method(), request.uri());
             Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(body))))
         });
-        server::Builder::new()
+        http1::Builder::new()
             .serve_connection(TokioIo::new(stream), service)
             .await
     });
@@ -36,7 +37,7 @@ fn policy() -> Result<Policy> {
         rules: vec![HttpRule::parse_flag("api:8080 GET /v1/*")?],
         caller: Identity {
             instance: "web-0".parse()?,
-            workload: Some("web".into()),
+            workload: Some(valid_name("web")),
         },
     })
 }
@@ -70,7 +71,7 @@ async fn send(
 
 #[tokio::test]
 async fn test_rules_admit_matching_requests_and_name_the_caller() -> Result {
-    time::timeout(DEADLINE, async {
+    time::timeout(EXCHANGE_TIMEOUT, async {
         let (mut sender, connection) = client::Builder::new()
             .handshake::<_, Empty<Bytes>>(TokioIo::new(filtered()?))
             .await?;
@@ -105,7 +106,7 @@ async fn test_rules_admit_matching_requests_and_name_the_caller() -> Result {
 
 #[tokio::test]
 async fn test_absolute_form_and_connect_never_reach_the_backend() -> Result {
-    time::timeout(DEADLINE, async {
+    time::timeout(EXCHANGE_TIMEOUT, async {
         for request in [
             "GET http://admin/v1/orders HTTP/1.1\r\nHost: admin\r\nConnection: close\r\n\r\n",
             "CONNECT admin:443 HTTP/1.1\r\nHost: admin:443\r\nConnection: close\r\n\r\n",
@@ -142,7 +143,7 @@ fn switching(stream: DuplexStream) {
                 .insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
             Ok::<_, Infallible>(response)
         });
-        server::Builder::new()
+        http1::Builder::new()
             .serve_connection(TokioIo::new(stream), service)
             .with_upgrades()
             .await
@@ -151,7 +152,7 @@ fn switching(stream: DuplexStream) {
 
 #[tokio::test]
 async fn test_only_a_rule_with_upgrade_admits_an_upgrade_and_splices_it() -> Result {
-    time::timeout(DEADLINE, async {
+    time::timeout(EXCHANGE_TIMEOUT, async {
         for allowed in [false, true] {
             let (client, filter_client) = io::duplex(64 * 1024);
             let (filter_backend, backend) = io::duplex(64 * 1024);

@@ -13,12 +13,12 @@ use tokio::{
     time::{self, Instant},
 };
 
-use crate::{Error, timed_out, with_deadline};
+use crate::{Result, timed_out, with_deadline};
 
 // Every hop closes a connection that is silent for this long.
 pub const IDLE_TIMEOUT: Duration = Duration::from_mins(5);
 
-pub const SESSION_LIFETIME: Duration = Duration::from_hours(24);
+pub const SESSION_TTL: Duration = Duration::from_hours(24);
 
 pub const RELAY_BUFFER_BYTES: usize = 8192;
 
@@ -26,6 +26,7 @@ pub const RELAY_BUFFER_BYTES: usize = 8192;
 #[derive(Clone)]
 pub struct Activity {
     last: watch::Sender<Instant>,
+
     idle: Duration,
 }
 
@@ -73,7 +74,8 @@ impl Activity {
         transfer: impl Future<Output = Result<T, E>>,
     ) -> Result<T, E> {
         tokio::select! {
-            result = time::timeout(SESSION_LIFETIME, transfer) => {
+            result = time::timeout(SESSION_TTL, transfer) => {
+                // no-slop-allow: no-discarded-error -- `Elapsed` says only that the time passed, which the message states
                 result.map_err(|_| timed_out("relay session lifetime").into_io())?
             }
             () = self.idle() => Err(timed_out("relay idle deadline").into_io().into()),
@@ -84,6 +86,7 @@ impl Activity {
 // A stream that touches `activity` whenever bytes move through it.
 pub struct Tracked<T> {
     inner: T,
+
     activity: Activity,
 }
 
@@ -197,6 +200,9 @@ where
         }
 
         to.write_all(&buffer[..read]).await?;
+        // A writer may keep what it took until its next write, as a peer
+        // tunnel does.
+        to.flush().await?;
     }
 }
 
@@ -219,7 +225,7 @@ where
 // Copies each direction and half-closes its destination at EOF. Once one
 // direction ends, the other has `drain` to finish, so a peer that keeps its
 // write half open cannot hold the stream.
-pub async fn relay_with_drain<A, B>(left: A, right: B, drain: Duration) -> Result<(), Error>
+pub async fn relay_with_drain<A, B>(left: A, right: B, drain: Duration) -> Result<()>
 where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
@@ -250,7 +256,10 @@ where
 #[cfg(test)]
 mod tests {
     use capsid_core::testing::Result;
-    use tokio::{io::duplex, time};
+    use tokio::{
+        io::{BufStream, duplex},
+        time,
+    };
 
     use super::*;
 
@@ -281,7 +290,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn test_a_delayed_relay_holds_each_piece_and_passes_the_close_on() -> Result {
         let (mut caller, mut left) = duplex(64);
-        let (mut right, mut backend) = duplex(64);
+        let (right, mut backend) = duplex(64);
+        // Keeps what is written until a flush.
+        let mut right = BufStream::new(right);
         let delay = Duration::from_millis(300);
         let relay = tokio::spawn(async move { relay_held(&mut left, &mut right, || delay).await });
         let started = Instant::now();

@@ -8,11 +8,11 @@ use capsid_model::{
     oidc::Session,
     time::UnixMillis,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 use crate::controller::{ControllerStore, sessions};
 
-const PRUNE_REQUESTS: &str = "DELETE FROM oauth_requests WHERE expires_at <= ?1";
+const DELETE_EXPIRED_REQUESTS: &str = "DELETE FROM oauth_requests WHERE expires_at <= ?1";
 
 const COUNT_REQUESTS: &str = "SELECT COUNT(*) FROM oauth_requests";
 
@@ -22,12 +22,13 @@ const INSERT_REQUEST: &str = "
     INSERT INTO oauth_requests (id, state_sha256, code_sha256, peer, expires_at, record)
     VALUES (?1, NULL, NULL, ?2, ?3, ?4)";
 
-const BY_HANDLE: &str = "SELECT id, record FROM oauth_requests WHERE id = ?1 AND expires_at > ?2";
+const REQUEST_BY_HANDLE: &str =
+    "SELECT id, record FROM oauth_requests WHERE id = ?1 AND expires_at > ?2";
 
-const BY_STATE: &str =
+const REQUEST_BY_STATE: &str =
     "SELECT id, record FROM oauth_requests WHERE state_sha256 = ?1 AND expires_at > ?2";
 
-const BY_CODE: &str =
+const REQUEST_BY_CODE: &str =
     "SELECT id, record FROM oauth_requests WHERE code_sha256 = ?1 AND expires_at > ?2";
 
 const UPDATE_REQUEST: &str = "
@@ -36,25 +37,39 @@ const UPDATE_REQUEST: &str = "
         expires_at = ?4, record = ?5
     WHERE id = ?1";
 
-const REMOVE_REQUEST: &str = "DELETE FROM oauth_requests WHERE id = ?1";
+const DELETE_REQUEST: &str = "DELETE FROM oauth_requests WHERE id = ?1";
 
-const REFRESH: &str = "SELECT session, current FROM oauth_refresh_tokens WHERE sha256 = ?1";
+const REFRESH_TOKEN_BY_SHA256: &str =
+    "SELECT session, current FROM oauth_refresh_tokens WHERE sha256 = ?1";
 
-const INSERT_REFRESH: &str =
+const INSERT_REFRESH_TOKEN: &str =
     "INSERT INTO oauth_refresh_tokens (sha256, session, current) VALUES (?1, ?2, 1)";
 
-const RETIRE_REFRESH: &str = "UPDATE oauth_refresh_tokens SET current = 0 WHERE session = ?1";
+const RETIRE_REFRESH_TOKENS: &str =
+    "UPDATE oauth_refresh_tokens SET current = 0 WHERE session = ?1";
 
-const PRUNE_REGISTRATIONS: &str = "DELETE FROM oauth_clients WHERE used_at <= ?1";
+const DELETE_UNUSED_CLIENTS: &str = "DELETE FROM oauth_clients WHERE used_at <= ?1";
 
-const COUNT_REGISTRATIONS: &str = "SELECT COUNT(*) FROM oauth_clients";
+const COUNT_CLIENTS: &str = "SELECT COUNT(*) FROM oauth_clients";
 
-const INSERT_REGISTRATION: &str =
-    "INSERT INTO oauth_clients (id, used_at, record) VALUES (?1, ?2, ?3)";
+// Anyone may register, so a full table gives up the client that was unused
+// for longest and that no session belongs to, instead of refusing every new one.
+const DELETE_IDLEST_CLIENT: &str = "
+    DELETE FROM oauth_clients
+    WHERE (SELECT COUNT(*) FROM oauth_clients) >= ?1 AND id = (
+        SELECT id FROM oauth_clients
+        WHERE id NOT IN (
+            SELECT json_extract(record, '$.grant.client') FROM sessions
+            WHERE json_extract(record, '$.grant.client') IS NOT NULL
+        )
+        ORDER BY used_at, id LIMIT 1
+    )";
 
-const REGISTRATION: &str = "SELECT record FROM oauth_clients WHERE id = ?1";
+const INSERT_CLIENT: &str = "INSERT INTO oauth_clients (id, used_at, record) VALUES (?1, ?2, ?3)";
 
-const TOUCH_REGISTRATION: &str = "UPDATE oauth_clients SET used_at = ?2 WHERE id = ?1";
+const CLIENT_BY_ID: &str = "SELECT record FROM oauth_clients WHERE id = ?1";
+
+const UPDATE_CLIENT_USE: &str = "UPDATE oauth_clients SET used_at = ?2 WHERE id = ?1";
 
 // What a pending sign-in is found by: the SHA-256 of its handle, of the state
 // the provider sends back, or of the code the client redeems.
@@ -68,9 +83,9 @@ pub enum SignInKey {
 impl SignInKey {
     fn sql(self) -> &'static str {
         match self {
-            Self::Handle => BY_HANDLE,
-            Self::State => BY_STATE,
-            Self::Code => BY_CODE,
+            Self::Handle => REQUEST_BY_HANDLE,
+            Self::State => REQUEST_BY_STATE,
+            Self::Code => REQUEST_BY_CODE,
         }
     }
 }
@@ -115,7 +130,7 @@ pub struct Rotation<'a> {
     pub access_expires_at: UnixMillis,
 }
 
-fn find(
+fn get_pending(
     connection: &Connection,
     lookup: SignInKey,
     digest: &str,
@@ -135,7 +150,7 @@ fn find(
 }
 
 pub(crate) fn add_refresh(connection: &Connection, session: SessionId, sha256: &str) -> Result<()> {
-    records::execute(connection, INSERT_REFRESH, params![sha256, session])?;
+    records::execute(connection, INSERT_REFRESH_TOKEN, params![sha256, session])?;
     Ok(())
 }
 
@@ -149,7 +164,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<()> {
         let tx = self.connection.write()?;
-        records::execute(&tx, PRUNE_REQUESTS, [now])?;
+        records::execute(&tx, DELETE_EXPIRED_REQUESTS, [now])?;
         records::ensure_capacity(&tx, COUNT_REQUESTS, [], MAX_REQUESTS, || {
             StoreError::busy(format!(
                 "a cluster has at most {MAX_REQUESTS} sign-ins in browsers at once"
@@ -176,17 +191,16 @@ impl ControllerStore {
                 records::encode(authorization)?
             ],
         )?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
-    pub fn find_authorization(
+    pub fn get_authorization(
         &self,
         lookup: SignInKey,
         digest: &str,
         now: UnixMillis,
     ) -> Result<Option<PendingSignIn>> {
-        find(&self.connection, lookup, digest, now)
+        get_pending(&self.connection, lookup, digest, now)
     }
 
     pub fn update_authorization(
@@ -208,15 +222,13 @@ impl ControllerStore {
             Resource::SignIn,
             "a sign-in in a browser",
         )?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
     pub fn remove_authorization(&mut self, id: &str) -> Result<()> {
         let tx = self.connection.write()?;
-        records::execute(&tx, REMOVE_REQUEST, [id])?;
-        tx.commit()?;
-        Ok(())
+        records::execute(&tx, DELETE_REQUEST, [id])?;
+        tx.commit()
     }
 
     // The sign-in a code belongs to, which the code ends: a code works once.
@@ -226,9 +238,9 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Option<Authorization>> {
         let tx = self.connection.write()?;
-        let pending = find(&tx, SignInKey::Code, code_sha256, now)?;
+        let pending = get_pending(&tx, SignInKey::Code, code_sha256, now)?;
         if let Some(pending) = &pending {
-            records::execute(&tx, REMOVE_REQUEST, [&pending.id])?;
+            records::execute(&tx, DELETE_REQUEST, [&pending.id])?;
         }
 
         tx.commit()?;
@@ -244,10 +256,10 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Refreshed> {
         let tx = self.connection.write()?;
-        let row: Option<(SessionId, bool)> = tx
-            .prepare_cached(REFRESH)?
-            .query_row([refresh_sha256], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()?;
+        let row: Option<(SessionId, bool)> =
+            records::row(&tx, REFRESH_TOKEN_BY_SHA256, [refresh_sha256], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
         let Some((id, current)) = row else {
             return Ok(Refreshed::Unknown);
         };
@@ -257,7 +269,7 @@ impl ControllerStore {
         if !current {
             if session.revoked_at.is_none() {
                 session.revoked_at = Some(now);
-                sessions::put(&tx, &session, None)?;
+                sessions::update_session(&tx, &session, None)?;
             }
 
             tx.commit()?;
@@ -273,47 +285,47 @@ impl ControllerStore {
         }
 
         session.access_expires_at = Some(rotation.access_expires_at.min(session.expires_at));
-        sessions::put(&tx, &session, Some(rotation.secret_sha256))?;
-        records::execute(&tx, RETIRE_REFRESH, [id])?;
+        sessions::update_session(&tx, &session, Some(rotation.secret_sha256))?;
+        records::execute(&tx, RETIRE_REFRESH_TOKENS, [id])?;
         add_refresh(&tx, id, rotation.refresh_sha256)?;
         tx.commit()?;
         Ok(Refreshed::Renewed(Box::new(session)))
     }
 
     // The session a refresh token belongs to, current or not.
-    pub fn refresh_token_session(&self, refresh_sha256: &str) -> Result<Option<SessionId>> {
-        Ok(self
-            .connection
-            .prepare_cached(REFRESH)?
-            .query_row([refresh_sha256], |row| row.get(0))
-            .optional()?)
+    pub fn get_refresh_token_session(&self, refresh_sha256: &str) -> Result<Option<SessionId>> {
+        records::value(&self.connection, REFRESH_TOKEN_BY_SHA256, [refresh_sha256])
     }
 
     // Keeps a client that registered, dropping those unused for longer than
-    // a registration lasts.
+    // a registration lasts, and in a full table the one unused for longest.
     pub fn register_client(&mut self, client: &Client, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
-        records::execute(&tx, PRUNE_REGISTRATIONS, [now.before(REGISTRATION_TTL_MS)])?;
-        records::ensure_capacity(&tx, COUNT_REGISTRATIONS, [], MAX_REGISTRATIONS, || {
+        records::execute(
+            &tx,
+            DELETE_UNUSED_CLIENTS,
+            [now.before(REGISTRATION_TTL_MS)],
+        )?;
+        records::execute(&tx, DELETE_IDLEST_CLIENT, [MAX_REGISTRATIONS])?;
+        records::ensure_capacity(&tx, COUNT_CLIENTS, [], MAX_REGISTRATIONS, || {
             StoreError::quota_exceeded(format!(
                 "a cluster keeps at most {MAX_REGISTRATIONS} registered clients"
             ))
         })?;
         records::execute(
             &tx,
-            INSERT_REGISTRATION,
+            INSERT_CLIENT,
             params![client.id, now, records::encode(client)?],
         )?;
-        tx.commit()?;
-        Ok(())
+        tx.commit()
     }
 
-    // A registered client, which counts as used.
-    pub fn registered_client(&mut self, id: &str, now: UnixMillis) -> Result<Option<Client>> {
+    // Notes that somebody signs in through a registered client, and returns it.
+    pub fn use_client(&mut self, id: &str, now: UnixMillis) -> Result<Option<Client>> {
         let tx = self.connection.write()?;
-        let client: Option<Client> = records::get(&tx, REGISTRATION, [id])?;
+        let client: Option<Client> = records::get(&tx, CLIENT_BY_ID, [id])?;
         if client.is_some() {
-            records::execute(&tx, TOUCH_REGISTRATION, params![id, now])?;
+            records::execute(&tx, UPDATE_CLIENT_USE, params![id, now])?;
         }
 
         tx.commit()?;

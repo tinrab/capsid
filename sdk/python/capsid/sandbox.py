@@ -9,15 +9,17 @@ import base64
 import json
 import os
 import posixpath
+import signal
 import sys
 import time
-import urllib.parse
 import uuid
 from collections.abc import Iterable, Mapping
 from typing import Any, Self
 
+from capsid.constants import MAX_FILE_PIECE_BYTES
 from capsid.dataset import Dataset
-from capsid.errors import CapsidError, NotFound
+from capsid.errors import CapsidError, Internal, NotFound, TimedOut
+from capsid.guest import _milliseconds, _segment
 from capsid.host import Cli, cli_failure
 
 # The main process waits until it is stopped, with any image's /bin/sh.
@@ -33,18 +35,14 @@ CHECKPOINT_TIMEOUT = 300
 COMMIT_TIMEOUT = 2400
 
 EXPORT_TIMEOUT = 660
+
 # Matches the CLI's wait for a move, plus the time the command takes to start.
 MOVE_TIMEOUT = 660
 
-
-POLL_SECONDS = 0.2
+POLL_INTERVAL = 0.2
 
 # How long a timed-out command has to exit after SIGTERM before the CLI is killed.
 TERMINATE_GRACE = 10
-
-
-# The most bytes one read or write moves; larger ones take several.
-MAX_DATA_BYTES = 1 << 20
 
 
 class Files:
@@ -60,15 +58,13 @@ class Files:
         self.sandbox = sandbox
 
     def _call(self, operation: dict[str, Any]) -> Any:
-        name = urllib.parse.quote(self.sandbox.name, safe="")
+        path = f"/instances/{_segment(self.sandbox.name)}/fs"
         client = self.sandbox.cli.client()
-        return client.call(
-            "POST", f"/instances/{name}/fs", body={"operation": operation}
-        )
+        return client.call("POST", path, body={"operation": operation})
 
     def stat(self, path: str, follow: bool = False) -> dict[str, Any]:
         """The entry at `path`: `name`, `kind`, `size`, `mode`, `uid`, `gid`,
-        `modified_ms`, and a symlink's `target`. A symlink there is described
+        `modified_at`, and a symlink's `target`. A symlink there is described
         itself unless `follow`."""
         operation = {"op": "stat", "path": self.sandbox._path(path), "follow": follow}
         return self._call(operation)["entry"]
@@ -93,13 +89,13 @@ class Files:
         path = self.sandbox._path(path)
         data = b""
         while length is None or len(data) < length:
-            wanted = MAX_DATA_BYTES if length is None else length - len(data)
+            wanted = MAX_FILE_PIECE_BYTES if length is None else length - len(data)
             reply = self._call(
                 {
                     "op": "read",
                     "path": path,
                     "offset": offset + len(data),
-                    "length": min(wanted, MAX_DATA_BYTES),
+                    "length": min(wanted, MAX_FILE_PIECE_BYTES),
                 }
             )
             part = base64.b64decode(reply["data"])
@@ -108,20 +104,26 @@ class Files:
                 break
         return data
 
-    def write(self, path: str, data: bytes | str, append: bool = False) -> None:
-        """Write bytes or text to the file, making it if needed, and replacing
-        what it held unless `append`."""
+    def write(
+        self,
+        path: str,
+        data: bytes | str,
+        append: bool = False,
+        mode: int | None = None,
+    ) -> None:
+        """Write bytes or text to the file, replacing what it held unless
+        `append`, or making it with the permission bits `mode`."""
         path = self.sandbox._path(path)
         data = data.encode() if isinstance(data, str) else bytes(data)
         offset = 0
         if append:
             try:
-                offset = self.stat(path)["size"]
+                offset = self.stat(path, follow=True)["size"]
             except NotFound:
                 pass
         start = 0
         while True:
-            part = data[start : start + MAX_DATA_BYTES]
+            part = data[start : start + MAX_FILE_PIECE_BYTES]
             self._call(
                 {
                     "op": "write",
@@ -130,6 +132,7 @@ class Files:
                     "data": base64.b64encode(part).decode(),
                     "create": True,
                     "truncate": start == 0 and not append,
+                    "mode": mode,
                 }
             )
             start += len(part)
@@ -167,11 +170,11 @@ class Files:
         )
 
 
-class SandboxError(Exception):
-    """A sandbox that could not start, or an operation the daemon refused."""
+class SandboxError(Internal):
+    """A sandbox that did not start, or that no longer runs."""
 
 
-class ExecError(Exception):
+class ExecError(Internal):
     """A command that exited with a failure status when `check=True`."""
 
     def __init__(self, process: "Process") -> None:
@@ -202,18 +205,19 @@ class Process:
 
     def wait(self, timeout: float | None = None, stream: bool = False) -> int | None:
         """Wait for a spawned command, collect its output, and return its status."""
-        if self.returncode is None and self.signal is None:
-            self.sandbox._run_exec(
-                self, ["--attach", self.request], None, timeout, stream
-            )
+        if self.returncode is None:
+            self.sandbox._run_exec(self, self._attached(), None, timeout, stream)
         return self.returncode
 
     def kill(self) -> int | None:
         """Send SIGTERM to the command and wait for it to exit."""
-        self.sandbox._run_exec(
-            self, ["--attach", self.request], None, 0, False, terminate=True
-        )
+        if self.returncode is None:
+            arguments = [*self._attached(), "--signal", signal.SIGTERM.value]
+            self.sandbox._run_exec(self, arguments, None, None, False)
         return self.returncode
+
+    def _attached(self):
+        return [self.sandbox.name, "--attach", self.request]
 
     def _record(self, event, stream):
         kind = event["kind"]
@@ -310,7 +314,7 @@ def _give_up(cli, name, request):
     """Cancel a run that found no place, and say what it waited for."""
     reason = "it took too long to start"
     for waiting in cli.json("pending"):
-        if waiting["request"] == request:
+        if waiting["request_id"] == request:
             reason = waiting["blocked"]["reason"]
             cli.output("cancel", request)
     return f"{name} didn't start within {START_TIMEOUT} s: {reason}"
@@ -371,8 +375,6 @@ class Sandbox:
         `network`, it provides the `provide` services and calls the `allow`
         ones, each as `SERVICE:PORT`.
         """
-        import subprocess
-
         cli = cli or Cli.default()
         name = name or f"sandbox-{uuid.uuid4().hex[:12]}"
         request = str(uuid.uuid4())
@@ -403,13 +405,13 @@ class Sandbox:
         for key, value in (labels or {}).items():
             command += ["--label", f"{key}={value}"]
         if lifetime is not None:
-            command += ["--lifetime", f"{max(1, int(lifetime))}s"]
+            command += ["--lifetime", f"{_milliseconds(lifetime)}ms"]
         if sleep_after is not None:
-            command += ["--sleep-after", f"{int(sleep_after)}s"]
+            command += ["--sleep-after", f"{_milliseconds(sleep_after)}ms"]
         if standby != "none":
             command += ["--standby", standby]
         if standby_every is not None:
-            command += ["--standby-every", f"{int(standby_every)}s"]
+            command += ["--standby-every", f"{_milliseconds(standby_every)}ms"]
         if network is not None:
             command += ["--network", network]
         command += [flag for port in provide for flag in ("--private-service", port)]
@@ -417,8 +419,8 @@ class Sandbox:
         command += [image, "--", "-c", IDLE]
         try:
             cli.output(*command, timeout=START_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            raise SandboxError(_give_up(cli, name, request)) from None
+        except TimedOut as error:
+            raise SandboxError(_give_up(cli, name, request)) from error
         sandbox = cls(cli, name, workdir)
         sandbox._wait_running()
         return sandbox
@@ -460,7 +462,7 @@ class Sandbox:
 
         `input` (bytes or str) is the command's standard input; `stream=True`
         writes its output here as it arrives; `timeout` sends SIGTERM to the
-        command and raises `TimeoutError`; `check=True` raises `ExecError` on a
+        command and raises `TimedOut`; `check=True` raises `ExecError` on a
         failure status.
         """
         if not argv:
@@ -535,16 +537,19 @@ class Sandbox:
         names: Iterable[str] | None = None,
         node: str | None = None,
         spread: bool = False,
+        network: str | None = None,
     ) -> list["Sandbox"]:
         """Start `n` new sandboxes from this one's current state, and keep this one running.
 
         Each fork has the processes, memory, and files this sandbox had, and
-        its own name and identity; connections do not carry over. Placement
-        follows `Checkpoint.fork`.
+        its own name and identity; connections do not carry over. Placement and
+        `network` follow `Checkpoint.fork`.
         """
         checkpoint = self.checkpoint()
         try:
-            forks = checkpoint.fork(n, names=names, node=node, spread=spread)
+            forks = checkpoint.fork(
+                n, names=names, node=node, spread=spread, network=network
+            )
         finally:
             checkpoint.remove()
         return forks
@@ -598,7 +603,7 @@ class Sandbox:
     def _observed(self):
         try:
             return self.inspect()["observed"]["kind"]
-        except CapsidError:
+        except NotFound:
             return None
 
     def _wait_running(self, timeout=START_TIMEOUT):
@@ -616,17 +621,16 @@ class Sandbox:
                 raise SandboxError(
                     f"sandbox {self.name} did not start: {json.dumps(observed)}"
                 )
-            time.sleep(POLL_SECONDS)
+            time.sleep(POLL_INTERVAL)
 
-    def _run_exec(self, process, arguments, input, timeout, stream, terminate=False):
+    def _run_exec(self, process, arguments, input, timeout, stream):
         import subprocess
 
-        if arguments[:1] == ["--attach"]:
-            argv = self.cli._argv(["exec", *arguments, self.name])
-        else:
-            argv = self.cli._argv(["exec", *arguments])
+        # An attached command sends its output from the start again.
+        process.stdout = process.stderr = b""
+        process.gaps = 0
         child = subprocess.Popen(
-            argv,
+            self.cli._argv(["exec", *arguments]),
             stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -642,11 +646,6 @@ class Sandbox:
                     child.stdin.close()
 
             threading.Thread(target=feed, daemon=True).start()
-        if terminate:
-            # Give the CLI a moment to attach before it forwards the signal.
-            time.sleep(0.5)
-            child.terminate()
-
         timer = None
         timed_out = []
         if timeout:
@@ -676,7 +675,7 @@ class Sandbox:
         stderr = child.stderr.read().decode(errors="replace")
         status = child.wait()
         if timed_out:
-            raise TimeoutError(f"{' '.join(process.argv)} ran longer than {timeout} s")
+            raise TimedOut(f"{' '.join(process.argv)} ran longer than {timeout} s")
         if not exited:
             raise cli_failure(stderr, status)
         return process

@@ -1,15 +1,28 @@
-use std::{collections::HashMap, hash::Hash, sync::Mutex, time::Instant};
+use std::{
+    collections::HashMap,
+    hash::Hash,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use crate::{millis, sync, units::MINUTE_MS};
 
-// One request, in thousandths of a request, so that a bucket refills
-// between whole requests.
-const REQUEST: u64 = 1000;
+// One request, in the units that a rate of one request a minute refills in a
+// millisecond, so that no refill is rounded.
+const REQUEST: u64 = MINUTE_MS;
 
 struct Bucket {
     held: u64,
 
     at: Instant,
+}
+
+// The first bucket that holds no request, and the time until it holds one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Empty {
+    pub index: usize,
+
+    pub wait_ms: u64,
 }
 
 // Token buckets that each hold a minute of requests.
@@ -22,9 +35,8 @@ impl<K> Default for Buckets<K> {
 }
 
 impl<K: Copy + Eq + Hash> Buckets<K> {
-    // Takes a request from every bucket, or from none: the error names the
-    // first bucket that is empty and the milliseconds until it holds one.
-    pub fn take(&self, keys: &[(K, u32)], now: Instant) -> Result<(), (usize, u64)> {
+    // Takes a request from every bucket, or from none.
+    pub fn take(&self, keys: &[(K, u32)], now: Instant) -> Result<(), Empty> {
         let mut buckets = sync::lock(&self.0);
         for (index, (key, per_minute)) in keys.iter().enumerate() {
             let per_minute = u64::from(*per_minute);
@@ -34,15 +46,17 @@ impl<K: Copy + Eq + Hash> Buckets<K> {
                 at: now,
             });
             let elapsed = millis(now.duration_since(bucket.at));
-            let refilled = elapsed.saturating_mul(per_minute).saturating_mul(REQUEST) / MINUTE_MS;
-            bucket.held = bucket.held.saturating_add(refilled).min(capacity);
-            bucket.at = now;
+            bucket.held = bucket
+                .held
+                .saturating_add(elapsed.saturating_mul(per_minute))
+                .min(capacity);
+            // The part of a millisecond that didn't count yet counts next time.
+            bucket.at += Duration::from_millis(elapsed);
             if bucket.held < REQUEST {
-                let missing = REQUEST - bucket.held;
-                return Err((
+                return Err(Empty {
                     index,
-                    missing.saturating_mul(MINUTE_MS).div_ceil(capacity.max(1)),
-                ));
+                    wait_ms: (REQUEST - bucket.held).div_ceil(per_minute.max(1)),
+                });
             }
         }
 
@@ -62,9 +76,11 @@ impl<K: Copy + Eq + Hash> Buckets<K> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
+
+    fn empty(index: usize, wait_ms: u64) -> Result<(), Empty> {
+        Err(Empty { index, wait_ms })
+    }
 
     #[test]
     fn test_a_bucket_holds_a_minute_of_requests_and_refills_over_it() {
@@ -74,7 +90,7 @@ mod tests {
         for _ in 0..60 {
             assert!(rates.take(&[(key, 60)], start).is_ok());
         }
-        assert_eq!(rates.take(&[(key, 60)], start), Err((0, 1000)));
+        assert_eq!(rates.take(&[(key, 60)], start), empty(0, 1000));
         assert!(
             rates
                 .take(&[(key, 60)], start + Duration::from_secs(1))
@@ -87,7 +103,7 @@ mod tests {
         );
         let other = 2;
         assert!(rates.take(&[(other, 1)], start).is_ok());
-        assert_eq!(rates.take(&[(other, 1)], start), Err((0, 60_000)));
+        assert_eq!(rates.take(&[(other, 1)], start), empty(0, 60_000));
     }
 
     #[test]
@@ -98,10 +114,25 @@ mod tests {
         assert!(rates.take(&[(parent, 2), (child, 1)], start).is_ok());
         assert_eq!(
             rates.take(&[(parent, 2), (child, 1)], start),
-            Err((1, 60_000))
+            empty(1, 60_000)
         );
         // The refused request left the parent's second request in its bucket.
         assert!(rates.take(&[(parent, 2)], start).is_ok());
-        assert_eq!(rates.take(&[(parent, 2)], start), Err((0, 30_000)));
+        assert_eq!(rates.take(&[(parent, 2)], start), empty(0, 30_000));
+    }
+
+    #[test]
+    fn test_a_caller_that_keeps_asking_still_gets_its_refill() {
+        let rates = Buckets::default();
+        let start = Instant::now();
+        let minute = Duration::from_secs(60);
+        assert!(rates.take(&[(5, 1)], start).is_ok());
+        let step = Duration::from_micros(50_500);
+        let mut asked = step;
+        while asked < minute {
+            assert!(rates.take(&[(5, 1)], start + asked).is_err());
+            asked += step;
+        }
+        assert!(rates.take(&[(5, 1)], start + minute).is_ok());
     }
 }

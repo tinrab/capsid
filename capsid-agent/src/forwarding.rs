@@ -4,7 +4,7 @@ use std::{
     num::NonZeroU16,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
 };
 
@@ -15,35 +15,13 @@ use capsid_protocol::{
     guest, ports, read_frame, write_frame,
 };
 
-// The connections from outside the guest that are open now: through a
-// published port, a private service, an edge, a port forward, or an SSH
-// tunnel. Those between the guest's own programs, its health checks
-// included, never pass here.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Carried(Arc<AtomicUsize>);
-
-impl Carried {
-    pub(crate) fn any(&self) -> bool {
-        self.0.load(Ordering::Acquire) > 0
-    }
-
-    fn enter(&self) -> Entered {
-        self.0.fetch_add(1, Ordering::AcqRel);
-        Entered(self.clone())
-    }
-}
-
-struct Entered(Carried);
-
-impl Drop for Entered {
-    fn drop(&mut self) {
-        self.0.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
+use crate::connections::Connections;
 
 pub(crate) struct Forwarding {
     enabled: Arc<AtomicBool>,
+
     ready: Arc<AtomicBool>,
+
     server: Server,
 }
 
@@ -52,7 +30,7 @@ impl Forwarding {
         transport: &Transport,
         ports: &[u16],
         attempt: AttemptId,
-        carried: Carried,
+        carried: Connections,
     ) -> Result<Self> {
         let declared: BTreeSet<NonZeroU16> = ports
             .iter()
@@ -152,17 +130,5 @@ mod tests {
             );
         }
         Ok(())
-    }
-
-    #[test]
-    fn test_only_open_connections_count() {
-        let carried = Carried::default();
-        assert!(!carried.any());
-        let first = carried.enter();
-        let second = carried.clone().enter();
-        drop(first);
-        assert!(carried.any());
-        drop(second);
-        assert!(!carried.any());
     }
 }

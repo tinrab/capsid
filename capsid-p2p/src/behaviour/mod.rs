@@ -45,24 +45,32 @@ mod derived {
     #[derive(NetworkBehaviour)]
     pub(crate) struct Behaviour {
         pub allow: allow_block_list::Behaviour<allow_block_list::AllowedPeers>,
+
         pub limits: connection_limits::Behaviour,
+
         pub application_limits: Toggle<connection_limits::Behaviour>,
+
         pub streams: streams::Behaviour,
+
         pub ping: ping::Behaviour,
+
         pub identify: identify::Behaviour,
+
         pub gossip: Toggle<Gossip>,
+
         pub relay_client: client::Behaviour,
+
         pub relay_server: Toggle<relay::Behaviour>,
     }
 }
 
 const PING_TIMEOUT: Duration = Duration::from_secs(10);
 
-const IDLE_CONNECTION: Duration = Duration::from_secs(60);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
-const GOSSIP_DUPLICATE_CACHE: Duration = Duration::from_secs(30);
+const GOSSIP_DUPLICATE_TTL: Duration = Duration::from_secs(30);
 
-const GOSSIP_HEARTBEAT: Duration = Duration::from_secs(1);
+const GOSSIP_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 
 const GOSSIP_ENVELOPE_BYTES: usize = 1024;
 
@@ -118,7 +126,7 @@ pub(crate) fn build(
     let mut swarm = builder
         .with_swarm_config(|swarm| {
             swarm
-                .with_idle_connection_timeout(IDLE_CONNECTION)
+                .with_idle_connection_timeout(IDLE_TIMEOUT)
                 .with_max_negotiating_inbound_streams(maximum_streams + INTERNAL_STREAMS)
                 .with_per_connection_event_buffer_size(EVENT_BUFFER)
         })
@@ -161,8 +169,8 @@ fn gossip_behaviour(config: &Config, key: &Keypair) -> Result<Option<Gossip>> {
         .connection_handler_queue_len(limits.commands)
         .max_control_messages_sent(limits.events)
         .max_ihave_messages_heartbeat(gossip_per_second)
-        .duplicate_cache_time(GOSSIP_DUPLICATE_CACHE)
-        .heartbeat_interval(GOSSIP_HEARTBEAT)
+        .duplicate_cache_time(GOSSIP_DUPLICATE_TTL)
+        .heartbeat_interval(GOSSIP_HEARTBEAT_INTERVAL)
         .message_id_fn(move |message| message_id(&network, message))
         .build()?;
     let filter = SubscriptionFilter {

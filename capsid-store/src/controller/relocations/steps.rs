@@ -1,10 +1,9 @@
 use std::slice;
 
-use capsid_core::Category;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
-    CheckpointId, DesiredState, Instance, InstanceId, NodeId, ObservedState, OperationKind,
-    ProjectId, RequestId, VolumeId,
+    CheckpointId, DesiredState, Instance, InstanceId, NodeId, OperationKind, ProjectId, RequestId,
+    VolumeId,
     checkpoint::{self, Checkpoint},
     drain::Mode,
     relocation::{Relocation, State, VolumeMove},
@@ -28,7 +27,7 @@ use crate::controller::{
         takeover::{lapsed, write_off},
     },
     sleep::{lifetime_ended, standby, wake_request},
-    volumes::{self, spares},
+    volumes::{self, references, spares},
     workloads::{self, moves},
 };
 
@@ -56,17 +55,9 @@ fn target(record: &Relocation) -> Result<NodeId> {
         .ok_or_else(|| StoreError::corrupt("a move past its placement names no worker"))
 }
 
-fn stopped(instance: &Instance) -> bool {
-    instance.desired == DesiredState::Stopped
-        && matches!(
-            instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        )
-}
-
 // The record, if nothing changed it since `expected` was read.
-fn unchanged(tx: &Connection, expected: &Relocation) -> Result<Relocation> {
-    let record = find(tx, expected.id)?;
+fn unchanged(connection: &Connection, expected: &Relocation) -> Result<Relocation> {
+    let record = find(connection, expected.id)?;
     if record != *expected {
         return Err(StoreError::busy("the move advanced meanwhile"));
     }
@@ -79,10 +70,11 @@ fn unchanged(tx: &Connection, expected: &Relocation) -> Result<Relocation> {
 // Puts the copies of the volumes in the place of the originals, or `back`, in
 // the instance and in the revisions of its service.
 pub(crate) fn change_over(
-    tx: &Connection,
+    connection: &Connection,
     record: &Relocation,
     instance: &mut Instance,
     back: bool,
+    now: UnixMillis,
 ) -> Result<()> {
     let mut copied = copied_volumes(record)?;
     let mut all: Vec<_> = record
@@ -96,30 +88,30 @@ pub(crate) fn change_over(
         }
     }
 
-    spares::swap(tx, instance, &copied)?;
+    spares::swap(connection, instance, &copied, now)?;
     if let Some(workload) = record.workload {
-        moves::remap_mounts(tx, workload, &all)?;
+        moves::remap_mounts(connection, workload, &all)?;
     }
     Ok(())
 }
 
 // The sandbox belongs to the target for good, and the worker it left removes
 // what it has.
-fn land(tx: &Connection, record: &mut Relocation) -> Result<()> {
+fn land(connection: &Connection, record: &mut Relocation, now: UnixMillis) -> Result<()> {
     let left = record
         .checkpoint
-        .map(|id| checkpoints::land(tx, id))
+        .map(|id| checkpoints::land(connection, id))
         .transpose()?;
-    departures::release(tx, record.instance, left.as_ref())?;
+    departures::release(connection, record.instance, left.as_ref())?;
     // What it was before the move lies behind it.
     if record.saved_at.is_none() {
-        let mut instance = instances::find(tx, record.instance)?;
-        saves::discard(tx, &mut instance)?;
-        update_instance(tx, &instance)?;
+        let mut instance = instances::find(connection, record.instance)?;
+        saves::discard(connection, &mut instance)?;
+        update_instance(connection, &instance, now)?;
     }
 
     for (from, _) in copied_volumes(record)? {
-        spares::discard(tx, from)?;
+        spares::discard(connection, from, now)?;
     }
 
     record.state = State::Moved;
@@ -127,39 +119,44 @@ fn land(tx: &Connection, record: &mut Relocation) -> Result<()> {
 }
 
 // The checkpoint of a move, if the target has all of it.
-fn whole_copy(tx: &Connection, record: &Relocation) -> Result<Option<CheckpointId>> {
+fn whole_copy(connection: &Connection, record: &Relocation) -> Result<Option<CheckpointId>> {
     let Some(id) = record.checkpoint else {
         return Ok(None);
     };
-    let copy = checkpoints::find(tx, id)?.copy;
+    let copy = checkpoints::find(connection, id)?.copy;
     Ok(copy.is_some_and(|copy| copy.whole).then_some(id))
 }
 
 // Gives up the copies on the target worker.
-fn discard_copies(tx: &Connection, record: &Relocation) -> Result<()> {
+fn discard_copies(connection: &Connection, record: &Relocation, now: UnixMillis) -> Result<()> {
     for id in record
         .volumes
         .iter()
         .flat_map(|volume| [Some(volume.from), volume.to])
         .flatten()
     {
-        spares::discard(tx, id)?;
+        spares::discard(connection, id, now)?;
     }
 
     // A save stays what the sandbox may go on from.
     if let Some(id) = record.checkpoint
         && record.saved_at.is_none()
     {
-        checkpoints::copy_to(tx, id, None)?;
+        checkpoints::copy_to(connection, id, None)?;
     }
     Ok(())
 }
 
 // Ends a move that hasn't taken the sandbox away.
-pub(crate) fn give_up(tx: &Connection, record: &Relocation, reason: &str) -> Result<()> {
-    discard_copies(tx, record)?;
+pub(crate) fn give_up(
+    connection: &Connection,
+    record: &Relocation,
+    reason: &str,
+    now: UnixMillis,
+) -> Result<()> {
+    discard_copies(connection, record, now)?;
     update_relocation(
-        tx,
+        connection,
         &Relocation {
             state: State::Failed {
                 reason: reason.to_owned(),
@@ -173,53 +170,61 @@ pub(crate) fn give_up(tx: &Connection, record: &Relocation, reason: &str) -> Res
 // Starts the sandbox on the worker it is on now, from its memory if it brought
 // that along.
 fn start(
-    tx: &Connection,
+    connection: &Connection,
     home: Option<ProjectId>,
     record: &Relocation,
     instance: &Instance,
     candidates: &[Candidate],
+    now: UnixMillis,
 ) -> Result<()> {
     let Some(checkpoint) = record.checkpoint else {
         let request = RequestId::derived(record.request_id, "start");
-        return start_again(tx, instance, candidates, request, Origin::Rollout);
+        return start_again(
+            connection,
+            instance,
+            candidates,
+            request,
+            Origin::Rollout,
+            now,
+        );
     };
-    let checkpoint = checkpoints::find(tx, checkpoint)?;
-    placement::admit_restart(tx, instance, candidates)?;
-    placement::admit_node(tx, instance.worker)?;
+    let checkpoint = checkpoints::find(connection, checkpoint)?;
+    placement::admit_restart(connection, instance, candidates, now)?;
+    placement::admit_node(connection, instance.worker)?;
     let request = wake_request(&checkpoint);
-    checkpoints::restore_in(tx, home, checkpoint, request, Origin::Rollout)?;
+    checkpoints::restore_in(connection, home, checkpoint, request, Origin::Rollout, now)?;
     Ok(())
 }
 
 // Runs the sandbox again where it was before the move.
 fn resume(
-    tx: &Connection,
+    connection: &Connection,
     home: Option<ProjectId>,
     record: &Relocation,
     instance: &Instance,
+    now: UnixMillis,
 ) -> Result<()> {
-    if !record.wake
-        || lifetime_ended(instance, UnixMillis::now())
-        || failure::lost(tx, instance.worker)?
+    if !record.wake || lifetime_ended(instance, now) || failure::lost(connection, instance.worker)?
     {
         return Ok(());
     }
 
     let request = RequestId::derived(record.request_id, "return");
-    let resumable = checkpoints::resumable(tx, instance)?
+    let resumable = checkpoints::resumable(connection, instance)?
         .filter(|checkpoint| matches!(checkpoint.state, checkpoint::State::Ready));
     match resumable {
         Some(checkpoint) => {
-            checkpoints::restore_in(tx, home, checkpoint, request, Origin::Rollout)?;
+            checkpoints::restore_in(connection, home, checkpoint, request, Origin::Rollout, now)?;
         }
         None => {
             request_in_transaction(
-                tx,
+                connection,
                 home,
                 instance.id,
                 request,
                 OperationKind::Start,
                 Origin::Rollout,
+                now,
             )?;
         }
     }
@@ -239,12 +244,12 @@ impl ControllerStore {
     }
 
     // The move that is to take the sandbox away, or takes it already.
-    pub fn pending_relocation(&self, id: InstanceId) -> Result<Option<Relocation>> {
+    pub fn moving(&self, id: InstanceId) -> Result<Option<Relocation>> {
         moving(&self.connection, id)
     }
 
     // The checkpoint that a sandbox at rest goes on from.
-    pub fn resumable_checkpoint(&self, instance: &Instance) -> Result<Option<Checkpoint>> {
+    pub fn get_resumable_checkpoint(&self, instance: &Instance) -> Result<Option<Checkpoint>> {
         if instance.desired != DesiredState::Stopped {
             return Ok(None);
         }
@@ -256,7 +261,7 @@ impl ControllerStore {
         let Some(cause) = record.cause else {
             return Ok(true);
         };
-        let drains = drain::policy(&self.connection, record.from)?.is_some_and(|policy| {
+        let drains = drain::get_policy(&self.connection, record.from)?.is_some_and(|policy| {
             policy.request_id == cause && matches!(policy.mode, Mode::Draining { .. })
         });
         Ok(drains || failure::lost(&self.connection, record.from)?)
@@ -284,6 +289,7 @@ impl ControllerStore {
         named: Option<NodeId>,
         awake: bool,
         candidates: &[Candidate],
+        now: UnixMillis,
     ) -> Result<NodeId> {
         let clearing = departures::clearing(&self.connection, instance.id)?;
         let mut size_mib = 0;
@@ -335,7 +341,7 @@ impl ControllerStore {
         // The volumes are there already.
         if let Some(candidate) = prepared {
             let candidates = slice::from_ref(candidate);
-            match placement::admit_move(&self.connection, instance, 0, awake, candidates) {
+            match placement::admit_move(&self.connection, instance, 0, awake, candidates, now) {
                 Err(error) if !error.is_infrastructure() => waiting = Some(error),
                 placed => return placed,
             }
@@ -346,13 +352,19 @@ impl ControllerStore {
             let saved = instance.saves.latest.map(|save| save.node);
             if let Some(candidate) = able.iter().find(|other| Some(other.node) == saved) {
                 let candidates = slice::from_ref(candidate);
-                match placement::admit_move(&self.connection, instance, size_mib, awake, candidates)
-                {
+                match placement::admit_move(
+                    &self.connection,
+                    instance,
+                    size_mib,
+                    awake,
+                    candidates,
+                    now,
+                ) {
                     Err(error) if !error.is_infrastructure() => {}
                     placed => return placed,
                 }
             }
-            return placement::admit_move(&self.connection, instance, size_mib, awake, &able);
+            return placement::admit_move(&self.connection, instance, size_mib, awake, &able, now);
         }
 
         Err(waiting.unwrap_or_else(|| match named {
@@ -364,7 +376,7 @@ impl ControllerStore {
     }
 
     // Stops a sandbox that can't take its memory along.
-    pub fn stop_for_relocation(&mut self, record: &Relocation) -> Result<()> {
+    pub fn stop_for_relocation(&mut self, record: &Relocation, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         request_in_transaction(
             &tx,
@@ -373,24 +385,32 @@ impl ControllerStore {
             RequestId::derived(record.request_id, "stop"),
             OperationKind::Stop,
             Origin::Rollout,
+            now,
         )?;
         tx.commit()
     }
 
     // Has the target worker copy the checkpoint and the volumes.
-    pub fn copy_for_relocation(&mut self, expected: &Relocation) -> Result<Relocation> {
+    pub fn copy_for_relocation(
+        &mut self,
+        expected: &Relocation,
+        now: UnixMillis,
+    ) -> Result<Relocation> {
         let node = target(expected)?;
         // It may be of no more use since the last sweep.
-        self.advance_standby(
-            &instances::find(&self.connection, expected.instance)?,
-            UnixMillis::now(),
-        )?;
-        if let Some(record) = self.claim_standby(expected, node)? {
+        self.advance_standby(&instances::find(&self.connection, expected.instance)?, now)?;
+        if let Some(record) = self.claim_standby(expected, node, now)? {
             return Ok(record);
         }
 
-        for volume in &expected.volumes {
-            let old = self.find_volume(volume.from)?;
+        let tx = self.connection.write()?;
+        let mut record = unchanged(&tx, expected)?;
+        if let Some(id) = record.checkpoint {
+            checkpoints::copy_to(&tx, id, Some(node))?;
+        }
+
+        for volume in &mut record.volumes {
+            let old = volumes::find(&tx, volume.from)?;
             if volume.to.is_some() || old.state != volume::State::Ready {
                 continue;
             }
@@ -402,25 +422,14 @@ impl ControllerStore {
                 )));
             }
 
-            if !self.volume_movable(&old, Some(expected.instance))? {
+            if !references::movable(&tx, &old, Some(record.instance))? {
                 return Err(StoreError::conflict(format!(
                     "something else uses volume {}",
                     old.spec.name
                 )));
             }
-        }
 
-        let tx = self.connection.write()?;
-        let mut record = unchanged(&tx, expected)?;
-        if let Some(id) = record.checkpoint {
-            checkpoints::copy_to(&tx, id, Some(node))?;
-        }
-
-        for volume in &mut record.volumes {
-            let old = volumes::find(&tx, volume.from)?;
-            if volume.to.is_none() && old.state == volume::State::Ready {
-                volume.to = Some(spares::prepare(&tx, old, volume.request_id, node)?.id);
-            }
+            volume.to = Some(spares::prepare(&tx, old, volume.request_id, node, now)?.id);
         }
 
         update_relocation(&tx, &record)?;
@@ -430,7 +439,12 @@ impl ControllerStore {
 
     // Goes on with the copies of the sandbox's standby if that is on the target
     // worker, and gives them up if it isn't. Answers the record if there was one.
-    fn claim_standby(&mut self, expected: &Relocation, node: NodeId) -> Result<Option<Relocation>> {
+    fn claim_standby(
+        &mut self,
+        expected: &Relocation,
+        node: NodeId,
+        now: UnixMillis,
+    ) -> Result<Option<Relocation>> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, expected.instance)?;
         let Some(sleep) = &mut instance.sleep else {
@@ -444,10 +458,10 @@ impl ControllerStore {
             record.volumes.clone_from(&standby.volumes);
             sleep.standby = None;
         } else {
-            standby::discard(&tx, &mut instance)?;
+            standby::discard(&tx, &mut instance, now)?;
         }
 
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         update_relocation(&tx, &record)?;
         tx.commit()?;
         Ok(Some(record))
@@ -518,43 +532,44 @@ impl ControllerStore {
         &mut self,
         expected: &Relocation,
         candidates: &[Candidate],
+        now: UnixMillis,
     ) -> Result<Relocation> {
         let node = target(expected)?;
-        for (from, _) in copied_volumes(expected)? {
-            let old = self.find_volume(from)?;
-            if !self.volume_unshared(&old, Some(expected.instance))? {
+        let tx = self.connection.write()?;
+        let mut record = unchanged(&tx, expected)?;
+        for (from, _) in copied_volumes(&record)? {
+            if !references::unshared(&tx, from, Some(record.instance))? {
                 return Err(StoreError::conflict(format!(
                     "something else uses volume {} now",
-                    old.spec.name
+                    volumes::find(&tx, from)?.spec.name
                 )));
             }
         }
 
-        let tx = self.connection.write()?;
-        let mut record = unchanged(&tx, expected)?;
-        if let Some(workload) = workloads::owner(&tx, record.instance)? {
+        if let Some(workload) = workloads::get_owner(&tx, record.instance)? {
             moves::check_bound(&workload, record.instance)?;
         }
 
-        let mut instance = departures::hand_over(&tx, record.instance, node)?;
-        change_over(&tx, &record, &mut instance, false)?;
+        let mut instance = departures::hand_over(&tx, record.instance, node, now)?;
+        change_over(&tx, &record, &mut instance, false, now)?;
         // A sandbox pinned to its old worker is pinned to the one it moves to.
         if instance.spec.placement.node.is_some() {
             instance.spec.placement.node = Some(node);
         }
 
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         if record.wake {
-            start(&tx, self.home, &record, &instance, candidates).map_err(|error| {
-                if error.category() == Category::Busy {
-                    StoreError::conflict(format!("worker {node} can't start it any more: {error}"))
+            start(&tx, self.home, &record, &instance, candidates, now).map_err(|error| {
+                if error.is_busy() {
+                    StoreError::conflict(format!("worker {node} can't start it any more"))
+                        .with_source(error)
                 } else {
                     error
                 }
             })?;
             record.state = State::Landing;
         } else {
-            land(&tx, &mut record)?;
+            land(&tx, &mut record, now)?;
         }
 
         update_relocation(&tx, &record)?;
@@ -571,7 +586,11 @@ impl ControllerStore {
 
     // Ends the move of a sandbox that runs on the target, once that has all of
     // its memory. Answers whether it has.
-    pub fn land_relocation(&mut self, expected: &Relocation) -> Result<Option<Relocation>> {
+    pub fn land_relocation(
+        &mut self,
+        expected: &Relocation,
+        now: UnixMillis,
+    ) -> Result<Option<Relocation>> {
         if let Some(id) = expected.checkpoint {
             let checkpoint = self.find_checkpoint(id)?;
             if checkpoint.state.busy() || !checkpoint.copy.is_some_and(|copy| copy.whole) {
@@ -581,7 +600,7 @@ impl ControllerStore {
 
         let tx = self.connection.write()?;
         let mut record = unchanged(&tx, expected)?;
-        land(&tx, &mut record)?;
+        land(&tx, &mut record, now)?;
         update_relocation(&tx, &record)?;
         tx.commit()?;
         Ok(Some(record))
@@ -593,13 +612,14 @@ impl ControllerStore {
         &mut self,
         expected: &Relocation,
         reason: &str,
+        now: UnixMillis,
     ) -> Result<Option<Relocation>> {
         let tx = self.connection.write()?;
         let mut record = unchanged(&tx, expected)?;
         let mut instance = instances::find(&tx, record.instance)?;
         if instance.desired == DesiredState::Running && instance.worker == record.from {
             // It never stopped, or the capture that failed let it go on.
-            discard_copies(&tx, &record)?;
+            discard_copies(&tx, &record, now)?;
             record.state = State::Failed {
                 reason: reason.to_owned(),
             };
@@ -614,7 +634,7 @@ impl ControllerStore {
                 checkpoints::interrupt_restore(&tx, id)?;
             }
 
-            write_off(&tx, &mut instance)?;
+            write_off(&tx, &mut instance, now)?;
         }
 
         // The capture or the restore that failed settles first.
@@ -632,19 +652,23 @@ impl ControllerStore {
                 RequestId::derived(record.request_id, "return-stop"),
                 OperationKind::Stop,
                 Origin::Rollout,
+                now,
             )?;
             tx.commit()?;
             return Ok(None);
         }
 
-        if !stopped(&instance) || (!terminated(&tx, &instance)? && !lapsed(&tx, &instance)?) {
+        if instance.desired != DesiredState::Stopped
+            || !instance.observed.ended()
+            || (!terminated(&tx, &instance)? && !lapsed(&tx, &instance)?)
+        {
             return Ok(None);
         }
 
         if instance.worker != record.from {
             if departures::origin(&tx, instance.id)?.is_some() {
-                change_over(&tx, &record, &mut instance, true)?;
-                instance = departures::hand_back(&tx, instance.id)?;
+                change_over(&tx, &record, &mut instance, true, now)?;
+                instance = departures::hand_back(&tx, instance.id, now)?;
             } else if let Some(id) = whole_copy(&tx, &record)? {
                 // The worker it left is gone, and with it the way back.
                 checkpoints::land(&tx, id)?;
@@ -652,8 +676,8 @@ impl ControllerStore {
         }
 
         if instance.worker == record.from {
-            discard_copies(&tx, &record)?;
-            resume(&tx, self.home, &record, &instance)?;
+            discard_copies(&tx, &record, now)?;
+            resume(&tx, self.home, &record, &instance, now)?;
         }
 
         record.state = State::Failed {
@@ -665,10 +689,14 @@ impl ControllerStore {
     }
 
     // Ends the move of a sandbox that was removed on the way.
-    pub fn abandon_relocation(&mut self, expected: &Relocation) -> Result<Relocation> {
+    pub fn abandon_relocation(
+        &mut self,
+        expected: &Relocation,
+        now: UnixMillis,
+    ) -> Result<Relocation> {
         let tx = self.connection.write()?;
         let mut record = unchanged(&tx, expected)?;
-        discard_copies(&tx, &record)?;
+        discard_copies(&tx, &record, now)?;
         departures::release(&tx, record.instance, None)?;
         record.state = State::Failed {
             reason: REMOVED.to_owned(),

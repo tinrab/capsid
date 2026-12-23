@@ -13,8 +13,8 @@ categories = ["filesystem"]
 include.workspace = true
 
 [dependencies]
-capsid-core.workspace = true
 capsid-attempt.workspace = true
+capsid-core.workspace = true
 capsid-disk.workspace = true
 capsid-error.workspace = true
 capsid-fault.workspace = true
@@ -32,7 +32,6 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [dev-dependencies]
-capsid-authority.workspace = true
 capsid-store = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 

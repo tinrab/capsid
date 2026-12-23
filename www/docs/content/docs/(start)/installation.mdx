@@ -220,11 +220,12 @@ Run this once on the server:
 
 ```sh
 capsid install --api-listen 203.0.113.10:7443
-capsid cluster init --endpoint 203.0.113.10:7000
+capsid cluster init --endpoint 127.0.0.1:7000
 capsid token create ana --credentials ana.json
 ```
 
 Use the address itself, not a host name or `0.0.0.0`, because it's written into the file that Ana gets.
+`--endpoint` is where the other hosts of a cluster reach this one, and takes a private or loopback address; a server on its own can use loopback.
 
 Send the file to Ana in a safe way, since it's as good as a password.
 On Ana's machine:

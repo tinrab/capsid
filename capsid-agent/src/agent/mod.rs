@@ -24,20 +24,16 @@ use capsid_protocol::{
     session::Options,
     workspace::RequiredMount,
 };
-use nix::{
-    errno::Errno,
-    sys::{
-        signal::{Signal, kill, killpg},
-        wait::{WaitPidFlag, WaitStatus, waitpid},
-    },
-    unistd::Pid,
+use rustix::{
+    io::Errno,
+    process::{Pid, Signal, WaitOptions, WaitStatus, kill_process, kill_process_group, wait},
 };
 
 use crate::{
     barrier::Barrier,
     checks::Check,
+    connections::Connections,
     credentials::{Issued, Renewal, Secrets},
-    forwarding::Carried,
     identity::ApplicationRoot,
     lifecycle::{Init, Progress, Restart, Sidecars},
     process::{
@@ -52,7 +48,7 @@ use crate::{
 
 const MAX_REQUEST_ID_BYTES: usize = 128;
 
-const EXIT_RETENTION: Duration = Duration::from_secs(30);
+const EXIT_RETENTION_TIMEOUT: Duration = Duration::from_secs(30);
 
 // The name the pre-stop hook's output goes by in the log.
 const PRE_STOP: &str = "pre-stop";
@@ -88,40 +84,54 @@ impl MainProcess {
 #[derive(Clone, PartialEq)]
 pub(crate) struct Launch {
     workspaces: Vec<RequiredMount>,
+
     argv: Vec<String>,
+
     env: BTreeMap<String, String>,
+
     settings: ProcessSettings,
+
     identity: Delivery,
+
     secrets: secrets::Delivery,
 }
 
 // The claim that a pool's member was given to.
 pub(crate) struct Claim {
     request_id: String,
+
     settings: claim::Settings,
+
     armed: bool,
 }
 
 struct RetainedExec {
     argv: Vec<String>,
+
     overrides: ExecOverrides,
+
     process: Process,
 }
 
 struct RetainedSession {
     argv: Vec<String>,
+
     overrides: ExecOverrides,
+
     options: Options,
+
     session: sessions::Session,
 }
 
 pub(crate) struct ManagementOwner {
     user: String,
+
     owner: capsid_file::Owner,
 }
 
 pub(crate) struct AcceptedLaunch {
     request_id: String,
+
     launch: Launch,
 }
 
@@ -162,39 +172,71 @@ enum Exit {
 
 pub(crate) struct Agent {
     checkpoint: Option<Barrier>,
+
     checkpoint_receipt: Option<Status>,
+
     // The application went on after its setup.
     continued: bool,
+
     workspaces: Option<workspaces::Mounts>,
+
     readiness: Option<Check>,
+
     // Starts once the application is first ready.
     liveness: Option<Check>,
+
     // The agent stopped the application because its liveness check failed.
     unhealthy: bool,
+
     volumes: Option<volumes::Mounted>,
+
     mount_failure: Option<Arc<Error>>,
+
     boot: BootMode,
+
     // Owns files the host uploads after StageFiles and before launch.
     staging: Option<capsid_file::Owner>,
+
     root: ApplicationRoot,
+
     transport: Transport,
+
     // The storage of the durable sandbox it may be.
     storage: Arc<Storage>,
+
     wakefulness: Arc<Wakefulness>,
+
     credentials: Option<Renewal>,
+
     secrets: Option<Secrets>,
+
     issued: Option<Issued>,
+
     claim: Option<Claim>,
+
     attempt: AttemptId,
+
     main: MainProcess,
+
     sidecars: Sidecars,
+
     pre_stop: Option<Process>,
+
     execs: BTreeMap<String, RetainedExec>,
+
     sessions: BTreeMap<String, RetainedSession>,
+
     session_registry: sessions::Registry,
-    carried: Carried,
+
+    // The connections from outside the guest: through a published port, a
+    // private service, an edge, a port forward, or an SSH tunnel. Those between
+    // the guest's own programs, its health checks included, never count here.
+    carried: Connections,
+
     logs: Arc<Mutex<LogBuffer>>,
+
     stop_deadline: Option<Instant>,
+
     exit: Exit,
 }
 
@@ -240,7 +282,7 @@ impl Agent {
             execs: BTreeMap::new(),
             sessions: BTreeMap::new(),
             session_registry: sessions::Registry::default(),
-            carried: Carried::default(),
+            carried: Connections::default(),
             logs: Arc::new(Mutex::new(LogBuffer::default())),
             stop_deadline: None,
             exit: Exit::Pending,
@@ -255,7 +297,7 @@ impl Agent {
         &self.session_registry
     }
 
-    pub(crate) fn carried(&self) -> &Carried {
+    pub(crate) fn carried(&self) -> &Connections {
         &self.carried
     }
 
@@ -266,7 +308,7 @@ impl Agent {
             MainProcess::Started { process, context } => {
                 context.settings.snapshot
                     && !self.continued
-                    && procfs::stat(process.pid.as_raw().unsigned_abs())
+                    && procfs::stat(process.pid.as_raw_pid().unsigned_abs())
                         .is_ok_and(|task| task.stopped())
             }
             _ => false,
@@ -277,7 +319,7 @@ impl Agent {
         if self.is_set_up()
             && let Some(process) = self.main.running()
         {
-            kill(process.pid, Signal::SIGCONT)?;
+            kill_process(process.pid, Signal::CONT)?;
             self.continued = true;
         }
         Ok(self.state_result())
@@ -423,7 +465,7 @@ impl Agent {
                 _ => {
                     let readiness = self.readiness_status();
                     GuestState::Running {
-                        pid: process.pid.as_raw().unsigned_abs(),
+                        pid: process.pid.as_raw_pid().unsigned_abs(),
                         application_ready: readiness.as_ref().is_some_and(|status| status.ready),
                         readiness,
                         sidecars: self
@@ -462,7 +504,9 @@ impl Agent {
     // Control::respond has already rejected a request in another protocol version.
     fn dispatch(&mut self, request: GuestRequest) -> Result<GuestResult> {
         if request.request_id.is_empty() || request.request_id.len() > MAX_REQUEST_ID_BYTES {
-            return Err(Error::invalid("request_id must contain 1 to 128 bytes"));
+            return Err(Error::invalid(format!(
+                "a request ID holds 1 to {MAX_REQUEST_ID_BYTES} bytes"
+            )));
         }
 
         // A checkpoint names its own attempts and runs while the application is quiesced.
@@ -534,9 +578,9 @@ impl Agent {
             GuestAction::Stop { grace_ms } => self.stop(grace_ms),
             GuestAction::Stopping {
                 reason,
-                deadline_ms,
+                deadline_at,
             } => {
-                self.wakefulness.record_stopping(reason, deadline_ms);
+                self.wakefulness.record_stopping(reason, deadline_at);
                 Ok(self.state_result())
             }
             GuestAction::AckExit => self.acknowledge_exit(),
@@ -573,7 +617,7 @@ impl Agent {
 
         if matches!(self.exit, Exit::Pending) && self.is_terminal() {
             self.exit = Exit::Retained {
-                until: now + EXIT_RETENTION,
+                until: now + EXIT_RETENTION_TIMEOUT,
             };
         }
         Ok(match self.exit {
@@ -585,13 +629,14 @@ impl Agent {
 
     fn reap(&mut self) -> Result<()> {
         loop {
-            match waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)) {
-                Ok(WaitStatus::Exited(pid, code)) => self.record_exit(pid, ExitOutcome::Code(code)),
-                Ok(WaitStatus::Signaled(pid, signal, _)) => {
-                    self.record_exit(pid, ExitOutcome::Signal(signal as i32));
+            match wait(WaitOptions::NOHANG) {
+                Ok(Some((pid, status))) => {
+                    if let Some(outcome) = outcome(status) {
+                        self.record_exit(pid, outcome);
+                    }
                 }
-                Ok(WaitStatus::StillAlive) | Err(Errno::ECHILD) => return Ok(()),
-                Err(Errno::EINTR) | Ok(_) => {}
+                Ok(None) | Err(Errno::CHILD) => return Ok(()),
+                Err(Errno::INTR) => {}
                 Err(error) => return Err(error.into()),
             }
         }
@@ -643,9 +688,9 @@ impl Agent {
                 // as a log shipper needs to send the application's last
                 // lines; otherwise the attempt is over.
                 if self.stop_deadline.is_some() && self.sidecars.running() {
-                    self.sidecars.stop(Signal::SIGTERM);
+                    self.sidecars.stop(Signal::TERM);
                 } else {
-                    self.sidecars.stop(Signal::SIGKILL);
+                    self.sidecars.stop(Signal::KILL);
                     kill_all();
                 }
                 return;
@@ -694,7 +739,7 @@ impl Agent {
             },
             |sidecar, context| {
                 spawn(
-                    &sidecar.argv,
+                    &sidecar.command.argv,
                     context,
                     Some(Sink::named(logs, &sidecar.name)),
                 )
@@ -733,8 +778,12 @@ impl Agent {
         let root = &self.root;
         let logs = &self.logs;
         match init.advance(now, |step| {
-            let context = derive(root, context, &step.argv, &step.overrides())?;
-            spawn(&step.argv, &context, Some(Sink::named(logs, &step.name)))
+            let context = derive(root, context, &step.command.argv, &step.command.overrides())?;
+            spawn(
+                &step.command.argv,
+                &context,
+                Some(Sink::named(logs, &step.name)),
+            )
         }) {
             Progress::Running => {
                 *phase = Phase::Init;
@@ -796,10 +845,18 @@ impl Agent {
             && process.is_running()
         {
             let signal = to_signal(context.settings.stop_signal.number())?;
-            let _ = killpg(process.pid, signal);
+            let _ = kill_process_group(process.pid, signal);
         }
         Ok(())
     }
+}
+
+// How a reaped child ended; one that only stopped or went on has not.
+fn outcome(status: WaitStatus) -> Option<ExitOutcome> {
+    status
+        .exit_status()
+        .map(ExitOutcome::Code)
+        .or_else(|| status.terminating_signal().map(ExitOutcome::Signal))
 }
 
 // Starts every sidecar of the launch, each with the context it derives from
@@ -812,12 +869,17 @@ fn start_sidecars(
 ) -> Result<Sidecars> {
     let mut sidecars = Vec::with_capacity(context.settings.sidecars.len());
     for sidecar in &context.settings.sidecars {
-        let derived = derive(root, context, &sidecar.argv, &sidecar.overrides())?;
+        let derived = derive(
+            root,
+            context,
+            &sidecar.command.argv,
+            &sidecar.command.overrides(),
+        )?;
         sidecars.push((sidecar.clone(), derived));
     }
     Sidecars::start(sidecars, now, |sidecar, context| {
         spawn(
-            &sidecar.argv,
+            &sidecar.command.argv,
             context,
             Some(Sink::named(logs, &sidecar.name)),
         )

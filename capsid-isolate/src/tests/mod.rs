@@ -1,5 +1,5 @@
 mod bodies;
-mod durables;
+pub(crate) mod durables;
 mod gates;
 mod guest_api;
 mod sockets;
@@ -24,19 +24,19 @@ use capsid_protocol::{ContentDigest, guest::LOOPBACK};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::TcpListener,
-    sync::{mpsc, oneshot},
+    sync::mpsc,
     time,
 };
 
 use crate::{
     body::Body,
-    executor::{Breach, Durables, Heap, Job, LoadError, Pool},
+    executor::{Breach, Durables, Heap, LoadError, MAX_TIMERS, Pool},
     guest::Api,
     invocation::{Answer, Event, HttpRequest, HttpResponse},
     tests::durables::Memory,
 };
 
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 const HEAP_MIB: u64 = 4096;
 
@@ -44,7 +44,7 @@ const HEAP_MIB: u64 = 4096;
 #[error("{0}")]
 struct Unexpected(&'static str);
 
-fn esm(name: &str, source: &str) -> Module {
+pub(crate) fn esm(name: &str, source: &str) -> Module {
     Module {
         name: name.to_owned(),
         kind: ModuleKind::of(name).unwrap_or(ModuleKind::Text),
@@ -52,7 +52,7 @@ fn esm(name: &str, source: &str) -> Module {
     }
 }
 
-fn version(modules: Vec<Module>, limits: Limits) -> Result<Arc<LoadedVersion>> {
+pub(crate) fn version(modules: Vec<Module>, limits: Limits) -> Result<Arc<LoadedVersion>> {
     let mut digest = String::new();
     for module in &modules {
         digest.push_str(&module.name);
@@ -88,12 +88,7 @@ fn get(path: &str) -> Event {
 }
 
 async fn invoke(pool: &Pool, version: &Arc<LoadedVersion>, event: Event) -> Result<Answer> {
-    let (reply, answer) = oneshot::channel();
-    pool.submit(Job::Invoke {
-        version: Arc::clone(version),
-        event,
-        reply,
-    })?;
+    let answer = pool.invoke(Arc::clone(version), event);
     Ok(time::timeout(ANSWER_TIMEOUT, answer).await??)
 }
 
@@ -228,6 +223,30 @@ async fn test_the_runtime_provides_the_web_apis() -> Result {
     )
     .await?;
     assert_eq!(body(&response), "");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_a_cleared_timer_frees_its_place() -> Result {
+    let pool = pool()?;
+    let source = format!(
+        r"export default {{
+            async fetch() {{
+                for (let count = 0; count <= {MAX_TIMERS}; count++)
+                    clearTimeout(setTimeout(() => {{}}, 30_000));
+                let ticks = 0;
+                await new Promise((resolve) => {{
+                    const id = setInterval(() => {{
+                        ticks++;
+                        clearInterval(id);
+                        setTimeout(resolve, 20);
+                    }}, 1);
+                }});
+                return new Response(`${{ticks}}`);
+            }},
+        }};"
+    );
+    assert_eq!(body(&respond(&pool, &source, "/").await?), "1");
     Ok(())
 }
 

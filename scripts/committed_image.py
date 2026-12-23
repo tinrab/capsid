@@ -1,30 +1,52 @@
-"""Shared pieces of the suites that run Python sandboxes from a committed image:
-the pinned wheel, the base image import, the commit step, a host resource watch,
-and the run requests and CLI arguments that start clones of a committed image."""
+"""Shared pieces of the suites that run Python sandboxes from a committed image: their
+frame, the commit step, and the sandbox that images are committed from."""
 
+import contextlib
 import json
-import shutil
-import threading
-import time
 
-from acceptance_process import vmms
-from acceptance_suite import REPO
-from guest_images import STATE_RECORD_VERSION
+from acceptance_suite import suite
+from cli_session import CliSession
+from node_observer import NodeObserver
 
-WHEEL_SHA256 = "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274"
 # The name the Python layout is imported under; commits extend it.
 PYTHON_BASE = "python-base"
 IDLE = ["/bin/sh", "-c", "while :; do sleep 1; done"]
+PYTHON = "/usr/local/bin/python3"
+RESOURCES = {"vcpus": 1, "memory_mib": 512, "writable_mib": 128}
+SIZE = ("--memory-mib", "512", "--writable-mib", "128", "--egress", "none")
 # A commit pauses the sandbox, writes its layer, and prepares the image in the
 # builder VM.
 COMMIT_TIMEOUT = 900
+# How many VMs a suite may run at once, the builder's included.
+MAX_VMS = 3
 
 
-def import_python(session, layout):
-    """Import the Python layout as `PYTHON_BASE`, the image sources start from."""
-    session.command(
-        "image", "import", layout.resolve(), "--name", PYTHON_BASE, timeout=600
-    )
+@contextlib.contextmanager
+def python_suite(args, **session_options):
+    """Run one suite on a local daemon that has the Python layout as `PYTHON_BASE`.
+
+    Yields the report, the started session, and its `Fixture`.
+    """
+    with suite(args, free_disk_gib=20) as report:
+        session = CliSession(
+            args.capsid,
+            report.state(),
+            report.directory,
+            args.assets,
+            **session_options,
+        )
+        observer = NodeObserver(session)
+
+        @report.defer
+        def close_observer():
+            observer.close()
+            assert observer.peak_vmms <= MAX_VMS, observer.peak_vmms
+
+        report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
+        session.start()
+        session.import_image(args.python_layout, PYTHON_BASE)
+        yield report, session, Fixture(session)
 
 
 def commit(session, sandbox, name, written=None):
@@ -46,210 +68,65 @@ def commit(session, sandbox, name, written=None):
     return preparation
 
 
-class ResourceLimits:
-    """Sample the VMMs whose supervisors keep their state under `root`, guests
-    still stopping included, every 50 ms."""
-
-    def __init__(self, root):
-        self.prefix = f"{root}/"
-        self.peak_vmm_count = 0
-        self.minimum_disk_free_bytes = shutil.disk_usage(REPO).free
-        self.error = None
-        self.stopped = threading.Event()
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self.thread.start()
-
-    def _run(self):
-        try:
-            while not self.stopped.is_set():
-                self.peak_vmm_count = max(self.peak_vmm_count, self._count())
-                self.minimum_disk_free_bytes = min(
-                    self.minimum_disk_free_bytes, shutil.disk_usage(REPO).free
-                )
-                self.stopped.wait(0.05)
-        except Exception as error:
-            self.error = str(error)
-
-    def _count(self):
-        return sum(
-            any(argument.startswith(self.prefix) for argument in supervisor)
-            for _, supervisor in vmms()
-        )
-
-    def valid(self):
-        return (
-            self.error is None
-            and self.peak_vmm_count <= 3
-            and self.minimum_disk_free_bytes >= 20 * 1024**3
-        )
-
-    def stop(self):
-        self.stopped.set()
-        self.thread.join(timeout=5)
-        assert not self.thread.is_alive(), "resource observer did not stop"
-        assert self.error is None, self.error
-
-
 class Fixture:
     def __init__(self, session):
         self.session = session
 
-    def request(self, method, path, body=None, expected=200):
-        return self.session.request(method, path, body, expected)
-
-    def run_status(self, request):
-        return self.request("GET", f"/v1/runs/{request}")
-
-    def accept_clone(self, name, image, request, expected=200):
-        return self.request(
-            "POST",
-            "/v1/runs",
-            {
-                "request_id": request,
-                "run": {
-                    "name": name,
-                    "image": image,
-                    "environment": {"FRESH": name},
-                    "egress": "none",
-                    "resources": {"vcpus": 1, "memory_mib": 512, "writable_mib": 128},
-                },
-            },
-            expected,
-        )
-
-    def created(self, request):
-        def selected():
-            value = self.run_status(request)
-            if "instance" in value:
-                return value["instance"]
-            assert value["state"]["kind"] == "pending", value
-            return None
-
-        return self.session.wait(selected, timeout=60)
-
     def running(self, target):
         def ready():
             value = self.session.inspect(target)
-            assert value["observed"]["kind"] not in ["failed", "unknown", "removed"], (
-                value
-            )
-            return value if value["observed"]["kind"] == "running" else None
+            kind = value["observed"]["kind"]
+            assert kind not in ("failed", "unknown", "removed"), value
+            return value if kind == "running" else None
 
         return self.session.wait(ready, timeout=45)
 
-    def start_source(self, name="source"):
+    def start_source(self):
         """Start an idle sandbox from `PYTHON_BASE` with an environment value a
         commit must not keep. Returns the running instance."""
         self.session.command(
-            "run",
-            "-d",
-            "--name",
-            name,
-            "--memory-mib",
-            "512",
-            "--writable-mib",
-            "128",
-            "--egress",
-            "none",
-            "--env",
-            "SOURCE_TOKEN=not-inherited",
-            PYTHON_BASE,
-            "--",
-            *IDLE,
+            *("run", "--detach", "--name", "source", *SIZE),
+            *("--env", "SOURCE_TOKEN=not-inherited", PYTHON_BASE, "--", *IDLE),
             timeout=180,
         )
-        return self.running(name)
+        return self.running("source")
 
     def install(self, source, project, wheel):
         """Copy `project` to /work/project and install the pinned wheel into
         /work/deps."""
         self.exec(source, "/bin/mkdir", "-p", "/work")
-        self.session.command("cp", project, f"{source['id']}:/work/project", timeout=60)
-        self.session.command(
-            "cp", wheel.resolve(), f"{source['id']}:/tmp/{wheel.name}", timeout=60
-        )
+        self.session.command("cp", project, f"{source['id']}:/work/project")
+        self.session.command("cp", wheel, f"{source['id']}:/tmp/{wheel.name}")
         self.exec(
             source,
-            "/usr/local/bin/python3",
-            "-m",
-            "pip",
-            "install",
-            "--no-index",
-            "--no-deps",
-            "--no-cache-dir",
-            "--target",
-            "/work/deps",
-            f"/tmp/{wheel.name}",
+            *(PYTHON, "-m", "pip", "install", "--no-index", "--no-deps"),
+            *("--no-cache-dir", "--target", "/work/deps", f"/tmp/{wheel.name}"),
         )
         self.exec(source, "/bin/rm", f"/tmp/{wheel.name}")
 
-    def python_source(self, project, wheel, name="source"):
-        source = self.start_source(name)
+    def python_source(self, files, wheel):
+        """A source with the wheel, and with `files`, which maps names to texts, in
+        /work/project."""
+        project = self.session.root / "project"
+        project.mkdir()
+        for name, text in files.items():
+            (project / name).write_text(text)
+        source = self.start_source()
         self.install(source, project, wheel)
         return source
 
     def remove(self, instance):
-        self.session.command("stop", instance["id"], timeout=40)
-        self.session.command("rm", instance["id"], timeout=60)
+        self.session.command("stop", instance["id"])
+        self.session.command("rm", instance["id"])
 
     def exec(self, instance, *argv):
         return self.session.command(
-            "exec",
-            instance["id"],
-            "--attempt",
-            instance["attempt"],
-            "--",
-            *argv,
-            timeout=60,
+            *("exec", instance["id"], "--attempt", instance["attempt"], "--", *argv)
         )
 
-    @staticmethod
-    def clone_arguments(name, image, request):
-        return [
-            "run",
-            "-d",
-            "--name",
-            name,
-            "--request-id",
-            request,
-            "--memory-mib",
-            "512",
-            "--writable-mib",
-            "128",
-            "--egress",
-            "none",
-            "--env",
-            f"FRESH={name}",
-            image,
-        ]
-
-    def timing(self, instance, label, started):
-        path = self.session.root / "attempts" / instance["attempt"] / "startup.json"
-        timeline = json.loads(path.read_text())
-        assert (
-            timeline["schema_version"] == STATE_RECORD_VERSION
-            and timeline["attempt"] == instance["attempt"]
-        )
-        names = [
-            "preparation_started",
-            "files_ready",
-            "runtime_started",
-            "management_ready",
-        ]
-        assert all(timeline[name] is not None for name in names), timeline
-        assert len({timeline[name]["boot_id"] for name in names}) == 1
-        values = [timeline[name]["ms"] for name in names]
-        assert values == sorted(values)
-        return {
-            "kind": label,
-            "instance": instance["id"],
-            "attempt": instance["attempt"],
-            "request_to_first_command_seconds": time.monotonic() - started,
-            "file_preparation_ms": values[1] - values[0],
-            "vmm_start_ms": values[2] - values[1],
-            "vmm_to_management_ready_ms": values[3] - values[2],
-            "timeline": timeline,
-        }
+    def python(self, instance, *argv):
+        """Run Python in the attempt that `instance` names."""
+        return self.exec(instance, PYTHON, *argv)
 
 
 def image_disk(root, image):
@@ -257,20 +134,3 @@ def image_disk(root, image):
     directory = root / "images" / image.removeprefix("sha256:")
     manifest = json.loads((directory / "prepared.json").read_text())
     return directory / manifest["application"]["path"]
-
-
-def write_definition(root, spec):
-    path = root / f"{spec['name']}.toml"
-    lines = [
-        f"{key} = {json.dumps(value)}"
-        for key, value in spec.items()
-        if not isinstance(value, dict)
-    ]
-    for table, values in spec.items():
-        if isinstance(values, dict):
-            lines.extend(["", f"[{table}]"])
-            lines.extend(
-                f"{key} = {json.dumps(value)}" for key, value in values.items()
-            )
-    path.write_text("\n".join(lines) + "\n")
-    return path

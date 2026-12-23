@@ -1,6 +1,5 @@
 use std::{
     fs::{self, File},
-    io::Write,
     path::{Component, Path, PathBuf},
     process::ExitCode,
     time::Duration,
@@ -21,11 +20,11 @@ use capsid_model::{
 use capsid_protocol::{ContentDigest, secrets};
 use globset::GlobBuilder;
 use serde::Serialize;
-use tokio::time;
 
 use crate::{
-    image::{fetch, wait_preparation},
-    instance::{create, exec},
+    definition::read_toml_within,
+    image::{PREPARATION_TIMEOUT, PULL_TIMEOUT, fetch, wait_preparation},
+    instance::{create, exec, shell},
     output::Output,
 };
 
@@ -52,7 +51,11 @@ pub(crate) struct BuildStepsArgs {
     )]
     steps: PathBuf,
 
-    #[arg(long, default_value = "firecracker")]
+    #[arg(
+        long,
+        default_value = "firecracker",
+        help = "The runtime to prepare the images for"
+    )]
     runtime: Runtime,
 }
 
@@ -106,8 +109,8 @@ pub(crate) async fn build_steps(
     client: &Client,
     args: BuildStepsArgs,
     output: Output,
-) -> Result<ExitCode> {
-    let steps: Steps = capsid_host::read_toml(&args.steps, MAX_STEPS_FILE_BYTES)?;
+) -> Result<()> {
+    let steps: Steps = read_toml_within(&args.steps, MAX_STEPS_FILE_BYTES)?;
     steps.validate()?;
     let directory = fs::canonicalize(&args.steps)?
         .parent()
@@ -123,8 +126,8 @@ pub(crate) async fn build_steps(
         runtime: args.runtime,
     };
     let built = build(client, chain, output).await?;
-    output.show(&built, |out| writeln!(out, "{}", built.image))?;
-    Ok(ExitCode::SUCCESS)
+    output.line(&built, &built.image)?;
+    Ok(())
 }
 
 // Builds what no image holds yet, from the last step that has one, and
@@ -204,7 +207,8 @@ pub(crate) async fn base_manifest(
         .with_source(error)
     })?;
     let normalized = reference.to_string();
-    fetch(client, reference, runtime, RequestId::new(), output).await?;
+    let request = RequestId::new();
+    fetch(client, &reference, runtime, request, PULL_TIMEOUT, output).await?;
     let catalog: Vec<CatalogEntry> = client.get(route::IMAGE_CATALOG).await?;
     ready(&catalog, base, runtime)
         .or_else(|| ready(&catalog, &normalized, runtime))
@@ -344,7 +348,7 @@ async fn run_step(
         }];
     }
 
-    let timeout = Duration::from_secs(step.timeout_seconds);
+    let timeout = Duration::from_millis(step.timeout_ms);
     launch.egress = step.egress;
     launch.secrets = secrets::Delivery {
         environment: step.secrets.clone(),
@@ -359,7 +363,9 @@ async fn run_step(
         gpu: step.gpu_request()?,
         ..Resources::default()
     };
-    create::with_sandbox(client, "step", launch, output, async |sandbox| {
+    shell::idle(&mut launch);
+    let run = create::throwaway("step", launch)?;
+    create::with_sandbox(client, run, output, async |sandbox| {
         commit_step(client, sandbox, planned, runtime, timeout, output).await
     })
     .await
@@ -378,17 +384,7 @@ async fn commit_step(
     } else {
         format!("cd {INPUTS}\n{}", planned.step.run)
     };
-    let argv = vec!["/bin/sh".to_owned(), "-ec".to_owned(), script];
-    // no-slop-allow: no-discarded-error -- an elapsed timeout carries nothing but its timeout
-    let code = time::timeout(timeout, exec::streamed(client, sandbox, argv))
-        .await
-        .map_err(|_| {
-            Error::timed_out(format!("the script ran longer than {}s", timeout.as_secs()))
-        })??;
-    if code != ExitCode::SUCCESS {
-        return Err(Error::invalid("the script failed; its output is above"));
-    }
-
+    shell::run_script(client, sandbox, "the script", script, timeout).await?;
     if !planned.inputs.is_empty() {
         let argv = ["rm", "-rf", INPUTS].map(str::to_owned).to_vec();
         if exec::streamed(client, sandbox, argv).await? != ExitCode::SUCCESS {
@@ -405,7 +401,7 @@ async fn commit_step(
     let preparation: Preparation = client
         .post(&route::instance_commit(sandbox.id), &request)
         .await?;
-    wait_preparation(client, preparation, output).await?;
+    wait_preparation(client, preparation, PREPARATION_TIMEOUT, output).await?;
     Ok(())
 }
 

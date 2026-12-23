@@ -30,10 +30,14 @@ use crate::{
     sessions::Permit,
 };
 
-const STOPPED_WAIT: Duration = Duration::from_secs(5);
+const STOPPED_TIMEOUT: Duration = Duration::from_secs(5);
+
 const STOPPED_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
 const FAILURE_REPORT_TIMEOUT: Duration = Duration::from_secs(2);
+
 const MANAGEMENT_ACCEPT_TIMEOUT: Duration = Duration::from_secs(35);
+
 const MANAGEMENT_ACCEPT_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(crate) async fn open_copy(
@@ -44,7 +48,7 @@ pub(crate) async fn open_copy(
     permit: Permit,
 ) -> Result<Response> {
     let mut selected = state.awake(&target).await?.id.to_string();
-    let deadline = time::Instant::now() + STOPPED_WAIT;
+    let deadline = time::Instant::now() + STOPPED_TIMEOUT;
     loop {
         let target = state
             .call_worker(|| CopyEndpoint {
@@ -153,6 +157,7 @@ async fn acknowledge(channel: &mut attachment::Channel, receipt: &copy::Receipt)
 
 struct ManagementScope {
     state: ApiState,
+
     id: AttemptId,
 }
 
@@ -171,7 +176,7 @@ impl Drop for ManagementScope {
     }
 }
 
-fn management_scope(state: ApiState, id: AttemptId) -> Result<ManagementScope> {
+fn management_scope(state: &ApiState, id: AttemptId) -> Result<ManagementScope> {
     if !sync::lock(&state.management_attachments).insert(id) {
         return Err(Error::busy(
             "copy request already has an active attachment; retry its original identity after it ends",
@@ -190,7 +195,7 @@ async fn managed(
     client: Client,
     permit: Permit,
 ) -> Result<Response> {
-    let scope = management_scope(state.clone(), target.attempt)?;
+    let scope = management_scope(&state, target.attempt)?;
     if let Some(plan) = state.relay_plan(target.node, client.proxy).await? {
         let operation = Operation::ManagedCopy {
             request_id: request.request_id,
@@ -225,7 +230,7 @@ async fn managed(
             match backend {
                 Ok(channel) => {
                     let _ = time::timeout(
-                        copy::DEADLINE,
+                        copy::TRANSFER_TIMEOUT,
                         proxy_session(upgraded, channel, client.peer),
                     )
                     .await;
@@ -273,7 +278,7 @@ async fn open_managed(
         )
         .await?;
     let response: copy::Response = capsid_host::with_deadline(
-        copy::DEADLINE,
+        copy::TRANSFER_TIMEOUT,
         "management asset or guest startup",
         channel.read_frame(),
     )

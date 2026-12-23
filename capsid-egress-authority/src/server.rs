@@ -1,12 +1,23 @@
 use std::{convert::Infallible, fs, os::unix::fs::MetadataExt as _, time::Duration};
 
+use capsid_cluster_protocol::MAX_EGRESS_BODY_BYTES;
+use capsid_core::{
+    OCTET_STREAM,
+    units::{KIB, bytes_usize},
+};
+use capsid_egress::grants::Action as Accounting;
 use capsid_error::{Error, Result};
-#[cfg(feature = "fault-injection")]
 use capsid_fault as fault;
-use capsid_host::{ServiceTask, StateRoot, net};
+use capsid_host::{
+    ServiceTask, StateRoot,
+    net::{self, read_body},
+};
 use capsid_membership::MemberLink;
-use capsid_model::api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route};
-use http_body_util::{BodyExt as _, Full, Limited};
+use capsid_model::{
+    RequestId,
+    api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route},
+};
+use http_body_util::Full;
 use hyper::{
     body::{Bytes, Incoming},
     http::{
@@ -32,7 +43,7 @@ const MAX_CONNECTIONS: usize = 8;
 
 const MAX_HEADERS: usize = 16;
 
-const MAX_BUFFER_BYTES: usize = 16 * 1024;
+const MAX_BUFFER_BYTES: usize = bytes_usize(16 * KIB);
 
 const JOB_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -48,60 +59,63 @@ impl AsRef<[u8]> for Payload {
     }
 }
 
+// The fault that loses the reply to an accounting request after the controller took it.
+fn reply_fault(action: &Action) -> Option<(&'static str, RequestId)> {
+    let Action::Account { request } = action else {
+        return None;
+    };
+    match &request.action {
+        Accounting::Reserve { id, .. } => Some(("egress_reserve_reply", *id)),
+        Accounting::Dispatch { id } => Some(("egress_dispatch_reply", *id)),
+        Accounting::Credit { id, .. } => Some(("egress_credit_reply", *id)),
+        Accounting::Close { id, .. } => Some(("egress_close_reply", *id)),
+        Accounting::Check
+        | Accounting::Snapshot
+        | Accounting::Cancel { .. }
+        | Accounting::Renew { .. } => None,
+    }
+}
+
 async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Response<Full<Bytes>>> {
     if request.method() != Method::POST {
         return Err(Error::invalid("network authority requires POST"));
     }
 
     let path = request.uri().path().to_owned();
-    let bytes = Limited::new(
+    let bytes = read_body(
         request.into_body(),
-        capsid_cluster_protocol::EGRESS_BODY_LIMIT,
+        bytes_usize(MAX_EGRESS_BODY_BYTES),
+        "a network authority request",
     )
-    .collect()
-    .await
-    .map_err(|_| unavailable())?
-    .to_bytes();
+    .await?;
     let credential = path == route::EGRESS_CREDENTIAL;
     let action = match path.as_str() {
         route::EGRESS_LOCAL => Action::Account {
-            request: serde_json::from_slice(&bytes)
-                .map_err(|_| Error::invalid("invalid network authority frame"))?,
+            request: serde_json::from_slice(&bytes).map_err(|error| {
+                Error::invalid("invalid network authority frame").with_source(error)
+            })?,
         },
         route::EGRESS_CREDENTIAL => Action::Credential {
-            request: serde_json::from_slice(&bytes)
-                .map_err(|_| Error::invalid("invalid credential authority frame"))?,
+            request: serde_json::from_slice(&bytes).map_err(|error| {
+                Error::invalid("invalid credential authority frame").with_source(error)
+            })?,
         },
         _ => {
             return Err(Error::not_found("unknown network authority operation"));
         }
     };
     let session = source.session().ok_or_else(unavailable)?;
-    #[cfg(feature = "fault-injection")]
-    let checkpoint = match &action {
-        Action::Account { request } => {
-            use capsid_egress::grants::Action as Accounting;
-            match &request.action {
-                Accounting::Reserve { id, .. } => Some(("egress_reserve_reply", *id)),
-                Accounting::Dispatch { id } => Some(("egress_dispatch_reply", *id)),
-                Accounting::Credit { id, .. } => Some(("egress_credit_reply", *id)),
-                Accounting::Close { id, .. } => Some(("egress_close_reply", *id)),
-                _ => None,
-            }
-        }
-        _ => None,
-    };
+    let checkpoint = reply_fault(&action);
     let bytes = source.forward(session, action).await?;
-    #[cfg(feature = "fault-injection")]
     if let Some((name, id)) = checkpoint {
-        fault::reply(&source.root, name, &id.to_string()).await?;
+        fault::reply(&source.root, name, &id).await?;
     }
 
     let mut response = Response::new(Full::new(Bytes::from_owner(Payload(Zeroizing::new(bytes)))));
     response.headers_mut().insert(
         CONTENT_TYPE,
         HeaderValue::from_static(if credential {
-            "application/octet-stream"
+            OCTET_STREAM
         } else {
             "application/json"
         }),
@@ -120,6 +134,7 @@ async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Respo
 
 pub struct Authority {
     task: ServiceTask<Error>,
+
     source: Detached,
 }
 
@@ -151,7 +166,10 @@ impl Authority {
                     move |stream| connection(serving.clone(), stream)
                 },
             );
-            let connections = async move { Ok::<_, Error>(connections.await?) };
+            let connections = async move {
+                connections.await;
+                Ok(())
+            };
             let result = tokio::try_join!(connections, run_jobs(serving, jobs, stop)).map(|_| ());
             if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.ino() == inode) {
                 fs::remove_file(path)?;

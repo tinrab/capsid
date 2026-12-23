@@ -2,7 +2,10 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use axum::{Json, extract::Path as Target, routing::post};
 use capsid_attachment::Operation;
-use capsid_core::len_u64;
+use capsid_core::{
+    len_u64,
+    units::{KIB, bytes_usize},
+};
 use capsid_error::{Error, Result};
 use capsid_host::net::{read_frame, write_frame};
 use capsid_image::Process;
@@ -29,7 +32,7 @@ use crate::{
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
-const LAYER_BUFFER_BYTES: usize = 256 * 1024;
+const LAYER_BUFFER_BYTES: usize = bytes_usize(256 * KIB);
 
 // Reads the sandbox's changes as a layer while its guest keeps it paused,
 // adds the layer to the base image's source archive, and imports the result,
@@ -49,7 +52,7 @@ async fn commit(
         .await?;
     let scratch = scratch::create(&state.root, "commit")?;
     let (digest, bytes) = capsid_host::with_deadline(
-        copy::LAYER_DEADLINE,
+        copy::LAYER_TIMEOUT,
         "sandbox layer transfer",
         read_layer(
             &state,

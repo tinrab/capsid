@@ -1,5 +1,5 @@
 use std::{
-    sync::{Arc, OnceLock, PoisonError, RwLock},
+    sync::{Arc, OnceLock, RwLock},
     time::{Duration, Instant},
 };
 
@@ -13,7 +13,7 @@ use capsid_cluster_protocol::{
 };
 use capsid_cluster_registry::{Moment, Registry, relay};
 use capsid_controller::ExecutionHandle;
-use capsid_core::sync::lock;
+use capsid_core::sync::{self, lock};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::blobs::Holders;
 use capsid_host::{
@@ -28,9 +28,9 @@ use capsid_model::{
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
-use capsid_p2p::{Inspection, LocalReply, LocalRequest, PeerId};
+use capsid_p2p::{Inspection, PeerId};
 use capsid_placement::node::NodeAddress;
-use capsid_proxy::{FenceReceipt, FenceRequest, Ownership, routes::fencing};
+use capsid_proxy::routes::fencing::{self, FenceReceipt, FenceRequest, Ownership};
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
 use tokio::{sync::Mutex, task::JoinSet, time};
@@ -54,22 +54,31 @@ const PEER_UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const PEER_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 
-const PEER_RUNTIME_TIMEOUT: Duration = Duration::from_secs(3);
-
 static PEER_ERRORS: ErrorLog = ErrorLog::new("peer attachment");
 
 pub struct Service {
     root: StateRoot,
+
     authority: Authority,
+
     identity: RwLock<Option<Arc<Identity>>>,
+
     pub attachments: Arc<Broker>,
+
     pub keyring: Keyring,
+
     listener: Mutex<Option<Listener>>,
+
     operations: Operations,
+
     execution: Arc<OnceLock<ExecutionHandle>>,
+
     api: Slot,
+
     peer_streams: Mutex<JoinSet<Result<()>>>,
+
     peer_stop: CancellationToken,
+
     controllers: Arc<ControllerConnections>,
 }
 
@@ -108,9 +117,7 @@ impl Service {
     }
 
     fn identity(&self) -> Result<Arc<Identity>> {
-        self.identity
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+        sync::read(&self.identity)
             .clone()
             .ok_or_else(|| Error::busy("the controller is starting"))
     }
@@ -277,10 +284,7 @@ impl Service {
             previous.shutdown().await;
         }
 
-        *self
-            .identity
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&identity));
+        *sync::write(&self.identity) = Some(Arc::clone(&identity));
         *listener = Some(
             Listener::start(
                 self.root.clone(),
@@ -313,28 +317,13 @@ impl Service {
     // This controller's libp2p runtime, when it answers in time as the peer and
     // cluster `info` names.
     pub async fn peer_runtime(&self, info: &Info) -> Option<Box<Inspection>> {
-        let query = async {
-            let mut socket =
-                capsid_p2p::connect_control(&self.root.peer(), &LocalRequest::Inspect).await?;
-            capsid_p2p::receive_local::<LocalReply>(&mut socket).await
-        };
-        match time::timeout(PEER_RUNTIME_TIMEOUT, query).await {
-            Ok(Ok(LocalReply::Inspected(inspection)))
-                if Some(inspection.status.peer) == info.libp2p
-                    && inspection
-                        .status
-                        .management
-                        .as_ref()
-                        .is_some_and(|management| management.domain == info.id.to_string()) =>
-            {
-                Some(inspection)
-            }
-            _ => None,
-        }
+        let peer = info.libp2p?;
+        let inspection = p2p::inspect(&self.root).await.ok()?;
+        p2p::runtime_belongs_to(&inspection.status, peer, info.id).then_some(inspection)
     }
 
-    pub async fn token(&self, role: Role, ttl: u32) -> Result<Grant> {
-        self.registry(move |registry| registry.token(role, ttl, UnixMillis::now()))
+    pub async fn token(&self, role: Role, ttl_ms: u64) -> Result<Grant> {
+        self.registry(move |registry| registry.token(role, ttl_ms, UnixMillis::now()))
             .await
     }
 
@@ -388,7 +377,7 @@ impl Service {
         if self.listener.lock().await.is_none() {
             return Err(Error::busy("cluster listener is not active"));
         }
-        self.registry(|registry| registry.listing(capsid_host::boot_time()?.ms))
+        self.registry(|registry| registry.list_nodes(Moment::now()?))
             .await
     }
 }
@@ -396,6 +385,7 @@ impl Service {
 // The proxy's binding to a peer, and the agent process that holds it.
 struct ProxyPeer {
     binding: Binding,
+
     actor: AgentTag,
 }
 
@@ -448,7 +438,7 @@ mod tests {
         let connection = rusqlite::Connection::open(&path)?;
         connection.execute_batch("BEGIN IMMEDIATE")?;
         let issuing = Arc::clone(&service);
-        let issuer = tokio::spawn(async move { issuing.token(Role::Worker, 900).await });
+        let issuer = tokio::spawn(async move { issuing.token(Role::Worker, 900_000).await });
         // SQLite shares file descriptors within a process, so the writer cannot
         // be observed directly; it is blocked behind the held write lock.
         time::sleep(Duration::from_millis(500)).await;
@@ -468,7 +458,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             let count: u32 =
-                connection.query_row("SELECT count(*) FROM tokens", [], |r| r.get(0))?;
+                connection.query_row("SELECT count(*) FROM enrollment_tokens", [], |r| r.get(0))?;
             if count == 1 {
                 break;
             }

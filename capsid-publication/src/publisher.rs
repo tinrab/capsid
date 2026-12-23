@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    fs, process, thread,
+    fs, thread,
     time::{Duration, Instant},
 };
 
@@ -8,7 +8,7 @@ use capsid_attempt::local_channel;
 use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{PublisherDir, StateRoot};
+use capsid_host::{ProcessOnBoot, PublisherDir, StateRoot};
 use capsid_model::{
     Instance, PublishedPort, WorkloadId,
     publication::{PublicationTarget, Route},
@@ -19,7 +19,7 @@ use capsid_protocol::reason;
 use capsid_store::OfflineDatabase;
 
 use crate::{
-    record::{ConnectionMetrics, Snapshot},
+    record::Snapshot,
     routing::{Backends, Endpoint, Routing, Upstream, WorkerConnector},
     state::{Config, PublisherState, load_route},
     tcp::TcpPorts,
@@ -27,9 +27,9 @@ use crate::{
 
 const READ_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
 
-const PUBLISHER_TICK: Duration = Duration::from_millis(25);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-const PUBLISHER_REFRESH: Duration = Duration::from_secs(1);
+const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 // Serves one workload's published ports until `stop.json` appears. `workers`
 // opens the routes to the attempts.
@@ -54,11 +54,10 @@ pub fn serve_publisher(
     capsid_host::detach_supervisor_session()?;
     fault::point(&root, "publisher_claimed", id)?;
     let snapshot = Snapshot {
-        metrics: None,
+        collected_at: None,
         schema_version: versions::STATE_RECORD,
         workload: id,
-        host_boot_id: capsid_host::boot_id()?,
-        process: capsid_host::process_identity(process::id())?,
+        process: ProcessOnBoot::current()?,
         generation: 0,
         bound: false,
         targets: Vec::new(),
@@ -84,7 +83,7 @@ pub fn serve_publisher(
     };
     while !publisher.dir.stop().try_exists()? {
         publisher.tick()?;
-        thread::sleep(PUBLISHER_TICK);
+        thread::sleep(POLL_INTERVAL);
     }
 
     fault::point(&publisher.root, "publisher_stopping", id)?;
@@ -95,16 +94,27 @@ pub fn serve_publisher(
 
 struct Publisher<'a> {
     root: StateRoot,
+
     dir: PublisherDir,
+
     config: Config,
+
     workers: &'a dyn WorkerConnector,
+
     snapshot: Snapshot,
+
     routing: Routing,
+
     ports: Option<TcpPorts>,
+
     last_bind: Option<Instant>,
+
     last_sample: Instant,
+
     last_resolution: Instant,
+
     route: Option<Route>,
+
     applied: bool,
 }
 
@@ -129,7 +139,7 @@ impl Publisher<'_> {
         if self.ports.is_some()
             || self
                 .last_bind
-                .is_some_and(|last| last.elapsed() < PUBLISHER_REFRESH)
+                .is_some_and(|last| last.elapsed() < REFRESH_INTERVAL)
         {
             return;
         }
@@ -150,7 +160,7 @@ impl Publisher<'_> {
     fn follow(&mut self, desired: Route) {
         if self.route.as_ref() == Some(&desired)
             && self.applied
-            && self.last_resolution.elapsed() < PUBLISHER_REFRESH
+            && self.last_resolution.elapsed() < REFRESH_INTERVAL
         {
             return;
         }
@@ -238,16 +248,13 @@ impl Publisher<'_> {
             || connections != self.snapshot.connections
             || admission.generation != self.snapshot.admission
             || self.snapshot.generation != previous.generation
-            || self.snapshot.metrics.is_none()
-            || self.last_sample.elapsed() >= PUBLISHER_REFRESH
+            || self.snapshot.collected_at.is_none()
+            || self.last_sample.elapsed() >= REFRESH_INTERVAL
         {
             self.snapshot.admission = admission.generation;
             self.snapshot.waiting = waiting;
             self.snapshot.connections = connections;
-            self.snapshot.metrics = Some(ConnectionMetrics {
-                schema_version: versions::STATE_RECORD,
-                collected_at: UnixMillis::now(),
-            });
+            self.snapshot.collected_at = Some(UnixMillis::now());
             self.last_sample = Instant::now();
         }
         Ok(())
@@ -259,7 +266,7 @@ impl Publisher<'_> {
         self.snapshot.targets.clear();
         self.snapshot.waiting = 0;
         self.snapshot.connections.clear();
-        self.snapshot.metrics = None;
+        self.snapshot.collected_at = None;
         self.snapshot.error = None;
         capsid_host::atomic_json(&self.dir.status(), &self.snapshot)?;
         Ok(())

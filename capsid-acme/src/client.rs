@@ -1,6 +1,7 @@
 use std::{future::Future, pin::Pin, time::Duration};
 
 use bytes::{Bytes, BytesMut};
+use capsid_core::units::{MIB, bytes_usize};
 use http::Request;
 use http_body_util::{BodyExt, Full};
 use instant_acme::{BodyWrapper, BytesResponse, HttpClient};
@@ -13,7 +14,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 // An ACME reply is a JSON object or a certificate chain.
-const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+const MAX_RESPONSE_BYTES: usize = bytes_usize(MIB);
 
 // Carries the requests of `instant-acme` over the workspace's client, which
 // takes extra roots from memory.

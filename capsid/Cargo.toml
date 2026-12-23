@@ -20,7 +20,6 @@ path = "src/main.rs"
 
 [dependencies]
 base64.workspace = true
-capsid-core.workspace = true
 capsid-api.workspace = true
 capsid-attachment.workspace = true
 capsid-authority.workspace = true
@@ -28,6 +27,7 @@ capsid-client.workspace = true
 capsid-cluster.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-cluster-registry.workspace = true
+capsid-core.workspace = true
 capsid-daemon.workspace = true
 capsid-dataset.workspace = true
 capsid-edge.workspace = true
@@ -67,9 +67,6 @@ tokio = { workspace = true, features = [
     "macros",
     "process",
 ] }
-tokio-util = { workspace = true, features = ["rt"] }
-url.workspace = true
-zeroize.workspace = true
 axum.workspace = true
 http.workspace = true
 http-body-util.workspace = true
@@ -77,11 +74,14 @@ hyper = { workspace = true, features = ["server", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 percent-encoding.workspace = true
 reqwest = { workspace = true, features = ["rustls"] }
+tokio-util = { workspace = true, features = ["rt"] }
+toml = { workspace = true, features = ["parse", "serde", "std"] }
+url.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 capsid-preparation = { workspace = true, features = ["testing"] }
 rmcp = { workspace = true, features = ["client", "transport-child-process"] }
-toml = { workspace = true, features = ["parse", "serde", "std"] }
 
 [lints]
 workspace = true

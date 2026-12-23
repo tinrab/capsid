@@ -7,8 +7,8 @@ mod shards;
 use capsid_model::DurableClassId;
 pub use keys::{Keys, Turn};
 pub use replica::{ObjectClaim, Reply, Request};
-pub use shard::{ObjectFile, Stored, Version};
-pub use shards::{Caller, Loaded, Peers, Sending, Shards};
+pub use shard::{ObjectFile, Stored, Version, Writer};
+pub use shards::{Caller, Loaded, Shards};
 
 // A shard of a durable class: the class and the shard's index.
 type ShardKey = (DurableClassId, u16);

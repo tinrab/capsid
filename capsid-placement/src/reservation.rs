@@ -12,6 +12,7 @@ const HEADROOM_MIB: u64 = 512;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Reservations {
     pub memory_mib: u64,
+
     pub disk_bytes: u64,
 }
 
@@ -65,8 +66,11 @@ pub const VOLUME_PROVISIONING_MEMORY_MIB: u64 = 2 * volume::PROVISIONER_MEMORY_M
 #[derive(Debug, Clone, Copy)]
 pub struct Footprint<'a> {
     pub resources: &'a Resources,
+
     pub egress: EgressPolicy,
+
     pub private_network: bool,
+
     pub runtime: Runtime,
 }
 

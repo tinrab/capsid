@@ -2,16 +2,15 @@
 
 import functools
 from collections.abc import Callable, Iterable, Iterator
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 
 from capsid import call
 from capsid.call import Call, Target
-from capsid.options import _deployed_name
+from capsid.host import Cli
+from capsid.options import Options, Running, _deployed_name
 
 if TYPE_CHECKING:
     from capsid.app import App
-    from capsid.host import Cli
-    from capsid.options import Options, Running
 
 
 class Remote:
@@ -20,7 +19,7 @@ class Remote:
     app: "App | None"
     keep: float | None
     _target: Target
-    _cli: "Cli | None"
+    _cli: Cli | None
 
     @property
     def _shown(self) -> bool:
@@ -65,28 +64,60 @@ class Remote:
         )
 
 
-class Function(Remote):
-    """A function whose calls run in sandboxes: `.remote`, `.spawn`, and `.map`."""
+class Declared:
+    """What an app declares, or what a lookup finds by its name in the cluster."""
 
     __name__: str
     __qualname__: str
+    app: "App | None" = None
+    options: Options | None = None
+    running: Running | None = None
+    schedule: dict[str, Any] | None = None
+    keep: float | None = None
+    # The cluster's name of what a lookup found, and the `Cli` it was given.
+    _found: tuple[str, Cli | None] | None = None
+
+    @classmethod
+    def _find(cls, app: str, name: str, cli: Cli | None) -> Self:
+        found = cls.__new__(cls)
+        found.__name__ = found.__qualname__ = name
+        found._found = _deployed_name(app, name), cli
+        return found
+
+    @property
+    def deployed_name(self) -> str:
+        """The name that the cluster has for it, as in `capsid function inspect`."""
+        if self.app is None:
+            return self._found[0]
+        return self.app._deployed(self)
+
+    @property
+    def _cli(self) -> Cli | None:
+        if self.app is None:
+            return self._found[1]
+        return None if self.app._in_sandbox else self.app.cli
+
+
+class Function(Declared, Remote):
+    """A function whose calls run in sandboxes: `.remote`, `.spawn`, and `.map`."""
+
+    function: Callable[..., Any] | None = None
 
     def __init__(
         self,
         app: "App",
         function: Callable[..., Any],
-        options: "Options",
-        running: "Running",
+        options: Options,
+        running: Running,
         schedule: dict[str, Any] | None = None,
         keep: float | None = None,
     ) -> None:
-        self.app: App | None = app
-        self.function: Callable[..., Any] | None = function
-        self.options: Options | None = options
-        self.running: Running | None = running
+        self.app = app
+        self.function = function
+        self.options = options
+        self.running = running
         self.schedule = schedule
         self.keep = keep
-        self._found: tuple[str, Cli | None] | None = None
         functools.update_wrapper(self, function)
 
     @classmethod
@@ -96,18 +127,14 @@ class Function(Remote):
         name: str,
         *,
         keep: float | None = None,
-        cli: "Cli | None" = None,
-    ) -> "Function":
+        cli: Cli | None = None,
+    ) -> Self:
         """The function `name` that `app.deploy()` deployed, for any program to call.
 
         It sends no request, so a function that doesn't exist fails at the first call.
         """
-        found = cls.__new__(cls)
-        found.app = found.function = found.options = None
-        found.running = found.schedule = None
+        found = cls._find(app, name, cli)
         found.keep = keep
-        found.__name__ = found.__qualname__ = name
-        found._found = _deployed_name(app, name), cli
         return found
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
@@ -116,20 +143,5 @@ class Function(Remote):
         return self.function(*args, **kwargs)
 
     @property
-    def deployed_name(self) -> str:
-        """The name that the cluster has for the function, as in `capsid function inspect`."""
-        if self.app is None:
-            return self._found[0]
-        return self.app._deployed(self)
-
-    @property
     def _target(self) -> Target:
         return Target(self.deployed_name)
-
-    @property
-    def _cli(self):
-        if call.in_sandbox():
-            return None
-        if self.app is None:
-            return self._found[1]
-        return self.app.cli

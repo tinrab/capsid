@@ -3,11 +3,12 @@ use std::collections::BTreeSet;
 use capsid_database::{Result, StoreError};
 use capsid_model::{
     EgressPolicy, InstanceId, InstanceSpec, Launch, NodeId, ProjectId, PublishedPort, Resources,
-    Runtime, Standby,
+    Runtime,
     cluster::Labels,
     gpu::Kinds,
     placement::Priority,
     profile::{self, Ceiling, Terms},
+    standby::Standby,
     workload::Template,
 };
 use capsid_placement::{Candidate, labels_match};
@@ -18,12 +19,19 @@ use crate::controller::projects::{quota, terms, terms_for, usage};
 // The parts of a spec that a project's policy and ceilings constrain.
 pub(crate) struct Shape<'a> {
     runtime: Runtime,
+
     resources: &'a Resources,
+
     ports: &'a [PublishedPort],
+
     egress: &'a EgressPolicy,
+
     priority: Priority,
+
     tolerate: Option<&'a Labels>,
+
     standby: Standby,
+
     // Zero before the image is known.
     image_mib: u64,
 }
@@ -78,21 +86,21 @@ fn refuse(terms: &Terms, what: &str, change: &str) -> StoreError {
     if let [(Some(_), profile)] = profiles.as_slice() {
         let profile = &profile.name;
         // The built-in profile cannot change, so the only way is another one.
-        if profile == profile::UNRESTRICTED {
+        if *profile == profile::UNRESTRICTED {
             return StoreError::denied(format!(
-                "project {}'s profile {profile} {what}; the provider can make a profile that allows it, as `capsid profile set NAME {change}` does, and give it to the project with `capsid project set {} --profile NAME`",
+                "project {}'s profile {profile} {what}; the provider can make a profile that allows it, as `capsid profile put NAME {change}` does, and give it to the project with `capsid project set {} --profile NAME`",
                 terms.project, terms.project
             ));
         }
 
         return StoreError::denied(format!(
-            "project {}'s profile {profile} {what}; the provider can change this with `capsid profile set {profile} {change}` or give the project another profile",
+            "project {}'s profile {profile} {what}; the provider can change this with `capsid profile put {profile} {change}` or give the project another profile",
             terms.project
         ));
     }
 
     StoreError::denied(format!(
-        "the policy of project {} {what}; every profile on its path must allow it, as `capsid profile set PROFILE {change}` does",
+        "the policy of project {} {what}; every profile on its path must allow it, as `capsid profile put PROFILE {change}` does",
         terms.project
     ))
 }
@@ -240,10 +248,14 @@ pub(crate) fn network_mib(connection: &Connection, project: ProjectId) -> Result
     Ok(terms(connection, project)?.policy().network_mib)
 }
 
-// The most standby that a project allows, and the shortest time between saves.
-pub(crate) fn standby(connection: &Connection, project: ProjectId) -> Result<(Standby, u64)> {
-    let policy = terms(connection, project)?.policy();
-    Ok((policy.standby, policy.standby_every_ms))
+// The most standby that a project allows.
+pub(crate) fn standby(connection: &Connection, project: ProjectId) -> Result<Standby> {
+    Ok(terms(connection, project)?.policy().standby)
+}
+
+// The shortest time between the saves that a project allows its sandboxes.
+pub(crate) fn standby_every_ms(connection: &Connection, project: ProjectId) -> Result<u64> {
+    Ok(terms(connection, project)?.policy().standby_every_ms)
 }
 
 // The kinds of GPU that a project may use now: those its policy allows, without

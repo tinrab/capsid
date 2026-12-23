@@ -10,7 +10,7 @@ use capsid_core::{IgnoreNotFound, poll_until, procfs};
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     VERSION, WorkspaceGrantId,
-    workspace::{Access, DataRequest, DataResponse, MAX_SESSIONS, StorageGrantState},
+    workspace::{DataRequest, DataResponse, MAX_SESSIONS, StorageGrantState},
     write_frame,
 };
 use capsid_relay::Handshake;
@@ -21,7 +21,7 @@ use rustix::{
 use uuid::Uuid;
 
 use crate::{
-    Role, SESSION_GATE,
+    SESSION_GATE,
     conversion::to_i32,
     journal::{Journal, Session},
     service::Service,
@@ -29,7 +29,7 @@ use crate::{
 
 const TERMINATION_TIMEOUT: Duration = Duration::from_secs(2);
 
-const TERMINATION_POLL: Duration = Duration::from_millis(10);
+const TERMINATION_INTERVAL: Duration = Duration::from_millis(10);
 
 fn start_ticks(pid: u32) -> Result<Option<u64>> {
     Ok(procfs::stat(pid)
@@ -49,7 +49,7 @@ pub(crate) fn recover(journal: &Journal, boot: Uuid) -> Result<()> {
         }
 
         let pid = Pid::from_raw(to_i32(session.pid, "session PID")?)
-            .ok_or_else(|| Error::invalid("invalid session PID"))?;
+            .ok_or_else(|| Error::corrupt("the storage journal holds an invalid session PID"))?;
         let handle = match pidfd_open(pid, PidfdFlags::empty()) {
             Ok(handle) => handle,
             Err(Errno::SRCH) => continue,
@@ -64,7 +64,7 @@ pub(crate) fn recover(journal: &Journal, boot: Uuid) -> Result<()> {
         }
     }
 
-    poll_until::<_, Error>(TERMINATION_TIMEOUT, TERMINATION_POLL, || {
+    poll_until::<_, Error>(TERMINATION_TIMEOUT, TERMINATION_INTERVAL, || {
         for session in journal.sessions.values() {
             if start_ticks(session.pid)? == Some(session.start_ticks) {
                 return Ok(None);
@@ -105,18 +105,14 @@ impl Service {
             .journal
             .workspaces
             .get(&grant.spec.workspace)
-            .ok_or_else(|| Error::not_found("data grant lacks workspace"))?;
+            .ok_or_else(|| Error::internal("data grant lacks workspace"))?;
         let root = self.workspace_root(grant.spec.workspace);
         let output = OwnedFd::from(stream.socket().try_clone()?);
-        let role = match grant.spec.access {
-            Access::ReadOnly => Role::Reader,
-            Access::ReadWrite => Role::Writer,
-        };
         let child = Command::new(env::current_exe()?)
             .arg("session")
             .arg(root)
             .arg(workspace.uid.to_string())
-            .arg(role.argument())
+            .arg(grant.spec.access.as_str())
             .arg(process::id().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::from(output))
@@ -150,11 +146,11 @@ impl Service {
             let child = self
                 .children
                 .get_mut(&request.grant)
-                .ok_or_else(|| Error::not_found("session disappeared"))?;
+                .ok_or_else(|| Error::internal("session disappeared"))?;
             let mut gate = child
                 .stdin
                 .take()
-                .ok_or_else(|| Error::not_found("session gate missing"))?;
+                .ok_or_else(|| Error::internal("session gate missing"))?;
             Ok(gate.write_all(&[SESSION_GATE])?)
         })();
         if result.is_err() {
@@ -195,13 +191,13 @@ impl Service {
             let child = self
                 .children
                 .get_mut(id)
-                .ok_or_else(|| Error::not_found("session disappeared"))?;
+                .ok_or_else(|| Error::internal("session disappeared"))?;
             if child.try_wait()?.is_none() {
                 child.kill()?;
             }
         }
 
-        poll_until::<_, Error>(TERMINATION_TIMEOUT, TERMINATION_POLL, || {
+        poll_until::<_, Error>(TERMINATION_TIMEOUT, TERMINATION_INTERVAL, || {
             let mut pending = false;
             for id in &ids {
                 if let Some(child) = self.children.get_mut(id) {

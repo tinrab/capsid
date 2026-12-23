@@ -2,17 +2,16 @@ use std::{fs, time::Duration};
 
 use capsid_core::{IgnoreNotFound, poll_until, procfs};
 use capsid_guest::{Error, Result};
-use nix::{
-    errno::Errno,
-    sys::signal::{Signal, kill},
-    unistd::Pid,
+use rustix::{
+    io::Errno,
+    process::{Pid, Signal, kill_process},
 };
 
 use crate::conversion::to_i32;
 
 const PAUSE_TIMEOUT: Duration = Duration::from_secs(2);
 
-const PAUSE_POLL: Duration = Duration::from_millis(5);
+const PAUSE_INTERVAL: Duration = Duration::from_millis(5);
 
 const MAX_STOPPED: usize = 4096;
 
@@ -26,7 +25,7 @@ pub(crate) struct Pause {
 impl Pause {
     // Stops every guest process but PID 1, the agent itself.
     pub(crate) fn stop_all(&mut self) -> Result<()> {
-        poll_until(PAUSE_TIMEOUT, PAUSE_POLL, || self.stop_moving())?
+        poll_until(PAUSE_TIMEOUT, PAUSE_INTERVAL, || self.stop_moving())?
             .ok_or_else(|| Error::timed_out("guest process quiescence timed out"))
     }
 
@@ -54,13 +53,13 @@ impl Pause {
             if self.stopped.len() >= MAX_STOPPED {
                 return Err(Error::conflict("too many guest processes to pause"));
             }
-            match kill(Pid::from_raw(to_i32(pid, "guest PID")?), Signal::SIGSTOP) {
+            match kill_process(guest_pid(pid)?, Signal::STOP) {
                 Ok(()) => {
                     if !self.stopped.contains(&(pid, task.start_ticks)) {
                         self.stopped.push((pid, task.start_ticks));
                     }
                 }
-                Err(Errno::ESRCH) => {}
+                Err(Errno::SRCH) => {}
                 Err(failure) => return Err(failure.into()),
             }
         }
@@ -73,12 +72,16 @@ impl Pause {
                 .ignore_not_found()?
                 .is_some_and(|task| task.start_ticks == ticks && !task.exited())
             {
-                match kill(Pid::from_raw(to_i32(pid, "guest PID")?), Signal::SIGCONT) {
-                    Ok(()) | Err(Errno::ESRCH) => {}
+                match kill_process(guest_pid(pid)?, Signal::CONT) {
+                    Ok(()) | Err(Errno::SRCH) => {}
                     Err(failure) => return Err(failure.into()),
                 }
             }
         }
         Ok(())
     }
+}
+
+fn guest_pid(pid: u32) -> Result<Pid> {
+    Pid::from_raw(to_i32(pid, "guest PID")?).ok_or_else(|| Error::out_of_range("guest PID"))
 }

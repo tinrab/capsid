@@ -10,10 +10,15 @@ use crate::state::{alive, read_snapshot};
 
 pub struct ConnectionSample {
     pub process: ProcessIdentity,
+
     pub route_generation: u64,
+
     pub admission: u64,
+
     pub waiting: u32,
+
     pub connections: BTreeMap<AttemptId, u32>,
+
     pub collected_at: UnixMillis,
 }
 
@@ -32,11 +37,10 @@ pub fn connection_sample(
     }
 
     Ok(snapshot
-        .metrics
-        .map(|metrics| metrics.collected_at)
+        .collected_at
         .filter(|at| at.reached_by(now) && now < at.after(SAMPLE_MAX_AGE_MS))
         .map(|collected_at| ConnectionSample {
-            process: snapshot.process,
+            process: snapshot.process.process,
             route_generation: snapshot.generation,
             admission: snapshot.admission,
             waiting: snapshot.waiting,

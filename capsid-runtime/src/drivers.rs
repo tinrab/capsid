@@ -5,9 +5,11 @@ use capsid_host::systemd::Units;
 use capsid_model::{Runtime, RuntimeMode};
 
 use crate::{
-    Error, Firecracker, Gvisor, Host, Result, RuntimeConfig,
+    Error, Result, RuntimeConfig,
     docker::{Docker, Engine},
-    firecracker::Guest,
+    firecracker::{Firecracker, Guest},
+    gvisor::Gvisor,
+    host::Host,
 };
 
 // What a host takes from its guest asset bundle to run guests: the agent that

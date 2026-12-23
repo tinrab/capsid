@@ -16,13 +16,15 @@ use rusqlite::Connection;
 use crate::{
     controller::{
         ControllerStore, buckets, datasets, durables, instances, kept_logs, ledgers,
-        projects::quota, workloads::revision,
+        projects::quota, workloads::find_revision,
     },
     scope::{Scope, in_projects, in_scope},
 };
 
+const COUNT_PROJECTS: &str = "SELECT COUNT(*) FROM projects WHERE ?1 IS NULL OR ancestry GLOB ?1";
+
 // Children draw from their parent's budget, which the parent was charged for.
-const INSTANCES: &str = concat!(
+const LIST_INSTANCES: &str = concat!(
     "
     SELECT record FROM instances
     WHERE ",
@@ -33,7 +35,7 @@ const INSTANCES: &str = concat!(
 );
 
 // Replicas the controller has yet to create are already promised.
-const WORKLOADS: &str = concat!(
+const LIST_WORKLOADS: &str = concat!(
     "
     SELECT record FROM workload_records
     WHERE ",
@@ -42,7 +44,7 @@ const WORKLOADS: &str = concat!(
         AND id NOT IN (SELECT workload FROM guest_children)"
 );
 
-const RUNS: &str = concat!(
+const LIST_RUNS: &str = concat!(
     "
     SELECT record FROM run_intents
     WHERE ",
@@ -51,16 +53,16 @@ const RUNS: &str = concat!(
         AND request NOT IN (SELECT request FROM workload_launches)"
 );
 
-const VOLUMES: &str = concat!("SELECT record FROM volumes WHERE ", in_projects!("?1"));
+const LIST_VOLUMES: &str = concat!("SELECT record FROM volumes WHERE ", in_projects!("?1"));
 
-const BACKUPS: &str = concat!(
+const LIST_BACKUPS: &str = concat!(
     "
     SELECT record FROM volume_backups
     WHERE ",
     in_projects!("?1")
 );
 
-const CHECKPOINTS: &str = concat!(
+const LIST_CHECKPOINTS: &str = concat!(
     "
     SELECT record FROM checkpoints
     WHERE ",
@@ -89,6 +91,7 @@ fn counted(limit: Limit) -> Option<&'static str> {
         Limit::ApiKeys => count_named!("api_keys"),
         Limit::Ledgers => count_named!("ledgers"),
         Limit::Buckets => count_named!("buckets"),
+        Limit::Secrets => count_named!("managed_secrets"),
         Limit::Datasets => count_named!("datasets"),
         Limit::Pools => count_named!("sandbox_pools"),
         Limit::Functions => count_named!("functions"),
@@ -103,7 +106,7 @@ fn counted(limit: Limit) -> Option<&'static str> {
         // A cluster token has no project and counts only toward the cluster.
         Limit::Tokens => concat!("SELECT COUNT(*) FROM api_tokens WHERE ", in_scope!("?1")),
         // Every project in the subtree, the subtree's own project included.
-        Limit::Projects => "SELECT COUNT(*) FROM projects WHERE ?1 IS NULL OR ancestry GLOB ?1",
+        Limit::Projects => COUNT_PROJECTS,
         Limit::Vcpus
         | Limit::MemoryMib
         | Limit::Gpus
@@ -134,8 +137,11 @@ pub(crate) fn count(connection: &Connection, scope: Scope, limit: Limit) -> Resu
 }
 
 fn instance_usage(usage: &mut Usage, instance: &Instance) {
-    usage.instances += 1;
-    usage.disk_mib += u64::from(instance.spec.resources.writable_mib);
+    usage.raise(Limit::Instances, 1);
+    usage.raise(
+        Limit::DiskMib,
+        u64::from(instance.spec.resources.writable_mib),
+    );
     if quota::counts_running(instance) {
         usage.add(&quota::running(&instance.spec));
     } else {
@@ -146,7 +152,7 @@ fn instance_usage(usage: &mut Usage, instance: &Instance) {
 pub(crate) fn held_gpus(instance: &Instance) -> u64 {
     let mut usage = Usage::default();
     instance_usage(&mut usage, instance);
-    usage.gpus
+    usage.get(Limit::Gpus)
 }
 
 // The GPUs of each kind that a subtree has, without those of one instance.
@@ -157,7 +163,7 @@ pub(crate) fn gpus_by_kind(
 ) -> Result<BTreeMap<Kind, u64>> {
     let mut kinds = BTreeMap::new();
     for instance in
-        records::list::<Instance>(connection, INSTANCES, [Scope::Subtree(project).glob()])?
+        records::list::<Instance>(connection, LIST_INSTANCES, [Scope::Subtree(project).glob()])?
     {
         if Some(instance.id) == without {
             continue;
@@ -194,53 +200,61 @@ pub(crate) fn usage_except(
 
     let glob = &scope.glob();
 
-    for instance in records::list::<Instance>(connection, INSTANCES, [glob])? {
+    for instance in records::list::<Instance>(connection, LIST_INSTANCES, [glob])? {
         instance_usage(&mut usage, &instance);
     }
 
-    for intent in records::list::<RunIntent>(connection, RUNS, [glob])? {
+    for intent in records::list::<RunIntent>(connection, LIST_RUNS, [glob])? {
         if matches!(intent.state, run::State::Pending { .. }) && Some(intent.request_id) != launch {
             usage.add(&quota::replicas(&intent.run.launch, 1));
         }
     }
 
-    for workload in records::list::<Workload>(connection, WORKLOADS, [glob])? {
+    for workload in records::list::<Workload>(connection, LIST_WORKLOADS, [glob])? {
         for replica in &workload.replicas {
             if replica.state == workload::State::Pending && Some(replica.run_request) != launch {
-                let revision = revision(connection, replica.revision)?;
+                let revision = find_revision(connection, replica.revision)?;
                 usage.add(&quota::replicas(&revision.spec.launch, 1));
             }
         }
     }
 
-    usage.dataset_mib = datasets::stored_mib(connection, scope)?;
-    usage.log_mib = kept_logs::held_bytes(connection, scope)?.div_ceil(MIB);
-    usage.durable_mib = durables::stored_mib(connection, scope)?;
-    usage.ledger_mib = ledgers::stored_mib(connection, scope)?;
-    usage.bucket_mib = buckets::stored_mib(connection, scope)?;
+    usage.set(Limit::DatasetMib, datasets::stored_mib(connection, scope)?);
+    usage.set(
+        Limit::LogMib,
+        kept_logs::held_bytes(connection, scope)?.div_ceil(MIB),
+    );
+    usage.set(Limit::DurableMib, durables::stored_mib(connection, scope)?);
+    usage.set(Limit::LedgerMib, ledgers::stored_mib(connection, scope)?);
+    usage.set(Limit::BucketMib, buckets::stored_mib(connection, scope)?);
 
-    for volume in records::list::<Volume>(connection, VOLUMES, [glob])? {
+    for volume in records::list::<Volume>(connection, LIST_VOLUMES, [glob])? {
         if !matches!(volume.state, volume::State::Removed | volume::State::Lost) {
-            usage.disk_mib += volume.spec.size_mib;
+            usage.raise(Limit::DiskMib, volume.spec.size_mib);
         }
     }
 
-    for backup in records::list::<Backup>(connection, BACKUPS, [glob])? {
-        usage.snapshot_mib += backup.spec.size_mib;
+    for backup in records::list::<Backup>(connection, LIST_BACKUPS, [glob])? {
+        usage.raise(Limit::SnapshotMib, backup.spec.size_mib);
     }
 
-    for checkpoint in records::list::<Checkpoint>(connection, CHECKPOINTS, [glob])? {
+    for checkpoint in records::list::<Checkpoint>(connection, LIST_CHECKPOINTS, [glob])? {
         let places = checkpoint.places();
         match (&checkpoint.state, &checkpoint.manifest) {
             (checkpoint::State::Deleted | checkpoint::State::Failed { .. }, _) => {}
             (_, Some(manifest)) => {
-                usage.snapshot_mib += places * manifest.size_bytes().div_ceil(MIB);
+                usage.raise(
+                    Limit::SnapshotMib,
+                    places * manifest.size_bytes().div_ceil(MIB),
+                );
             }
             (_, None) => {
                 if let Some(instance) = instances::get(connection, checkpoint.instance)? {
-                    let mut estimate = quota::capture_estimate(&instance.spec, &checkpoint.volumes);
-                    estimate.snapshot_mib *= places;
-                    usage.add(&estimate);
+                    let estimate = quota::capture_estimate(&instance.spec, &checkpoint.volumes);
+                    usage.raise(
+                        Limit::SnapshotMib,
+                        places * estimate.get(Limit::SnapshotMib),
+                    );
                 }
             }
         }

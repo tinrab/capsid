@@ -4,9 +4,10 @@ use std::{
     num::NonZeroU16,
 };
 
-use capsid_core::{Failure, string_newtype};
+use capsid_core::{Failure, named_enum, range, string_newtype, units::HOUR_MS};
 use capsid_host::net::hop;
 use capsid_model::{NAME, PolicyReference, RequestId, SecretReference, Validate};
+use hyper::{Uri, header::HeaderValue};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -21,7 +22,7 @@ const MAX_REQUESTS: u64 = 1_000_000;
 
 const MAX_BYTES: u64 = 1 << 40;
 
-const MAX_LIFETIME_SECONDS: u32 = 3600;
+const MAX_LIFETIME_MS: u64 = HOUR_MS;
 
 const MAX_BROKERS: usize = 8;
 
@@ -92,9 +93,9 @@ impl Destination {
     pub fn authority(value: &str, default: Option<NonZeroU16>) -> Result<Self> {
         let (host, port) = match value.split_once(':') {
             Some((host, port)) => {
-                let parsed = port
-                    .parse::<NonZeroU16>()
-                    .map_err(|_| Error::invalid("invalid destination port"))?;
+                let parsed = port.parse::<NonZeroU16>().map_err(|error| {
+                    Error::invalid("invalid destination port").with_source(error)
+                })?;
                 if parsed.to_string() != port {
                     return Err(Error::invalid("destination port must be canonical decimal"));
                 }
@@ -111,10 +112,10 @@ impl Destination {
         })
     }
 
-    pub fn http_target(target: &str, host: &str) -> Result<Self> {
-        let uri: hyper::Uri = target
+    pub(crate) fn http_target(target: &str, host: &str) -> Result<Self> {
+        let uri: Uri = target
             .parse()
-            .map_err(|_| Error::invalid("invalid HTTP target"))?;
+            .map_err(|error| Error::invalid("invalid HTTP target").with_source(error))?;
         if uri.scheme_str() != Some("http") || target.contains('#') {
             return Err(Error::invalid(
                 "forward proxy requires an absolute HTTP target",
@@ -133,14 +134,19 @@ impl Destination {
         }
         Ok(destination)
     }
+
+    // What the `Host` header of a request to it says.
+    pub(crate) fn host_header(&self) -> Result<HeaderValue> {
+        HeaderValue::from_str(&format!("{}:{}", self.host, self.port)).map_err(|error| {
+            Error::internal("a destination does not fit a Host header").with_source(error)
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PutRequest {
     pub request_id: RequestId,
-
-    pub name: String,
 
     pub expected: Option<PolicyReference>,
 
@@ -190,12 +196,12 @@ pub struct Entry {
     pub definition: Definition,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Operation {
-    Http,
-
-    Connect,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    pub enum Operation {
+        Http = "http",
+        Connect = "connect",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -215,22 +221,18 @@ pub struct Limits {
 
     pub bytes: u64,
 
-    pub lifetime_seconds: u32,
+    pub lifetime_ms: u64,
 
-    pub idle_seconds: u32,
+    pub idle_ms: u64,
 }
 
 impl Limits {
     pub fn validate(&self) -> Result<()> {
-        if !(1..=MAX_CONCURRENT).contains(&self.concurrent)
-            || !(1..=MAX_REQUESTS).contains(&self.requests)
-            || !(1..=MAX_BYTES).contains(&self.bytes)
-            || !(1..=MAX_LIFETIME_SECONDS).contains(&self.lifetime_seconds)
-            || self.idle_seconds == 0
-            || self.idle_seconds > self.lifetime_seconds
-        {
-            return Err(Error::invalid("invalid restricted-network limits"));
-        }
+        range::check("concurrent", self.concurrent, 1..=MAX_CONCURRENT)?;
+        range::check("requests", self.requests, 1..=MAX_REQUESTS)?;
+        range::check("bytes", self.bytes, 1..=MAX_BYTES)?;
+        range::check("lifetime_ms", self.lifetime_ms, 1..=MAX_LIFETIME_MS)?;
+        range::check("idle_ms", self.idle_ms, 1..=self.lifetime_ms)?;
         Ok(())
     }
 }

@@ -17,10 +17,11 @@ use capsid_model::{
 };
 
 use crate::{
-    ControllerStore, EventFilter, NewInstance, WorkerContact,
+    ControllerStore, EventFilter, NewInstance,
     scope::Scope,
     testing::{
-        limited_project, new_instance, node, scripts::script_host_replica, small_spec, store,
+        contact, limited_project, new_instance, node, online, scripts::script_host_replica, silent,
+        small_spec, store,
     },
 };
 
@@ -83,6 +84,7 @@ fn serve(store: &mut ControllerStore, instance: &Instance) -> Result {
             readiness: None,
             sidecars: Vec::new(),
         },
+        UnixMillis::now(),
     )?;
     Ok(())
 }
@@ -92,31 +94,6 @@ fn endpoint(instance: &Instance) -> Endpoint {
         instance: instance.id,
         attempt: instance.attempt,
         node: instance.worker,
-    }
-}
-
-// The workers the leader hears from.
-fn contact(node: NodeId) -> WorkerContact {
-    WorkerContact {
-        node,
-        online: true,
-        silent_ms: 0,
-        labels: Default::default(),
-        ingress: true,
-    }
-}
-
-fn online(nodes: &[NodeId]) -> Vec<WorkerContact> {
-    nodes.iter().map(|node| contact(*node)).collect()
-}
-
-fn silent(node: NodeId, silent_ms: u64) -> WorkerContact {
-    WorkerContact {
-        node,
-        online: false,
-        silent_ms,
-        labels: Default::default(),
-        ingress: true,
     }
 }
 
@@ -188,6 +165,7 @@ fn test_a_script_class_keeps_its_backing_and_shards() -> Result {
             "storage_mib": 64, "idle_ms": 9000
         }))?)?,
         None,
+        UnixMillis::from_ms(1),
     )?;
     assert_eq!(changed.revision, 2);
     assert_eq!(changed.spec.storage_limit_mib(), Some(64));
@@ -199,6 +177,7 @@ fn test_a_script_class_keeps_its_backing_and_shards() -> Result {
         RequestId::new(),
         Valid::create(update(refused.clone())?)?,
         None,
+        UnixMillis::from_ms(1),
     );
     assert!(result.is_err(), "accepted {refused}");
 
@@ -210,6 +189,7 @@ fn test_a_script_class_keeps_its_backing_and_shards() -> Result {
             serde_json::json!({"name": "rooms", "script": "chat", "export": "Room"}),
         )?)?,
         None,
+        UnixMillis::from_ms(1),
     )?;
     assert_eq!(
         (kept.spec.shard_count(), kept.spec.storage_mib),
@@ -254,7 +234,11 @@ fn test_shards_spread_over_serving_hosts_and_move_when_an_attempt_ends() -> Resu
 
     // The first host's attempt ends; its shards go to the second host, which
     // then holds them all, at a new generation.
-    store.end_attempt(&first, ObservedState::Stopped { outcome: None })?;
+    store.end_attempt(
+        &first,
+        ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
+    )?;
     store.assign_durable_shards(UnixMillis::from_ms(30), &online(&[node()]))?;
     let moved = store.list_durable_shards("rooms")?;
     assert_eq!(owned_by(&moved, &second), usize::from(SHARDS));
@@ -282,7 +266,11 @@ fn test_shards_spread_over_serving_hosts_and_move_when_an_attempt_ends() -> Resu
     // With no host serving, shards lose their owner and keep their
     // generation until the next owner takes them.
     for instance in [third, store.find_instance(second.id)?] {
-        store.end_attempt(&instance, ObservedState::Stopped { outcome: None })?;
+        store.end_attempt(
+            &instance,
+            ObservedState::Stopped { outcome: None },
+            UnixMillis::now(),
+        )?;
     }
     store.assign_durable_shards(UnixMillis::from_ms(50), &online(&[node()]))?;
     let orphaned = store.list_durable_shards("rooms")?;
@@ -379,16 +367,16 @@ fn test_the_owner_of_a_keys_shard_is_found_by_class_and_key() -> Result {
     let mut store = store()?;
     deploy(&mut store)?;
     class(&mut store)?;
-    let (class, unowned) = store.durable_owner("rooms", "room-1")?;
+    let (class, unowned) = store.find_durable_shard("rooms", "room-1")?;
     assert_eq!(unowned.index, shard_of("room-1", SHARDS));
     assert_eq!(unowned.owner, None);
 
     let first = host(&mut store)?;
     store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
-    let (found, owned) = store.durable_owner(&class.id.to_string(), "room-1")?;
+    let (found, owned) = store.find_durable_shard(class.id, "room-1")?;
     assert_eq!(found.id, class.id);
     assert_eq!(owned.owner, Some(endpoint(&first)));
-    assert!(store.durable_owner("rooms", "bad/key").is_err());
+    assert!(store.find_durable_shard("rooms", "bad/key").is_err());
     Ok(())
 }
 
@@ -454,10 +442,10 @@ fn test_replicas_are_the_owners_worker_and_two_live_others() -> Result {
     // A worker the leader doesn't hear from, and a draining one, take none.
     store.drain_node(
         d,
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         UnixMillis::from_ms(0),
     )?;
     let mut contacts = online(&[a, b, c, d]);
@@ -518,10 +506,10 @@ fn test_replicas_are_the_owners_worker_and_two_live_others() -> Result {
     // A draining replica is replaced by a live worker.
     store.drain_node(
         c,
-        DrainRequest {
+        Valid::create(DrainRequest {
             request_id: RequestId::new(),
             timeout_ms: 60_000,
-        },
+        })?,
         UnixMillis::from_ms(30),
     )?;
     store.resume_node(d, RequestId::new(), UnixMillis::from_ms(30))?;
@@ -674,7 +662,10 @@ fn test_shard_reports_meter_requests_and_sizes_that_fill_the_quota() -> Result {
     store.report_durable_shards(NodeId::new(), &other, now)?;
     let shards = store.list_durable_shards("rooms")?;
     assert_eq!(shards[1].stored_bytes, MIB);
-    assert_eq!(store.project_usage(class.project)?.durable_mib, 1);
+    assert_eq!(
+        store.project_usage(class.project)?.get(Limit::DurableMib),
+        1
+    );
     let measures = store.measures(Scope::All)?;
     let shard = &measures.durables[0].shards[1];
     // The second worker's report of the same shard counts as its own.
@@ -725,7 +716,11 @@ fn test_an_owner_change_is_an_event_with_its_reason() -> Result {
     let first = host(&mut store)?;
     let second = host(&mut store)?;
     store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
-    store.end_attempt(&first, ObservedState::Stopped { outcome: None })?;
+    store.end_attempt(
+        &first,
+        ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
+    )?;
     store.assign_durable_shards(UnixMillis::from_ms(20), &online(&[node()]))?;
     let page = store.list_events(&EventFilter {
         scope: Scope::All,

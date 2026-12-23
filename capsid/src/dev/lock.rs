@@ -9,12 +9,11 @@ use capsid_model::{
 };
 use capsid_nix::StorePath;
 use serde::Serialize;
-use tokio::time;
 
 use crate::{
     dev::{Found, nix, quote},
     image::steps::base_manifest,
-    instance::{create, exec, files::Files},
+    instance::{create, files::Files, shell},
     output::Output,
 };
 
@@ -35,7 +34,7 @@ const RESULT: &str = "/tmp/capsid-lock";
 // Most of it is fetching nixpkgs the first time.
 const EVALUATION_TIMEOUT: Duration = Duration::from_mins(20);
 
-const SANDBOX_LIFETIME: Duration = Duration::from_mins(30);
+const LOCK_TIMEOUT: Duration = Duration::from_mins(30);
 
 const EVALUATION_VCPUS: u8 = 2;
 
@@ -133,7 +132,7 @@ async fn evaluate(
     ));
     let mut launch = Launch::new(NIX_IMAGE.to_owned());
     launch.egress = EgressPolicy::Public;
-    launch.lifetime_ms = Some(millis(SANDBOX_LIFETIME));
+    launch.lifetime_ms = Some(millis(LOCK_TIMEOUT));
     launch.runtime = Runtime::Firecracker;
     launch.resources = Resources {
         vcpus: EVALUATION_VCPUS,
@@ -141,7 +140,9 @@ async fn evaluate(
         writable_mib: EVALUATION_WRITABLE_MIB,
         ..Resources::default()
     };
-    create::with_sandbox(client, "nix-eval", launch, output, async |sandbox| {
+    shell::idle(&mut launch);
+    let run = create::throwaway("nix-eval", launch)?;
+    create::with_sandbox(client, run, output, async |sandbox| {
         read_evaluation(client, sandbox, nix, packages).await
     })
     .await
@@ -153,26 +154,14 @@ async fn read_evaluation(
     nix: &Nix,
     packages: &[String],
 ) -> Result<(String, Vec<String>)> {
-    let argv = vec![
-        "/bin/sh".to_owned(),
-        "-ec".to_owned(),
+    shell::run_script(
+        client,
+        sandbox,
+        "Nix's evaluation of the packages",
         script(nix, packages),
-    ];
-    // no-slop-allow: no-discarded-error -- an elapsed timeout carries nothing but its timeout
-    let code = time::timeout(EVALUATION_TIMEOUT, exec::streamed(client, sandbox, argv))
-        .await
-        .map_err(|_| {
-            Error::timed_out(format!(
-                "Nix took longer than {}s to evaluate the packages",
-                EVALUATION_TIMEOUT.as_secs()
-            ))
-        })??;
-    if code != ExitCode::SUCCESS {
-        return Err(Error::invalid(
-            "Nix could not evaluate the packages; its output is above",
-        ));
-    }
-
+        EVALUATION_TIMEOUT,
+    )
+    .await?;
     let files = Files::of(client, sandbox)?;
     let (bytes, end) = files.read(RESULT, 0, MAX_RESULT_BYTES).await?;
     if !end {

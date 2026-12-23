@@ -1,11 +1,18 @@
 use std::path::{Path, PathBuf};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use capsid_core::{
+    named_enum,
+    units::{KIB, bytes_usize},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{AttemptId, Error, Result};
 
 pub const KERNEL_ARGUMENT: &str = "capsid.boot";
+
+// Where the agent's binary is in a guest that is laid out as a container.
+pub const CONTAINER_AGENT: &str = "/.capsid/agent";
 
 pub const CONTAINER_CHANNEL: &str = "/.capsid/channel";
 
@@ -14,39 +21,43 @@ pub const CONTAINER_DATA: &str = "/.capsid/data";
 // What a gVisor sandbox changed on top of its image, read-only.
 pub const CONTAINER_UPPER: &str = "/.capsid/upper";
 
+// Every guest has a tmpfs here for its sockets, its identity files, and up to 16
+// secret files of 64 KiB.
+pub const RUN_DIRECTORY: &str = "/run/capsid";
+
+pub const RUN_OPTIONS: &str = "mode=0755,size=2m";
+
 pub const BOOT_FILE: &str = "boot.json";
 
 // An agent that is being saved has no socket in the channel directory, and makes
 // one again once the host put this file there.
 pub const RELISTEN_FILE: &str = "relisten";
 
-const MAX_CONFIG_BYTES: usize = 4096;
+const MAX_CONFIG_BYTES: usize = bytes_usize(4 * KIB);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Platform {
-    Vm,
-
-    Container,
-
-    // A gVisor sandbox, laid out as a container.
-    Gvisor,
-
-    // A process tree in a user namespace on the host, laid out as a container.
-    Host,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Platform {
+        Vm = "vm",
+        Container = "container",
+        // A gVisor sandbox, laid out as a container.
+        Gvisor = "gvisor",
+        // A process tree in a user namespace on the host, laid out as a container.
+        Host = "host",
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Purpose {
-    Application,
-
-    Files,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Purpose {
+        Application = "application",
+        Files = "files",
+    }
 }
 
-capsid_core::named_enum! {
+named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     pub enum Network {

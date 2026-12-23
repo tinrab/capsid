@@ -1,6 +1,6 @@
 use std::result;
 
-use capsid_core::{Categorized, Category, Failure, range::OutOfRange};
+use capsid_core::{Categorized, Category, Failure};
 
 use crate::digest::DigestError;
 
@@ -17,20 +17,15 @@ pub enum Error {
 
     #[error("invalid protocol JSON")]
     Json(#[from] serde_json::Error),
-
-    #[error(transparent)]
-    OutOfRange(#[from] OutOfRange),
 }
 
 impl Error {
-    capsid_core::failure_constructors!();
+    capsid_core::failure_constructors!(no Io);
 
     pub fn category(&self) -> Category {
         match self {
             Self::Failure(failure) => failure.category(),
-            Self::Digest(_) | Self::BootEncoding(_) | Self::Json(_) | Self::OutOfRange(_) => {
-                Category::InvalidInput
-            }
+            Self::Digest(_) | Self::BootEncoding(_) | Self::Json(_) => Category::InvalidInput,
         }
     }
 }
@@ -40,5 +35,7 @@ impl Categorized for Error {
         Self::category(self)
     }
 }
+
+capsid_core::failure_conversions!(Error);
 
 pub type Result<T, E = Error> = result::Result<T, E>;

@@ -9,7 +9,10 @@ use std::{
 
 use capsid_core::{IgnoreNotFound as _, units::GIB};
 use capsid_error::{Error, Result};
-use capsid_model::release::{CAPSID, FormatChange, OtherRelease, RELEASE_FILE, Release};
+use capsid_model::{
+    Validate as _,
+    release::{CAPSID, FormatChange, OtherRelease, RELEASE_FILE, Release},
+};
 use capsid_protocol::ContentDigest;
 use rustix::fs::syncfs;
 use ruzstd::decoding::StreamingDecoder;
@@ -36,7 +39,7 @@ pub(crate) fn own() -> Result<PathBuf> {
         .filter(|root| root.join(RELEASE_FILE).is_file())
         .ok_or_else(|| {
             Error::invalid(format!(
-                "{} has no {RELEASE_FILE} beside it; run capsid install from an unpacked release",
+                "{} has no {RELEASE_FILE} beside it; run `capsid install` from an unpacked release",
                 program.display()
             ))
         })?;
@@ -236,7 +239,7 @@ pub(crate) fn inside(name: &Path) -> Result<Option<PathBuf>> {
 }
 
 fn installed(target: &Path, release: &Release) -> Result<bool> {
-    if !target.exists() {
+    if !target.try_exists()? {
         return Ok(false);
     }
 

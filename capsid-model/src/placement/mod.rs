@@ -8,37 +8,32 @@ use serde::{Deserialize, Serialize};
 
 use crate::{NodeId, ProjectId, RequestId, gpu, time::UnixMillis};
 
-pub use self::rules::{
-    MAX_AVOIDED, MAX_PREFERENCES, MAX_WEIGHT, Preference, Priority, Rules, Tolerations,
-};
+pub use self::rules::{Preference, Priority, Rules, Tolerations};
 
 // How many refusing workers a stored record keeps; the reason covers the rest.
-pub const MAX_LISTED_WORKERS: usize = 16;
+const MAX_LISTED_WORKERS: usize = 16;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Resource {
-    Instances,
-
-    Cpu,
-
-    Memory,
-
-    Disk,
-
-    Gpus,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Resource {
+        Instances = "instances",
+        Cpu = "cpu",
+        Memory = "memory",
+        Disk = "disk",
+        Gpus = "gpus",
+    }
 }
 
-impl fmt::Display for Resource {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
+impl Resource {
+    fn describe(self) -> &'static str {
+        match self {
             Self::Instances => "instance slots",
             Self::Cpu => "CPU",
             Self::Memory => "memory",
             Self::Disk => "disk",
             Self::Gpus => "GPUs",
-        })
+        }
     }
 }
 
@@ -47,7 +42,7 @@ impl fmt::Display for Resource {
 // instance waits for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Rejection {
     Capacity { resource: Resource },
 
@@ -91,7 +86,9 @@ pub enum Rejection {
 impl fmt::Display for Rejection {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Capacity { resource } => write!(formatter, "not enough unreserved {resource}"),
+            Self::Capacity { resource } => {
+                write!(formatter, "not enough unreserved {}", resource.describe())
+            }
             Self::Held => formatter.write_str("its room is kept for other work that goes first"),
             Self::MaxPerWorker => formatter.write_str("holds the most replicas a worker may"),
             Self::Avoided => formatter.write_str("runs a workload this one avoids"),
@@ -217,7 +214,8 @@ impl fmt::Display for Refusal {
             }
             Rejection::Capacity { resource } => write!(
                 formatter,
-                "placement blocked: compatible workers lack unreserved {resource}; waiting for capacity"
+                "placement blocked: compatible workers lack unreserved {}; waiting for capacity",
+                resource.describe()
             ),
             Rejection::Held => formatter.write_str(
                 "placement blocked: the room there is goes to other work first",
@@ -335,7 +333,6 @@ named_enum! {
     }
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(Kind);
 
 // Something that waits for room on a worker.
@@ -346,7 +343,7 @@ pub struct Pending {
     // 1 is next. Work of other projects counts, even if the caller can't see it.
     pub position: usize,
 
-    pub request: RequestId,
+    pub request_id: RequestId,
 
     pub project: ProjectId,
 

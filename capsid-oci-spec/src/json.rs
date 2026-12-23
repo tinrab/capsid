@@ -21,10 +21,3 @@ pub fn to_vec<T: Serialize + Validate>(value: &T) -> Result<Vec<u8>> {
     value.validate()?;
     serde_json::to_vec(value).map_err(Error::Encode)
 }
-
-#[cfg(feature = "distribution")]
-pub(crate) fn null_vec<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(
-    decoder: D,
-) -> Result<Vec<T>, D::Error> {
-    Ok(<Option<Vec<T>> as serde::Deserialize>::deserialize(decoder)?.unwrap_or_default())
-}

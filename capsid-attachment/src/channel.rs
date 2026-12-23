@@ -19,7 +19,9 @@ use crate::Broker;
 
 pub struct Channel {
     stream: DuplexStream,
+
     cancelled: Pin<Box<WaitForCancellationFutureOwned>>,
+
     _registration: Registration,
 }
 
@@ -86,6 +88,7 @@ impl Channel {
 // Removes the broker's entry when dropped, including when opening fails.
 pub(crate) struct Registration {
     pub(crate) broker: Arc<Broker>,
+
     pub(crate) id: TicketId,
 }
 

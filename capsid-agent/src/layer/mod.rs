@@ -10,7 +10,10 @@ use std::{
     path::Path,
 };
 
-use capsid_core::len_u64;
+use capsid_core::{
+    len_u64,
+    units::{KIB, bytes_usize},
+};
 use capsid_guest::{Error, Result};
 use rustix::{
     fs::{lgetxattr, llistxattr, major, minor},
@@ -34,7 +37,7 @@ const MAX_DEPTH: usize = 256;
 // Linux's largest attribute value and list of names. Attributes are read into
 // a buffer of this size at once: gVisor's sentry (20261026) panics with
 // directfs when asked for the size of one first.
-const MAX_ATTRIBUTE_BYTES: usize = 64 * 1024;
+const MAX_ATTRIBUTE_BYTES: usize = bytes_usize(64 * KIB);
 
 const WHITEOUT: &[u8] = b".wh.";
 
@@ -95,19 +98,28 @@ fn opaque(directory: &Path) -> Result<bool> {
 
 struct Layer<W> {
     out: W,
+
     limit: u64,
+
     written: u64,
+
     entries: usize,
+
     // The first path of each multiply linked file, by device and inode.
     links: HashMap<(u64, u64), Vec<u8>>,
 }
 
 struct Entry<'a> {
     kind: EntryType,
+
     path: &'a [u8],
+
     metadata: Option<&'a Metadata>,
+
     size: u64,
+
     link: Option<&'a [u8]>,
+
     attributes: Vec<(Vec<u8>, Vec<u8>)>,
 }
 

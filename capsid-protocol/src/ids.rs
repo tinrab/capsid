@@ -7,19 +7,8 @@ capsid_core::uuid_id!(
     DurableClassId,
     InstanceId,
     RequestId,
+    SecretId,
     StreamId,
-    WorkspaceAttachmentId,
-    WorkspaceGrantId,
-    WorkspaceId,
-);
-
-#[cfg(feature = "sql")]
-capsid_core::sql_text!(
-    AttemptId,
-    CheckpointId,
-    DurableClassId,
-    InstanceId,
-    RequestId,
     WorkspaceAttachmentId,
     WorkspaceGrantId,
     WorkspaceId,

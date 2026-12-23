@@ -1,7 +1,7 @@
 // A replica whose workload sets `handover_ms` hears that Capsid will stop it,
 // and the stop waits until its attempt answers or the time runs out.
 
-use capsid_database::{Result, StoreError, target::Target};
+use capsid_database::{Result, StoreError};
 use capsid_model::{
     AttemptId, DesiredState, InstanceId, ObservedState, Operation, OperationKind, RequestId,
     ledger::{Ledger, Writer},
@@ -14,21 +14,19 @@ use crate::{
     controller::{
         ControllerStore, failure,
         instances::{self, update_instance},
-        workloads::{cleanup_request, owner},
+        workloads::{cleanup_request, get_owner},
     },
     named,
-    scope::Scope,
 };
 
 // The instance whose attempt holds the claim of the ledger that `workload`'s
 // `[disruption]` names, as the ledger's sequencer last reported; it stops
 // after the other replicas.
-pub(crate) fn holder(tx: &Connection, workload: &Workload) -> Result<Option<InstanceId>> {
+pub(crate) fn holder(connection: &Connection, workload: &Workload) -> Result<Option<InstanceId>> {
     let Some(name) = &workload.disruption.ledger else {
         return Ok(None);
     };
-    let target = Target::Name(name.as_str().to_owned());
-    let ledger: Option<Ledger> = named::get_named(tx, Scope::Project(workload.project), &target)?;
+    let ledger: Option<Ledger> = named::get_in(connection, workload.project, name)?;
     Ok(match ledger.and_then(|ledger| ledger.reported?.holder) {
         Some(Writer::Attempt { instance, .. }) => Some(instance),
         _ => None,
@@ -64,19 +62,19 @@ fn reason(workload: &Workload, request: RequestId) -> Option<StopReason> {
 // workload. The first time it may not, the instance records the handover,
 // which its worker tells it of.
 fn gate(
-    tx: &Connection,
+    connection: &Connection,
     id: InstanceId,
     now: UnixMillis,
     reason: impl FnOnce(&Workload) -> Option<StopReason>,
 ) -> Result<bool> {
-    let mut instance = instances::find(tx, id)?;
+    let mut instance = instances::find(connection, id)?;
     if instance.desired != DesiredState::Running
         || !matches!(instance.observed, ObservedState::Running { .. })
     {
         return Ok(true);
     }
 
-    let Some(workload) = owner(tx, id)? else {
+    let Some(workload) = get_owner(connection, id)? else {
         return Ok(true);
     };
     let handover_ms = workload.disruption.handover_ms;
@@ -84,7 +82,7 @@ fn gate(
         return Ok(true);
     };
     // Nobody there can answer.
-    if handover_ms == 0 || failure::unavailable(tx, instance.worker)?.is_some() {
+    if handover_ms == 0 || failure::unavailable(connection, instance.worker)?.is_some() {
         return Ok(true);
     }
 
@@ -94,10 +92,10 @@ fn gate(
 
     instance.handover = Some(Handover {
         reason,
-        deadline: now.after(handover_ms),
+        deadline_at: now.after(handover_ms),
         answered: false,
     });
-    update_instance(tx, &instance)?;
+    update_instance(connection, &instance, now)?;
     Ok(false)
 }
 
@@ -116,7 +114,7 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        let operation = cleanup_request(&tx, instance, request, OperationKind::Stop)?;
+        let operation = cleanup_request(&tx, instance, request, OperationKind::Stop, now)?;
         tx.commit()?;
         Ok(Some(operation))
     }
@@ -136,7 +134,12 @@ impl ControllerStore {
     }
 
     // The answer of `attempt` to the stop it was told of: the stop goes on.
-    pub fn answer_handover(&mut self, id: InstanceId, attempt: AttemptId) -> Result<Handover> {
+    pub fn answer_handover(
+        &mut self,
+        id: InstanceId,
+        attempt: AttemptId,
+        now: UnixMillis,
+    ) -> Result<Handover> {
         let tx = self.connection.write()?;
         let mut instance = instances::find(&tx, id)?;
         if instance.attempt != attempt {
@@ -150,7 +153,7 @@ impl ControllerStore {
         };
         handover.answered = true;
         let answered = *handover;
-        update_instance(&tx, &instance)?;
+        update_instance(&tx, &instance, now)?;
         tx.commit()?;
         Ok(answered)
     }

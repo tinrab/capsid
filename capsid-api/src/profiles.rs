@@ -5,6 +5,7 @@ use axum::{
 };
 use capsid_error::Result;
 use capsid_model::{
+    Name,
     access::OwnerQuery,
     api::route,
     profile::{Profile, ProfileList, ProfileUpdate},
@@ -28,7 +29,7 @@ async fn list(state: ApiState, Query(query): Query<OwnerQuery>) -> Result<Json<P
 
 async fn inspect(
     state: ApiState,
-    Path(name): Path<String>,
+    Path(name): Path<Name>,
     Query(query): Query<OwnerQuery>,
 ) -> Result<Json<Profile>> {
     let caller = state.caller()?.clone();
@@ -43,7 +44,7 @@ async fn inspect(
 
 async fn put(
     state: ApiState,
-    Path(name): Path<String>,
+    Path(name): Path<Name>,
     Query(query): Query<OwnerQuery>,
     Json(update): Json<ProfileUpdate>,
 ) -> Result<Json<Profile>> {
@@ -60,7 +61,7 @@ async fn put(
 
 async fn remove(
     state: ApiState,
-    Path(name): Path<String>,
+    Path(name): Path<Name>,
     Query(query): Query<OwnerQuery>,
 ) -> Result<Json<Profile>> {
     let caller = state.caller()?.clone();

@@ -29,7 +29,7 @@ pub(crate) struct SshArgs {
 #[derive(Subcommand)]
 pub(crate) enum SshCommand {
     #[command(
-        about = "Makes an SSH key for the selected sign-in context and certifies it for the cluster's SSH gateway, then prints the ~/.ssh/config block to use it"
+        about = "Make an SSH key for the selected sign-in context and certify it for the cluster's SSH gateway, then print the ~/.ssh/config block to use it"
     )]
     Setup(sign_in::SetupArgs),
 }

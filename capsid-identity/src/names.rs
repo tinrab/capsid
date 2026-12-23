@@ -27,7 +27,7 @@ pub fn server_name(role: Role, node: NodeId) -> String {
     }
 }
 
-pub fn grant_uri(cluster: ClusterId, scope: &str, fields: &[&dyn Display]) -> String {
+pub(crate) fn grant_uri(cluster: ClusterId, scope: &str, fields: &[&dyn Display]) -> String {
     let mut uri = format!("{SPIFFE_PREFIX}{cluster}/{scope}");
     for field in fields {
         uri.push('/');
@@ -36,6 +36,6 @@ pub fn grant_uri(cluster: ClusterId, scope: &str, fields: &[&dyn Display]) -> St
     uri
 }
 
-pub fn member_uri(cluster: ClusterId, role: Role, node: NodeId) -> String {
+pub(crate) fn member_uri(cluster: ClusterId, role: Role, node: NodeId) -> String {
     grant_uri(cluster, role.as_str(), &[&node])
 }

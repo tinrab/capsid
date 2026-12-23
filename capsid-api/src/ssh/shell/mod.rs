@@ -203,11 +203,16 @@ async fn serve_sftp(
     signed_in: &SignedIn,
     handle: &Handle,
 ) {
-    match gateway
-        .authorize(&signed_in.presented, &signed_in.login)
-        .await
-    {
-        Ok(authorized) => {
+    let opened = async {
+        let authorized = gateway
+            .authorize(&signed_in.presented, &signed_in.login)
+            .await?;
+        let state = &authorized.state;
+        let permit = state.session(&state.session_permits, "SFTP session")?;
+        Ok::<_, Error>((authorized, permit))
+    };
+    match opened.await {
+        Ok((authorized, _permit)) => {
             server::run(channel.into_stream(), Sftp::new(authorized)).await;
         }
         Err(error) => {
@@ -234,7 +239,7 @@ async fn start(
     let Authorized { state, instance } = gateway
         .authorize(&signed_in.presented, &signed_in.login)
         .await?;
-    let permit = state.session(&state.sessions, "SSH session")?;
+    let permit = state.session(&state.session_permits, "SSH session")?;
     let selection = state
         .attachment_target(instance, None, Purpose::Command)
         .await?;
@@ -261,7 +266,6 @@ async fn start(
         .await?;
     match started {
         GuestResult::ExecSession { version } if version == VERSION => {}
-        GuestResult::Error { category, message } => return Err(Error::failure(category, message)),
         _ => return Err(Error::unsupported("unsupported streaming exec response")),
     }
 

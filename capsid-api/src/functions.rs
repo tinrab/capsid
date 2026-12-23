@@ -4,6 +4,7 @@ use axum::{
     Json,
     extract::{DefaultBodyLimit, Path},
     handler::Handler as _,
+    http::StatusCode,
     routing::{get, post},
 };
 use capsid_core::millis;
@@ -73,12 +74,7 @@ async fn rollback(
     Path(target): Path<String>,
     Json(request): Json<RollbackRequest>,
 ) -> Result<Json<Function>> {
-    state
-        .reply(control::Rollback {
-            target,
-            revision: request.revision,
-        })
-        .await
+    state.reply(control::Rollback { target, request }).await
 }
 
 async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Function>> {
@@ -99,7 +95,8 @@ async fn answers(
     Json(mut request): Json<AnswersRequest>,
 ) -> Result<Json<Vec<Answer>>> {
     let caller = state.caller()?.clone();
-    let (function, readable) = state.call(control::Find { target, caller }).await?;
+    let control::Found { function, readable } =
+        state.call(control::Find { caller, target }).await?;
     let deadline = Instant::now() + Duration::from_millis(request.wait_ms);
     loop {
         let mut changes = state.commits.calls(function);
@@ -125,7 +122,8 @@ async fn stream(
     Json(request): Json<StreamRequest>,
 ) -> Result<Json<StreamPage>> {
     let caller = state.caller()?.clone();
-    let (function, readable) = state.call(control::Find { target, caller }).await?;
+    let control::Found { function, readable } =
+        state.call(control::Find { caller, target }).await?;
     let deadline = Instant::now() + Duration::from_millis(request.wait_ms);
     loop {
         let mut changes = state.commits.calls(function);
@@ -164,7 +162,7 @@ async fn keep_part(
     Json(part): Json<Part>,
 ) -> Result<Json<KeptPart>> {
     let caller = state.caller()?.clone();
-    state.call(control::Find { target, caller }).await?;
+    state.call(control::Find { caller, target }).await?;
     state.reply(control::KeepPart { part }).await
 }
 
@@ -174,7 +172,8 @@ async fn result_part(
     Json(request): Json<PartRequest>,
 ) -> Result<Json<Part>> {
     let caller = state.caller()?.clone();
-    let (function, readable) = state.call(control::Find { target, caller }).await?;
+    let control::Found { function, readable } =
+        state.call(control::Find { caller, target }).await?;
     state
         .reply(control::ResultPart {
             function,
@@ -188,35 +187,39 @@ async fn cancel(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<CancelRequest>,
-) -> Result<Json<()>> {
+) -> Result<StatusCode> {
     let caller = state.caller()?.clone();
-    let (function, readable) = state.call(control::Find { target, caller }).await?;
+    let control::Found { function, readable } =
+        state.call(control::Find { caller, target }).await?;
     state
-        .reply(control::Cancel {
+        .call(control::Cancel {
             function,
             request,
             readable,
         })
-        .await
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn send(
     state: ApiState,
     Path(target): Path<String>,
     Json(request): Json<SendRequest>,
-) -> Result<Json<()>> {
+) -> Result<StatusCode> {
     let caller = state.caller()?.clone();
-    let (function, readable) = state.call(control::Find { target, caller }).await?;
+    let control::Found { function, readable } =
+        state.call(control::Find { caller, target }).await?;
     state
-        .reply(control::Send {
+        .call(control::Send {
             function,
             request,
             readable,
         })
-        .await
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
-async fn find_call(state: ApiState, Path(call): Path<CallId>) -> Result<Json<Call>> {
+async fn inspect_call(state: ApiState, Path(call): Path<CallId>) -> Result<Json<Call>> {
     state.reply(control::GetCall { call }).await
 }
 
@@ -253,5 +256,5 @@ pub(crate) fn routes() -> Routes {
             callable(),
             post(send.layer(DefaultBodyLimit::max(MAX_SUBMIT_BYTES))),
         )
-        .route(route::CALL, function_call(), get(find_call))
+        .route(route::CALL, function_call(), get(inspect_call))
 }

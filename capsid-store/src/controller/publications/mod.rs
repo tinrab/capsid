@@ -8,7 +8,7 @@ use rusqlite::params;
 
 use crate::controller::ControllerStore;
 
-const PUT_ROUTE: &str = "
+const PUT_PUBLICATION_ROUTE: &str = "
     INSERT INTO publication_routes (workload, record) VALUES (?1, ?2)
     ON CONFLICT(workload) DO UPDATE SET record = excluded.record";
 
@@ -49,7 +49,11 @@ impl ControllerStore {
             return Err(StoreError::invalid("invalid publisher route set"));
         }
 
-        records::execute(&tx, PUT_ROUTE, params![workload, records::encode(&route)?])?;
+        records::execute(
+            &tx,
+            PUT_PUBLICATION_ROUTE,
+            params![workload, records::encode(&route)?],
+        )?;
         tx.commit()?;
         Ok(route)
     }

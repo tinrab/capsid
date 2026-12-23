@@ -16,8 +16,11 @@ use crate::record::Snapshot;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     pub schema_version: u32,
+
     pub workload: WorkloadId,
+
     pub ports: Vec<PublishedPort>,
+
     pub tcp: Tcp,
 }
 
@@ -25,21 +28,16 @@ pub(crate) struct Config {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Admitting {
     pub schema_version: u32,
+
     pub admission: Admission,
 }
 
 capsid_host::versioned!(Config => versions::STATE_RECORD, Admitting => versions::STATE_RECORD);
 
-#[derive(Serialize)]
-struct Stop {
-    schema_version: u32,
-    workload: WorkloadId,
-}
-
 pub fn load_route(path: &Path) -> Result<Route> {
     let route: Route = capsid_host::read_json(path)?;
     if route.version != versions::STATE_RECORD {
-        return Err(Error::internal("unsupported publisher route version"));
+        return Err(Error::corrupt("unsupported publisher route version"));
     }
     // Shape and membership are checked before this route can acknowledge traffic.
     Ok(route)
@@ -57,8 +55,7 @@ pub(crate) fn read_snapshot(root: &StateRoot, id: WorkloadId) -> Result<Option<S
 }
 
 pub(crate) fn alive(snapshot: &Snapshot) -> Result<bool> {
-    Ok(snapshot.host_boot_id == capsid_host::boot_id()?
-        && capsid_host::process_is_live(&snapshot.process)?)
+    Ok(snapshot.process.is_live(&capsid_host::boot_id()?)?)
 }
 
 pub fn create_root(root: &StateRoot) -> Result<()> {
@@ -79,7 +76,9 @@ pub fn withdraw_all(root: &StateRoot) -> Result<()> {
 // stop request, and the status the publisher reports back.
 pub struct PublisherState<'a> {
     root: &'a StateRoot,
+
     id: WorkloadId,
+
     directory: PublisherDir,
 }
 
@@ -102,11 +101,11 @@ impl<'a> PublisherState<'a> {
             && alive(&snapshot)?
         {
             return Ok(Publication {
-                sampled_at: snapshot.metrics.map(|metrics| metrics.collected_at),
+                sampled_at: snapshot.collected_at,
                 generation: Some(snapshot.generation),
                 targets: snapshot.targets,
                 bound: snapshot.bound,
-                process: Some(snapshot.process),
+                process: Some(snapshot.process.process),
                 waiting: snapshot.waiting,
                 connections: snapshot.connections,
                 error: snapshot.error,
@@ -165,10 +164,9 @@ impl<'a> PublisherState<'a> {
             ports: ports.to_vec(),
             tcp: tcp.clone(),
         };
-        match capsid_host::read_json_optional::<Config>(&self.directory.config())? {
+        match capsid_host::read_record_optional::<Config>(&self.directory.config())? {
             Some(old)
-                if old.schema_version == versions::STATE_RECORD
-                    && old.workload == self.id
+                if old.workload == self.id
                     && old.tcp == config.tcp
                     && PublishedPort::same_bindings(&old.ports, &config.ports) =>
             {
@@ -196,7 +194,7 @@ impl<'a> PublisherState<'a> {
     // The service turns connections away until the controller has said more.
     pub fn admission(&self) -> Result<Admission> {
         Ok(
-            capsid_host::read_json_optional::<Admitting>(&self.directory.admission())?
+            capsid_host::read_record_optional::<Admitting>(&self.directory.admission())?
                 .map_or_else(Admission::default, |record| record.admission),
         )
     }
@@ -204,13 +202,8 @@ impl<'a> PublisherState<'a> {
     pub fn request_stop(&self) -> Result<()> {
         let path = self.directory.stop();
         if !path.try_exists()? {
-            capsid_host::atomic_json(
-                &path,
-                &Stop {
-                    schema_version: versions::STATE_RECORD,
-                    workload: self.id,
-                },
-            )?;
+            // Only that the file is there counts.
+            files::atomic_write(&path, |_| Ok(()))?;
         }
         Ok(())
     }

@@ -12,20 +12,15 @@ keywords = ["capsid", "job", "batch", "scheduler"]
 categories = ["virtualization"]
 include.workspace = true
 
-[features]
-fault-injection = ["capsid-fault/fault-injection"]
-
 [dependencies]
-capsid-authority.workspace = true
-capsid-core.workspace = true
 capsid-artifact.workspace = true
+capsid-authority.workspace = true
 capsid-cluster-registry.workspace = true
 capsid-controller.workspace = true
-capsid-database.workspace = true
+capsid-core.workspace = true
 capsid-error.workspace = true
 capsid-fault.workspace = true
 capsid-model.workspace = true
-capsid-network.workspace = true
 capsid-placement.workspace = true
 capsid-preparation.workspace = true
 capsid-protocol.workspace = true
@@ -39,7 +34,6 @@ capsid-egress.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }
 capsid-image-catalog.workspace = true
 capsid-store = { workspace = true, features = ["testing"] }
-capsid-worker = { workspace = true, features = ["testing"] }
 serde_json.workspace = true
 tempfile.workspace = true
 

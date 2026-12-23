@@ -20,8 +20,11 @@ const HOST: &str = "box.localhost";
 
 struct World {
     store: ControllerStore,
+
     keyring: Keyring,
+
     project: ProjectId,
+
     session: Session,
 }
 
@@ -64,7 +67,7 @@ impl World {
             object: Object::project(self.project),
             project: Some(self.project),
             object_name: None,
-            role: role.into(),
+            role: testing::valid_name(role),
             subject: self.alice(),
             subject_name: None,
             created_at: NOW,

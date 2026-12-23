@@ -1,9 +1,10 @@
 use std::{fmt, str::FromStr};
 
 use capsid_model::{
-    ApiKeyId, BackupId, BucketId, CallId, CheckpointId, DatasetId, DurableClassId, FunctionId,
-    InstanceId, JobGroupId, JobRunId, LedgerId, NetworkId, PoolId, ProjectId, RequestId,
-    RevisionId, RouteId, ScriptId, TokenId, VolumeId, WorkloadId, WorkspaceId,
+    ApiKeyId, AuthorityId, BackupId, BucketId, CallId, CheckpointId, DatasetId, DurableClassId,
+    FaultId, FunctionId, HookId, InstanceId, IssuerId, JobGroupId, JobRunId, KindId, KmsKeyId,
+    LedgerId, Name, NetworkId, OidcId, PoolId, ProjectId, RequestId, RevisionId, RouteId, ScriptId,
+    SharedAddressId, TokenId, VolumeId, WorkloadId, WorkspaceId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +50,8 @@ impl<Id: Clone> From<&Self> for Target<Id> {
     }
 }
 
-// A blanket `From<Id>` would overlap with `From<&str>`, so each target type is listed.
+// A blanket `From<Id>` would overlap with `From<&str>`, so each target type is
+// listed.
 macro_rules! target {
     ($($id:ty),+ $(,)?) => {$(
         impl From<$id> for Target<$id> {
@@ -70,6 +72,12 @@ macro_rules! target {
             }
         }
 
+        impl From<&Name> for Target<$id> {
+            fn from(target: &Name) -> Self {
+                Self::Name(target.to_string())
+            }
+        }
+
         impl From<&String> for Target<$id> {
             fn from(target: &String) -> Self {
                 Self::parse(target)
@@ -86,24 +94,32 @@ macro_rules! target {
 
 target!(
     ApiKeyId,
+    AuthorityId,
     BackupId,
+    BucketId,
     CallId,
     CheckpointId,
     DatasetId,
-    BucketId,
     DurableClassId,
+    FaultId,
     FunctionId,
+    HookId,
     InstanceId,
+    IssuerId,
     JobGroupId,
     JobRunId,
+    KindId,
+    KmsKeyId,
     LedgerId,
     NetworkId,
+    OidcId,
     PoolId,
     ProjectId,
     RequestId,
     RevisionId,
     RouteId,
     ScriptId,
+    SharedAddressId,
     TokenId,
     VolumeId,
     WorkloadId,

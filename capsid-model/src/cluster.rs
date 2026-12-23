@@ -14,11 +14,11 @@ use crate::{
     error::{Error, Result},
 };
 
-pub const MAX_LABELS: usize = 32;
+const MAX_LABELS: usize = 32;
 
-pub const MAX_LABEL_KEY_BYTES: usize = 63;
+const MAX_LABEL_KEY_BYTES: usize = 63;
 
-pub const MAX_LABEL_VALUE_BYTES: usize = 127;
+const MAX_LABEL_VALUE_BYTES: usize = 127;
 
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -30,7 +30,6 @@ named_enum! {
     }
 }
 
-#[cfg(feature = "sql")]
 capsid_core::sql_text!(Role);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,7 +85,7 @@ impl FromStr for Endpoint {
     fn from_str(value: &str) -> Result<Self> {
         value
             .parse::<SocketAddr>()
-            .map_err(|_| Error::invalid("invalid cluster endpoint"))?
+            .map_err(|error| Error::invalid("invalid cluster endpoint").with_source(error))?
             .try_into()
     }
 }
@@ -95,6 +94,11 @@ impl fmt::Display for Endpoint {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
     }
+}
+
+// How many of `replicas` have to agree for all of them to be bound.
+pub fn majority(replicas: usize) -> usize {
+    replicas / 2 + 1
 }
 
 // The label whose value says which workers are near each other.
@@ -135,7 +139,7 @@ impl Labels {
     }
 
     // The pairs both carry.
-    pub fn intersection(&self, other: &Self) -> Self {
+    pub(crate) fn intersection(&self, other: &Self) -> Self {
         Self(
             self.0
                 .iter()
@@ -180,9 +184,9 @@ impl TryFrom<BTreeMap<String, String>> for Labels {
                     || value.chars().any(char::is_control)
             });
         if invalid {
-            return Err(Error::invalid(
-                "labels require at most 32 nonempty KEY=VALUE pairs; keys use letters, digits, . _ - /",
-            ));
+            return Err(Error::invalid(format!(
+                "labels are at most {MAX_LABELS} KEY=VALUE pairs, with keys of up to {MAX_LABEL_KEY_BYTES} letters, digits, or any of `._-/`, and values of 1 to {MAX_LABEL_VALUE_BYTES} bytes"
+            )));
         }
         Ok(Self(labels))
     }

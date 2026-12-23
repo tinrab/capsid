@@ -1,11 +1,9 @@
 use std::{process::ExitCode, time::Duration};
 
-use capsid_client::Client;
-use capsid_core::millis;
+use capsid_client::{Client, Query};
 use capsid_error::Result;
 use capsid_model::{
     api::route,
-    time::UnixMillis,
     usage::{Export, Grouping, MILLI, Total},
 };
 use clap::{Args, Subcommand};
@@ -24,7 +22,11 @@ pub(crate) struct UsageArgs {
     )]
     since: Option<Duration>,
 
-    #[arg(long, default_value = "meter")]
+    #[arg(
+        long,
+        default_value = "meter",
+        help = "What to add amounts up by: meter, owner, function, gpu, tag, hour, or child"
+    )]
     by: Grouping,
 
     #[arg(
@@ -48,10 +50,10 @@ pub(crate) struct UsageArgs {
 #[derive(Subcommand)]
 enum UsageCommand {
     #[command(
-        about = "Closed hours of the project and those below it after a cursor, for a billing system; pass the reply's `next` as --after to read on"
+        about = "Print the closed hours of the project and those below it after a cursor, for a billing system; pass the reply's `next` as --after to read on"
     )]
     Export {
-        #[arg(long)]
+        #[arg(long, help = "The cursor to read on from")]
         after: Option<u64>,
     },
 }
@@ -63,28 +65,17 @@ fn amount(milli: u64) -> String {
 
 pub(crate) async fn run(args: UsageArgs, client: &Client, output: Output) -> Result<ExitCode> {
     if let Some(UsageCommand::Export { after }) = args.command {
-        let path = match after {
-            Some(after) => format!("{}?after={after}", route::USAGE_EXPORT),
-            None => route::USAGE_EXPORT.to_owned(),
-        };
-        let export: Export = client.get(&path).await?;
+        let query = Query::new(route::USAGE_EXPORT).with_some("after", after);
+        let export: Export = client.get(&query.into_path()).await?;
         output.describe(&export)?;
         return Ok(ExitCode::SUCCESS);
     }
 
-    let mut query = vec![format!("by={}", args.by)];
-    if let Some(since) = args.since {
-        // A span longer than the epoch reads from its start.
-        let from = UnixMillis::now().as_ms().saturating_sub(millis(since));
-        query.push(format!("from={from}"));
-    }
-
-    if let Some(tag) = &args.tag {
-        query.push(format!("tag={tag}"));
-    }
-
-    let path = format!("{}?{}", route::USAGE, query.join("&"));
-    let totals: Vec<Total> = client.get(&path).await?;
+    let query = Query::new(route::USAGE)
+        .with("by", args.by)
+        .with_some("from", args.since.map(parse::since))
+        .with_some("tag", args.tag);
+    let totals: Vec<Total> = client.get(&query.into_path()).await?;
     let mut table = Table::new(if args.cost {
         "METER\tGROUP\tAMOUNT\tCOST"
     } else {

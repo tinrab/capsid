@@ -23,7 +23,7 @@ use crate::{
         volumes::{resolve_mounts, validate_placed_mounts},
         workload_sources,
         workloads::{
-            Request, claims, find, insert, progress, revision, scale_in_transaction,
+            Request, claims, find, find_revision, insert_workload, progress, scale_in_transaction,
             scaling::{
                 desired, increment, reconcile_slots, start_rollout, validate_template_change,
             },
@@ -36,7 +36,7 @@ use crate::{
     scope::{Requester, Scope},
 };
 
-const INSERT_WORKLOAD_REVISION: &str = "
+const INSERT_REVISION: &str = "
     INSERT INTO workload_revisions (id, workload, number, record)
     SELECT ?1, ?2, COALESCE(MAX(number), 0) + 1, ?3 FROM workload_revisions WHERE workload = ?2";
 
@@ -78,7 +78,7 @@ pub(crate) fn insert_revision(
     };
     records::execute(
         connection,
-        INSERT_WORKLOAD_REVISION,
+        INSERT_REVISION,
         params![revision.id, revision.workload, records::encode(&revision)?],
     )?;
     workload_sources::insert(connection, revision.id)?;
@@ -162,21 +162,25 @@ fn replayed_rollback(
 }
 
 fn admit_deployment(
-    tx: &Connection,
+    connection: &Connection,
     home: Option<ProjectId>,
     project: ProjectId,
     spec: &Spec,
 ) -> Result<()> {
-    egress::validate_selection(tx, project, spec.template.launch.egress)?;
-    projects::terms(tx, project)?.check_workload(spec)?;
-    policy::check(tx, home, project, &spec.template)?;
-    bundles::check(tx, project, &spec.template.launch.bundles)?;
-    claims::check_names(tx, project, &spec.template, spec.replicas)?;
-    private_network::validate_attachment(tx, project, spec.template.launch.private_network.as_ref())
+    egress::validate_selection(connection, project, spec.template.launch.egress)?;
+    projects::terms(connection, project)?.check_workload(spec)?;
+    policy::check(connection, home, project, &spec.template)?;
+    bundles::check(connection, project, &spec.template.launch.bundles)?;
+    claims::check_names(connection, project, &spec.template, spec.replicas)?;
+    private_network::validate_attachment(
+        connection,
+        project,
+        spec.template.launch.private_network.as_ref(),
+    )
 }
 
-fn redeclare(tx: &Connection, mut workload: Workload, spec: &Spec) -> Result<Workload> {
-    if job_groups::membership(tx, workload.id)?.is_some() {
+fn redeclare(connection: &Connection, mut workload: Workload, spec: &Spec) -> Result<Workload> {
+    if job_groups::membership(connection, workload.id)?.is_some() {
         return Err(StoreError::conflict(
             "group members are immutable; replay their accepted submission or use workload retry",
         ));
@@ -190,9 +194,14 @@ fn redeclare(tx: &Connection, mut workload: Workload, spec: &Spec) -> Result<Wor
     let replicas = if workload.system {
         workload.desired_replicas
     } else {
-        autoscale::configured_count(tx, &workload, spec.autoscale.as_ref(), spec.replicas)?
+        autoscale::configured_count(
+            connection,
+            &workload,
+            spec.autoscale.as_ref(),
+            spec.replicas,
+        )?
     };
-    let current = revision(tx, workload.revision)?;
+    let current = find_revision(connection, workload.revision)?;
     if workload.desired_replicas != replicas
         && !workload.managed_publications()
         && !current.spec.launch.published_ports.is_empty()
@@ -203,10 +212,22 @@ fn redeclare(tx: &Connection, mut workload: Workload, spec: &Spec) -> Result<Wor
     }
 
     if current.spec != spec.template {
-        autoscale_queue::supersede(tx, workload.id, "template updated")?;
-        validate_template_change(tx, &workload, &current.spec, &spec.template, replicas)?;
+        autoscale_queue::supersede(connection, workload.id, "template updated")?;
+        validate_template_change(
+            connection,
+            &workload,
+            &current.spec,
+            &spec.template,
+            replicas,
+        )?;
         let next = RevisionId::new();
-        insert_revision(tx, workload.project, next, workload.id, &spec.template)?;
+        insert_revision(
+            connection,
+            workload.project,
+            next,
+            workload.id,
+            &spec.template,
+        )?;
         workload.revision = next;
         workload.template_generation = increment(workload.template_generation)?;
         workload.generation = increment(workload.generation)?;
@@ -225,15 +246,15 @@ fn redeclare(tx: &Connection, mut workload: Workload, spec: &Spec) -> Result<Wor
 }
 
 fn declare(
-    tx: &Connection,
+    connection: &Connection,
     by: &Requester,
     project: ProjectId,
     spec: &Spec,
     owner: Owner,
-    wall: UnixMillis,
+    now: UnixMillis,
 ) -> Result<Workload> {
     if owner == Owner::Project {
-        quota::admit_record(tx, by.home, project, Limit::Workloads)?;
+        quota::admit_record(connection, by.home, project, Limit::Workloads)?;
     }
 
     let mut workload = Workload {
@@ -262,10 +283,16 @@ fn declare(
         healthy: None,
         remove_volumes: false,
     };
-    progress::track(tx, &mut workload, wall)?;
-    insert(tx, &workload, wall)?;
-    insert_revision(tx, project, workload.revision, workload.id, &spec.template)?;
-    jobs::insert_initial(tx, &workload)?;
+    progress::track(connection, &mut workload, now)?;
+    insert_workload(connection, &workload, now)?;
+    insert_revision(
+        connection,
+        project,
+        workload.revision,
+        workload.id,
+        &spec.template,
+    )?;
+    jobs::insert_initial(connection, &workload, now)?;
     Ok(workload)
 }
 
@@ -282,40 +309,38 @@ pub(crate) enum Owner {
 }
 
 pub(crate) fn deploy(
-    tx: &Connection,
+    connection: &Connection,
     by: &Requester,
     project: ProjectId,
     id: RequestId,
     spec: Valid<Spec>,
     owner: Owner,
-    wall: UnixMillis,
+    now: UnixMillis,
 ) -> Result<Workload> {
     let spec = spec.into_inner();
-    if let Some(workload) = replayed_deployment(tx, project, id, &spec)? {
+    if let Some(workload) = replayed_deployment(connection, project, id, &spec)? {
         return Ok(workload);
     }
 
-    admit_deployment(tx, by.home, project, &spec)?;
+    admit_deployment(connection, by.home, project, &spec)?;
     // The receipt keeps what was asked for, and the revision what it found.
     let asked = spec.clone();
     let mut spec = spec;
-    datasets::pin(tx, project, &mut spec.template.launch.datasets)?;
-    let mut workload =
-        match named::find_named::<Workload>(tx, Scope::Project(project), &spec.template.name) {
-            Ok(old) => redeclare(tx, old, &spec)?,
-            Err(error) if error.is_not_found() => declare(tx, by, project, &spec, owner, wall)?,
-            Err(error) => return Err(error),
-        };
+    datasets::pin(connection, project, &mut spec.template.launch.datasets)?;
+    let mut workload = match named::get_in::<Workload>(connection, project, &spec.template.name)? {
+        Some(old) => redeclare(connection, old, &spec)?,
+        None => declare(connection, by, project, &spec, owner, now)?,
+    };
 
-    if autoscale::configure(tx, &workload, spec.autoscale.as_ref())? {
+    if autoscale::configure(connection, &workload, spec.autoscale.as_ref())? {
         workload.generation = increment(workload.generation)?;
     }
 
-    reconcile_slots(tx, &mut workload)?;
-    start_rollout(tx, &mut workload, wall)?;
-    update_workload(tx, &workload, wall)?;
+    reconcile_slots(connection, &mut workload, now)?;
+    start_rollout(connection, &mut workload, now)?;
+    update_workload(connection, &workload, now)?;
     receipts::insert(
-        tx,
+        connection,
         Scope::Project(project),
         RequestKind::Workload,
         id,
@@ -325,20 +350,9 @@ pub(crate) fn deploy(
             selection: desired(&workload),
             job: workload.job,
         },
+        now,
     )?;
     Ok(workload)
-}
-
-pub(crate) fn existing(
-    connection: &Connection,
-    project: ProjectId,
-    name: &str,
-) -> Result<Option<Workload>> {
-    match named::find_named::<Workload>(connection, Scope::Project(project), name) {
-        Ok(workload) => Ok(Some(workload)),
-        Err(error) if error.is_not_found() => Ok(None),
-        Err(error) => Err(error),
-    }
 }
 
 fn check_expectation(expect: Expectation, current: Option<&Workload>) -> Result<()> {
@@ -374,7 +388,11 @@ pub(crate) fn admit_replicas(
     )
 }
 
-fn rollback_template(tx: &Connection, workload: &Workload, prior: &Revision) -> Result<Template> {
+fn rollback_template(
+    connection: &Connection,
+    workload: &Workload,
+    prior: &Revision,
+) -> Result<Template> {
     // A revision of another workload, perhaps another project's, reads as
     // missing.
     if prior.workload != workload.id {
@@ -385,7 +403,7 @@ fn rollback_template(tx: &Connection, workload: &Workload, prior: &Revision) -> 
     }
 
     if !matches!(
-        workload_sources::find(tx, prior.id)?.state,
+        workload_sources::find(connection, prior.id)?.state,
         AcquisitionState::Ready { .. }
     ) {
         return Err(StoreError::conflict(
@@ -396,7 +414,9 @@ fn rollback_template(tx: &Connection, workload: &Workload, prior: &Revision) -> 
     let mut template = prior.spec.clone();
     let mut has_mounts = !prior.mounts.is_empty();
     for replica in &workload.replicas {
-        has_mounts |= !revision(tx, replica.revision)?.mounts.is_empty();
+        has_mounts |= !find_revision(connection, replica.revision)?
+            .mounts
+            .is_empty();
     }
 
     if has_mounts {
@@ -409,15 +429,16 @@ fn rollback_template(tx: &Connection, workload: &Workload, prior: &Revision) -> 
 // Moves a workload back to an earlier revision of its own; the caller starts
 // the rollout.
 pub(crate) fn roll_back(
-    tx: &Connection,
+    connection: &Connection,
     workload: &mut Workload,
     selected: RevisionId,
+    now: UnixMillis,
 ) -> Result<()> {
-    let prior = revision(tx, selected)?;
-    let template = rollback_template(tx, workload, &prior)?;
-    let current = revision(tx, workload.revision)?;
+    let prior = find_revision(connection, selected)?;
+    let template = rollback_template(connection, workload, &prior)?;
+    let current = find_revision(connection, workload.revision)?;
     validate_template_change(
-        tx,
+        connection,
         workload,
         &current.spec,
         &template,
@@ -431,15 +452,12 @@ pub(crate) fn roll_back(
     for replica in &mut workload.replicas {
         if replica.revision == selected
             && matches!(replica.state, State::Bound { .. })
-            && replica
-                .rollout
-                .as_ref()
-                .is_none_or(|rollout| rollout.phase.terminal())
+            && replica.active_rollout().is_none()
         {
             replica.generation = workload.template_generation;
         }
     }
-    reconcile_slots(tx, workload)
+    reconcile_slots(connection, workload, now)
 }
 
 impl ControllerStore {
@@ -452,9 +470,9 @@ impl ControllerStore {
         &mut self,
         id: RequestId,
         spec: Valid<Spec>,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Workload> {
-        self.deploy_workload_expecting(id, spec, None, wall)
+        self.deploy_workload_expecting(id, spec, None, now)
     }
 
     pub fn deploy_workload_expecting(
@@ -462,14 +480,14 @@ impl ControllerStore {
         id: RequestId,
         spec: Valid<Spec>,
         expect: Option<Expectation>,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Workload> {
         let project = self.project();
         let by = self.requester();
         let tx = self.connection.write()?;
         if replayed_deployment(&tx, project, id, &spec)?.is_none() {
-            refuse_name(&spec.template.name)?;
-            let before = existing(&tx, project, &spec.template.name)?;
+            refuse_name(spec.template.name.as_str())?;
+            let before = named::get_in::<Workload>(&tx, project, &spec.template.name)?;
             if let Some(expect) = expect {
                 check_expectation(expect, before.as_ref())?;
             }
@@ -477,7 +495,7 @@ impl ControllerStore {
             admit_replicas(&tx, self.home, project, &spec, before.as_ref())?;
         }
 
-        let workload = deploy(&tx, &by, project, id, spec, Owner::Project, wall)?;
+        let workload = deploy(&tx, &by, project, id, spec, Owner::Project, now)?;
         tx.commit()?;
         Ok(workload)
     }
@@ -497,7 +515,7 @@ impl ControllerStore {
         target: impl Into<Target<WorkloadId>>,
         id: RequestId,
         replicas: u16,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Workload> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -510,7 +528,7 @@ impl ControllerStore {
         projects::terms(&tx, workload.project)?
             .check(Ceiling::WorkloadReplicas, u64::from(replicas))?;
         let added = replicas.saturating_sub(workload.desired_replicas);
-        let template = revision(&tx, workload.revision)?;
+        let template = find_revision(&tx, workload.revision)?;
         quota::admit(
             &tx,
             self.home,
@@ -518,7 +536,7 @@ impl ControllerStore {
             &quota::replicas(&template.spec.launch, added),
         )?;
         claims::check_names(&tx, workload.project, &template.spec, replicas)?;
-        scale_in_transaction(&tx, &mut workload, replicas, &BTreeMap::new(), wall)?;
+        scale_in_transaction(&tx, &mut workload, replicas, &BTreeMap::new(), now)?;
         autoscale::pause(&tx, workload.id, "manual scale")?;
         receipts::insert(
             &tx,
@@ -531,6 +549,7 @@ impl ControllerStore {
                 replicas,
                 selection: desired(&workload),
             },
+            now,
         )?;
         tx.commit()?;
         Ok(workload)
@@ -541,7 +560,7 @@ impl ControllerStore {
         target: impl Into<Target<WorkloadId>>,
         id: RequestId,
         selected: RevisionId,
-        wall: UnixMillis,
+        now: UnixMillis,
     ) -> Result<Workload> {
         let target = target.into();
         let tx = self.connection.write()?;
@@ -551,10 +570,10 @@ impl ControllerStore {
 
         let mut workload = named::find_named::<Workload>(&tx, self.scope, &target)?;
         refuse_managed(&workload)?;
-        roll_back(&tx, &mut workload, selected)?;
+        roll_back(&tx, &mut workload, selected, now)?;
         autoscale::pause(&tx, workload.id, "manual rollback")?;
-        start_rollout(&tx, &mut workload, wall)?;
-        update_workload(&tx, &workload, wall)?;
+        start_rollout(&tx, &mut workload, now)?;
+        update_workload(&tx, &workload, now)?;
         receipts::insert(
             &tx,
             self.scope,
@@ -566,6 +585,7 @@ impl ControllerStore {
                 revision: selected,
                 selection: desired(&workload),
             },
+            now,
         )?;
         tx.commit()?;
         Ok(workload)

@@ -35,13 +35,16 @@ type Stamp = Vec<(PathBuf, SystemTime)>;
 // CA. The directory's win.
 pub(crate) struct Certificates {
     directory: Option<PathBuf>,
+
     loaded: RwLock<Loaded>,
+
     managed: RwLock<HashMap<String, Arc<CertifiedKey>>>,
 }
 
 #[derive(Default)]
 struct Loaded {
     stamp: Stamp,
+
     // `*.` and the rest of the name for a wildcard.
     by_name: HashMap<String, Arc<CertifiedKey>>,
 }
@@ -117,12 +120,7 @@ impl Certificates {
     }
 
     pub(crate) fn server(self: &Arc<Self>) -> Result<ServerConfig> {
-        let provider = Arc::new(aws_lc_rs::default_provider());
-        let mut config = ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|error| {
-                Error::internal("TLS protocol versions are unavailable").with_source(error)
-            })?
+        let mut config = capsid_identity::server_builder()?
             .with_no_client_auth()
             .with_cert_resolver(Arc::<Self>::clone(self));
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];

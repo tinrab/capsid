@@ -19,7 +19,7 @@ use std::{
     process::Child,
     sync::{Arc, OnceLock},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use capsid_attempt::{
@@ -27,14 +27,20 @@ use capsid_attempt::{
     network::NetworkOptions,
 };
 use capsid_checkpoint::{self as checkpoint, keys::ensure_host_key, ledger};
-use capsid_core::{files, len_u64, procfs, units::GIB};
+use capsid_core::{
+    diagnostic::{Repeated, RepeatedBy},
+    files, len_u64, procfs,
+    throttle::Every,
+    units::{GIB, KIB, MIB},
+};
 use capsid_egress_authority::Source;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{StateRoot, StorageOptions};
+use capsid_host::{DiskSpace, StateRoot, StorageOptions};
 use capsid_model::{
-    AttemptId, InstanceId, InstanceSpec, Runtime, RuntimeMode, checkpoint::Compatibility,
-    time::BootId,
+    AttemptId, InstanceId, InstanceSpec, Runtime, RuntimeMode,
+    checkpoint::Compatibility,
+    time::{BootId, UnixMillis},
 };
 use capsid_network::{self as network, Budget, protection};
 use capsid_placement::{
@@ -43,9 +49,12 @@ use capsid_placement::{
 };
 use capsid_runtime::{Drivers, gpu::Options};
 use capsid_worker_journal::WorkerJournal;
-use rustix::{fs::statvfs, process};
+use rustix::process;
 
-use crate::{admission::Admission, gpu::Monitor, sleeping_ports::SleepingPorts};
+use crate::{
+    admission::Admission, gpu::Monitor, reconcile::resume_image_removals,
+    sleeping_ports::SleepingPorts,
+};
 pub use crate::{
     admission::reserved_memory_mib,
     budget::{HostBudget, Share, UploadAllocation},
@@ -53,6 +62,23 @@ pub use crate::{
     launch::validate_image,
     retention::admit_metadata,
     sleeping_ports::Sleepers,
+};
+
+const TIB: u64 = KIB * GIB;
+
+const COLLECTION_INTERVAL: Duration = Duration::from_mins(1);
+
+// What a worker that only pretends to run its sandboxes has room for.
+const SIMULATED_CAPACITY: Capacity = Capacity {
+    logical_cpus: 256,
+    vcpus: 1024,
+    memory_total_mib: TIB / MIB,
+    memory_available_mib: TIB / MIB,
+    storage_total_bytes: 16 * TIB,
+    storage_available_bytes: 16 * TIB,
+    checkpoint_total_bytes: 4 * TIB,
+    checkpoint_free_bytes: 4 * TIB,
+    gpus: Vec::new(),
 };
 
 // Where a node keeps its state and how it runs instances.
@@ -124,43 +150,59 @@ impl WorkerConfig {
 
 pub struct Worker {
     workspace_gateway: Option<InstanceFeed>,
+
     guest_gateway: Option<InstanceFeed>,
+
     private_socket: Option<PathBuf>,
+
     egress: Option<Source>,
+
     budget: HostBudget,
+
     keys: Arc<dyn Keys>,
+
     pub root: StateRoot,
+
     pub mode: RuntimeMode,
+
     pub drivers: Drivers,
+
     journal: WorkerJournal,
+
     boot: BootId,
+
     children: Vec<Child>,
-    bootstrap_retries: HashMap<AttemptId, Instant>,
-    containers_collected: Option<Instant>,
-    images_collected: Option<Instant>,
+
+    supervisor_launches: HashMap<AttemptId, Instant>,
+
+    containers_due: Every,
+
+    images_due: Every,
+
+    container_failures: Repeated,
+
+    image_failures: Repeated,
+
+    instance_failures: RepeatedBy<InstanceId>,
+
+    history_failures: RepeatedBy<AttemptId>,
+
     history_cursor: Option<InstanceId>,
+
     admission: Admission,
+
     network: NetworkOptions,
+
     // Hashing the Firecracker binary on every node report would cost a read of
     // it per poll.
     compatibility: OnceLock<Option<Compatibility>>,
+
     cpu_overcommit: NonZeroU8,
+
     gpus: Monitor,
+
     sleeping_ports: SleepingPorts,
 }
-
-// What a worker that only pretends to run its sandboxes has room for.
-const SIMULATED_CAPACITY: Capacity = Capacity {
-    logical_cpus: 256,
-    vcpus: 1024,
-    memory_total_mib: 1024 * 1024,
-    memory_available_mib: 1024 * 1024,
-    storage_total_bytes: 16 * 1024 * GIB,
-    storage_available_bytes: 16 * 1024 * GIB,
-    checkpoint_total_bytes: 4 * 1024 * GIB,
-    checkpoint_free_bytes: 4 * 1024 * GIB,
-    gpus: Vec::new(),
-};
 
 impl Worker {
     pub fn keys(&self) -> &dyn Keys {
@@ -183,22 +225,32 @@ impl Worker {
 
         let mut ready = true;
         for mount in &spec.mounts {
-            let sealed = Sealed::Volume(mount.volume);
-            if keys::is_handed_over(&self.root, attempt, sealed)? {
-                continue;
-            }
-
             let request = KeyRequest {
                 instance,
                 attempt: asking,
-                sealed,
+                sealed: Sealed::Volume(mount.volume),
             };
-            match self.keys.lookup(request) {
-                Lookup::Ready(key) => keys::hand_over(&self.root, attempt, sealed, &key)?,
-                Lookup::Waiting | Lookup::Refused(_) => ready = false,
-            }
+            ready &= self.hand_over_key(request, attempt)?;
         }
         Ok(ready)
+    }
+
+    // Returns whether the supervisor of `attempt` has the key. A lookup hands a
+    // key out once, so an attempt that waits for something else keeps the key it
+    // was handed.
+    pub(crate) fn hand_over_key(&self, request: KeyRequest, attempt: AttemptId) -> Result<bool> {
+        let sealed = request.sealed;
+        if keys::is_handed_over(&self.root, attempt, sealed)? {
+            return Ok(true);
+        }
+
+        match self.keys.lookup(request) {
+            Lookup::Ready(key) => {
+                keys::hand_over(&self.root, attempt, sealed, &key)?;
+                Ok(true)
+            }
+            Lookup::Waiting | Lookup::Refused(_) => Ok(false),
+        }
     }
 
     pub fn sleepers(&self) -> &Sleepers {
@@ -257,15 +309,15 @@ impl Worker {
         }
 
         let memory = procfs::meminfo()?;
-        let filesystem = statvfs(&*self.root)?;
+        let disk = DiskSpace::of(&self.root)?;
         let checkpoints = ledger::room(&self.root)?;
         Ok(Capacity {
             logical_cpus: thread::available_parallelism()?.get(),
             vcpus: self.vcpus()?,
             memory_total_mib: memory.total_mib,
             memory_available_mib: memory.available_mib,
-            storage_total_bytes: filesystem.f_blocks.saturating_mul(filesystem.f_frsize),
-            storage_available_bytes: filesystem.f_bavail.saturating_mul(filesystem.f_frsize),
+            storage_total_bytes: disk.total_bytes,
+            storage_available_bytes: disk.available_bytes,
             checkpoint_total_bytes: checkpoints.total,
             checkpoint_free_bytes: checkpoints.free,
             gpus: self.gpus()?,
@@ -291,14 +343,14 @@ impl Worker {
             }),
             execution_error: None,
             id: self.journal.node_id()?,
-            boot_id: self.boot.clone(),
+            boot_id: self.boot,
             architecture: ARCH.to_owned(),
             operating_system: OS.to_owned(),
             runtimes: self.drivers.runtimes(),
             guest_assets: self.drivers.guest_assets.clone(),
             mode: self.mode,
             capacity: self.capacity()?,
-            settled_at: self.journal.settled_at()?,
+            settled_at: self.journal.settled_at(UnixMillis::now())?,
         })
     }
 
@@ -354,6 +406,10 @@ impl Worker {
             Some(network.dns_upstream),
         )?;
         let gpus = Monitor::start(&root, &drivers, gpus);
+        if drivers.gvisor.is_some() {
+            resume_image_removals(&root)?;
+        }
+
         let worker = Self {
             private_socket,
             egress,
@@ -367,9 +423,13 @@ impl Worker {
             journal,
             boot: capsid_host::boot_id()?,
             children: Vec::new(),
-            bootstrap_retries: HashMap::new(),
-            containers_collected: None,
-            images_collected: None,
+            supervisor_launches: HashMap::new(),
+            containers_due: Every::new(COLLECTION_INTERVAL),
+            images_due: Every::new(COLLECTION_INTERVAL),
+            container_failures: Repeated::default(),
+            image_failures: Repeated::default(),
+            instance_failures: RepeatedBy::default(),
+            history_failures: RepeatedBy::default(),
             history_cursor: None,
             admission: Admission::default(),
             network,

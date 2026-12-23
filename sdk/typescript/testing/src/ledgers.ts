@@ -1,6 +1,6 @@
 // Ledgers kept in memory, for testing code that uses them without Capsid.
 // `FakeLedgers` answers the guest API's ledger routes as Capsid does, for
-// several sandboxes at once, each through its own transport.
+// several sandboxes at once, each through its own `Guest`.
 //
 // With a `seed`, it also does what only a moving ledger does, at random but
 // the same way for the same seed: it answers a write 503 before taking it,
@@ -9,11 +9,20 @@
 // `stop(sandbox)` tells a sandbox `stopping`, as a handover does.
 
 import { createHash, randomUUID } from 'node:crypto';
-import type { IncomingHttpHeaders } from 'node:http';
 
-import { Transport } from '@capsidjs/sdk';
-import type { Request } from '@capsidjs/sdk';
-import { ENTRIES, SNAPSHOT_OBJECTS, decodeFrames, encodeFrames } from '@capsidjs/sdk/guest';
+import { Guest } from '@capsidjs/sdk/guest';
+import {
+  LEDGER_ENTRIES_TYPE,
+  REQUEST_HEADER,
+  SNAPSHOT_DIGEST_HEADER,
+  SNAPSHOT_INDEX_HEADER,
+  SNAPSHOT_OBJECTS_TYPE,
+  type Reply,
+  type Request,
+  Transport,
+  decodeFrames,
+  encodeFrames,
+} from '@capsidjs/sdk/protocol';
 
 type Json = Record<string, unknown>;
 
@@ -31,8 +40,8 @@ interface Header {
   epoch: number;
   kind: 'data' | 'claim' | 'release';
   writer: Json;
-  request: string;
-  committed_ms: number;
+  request_id: string;
+  committed_at: number;
   size_bytes: number;
 }
 
@@ -50,8 +59,6 @@ interface Log {
   holder: string | undefined;
   receipts: Map<string, { content: string; answer: Answer }>;
 }
-
-const REQUEST_HEADER = 'x-capsid-request-id';
 
 // The writer of the claims and releases that take a claim away.
 const OPERATOR = { kind: 'operator' };
@@ -111,10 +118,9 @@ export class FakeLedgers {
     this.chance = options.chance ?? 0.05;
   }
 
-  // A guest API transport for `sandbox`, whose instance and attempt are both
-  // `sandbox`.
-  transport(sandbox: string): Transport {
-    return new FakeTransport(this, sandbox);
+  // The guest API of `sandbox`, whose instance and attempt are both `sandbox`.
+  guest(sandbox: string): Guest {
+    return new Guest(new FakeTransport(this, sandbox));
   }
 
   // The first index the ledger keeps and the next one it gives.
@@ -123,10 +129,12 @@ export class FakeLedgers {
     return { first: log.first, next: this.next(log) };
   }
 
-  // Tells `sandbox` it is stopping, as a workload with `handover_ms` does.
-  stop(sandbox: string, reason = 'retire', deadlineMs = 60_000): void {
+  // Tells `sandbox` it is stopping in `deadline` seconds, as a workload with
+  // `handover_ms` does.
+  stop(sandbox: string, options: { reason?: string; deadline?: number } = {}): void {
+    const { reason = 'retire', deadline = 60 } = options;
     this.stops.set(sandbox, { reason, answered: false });
-    this.event(sandbox, 'stopping', { reason, deadline_ms: deadlineMs });
+    this.event(sandbox, 'stopping', { reason, deadline_at: deadline * 1000 });
   }
 
   // Whether `sandbox` answered its stop.
@@ -203,8 +211,8 @@ export class FakeLedgers {
         epoch: log.epoch,
         kind,
         writer: by,
-        request,
-        committed_ms: Date.now(),
+        request_id: request,
+        committed_at: Date.now(),
         size_bytes: data.byteLength,
       },
       data,
@@ -404,7 +412,9 @@ export class FakeLedgers {
     headers: Record<string, string>,
     body: Buffer,
   ): Answer {
-    const batch = (headers['content-type'] ?? '').startsWith(ENTRIES) ? decodeFrames(body) : [body];
+    const batch = (headers['content-type'] ?? '').startsWith(LEDGER_ENTRIES_TYPE)
+      ? decodeFrames(body)
+      : [body];
     const content = `append ${createHash('sha256').update(body).digest('hex')}`;
     return this.once(log, sandbox, request, content, () => {
       const refused = this.fenced(log, sandbox, query);
@@ -459,7 +469,7 @@ export class FakeLedgers {
       if (!(latest < index && index < this.next(log))) {
         return failure(400, 'invalid_input', 'the snapshot index is out of range');
       }
-      const objects = (headers['content-type'] ?? '').startsWith(SNAPSHOT_OBJECTS);
+      const objects = (headers['content-type'] ?? '').startsWith(SNAPSHOT_OBJECTS_TYPE);
       const ref = {
         index,
         size_bytes: body.byteLength,
@@ -481,10 +491,10 @@ export class FakeLedgers {
           undefined,
           {
             data: stored.data,
-            contentType: stored.objects ? SNAPSHOT_OBJECTS : 'application/octet-stream',
+            contentType: stored.objects ? SNAPSHOT_OBJECTS_TYPE : 'application/octet-stream',
             headers: {
-              'x-capsid-snapshot-index': String(stored.ref.index),
-              'x-capsid-snapshot-digest': stored.ref.digest,
+              [SNAPSHOT_INDEX_HEADER]: String(stored.ref.index),
+              [SNAPSHOT_DIGEST_HEADER]: stored.ref.digest,
             },
           },
         ];
@@ -518,7 +528,11 @@ export class FakeLedgers {
           ...(snapshot === undefined ? {} : { snapshot }),
         };
         const frames = [Buffer.from(JSON.stringify(head)), ...entries.map((entry) => entry.data)];
-        return [200, undefined, { data: encodeFrames(frames), contentType: ENTRIES, headers: {} }];
+        return [
+          200,
+          undefined,
+          { data: encodeFrames(frames), contentType: LEDGER_ENTRIES_TYPE, headers: {} },
+        ];
       }
       await this.changed(remaining);
     }
@@ -537,11 +551,7 @@ class FakeTransport extends Transport {
     this.sandbox = sandbox;
   }
 
-  override async send(
-    method: string,
-    route: string,
-    request: Request = {},
-  ): Promise<{ status: number; headers: IncomingHttpHeaders; body: Buffer }> {
+  override async send(method: string, route: string, request: Request = {}): Promise<Reply> {
     const query = new URLSearchParams();
     for (const [name, value] of Object.entries(request.query ?? {})) {
       if (value !== undefined) {

@@ -1,28 +1,22 @@
-use std::{
-    io::{self, IsTerminal, Read, Write},
-    path::{Path, PathBuf},
-    process::ExitCode,
-};
+use std::{path::PathBuf, process::ExitCode};
 
 use capsid_client::Client;
 use capsid_core::len_u64;
-use capsid_error::{Error, Result};
+use capsid_error::Result;
 use capsid_host::secret::{MAX_SHARE_TEXT, SealingKey};
 use capsid_model::{
     api::route,
     keyring::{Added, SealKind, SealRequest, Status, UnsealRequest},
 };
 use clap::{Args, Subcommand};
-use serde::Serialize;
-use zeroize::Zeroizing;
 
-use crate::{cli::Scope, output::Output, session};
+use crate::{cli::Scope, output::Output, piped, session};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    #[command(about = "Writes a new seal file on this machine, for `capsid daemon --seal-file`")]
+    #[command(about = "Write a new seal file on this machine, for `capsid daemon --seal-file`")]
     Keygen {
-        #[arg(long = "output")]
+        #[arg(long = "output", help = "The file to write")]
         file: PathBuf,
     },
 
@@ -32,46 +26,49 @@ pub(crate) enum Command {
 
 #[derive(Subcommand)]
 pub(crate) enum DaemonCommand {
+    #[command(about = "Show the keyring's term and seals")]
     Inspect,
 
     #[command(
-        about = "Creates the keyring with a Shamir seal, for a cluster whose controllers have no seal file"
+        about = "Create the keyring with a Shamir seal, for a cluster whose controllers have no seal file"
     )]
     Init(Split),
 
     #[command(
-        about = "Reads one Shamir share from stdin; the controller unseals once a threshold of shares arrived"
+        about = "Read one Shamir share from stdin; the controller unseals once a threshold of shares arrived"
     )]
     Unseal,
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "What opens the root key: a controller's seal file or Shamir shares"
+    )]
     Seal(SealCommand),
 
     #[command(
-        about = "Starts a new keyring term; the leader reseals every project key under it in the background"
+        about = "Start a new keyring term; the leader reseals every project key under it in the background"
     )]
     Rotate,
 }
 
 #[derive(Subcommand)]
 pub(crate) enum SealCommand {
-    #[command(about = "Seals the keyring with the seal file of the controller that answers")]
+    #[command(about = "Seal the keyring with the seal file of the controller that answers")]
     File,
 
-    #[command(about = "Splits the root key into new shares, replacing an earlier Shamir seal")]
+    #[command(about = "Split the root key into new shares, replacing an earlier Shamir seal")]
     Shamir(Split),
 
-    Rm {
-        kind: SealKind,
-    },
+    #[command(about = "Remove a kind of seal")]
+    Rm { kind: SealKind },
 }
 
 #[derive(Args)]
 pub(crate) struct Split {
-    #[arg(long)]
+    #[arg(long, help = "How many shares to make")]
     shares: u8,
 
-    #[arg(long)]
+    #[arg(long, help = "How many shares open the root key together")]
     threshold: u8,
 }
 
@@ -82,11 +79,6 @@ impl Split {
             threshold: self.threshold,
         }
     }
-}
-
-#[derive(Serialize)]
-struct KeyCreated<'a> {
-    path: &'a Path,
 }
 
 impl Command {
@@ -104,19 +96,15 @@ pub(crate) async fn run(
     output: Output,
 ) -> Result<ExitCode> {
     match command {
-        Command::Keygen { file } => keygen(&file, output),
+        Command::Keygen { file } => {
+            SealingKey::generate(&file)?;
+            output.written("seal file", &file)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Daemon(command) => {
             session::run(target, async |client| remote(client, command, output).await).await
         }
     }
-}
-
-fn keygen(path: &Path, output: Output) -> Result<ExitCode> {
-    SealingKey::generate(path)?;
-    output.show(&KeyCreated { path }, |out| {
-        writeln!(out, "seal file created on this machine: {}", path.display())
-    })?;
-    Ok(ExitCode::SUCCESS)
 }
 
 async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Result<ExitCode> {
@@ -130,7 +118,7 @@ async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Resu
             output.describe(&added)?;
         }
         DaemonCommand::Unseal => {
-            let share = read_share()?;
+            let share = piped::secret("the share", len_u64(MAX_SHARE_TEXT))?;
             let status: Status = client
                 .post(
                     route::KEYRING_UNSEAL,
@@ -163,21 +151,4 @@ async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Resu
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-fn read_share() -> Result<Zeroizing<String>> {
-    if io::stdin().is_terminal() {
-        return Err(Error::invalid(
-            "pipe the share to stdin; terminal input is refused to prevent echoing it",
-        ));
-    }
-
-    // One byte over the limit, so that an oversized share reaches the
-    // controller's check instead of being cut short here.
-    let mut share = Zeroizing::new(String::new());
-    io::stdin()
-        .lock()
-        .take(len_u64(MAX_SHARE_TEXT) + 1)
-        .read_to_string(&mut share)?;
-    Ok(share)
 }

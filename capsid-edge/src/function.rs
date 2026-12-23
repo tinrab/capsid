@@ -1,4 +1,5 @@
 use std::{
+    io,
     pin::Pin,
     sync::Arc,
     task::{self, Poll},
@@ -7,6 +8,7 @@ use std::{
 
 use capsid_core::{Category, len_u64, millis, units::MIB};
 use capsid_error::{Error, Result};
+use capsid_host::net::body;
 use capsid_model::{
     CallId, FunctionId, RouteId,
     access::Principal,
@@ -19,7 +21,7 @@ use capsid_model::{
         PartRequest, Payload, StreamPage, StreamRequest,
     },
 };
-use http_body_util::{BodyExt as _, Full};
+use http_body_util::BodyExt as _;
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode,
     body::{Body, Bytes, Frame, Incoming, SizeHint},
@@ -126,8 +128,11 @@ impl Asked {
 #[derive(Clone)]
 struct Line {
     upstream: Arc<dyn Upstream>,
+
     route: RouteId,
+
     function: FunctionId,
+
     caller: Principal,
 }
 
@@ -160,27 +165,26 @@ impl Line {
         let wait_ms = millis(wait);
         match self.ask(Step::Answer { call, wait_ms }).await? {
             Reply::Answer(answer) => Ok(answer.map(|answer| *answer)),
-            _ => Err(unexpected()),
+            _ => Err(Error::unexpected_reply("the controller")),
         }
     }
 
     async fn follow(&self, request: StreamRequest) -> Result<StreamPage> {
         match self.ask(Step::Stream(request)).await? {
             Reply::Stream(page) => Ok(page),
-            _ => Err(unexpected()),
+            _ => Err(Error::unexpected_reply("the controller")),
         }
     }
-}
-
-fn unexpected() -> Error {
-    Error::internal("the controller gave an answer to another question")
 }
 
 // A call that its client waits for. It is cancelled when the client leaves.
 struct Open {
     line: Line,
+
     call: CallId,
+
     ended: bool,
+
     _queued: Queued,
 }
 
@@ -210,9 +214,13 @@ impl Drop for Open {
 
 pub(crate) struct Called<'a> {
     pub route: &'a TableRoute,
+
     pub function: FunctionId,
+
     pub caller: Principal,
+
     pub path: &'a str,
+
     pub clock: Clock,
 }
 
@@ -242,7 +250,7 @@ pub(crate) async fn answer(
             let meter = Meter::start(&context.upstream, route.id);
             let open = Earlier { queued, clock };
             let response = earlier(line, call, open).await?;
-            return Ok(response.map(|body| Metered { body, meter }.boxed()));
+            return Ok(response.map(|body| Metered { body, meter }.boxed_unsync()));
         }
         Asked::Cancel(call) => {
             let cancelled = line.ask(Step::Cancel { call }).await;
@@ -266,12 +274,13 @@ pub(crate) async fn answer(
     clock.touch();
     let meter = Meter::start(&context.upstream, route.id);
     meter.bytes(sent);
-    let metered =
-        |response: Response<ResponseBody>| response.map(|body| Metered { body, meter }.boxed());
+    let metered = |response: Response<ResponseBody>| {
+        response.map(|body| Metered { body, meter }.boxed_unsync())
+    };
     if mode == Mode::Async {
         let mut response = respond(StatusCode::ACCEPTED, call, running(call));
         let location = format!("{}/{CALLS}/{call}", route.path.trim_end_matches('/'));
-        let location = HeaderValue::from_str(&location).map_err(|_| Refusal::Failed)?;
+        let location = HeaderValue::from_str(&location).map_err(Refusal::failed)?;
         let headers = response.headers_mut();
         headers.insert(header::LOCATION, location);
         headers.insert(PREFERENCE_APPLIED, HeaderValue::from_static(RESPOND_ASYNC));
@@ -307,7 +316,7 @@ async fn read(
 ) -> Result<Vec<u8>, Refusal> {
     let mut body = Vec::new();
     while let Some(frame) = incoming.frame().await {
-        let Ok(data) = frame.map_err(|_| Refusal::Invalid)?.into_data() else {
+        let Ok(data) = frame.map_err(Refusal::invalid)?.into_data() else {
             continue;
         };
         clock.touch();
@@ -325,15 +334,15 @@ async fn read(
 // The fields of a JSON object are the function's keyword arguments. The
 // document goes on as it is, so numbers keep every digit.
 fn input(method: Option<&str>, body: &[u8]) -> Result<Vec<u8>, Refusal> {
-    let text = str::from_utf8(body)
-        .map_err(|_| Refusal::Arguments)?
-        .trim_ascii();
+    let Ok(text) = str::from_utf8(body).map(str::trim_ascii) else {
+        return Err(Refusal::Arguments);
+    };
     let arguments = if text.is_empty() { "{}" } else { text };
     if !arguments.starts_with('{') || serde_json::from_str::<IgnoredAny>(arguments).is_err() {
         return Err(Refusal::Arguments);
     }
 
-    let method = serde_json::to_string(&method).map_err(|_| Refusal::Failed)?;
+    let method = serde_json::to_string(&method).map_err(Refusal::failed)?;
     Ok(format!(r#"{{"method":{method},"kwargs":{arguments}}}"#).into_bytes())
 }
 
@@ -438,9 +447,8 @@ fn running(call: CallId) -> Bytes {
 }
 
 fn respond(status: StatusCode, call: CallId, body: Bytes) -> Response<ResponseBody> {
-    let empty = body.is_empty();
-    let body = Full::new(body).map_err(|never| match never {}).boxed();
-    describe(status, call, (!empty).then_some(JSON), body)
+    let content = (!body.is_empty()).then_some(JSON);
+    describe(status, call, content, body::full(body))
 }
 
 fn describe(
@@ -469,32 +477,33 @@ struct Pieces(mpsc::Receiver<Result<Bytes>>);
 impl Body for Pieces {
     type Data = Bytes;
 
-    type Error = Error;
+    type Error = io::Error;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
         context: &mut task::Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>>>> {
+    ) -> Poll<Option<io::Result<Frame<Bytes>>>> {
         self.0
             .poll_recv(context)
-            .map(|piece| piece.map(|piece| piece.map(Frame::data)))
+            .map(|piece| piece.map(|piece| piece.map(Frame::data).map_err(Error::into_io)))
     }
 }
 
 struct Metered {
     body: ResponseBody,
+
     meter: Meter,
 }
 
 impl Body for Metered {
     type Data = Bytes;
 
-    type Error = Error;
+    type Error = io::Error;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
         context: &mut task::Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>>>> {
+    ) -> Poll<Option<io::Result<Frame<Bytes>>>> {
         let polled = Pin::new(&mut self.body).poll_frame(context);
         if let Poll::Ready(Some(Ok(frame))) = &polled {
             self.meter.bytes(frame.data_ref().map_or(0, Bytes::len));
@@ -515,6 +524,7 @@ impl Body for Metered {
 // all of it.
 struct Earlier {
     queued: Queued,
+
     clock: Clock,
 }
 
@@ -538,7 +548,7 @@ fn in_parts(line: Line, call: CallId, count: usize, reader: Reader) -> Response<
                 .await
             {
                 Ok(Reply::Part(part)) => Ok(part.data.into()),
-                Ok(_) => Err(unexpected()),
+                Ok(_) => Err(Error::unexpected_reply("the controller")),
                 Err(error) => Err(error),
             };
             let broken = piece.is_err();
@@ -560,7 +570,12 @@ fn in_parts(line: Line, call: CallId, count: usize, reader: Reader) -> Response<
             () = ticking.run_out() => {}
         }
     });
-    describe(StatusCode::OK, call, Some(JSON), Pieces(receiver).boxed())
+    describe(
+        StatusCode::OK,
+        call,
+        Some(JSON),
+        Pieces(receiver).boxed_unsync(),
+    )
 }
 
 // Answers once there is something to send, so that a call that fails before
@@ -609,7 +624,7 @@ async fn stream(
         StatusCode::OK,
         call,
         Some(content),
-        Pieces(receiver).boxed(),
+        Pieces(receiver).boxed_unsync(),
     ))
 }
 

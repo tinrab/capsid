@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap,
     future, io,
-    num::NonZeroU64,
     pin::Pin,
     result,
     sync::{
@@ -12,28 +11,29 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_attachment::direct;
 use capsid_client::Stream;
 use capsid_cluster_protocol::{
-    DATA_PROTOCOL, RelayConnectivity,
+    DATA_PROTOCOL, RelayConnectivity, WorkerProtocol,
     relay::{MAX_RELAY_WORKERS, RelayAssignment, RelayPoll},
 };
-use capsid_core::{IgnoreNotFound, len_u64, sync};
+use capsid_core::{
+    IgnoreNotFound, len_u64, sync,
+    units::{self, KIB},
+};
 use capsid_error::{Error, Result};
 use capsid_host::{
-    StateRoot,
-    net::{self, ErrorLog, SESSION_LIFETIME},
+    ProcessOnBoot, StateRoot,
+    net::{self, Acceptor, ErrorLog, SESSION_TTL},
 };
 use capsid_identity::private_read;
 use capsid_membership::{
-    self as membership, MemberLink, Renewer,
+    self as membership,
     p2p::{self, Network, PeerTraffic},
 };
-use capsid_model::{AgentTag, NodeId, ProcessIdentity, cluster::Role, time::BootId, versions};
+use capsid_model::{AgentTag, NodeId, cluster::Role, versions};
 use capsid_p2p::Incoming;
 use capsid_placement::node::{Ingress, NodeAddress};
 use capsid_protocol::reason;
-use capsid_worker_journal::WorkerJournal;
 use rustls::server;
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -43,28 +43,28 @@ use tokio::{
     task::{JoinError, JoinSet},
     time::{self, MissedTickBehavior},
 };
+use tokio_util::io::{InspectReader, InspectWriter};
 
 use crate::agent::{self, Agent};
 
 const MAX_CONNECTIONS: usize = 64;
 
-const MAX_HELLO_BYTES: usize = 64 * 1024;
+const MAX_HELLO_BYTES: usize = units::bytes_usize(64 * KIB);
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
-const ROUTE_LEASE: Duration = Duration::from_secs(3);
+const ROUTE_TTL: Duration = Duration::from_secs(3);
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RelayStatus {
     pub node: NodeId,
 
     pub agent: AgentTag,
 
-    pub host_boot_id: BootId,
-
-    pub process: ProcessIdentity,
+    pub process: ProcessOnBoot,
 
     pub destination: NodeAddress,
 
@@ -84,23 +84,23 @@ pub struct RelayStatus {
 }
 
 pub fn status(root: &StateRoot) -> Result<RelayStatus> {
-    let member = membership::load_membership(root, Role::Proxy)?;
-    let mut value: RelayStatus = private_read(&root.relay_status())?;
-    if value.node != member.certificate.member.node {
-        return Err(Error::internal("relay status belongs to another node"));
+    let (mut status, running) =
+        agent::read_status(root, &root.relay_status(), |status: &RelayStatus| {
+            (status.node, &status.process)
+        })?;
+    if !running {
+        status.connected = false;
+        status.connections = 0;
+        status.error = Some("relay process is not running".into());
     }
-
-    if !agent::running(&value.host_boot_id, &value.process)? {
-        value.connected = false;
-        value.connections = 0;
-        value.error = Some("relay process is not running".into());
-    }
-    Ok(value)
+    Ok(status)
 }
 
 struct Recording<T> {
     stream: T,
+
     bytes: Vec<u8>,
+
     recording: bool,
 }
 
@@ -117,7 +117,7 @@ impl<T: AsyncRead + Unpin> AsyncRead for Recording<T> {
             if self.bytes.len().saturating_add(bytes.len()) > MAX_HELLO_BYTES {
                 return Poll::Ready(Err(Error::invalid(format!(
                     "relay TLS hello exceeds {} KiB",
-                    MAX_HELLO_BYTES / 1024
+                    len_u64(MAX_HELLO_BYTES) / KIB
                 ))
                 .into_io()));
             }
@@ -154,6 +154,21 @@ struct Traffic {
     from_clients: AtomicU64,
 
     from_workers: AtomicU64,
+}
+
+impl Traffic {
+    // Counts what passes through a client's socket as it does, however the
+    // session ends.
+    fn count<T: Stream>(&self, client: T) -> impl AsyncRead + AsyncWrite + Unpin + Send {
+        InspectWriter::new(
+            InspectReader::new(client, move |bytes: &[u8]| add(&self.from_clients, bytes)),
+            move |bytes: &[u8]| add(&self.from_workers, bytes),
+        )
+    }
+}
+
+fn add(total: &AtomicU64, bytes: &[u8]) {
+    total.fetch_add(len_u64(bytes.len()), Ordering::Relaxed);
 }
 
 #[derive(Clone)]
@@ -197,7 +212,7 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
     {
         let client = hello.client_hello();
         let protocols = client.alpn().map_or_default(Iterator::collect::<Vec<_>>);
-        if !matches!(protocols.as_slice(), [only] if direct::WORKER_PROTOCOLS.contains(only)) {
+        if !matches!(protocols.as_slice(), [only] if WorkerProtocol::parse(only).is_some()) {
             return Err(Error::denied(
                 "relay requires an authorized worker protocol",
             ));
@@ -226,22 +241,14 @@ async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> Resul
     // The private peer tunnel buffers frames; the worker needs this hello
     // before the client's next read can make progress.
     upstream.flush().await?;
-    let prefix = len_u64(hello.io.bytes.len());
-    let mut socket = hello.io.stream;
-    let (sent, received) = capsid_host::with_deadline(
-        SESSION_LIFETIME,
+    add(&context.traffic.from_clients, &hello.io.bytes);
+    let mut socket = context.traffic.count(hello.io.stream);
+    capsid_host::with_deadline(
+        SESSION_TTL,
         "relay session",
         net::copy(&mut socket, &mut upstream),
     )
     .await??;
-    context
-        .traffic
-        .from_clients
-        .fetch_add(sent + prefix, Ordering::Relaxed);
-    context
-        .traffic
-        .from_workers
-        .fetch_add(received, Ordering::Relaxed);
     Ok(())
 }
 
@@ -281,7 +288,7 @@ pub async fn serve(root: &StateRoot, connectivity: RelayConnectivity) -> Result<
                 Some(result) = connections.set.join_next(), if !connections.set.is_empty() => {
                     report_connection(result);
                 }
-                accepted = accept(endpoint.listener.as_ref()) => connections.serve_tcp(accepted?)?,
+                socket = accept(endpoint.listener.as_mut()) => connections.serve_tcp(socket),
                 incoming = p2p::incoming(&mut endpoint.network) => {
                     let incoming =
                         incoming.ok_or_else(|| Error::internal("proxy peer runtime stopped"))?;
@@ -323,8 +330,11 @@ fn claim_definition(root: &StateRoot, connectivity: RelayConnectivity) -> Result
 // Where the relay accepts client connections and how workers reach it.
 struct Endpoint {
     network: Option<Network>,
-    listener: Option<TcpListener>,
+
+    listener: Option<Acceptor<TcpListener>>,
+
     destination: NodeAddress,
+
     data_limit: usize,
 }
 
@@ -340,7 +350,7 @@ impl Endpoint {
                 };
                 Ok(Self {
                     network,
-                    listener: Some(listener),
+                    listener: Some(Acceptor::new(listener, "relay listener")),
                     destination: NodeAddress::Tcp {
                         endpoint: advertise,
                     },
@@ -370,37 +380,29 @@ impl Endpoint {
 
 struct Relay<'a> {
     root: &'a StateRoot,
-    link: MemberLink,
-    renewer: Renewer,
-    journal: WorkerJournal,
-    agent: AgentTag,
-    epoch: u64,
-    sequence: NonZeroU64,
-    pending: Option<RelayPoll>,
+
+    agent: Agent<RelayPoll>,
+
     acknowledged: BTreeMap<NodeId, Ingress>,
+
     status: RelayStatus,
+
     routes: Routes,
+
     active: Arc<AtomicUsize>,
+
     traffic: Arc<Traffic>,
 }
 
 impl<'a> Relay<'a> {
     fn start(root: &'a StateRoot, destination: NodeAddress) -> Result<Self> {
-        let Agent {
-            renewer,
-            journal,
-            tag,
-            controller_epoch,
-            host_boot_id,
-            process,
-        } = Agent::begin(root)?;
+        let agent = Agent::begin(root)?;
         let status = RelayStatus {
-            node: renewer.membership().certificate.member.node,
-            agent: tag,
-            host_boot_id,
-            process,
+            node: agent.renewer.membership().node(),
+            agent: agent.tag,
+            process: agent.process.clone(),
             destination,
-            controller_epoch,
+            controller_epoch: agent.epoch,
             connected: false,
             workers: 0,
             connections: 0,
@@ -410,13 +412,7 @@ impl<'a> Relay<'a> {
         };
         let relay = Self {
             root,
-            link: MemberLink::new(root.to_owned(), Role::Proxy),
-            renewer,
-            journal,
-            agent: tag,
-            epoch: controller_epoch,
-            sequence: NonZeroU64::MIN,
-            pending: None,
+            agent,
             acknowledged: BTreeMap::new(),
             status,
             routes: Arc::new(RwLock::new(None)),
@@ -428,17 +424,19 @@ impl<'a> Relay<'a> {
     }
 
     async fn tick(&mut self) -> Result<()> {
-        let member = self.renewer.renew().await?;
-        let request = self.pending.get_or_insert_with(|| RelayPoll {
-            version: versions::CLUSTER_PROTOCOL,
-            agent: self.agent,
-            sequence: self.sequence,
-            last_controller_epoch: self.epoch,
-            destination: self.status.destination,
-            workers: self.acknowledged.clone(),
-        });
-        let response = self.link.call_as(member, request).await;
-        match response {
+        self.agent.renewer.renew().await?;
+        let polled = self
+            .agent
+            .poll(|position| RelayPoll {
+                version: versions::CLUSTER_PROTOCOL,
+                agent: position.agent,
+                sequence: position.sequence,
+                last_controller_epoch: position.last_controller_epoch,
+                destination: self.status.destination,
+                workers: self.acknowledged.clone(),
+            })
+            .await;
+        match polled {
             Ok(snapshot) => self.apply(snapshot)?,
             Err(error) if agent::fatal(&error) => return Err(error),
             Err(error) => {
@@ -447,7 +445,7 @@ impl<'a> Relay<'a> {
             }
         }
 
-        if let Some(error) = self.renewer.error() {
+        if let Some(error) = self.agent.renewer.error() {
             self.status.error = Some(error.to_owned());
         }
         self.save()
@@ -456,7 +454,7 @@ impl<'a> Relay<'a> {
     fn apply(&mut self, snapshot: RelayAssignment) -> Result<()> {
         if snapshot.version != versions::CLUSTER_PROTOCOL
             || snapshot.node != self.status.node
-            || snapshot.epoch.get() < self.epoch
+            || snapshot.epoch.get() < self.agent.epoch
         {
             return Err(Error::internal(
                 "relay response changed identity or moved backwards",
@@ -471,19 +469,13 @@ impl<'a> Relay<'a> {
             return Err(Error::internal("attachment worker map exceeds capacity"));
         }
 
-        self.journal.accept_controller_epoch(snapshot.epoch)?;
-        self.epoch = snapshot.epoch.get();
-        self.status.controller_epoch = self.epoch;
+        self.agent.accepted(snapshot.epoch, &snapshot.controllers)?;
+        self.status.controller_epoch = self.agent.epoch;
         self.acknowledged.clone_from(&snapshot.workers);
         self.status.workers = snapshot.workers.len();
         self.status.connected = true;
         self.status.error = None;
-        *sync::write(&self.routes) = Some((Instant::now() + ROUTE_LEASE, snapshot.workers));
-        self.sequence = self
-            .sequence
-            .checked_add(1)
-            .ok_or_else(|| Error::internal("relay sequence exhausted"))?;
-        self.pending = None;
+        *sync::write(&self.routes) = Some((Instant::now() + ROUTE_TTL, snapshot.workers));
         Ok(())
     }
 
@@ -511,9 +503,13 @@ impl<'a> Relay<'a> {
 
 struct RelayConnections {
     set: JoinSet<Result<()>>,
+
     permits: Arc<Semaphore>,
+
     context: RelayContext,
+
     active: Arc<AtomicUsize>,
+
     data_limit: usize,
 }
 
@@ -524,18 +520,17 @@ impl RelayConnections {
         }
     }
 
-    fn serve_tcp(&mut self, socket: TcpStream) -> Result<()> {
+    fn serve_tcp(&mut self, socket: TcpStream) {
         self.collect();
-        net::configure_socket(&socket)?;
         let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() else {
-            return Ok(());
+            return;
         };
         let (context, count) = (self.context.clone(), Count::start(&self.active));
         self.set.spawn(async move {
             let _held = (permit, count);
+            net::configure_socket(&socket)?;
             forward(socket, context).await
         });
-        Ok(())
     }
 
     fn serve_peer(&mut self, incoming: Incoming) {
@@ -572,9 +567,9 @@ fn report_connection(result: result::Result<Result<()>, JoinError>) {
     }
 }
 
-async fn accept(listener: Option<&TcpListener>) -> io::Result<TcpStream> {
+async fn accept(listener: Option<&mut Acceptor<TcpListener>>) -> TcpStream {
     match listener {
-        Some(listener) => listener.accept().await.map(|(socket, _)| socket),
+        Some(listener) => listener.next().await,
         None => future::pending().await,
     }
 }

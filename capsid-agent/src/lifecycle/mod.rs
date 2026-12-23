@@ -3,28 +3,26 @@ use std::{
     time::{Duration, Instant},
 };
 
+use capsid_core::retry::Backoff;
 use capsid_guest::Result;
 use capsid_protocol::{
     ExitOutcome,
     lifecycle::{InitStep, Sidecar, SidecarStatus},
     reason,
 };
-use nix::{
-    sys::signal::{Signal, killpg},
-    unistd::Pid,
-};
+use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::{
     checks::Check,
     process::{LaunchContext, Process},
 };
 
-const FIRST_BACKOFF: Duration = Duration::from_secs(1);
+const RESTART_DELAY: Duration = Duration::from_secs(1);
 
-const MAX_BACKOFF: Duration = Duration::from_secs(30);
+const MAX_RESTART_DELAY: Duration = Duration::from_secs(30);
 
-// A sidecar that ran this long before it exited starts again without delay.
-const STABLE_RUN: Duration = Duration::from_secs(60);
+// The delay starts over for a sidecar that ran this long before it exited.
+const STABLE_RUN_INTERVAL: Duration = Duration::from_secs(60);
 
 // Where the init steps are.
 #[derive(Debug, PartialEq, Eq)]
@@ -38,13 +36,16 @@ pub(crate) enum Progress {
 
 struct Step {
     name: String,
+
     process: Process,
+
     deadline: Option<Instant>,
 }
 
 // The init steps of one launch, run one at a time in order.
 pub(crate) struct Init {
     waiting: VecDeque<InitStep>,
+
     current: Option<Step>,
 }
 
@@ -74,7 +75,7 @@ impl Init {
                         };
                     }
                     None if step.deadline.is_some_and(|deadline| now >= deadline) => {
-                        let _ = killpg(step.process.pid, Signal::SIGKILL);
+                        let _ = kill_process_group(step.process.pid, Signal::KILL);
                         return Progress::Failed {
                             step: step.name.clone(),
                             reason: "timed out".to_owned(),
@@ -121,22 +122,30 @@ impl Init {
         if let Some(step) = &self.current
             && step.process.is_running()
         {
-            let _ = killpg(step.process.pid, Signal::SIGKILL);
+            let _ = kill_process_group(step.process.pid, Signal::KILL);
         }
     }
 }
 
 struct Member {
     spec: Sidecar,
+
     context: LaunchContext,
+
     process: Option<Process>,
+
     started_at: Instant,
+
     readiness: Option<Check>,
+
     // Passed its readiness check once, which is all the application waits for.
     ready_once: bool,
+
     restarts: u32,
-    // Exits in a row that came soon after a start, which set the backoff.
-    failures: u32,
+
+    // Grows with each exit in a row that came soon after a start.
+    backoff: Backoff,
+
     restart_at: Option<Instant>,
 }
 
@@ -144,8 +153,7 @@ impl Member {
     // Schedules the next start after a backoff that grows with each exit in
     // a row.
     fn delay(&mut self, now: Instant, reason: String) -> Restart {
-        let delay = backoff(self.failures);
-        self.failures = self.failures.saturating_add(1);
+        let delay = self.backoff.next();
         self.restart_at = Some(now + delay);
         Restart {
             name: self.spec.name.clone(),
@@ -157,9 +165,11 @@ impl Member {
 
 // A sidecar that exited, or failed to start, and starts again after `delay`.
 pub(crate) struct Restart {
-    pub name: String,
-    pub reason: String,
-    pub delay: Duration,
+    pub(crate) name: String,
+
+    pub(crate) reason: String,
+
+    pub(crate) delay: Duration,
 }
 
 // The sidecars of one attempt. They start again when they exit until the
@@ -167,6 +177,7 @@ pub(crate) struct Restart {
 #[derive(Default)]
 pub(crate) struct Sidecars {
     members: Vec<Member>,
+
     stopping: bool,
 }
 
@@ -178,8 +189,7 @@ impl Sidecars {
     ) -> Result<Self> {
         let mut members = Vec::with_capacity(sidecars.len());
         for (spec, context) in sidecars {
-            let readiness = spec.readiness.as_ref().map(Check::start).transpose()?;
-            let process = spawn(&spec, &context)?;
+            let (process, readiness) = launch(&spec, &context, &mut spawn)?;
             members.push(Member {
                 ready_once: readiness.is_none(),
                 spec,
@@ -188,7 +198,7 @@ impl Sidecars {
                 started_at: now,
                 readiness,
                 restarts: 0,
-                failures: 0,
+                backoff: Backoff::new(RESTART_DELAY, MAX_RESTART_DELAY),
                 restart_at: None,
             });
         }
@@ -227,8 +237,8 @@ impl Sidecars {
                     continue;
                 }
 
-                if now.duration_since(member.started_at) >= STABLE_RUN {
-                    member.failures = 0;
+                if now.duration_since(member.started_at) >= STABLE_RUN_INTERVAL {
+                    member.backoff.reset();
                 }
 
                 restarts.push(member.delay(now, format!("ended with {outcome}")));
@@ -241,12 +251,10 @@ impl Sidecars {
                 member.restart_at = None;
                 member.restarts = member.restarts.saturating_add(1);
                 member.started_at = now;
-                match spawn(&member.spec, &member.context) {
-                    Ok(process) => {
+                match launch(&member.spec, &member.context, &mut spawn) {
+                    Ok((process, readiness)) => {
                         member.process = Some(process);
-                        if let Some(probe) = &member.spec.readiness {
-                            member.readiness = Check::start(probe).ok();
-                        }
+                        member.readiness = readiness;
                     }
                     Err(error) => {
                         let reason = format!("could not start: {}", reason::of(&error));
@@ -287,7 +295,7 @@ impl Sidecars {
             if let Some(process) = &member.process
                 && process.is_running()
             {
-                let _ = killpg(process.pid, signal);
+                let _ = kill_process_group(process.pid, signal);
             }
         }
     }
@@ -311,10 +319,15 @@ impl Sidecars {
     }
 }
 
-fn backoff(failures: u32) -> Duration {
-    FIRST_BACKOFF
-        .saturating_mul(1 << failures.min(5))
-        .min(MAX_BACKOFF)
+// Starts a sidecar and its readiness check. The check goes first, since a
+// process without one could never become ready.
+fn launch(
+    spec: &Sidecar,
+    context: &LaunchContext,
+    spawn: &mut impl FnMut(&Sidecar, &LaunchContext) -> Result<Process>,
+) -> Result<(Process, Option<Check>)> {
+    let readiness = spec.readiness.as_ref().map(Check::start).transpose()?;
+    Ok((spawn(spec, context)?, readiness))
 }
 
 #[cfg(test)]

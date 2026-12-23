@@ -1,41 +1,33 @@
 use std::path::Path;
 
-use capsid_core::len_u64;
-use capsid_host::with_deadline;
+use capsid_core::OCTET_STREAM;
 use capsid_model::{
     RequestId,
     ledger::{SNAPSHOT_OBJECTS_TYPE, SnapshotRef},
 };
 use capsid_protocol::{
-    ContentDigest, Hasher, entries,
+    ContentDigest, entries,
     guest::{REQUEST_HEADER, SNAPSHOT_DIGEST_HEADER, SNAPSHOT_INDEX_HEADER},
 };
-use futures_util::TryStreamExt;
-use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::{
     Method,
-    body::{Bytes, Frame},
     header::{CONTENT_TYPE, HeaderMap, HeaderValue},
 };
-use tokio::{
-    fs::File,
-    io::{AsyncWrite, AsyncWriteExt},
-};
-use tokio_util::io::ReaderStream;
+use serde::Serialize;
+use tokio::{fs::File, io::AsyncWrite};
 
 use crate::{
     Client, Error, Result,
-    client::{BODY_STALL_TIMEOUT, LEDGER_SNAPSHOT_TIMEOUT, header_error},
-    exchange,
+    call::{Call, LEDGER_SNAPSHOT_TIMEOUT},
+    client::header_error,
 };
 
-const OCTET_STREAM: &str = "application/octet-stream";
-
 // The snapshot a read named in its headers.
+#[derive(Debug, Serialize)]
 pub struct Snapshot {
     pub index: u64,
 
-    pub digest: String,
+    pub digest: ContentDigest,
 
     pub size_bytes: u64,
 }
@@ -62,7 +54,7 @@ impl Client {
         let body = entries::encode(batch)?;
         let headers = headers(request, entries::CONTENT_TYPE)?;
         Ok(self
-            .send_buffered(Method::POST, path, Bytes::from(body), headers)
+            .send_buffered(&Call::new(Method::POST, path).with_headers(headers), body)
             .await?
             .bytes)
     }
@@ -78,26 +70,13 @@ impl Client {
     ) -> Result<SnapshotRef> {
         let file = File::open(file).await?;
         let length = file.metadata().await?.len();
-        self.seek_leader().await?;
-        let body = StreamBody::new(ReaderStream::new(file).map_ok(Frame::data)).boxed_unsync();
-        let sent = self
-            .send_with_headers(
-                Method::PUT,
-                path,
-                body,
-                length,
-                headers(
-                    request,
-                    if objects {
-                        SNAPSHOT_OBJECTS_TYPE
-                    } else {
-                        OCTET_STREAM
-                    },
-                )?,
-                None,
-            )
-            .await;
-        Ok(serde_json::from_slice(&sent.result?.bytes)?)
+        let content_type = if objects {
+            SNAPSHOT_OBJECTS_TYPE
+        } else {
+            OCTET_STREAM
+        };
+        let call = Call::new(Method::PUT, path).with_headers(headers(request, content_type)?);
+        self.send_file(&call, file, length).await?.json()
     }
 
     // Writes the snapshot at `path` to `destination` as it arrives, and checks
@@ -107,50 +86,18 @@ impl Client {
         path: &str,
         destination: &mut (impl AsyncWrite + Unpin),
     ) -> Result<Snapshot> {
-        self.seek_leader().await?;
-        let request = exchange::build(self.request(Method::GET, path), Full::new(Bytes::new()))?;
-        let reply = with_deadline(LEDGER_SNAPSHOT_TIMEOUT, "ledger snapshot response", async {
-            self.exchange(request).await
-        })
-        .await??;
-        if !reply.status().is_success() {
-            return Err(reply.rejection().await);
-        }
-
-        let header = |name: &str| {
-            reply
-                .response
-                .headers()
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned)
-                .ok_or_else(|| Error::internal(format!("a ledger snapshot has no {name} header")))
-        };
-        let index = header(SNAPSHOT_INDEX_HEADER)?.parse().map_err(|error| {
-            Error::internal("a ledger snapshot's index is not a number").with_source(error)
-        })?;
-        let digest = header(SNAPSHOT_DIGEST_HEADER)?;
-        let expected: ContentDigest = digest.parse().map_err(|error| {
-            Error::internal("a ledger snapshot's digest is malformed").with_source(error)
-        })?;
-        let mut hasher = Hasher::default();
-        let mut size_bytes = 0;
-        let mut body = reply.response.into_body();
-        while let Some(frame) =
-            with_deadline(BODY_STALL_TIMEOUT, "ledger snapshot body", body.frame()).await?
-        {
-            let frame = frame.map_err(|error| {
-                Error::internal("ledger snapshot body failed").with_source(error)
-            })?;
-            if let Ok(data) = frame.into_data() {
-                hasher.update(&data);
-                destination.write_all(&data).await?;
-                size_bytes += len_u64(data.len());
-            }
-        }
-
-        destination.flush().await?;
-        if hasher.digest() != expected {
+        let reply = self
+            .open(
+                path,
+                HeaderMap::new(),
+                LEDGER_SNAPSHOT_TIMEOUT,
+                "ledger snapshot",
+            )
+            .await?;
+        let index = reply.parsed(SNAPSHOT_INDEX_HEADER)?;
+        let digest: ContentDigest = reply.parsed(SNAPSHOT_DIGEST_HEADER)?;
+        let copied = reply.copy_to("ledger snapshot", destination).await?;
+        if copied.digest() != digest {
             return Err(Error::conflict(
                 "the ledger snapshot differs from its digest",
             ));
@@ -158,7 +105,7 @@ impl Client {
         Ok(Snapshot {
             index,
             digest,
-            size_bytes,
+            size_bytes: copied.length(),
         })
     }
 }

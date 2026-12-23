@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_artifact::{ArtifactCache, Writer, WriterKind, dedup_objects};
-use capsid_core::{Category, IgnoreNotFound, len_u64, units::MIB};
+use capsid_core::{IgnoreNotFound, len_u64, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
 use capsid_host::StateRoot;
@@ -67,7 +67,7 @@ fn verified(path: &Path, object: &ObjectSpec) -> Result<bool> {
         return Ok(false);
     };
     if file.metadata()?.len() != object.bytes || ContentDigest::read(file)? != object.digest {
-        return Err(Error::internal("cached registry content checksum mismatch"));
+        return Err(Error::corrupt("cached registry content checksum mismatch"));
     }
     Ok(true)
 }
@@ -93,6 +93,7 @@ pub(crate) async fn acquire(
     fault::point(root, "pull_transferred", job.request.request_id)?;
     let (archive, publication) = pack(root, &cache, &image, &selection, &writer)?;
     fault::point(root, "pull_archived", job.request.request_id)?;
+    // no-slop-allow: no-discarded-error -- the error is the event itself, and the message says what happened
     events
         .send(Event::Acquired(archive, vec![writer, publication]))
         .map_err(|_| Error::internal("pull controller stopped receiving events"))?;
@@ -112,19 +113,22 @@ fn pinned(
     let writer = cache.reserve(TransferId::new(), objects, None, WriterKind::Preparation)?;
     if selection.plan.bytes > PLAN_LIMIT || !verified(&cas(root, &selection.plan), &selection.plan)?
     {
-        return Err(Error::internal(
+        return Err(Error::corrupt(
             "pinned registry resolution is missing or invalid; refusing to resolve its tag again",
         ));
     }
 
     let image: ResolvedImage =
-        serde_json::from_reader(File::open(cas(root, &selection.plan))?.take(PLAN_LIMIT + 1))?;
+        serde_json::from_reader(File::open(cas(root, &selection.plan))?.take(PLAN_LIMIT + 1))
+            .map_err(|error| {
+                Error::corrupt("the pinned registry resolution does not parse").with_source(error)
+            })?;
     if image.reference() != &job.request.reference
         || image.root().digest.as_ref() != selection.root.to_string()
         || image.manifest().digest.as_ref() != selection.manifest.to_string()
         || source_objects(&image)? != selection.objects
     {
-        return Err(Error::internal(
+        return Err(Error::corrupt(
             "pinned registry resolution identity mismatch",
         ));
     }
@@ -166,11 +170,13 @@ async fn resolve(
         objects,
     };
     let (accepted, ack) = mpsc::sync_channel(1);
+    // no-slop-allow: no-discarded-error -- the error is the event itself, and the message says what happened
     events
         .send(Event::Resolved(selection.clone(), accepted))
         .map_err(|_| Error::internal("pull controller stopped receiving events"))?;
-    ack.recv()
-        .map_err(|_| Error::internal("pull controller dropped the resolution"))?;
+    ack.recv().map_err(|error| {
+        Error::internal("pull controller dropped the resolution").with_source(error)
+    })?;
     Ok((image, selection, writer))
 }
 
@@ -193,14 +199,11 @@ fn check_size(root: &StateRoot, runtime: Runtime, objects: &[ObjectSpec]) -> Res
     let needed = bytes.saturating_mul(SOURCE_COPIES);
     let available = capsid_host::available_disk_bytes(root)?;
     if needed > available {
-        return Err(Error::failure(
-            Category::StorageFull,
-            format!(
-                "the image needs {} MiB of disk to pull, and {} MiB are free",
-                needed / MIB,
-                available / MIB
-            ),
-        ));
+        return Err(Error::storage_full(format!(
+            "the image needs {} MiB of disk to pull, and {} MiB are free",
+            needed / MIB,
+            available / MIB
+        )));
     }
     Ok(())
 }

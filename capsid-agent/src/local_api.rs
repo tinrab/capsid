@@ -1,16 +1,19 @@
 use std::io::{Read, Write};
 
-use capsid_core::{ErrorReport, diagnostic};
+use capsid_core::{
+    ErrorReport, diagnostic,
+    units::{KIB, bytes_usize},
+};
 use capsid_guest::{Error, Result};
-use capsid_protocol::guest::HANGUP_HEADER;
+use capsid_protocol::{guest::HANGUP_HEADER, reason};
 use serde_json::Value as Json;
 
 // As much of a request's head as the agent reads to see where it goes.
-const MAX_HEAD_BYTES: usize = 64 * 1024;
+const MAX_HEAD_BYTES: usize = bytes_usize(64 * KIB);
 
 const MAX_HEADERS: usize = 64;
 
-const READ_CHUNK: usize = 8192;
+const READ_CHUNK_BYTES: usize = bytes_usize(8 * KIB);
 
 // The start of a request on the guest API, as far as the agent read it.
 pub(crate) struct Head {
@@ -37,7 +40,7 @@ pub(crate) struct Head {
 // is passed on as it is.
 pub(crate) fn read_head(local: &mut impl Read) -> Result<Head> {
     let mut bytes = Vec::new();
-    let mut chunk = [0; READ_CHUNK];
+    let mut chunk = [0; READ_CHUNK_BYTES];
     loop {
         let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
         let mut request = httparse::Request::new(&mut headers);
@@ -147,7 +150,7 @@ pub(crate) fn reply(local: &mut impl Write, answer: Result<Answer>) {
         Err(error) => {
             let body = serde_json::json!({
                 "failure": error.category(),
-                "reason": error.report().to_string(),
+                "reason": reason::of(&error),
             });
             (error.category().status(), Some(body))
         }
@@ -173,7 +176,7 @@ pub(crate) fn body(head: &Head, local: &mut impl Read, limit: usize) -> Result<V
         )));
     }
 
-    let mut chunk = [0; READ_CHUNK];
+    let mut chunk = [0; READ_CHUNK_BYTES];
     while body.len() < length {
         let read = local.read(&mut chunk)?;
         if read == 0 {
@@ -194,7 +197,7 @@ fn respond(local: &mut impl Write, status: u16, body: Option<&Json>) -> Result<(
     };
     let mut response = format!(
         "HTTP/1.1 {status} {}\r\nconnection: close\r\ncontent-length: {}\r\n",
-        reason(status),
+        status_text(status),
         body.len()
     );
     if !body.is_empty() {
@@ -208,7 +211,7 @@ fn respond(local: &mut impl Write, status: u16, body: Option<&Json>) -> Result<(
     Ok(())
 }
 
-fn reason(status: u16) -> &'static str {
+fn status_text(status: u16) -> &'static str {
     match status {
         200 => "OK",
         204 => "No Content",
@@ -217,7 +220,85 @@ fn reason(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         409 => "Conflict",
         503 => "Service Unavailable",
+        504 => "Gateway Timeout",
         507 => "Insufficient Storage",
         _ => "Status",
+    }
+}
+
+// The parameters of a query in their order, with their escapes decoded.
+pub(crate) fn parameters(query: &str) -> Result<Vec<(String, String)>> {
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            // A query, unlike a path, writes a space as `+`.
+            Ok((
+                percent_decode(&name.replace('+', " "))?,
+                percent_decode(&value.replace('+', " "))?,
+            ))
+        })
+        .collect()
+}
+
+pub(crate) fn percent_decode(text: &str) -> Result<String> {
+    let mut decoded = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        if byte != b'%' {
+            decoded.push(byte);
+            rest = after;
+            continue;
+        }
+
+        let Some(([high, low], after)) =
+            after.split_first_chunk::<2>().and_then(|(pair, after)| {
+                let digits = [hex_digit(pair[0])?, hex_digit(pair[1])?];
+                Some((digits, after))
+            })
+        else {
+            return Err(Error::invalid(
+                "a percent sign takes two hexadecimal digits",
+            ));
+        };
+        decoded.push((high << 4) | low);
+        rest = after;
+    }
+    String::from_utf8(decoded)
+        .map_err(|error| Error::invalid("a request path is UTF-8").with_source(error))
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use capsid_core::testing::Result;
+
+    use super::*;
+
+    #[test]
+    fn test_queries_decode_escapes_and_spaces() -> Result {
+        assert_eq!(
+            parameters("prefix=a%2Fb+c&&limit=3&flag")?,
+            [("prefix", "a/b c"), ("limit", "3"), ("flag", "")]
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        );
+        assert_eq!(percent_decode("a+b%C3%A9")?, "a+b\u{e9}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_an_escape_takes_two_hexadecimal_digits() {
+        for broken in ["%", "%4", "%+f", "%zz", "%ff"] {
+            assert!(percent_decode(broken).is_err(), "{broken}");
+        }
     }
 }

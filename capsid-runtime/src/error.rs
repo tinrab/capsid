@@ -30,9 +30,6 @@ pub enum Error {
     Protocol(#[from] capsid_protocol::Error),
 
     #[error(transparent)]
-    Digest(#[from] capsid_protocol::DigestError),
-
-    #[error(transparent)]
     Host(capsid_host::Error),
 
     #[error(transparent)]
@@ -48,20 +45,11 @@ pub enum Error {
 impl Error {
     capsid_core::failure_constructors!();
 
-    pub fn into_io(self) -> io::Error {
-        match self {
-            Self::Io(error) => error,
-            Self::Failure(failure) => failure.into_io(),
-            error => Failure::wrap(error).into_io(),
-        }
-    }
-
     pub fn category(&self) -> Category {
         match self {
             Self::Failure(failure) => failure.category(),
             Self::Pending(_) => Category::Busy,
             Self::Io(error) => io_category(error),
-            Self::Json(_) | Self::Digest(_) => Category::InvalidInput,
             Self::Model(error) => error.category(),
             Self::Protocol(error) => error.category(),
             Self::Host(error) => error.category(),
@@ -73,7 +61,8 @@ impl Error {
                     _ => Category::Internal,
                 }
             }
-            Self::Docker(_) => Category::Internal,
+            // Only what this crate writes itself is JSON.
+            Self::Docker(_) | Self::Json(_) => Category::Internal,
             Self::Image(error) => error.category(),
         }
     }
@@ -85,14 +74,7 @@ impl Categorized for Error {
     }
 }
 
-impl From<capsid_host::Error> for Error {
-    fn from(error: capsid_host::Error) -> Self {
-        match error {
-            capsid_host::Error::Io(error) => Self::Io(error),
-            error => Self::Host(error),
-        }
-    }
-}
+capsid_core::wrapped_errors!(Error { Host(capsid_host) });
 
 capsid_core::errno_conversion!(Error);
 

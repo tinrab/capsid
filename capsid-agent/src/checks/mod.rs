@@ -6,16 +6,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::sync::lock;
+use capsid_core::{
+    sync::lock,
+    units::{KIB, bytes_usize},
+};
 use capsid_protocol::{
     ExitOutcome, Probe, Timing,
     check::{CheckResult, Status},
 };
 use capsid_relay::StopFlag;
-use nix::{
-    sys::signal::{Signal, killpg},
-    unistd::Pid,
-};
+use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::{
     identity::ApplicationRoot,
@@ -24,9 +24,11 @@ use crate::{
 
 const STALE_MARGIN: Duration = Duration::from_millis(200);
 
-const MAX_HEADERS: usize = 8192;
+const MAX_HEADER_BYTES: usize = bytes_usize(8 * KIB);
 
-const PROBE_STACK_BYTES: usize = 128 * 1024;
+const MAX_HEADERS: usize = 64;
+
+const PROBE_STACK_BYTES: usize = bytes_usize(128 * KIB);
 
 // One running check of an application: a file the application writes, a
 // thread that checks a port, or a command the agent runs from its loop.
@@ -94,13 +96,17 @@ enum Target {
 #[derive(Default)]
 struct Observation {
     status: Status,
+
     checked_at: Option<Instant>,
 }
 
 pub(crate) struct Monitor {
     state: Arc<Mutex<Observation>>,
+
     stop: StopFlag,
+
     worker: Option<JoinHandle<()>>,
+
     stale_after: Duration,
 }
 
@@ -215,22 +221,19 @@ fn check(port: u16, path: &str, timeout: Duration) -> CheckResult {
             if let Some(result) = parse_headers(&headers) {
                 return Ok(result);
             }
-            if headers.len() >= MAX_HEADERS {
+            if headers.len() >= MAX_HEADER_BYTES {
                 return Ok(CheckResult::InvalidResponse);
             }
         }
     })();
-    match result {
-        Ok(result) => result,
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-            ) =>
-        {
-            CheckResult::Timeout
-        }
-        Err(_) => CheckResult::ConnectionFailed,
+    result.unwrap_or_else(|error| failed_connection(&error))
+}
+
+// A socket's timeout is reported as an operation that would block.
+fn failed_connection(error: &io::Error) -> CheckResult {
+    match error.kind() {
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => CheckResult::Timeout,
+        _ => CheckResult::ConnectionFailed,
     }
 }
 
@@ -242,12 +245,12 @@ fn remaining(deadline: Instant) -> io::Result<Duration> {
 }
 
 fn parse_headers(bytes: &[u8]) -> Option<CheckResult> {
-    let mut fields = [httparse::EMPTY_HEADER; 64];
+    let mut fields = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut response = httparse::Response::new(&mut fields);
     match response.parse(bytes) {
         Ok(httparse::Status::Partial) => None,
         Ok(httparse::Status::Complete(end))
-            if end <= MAX_HEADERS && matches!(response.version, Some(0 | 1)) =>
+            if end <= MAX_HEADER_BYTES && matches!(response.version, Some(0 | 1)) =>
         {
             Some(match response.code {
                 Some(200..=299) => CheckResult::Success,
@@ -261,15 +264,21 @@ fn parse_headers(bytes: &[u8]) -> Option<CheckResult> {
 
 struct Running {
     process: Process,
+
     deadline: Instant,
+
     timed_out: bool,
 }
 
 pub(crate) struct CommandCheck {
     argv: Vec<String>,
+
     timing: Timing,
+
     status: Status,
+
     next: Instant,
+
     running: Option<Running>,
 }
 
@@ -297,7 +306,7 @@ impl CommandCheck {
         if let Some(running) = &mut self.running {
             if !running.timed_out && now >= running.deadline {
                 running.timed_out = true;
-                let _ = killpg(running.process.pid, Signal::SIGKILL);
+                let _ = kill_process_group(running.process.pid, Signal::KILL);
                 self.observe(CheckResult::Timeout);
             }
             return;
@@ -344,15 +353,7 @@ fn connect(port: u16, timeout: Duration) -> CheckResult {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     match TcpStream::connect_timeout(&address, timeout) {
         Ok(_) => CheckResult::Success,
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-            ) =>
-        {
-            CheckResult::Timeout
-        }
-        Err(_) => CheckResult::ConnectionFailed,
+        Err(error) => failed_connection(&error),
     }
 }
 

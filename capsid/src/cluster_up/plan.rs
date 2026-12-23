@@ -1,8 +1,4 @@
-use std::{
-    fmt,
-    io::{self, Write},
-};
-
+use capsid_core::named_enum;
 use capsid_error::{Error, Result};
 use capsid_model::{
     cluster_file::{ClusterFile, Host, HostRole},
@@ -17,33 +13,30 @@ use crate::{
         release::refusal,
         unit::{Edge, Setup},
     },
+    output::Table,
     version::{self, VERSION},
 };
 
-// What `capsid cluster up` does to one host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Action {
-    CopyRelease,
-
-    // Stops with the rest of the cluster, and starts on this program's release.
-    Upgrade,
-
-    StartCluster,
-
-    Join,
-
-    // Writes the unit and starts it, or restarts it where one runs.
-    Install,
-
-    Restart,
-
-    Start,
+named_enum! {
+    // What `capsid cluster up` does to one host.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+    pub(crate) enum Action {
+        CopyRelease = "copy_release",
+        // Stops with the rest of the cluster, and starts on this program's
+        // release.
+        Upgrade = "upgrade",
+        StartCluster = "start_cluster",
+        Join = "join",
+        // Writes the unit and starts it, or restarts it where one runs.
+        Install = "install",
+        Restart = "restart",
+        Start = "start",
+    }
 }
 
-impl fmt::Display for Action {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
+impl Action {
+    fn phrase(self) -> &'static str {
+        match self {
             Self::CopyRelease => "copy the release",
             Self::Upgrade => "upgrade",
             Self::StartCluster => "start the cluster",
@@ -51,7 +44,7 @@ impl fmt::Display for Action {
             Self::Install => "install",
             Self::Restart => "change the service and restart it",
             Self::Start => "start",
-        })
+        }
     }
 }
 
@@ -97,7 +90,7 @@ pub(crate) fn setup(file: &ClusterFile, host: &Host) -> Result<Setup> {
     };
     setup
         .validate()
-        .map_err(|error| Error::invalid(format!("host {}: {error}", host.name)))?;
+        .map_err(|error| Error::invalid(format!("host {}", host.name)).with_source(error))?;
     Ok(setup)
 }
 
@@ -181,7 +174,7 @@ fn check(file: &ClusterFile, probes: &[Probe], upgrade: bool) -> Result<bool> {
             .or_else(|| probe.record.as_ref().map(|record| record.setup.role));
         if let Some(role) = role.filter(|role| *role != host.role) {
             problem(format!(
-                "it has another role now, {role}; put that back in the file, take the host out with capsid cluster down FILE --host {}, and then add it as a {}",
+                "it has another role now, {role}; put that back in the file, take the host out with `capsid cluster down FILE --host {} --yes`, and then add it as a {}",
                 host.name, host.role
             ));
         } else if probe.has_controller_state
@@ -189,7 +182,7 @@ fn check(file: &ClusterFile, probes: &[Probe], upgrade: bool) -> Result<bool> {
             && (exists || Some(&host.name) != starter)
         {
             problem(
-                "it already runs a Capsid of its own, which can't join a cluster; remove that with capsid uninstall --purge --yes there"
+                "it already runs a Capsid of its own, which can't join a cluster; remove that with `capsid uninstall --purge --yes` there"
                     .to_owned(),
             );
         } else if probe.joined.is_some() && !exists {
@@ -214,7 +207,7 @@ fn keeps_release(probe: &Probe, upgrade: bool) -> Option<String> {
         .filter(|_| probe.runs_another_release())?;
     if probe.joined.is_none() {
         return Some(format!(
-            "it has Capsid {current} and isn't in the cluster; upgrade it there first with capsid install --upgrade, from the release {VERSION}"
+            "it has Capsid {current} and isn't in the cluster; upgrade it there first with `capsid install --upgrade`, from the release {VERSION}"
         ));
     }
 
@@ -234,23 +227,18 @@ fn is_member(host: &Host, probe: &Probe) -> bool {
     probe.joined == Some(host.role)
 }
 
-pub(crate) fn show(out: &mut impl Write, hosts: &[HostPlan]) -> io::Result<()> {
-    writeln!(out, "HOST\tROLE\tACTIONS")?;
+pub(crate) fn table(hosts: &[HostPlan]) -> Table {
+    let mut table = Table::new("HOST\tROLE\tACTIONS");
     for host in hosts {
-        let actions: Vec<String> = host.actions.iter().map(Action::to_string).collect();
-        writeln!(
-            out,
-            "{}\t{}\t{}",
-            host.name,
-            host.role,
-            if actions.is_empty() {
-                "none".to_owned()
-            } else {
-                actions.join(", ")
-            }
-        )?;
+        let actions: Vec<&str> = host.actions.iter().map(|action| action.phrase()).collect();
+        let actions = if actions.is_empty() {
+            "none".to_owned()
+        } else {
+            actions.join(", ")
+        };
+        table.row(format_args!("{}\t{}\t{actions}", host.name, host.role));
     }
-    Ok(())
+    table
 }
 
 // A release archive for the hosts must be the one this program belongs to.

@@ -1,6 +1,7 @@
 use std::{num::NonZeroU16, path::PathBuf, sync::Arc};
 
 use capsid_client::Attachment;
+use capsid_cluster_protocol::WorkerProtocol;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_identity::private_read;
@@ -9,7 +10,7 @@ use capsid_model::{NodeId, WorkloadId, publication::PublicationTarget, time::Uni
 use capsid_protocol::forwarding;
 use capsid_publication::routing::{Connecting, WorkerConnector, WorkerUpstream};
 
-use crate::ingress::credentials::Configuration;
+use crate::ingress::Configuration;
 
 // Opens publisher routes to attempts through their workers.
 pub struct Remotes;
@@ -31,9 +32,13 @@ impl WorkerConnector for Remotes {
 #[derive(Clone)]
 pub struct Remote {
     path: PathBuf,
+
     workload: WorkloadId,
+
     target: PublicationTarget,
+
     node: NodeId,
+
     root: StateRoot,
 }
 
@@ -61,7 +66,7 @@ impl Remote {
         if config.workload != self.workload
             || config.target != self.target
             || config.node != self.node
-            || config.expires <= UnixMillis::now()
+            || config.expires_at <= UnixMillis::now()
         {
             return Err(Error::denied(
                 "remote route capability expired or changed identity",
@@ -79,18 +84,13 @@ impl Remote {
         capsid_host::with_deadline(
             forwarding::CONNECT_TIMEOUT,
             "worker ingress connection",
-            async {
-                let transport = p2p::connect_data(&self.root, config.ingress).await?;
-                let stream = capsid_cluster_protocol::connect_worker(
-                    &config.cluster,
-                    credential.credentials(),
-                    config.node,
-                    capsid_cluster_protocol::INGRESS_ALPN,
-                    transport,
-                )
-                .await?;
-                Ok::<Attachment, Error>(Box::new(stream))
-            },
+            p2p::connect_worker(
+                &self.root,
+                &config.cluster,
+                credential.credentials(),
+                (config.node, config.ingress),
+                WorkerProtocol::Ingress,
+            ),
         )
         .await?
     }

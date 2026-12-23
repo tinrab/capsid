@@ -73,7 +73,7 @@ impl Meter {
         matches!(self, Self::ScriptInvocations | Self::ScriptCpuMs)
     }
 
-    pub fn is_durable(self) -> bool {
+    pub(crate) fn is_durable(self) -> bool {
         matches!(self, Self::DurableMibSeconds | Self::DurableRequests)
     }
 }
@@ -85,14 +85,14 @@ pub fn hour_of(at: UnixMillis) -> UnixMillis {
 
 // What has a price or a budget of its own: a meter, or the seconds of one kind
 // of GPU, written `gpu_seconds.h100-80gb`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Item {
     pub meter: Meter,
 
     pub gpu: Option<Kind>,
 }
+
+capsid_core::text_serde!(Item);
 
 impl From<Meter> for Item {
     fn from(meter: Meter) -> Self {
@@ -117,20 +117,6 @@ impl FromStr for Item {
             meter,
             gpu: Some(gpu.parse()?),
         })
-    }
-}
-
-impl TryFrom<String> for Item {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
-impl From<Item> for String {
-    fn from(value: Item) -> Self {
-        value.to_string()
     }
 }
 

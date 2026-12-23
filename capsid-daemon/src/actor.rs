@@ -17,7 +17,10 @@ use capsid_guest_gateway::children;
 use capsid_host::StateRoot;
 use capsid_job::{self as job, group, runs};
 use capsid_model::{NodeId, WorkloadId, cluster::Labels};
-use capsid_preparation::pull::{self, AcquisitionAdmission as _};
+use capsid_preparation::{
+    self as preparation,
+    pull::{self, AcquisitionAdmission as _},
+};
 use capsid_relocation::{self as relocation, capture, restart};
 use capsid_store::{Requester, Scope, WorkerContact};
 use capsid_supervisor::snapshot;
@@ -40,9 +43,9 @@ pub(crate) const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 
 // Requests that wait are answered before the next pass, unless they keep coming
 // for this long.
-const MAX_REQUEST_TIME: Duration = Duration::from_millis(250);
+const REQUESTS_TIMEOUT: Duration = Duration::from_millis(250);
 
-// How often the leader deletes records whose removal finished a day ago.
+// How often the leader deletes records whose removal or work ended a day ago.
 pub(crate) const REAP_INTERVAL: Duration = Duration::from_secs(60);
 
 // How often the leader asks again for the removals a purge needs; each pass
@@ -55,20 +58,35 @@ pub(crate) const DURABLE_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(crate) struct Actor {
     pub(crate) core: Core,
+
     pub(crate) publishers: Publishers,
+
     pub(crate) workspaces: workspace::Controller,
+
     pub(crate) autoscale: autoscale::Controller,
+
     pub(crate) turn: workload::Turn,
+
     pub(crate) sealing: Sealing,
+
     pub(crate) leading: bool,
+
     pub(crate) swept: Every,
+
     pub(crate) bundles_swept: Every,
+
     pub(crate) reaped: Every,
+
     pub(crate) purged: Every,
+
     pub(crate) durables: Every,
+
     pub(crate) contacts: Contacts,
+
     pub(crate) issuers: Issuers,
+
     pub(crate) certificates: Certificates,
+
     pub(crate) addresses: Addresses,
 }
 
@@ -154,7 +172,7 @@ impl Actor {
         for job in iter::once(first).chain(waiting.try_iter()) {
             job(self.core.context());
             self.core.store.act_for(Requester::controller());
-            if started.elapsed() >= MAX_REQUEST_TIME {
+            if started.elapsed() >= REQUESTS_TIMEOUT {
                 break;
             }
         }
@@ -294,13 +312,7 @@ impl Actor {
         report("issued credentials", issuers.poll(&mut context));
         report("edge certificates", certificates.poll(&mut context));
         if durables.due() {
-            report(
-                "durable sandboxes",
-                advance_durables(&mut context, contacts),
-            );
-            report("durable shards", assign_shards(&mut context, contacts));
-            report("ledger segments", assign_ledgers(&mut context, contacts));
-            report("blobs of buckets", place_blobs(&mut context, contacts));
+            report("storage placement", place_storage(&mut context, contacts));
             report("faults", end_faults(&mut context));
             report(
                 "sleeping sandboxes",
@@ -315,6 +327,7 @@ impl Actor {
 
         if reaped.due() {
             report("removed records", context.store.reap_removed(context.wall));
+            report("ended image work", sweep_images(&mut context));
         }
 
         // Nothing starts while this host's reservations are unknown.
@@ -337,43 +350,35 @@ fn script_hosts(context: &mut Context<'_>) -> Result<()> {
     Ok(())
 }
 
-// Gives script durables' shards owners and replicas, with how long each
-// worker has been away.
-fn assign_shards(context: &mut Context<'_>, contacts: &mut Contacts) -> Result<()> {
+// Moves what workers keep along, with how long each of them has been away:
+// durable sandboxes, the shards of script durables, ledgers, and the blobs of
+// buckets.
+fn place_storage(context: &mut Context<'_>, contacts: &mut Contacts) -> Result<()> {
     let Some((_, nodes)) = worker_inventory(context.root, context.store)? else {
-        return Ok(());
-    };
-    let contacts = contacts.observe(&nodes, context.now);
-    Ok(context
-        .store
-        .assign_durable_shards(context.wall, &contacts)?)
-}
-
-// Gives ledgers sequencers and replicas, and moves them off workers that are
-// gone or draining.
-fn assign_ledgers(context: &mut Context<'_>, contacts: &mut Contacts) -> Result<()> {
-    let Some((_, nodes)) = worker_inventory(context.root, context.store)? else {
-        return Ok(());
-    };
-    let contacts = contacts.observe(&nodes, context.now);
-    Ok(context.store.assign_ledgers(context.wall, &contacts)?)
-}
-
-// Picks the workers that take new blobs, gives the blobs of lost holders new
-// ones, and forgets the holders of blobs no object names.
-fn place_blobs(context: &mut Context<'_>, contacts: &mut Contacts) -> Result<()> {
-    let contacts = match worker_inventory(context.root, context.store)? {
-        Some((_, nodes)) => contacts.observe(&nodes, context.now),
         // Before a cluster exists, this host holds the blobs itself.
-        None => vec![WorkerContact {
+        let local = WorkerContact {
             node: local_node(context.root)?,
             online: true,
             silent_ms: 0,
             labels: Labels::default(),
             ingress: false,
-        }],
+        };
+        report("blobs of buckets", context.store.place_blobs(&[local]));
+        return Ok(());
     };
-    Ok(context.store.place_blobs(&contacts)?)
+    let workers = contacts.observe(&nodes, context.now);
+    report("durable sandboxes", advance_durables(context, &workers));
+    let store = &mut *context.store;
+    report(
+        "durable shards",
+        store.assign_durable_shards(context.wall, &workers),
+    );
+    report(
+        "ledger segments",
+        store.assign_ledgers(context.wall, &workers),
+    );
+    report("blobs of buckets", store.place_blobs(&workers));
+    Ok(())
 }
 
 fn local_node(root: &StateRoot) -> Result<NodeId> {
@@ -387,7 +392,7 @@ fn sweep_local_blobs(context: &Context<'_>) -> Result<()> {
         return Ok(());
     }
 
-    let stale = blob::stale(context.root, blob::GRACE)?;
+    let stale = blob::stale(context.root, blob::SWEEP_GRACE)?;
     let kept = context
         .store
         .blobs_kept(local_node(context.root)?, &stale)?;
@@ -396,7 +401,7 @@ fn sweep_local_blobs(context: &Context<'_>) -> Result<()> {
         .zip(kept)
         .filter_map(|(blob, kept)| (!kept).then_some(blob))
         .collect();
-    blob::sweep(context.root, &dropped, blob::GRACE)?;
+    blob::sweep(context.root, &dropped, blob::SWEEP_GRACE)?;
     Ok(())
 }
 
@@ -410,15 +415,11 @@ fn end_faults(context: &mut Context<'_>) -> Result<()> {
 
 // Starts, stops, and replaces durable sandboxes, and starts elsewhere those
 // whose worker is gone.
-fn advance_durables(context: &mut Context<'_>, contacts: &mut Contacts) -> Result<()> {
+fn advance_durables(context: &mut Context<'_>, workers: &[WorkerContact]) -> Result<()> {
     let candidates = placement_candidates(context.root, context.store)?;
-    let observed = match worker_inventory(context.root, context.store)? {
-        Some((_, nodes)) => contacts.observe(&nodes, context.now),
-        None => Vec::new(),
-    };
     Ok(context
         .store
-        .advance_durables(context.wall, &candidates, &observed)?)
+        .advance_durables(context.wall, &candidates, workers)?)
 }
 
 fn reconcile_controllers(
@@ -459,6 +460,16 @@ fn reconcile_pools(context: &mut Context<'_>) {
             context.pool_claims.finish(context.store),
         );
     }
+}
+
+fn sweep_images(context: &mut Context<'_>) -> Result<()> {
+    preparation::sweep(
+        context.store,
+        context.images,
+        context.pulls,
+        context.pruner,
+        context.wall,
+    )
 }
 
 fn poll_pulls(context: &mut Context<'_>) -> Result<()> {

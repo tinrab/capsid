@@ -7,9 +7,10 @@ use capsid_model::{
     private_network::{Endpoint, Fencing},
 };
 use capsid_protocol::durable::Page;
+use capsid_quorum::Sending;
+use tokio::time;
 
 use super::*;
-use crate::shard::Version;
 
 const SHARDS: u16 = 4;
 
@@ -28,8 +29,8 @@ struct Link {
     network: Arc<Network>,
 }
 
-impl Peers for Link {
-    fn send(&self, node: NodeId, request: Request) -> Sending<'_> {
+impl Peers<Request, Reply> for Link {
+    fn send(&self, node: NodeId, request: Request) -> Sending<'_, Reply> {
         Box::pin(async move {
             if lock(&self.network.down).contains(&node) {
                 return Err(Error::busy(format!("worker {node} is down")));
@@ -121,10 +122,16 @@ impl Fixture {
     }
 
     // A commit returns at a majority, so the last replica may still be
-    // applying it, or catching up from a whole copy.
+    // applying it, or catching up from a whole copy. The number of a
+    // sandbox's claim comes from the clock, so `expected` leaves it out.
     async fn settled(&self, index: usize, key: &str, expected: Option<Version>) -> Result {
         let reached = poll_until_async(CATCH_UP_TIMEOUT, CATCH_UP_INTERVAL, || async {
-            Result::<_>::Ok((self.version(index, key)? == expected).then_some(()))
+            let held = self.version(index, key)?;
+            let held = held.map(|version| Version {
+                claim: 0,
+                ..version
+            });
+            Result::<_>::Ok((held == expected).then_some(()))
         })
         .await?;
         reached.ok_or_else(|| format!("replica {index} did not reach {expected:?}").into())
@@ -209,7 +216,16 @@ fn commit(route: &DurableRoute, key: &str, sequence: u64) -> Commit {
             number: 1,
             data: vec![u8::try_from(sequence % 256).unwrap_or_default(); 4096],
         }],
-        alarm_at_ms: None,
+        alarm_at: None,
+    }
+}
+
+fn call(route: &DurableRoute, key: &str) -> ObjectCall {
+    ObjectCall {
+        class: route.class,
+        key: key.to_owned(),
+        shard: route.shard,
+        generation: route.generation,
     }
 }
 
@@ -219,7 +235,7 @@ fn conflict<T>(result: Result<T, Error>) -> bool {
 
 async fn read(shards: &Shards, caller: Caller, route: &DurableRoute, key: &str) -> Result<Vec<u8>> {
     let mut stored = shards
-        .read(caller, route.class, key, route.shard, route.generation)
+        .read(caller, call(route, key))
         .await?
         .ok_or("no database")?;
     let mut data = Vec::new();
@@ -243,7 +259,7 @@ async fn test_nothing_is_served_before_the_worker_reaches_its_controller() -> Re
     assert_eq!(refused.category(), Category::Busy);
 
     let expired = Instant::now()
-        .checked_sub(OWNER_LEASE + Duration::from_secs(1))
+        .checked_sub(OWNER_LEASE_TTL + Duration::from_secs(1))
         .ok_or("no instant before the lease")?;
     shards.contacted(expired);
     assert!(shards.lease().is_err());
@@ -260,12 +276,7 @@ async fn test_only_the_owner_at_the_current_generation_commits_and_reads() -> Re
     let fixture = fixture(1)?;
     let (shards, route, caller) = (fixture.shards(), &fixture.route, fixture.caller);
     let key = key_in(1)?;
-    assert!(
-        shards
-            .read(caller, route.class, &key, 1, 2)
-            .await?
-            .is_none()
-    );
+    assert!(shards.read(caller, call(route, &key)).await?.is_none());
     shards.commit(caller, commit(route, &key, 1)).await?;
     assert_eq!(read(shards, caller, route, &key).await?, vec![1; 4096]);
 
@@ -278,14 +289,16 @@ async fn test_only_the_owner_at_the_current_generation_commits_and_reads() -> Re
         project: ProjectId::new(),
         ..caller
     };
-    assert!(conflict(
-        shards.read(foreign, route.class, &key, 1, 2).await
-    ));
+    assert!(conflict(shards.read(foreign, call(route, &key)).await));
 
     let mut stale = commit(route, &key, 2);
     stale.generation = 1;
     assert!(conflict(shards.commit(caller, stale).await));
-    assert!(conflict(shards.read(caller, route.class, &key, 1, 3).await));
+    let ahead = ObjectCall {
+        generation: 3,
+        ..call(route, &key)
+    };
+    assert!(conflict(shards.read(caller, ahead).await));
 
     // A commit applied once is not applied again, and one may not skip.
     assert!(conflict(
@@ -444,6 +457,7 @@ async fn test_a_commit_is_acknowledged_at_two_of_three_replicas() -> Result {
     shards.commit(caller, commit(route, &key, 1)).await?;
     let first = Some(Version {
         generation: 2,
+        claim: 0,
         sequence: 1,
     });
     for index in 0..3 {
@@ -473,6 +487,7 @@ async fn test_a_commit_is_acknowledged_at_two_of_three_replicas() -> Result {
     shards.commit(caller, commit(route, &key, 5)).await?;
     let last = Some(Version {
         generation: 2,
+        claim: 0,
         sequence: 5,
     });
     for index in 0..3 {
@@ -518,7 +533,7 @@ async fn test_a_full_project_grows_no_object_and_the_owner_reports_sizes() -> Re
 
     let state = fixture
         .shards()
-        .describe(caller, full.class, &key, full.shard, full.generation)
+        .describe(caller, call(&full, &key))
         .await?
         .ok_or("the object has no state")?;
     assert_eq!(
@@ -619,6 +634,7 @@ async fn test_a_new_owner_claims_the_newest_copies_and_fences_the_old() -> Resul
     assert_eq!(read(&shards, host, &new, &key).await?, vec![4; 4096]);
     let last = Some(Version {
         generation: 3,
+        claim: 0,
         sequence: 4,
     });
     for index in 0..3 {
@@ -661,6 +677,7 @@ async fn test_new_replicas_get_a_copy_before_the_owner_serves() -> Result {
         fixture.version(3, &key)?,
         Some(Version {
             generation: 3,
+            claim: 0,
             sequence: 2
         })
     );
@@ -732,7 +749,7 @@ fn written(seat: &Seat, sequence: u64, byte: u8) -> Commit {
             number: 1,
             data: vec![byte; 4096],
         }],
-        alarm_at_ms: None,
+        alarm_at: None,
     }
 }
 
@@ -795,6 +812,7 @@ async fn test_a_keys_sandbox_commits_from_any_worker_and_fences_the_one_before()
     third.commit_object(&second, written(&second, 3, 3)).await?;
     let expected = Some(Version {
         generation: 2,
+        claim: 0,
         sequence: 3,
     });
     for index in 0..3 {
@@ -813,5 +831,72 @@ async fn test_a_keys_sandbox_commits_from_any_worker_and_fences_the_one_before()
         loaded.file.ok_or("the new life's commit is gone")?.data,
         vec![7; 4096]
     );
+    Ok(())
+}
+
+// A commit of a key's sandbox reaches one replica only, and the sandbox goes
+// on from a claim that finds the two others: its next commit has the failed
+// one's place, and a later sandbox finds it whichever two replicas answer.
+#[tokio::test]
+async fn test_a_commit_in_the_place_of_a_failed_one_outranks_it() -> Result {
+    let mut fixture = fixture(4)?;
+    let key = key_in(1)?;
+    let route = DurableRoute {
+        owner: None,
+        replicas: fixture.workers[..3]
+            .iter()
+            .map(|worker| worker.node)
+            .collect(),
+        fencing: Fencing::Key,
+        ..fixture.route.clone()
+    };
+    fixture.route(route.clone())?;
+    let worker = &fixture.workers[3].shards;
+    let sandbox = seat(&route, &key, 1, 1);
+    worker.object(&sandbox).await?;
+    worker
+        .commit_object(&sandbox, written(&sandbox, 1, 1))
+        .await?;
+    let first = Some(Version {
+        generation: 1,
+        claim: 0,
+        sequence: 1,
+    });
+    for index in 0..3 {
+        fixture.settled(index, &key, first).await?;
+    }
+
+    fixture.down(0, true);
+    fixture.down(1, true);
+    let failed = worker
+        .commit_object(&sandbox, written(&sandbox, 2, 2))
+        .await
+        .err()
+        .ok_or("one of three replicas made a commit durable")?;
+    assert_eq!(failed.category(), Category::Busy);
+
+    fixture.down(0, false);
+    fixture.down(1, false);
+    fixture.down(2, true);
+    assert_eq!(worker.object(&sandbox).await?.sequence, 1);
+    fixture.down(2, false);
+    worker
+        .commit_object(&sandbox, written(&sandbox, 2, 3))
+        .await?;
+    let second = Some(Version {
+        generation: 1,
+        claim: 0,
+        sequence: 2,
+    });
+    for index in 0..3 {
+        fixture.settled(index, &key, second).await?;
+    }
+
+    // One of the two that answer is the replica that took the failed one.
+    fixture.down(0, true);
+    let next = seat(&route, &key, 2, 1);
+    let loaded = fixture.workers[3].shards.object(&next).await?;
+    let file = loaded.file.ok_or("the next sandbox found nothing")?;
+    assert_eq!(file.data, vec![3; 4096]);
     Ok(())
 }

@@ -1,23 +1,16 @@
-use std::{collections::BTreeMap, fs::OpenOptions, process};
+use std::{collections::BTreeMap, fs::OpenOptions};
 
 use capsid_core::{files, testing::Result};
-use capsid_host::StateRoot;
+use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{
-    AttemptId, InstanceId, RevisionId, WorkloadId,
+    WorkloadId,
     publication::{PublicationTarget, Route, SAMPLE_MAX_AGE_MS},
+    testing::publication_target,
     time::UnixMillis,
     versions,
 };
 
-use crate::{ConnectionMetrics, PublisherState, Snapshot, connection_sample, load_route};
-
-fn target() -> PublicationTarget {
-    PublicationTarget {
-        revision: RevisionId::new(),
-        instance: InstanceId::new(),
-        attempt: AttemptId::new(),
-    }
-}
+use crate::{PublisherState, Snapshot, connection_sample, load_route};
 
 fn desired_route(root: &StateRoot, id: WorkloadId, targets: Vec<PublicationTarget>) -> Result<()> {
     let old = load_route(&root.publisher(id).route()).ok();
@@ -39,18 +32,14 @@ fn test_a_sample_comes_from_a_publisher_that_serves_and_counted_lately() -> Resu
     let state = StateRoot::new(root.path());
     let id = WorkloadId::new();
     files::private_directory(&state.publisher(id))?;
-    desired_route(&state, id, vec![target()])?;
+    desired_route(&state, id, vec![publication_target()])?;
     let route = load_route(&state.publisher(id).route())?;
     let now = UnixMillis::from_ms(1_000);
     let snapshot = Snapshot {
-        metrics: Some(ConnectionMetrics {
-            schema_version: versions::STATE_RECORD,
-            collected_at: now,
-        }),
+        collected_at: Some(now),
         schema_version: versions::STATE_RECORD,
         workload: id,
-        host_boot_id: capsid_host::boot_id()?,
-        process: capsid_host::process_identity(process::id())?,
+        process: ProcessOnBoot::current()?,
         generation: route.generation,
         bound: true,
         targets: route.targets,
@@ -68,7 +57,7 @@ fn test_a_sample_comes_from_a_publisher_that_serves_and_counted_lately() -> Resu
     let healthy = snapshot.clone();
     for broken in [
         Snapshot {
-            metrics: None,
+            collected_at: None,
             ..healthy.clone()
         },
         Snapshot {

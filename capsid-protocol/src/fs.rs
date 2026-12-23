@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use capsid_core::{Category, units::MIB};
+use capsid_core::{
+    Category, is_default, named_enum,
+    units::{KIB, MIB, bytes_usize},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -15,11 +18,11 @@ pub const MAX_MODE: u32 = 0o7777;
 pub const MAX_DATA_BYTES: u64 = MIB;
 
 // How long one operation may take, its data included.
-pub const DEADLINE: Duration = Duration::from_secs(60);
+pub const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 
 // What a page of a listing's entries may take in the reply's frame, which
 // holds 64 KiB.
-pub const MAX_PAGE_BYTES: usize = 48 * 1024;
+pub const MAX_PAGE_BYTES: usize = bytes_usize(48 * KIB);
 
 // An operation on the files of a running sandbox, through the guest's copy
 // service. A write's bytes follow the request, and a read's follow the reply.
@@ -32,12 +35,12 @@ pub enum Operation {
     Stat {
         path: String,
 
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(default, skip_serializing_if = "is_default")]
         follow: bool,
     },
 
-    // The entries of a directory in name order, a page at a time, from the
-    // first name after `after`.
+    // The entries of a directory in name order, a page at a time: the first,
+    // or the one after the page whose `next` is `after`.
     List {
         path: String,
 
@@ -119,18 +122,11 @@ impl Operation {
         };
         for path in paths {
             if !is_absolute(path.as_bytes()) || path.split('/').any(|part| part == "..") {
-                return Err(Error::invalid(
-                    "a file path is absolute, at most 4096 bytes, and has no `..`",
-                ));
+                return Err(Error::invalid(format!(
+                    "a file path is absolute, at most {} bytes, and has no `..`",
+                    path::MAX_BYTES
+                )));
             }
-        }
-
-        if let Self::List {
-            after: Some(after), ..
-        } = self
-            && !path::is_component(after.as_bytes())
-        {
-            return Err(Error::invalid("a listing continues after one name"));
         }
 
         match self {
@@ -184,23 +180,21 @@ impl Operation {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Times {
-    pub accessed_ms: i64,
+    pub accessed_at: i64,
 
-    pub modified_ms: i64,
+    pub modified_at: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "schema", schemars(rename = "EntryKind"))]
-pub enum Kind {
-    File,
-
-    Directory,
-
-    Symlink,
-
-    Other,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "EntryKind"))]
+    pub enum Kind {
+        File = "file",
+        Directory = "directory",
+        Symlink = "symlink",
+        Other = "other",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,7 +205,7 @@ pub struct Entry {
 
     // The name isn't UTF-8, and `name` replaces the bytes it can't show, so
     // it can't name the entry in another operation.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub lossy: bool,
 
     pub kind: Kind,
@@ -224,7 +218,8 @@ pub struct Entry {
 
     pub gid: u32,
 
-    pub modified_ms: i64,
+    // Milliseconds since the epoch; negative before it, as no `UnixMillis` is.
+    pub modified_at: i64,
 
     // Where a symlink points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -239,7 +234,7 @@ pub enum Reply {
         entry: Entry,
     },
 
-    // `next` is the name to pass as `after` for the next page, if any.
+    // `next` is what to pass as `after` for the next page, if any.
     Listed {
         entries: Vec<Entry>,
 
@@ -303,11 +298,6 @@ mod tests {
             length: MAX_DATA_BYTES + 1,
         };
         assert!(read.validate().is_err());
-        let list = Operation::List {
-            path: "/".into(),
-            after: Some("a/b".into()),
-        };
-        assert!(list.validate().is_err());
         let set = |mode, size| Operation::Set {
             path: "/work/x".into(),
             mode,

@@ -2,11 +2,13 @@ use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    Instance, InstanceSpec, RequestId, Runtime, Standby, Valid, VolumeMount,
+    Instance, InstanceSpec, RequestId, Valid, VolumeMount,
+    testing::instance_spec,
+    time::UnixMillis,
     volume::{self, Filesystem},
     workspace::{CreateRequest, Quota, STORAGE_TARGET},
 };
-use capsid_store::testing::{self, new_instance, node, valid_name};
+use capsid_store::testing::{new_instance, node, valid_name};
 
 use super::*;
 
@@ -26,64 +28,36 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
             filesystem: Filesystem::Ext4Quota,
         })?,
         node(),
+        UnixMillis::now(),
     )?;
-    store.observe_volume(volume.id, volume::State::Ready)?;
+    store.observe_volume(volume.id, volume::State::Ready, UnixMillis::now())?;
     let instance = store
         .create_instance(new_instance(
             RequestId::new(),
             InstanceSpec {
-                datasets: Vec::new(),
-                tags: Default::default(),
-                image_mib: 0,
-                lifetime_ms: None,
-                sleep_after_ms: None,
-                standby: Standby::None,
-                standby_every_ms: None,
-                bundles: Vec::new(),
-                runtime: Runtime::Firecracker,
-                workspaces: Vec::new(),
                 name: valid_name("storage"),
-                image: testing::image_id('0'),
                 argv: vec!["/bin/capsid-workspace".into()],
-                environment: Default::default(),
-                process: Default::default(),
-                resources: Default::default(),
-                private_network: None,
-                secrets: Default::default(),
-                ledgers: Default::default(),
-                buckets: Default::default(),
-                kms: Default::default(),
-                ca: Default::default(),
-                children: None,
-                restart: Default::default(),
-                auto_remove: false,
                 mounts: vec![VolumeMount {
                     volume: volume.id,
                     target: STORAGE_TARGET.into(),
                     read_only: false,
                 }],
-                egress: Default::default(),
-                published_ports: Vec::new(),
-                exposed_ports: Vec::new(),
-                events: Default::default(),
-                functions: Default::default(),
-                durables: Default::default(),
-                identity: Default::default(),
-                placement: Default::default(),
-                priority: Default::default(),
-                preemptible: false,
+                ..instance_spec()
             },
         ))?
         .instance;
-    let workspace = store.create_workspace(CreateRequest {
-        request_id: RequestId::new(),
-        name: valid_name("shared"),
-        storage: instance.id.to_string(),
-        quota: Quota {
-            bytes: 65536,
-            inodes: 16,
-        },
-    })?;
+    let workspace = store.create_workspace(
+        Valid::create(CreateRequest {
+            request_id: RequestId::new(),
+            name: valid_name("shared"),
+            storage: instance.id.to_string(),
+            quota: Quota {
+                bytes: 65536,
+                inodes: 16,
+            },
+        })?,
+        UnixMillis::now(),
+    )?;
     let work = Work {
         workspace,
         attempt: instance.attempt,
@@ -115,9 +89,14 @@ fn test_receipt_must_match_allocation_before_readiness() -> Result {
     if let StorageResult::Workspace { uid, .. } = &mut incorrect {
         *uid += 1;
     }
-    assert!(apply(&mut store, &work, incorrect).is_err());
+    assert!(apply(&mut store, &work, incorrect, UnixMillis::now()).is_err());
     assert_eq!(store.find_workspace("shared")?.state, State::Creating);
-    apply(&mut store, &work, receipt(&work, StorageState::Ready))?;
+    apply(
+        &mut store,
+        &work,
+        receipt(&work, StorageState::Ready),
+        UnixMillis::now(),
+    )?;
     assert_eq!(store.find_workspace("shared")?.state, State::Ready);
     Ok(())
 }
@@ -126,11 +105,18 @@ fn test_receipt_must_match_allocation_before_readiness() -> Result {
 fn test_delayed_creation_receipt_cannot_reverse_removal() -> Result {
     let (_root, mut store, work, _instance) = fixture()?;
     let request = RequestId::new();
-    store.remove_workspace("shared", request)?;
-    apply(&mut store, &work, receipt(&work, StorageState::Ready))?;
+    store.remove_workspace("shared", request, UnixMillis::now())?;
+    apply(
+        &mut store,
+        &work,
+        receipt(&work, StorageState::Ready),
+        UnixMillis::now(),
+    )?;
     assert_eq!(
         store.find_workspace("shared")?.state,
-        State::Deleting { request }
+        State::Deleting {
+            request_id: request
+        }
     );
     let deleting = Work {
         workspace: store.find_workspace("shared")?,
@@ -140,12 +126,15 @@ fn test_delayed_creation_receipt_cannot_reverse_removal() -> Result {
         &mut store,
         &deleting,
         receipt(&deleting, StorageState::Removed),
+        UnixMillis::now(),
     )?;
     assert_eq!(
         store
             .find_workspace(deleting.workspace.id.to_string())?
             .state,
-        State::Removed { request }
+        State::Removed {
+            request_id: request
+        }
     );
     Ok(())
 }
@@ -154,12 +143,18 @@ fn test_delayed_creation_receipt_cannot_reverse_removal() -> Result {
 fn test_stale_storage_boot_cannot_publish_success_or_diagnostic() -> Result {
     let (_root, mut store, mut work, _instance) = fixture()?;
     work.attempt = AttemptId::new();
-    apply(&mut store, &work, receipt(&work, StorageState::Ready))?;
+    apply(
+        &mut store,
+        &work,
+        receipt(&work, StorageState::Ready),
+        UnixMillis::now(),
+    )?;
     store.block_workspace(
         work.workspace.id,
         &State::Creating,
         work.attempt,
         "stale error".into(),
+        UnixMillis::now(),
     )?;
     assert_eq!(store.find_workspace("shared")?, work.workspace);
     Ok(())

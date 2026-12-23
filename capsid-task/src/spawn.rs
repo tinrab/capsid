@@ -81,7 +81,7 @@ pub fn spawn_helper(
     if !command.status()?.success() {
         return Err(capsid_host::Error::internal(format!(
             "systemd could not start the {} helper",
-            invocation.task.kind()
+            invocation.task.name()
         )));
     }
     Ok(None)

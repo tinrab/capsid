@@ -1,36 +1,27 @@
 use std::collections::BTreeMap;
 
 use capsid_core::named_enum;
-use capsid_model::{PolicyReference, RequestId};
+use capsid_model::{
+    PolicyReference, RequestId,
+    egress::{Allowance, Usage},
+    time::UnixMillis,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     access::{BrokerRoute, Policy},
-    grants::{Grant, Reservation, Usage},
+    grants::{Grant, Reservation},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Authorization {
-    Active,
-
-    Expired,
-
-    Revoked,
-
-    ExecutionChanged,
-
-    ClockInvalid,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Allowance {
-    pub concurrent: u16,
-
-    pub requests: u64,
-
-    pub bytes: u64,
+named_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Authorization {
+        Active = "active",
+        Expired = "expired",
+        Revoked = "revoked",
+        ExecutionChanged = "execution_changed",
+        ClockInvalid = "clock_invalid",
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,7 +41,7 @@ pub struct BrokerInspection {
 pub struct Inspection {
     pub grant: Grant,
 
-    pub inspected_ms: i64,
+    pub inspected_at: UnixMillis,
 
     pub authorization: Authorization,
 

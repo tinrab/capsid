@@ -1,5 +1,6 @@
 use capsid_attempt::{ProcessState, Snapshot, StopIntent, SupervisorConfig};
 use capsid_checkpoint::restore;
+use capsid_core::IgnoreNotFound;
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
 use capsid_host::AttemptDir;
@@ -19,9 +20,12 @@ impl Worker {
         snapshot: Option<&Snapshot>,
     ) -> Result<()> {
         if snapshot.is_none()
-            && self.journal.get(instance.attempt)?.is_some_and(|record| {
-                record.cleanup == CleanupState::Pending && record.supervisor.is_some()
-            })
+            && self
+                .journal
+                .get_attempt(instance.attempt)?
+                .is_some_and(|record| {
+                    record.cleanup == CleanupState::Pending && record.supervisor.is_some()
+                })
         {
             return Err(Error::internal(
                 "supervisor metadata missing; recorded execution termination remains unconfirmed",
@@ -48,15 +52,19 @@ impl Worker {
                     ));
                 }
 
-                if units.cgroup_directory(instance.attempt).exists() {
+                if units.cgroup_directory(instance.attempt).try_exists()? {
                     return Err(Error::internal("VM cgroup cleanup remains pending"));
                 }
             }
             // Without a unit, only the supervisor knew whether the runtime it
             // started is still running.
             None if snapshot
-                .is_none_or(|s| s.host_boot_id == self.boot && s.creation_uncertain())
-                && self.root.attempt(instance.attempt).launch_intent().exists() =>
+                .is_none_or(|s| s.supervisor.boot == self.boot && s.creation_uncertain())
+                && self
+                    .root
+                    .attempt(instance.attempt)
+                    .launch_intent()
+                    .try_exists()? =>
             {
                 return Err(Error::internal(
                     "runtime creation has no authoritative result; termination remains uncertain",
@@ -65,40 +73,37 @@ impl Worker {
             None => {}
         }
 
-        network::cleanup(&self.root.attempt(instance.attempt), instance.attempt)?;
-        let config_path = self.root.attempt(instance.attempt).supervisor();
-        match capsid_host::read_json_optional::<SupervisorConfig>(&config_path)? {
-            Some(config)
-                if config.instance == instance.id && config.attempt == instance.attempt =>
-            {
-                restore::release_inputs(&self.root, &config)?;
-            }
-            Some(_) => {
-                return Err(Error::internal(
-                    "checkpoint cleanup changed its attempt owner",
+        network::cleanup(&self.root, instance.attempt)?;
+        if let Some(config) =
+            SupervisorConfig::load(&self.root, instance.attempt).ignore_not_found()?
+        {
+            if config.instance != instance.id {
+                return Err(Error::corrupt(
+                    "the attempt's configuration names another instance",
                 ));
             }
-            None => {}
+
+            restore::release_inputs(&self.root, &config)?;
         }
 
         let mut record = self
             .journal
-            .get(instance.attempt)?
+            .get_attempt(instance.attempt)?
             .unwrap_or_else(|| WorkerRecord {
                 instance: instance.id,
                 attempt: instance.attempt,
-                host_boot_id: self.boot.clone(),
-                supervisor: snapshot.map(|snapshot| snapshot.supervisor.clone()),
+                host_boot_id: self.boot,
+                supervisor: snapshot.map(|snapshot| snapshot.supervisor.process.clone()),
                 observed: instance.observed.clone(),
                 cleanup: CleanupState::Pending,
             });
         record.cleanup = CleanupState::TerminationConfirmed;
-        self.journal.put(&record)?;
+        self.journal.put_attempt(&record, UnixMillis::now())?;
         Ok(())
     }
 
     pub(crate) fn stop(&self, instance: &Instance, directory: &AttemptDir) -> Result<()> {
-        if !directory.stop().exists() {
+        if !directory.stop().try_exists()? {
             // Whoever held the lease knew when it would end.
             let grace_ms = if self.journal.lease_expired(instance.id)? {
                 0
@@ -119,28 +124,22 @@ impl Worker {
             return Ok(());
         }
 
-        if instance.spec.runtime == Runtime::Docker {
-            if let Ok(snapshot) = capsid_host::read_json::<Snapshot>(&directory.status())
-                && !capsid_host::process_is_live(&snapshot.supervisor)?
-                && matches!(snapshot.runtime, ProcessState::Running { .. })
-            {
-                self.drivers.engine()?.kill(instance.id)?;
-            }
+        let Some(snapshot) = Snapshot::load(&self.root, instance.attempt)? else {
+            return Ok(());
+        };
+        if snapshot.supervisor.is_live(&self.boot)? {
             return Ok(());
         }
 
-        if let Some(units) = &self.drivers.systemd {
+        if instance.spec.runtime == Runtime::Docker {
+            if matches!(snapshot.runtime, ProcessState::Running { .. }) {
+                self.drivers.engine()?.kill(instance.id)?;
+            }
+        } else if let Some(units) = &self.drivers.systemd {
             // The service supervisor handles the normal deadline. systemd remains
             // the authority if a supervisor was killed and only its VMM survived.
-            let snapshot = capsid_host::read_json_optional::<Snapshot>(&directory.status())?;
-            if let Some(snapshot) = snapshot
-                && !capsid_host::process_is_live(&snapshot.supervisor)?
-            {
-                units.stop(instance.attempt)?;
-            }
-        } else if let Ok(snapshot) = capsid_host::read_json::<Snapshot>(&directory.status())
-            && snapshot.host_boot_id == self.boot
-            && !capsid_host::process_is_live(&snapshot.supervisor)?
+            units.stop(instance.attempt)?;
+        } else if snapshot.supervisor.boot == self.boot
             && let ProcessState::Running { process } = &snapshot.runtime
         {
             capsid_host::terminate_process(process)?;

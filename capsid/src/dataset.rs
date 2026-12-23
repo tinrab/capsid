@@ -6,7 +6,7 @@ use std::{
     process::ExitCode,
 };
 
-use capsid_client::Client;
+use capsid_client::{Client, Query};
 use capsid_core::{IgnoreNotFound, Scratch, len_u64};
 use capsid_dataset::scan;
 use capsid_error::{Error, Result};
@@ -24,7 +24,7 @@ use serde::Serialize;
 use tokio::task;
 
 use crate::{
-    cli::{RequestArgs, TargetArgs},
+    cli::{ConfirmArgs, RequestArgs, TargetArgs},
     output::{Output, Table},
 };
 
@@ -49,7 +49,7 @@ pub(crate) enum Command {
 
     #[command(about = "Publish a directory as the next version; a broken upload goes on")]
     Put {
-        dataset: Selector,
+        target: Selector,
 
         directory: PathBuf,
 
@@ -59,7 +59,7 @@ pub(crate) enum Command {
 
     #[command(about = "Download a version into a directory, skipping files it holds already")]
     Get {
-        dataset: Selector,
+        target: Selector,
 
         directory: PathBuf,
 
@@ -73,6 +73,7 @@ pub(crate) enum Command {
         delete: bool,
     },
 
+    #[command(about = "List the datasets")]
     Ls,
 
     #[command(about = "Show a dataset with its versions")]
@@ -80,18 +81,25 @@ pub(crate) enum Command {
 
     #[command(about = "Let the projects below read a dataset, or no longer")]
     Share {
-        dataset: Selector,
+        target: Selector,
 
-        #[arg(long, value_enum)]
+        #[arg(
+            long,
+            value_enum,
+            help = "Who may read the dataset beside its own project"
+        )]
         with: Audience,
     },
 
-    #[command(about = "Remove a dataset, or one version of it")]
+    #[command(about = "Remove a dataset, or one version of it, which needs --yes")]
     Rm {
-        dataset: Selector,
+        target: Selector,
 
-        #[arg(long)]
+        #[arg(long, help = "Remove only this version")]
         version: Option<u32>,
+
+        #[command(flatten)]
+        confirm: ConfirmArgs,
     },
 }
 
@@ -103,49 +111,57 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 name,
             };
             let dataset: Dataset = client.post(route::DATASETS, &request).await?;
-            output.show(&dataset, |out| writeln!(out, "{}", dataset.name))?;
+            output.line(&dataset, &dataset.name)?;
         }
         Command::Put {
-            dataset,
+            target,
             directory,
             request,
-        } => put(client, &dataset, directory, request, output).await?,
+        } => put(client, &target, directory, request, output).await?,
         Command::Get {
-            dataset,
+            target,
             directory,
             version,
             delete,
         } => {
-            let got = get(client, &dataset, &directory, version, delete).await?;
-            output.show(&got, |out| {
-                writeln!(
-                    out,
-                    "{dataset}:{} into {}: {} files fetched, {} kept, {} removed",
+            let got = get(client, &target, &directory, version, delete).await?;
+            output.line(
+                &got,
+                format_args!(
+                    "{target}:{} into {}: {} files fetched, {} kept, {} removed",
                     got.version,
                     directory.display(),
                     got.fetched,
                     got.kept,
                     got.removed
-                )
-            })?;
+                ),
+            )?;
         }
         Command::Ls => list(client, output).await?,
         Command::Inspect(args) => {
             let found: Inspection = client.get(&route::dataset(&args.target)).await?;
             output.describe(&found)?;
         }
-        Command::Share { dataset, with } => {
+        Command::Share { target, with } => {
             let request = ShareRequest {
                 shared: with == Audience::Subtree,
             };
-            let path = route::dataset_share(&dataset);
+            let path = route::dataset_share(&target);
             let dataset: Dataset = client.post(&path, &request).await?;
-            output.show(&dataset, |out| writeln!(out, "{}", dataset.name))?;
+            output.line(&dataset, &dataset.name)?;
         }
-        Command::Rm { dataset, version } => {
-            let path = route::dataset_remove(&dataset);
+        Command::Rm {
+            target,
+            version,
+            confirm,
+        } => {
+            confirm.require(match version {
+                Some(_) => "the version and the files that only it has",
+                None => "the dataset with every version",
+            })?;
+            let path = route::dataset_remove(&target);
             let dataset: Dataset = client.post(&path, &RemoveRequest { version }).await?;
-            output.show(&dataset, |out| writeln!(out, "{}", dataset.name))?;
+            output.line(&dataset, &dataset.name)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -153,7 +169,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
 
 async fn list(client: &Client, output: Output) -> Result<()> {
     let datasets: Vec<Dataset> = client.get(route::DATASETS).await?;
-    let mut table = Table::listing(client, "NAME\tNEWEST\tSHARED\tDATASET").await?;
+    let mut table = Table::listing(client, "NAME\tNEWEST\tSHARED\tID").await?;
     for dataset in &datasets {
         table.project_row(
             dataset.project,
@@ -196,9 +212,7 @@ async fn put(
         },
     )
     .await?;
-    output.show(&version, |out| {
-        writeln!(out, "{dataset}:{}", version.number)
-    })?;
+    output.line(&version, format_args!("{dataset}:{}", version.number))?;
     Ok(())
 }
 
@@ -249,13 +263,11 @@ pub(crate) async fn send_file(
             )));
         }
 
-        let target = format!(
-            "{}?digest={}&bytes={}&offset={}",
-            route::dataset_files(dataset),
-            file.digest,
-            file.bytes,
-            file.offset
-        );
+        let target = Query::new(route::dataset_files(dataset))
+            .with("digest", &file.digest)
+            .with("bytes", file.bytes)
+            .with("offset", file.offset)
+            .into_path();
         file.offset = client.put_bytes(&target, piece).await?;
         if file.offset >= file.bytes {
             break;
@@ -384,14 +396,11 @@ fn piece_path(
     file: Option<&ContentDigest>,
     offset: u64,
 ) -> String {
-    let target = format!(
-        "{}?manifest={manifest}&offset={offset}",
-        route::dataset_files(dataset)
-    );
-    match file {
-        Some(file) => format!("{target}&file={file}"),
-        None => target,
-    }
+    Query::new(route::dataset_files(dataset))
+        .with("manifest", manifest)
+        .with("offset", offset)
+        .with_some("file", file)
+        .into_path()
 }
 
 async fn read_manifest(

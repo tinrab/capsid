@@ -1,28 +1,77 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use capsid_model::time::UnixMillis;
-use rcgen::{
-    CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, KeyPair,
-    KeyUsagePurpose, SanType,
-};
+use rcgen::{ExtendedKeyUsagePurpose, KeyPair, SanType};
 use rustls::{
-    ClientConfig, RootCertStore, ServerConfig, crypto::aws_lc_rs, server::WebPkiClientVerifier,
+    ClientConfig, CommonState, ConfigBuilder, RootCertStore, ServerConfig, WantsVerifier,
+    crypto::aws_lc_rs,
+    pki_types::{CertificateDer, PrivateKeyDer},
+    server::{ClientCertVerifierBuilder, WebPkiClientVerifier},
 };
 
 use crate::{
-    authority::{CLOCK_SKEW, certificate_time, issuer},
+    authority::issuer,
     cluster::{Identity, Info},
     error::{Error, Result},
     names::{LOCAL_CONTROLLER, controller_name},
+    params,
     pem::{certificates, key, roots},
 };
 
-const SERVER_TTL: time::Duration = time::Duration::days(90);
+const SERVER_TTL: Duration = Duration::from_hours(90 * 24);
+
+const HTTP_1: &[u8] = b"http/1.1";
 
 #[derive(Clone, Copy)]
 pub struct Credentials<'a> {
     pub certificate: &'a str,
+
     pub key: &'a str,
+}
+
+// A server's configuration with the cryptography and the TLS versions that
+// every part of Capsid uses.
+pub fn server_builder() -> Result<ConfigBuilder<ServerConfig, WantsVerifier>> {
+    Ok(
+        ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()?,
+    )
+}
+
+fn client_builder() -> Result<ConfigBuilder<ClientConfig, WantsVerifier>> {
+    Ok(
+        ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()?,
+    )
+}
+
+fn member_verifier(info: &Info) -> Result<ClientCertVerifierBuilder> {
+    Ok(WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots(&info.ca_certificate)?),
+        Arc::new(aws_lc_rs::default_provider()),
+    ))
+}
+
+// A new certificate, with its key, for a server of this controller.
+fn server_certificate(
+    identity: &Identity,
+    subject: &str,
+    names: Vec<SanType>,
+    now: UnixMillis,
+) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
+    let server_key = KeyPair::generate()?;
+    let params = params::leaf(
+        Some(subject),
+        names,
+        vec![ExtendedKeyUsagePurpose::ServerAuth],
+        now,
+        SERVER_TTL,
+    )?;
+    let certificate = params.signed_by(&server_key, &issuer(identity)?)?;
+    Ok((
+        vec![certificate.der().clone()],
+        key(&server_key.serialize_pem())?,
+    ))
 }
 
 pub fn node_server(
@@ -31,96 +80,66 @@ pub fn node_server(
     private_key: &str,
     protocols: Vec<Vec<u8>>,
 ) -> Result<ServerConfig> {
-    let provider = Arc::new(aws_lc_rs::default_provider());
-    let verifier = WebPkiClientVerifier::builder_with_provider(
-        Arc::new(roots(&info.ca_certificate)?),
-        Arc::clone(&provider),
-    )
-    .build()?;
-    let mut config = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_client_cert_verifier(verifier)
+    let mut config = server_builder()?
+        .with_client_cert_verifier(member_verifier(info)?.build()?)
         .with_single_cert(certificates(certificate)?, key(private_key)?)?;
     config.alpn_protocols = protocols;
     Ok(config)
 }
 
-pub fn server(identity: &Identity, current: UnixMillis) -> Result<ServerConfig> {
-    let server_key = KeyPair::generate()?;
-    let mut params = CertificateParams::default();
-    params.subject_alt_names = vec![SanType::DnsName(LOCAL_CONTROLLER.try_into()?)];
+pub fn server(identity: &Identity, now: UnixMillis) -> Result<ServerConfig> {
+    let mut names = vec![SanType::DnsName(LOCAL_CONTROLLER.try_into()?)];
     if let Some(endpoint) = identity.endpoint {
-        params
-            .subject_alt_names
-            .push(SanType::IpAddress(endpoint.address().ip()));
+        names.push(SanType::IpAddress(endpoint.address().ip()));
     }
 
-    params.distinguished_name = DistinguishedName::new();
-    params.distinguished_name.push(
-        DnType::CommonName,
-        format!("capsid-controller-{}", identity.node),
-    );
-    params.use_authority_key_identifier_extension = true;
-    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    let current = certificate_time(current)?;
-    params.not_before = current - CLOCK_SKEW;
-    params.not_after = current + SERVER_TTL;
-    let certificate = params.signed_by(&server_key, &issuer(identity)?)?;
-    let verifier = WebPkiClientVerifier::builder_with_provider(
-        Arc::new(roots(&identity.info.ca_certificate)?),
-        Arc::new(aws_lc_rs::default_provider()),
-    )
-    .allow_unauthenticated()
-    .build()?;
-    Ok(
-        ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-            .with_safe_default_protocol_versions()?
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(
-                vec![certificate.der().clone()],
-                key(&server_key.serialize_pem())?,
-            )?,
-    )
+    let subject = format!("capsid-controller-{}", identity.node);
+    let (chain, key) = server_certificate(identity, &subject, names, now)?;
+    let verifier = member_verifier(&identity.info)?
+        .allow_unauthenticated()
+        .build()?;
+    Ok(server_builder()?
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(chain, key)?)
 }
 
 // The network API's server configuration: a certificate the cluster CA signs
 // for the controller's API name, and no client certificates, since callers
 // present tokens.
-pub fn api_server(identity: &Identity, current: UnixMillis) -> Result<ServerConfig> {
-    let server_key = KeyPair::generate()?;
-    let mut params = CertificateParams::default();
+pub fn api_server(identity: &Identity, now: UnixMillis) -> Result<ServerConfig> {
     // Clients check this name whatever address serves the API.
-    params.subject_alt_names = vec![SanType::DnsName(controller_name(identity.node).try_into()?)];
-    params.distinguished_name = DistinguishedName::new();
-    params
-        .distinguished_name
-        .push(DnType::CommonName, format!("capsid-api-{}", identity.node));
-    params.use_authority_key_identifier_extension = true;
-    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-    let current = certificate_time(current)?;
-    params.not_before = current - CLOCK_SKEW;
-    params.not_after = current + SERVER_TTL;
-    let certificate = params.signed_by(&server_key, &issuer(identity)?)?;
-    let mut config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()?
+    let names = vec![SanType::DnsName(controller_name(identity.node).try_into()?)];
+    let subject = format!("capsid-api-{}", identity.node);
+    let (chain, key) = server_certificate(identity, &subject, names, now)?;
+    let mut config = server_builder()?
         .with_no_client_auth()
-        .with_single_cert(
-            vec![certificate.der().clone()],
-            key(&server_key.serialize_pem())?,
-        )?;
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        .with_single_cert(chain, key)?;
+    config.alpn_protocols = vec![HTTP_1.to_vec()];
     Ok(config)
+}
+
+// The certificate that the other end of a connection showed; `what` names
+// the connection for the refusal.
+pub fn peer_certificate<'a>(
+    connection: &'a CommonState,
+    what: &str,
+) -> Result<&'a CertificateDer<'static>> {
+    connection
+        .peer_certificates()
+        .and_then(|certificates| certificates.first())
+        .ok_or_else(|| Error::denied(format!("{what} needs a client certificate")))
 }
 
 // A client of the network API that trusts only the cluster CA.
 pub fn api_client(ca_certificate: &str) -> Result<ClientConfig> {
-    let mut config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots(ca_certificate)?)
+    http_client(roots(ca_certificate)?)
+}
+
+fn http_client(roots: RootCertStore) -> Result<ClientConfig> {
+    let mut config = client_builder()?
+        .with_root_certificates(roots)
         .with_no_client_auth();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.alpn_protocols = vec![HTTP_1.to_vec()];
     Ok(config)
 }
 
@@ -136,19 +155,11 @@ pub fn public_client() -> Result<ClientConfig> {
     if roots.is_empty() {
         return Err(Error::unsupported("the host has no TLS trust roots"));
     }
-
-    let mut config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(config)
+    http_client(roots)
 }
 
 pub fn client(info: &Info, credentials: Option<Credentials<'_>>) -> Result<ClientConfig> {
-    let builder = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots(&info.ca_certificate)?);
+    let builder = client_builder()?.with_root_certificates(roots(&info.ca_certificate)?);
     match credentials {
         Some(credentials) => Ok(builder.with_client_auth_cert(
             certificates(credentials.certificate)?,

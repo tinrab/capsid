@@ -175,7 +175,7 @@ In the cluster suite, an append loop resumed about 6 seconds after the sequencer
 A ledger moves only while a majority of its replicas, and of `previous`, are reachable.
 Until then it stays where it is, and `capsid ledger inspect` says why under `waiting`.
 
-Each move is an event of kind `ledger_segment`, with a reason:
+Each move is an event of kind `ledger`, with a reason:
 
 | Reason     | When                                                              |
 | ---------- | ----------------------------------------------------------------- |
@@ -219,6 +219,7 @@ Three or more workers keep three copies and lose nothing acknowledged when any o
 | Crate                   | What it holds                                                                                                                                                              |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `capsid-segment-log`    | A replica's files and their crash order in `src/store/`, the sequencer, claims, and replicators in `src/sequencer/` with the simulation, the messages in `src/protocol.rs` |
+| `capsid-quorum`         | The generations, majorities, claims, and requests that durables and ledgers share                                                                                          |
 | `capsid-ledger-storage` | A worker's ledgers in `src/ledgers/`, and claims, epochs, retries, limits, and snapshots in `src/sequencing.rs`                                                            |
 | `capsid-cluster`        | Calls to a sequencer from other workers and the connections between replicas, in `src/ledgers.rs`, and the operator's calls in `src/attachments/`                          |
 | `capsid-guest-gateway`  | The guest API's ledger routes, in `src/ledgers.rs`                                                                                                                         |

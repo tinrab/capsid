@@ -14,11 +14,11 @@ use tokio::sync::watch;
 
 use crate::{load::Loads, work::Changed};
 
-pub const MAX_READ_WAIT: Duration = Duration::from_secs(30);
+pub const READ_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 // How long after a controller starts to lead its workers may take to connect
 // to it: a few of their polls.
-const RETURN_TIME: Duration = Duration::from_secs(10);
+const WORKER_RETURN_GRACE: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 pub struct Commits {
@@ -46,6 +46,7 @@ pub struct Commits {
 #[derive(Debug)]
 struct Worker {
     work: Changed<InstanceId>,
+
     changed: watch::Sender<u64>,
 }
 
@@ -154,7 +155,7 @@ impl Commits {
     // Whether workers may still be on their way to this leader. Their sessions
     // end with the last one, so until then they look offline.
     pub fn workers_returning(&self) -> bool {
-        sync::lock(&self.led_since).is_some_and(|since| since.elapsed() < RETURN_TIME)
+        sync::lock(&self.led_since).is_some_and(|since| since.elapsed() < WORKER_RETURN_GRACE)
     }
 
     pub fn led_since(&self) -> Option<Instant> {

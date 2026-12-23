@@ -37,6 +37,9 @@
     "oxlint": "^1.96.0",
     "typescript": "^7.0.2"
   },
+  "peerDependencies": {
+    "@capsidjs/sdk": "workspace:*"
+  },
   "engines": {
     "node": ">=22.18"
   }

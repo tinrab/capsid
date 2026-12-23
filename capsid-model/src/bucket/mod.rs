@@ -1,24 +1,23 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    str::FromStr,
-    time::Duration,
-};
+use std::{collections::BTreeMap, str::FromStr, time::Duration};
 
-use capsid_core::units::{MIB, SECOND_MS};
-use capsid_protocol::ContentDigest;
+use capsid_core::{
+    OCTET_STREAM, named_enum, range,
+    units::{MIB, SECOND_MS},
+};
+use capsid_protocol::{ContentDigest, name::NameRule};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BucketId, CustomObjectId, Name, NodeId, ProjectId, RequestId,
+    BucketId, CustomObjectId, Name, NodeId, ProjectId, RequestId, Validate,
     access::Principal,
+    binding::{check_bindings, parse_binding},
     error::{Error, Result},
-    name::NameRule,
     time::UnixMillis,
 };
 
 // Across the cluster; a project other than `default` gets an eighth unless
 // its quota says otherwise.
-pub const MAX_BUCKETS: u64 = 4_096;
+pub(crate) const MAX_BUCKETS: u64 = 4_096;
 
 // Every object of a project is a row of the controllers' database.
 pub const MAX_OBJECTS: u64 = 1_000_000;
@@ -32,8 +31,6 @@ const MAX_CONTENT_TYPE_BYTES: usize = 256;
 
 pub const MAX_LIST: u32 = 1_000;
 
-const MAX_BINDINGS: usize = 16;
-
 // Unfinished uploads of one project on the leader, parts included.
 pub const MAX_UPLOADS: usize = 64;
 
@@ -42,7 +39,7 @@ pub const MAX_PARTS: u32 = 10_000;
 // What one request of an upload carries.
 pub const PIECE_BYTES: u64 = 8 * MIB;
 
-pub const DEFAULT_CONTENT_TYPE: &str = "application/octet-stream";
+pub const DEFAULT_CONTENT_TYPE: &str = OCTET_STREAM;
 
 // User metadata travels in headers with this prefix, as S3's does with
 // `x-amz-meta-`.
@@ -59,27 +56,22 @@ pub const BLOB_GONE_MS: u64 = 60 * SECOND_MS;
 
 // A write waits this long for a majority of its blob's holders to hold it,
 // and a second more for each `MAJORITY_RATE` bytes.
-const MAJORITY_WAIT: Duration = Duration::from_secs(60);
+const MAJORITY_TIMEOUT: Duration = Duration::from_secs(60);
 
 const MAJORITY_RATE: u64 = 4 * MIB;
 
 // S3's names have at least three characters, so no bucket is named `v1`
 // and the guest API's own paths never look like a bucket's.
-const MIN_NAME_LEN: usize = 3;
+const MIN_NAME_BYTES: usize = 3;
 
-const BUCKET_NAME_MESSAGE: &str = "a bucket's name has 3 to 63 lowercase letters, digits, or hyphens and starts and ends with a letter or digit";
-
-const BUCKET_NAME: NameRule = NameRule::dns_label(BUCKET_NAME_MESSAGE);
+const BUCKET_NAME: NameRule = NameRule::dns_label("a bucket's name").at_least(MIN_NAME_BYTES);
 
 pub fn majority_wait(bytes: u64) -> Duration {
-    MAJORITY_WAIT + Duration::from_secs(bytes / MAJORITY_RATE)
+    MAJORITY_TIMEOUT + Duration::from_secs(bytes / MAJORITY_RATE)
 }
 
 pub fn validate_name(name: &Name) -> Result<()> {
-    if name.as_str().len() < MIN_NAME_LEN {
-        return Err(Error::invalid(BUCKET_NAME_MESSAGE));
-    }
-    BUCKET_NAME.validate(name.as_str())
+    Ok(BUCKET_NAME.validate(name.as_str())?)
 }
 
 pub fn validate_key(key: &str) -> Result<()> {
@@ -179,7 +171,7 @@ pub struct Object {
     // The request that wrote it, so that a retry of that write knows it
     // succeeded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request: Option<RequestId>,
+    pub request_id: Option<RequestId>,
 }
 
 impl Object {
@@ -387,8 +379,8 @@ fn default_content_type() -> String {
     DEFAULT_CONTENT_TYPE.to_owned()
 }
 
-impl Write {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for Write {
+    fn validate(&self) -> Result<()> {
         validate_key(&self.key)?;
         validate_metadata(&self.content_type, &self.metadata)
     }
@@ -416,8 +408,8 @@ pub struct CopyObject {
     pub conditions: Conditions,
 }
 
-impl CopyObject {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for CopyObject {
+    fn validate(&self) -> Result<()> {
         validate_key(&self.source_key)?;
         validate_key(&self.key)?;
         validate_metadata(
@@ -445,8 +437,8 @@ pub struct ListQuery {
     pub limit: Option<u32>,
 }
 
-impl ListQuery {
-    pub fn validate(&self) -> Result<()> {
+impl Validate for ListQuery {
+    fn validate(&self) -> Result<()> {
         if self.prefix.len() > MAX_KEY_BYTES
             || self
                 .after
@@ -468,17 +460,14 @@ impl ListQuery {
             )));
         }
 
-        if self
-            .limit
-            .is_some_and(|limit| limit == 0 || limit > MAX_LIST)
-        {
-            return Err(Error::invalid(format!(
-                "a listing has 1 to {MAX_LIST} entries"
-            )));
+        if let Some(limit) = self.limit {
+            range::check("limit", limit, 1..=MAX_LIST)?;
         }
         Ok(())
     }
+}
 
+impl ListQuery {
     pub fn limit(&self) -> u32 {
         self.limit.unwrap_or(MAX_LIST)
     }
@@ -514,17 +503,20 @@ pub struct Inspection {
     pub owner: Option<CustomObjectId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Access {
-    Read,
-
-    Write,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    #[cfg_attr(feature = "schema", schemars(rename = "BucketAccess"))]
+    pub enum Access {
+        Read = "read",
+        #[default]
+        Write = "write",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "BucketBinding"))]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     pub name: Name,
@@ -539,13 +531,7 @@ impl FromStr for Binding {
     type Err = Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        let (name, access) = match value.split_once(':') {
-            None => (value, Access::Write),
-            Some((name, "read")) => (name, Access::Read),
-            Some((name, "write")) => (name, Access::Write),
-            Some(_) => return Err(Error::invalid("bucket access must be read or write")),
-        };
-        let name: Name = name.parse()?;
+        let (name, access): (Name, Access) = parse_binding(value)?;
         validate_name(&name)?;
         Ok(Self {
             name,
@@ -556,21 +542,13 @@ impl FromStr for Binding {
 }
 
 impl Binding {
-    pub fn validate_all(bindings: &[Self]) -> Result<()> {
-        if bindings.len() > MAX_BINDINGS {
-            return Err(Error::invalid(format!(
-                "at most {MAX_BINDINGS} buckets may be bound"
-            )));
-        }
-
-        let mut seen = BTreeSet::new();
+    pub fn validate_all<'a>(bindings: impl IntoIterator<Item = &'a Self>) -> Result<()> {
+        let mut names = Vec::new();
         for binding in bindings {
             validate_name(&binding.name)?;
-            if !seen.insert(binding.name.as_str()) {
-                return Err(Error::invalid("duplicate bucket binding"));
-            }
+            names.push(&binding.name);
         }
-        Ok(())
+        check_bindings("bucket", names)
     }
 }
 
@@ -593,13 +571,6 @@ pub struct CreateRequest {
     pub request_id: RequestId,
 
     pub name: Name,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct RemoveRequest {
-    pub request_id: RequestId,
 }
 
 // Writes an object whose blob was sent.

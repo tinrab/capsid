@@ -5,10 +5,11 @@ use capsid_controller::{Context, Request};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    PreparationId, ProjectId, RegistryReference, RequestId, Runtime, TransferId,
+    PreparationId, RequestId, Runtime, TransferId,
     access::{Action, Object, ObjectKind, Verb},
     image::{
-        AssetImage, CatalogEntry, ImageInspection, ImportRequest, ObjectSpec, Preparation, State,
+        AssetImage, BuildImageRequest, CatalogEntry, ImageInspection, ImportRequest, ObjectSpec,
+        Preparation, ShareRequest, State,
         prune::{PruneOperation, PruneRequest},
         pull::{PullOperation, PullRequest},
     },
@@ -17,10 +18,7 @@ use capsid_model::{
 use capsid_protocol::ContentDigest;
 use capsid_store::Scope;
 
-use crate::{
-    control::registry::{RegistryAccess, access},
-    tokens::Caller,
-};
+use crate::tokens::Caller;
 
 pub(crate) struct Pull {
     pub request: PullRequest,
@@ -34,7 +32,8 @@ impl Request for Pull {
     }
 
     fn run(self, context: Context<'_>) -> Result<PullOperation> {
-        context.pulls.start(self.request, context.images)
+        let project = context.store.project();
+        context.pulls.start(project, self.request, context.images)
     }
 }
 
@@ -49,7 +48,7 @@ impl Request for PullStatus {
         let operation = context.pulls.find(self.request_id)?;
         // Another project's pull reads as missing.
         if let Some(project) = context.store.scope().project()
-            && operation.request.project.unwrap_or(ProjectId::DEFAULT) != project
+            && operation.project != project
         {
             return Err(Error::not_found("registry pull not found"));
         }
@@ -155,25 +154,24 @@ impl Request for List {
 pub(crate) struct Share {
     pub caller: Caller,
 
-    pub name: String,
-
-    pub share: project::Share,
+    pub request: ShareRequest,
 }
 
 impl Request for Share {
     type Reply = ImageInspection;
 
     fn run(self, context: Context<'_>) -> Result<ImageInspection> {
-        if self.share == project::Share::Cluster {
+        let ShareRequest { name, share } = self.request;
+        if share == project::Share::Cluster {
             let write = Action::new(ObjectKind::Image, Verb::Write);
             self.caller
                 .require(context.store, write, &Object::cluster(), None, context.wall)?;
         }
 
         let project = context.store.project();
-        context.images.share(project, &self.name, self.share)?;
+        context.images.share(project, &name, share)?;
         let lineage = context.store.lineage(project)?;
-        context.images.inspection(&lineage, &self.name)
+        context.images.inspection(&lineage, &name)
     }
 }
 
@@ -211,7 +209,7 @@ impl Request for GetPreparation {
 }
 
 // The source archive of a ready image the project sees by name, which an
-// export sends.
+// export sends and a push uploads.
 pub(crate) struct Archive {
     pub name: String,
 }
@@ -228,23 +226,44 @@ impl Request for Archive {
     type Reply = ArchiveSource;
 
     fn run(self, context: Context<'_>) -> Result<ArchiveSource> {
-        archive_source(&context, &self.name)
+        let lineage = context.store.lineage(context.store.project())?;
+        let preparation = context
+            .images
+            .inspection(&lineage, &self.name)?
+            .entry
+            .preparation;
+        let State::Ready { image, .. } = &preparation.state else {
+            return Err(Error::conflict("the image is not ready"));
+        };
+        let digest = preparation.request.archive.clone();
+        let Some(metadata) = fs::metadata(context.root.artifact(&digest)).ignore_not_found()?
+        else {
+            return Err(Error::conflict(
+                "the cache no longer holds the image's source archive; pull or import it again",
+            ));
+        };
+        Ok(ArchiveSource {
+            archive: ObjectSpec {
+                digest,
+                bytes: metadata.len(),
+            },
+            reference: preparation.request.reference.clone(),
+            manifest: image.manifest.clone(),
+        })
     }
 }
 
-// An image's source archive with the registry client and the project's
-// login that upload it.
 // The image `capsid build` runs, prepared in the caller's project from the
 // daemon's assets on first use.
 pub(crate) struct BuildImage {
-    pub request_id: RequestId,
+    pub request: BuildImageRequest,
 }
 
 impl Request for BuildImage {
     type Reply = Preparation;
 
     fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
+        Some(self.request.request_id)
     }
 
     fn run(self, context: Context<'_>) -> Result<Preparation> {
@@ -252,52 +271,7 @@ impl Request for BuildImage {
             AssetImage::Build,
             context.store.project(),
             Runtime::Firecracker,
-            self.request_id,
+            self.request.request_id,
         )
     }
-}
-
-pub(crate) struct Push {
-    pub name: String,
-
-    pub reference: RegistryReference,
-}
-
-pub(crate) struct PushSource {
-    pub source: ArchiveSource,
-
-    pub access: RegistryAccess,
-}
-
-impl Request for Push {
-    type Reply = PushSource;
-
-    fn run(self, context: Context<'_>) -> Result<PushSource> {
-        Ok(PushSource {
-            source: archive_source(&context, &self.name)?,
-            access: access(&context, &self.reference)?,
-        })
-    }
-}
-
-fn archive_source(context: &Context<'_>, name: &str) -> Result<ArchiveSource> {
-    let lineage = context.store.lineage(context.store.project())?;
-    let preparation = context.images.inspection(&lineage, name)?.entry.preparation;
-    let State::Ready { image, .. } = &preparation.state else {
-        return Err(Error::conflict("the image is not ready"));
-    };
-    let digest = preparation.request.archive.clone();
-    let Some(metadata) = fs::metadata(context.root.artifact(&digest)).ignore_not_found()? else {
-        return Err(Error::conflict(
-            "the cache no longer holds the image's source archive; pull or import it again",
-        ));
-    };
-    Ok(ArchiveSource {
-        archive: ObjectSpec {
-            digest,
-            bytes: metadata.len(),
-        },
-        reference: preparation.request.reference.clone(),
-        manifest: image.manifest.clone(),
-    })
 }

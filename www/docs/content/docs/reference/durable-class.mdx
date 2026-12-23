@@ -5,7 +5,7 @@ description: Every field of a durable class file, its two backings, how a class 
 
 A class describes a kind of durable: one live copy per key, addressed as `CLASS/KEY`.
 A class is backed either by an image, and then each key gets a [durable sandbox](/docs/guides/keep-state-per-key), or by a [script](/docs/reference/script) that exports a JavaScript class, and then each key is an [object](/docs/reference/script#durable-objects) that the project's script host runs.
-Create it with `capsid durable class create FILE`, and change it with `capsid durable class update NAME FILE`.
+Create it with `capsid durable class create FILE`, and change it with `capsid durable class set NAME FILE`.
 
 ```toml title="counter.toml"
 name = "counter"
@@ -259,7 +259,7 @@ The old instance stops when its worker returns, and is removed then.
 | Verb on the class | Lets you                                                                                     |
 | ----------------- | -------------------------------------------------------------------------------------------- |
 | `durable.read`    | `class ls`, `class inspect`, `ls`, `inspect`, and `shards`, and putting a route to the class |
-| `durable.write`   | `class create`, `class update`, and `class rm`, and `activate`, `restart`, and `rm` of a key |
+| `durable.write`   | `class create`, `class set`, and `class rm`, and `activate`, `restart`, and `rm` of a key    |
 | `durable.act`     | `fetch`, which also starts an image class's sandbox; the `caller` role has it                |
 
 `capsid durable forward` reads the class, activates the key, and connects to the sandbox's instance, so it needs `durable.read`, `durable.write`, and `instance.exec`.

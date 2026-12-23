@@ -16,8 +16,11 @@ pub struct Keyring(Arc<Mutex<State>>);
 #[derive(Default)]
 struct State {
     root: Option<SealingKey>,
+
     file: Option<SealingKey>,
+
     shares: Vec<Share>,
+
     missing: bool,
 }
 
@@ -49,9 +52,9 @@ impl Keyring {
         }
 
         Err(Error::busy(if state.missing {
-            "the cluster has no keyring; start a controller with --seal-file or run capsid keyring init"
+            "the cluster has no keyring; start a controller with --seal-file or run `capsid keyring init`"
         } else {
-            "the keyring is sealed; see capsid keyring"
+            "the keyring is sealed; see `capsid keyring`"
         }))
     }
 

@@ -1,15 +1,13 @@
 use std::{
+    fmt,
     io::{Write, stdout},
-    net::{Ipv4Addr, SocketAddrV4},
-    num::NonZeroU16,
     path::PathBuf,
     process::ExitCode,
+    str::FromStr,
 };
 
-use capsid_client::{Attachment, Client, forward::Forwarder};
-use capsid_core::ErrorReport;
+use capsid_client::{Client, Query, forward::Forwarder};
 use capsid_error::{Error, Result};
-use capsid_host::Shutdown;
 use capsid_model::{
     Selector,
     api::route,
@@ -19,66 +17,82 @@ use capsid_model::{
     },
 };
 use clap::Subcommand;
-use futures_util::{StreamExt, stream::FuturesUnordered};
 use hyper::{Method, body::Bytes};
-use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use tokio::{
-    io,
-    net::{TcpListener, TcpStream},
-};
 
 use crate::{
-    cli::{PlacementArgs, RequestArgs, TargetArgs},
+    cli::{ConfirmArgs, PlacementArgs, RequestArgs, TargetArgs},
     definition::read_definition,
     http,
-    output::{Output, Table},
+    instance::forward,
+    output::{Output, Table, or_dash},
 };
 
-const MAX_CONNECTIONS: usize = 16;
+// A durable, as `CLASS/KEY`.
+#[derive(Debug, Clone)]
+pub(crate) struct Target {
+    class: Selector,
+
+    key: String,
+}
+
+impl FromStr for Target {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let (class, key) = parse_target(value)?;
+        Ok(Self {
+            class: class.parse()?,
+            key: key.to_owned(),
+        })
+    }
+}
+
+impl fmt::Display for Target {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}/{}", self.class, self.key)
+    }
+}
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Durable classes: what runs for a key, and how its storage is kept"
+    )]
     Class(ClassCommand),
 
     #[command(about = "List the sandboxes of a class")]
-    Ls {
-        class: Selector,
-    },
+    Ls { class: Selector },
 
     #[command(about = "List the shards of a class with storage, with their owners and replicas")]
-    Shards {
-        class: Selector,
-    },
+    Shards { class: Selector },
 
-    Inspect {
-        target: String,
-    },
+    #[command(about = "Show the durable of a key")]
+    Inspect { target: Target },
 
     #[command(
         about = "Start the sandbox for a key, creating it on first use, and wait until it is ready"
     )]
-    Activate {
-        target: String,
-    },
+    Activate { target: Target },
 
     #[command(about = "Replace the sandbox's instance; its volume stays")]
-    Restart {
-        target: String,
-    },
+    Restart { target: Target },
 
     #[command(
         about = "Remove the sandbox with its instance and volume, or delete a script durable's storage"
     )]
     Rm {
-        target: String,
+        target: Target,
+
+        #[command(flatten)]
+        confirm: ConfirmArgs,
     },
 
     #[command(
         about = "Forward a local port to the class port of the sandbox, keeping it up while connections are open"
     )]
     Forward {
-        target: String,
+        target: Target,
 
         #[arg(default_value_t = 0)]
         local_port: u16,
@@ -88,21 +102,22 @@ pub(crate) enum Command {
         about = "Send one HTTP request to the durable and print the response body: to the class port of a sandbox, which starts for it, or to the object of a script class"
     )]
     Fetch {
-        target: String,
+        target: Target,
 
         #[arg(default_value = "/")]
         path: String,
 
-        #[arg(long, short = 'X', default_value = "GET")]
+        #[arg(long, short = 'X', default_value = "GET", help = "The HTTP method")]
         method: String,
 
-        #[arg(long, short = 'd')]
+        #[arg(long, short = 'd', help = "The body to send")]
         data: Option<String>,
     },
 }
 
 #[derive(Subcommand)]
 pub(crate) enum ClassCommand {
+    #[command(about = "Create a class from a file")]
     Create {
         file: PathBuf,
 
@@ -116,7 +131,7 @@ pub(crate) enum ClassCommand {
     #[command(
         about = "Apply a changed definition; a change to what the sandboxes run makes a new revision, which each sandbox moves to the next time it starts"
     )]
-    Update {
+    Set {
         target: Selector,
 
         file: PathBuf,
@@ -125,10 +140,13 @@ pub(crate) enum ClassCommand {
         request: RequestArgs,
     },
 
+    #[command(about = "List the classes")]
     Ls,
 
+    #[command(about = "Show a class")]
     Inspect(TargetArgs),
 
+    #[command(about = "Remove a class")]
     Rm(TargetArgs),
 }
 
@@ -136,61 +154,65 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
     match command {
         Command::Class(command) => class(command, client, output).await?,
         Command::Ls { class } => {
-            let result: Vec<Durable> = client.get(&route::durables(&class)).await?;
-            output.describe(&result)?;
+            let durables: Vec<Durable> = client.get(&route::durables(&class)).await?;
+            let mut table = Table::new("KEY\tSTATE\tREVISION\tINSTANCE");
+            for durable in &durables {
+                table.row(format_args!(
+                    "{}\t{}\t{}\t{}",
+                    durable.key,
+                    durable.state,
+                    durable.revision,
+                    or_dash(durable.instance)
+                ));
+            }
+
+            output.table(&durables, table)?;
         }
         Command::Shards { class } => {
             let shards: Vec<Shard> = client.get(&route::durable_class_shards(&class)).await?;
             let mut table = Table::new("SHARD\tGENERATION\tOWNER\tNODE\tREPLICAS\tWAITING");
             for shard in &shards {
-                let (owner, node) = shard.owner.map_or_else(
-                    || ("-".to_owned(), "-".to_owned()),
-                    |owner| (owner.instance.to_string(), owner.node.to_string()),
-                );
                 let replicas: Vec<String> =
                     shard.replicas.iter().map(ToString::to_string).collect();
                 table.row(format_args!(
-                    "{}\t{}\t{owner}\t{node}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t{}\t{}",
                     shard.index,
                     shard.generation,
-                    if replicas.is_empty() {
-                        "-".to_owned()
-                    } else {
-                        replicas.join(",")
-                    },
-                    shard.waiting.as_deref().unwrap_or("-")
+                    or_dash(shard.owner.map(|owner| owner.instance)),
+                    or_dash(shard.owner.map(|owner| owner.node)),
+                    or_dash((!replicas.is_empty()).then(|| replicas.join(","))),
+                    or_dash(shard.waiting.as_ref())
                 ));
             }
 
             output.table(&shards, table)?;
         }
         Command::Inspect { target } => {
-            let (class, key) = parse_target(&target)?;
-            let result: Inspected = client.get(&route::durable(class, key)).await?;
-            output.describe(&result)?;
+            let path = route::durable(&target.class, &target.key);
+            let inspected: Inspected = client.get(&path).await?;
+            output.describe(&inspected)?;
         }
         Command::Activate { target } => {
-            let result = activate(client, &target).await?;
-            output.show(&result, |out| match &result.instance {
+            let activated = activate(client, &target).await?;
+            output.show(&activated, |out| match &activated.instance {
                 Some(instance) => writeln!(out, "{}", instance.id),
                 None => Ok(()),
             })?;
         }
         Command::Restart { target } => {
-            let (class, key) = parse_target(&target)?;
-            let result: Durable = client
-                .post_empty(&route::durable_restart(class, key))
-                .await?;
-            output.describe(&result)?;
+            let path = route::durable_restart(&target.class, &target.key);
+            let durable: Durable = client.post_empty(&path).await?;
+            output.line(&durable, &target)?;
         }
-        Command::Rm { target } => {
-            let (class, key) = parse_target(&target)?;
-            let result: Removed = client
-                .post_empty(&route::durable_remove(class, key))
-                .await?;
-            output.describe(&result)?;
+        Command::Rm { target, confirm } => {
+            confirm.require("the durable with everything it stored")?;
+            let path = route::durable_remove(&target.class, &target.key);
+            let removed: Removed = client.post_empty(&path).await?;
+            output.line(&removed, &target)?;
         }
-        Command::Forward { target, local_port } => forward(client, &target, local_port).await?,
+        Command::Forward { target, local_port } => {
+            forward(client, &target, local_port, output).await?;
+        }
         Command::Fetch {
             target,
             path,
@@ -212,127 +234,112 @@ async fn class(command: ClassCommand, client: &Client, output: Output) -> Result
             spec.placement = placement.over(spec.placement)?;
             let request = ClassRequest {
                 spec,
-                request_id: request.announce("durable class", output),
+                request_id: request.announce("durable class creation", output),
             };
-            let result: DurableClass = client.post(route::DURABLE_CLASSES, &request).await?;
-            output.describe(&result)?;
+            let class: DurableClass = client.post(route::DURABLE_CLASSES, &request).await?;
+            show_class(&class, output)?;
         }
-        ClassCommand::Update {
+        ClassCommand::Set {
             target,
             file,
             request,
         } => {
             let request = ClassRequest {
-                spec: read_definition::<ClassSpec>(&file)?,
-                request_id: request.announce("durable class", output),
+                spec: read_definition(&file)?,
+                request_id: request.announce("durable class change", output),
             };
-            let path = route::durable_class_update(&target);
-            let result: DurableClass = client.post(&path, &request).await?;
-            output.describe(&result)?;
+            let path = route::durable_class(&target);
+            let class: DurableClass = client.post(&path, &request).await?;
+            show_class(&class, output)?;
         }
         ClassCommand::Ls => {
-            let result: Vec<DurableClass> = client.get(route::DURABLE_CLASSES).await?;
-            output.describe(&result)?;
+            let classes: Vec<DurableClass> = client.get(route::DURABLE_CLASSES).await?;
+            let mut table = Table::listing(client, "NAME\tBACKEND\tREVISION\tSTATE\tID").await?;
+            for class in &classes {
+                table.project_row(
+                    class.project,
+                    format_args!(
+                        "{}\t{}\t{}\t{}\t{}",
+                        class.spec.name,
+                        backend(&class.spec),
+                        class.revision,
+                        class.state,
+                        class.id
+                    ),
+                );
+            }
+
+            output.table(&classes, table)?;
         }
         ClassCommand::Inspect(args) => {
-            let result: DurableClass = client.get(&route::durable_class(&args.target)).await?;
-            output.describe(&result)?;
+            let class: DurableClass = client.get(&route::durable_class(&args.target)).await?;
+            output.describe(&class)?;
         }
         ClassCommand::Rm(args) => {
             let path = route::durable_class_remove(&args.target);
-            let result: DurableClass = client.post_empty(&path).await?;
-            output.describe(&result)?;
+            let class: DurableClass = client.post_empty(&path).await?;
+            show_class(&class, output)?;
         }
     }
     Ok(())
 }
 
-async fn activate(client: &Client, target: &str) -> Result<Inspection> {
-    let (class, key) = parse_target(target)?;
-    client
-        .post_empty(&route::durable_activate(class, key))
-        .await
-        .map_err(Error::from)
+fn show_class(class: &DurableClass, output: Output) -> Result<()> {
+    output.line(class, &class.spec.name)?;
+    Ok(())
 }
 
-// The port of an image class's sandboxes.
-fn class_port(class: &DurableClass) -> Result<NonZeroU16> {
-    class.spec.port.ok_or_else(|| {
+// What serves the keys of a class: a script, or sandboxes of an image.
+fn backend(spec: &ClassSpec) -> String {
+    match &spec.script {
+        Some(script) => format!("script {script}"),
+        None => or_dash(spec.image.as_ref()),
+    }
+}
+
+async fn activate(client: &Client, target: &Target) -> Result<Inspection> {
+    let path = route::durable_activate(&target.class, &target.key);
+    Ok(client.post_empty(&path).await?)
+}
+
+async fn forward(client: &Client, target: &Target, local_port: u16, output: Output) -> Result<()> {
+    let class: DurableClass = client.get(&route::durable_class(&target.class)).await?;
+    let port = class.spec.port.ok_or_else(|| {
         Error::unsupported(format!(
             "durable class {} is backed by a script and has no sandbox port",
             class.spec.name
         ))
-    })
-}
-
-// Activates the sandbox and connects to its class port.
-async fn connect(client: &Client, target: &str, class: &DurableClass) -> Result<Attachment> {
-    let port = class_port(class)?;
-    let inspection = activate(client, target).await?;
-    let instance = inspection
-        .instance
-        .ok_or_else(|| Error::conflict("the durable sandbox has no instance"))?;
-    Ok(client.attach_tcp(instance.id, port).await?)
-}
-
-async fn find_class(client: &Client, target: &str) -> Result<DurableClass> {
-    let (class, _) = parse_target(target)?;
-    Ok(client.get(&route::durable_class(class)).await?)
-}
-
-async fn forward(client: &Client, target: &str, local_port: u16) -> Result<()> {
-    let class = find_class(client, target).await?;
-    let port = class_port(&class)?;
-    let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, local_port)).await?;
-    let mut shutdown = Shutdown::listen()?;
-    eprintln!(
-        "forwarding {} -> durable sandbox {target} port {port}",
-        listener.local_addr()?
-    );
-    // An open connection keeps the sandbox up: its worker reports it.
-    let mut connections = FuturesUnordered::new();
-    loop {
-        tokio::select! {
-            () = shutdown.requested() => return Ok(()),
-            Some(()) = connections.next(), if !connections.is_empty() => {}
-            accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
-                let (socket, _) = accepted?;
-                connections.push(relay(client, target, &class, socket));
-            }
-        }
-    }
-}
-
-async fn relay(client: &Client, target: &str, class: &DurableClass, mut socket: TcpStream) {
-    let result = async {
-        let mut remote = connect(client, target, class).await?;
-        io::copy_bidirectional(&mut socket, &mut remote).await?;
-        Ok::<_, Error>(())
-    }
-    .await;
-    if let Err(error) = result {
-        eprintln!(
-            "durable sandbox {target} forwarding connection: {}",
-            error.report()
-        );
-    }
+    })?;
+    // An open connection keeps the sandbox up: its worker reports it. One that
+    // stopped starts again for the next.
+    let connect = async || {
+        let instance = activate(client, target)
+            .await?
+            .instance
+            .ok_or_else(|| Error::conflict("the durable sandbox has no instance"))?;
+        Ok::<_, Error>(client.attach_tcp(instance.id, port).await?)
+    };
+    forward::serve(
+        local_port,
+        &format!("durable sandbox {target} port {port}"),
+        connect,
+        output,
+    )
+    .await
 }
 
 // Through the API, which reaches the durable wherever it runs.
 async fn fetch(
     client: &Client,
-    target: &str,
+    target: &Target,
     path: &str,
     method: &str,
     data: Option<&str>,
 ) -> Result<ExitCode> {
     http::check_request(method, path)?;
-    let (class, key) = parse_target(target)?;
-    let uri = format!(
-        "{}?path={}",
-        route::durable_fetch(class, key),
-        utf8_percent_encode(path, NON_ALPHANUMERIC)
-    );
+    let uri = Query::new(route::durable_fetch(&target.class, &target.key))
+        .with("path", path)
+        .into_path();
     let method = Method::from_bytes(method.as_bytes())
         .map_err(|error| Error::invalid("invalid request method").with_source(error))?;
     let request = hyper::Request::builder()

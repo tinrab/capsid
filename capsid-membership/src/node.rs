@@ -11,7 +11,7 @@ use crate::{
     peers, renew_locked,
 };
 
-pub fn save_controllers(root: &StateRoot, controllers: &[Endpoint]) -> Result<()> {
+pub(crate) fn save_controllers(root: &StateRoot, controllers: &[Endpoint]) -> Result<()> {
     let path = root.controller_endpoints();
     if private_read::<Vec<Endpoint>>(&path)
         .ignore_not_found()?
@@ -56,7 +56,7 @@ fn read_membership(root: &StateRoot) -> Result<Membership> {
 fn check_journal(root: &StateRoot, member: &Membership) -> Result<()> {
     capsid_worker_journal::check_worker_cluster(
         root,
-        member.certificate.member.node,
+        member.node(),
         member.cluster.id,
         &ContentDigest::of(member.cluster.ca_certificate.as_bytes()),
         member.certificate.member.role,

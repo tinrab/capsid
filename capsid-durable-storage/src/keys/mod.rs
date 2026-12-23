@@ -68,11 +68,13 @@ pub struct Keys {
 // class it holds the key's turn.
 pub struct Turn {
     _open: Open,
+
     _permit: Option<OwnedSemaphorePermit>,
 }
 
 struct Open {
     keys: Keys,
+
     name: KeyName,
 }
 
@@ -88,6 +90,7 @@ impl Drop for Open {
 // gives up.
 struct Waiting<'a> {
     keys: &'a Keys,
+
     name: &'a KeyName,
 }
 

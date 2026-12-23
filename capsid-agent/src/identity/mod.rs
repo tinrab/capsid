@@ -1,12 +1,11 @@
-use std::{collections::BTreeSet, fs::File, io::Write as _, os::unix::fs::fchown, path::Path};
+use std::{collections::BTreeSet, fs::File, io::Write as _, path::Path};
 
-use capsid_core::{IgnoreNotFound, files};
+use capsid_core::{IgnoreNotFound, files, units::KIB};
 use capsid_guest::{Error, Result};
 use capsid_protocol::{AttemptId, boot::Platform, network::RESOLV_CONF, read_bounded};
-use nix::unistd::{Gid, Uid};
 use rustix::{
     fd::OwnedFd,
-    fs::{self, AtFlags, FileType, Mode, OFlags, ResolveFlags},
+    fs::{self, AtFlags, FileType, Gid, Mode, OFlags, ResolveFlags, Uid},
     io::Errno,
 };
 use serde::{Deserialize, Serialize};
@@ -15,24 +14,28 @@ use crate::platform;
 
 const OWNER_FILE: &str = "owner.json";
 
-const MAX_OWNER_BYTES: u64 = 4096;
+const MAX_OWNER_BYTES: u64 = 4 * KIB;
 
-const MAX_ACCOUNT_BYTES: u64 = 512 * 1024;
+const MAX_ACCOUNT_BYTES: u64 = 512 * KIB;
 
 const MAX_SUPPLEMENTARY_GROUPS: usize = 128;
 
 #[derive(Clone)]
 pub(crate) struct Identity {
-    pub uid: Uid,
-    pub gid: Gid,
-    pub groups: Vec<Gid>,
+    pub(crate) uid: Uid,
+
+    pub(crate) gid: Gid,
+
+    pub(crate) groups: Vec<Gid>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SavedOwner {
     user: String,
+
     uid: u32,
+
     gid: u32,
 }
 
@@ -85,8 +88,13 @@ pub(crate) fn management_owner(user: &str) -> Result<capsid_file::Owner> {
         return Err(Error::corrupt("invalid retained application identity"));
     }
 
-    let saved: SavedOwner =
-        serde_json::from_slice(&read_bounded(File::from(file), MAX_OWNER_BYTES)?)?;
+    let saved: SavedOwner = serde_json::from_slice(&read_bounded(
+        File::from(file),
+        MAX_OWNER_BYTES,
+    )?)
+    .map_err(|error| {
+        Error::corrupt("the retained application identity does not parse").with_source(error)
+    })?;
     if saved.user != user {
         return Err(Error::conflict(
             "retained identity differs from the original application user",
@@ -148,7 +156,7 @@ impl ApplicationRoot {
                 Err(error) if error.is_not_found() => {
                     files::ensure_directory_at(&directory, component, 0o755)?;
                     let made = self.open_in_root(&reached, flags)?;
-                    fchown(&made, Some(owner.uid.as_raw()), Some(owner.gid.as_raw()))?;
+                    fs::fchown(&made, Some(owner.uid), Some(owner.gid))?;
                     made
                 }
                 Err(error) => return Err(error),
@@ -162,11 +170,7 @@ impl ApplicationRoot {
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
-        Ok(fchown(
-            &file,
-            Some(owner.uid.as_raw()),
-            Some(owner.gid.as_raw()),
-        )?)
+        Ok(fs::fchown(&file, Some(owner.uid), Some(owner.gid))?)
     }
 
     fn etc(&self) -> Result<OwnedFd> {
@@ -295,9 +299,9 @@ impl ApplicationRoot {
         };
         supplementary.remove(&gid);
         if supplementary.len() > MAX_SUPPLEMENTARY_GROUPS {
-            return Err(Error::invalid(
-                "image user exceeds 128 supplementary groups",
-            ));
+            return Err(Error::invalid(format!(
+                "image user exceeds {MAX_SUPPLEMENTARY_GROUPS} supplementary groups"
+            )));
         }
         Ok(Identity {
             uid: Uid::from_raw(uid),

@@ -1,14 +1,17 @@
 use std::time::Duration;
 
-use capsid_core::len_u64;
+use capsid_core::{
+    len_u64,
+    units::{KIB, bytes_usize},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result, StreamId, VERSION, conversion::to_usize};
 
 // What one side sends before the other has taken it.
-pub const WINDOW_BYTES: usize = 256 * 1024;
+pub const WINDOW_BYTES: usize = bytes_usize(256 * KIB);
 
-pub const MAX_DATA_BYTES: usize = 16 * 1024;
+pub const MAX_DATA_BYTES: usize = bytes_usize(16 * KIB);
 
 pub const HEADER_BYTES: usize = 9;
 

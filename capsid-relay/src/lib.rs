@@ -1,3 +1,4 @@
+mod conversion;
 mod stream;
 
 use std::{
@@ -12,7 +13,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{millis, thread::JoinExt as _};
+use capsid_core::{
+    millis,
+    thread::JoinExt as _,
+    units::{KIB, bytes_usize},
+};
 use capsid_protocol::{
     Error as ProtocolError,
     forwarding::{
@@ -24,13 +29,13 @@ use socket2::Socket;
 
 pub use stream::{Streams, open};
 
-pub const WORKER_STACK_BYTES: usize = 256 * 1024;
+pub const WORKER_STACK_BYTES: usize = bytes_usize(256 * KIB);
 
-const POLL: Duration = Duration::from_millis(200);
+const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
-const IDLE: Duration = Duration::from_secs(300);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
-const SOCKET_BUFFER_BYTES: usize = 64 * 1024;
+const SOCKET_BUFFER_BYTES: usize = bytes_usize(64 * KIB);
 
 #[derive(Clone, Default)]
 pub struct StopFlag(Arc<AtomicBool>);
@@ -47,6 +52,7 @@ impl StopFlag {
 
 pub struct Handshake {
     socket: Socket,
+
     deadline: Instant,
 }
 
@@ -96,7 +102,9 @@ impl Write for Handshake {
 
 pub struct Connections {
     stop: StopFlag,
+
     jobs: Vec<JoinHandle<()>>,
+
     limit: usize,
 }
 
@@ -155,8 +163,11 @@ impl Drop for Connections {
 
 struct Activity {
     origin: Instant,
+
     last: AtomicU64,
+
     failed: AtomicBool,
+
     stop: StopFlag,
 }
 
@@ -175,7 +186,7 @@ impl Activity {
             .origin
             .elapsed()
             .saturating_sub(Duration::from_millis(self.last.load(Ordering::Relaxed)))
-            >= IDLE
+            >= IDLE_TIMEOUT
         {
             self.fail();
         }
@@ -275,8 +286,8 @@ pub fn relay(tcp: Socket, mut transport: Socket, stop: StopFlag) -> io::Result<(
     tcp.set_recv_buffer_size(SOCKET_BUFFER_BYTES)?;
     tcp.set_send_buffer_size(SOCKET_BUFFER_BYTES)?;
     for socket in [&tcp, &transport] {
-        socket.set_read_timeout(Some(POLL))?;
-        socket.set_write_timeout(Some(POLL))?;
+        socket.set_read_timeout(Some(POLL_INTERVAL))?;
+        socket.set_write_timeout(Some(POLL_INTERVAL))?;
     }
 
     let mut tcp_copy = tcp.try_clone()?;

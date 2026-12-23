@@ -2,17 +2,17 @@ pub mod route;
 
 use std::borrow::Cow;
 
-use capsid_core::{Category, encoding, is_default, len_u64};
-use capsid_protocol::{ContentDigest, ExecOverrides, copy, forwarding, fs, session};
+use capsid_core::{Category, is_default};
+use capsid_protocol::{ContentDigest, ExecOverrides, copy, forwarding, session};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptId, Error, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, Result,
-    RunSpec, Runtime, RuntimeMode, SecretReference, Selector, bundle, execution, function,
-    job::group, pool, project::Share, workload,
+    AttemptId, Instance, InstanceSpec, NodeId, Operation, ProjectId, RequestId, RunSpec, Runtime,
+    RuntimeMode, SecretReference, Selector, TransferId, bundle, execution, function, job::group,
+    pool, time::UnixMillis, workload,
 };
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 pub const VERSION_HEADER: &str = "x-capsid-api";
 
@@ -62,8 +62,8 @@ pub const TCP_PROTOCOL: &str = "capsid-tcp-v1";
 pub const PEER_DATA_PROTOCOL: &str = "capsid-peer-data-v1";
 
 // How every failure reads, from the API, the CLI under `--json`, and the MCP
-// server alike. Some carry more fields, such as a ledger's `next` and `epoch`
-// on a refused write.
+// server alike.
+// no-slop-allow: require-deny-unknown-fields -- some failures carry more fields, such as a ledger's `next` and `epoch`
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct FailureBody<'a> {
@@ -117,6 +117,7 @@ pub struct RunRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Creation {
     pub instance: Instance,
 
@@ -181,192 +182,6 @@ pub struct CopyRequest {
     pub request_id: RequestId,
 
     pub action: copy::Action,
-}
-
-// One operation on the files of a running sandbox. Each is safe to send again:
-// a write lands the same bytes at the same offset, and `parents` and
-// `missing_ok` accept a directory that is there or a path that is gone.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct FsRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_attempt: Option<AttemptId>,
-
-    pub operation: FsOperation,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-pub enum FsOperation {
-    Stat {
-        path: String,
-
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        follow: bool,
-    },
-
-    List {
-        path: String,
-
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        after: Option<String>,
-    },
-
-    Read {
-        path: String,
-
-        offset: u64,
-
-        length: u64,
-    },
-
-    Write {
-        path: String,
-
-        offset: u64,
-
-        #[serde(with = "encoding")]
-        #[cfg_attr(feature = "schema", schemars(with = "String"))]
-        data: Vec<u8>,
-
-        create: bool,
-
-        truncate: bool,
-
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        mode: Option<u32>,
-    },
-
-    Set {
-        path: String,
-
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        mode: Option<u32>,
-
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        size: Option<u64>,
-
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        times: Option<fs::Times>,
-    },
-
-    Mkdir {
-        path: String,
-
-        parents: bool,
-    },
-
-    Remove {
-        path: String,
-
-        recursive: bool,
-
-        missing_ok: bool,
-    },
-
-    Rename {
-        from: String,
-
-        to: String,
-    },
-}
-
-impl FsOperation {
-    // The guest's form of the operation, and the bytes that follow it.
-    pub fn into_guest(self) -> (fs::Operation, Vec<u8>) {
-        match self {
-            Self::Stat { path, follow } => (fs::Operation::Stat { path, follow }, Vec::new()),
-            Self::List { path, after } => (fs::Operation::List { path, after }, Vec::new()),
-            Self::Read {
-                path,
-                offset,
-                length,
-            } => (
-                fs::Operation::Read {
-                    path,
-                    offset,
-                    length,
-                },
-                Vec::new(),
-            ),
-            Self::Write {
-                path,
-                offset,
-                data,
-                create,
-                truncate,
-                mode,
-            } => (
-                fs::Operation::Write {
-                    path,
-                    offset,
-                    length: len_u64(data.len()),
-                    create,
-                    truncate,
-                    mode,
-                },
-                data,
-            ),
-            Self::Set {
-                path,
-                mode,
-                size,
-                times,
-            } => (
-                fs::Operation::Set {
-                    path,
-                    mode,
-                    size,
-                    times,
-                },
-                Vec::new(),
-            ),
-            Self::Mkdir { path, parents } => (fs::Operation::Mkdir { path, parents }, Vec::new()),
-            Self::Remove {
-                path,
-                recursive,
-                missing_ok,
-            } => (
-                fs::Operation::Remove {
-                    path,
-                    recursive,
-                    missing_ok,
-                },
-                Vec::new(),
-            ),
-            Self::Rename { from, to } => (fs::Operation::Rename { from, to }, Vec::new()),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum FsReply {
-    Stat {
-        entry: fs::Entry,
-    },
-
-    // `next` is the name to pass as `after` for the next page, if any.
-    Listed {
-        entries: Vec<fs::Entry>,
-
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        next: Option<String>,
-    },
-
-    // `end` says the file ends with `data`.
-    Read {
-        #[serde(with = "encoding")]
-        #[cfg_attr(feature = "schema", schemars(with = "String"))]
-        data: Vec<u8>,
-
-        end: bool,
-    },
-
-    Done,
 }
 
 // Commits a running sandbox's changes as an image under `name`; the reply is
@@ -474,58 +289,22 @@ pub struct Dependents {
     pub names: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct RegistryLogin {
-    pub registry: String,
-
-    pub username: String,
-
-    pub secret: String,
-}
-
-impl RegistryLogin {
-    const MAX_USERNAME: usize = 256;
-
-    pub fn validate(&self) -> Result<()> {
-        if self.username.is_empty()
-            || self.username.len() > Self::MAX_USERNAME
-            || self.username.contains([':', '\0', '\n'])
-        {
-            return Err(Error::invalid("invalid registry username"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct RegistryLogoutRequest {
-    pub registry: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct RegistryLogout {
-    pub removed: bool,
-}
-
-// Shares an image name of the selected project with the projects below it or
-// with every project, or makes it private again.
+// What a daemon has of an uploaded artifact, and until when the transfer
+// keeps it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct ShareRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
+pub struct ArtifactReceipt {
+    pub artifact: ContentDigest,
 
-    pub share: Share,
+    pub transfer: TransferId,
+
+    pub expires_at: UnixMillis,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Revocation {
     pub revoked: NodeId,
 }
@@ -547,6 +326,7 @@ pub struct ClaimRelease {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct CacheUsage {
     pub limit_bytes: u64,
 
@@ -568,6 +348,7 @@ pub struct CacheUsage {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct AttachmentUsage {
     pub controller_streams: usize,
 
@@ -592,6 +373,7 @@ pub struct AttachmentUsage {
     pub workspace_data_per_worker_limit: usize,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- a daemon of another version may answer, and `api_version` says so
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Health {
@@ -608,6 +390,7 @@ pub struct Health {
 }
 
 // The limits a client may want to know before it asks for more.
+// no-slop-allow: require-deny-unknown-fields -- a daemon of another version may answer, and `api_version` in `Health` says so
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Limits {

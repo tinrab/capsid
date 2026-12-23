@@ -2,30 +2,25 @@ mod claims;
 mod removal;
 mod stop;
 
-use std::{
-    ffi::OsStr,
-    fs, thread,
-    time::{Duration, Instant},
-};
+use std::{ffi::OsStr, fs, path::PathBuf, thread};
 
 use capsid_attempt::{
     ProcessState, Snapshot,
-    keys::{self, KeyRequest, Lookup, Sealed},
+    keys::{KeyRequest, Sealed},
 };
 use capsid_checkpoint::transfer::{self as checkpoints, lazy};
-use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic};
+use capsid_core::{Category, ErrorReport, IgnoreNotFound, diagnostic};
 use capsid_dataset as dataset;
 use capsid_disk as disk;
 use capsid_egress::grants::Scope;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::AttemptDir;
+use capsid_host::{AttemptDir, StateRoot};
 use capsid_model::{
     DesiredState, Instance, ObservedState, PendingReason, Runtime, StartupStage, Validate,
     fault::InstanceFault,
     logs::{LogStream, RetainedLog},
     time::UnixMillis,
-    versions,
     worker::{CleanupState, WorkerRecord},
 };
 use capsid_protocol::reason;
@@ -33,10 +28,38 @@ use capsid_runtime::host;
 
 use crate::Worker;
 
-const COLLECTION_INTERVAL: Duration = Duration::from_secs(60);
-
 // The extension of an unpacked image that is being deleted.
 const REMOVED: &str = "removed";
+
+fn failure(result: Result<()>) -> Option<String> {
+    result.err().map(|error| error.report().to_string())
+}
+
+// Removes the unpacked images whose removal an earlier daemon began.
+pub(crate) fn resume_image_removals(root: &StateRoot) -> Result<()> {
+    let mut removed = capsid_host::sorted_entries(&root.gvisor_images())?;
+    removed.retain(|path| {
+        path.extension()
+            .is_some_and(|extension| extension == REMOVED)
+    });
+    remove_images(removed);
+    Ok(())
+}
+
+// A large image has hundreds of thousands of files, so a thread removes them.
+fn remove_images(removed: Vec<PathBuf>) {
+    if removed.is_empty() {
+        return;
+    }
+
+    thread::spawn(move || {
+        for path in removed {
+            if let Err(error) = host::remove_root(&path) {
+                diagnostic::error!("unpacked image removal: {}", error.report());
+            }
+        }
+    });
+}
 
 impl Worker {
     pub fn reconcile(&mut self) -> Result<()> {
@@ -62,17 +85,16 @@ impl Worker {
             gateway.update(&instances, node);
         }
 
-        self.bootstrap_retries.retain(|attempt, _| {
-            instances
-                .iter()
-                .any(|instance| instance.attempt == *attempt)
-        });
-        if let Err(error) = self.collect_containers(&instances) {
-            diagnostic::error!("docker container collection: {}", error.report());
+        if self.containers_due.due() {
+            let failure = failure(self.collect_containers(&instances));
+            self.container_failures
+                .update("docker container collection", failure);
         }
 
-        if let Err(error) = self.collect_gvisor_images(&instances) {
-            diagnostic::error!("gvisor image collection: {}", error.report());
+        if self.images_due.due() {
+            let failure = failure(self.collect_gvisor_images(&instances));
+            self.image_failures
+                .update("gvisor image collection", failure);
         }
 
         self.sleeping_ports
@@ -83,26 +105,22 @@ impl Worker {
             {
                 continue;
             }
-            if let Err(error) = self.reconcile_one(instance, &instances) {
-                diagnostic::error!("worker instance {}: {}", instance.id, error.report());
-            }
+
+            let failure = failure(self.reconcile_one(instance, &instances));
+            let what = format!("worker instance {}", instance.id);
+            self.instance_failures.update(instance.id, &what, failure);
         }
+
+        self.instance_failures
+            .retain(|id| instances.iter().any(|instance| instance.id == *id));
         Ok(())
     }
 
-    fn collect_containers(&mut self, instances: &[Instance]) -> Result<()> {
+    fn collect_containers(&self, instances: &[Instance]) -> Result<()> {
         let Some(docker) = &self.drivers.docker else {
             return Ok(());
         };
         let engine = &docker.engine;
-        if self
-            .containers_collected
-            .is_some_and(|collected| collected.elapsed() < COLLECTION_INTERVAL)
-        {
-            return Ok(());
-        }
-
-        self.containers_collected = Some(Instant::now());
         for orphan in engine.instances(&self.root)? {
             if !instances.iter().any(|instance| instance.id == orphan) {
                 engine.remove(orphan)?;
@@ -112,31 +130,13 @@ impl Worker {
     }
 
     // Removes unpacked images whose prepared image and instances are gone.
-    fn collect_gvisor_images(&mut self, instances: &[Instance]) -> Result<()> {
-        if self.drivers.gvisor.is_none()
-            || self
-                .images_collected
-                .is_some_and(|collected| collected.elapsed() < COLLECTION_INTERVAL)
-        {
+    fn collect_gvisor_images(&self, instances: &[Instance]) -> Result<()> {
+        if self.drivers.gvisor.is_none() {
             return Ok(());
         }
 
-        // Only the first pass finds removals that an earlier daemon left.
-        let resumed = self.images_collected.is_none();
-        self.images_collected = Some(Instant::now());
         let mut unused = Vec::new();
         for path in capsid_host::sorted_entries(&self.root.gvisor_images())? {
-            if path
-                .extension()
-                .is_some_and(|extension| extension == REMOVED)
-            {
-                if resumed {
-                    unused.push(path);
-                }
-
-                continue;
-            }
-
             let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
             if path.extension().is_some()
                 || self.root.images().join(name).try_exists()?
@@ -156,23 +156,14 @@ impl Worker {
             }
         }
 
-        if !unused.is_empty() {
-            // A large image has hundreds of thousands of files.
-            thread::spawn(move || {
-                for path in unused {
-                    if let Err(error) = host::remove_root(&path) {
-                        diagnostic::error!("unpacked image removal: {}", error.report());
-                    }
-                }
-            });
-        }
+        remove_images(unused);
         Ok(())
     }
 
     pub(crate) fn reconcile_one(&mut self, instance: &Instance, all: &[Instance]) -> Result<()> {
         let directory = self.root.attempt(instance.attempt);
-        let snapshot = self.recovered_snapshot(instance, &directory)?;
-        let mut journal = self.journal.get(instance.attempt)?;
+        let snapshot = self.recovered_snapshot(instance)?;
+        let mut journal = self.journal.get_attempt(instance.attempt)?;
         if journal
             .as_ref()
             .is_some_and(|record| record.cleanup == CleanupState::TerminationConfirmed)
@@ -192,7 +183,7 @@ impl Worker {
         }
 
         if let Some(snapshot) = &snapshot
-            && snapshot.host_boot_id == self.boot
+            && snapshot.supervisor.boot == self.boot
         {
             self.adopt(instance, &directory, snapshot, journal.as_ref())?;
         }
@@ -206,7 +197,7 @@ impl Worker {
         {
             self.confirm_stopped(instance, snapshot.as_ref())?;
             self.finish_egress(instance)?;
-            journal = self.journal.get(instance.attempt)?;
+            journal = self.journal.get_attempt(instance.attempt)?;
         }
 
         let terminated = journal
@@ -223,7 +214,7 @@ impl Worker {
         // The supervisor tells the guest of a stop that waits for its answer.
         if let Some(handover) = &instance.handover
             && snapshot.is_some()
-            && !directory.handover().exists()
+            && !directory.handover().try_exists()?
         {
             capsid_host::atomic_json(&directory.handover(), handover)?;
         }
@@ -235,47 +226,20 @@ impl Worker {
         self.start(instance, all, &directory, snapshot.as_ref())
     }
 
-    fn recovered_snapshot(
-        &self,
-        instance: &Instance,
-        directory: &AttemptDir,
-    ) -> Result<Option<Snapshot>> {
-        let snapshot = match capsid_host::read_json_optional::<Snapshot>(&directory.status())? {
-            Some(value)
-                if value.attempt == instance.attempt
-                    && value.schema_version == versions::STATE_RECORD =>
-            {
-                Some(value)
-            }
-            Some(_) => {
-                return Err(Error::internal(
-                    "supervisor snapshot identity does not match",
-                ));
-            }
-            None => None,
+    fn recovered_snapshot(&self, instance: &Instance) -> Result<Option<Snapshot>> {
+        let Some(observed) = Snapshot::load(&self.root, instance.attempt)? else {
+            return Ok(None);
         };
-        Ok(
-            if let Some(observed) = &snapshot
-                && observed.host_boot_id == self.boot
-                && !capsid_host::process_is_live(&observed.supervisor)?
-            {
-                let final_snapshot: Snapshot = capsid_host::read_json(&directory.status())?;
-                if final_snapshot.attempt != observed.attempt
-                    || final_snapshot.supervisor != observed.supervisor
-                    || final_snapshot.host_boot_id != observed.host_boot_id
-                    || final_snapshot.schema_version != versions::STATE_RECORD
-                {
-                    return Err(Error::internal(
-                        "supervisor snapshot changed owners during recovery",
-                    ));
-                }
+        if observed.supervisor.boot != self.boot || observed.supervisor.is_live(&self.boot)? {
+            return Ok(Some(observed));
+        }
 
-                disk::recover_formatter(&self.root, instance.id, &final_snapshot)?;
-                Some(final_snapshot)
-            } else {
-                snapshot
-            },
-        )
+        // A dead supervisor writes nothing more, so this one is its last.
+        let last = Snapshot::load(&self.root, instance.attempt)?
+            .filter(|last| last.supervisor == observed.supervisor)
+            .ok_or_else(|| Error::corrupt("supervisor snapshot changed owners during recovery"))?;
+        disk::recover_formatter(&self.root, instance.id, &last)?;
+        Ok(Some(last))
     }
 
     // Returns whether the instance needs no further reconciliation this pass.
@@ -286,25 +250,24 @@ impl Worker {
     ) -> Result<bool> {
         // Processes from a previous host boot cannot still execute. Keep
         // this proof even if their supervisor metadata was never published.
-        self.journal.release_when_seen(record.attempt)?;
-        record.cleanup = CleanupState::TerminationConfirmed;
-        self.journal.put(record)?;
-        let observation = ObservedState::Stopped { outcome: None };
-        if instance.desired == DesiredState::Running {
-            self.journal.observe_execution(
-                instance.id,
-                instance.attempt,
-                ObservedState::Unknown {
-                    reason: "host reboot interrupted execution; application outcome is unknown"
-                        .to_owned(),
-                },
-            )?;
-            return Ok(true);
+        if record.cleanup == CleanupState::Pending {
+            self.journal.release_when_seen(record.attempt)?;
+            record.cleanup = CleanupState::TerminationConfirmed;
+            self.journal.put_attempt(record, UnixMillis::now())?;
         }
 
+        let should_run = instance.desired == DesiredState::Running;
+        let observation = if should_run {
+            ObservedState::Unknown {
+                reason: "host reboot interrupted execution; application outcome is unknown"
+                    .to_owned(),
+            }
+        } else {
+            ObservedState::Stopped { outcome: None }
+        };
         self.journal
             .observe_execution(instance.id, instance.attempt, observation)?;
-        Ok(false)
+        Ok(should_run)
     }
 
     pub(crate) fn adopt(
@@ -320,17 +283,17 @@ impl Worker {
         // unknown result for a run that finished.
         let reread;
         let snapshot = if !matches!(snapshot.runtime, ProcessState::Exited { .. })
-            && !capsid_host::process_is_live(&snapshot.supervisor)?
+            && !snapshot.supervisor.is_live(&self.boot)?
         {
-            reread = self.recovered_snapshot(instance, directory)?;
+            reread = self.recovered_snapshot(instance)?;
             reread
                 .as_ref()
-                .filter(|current| current.host_boot_id == self.boot)
+                .filter(|current| current.supervisor.boot == self.boot)
                 .unwrap_or(snapshot)
         } else {
             snapshot
         };
-        if !capsid_host::process_is_live(&snapshot.supervisor)?
+        if !snapshot.supervisor.is_live(&self.boot)?
             && matches!(snapshot.runtime, ProcessState::Running { .. })
         {
             // A dead supervisor cannot enforce guest/network lifetime.
@@ -344,11 +307,8 @@ impl Worker {
         }
 
         let observed = if !matches!(snapshot.runtime, ProcessState::Exited { .. })
-            && !matches!(
-                snapshot.observed,
-                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-            )
-            && (!capsid_host::process_is_live(&snapshot.supervisor)? || !owned_service)
+            && !snapshot.observed.ended()
+            && (!snapshot.supervisor.is_live(&self.boot)? || !owned_service)
         {
             ObservedState::Unknown {
                 reason: "supervisor or service ownership could not be established before confirming VMM termination"
@@ -358,42 +318,40 @@ impl Worker {
             snapshot.observed.clone()
         };
 
-        self.journal.put(&WorkerRecord {
-            instance: instance.id,
-            attempt: instance.attempt,
-            host_boot_id: self.boot.clone(),
-            supervisor: Some(snapshot.supervisor.clone()),
-            observed: observed.clone(),
-            cleanup: journal.map_or(CleanupState::Pending, |record| record.cleanup),
-        })?;
+        self.journal.put_attempt(
+            &WorkerRecord {
+                instance: instance.id,
+                attempt: instance.attempt,
+                host_boot_id: self.boot,
+                supervisor: Some(snapshot.supervisor.process.clone()),
+                observed: observed.clone(),
+                cleanup: journal.map_or(CleanupState::Pending, |record| record.cleanup),
+            },
+            UnixMillis::now(),
+        )?;
         self.journal
             .observe_execution(instance.id, instance.attempt, observed)?;
         Ok(())
     }
 
     fn terminal(&self, instance: &Instance, snapshot: Option<&Snapshot>) -> Result<bool> {
-        let terminal = matches!(
-            instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        ) || snapshot.is_some_and(|snapshot| {
-            matches!(instance.observed, ObservedState::Unknown { .. })
-                || matches!(
-                    snapshot.observed,
-                    ObservedState::Stopped { .. }
-                        | ObservedState::Failed { .. }
-                        | ObservedState::Unknown { .. }
-                )
-        });
+        let terminal = instance.observed.ended()
+            || snapshot.is_some_and(|snapshot| {
+                matches!(instance.observed, ObservedState::Unknown { .. })
+                    || matches!(
+                        snapshot.observed,
+                        ObservedState::Stopped { .. }
+                            | ObservedState::Failed { .. }
+                            | ObservedState::Unknown { .. }
+                    )
+            });
         Ok(terminal && !self.live(snapshot)?)
     }
 
     // Returns whether the finished attempt and its logs are recorded.
     fn complete(&mut self, instance: &Instance, directory: &AttemptDir) -> Result<bool> {
         let current = self.journal.find_execution_instance(instance.id)?;
-        if matches!(
-            current.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        ) {
+        if current.observed.ended() {
             let read = |stream: LogStream| -> Result<RetainedLog> {
                 let log: RetainedLog =
                     capsid_host::read_json_optional(&directory.log(stream))?.unwrap_or_default();
@@ -425,7 +383,7 @@ impl Worker {
         snapshot: Option<&Snapshot>,
         terminated: bool,
     ) -> Result<()> {
-        if !terminated && directory.supervisor().exists() {
+        if !terminated && directory.supervisor().try_exists()? {
             self.stop(instance, directory)?;
         }
 
@@ -433,8 +391,8 @@ impl Worker {
             return self.stop(instance, directory);
         }
 
-        if !terminated && snapshot.is_none() && directory.launch_intent().exists() {
-            self.retry_bootstrap(instance)?;
+        if !terminated && snapshot.is_none() && directory.launch_intent().try_exists()? {
+            self.launch_supervisor(instance.attempt, &instance.spec)?;
             return Ok(());
         }
 
@@ -443,10 +401,7 @@ impl Worker {
             self.finish_egress(instance)?;
         }
 
-        if !matches!(
-            instance.observed,
-            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-        ) {
+        if !instance.observed.ended() {
             self.journal.observe_execution(
                 instance.id,
                 instance.attempt,
@@ -467,35 +422,11 @@ impl Worker {
             return Ok(());
         }
 
-        // The delivery task fetches the image and the bundles.
-        let manifest = self.root.image(&instance.spec.image).manifest();
-        if fs::symlink_metadata(&manifest)
-            .ignore_not_found()?
-            .is_none()
-        {
-            return self.wait(instance, PendingReason::FetchingImage);
+        if let Some(reason) = self.missing(instance)? {
+            return self.wait(instance, reason);
         }
 
-        if instance
-            .spec
-            .bundles
-            .iter()
-            .any(|mount| !self.root.bundle(&mount.bundle).is_file())
-        {
-            return self.wait(instance, PendingReason::FetchingBundle);
-        }
-
-        if instance
-            .spec
-            .datasets
-            .iter()
-            .filter_map(dataset::Key::of)
-            .any(|key| !dataset::holds(&self.root, &key))
-        {
-            return self.wait(instance, PendingReason::FetchingDataset);
-        }
-
-        // And a checkpoint that another worker captured, once it is here or
+        // A checkpoint that another worker captured counts once it is here or
         // a lazy copy has what a restore starts with, and its key, which the
         // supervisor opens it with.
         let restore = self
@@ -503,36 +434,26 @@ impl Worker {
             .checkpoint_restore_source(instance.id, instance.attempt)?;
         if let Some(source) = &restore {
             if !checkpoints::present(&self.root, source.checkpoint)
-                && !lazy::ready(&self.root, source.checkpoint)
+                && !lazy::ready(&self.root, source.checkpoint)?
             {
                 return Ok(());
             }
 
-            // A lookup hands a key out once, so one that waits for admission
-            // keeps the key it was handed.
-            let sealed = Sealed::Checkpoint(source.checkpoint);
-            if !directory.launch_intent().exists()
-                && !keys::is_handed_over(&self.root, instance.attempt, sealed)?
+            let request = KeyRequest {
+                instance: instance.id,
+                attempt: instance.attempt,
+                sealed: Sealed::Checkpoint(source.checkpoint),
+            };
+            if !directory.launch_intent().try_exists()?
+                && !self.hand_over_key(request, instance.attempt)?
             {
-                let request = KeyRequest {
-                    instance: instance.id,
-                    attempt: instance.attempt,
-                    sealed,
-                };
-                match self.keys.lookup(request) {
-                    Lookup::Ready(key) => {
-                        keys::hand_over(&self.root, instance.attempt, sealed, &key)?;
-                    }
-                    Lookup::Waiting | Lookup::Refused(_) => {
-                        return self.wait(instance, PendingReason::CheckpointKey);
-                    }
-                }
+                return self.wait(instance, PendingReason::CheckpointKey);
             }
         }
 
-        if directory.launch_intent().exists() {
+        if directory.launch_intent().try_exists()? {
             if snapshot.is_none() {
-                self.retry_bootstrap(instance)?;
+                self.launch_supervisor(instance.attempt, &instance.spec)?;
             }
             return Ok(());
         }
@@ -578,6 +499,27 @@ impl Worker {
         Ok(())
     }
 
+    // What the delivery task has yet to fetch for the instance.
+    fn missing(&self, instance: &Instance) -> Result<Option<PendingReason>> {
+        let spec = &instance.spec;
+        if !self.root.image(&spec.image).manifest().try_exists()? {
+            return Ok(Some(PendingReason::FetchingImage));
+        }
+
+        for mount in &spec.bundles {
+            if !self.root.bundle(&mount.bundle).try_exists()? {
+                return Ok(Some(PendingReason::FetchingBundle));
+            }
+        }
+
+        let fetching = spec
+            .datasets
+            .iter()
+            .filter_map(dataset::Key::of)
+            .any(|key| !dataset::holds(&self.root, &key));
+        Ok(fetching.then_some(PendingReason::FetchingDataset))
+    }
+
     // Without a supervisor or files of its own, the attempt later stops and goes
     // like one that never launched.
     fn simulate(&mut self, instance: &Instance) -> Result<()> {
@@ -595,11 +537,21 @@ impl Worker {
     }
 
     fn wait(&mut self, instance: &Instance, reason: PendingReason) -> Result<()> {
+        let stage = match instance.observed {
+            ObservedState::Pending { stage, .. } => stage,
+            _ => StartupStage::Admission,
+        };
+        self.wait_at(instance, stage, reason)
+    }
+
+    fn wait_at(
+        &mut self,
+        instance: &Instance,
+        stage: StartupStage,
+        reason: PendingReason,
+    ) -> Result<()> {
         let pending = ObservedState::Pending {
-            stage: match instance.observed {
-                ObservedState::Pending { stage, .. } => stage,
-                _ => StartupStage::Admission,
-            },
+            stage,
             reason: Some(reason),
         };
         if instance.observed != pending {
@@ -610,7 +562,8 @@ impl Worker {
     }
 
     fn admission_failed(&mut self, instance: &Instance, error: &Error) -> Result<()> {
-        if error.is_busy() {
+        // A full disk has room again once something else goes.
+        if error.is_busy() || error.category() == Category::StorageFull {
             let reason = error.pending().unwrap_or(PendingReason::ResourceCapacity);
             return self.wait(instance, reason);
         }
@@ -633,24 +586,15 @@ impl Worker {
         directory: &AttemptDir,
         error: &Error,
     ) -> Result<()> {
-        if error.is_busy() && !directory.launch_intent().exists() {
-            let pending = ObservedState::Pending {
-                stage: StartupStage::Preparation,
-                reason: Some(
-                    error
-                        .pending()
-                        .unwrap_or(PendingReason::PreparationUnavailable),
-                ),
-            };
-            if instance.observed != pending {
-                self.journal
-                    .observe_execution(instance.id, instance.attempt, pending)?;
-            }
-            return Ok(());
+        if error.is_busy() && !directory.launch_intent().try_exists()? {
+            let reason = error
+                .pending()
+                .unwrap_or(PendingReason::PreparationUnavailable);
+            return self.wait_at(instance, StartupStage::Preparation, reason);
         }
 
         // No launch is replayed after an uncertain external process-creation response.
-        let observed = if directory.launch_intent().exists() {
+        let observed = if directory.launch_intent().try_exists()? {
             ObservedState::Unknown {
                 reason: reason::truncate(&format!("launch did not complete: {}", error.report())),
             }
@@ -667,11 +611,7 @@ impl Worker {
     }
 
     pub fn live(&self, snapshot: Option<&Snapshot>) -> Result<bool> {
-        let Some(snapshot) = snapshot else {
-            return Ok(false);
-        };
-        Ok(snapshot.host_boot_id == self.boot
-            && (snapshot.live(&self.boot)? || snapshot.runtime.is_live()?))
+        snapshot.map_or(Ok(false), |snapshot| snapshot.live(&self.boot))
     }
 
     pub(crate) fn service_owns(&self, instance: &Instance, snapshot: &Snapshot) -> Result<bool> {
@@ -686,7 +626,7 @@ impl Worker {
             return Ok(false);
         };
         let cgroup = units.control_group(instance.attempt);
-        if unit.main_pid != Some(snapshot.supervisor.pid)
+        if unit.main_pid != Some(snapshot.supervisor.process.pid)
             || unit.control_group.as_ref() != Some(&cgroup)
             || !unit.is_running()
         {
@@ -724,7 +664,7 @@ impl Worker {
         Ok(true)
     }
 
-    pub fn finish_egress(&self, instance: &Instance) -> Result<()> {
+    pub(crate) fn finish_egress(&self, instance: &Instance) -> Result<()> {
         if instance.spec.egress.policy().is_some() {
             let scope = Scope {
                 cluster: None,
@@ -734,7 +674,7 @@ impl Worker {
             };
             let proof = self
                 .journal
-                .get(instance.attempt)?
+                .get_attempt(instance.attempt)?
                 .ok_or_else(|| Error::internal("network cleanup ownership proof missing"))?;
             self.egress()?.finish(scope, proof)?;
         }

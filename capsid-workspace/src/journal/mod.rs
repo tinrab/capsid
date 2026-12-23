@@ -6,7 +6,10 @@ use std::{
     path::Path,
 };
 
-use capsid_core::{IgnoreNotFound, files, len_u64};
+use capsid_core::{
+    IgnoreNotFound, files, len_u64,
+    units::{KIB, MIB},
+};
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     AttemptId, WORKSPACE_JOURNAL, WorkspaceGrantId, WorkspaceId, read_bounded,
@@ -19,13 +22,15 @@ use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-const MAX_BYTES: u64 = 16 * 1024 * 1024;
+const JOURNAL_FILE: &str = "journal.json";
 
-const METADATA_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_BYTES: u64 = 16 * MIB;
+
+const METADATA_BYTES: u64 = 4 * MIB;
 
 const METADATA_INODES: u64 = 16;
 
-pub(crate) const BYTES_PER_INODE: u64 = 16384;
+pub(crate) const BYTES_PER_INODE: u64 = 16 * KIB;
 
 // Reservations may claim seven tenths of the filesystem, leaving the rest for
 // ext4 metadata and the service's own files.
@@ -33,13 +38,13 @@ fn reservable(total: u64) -> u64 {
     total / 10 * 7
 }
 
-const JOURNAL_FILE: &str = "journal.json";
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Workspace {
     pub(crate) uid: u32,
+
     pub(crate) quota: Quota,
+
     pub(crate) state: StorageState,
 }
 
@@ -47,6 +52,7 @@ pub(crate) struct Workspace {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Session {
     pub(crate) pid: u32,
+
     pub(crate) start_ticks: u64,
 }
 
@@ -54,9 +60,13 @@ pub(crate) struct Session {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Journal {
     version: u32,
+
     pub(crate) boot: Uuid,
+
     pub(crate) workspaces: BTreeMap<WorkspaceId, Workspace>,
+
     pub(crate) grants: BTreeMap<WorkspaceGrantId, GrantStatus>,
+
     pub(crate) sessions: BTreeMap<WorkspaceGrantId, Session>,
 }
 
@@ -92,7 +102,10 @@ impl Journal {
             return Err(Error::corrupt("storage journal exceeds retention limit"));
         }
 
-        let journal: Self = serde_json::from_slice(&read_bounded(file, MAX_BYTES)?)?;
+        let journal: Self =
+            serde_json::from_slice(&read_bounded(file, MAX_BYTES)?).map_err(|error| {
+                Error::corrupt("the storage journal does not parse").with_source(error)
+            })?;
         journal.validate()?;
         Ok(journal)
     }
@@ -130,7 +143,7 @@ impl Journal {
                     .get(&grant.spec.workspace)
                     .is_some_and(|workspace| workspace.state == StorageState::Ready)
                 {
-                    return Err(Error::not_found("live grant lacks ready workspace"));
+                    return Err(Error::corrupt("live grant lacks ready workspace"));
                 }
                 if grant.spec.access == Access::ReadWrite && !writers.insert(&grant.spec.workspace)
                 {
@@ -158,7 +171,9 @@ impl Journal {
         self.validate()?;
         let bytes = serde_json::to_vec(self)?;
         if len_u64(bytes.len()) > MAX_BYTES {
-            return Err(Error::invalid("storage journal exceeds retention limit"));
+            return Err(Error::quota_exceeded(
+                "storage journal exceeds retention limit",
+            ));
         }
 
         Ok(files::atomic_write(
@@ -360,7 +375,7 @@ impl Journal {
         let item = self
             .workspaces
             .get_mut(&id)
-            .ok_or_else(|| Error::not_found("unknown workspace"))?;
+            .ok_or_else(|| Error::internal("the workspace to delete disappeared"))?;
         if item.state != StorageState::Removed {
             item.state = StorageState::Deleting;
         }

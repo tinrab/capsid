@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, PreparationId, ProjectId, RegistryReference, RequestId, Result, Runtime,
-    project::Share, script::HOST_IMAGE, worker::CleanupState,
+    project::Share, script::HOST_IMAGE, versions, worker::CleanupState,
 };
 
 // The image `capsid build` runs, imported into the building project.
@@ -52,6 +52,7 @@ impl AssetImage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct ObjectSpec {
     pub digest: ContentDigest,
 
@@ -68,7 +69,7 @@ impl ConversionKey {
         let recipe = serde_json::json!({
             "manifest":manifest,"assets":assets,"platform":"linux/amd64",
             "preparer":PREPARER,"builder_protocol":BUILDER_VERSION,
-            "guest_protocol":GUEST_PROTOCOL,"prepared_schema":3,
+            "guest_protocol":GUEST_PROTOCOL,"prepared_schema":versions::PREPARED_IMAGE,
             "block_size":BLOCK_SIZE,"min_output_mib":MIN_OUTPUT_MIB,"max_output_mib":MAX_OUTPUT_MIB
         });
         Ok(Self(ContentDigest::of(&serde_json::to_vec(&recipe)?)))
@@ -110,6 +111,17 @@ pub struct PushRequest {
     pub reference: RegistryReference,
 }
 
+// Shares an image name of the selected project with the projects below it or
+// with every project, or makes it private again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ShareRequest {
+    pub name: String,
+
+    pub share: Share,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -119,6 +131,7 @@ pub struct BuildImageRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct PushReceipt {
     pub reference: RegistryReference,
 
@@ -162,7 +175,7 @@ named_enum! {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum State {
     Queued,
 
@@ -213,6 +226,7 @@ impl State {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct ResolvedSource {
     pub manifest: ContentDigest,
 
@@ -221,6 +235,7 @@ pub struct ResolvedSource {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Preparation {
     pub id: PreparationId,
 
@@ -270,16 +285,17 @@ pub struct NameKey {
     pub runtime: Runtime,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Availability {
-    #[default]
-    Available,
-
-    Evicted,
+named_enum! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    pub enum Availability {
+        #[default]
+        Available = "available",
+        Evicted = "evicted",
+    }
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `#[serde(flatten)]` embeds it in the answer that names a host
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct CatalogEntry {
@@ -313,6 +329,7 @@ pub struct ImageInspection {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct ImageCacheInspection {
     pub source_archive: CachedSource,
 
@@ -323,7 +340,7 @@ pub struct ImageCacheInspection {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "state", rename_all = "snake_case")]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CachedSource {
     Present { bytes: u64 },
 
@@ -334,7 +351,7 @@ pub enum CachedSource {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(tag = "state", rename_all = "snake_case")]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CachedPreparation {
     NoResult,
 
@@ -347,6 +364,7 @@ pub enum CachedPreparation {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct CacheFootprint {
     pub bytes: u64,
 

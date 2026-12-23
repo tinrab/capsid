@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use capsid_core::len_u64;
+use capsid_core::{
+    OCTET_STREAM, len_u64,
+    units::{KIB, bytes_usize},
+};
 use capsid_image::Limit;
 use capsid_oci_spec::image::MediaType;
 use capsid_protocol::ContentDigest;
@@ -11,7 +14,7 @@ use crate::{
     transport::{Endpoint, Payload},
 };
 
-const MAX_LOCATION_BYTES: usize = 8 * 1024;
+const MAX_LOCATION_BYTES: usize = bytes_usize(8 * KIB);
 
 impl RegistrySession {
     // Uploads a blob in one request unless the repository already holds it.
@@ -29,7 +32,7 @@ impl RegistrySession {
         digest: &ContentDigest,
         bytes: &[u8],
     ) -> Result<()> {
-        let payload = Payload::Bytes(bytes, "application/octet-stream");
+        let payload = Payload::Bytes(bytes, OCTET_STREAM);
         self.upload(digest, payload, len_u64(bytes.len())).await
     }
 

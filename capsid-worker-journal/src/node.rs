@@ -6,38 +6,38 @@ use rusqlite::{Connection, params};
 
 use crate::WorkerJournal;
 
-const IDENTITY: &str = "SELECT node FROM node_identity WHERE id = 1";
+const NODE_IDENTITY: &str = "SELECT node FROM node_identity WHERE id = 1";
 
-const CREATE_IDENTITY: &str = "INSERT INTO node_identity (id, node) VALUES (1, ?1)";
+const INSERT_IDENTITY: &str = "INSERT INTO node_identity (id, node) VALUES (1, ?1)";
 
-const ROLE: &str = "SELECT role FROM node_role WHERE id = 1";
+const NODE_ROLE: &str = "SELECT role FROM node_role WHERE id = 1";
 
-const CLUSTER: &str = "SELECT cluster, ca FROM node_cluster WHERE id = 1";
+const NODE_CLUSTER: &str = "SELECT cluster, ca FROM node_cluster WHERE id = 1";
 
-const JOIN_CLUSTER: &str = "UPDATE node_cluster SET cluster = ?1, ca = ?2 WHERE id = 1";
+const SET_CLUSTER: &str = "UPDATE node_cluster SET cluster = ?1, ca = ?2 WHERE id = 1";
 
 const SET_ROLE: &str = "UPDATE node_role SET role = ?1 WHERE id = 1";
 
 const HAS_ATTEMPTS: &str = "SELECT EXISTS(SELECT 1 FROM attempts)";
 
 pub(crate) fn find_identity(connection: &Connection) -> Result<NodeId> {
-    records::value(connection, IDENTITY, [])?.ok_or_else(|| {
+    records::value(connection, NODE_IDENTITY, [])?.ok_or_else(|| {
         StoreError::corrupt("worker node identity is missing; restore its worker journal")
     })
 }
 
 pub(crate) fn create_identity(connection: &Connection) -> Result<()> {
-    records::execute(connection, CREATE_IDENTITY, [NodeId::new()])?;
+    records::execute(connection, INSERT_IDENTITY, [NodeId::new()])?;
     Ok(())
 }
 
 pub(crate) fn find_role(connection: &Connection) -> Result<Role> {
-    records::one(connection, ROLE, [])
+    records::one(connection, NODE_ROLE, [])
 }
 
 pub(crate) fn get_cluster(connection: &Connection) -> Result<Option<(ClusterId, ContentDigest)>> {
     let record: Option<(Option<ClusterId>, Option<ContentDigest>)> =
-        records::row(connection, CLUSTER, [], |row| {
+        records::row(connection, NODE_CLUSTER, [], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
     match record {
@@ -67,13 +67,12 @@ impl WorkerJournal {
             }
             Some(_) => {}
             None => {
-                records::execute(&tx, JOIN_CLUSTER, params![cluster, ca])?;
+                records::execute(&tx, SET_CLUSTER, params![cluster, ca])?;
                 records::execute(&tx, SET_ROLE, [role])?;
             }
         }
 
-        tx.commit()?;
-        Ok(())
+        Ok(tx.commit()?)
     }
 
     pub fn node_id(&self) -> Result<NodeId> {

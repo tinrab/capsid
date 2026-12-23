@@ -59,20 +59,22 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Mode {
-    // Serves the project's scripts on the control port.
+    #[command(about = "Serve the project's scripts on the control port")]
     Serve {
-        // Threads that run isolates; one per CPU by default.
-        #[arg(long)]
+        #[arg(long, help = "Threads that run isolates; one per CPU by default")]
         executors: Option<NonZeroUsize>,
 
-        // The memory every isolate heap shares; three quarters of the
-        // host's memory by default.
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Memory in MiB that the isolates' heaps share; three quarters of the host's by default"
+        )]
         heap_mib: Option<u64>,
 
-        // Where the databases of durables live; a cache of what the worker
-        // keeps.
-        #[arg(long, default_value = DEFAULT_DATA_DIR)]
+        #[arg(
+            long,
+            default_value = DEFAULT_DATA_DIR,
+            help = "Where copies of the databases of durables live, which the worker keeps"
+        )]
         data_dir: PathBuf,
     },
 }
@@ -139,17 +141,14 @@ fn serve(executors: Option<NonZeroUsize>, heap_mib: Option<u64>, data_dir: PathB
         tokio::spawn(Arc::clone(&catalog).refresh());
         tokio::spawn(Arc::clone(&catalog).report());
         tokio::spawn(Arc::clone(&catalog).calls(receiver));
-        tokio::spawn(Arc::clone(&catalog).alarms(notes));
-        tokio::select! {
-            served = server::serve(control, Arc::clone(&catalog)) => served,
-            _ = terminated.recv() => {
-                // Clients learn the host is going, so they connect again to
-                // the durable's next host.
-                catalog.stop();
-                time::sleep(CLOSE_GRACE).await;
-                Ok(())
-            }
-        }
+        tokio::spawn(Arc::clone(&catalog).run_alarms(notes));
+        tokio::spawn(server::serve(control, Arc::clone(&catalog)));
+        terminated.recv().await;
+        // Clients learn the host is going, so they connect again to the
+        // durable's next host.
+        catalog.stop();
+        time::sleep(CLOSE_GRACE).await;
+        Ok(())
     })
 }
 

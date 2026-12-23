@@ -1,32 +1,37 @@
 use std::{fmt, num::NonZeroU16, time::Duration};
 
 use capsid_cluster_protocol::{Call, Route};
-use capsid_core::Category;
-use capsid_error::Error;
+use capsid_core::{
+    Category,
+    units::{KIB, MIB},
+};
+use capsid_error::{Error, Result};
 use capsid_model::{
     AttemptId, CallId, Instance, InstanceId, LedgerId, NodeId, ProjectId, RequestId, TicketId,
     WorkspaceAttachmentId, WorkspaceGrantId, cluster::WorkerSession, logs::LogStream,
 };
 use capsid_placement::node::Capability;
 use capsid_protocol::{
-    GuestAction, copy,
+    GuestAction, copy, reason,
     workspace::{GrantSpec, StorageRequest},
 };
 use serde::{Deserialize, Serialize};
 
 // How long a worker waits for more output, which is less than its reply may take.
-pub const MAX_LOG_WAIT: Duration = Duration::from_secs(2);
+pub const LOG_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub const MAX_TICKET_BYTES: usize = 32 * 1024;
+pub const MAX_TICKET_BYTES: u64 = 32 * KIB;
 
 // Tickets that travel in one answer to a worker.
-pub(crate) const MAX_OFFER_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_OFFER_BYTES: u64 = MIB;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ticket {
     pub id: TicketId,
+
     pub target: Destination,
+
     pub operation: Operation,
 }
 
@@ -56,7 +61,7 @@ impl Destination {
     }
 
     // The attempt a ticket leads to; a worker's own operations name none.
-    pub fn attempt(&self) -> Result<&Target, Error> {
+    pub fn attempt(&self) -> Result<&Target> {
         match self {
             Self::Attempt(target) => Ok(target),
             Self::Worker { .. } => Err(Error::denied("the attachment names no attempt")),
@@ -77,8 +82,11 @@ impl fmt::Display for Destination {
 #[serde(deny_unknown_fields)]
 pub struct Target {
     pub project: ProjectId,
+
     pub node: NodeId,
+
     pub instance: InstanceId,
+
     pub attempt: AttemptId,
 }
 
@@ -128,7 +136,7 @@ pub enum Operation {
         offset: u64,
         stream: LogStream,
         // How long the worker waits for output past `offset`, up to
-        // `MAX_LOG_WAIT`, while the attempt runs.
+        // `LOG_WAIT_TIMEOUT`, while the attempt runs.
         wait_ms: u64,
     },
     Result {
@@ -217,10 +225,18 @@ impl Call for AttachmentPoll {
 #[serde(deny_unknown_fields)]
 pub struct Failure {
     pub category: Category,
+
     pub message: String,
 }
 
 impl Failure {
+    pub fn of(error: &Error) -> Self {
+        Self {
+            category: error.category(),
+            message: reason::of(error),
+        }
+    }
+
     pub fn error(self) -> Error {
         Error::failure(self.category, self.message)
     }

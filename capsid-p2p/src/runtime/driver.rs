@@ -30,11 +30,11 @@ use crate::{
     traffic::Traffic,
 };
 
-const MAINTENANCE: Duration = Duration::from_millis(250);
+const MAINTENANCE_INTERVAL: Duration = Duration::from_millis(250);
 
 const VALIDATION_TIMEOUT: Duration = Duration::from_secs(2);
 
-const DIAL_RETRY: Duration = Duration::from_secs(30);
+const DIAL_RETRY_DELAY: Duration = Duration::from_secs(30);
 
 const MAX_LISTEN_ADDRESSES: usize = 16;
 
@@ -71,7 +71,7 @@ impl Driver {
     }
 
     async fn drive(&mut self) -> Result<()> {
-        let mut tick = time::interval(MAINTENANCE);
+        let mut tick = time::interval(MAINTENANCE_INTERVAL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             let command = tokio::select! {
@@ -104,21 +104,7 @@ impl Driver {
 
     fn command(&mut self, command: Command) {
         match command {
-            Command::Open {
-                peer,
-                protocol,
-                deadline,
-                permit,
-                class,
-                reply,
-            } => self.open_command(PendingOpen {
-                peer,
-                protocol,
-                deadline,
-                permit,
-                class,
-                reply,
-            }),
+            Command::Open(open) => self.open_command(open),
             Command::Subscribe { topic, reply } => {
                 let _ = reply.send(self.subscribe(topic));
             }
@@ -161,7 +147,7 @@ impl Driver {
             .ok_or(Error::Unauthorized)?;
         gossip
             .subscribe(&wire)
-            .map_err(|_| Error::internal("topic subscription failed"))?;
+            .map_err(|error| Error::internal("topic subscription failed").with_source(error))?;
         self.status.send_modify(|status| {
             status.subscriptions.insert(topic);
         });
@@ -237,8 +223,8 @@ impl Driver {
             let result = tokio::select! {
                 () = reply.closed() => return,
                 result = time::timeout_at(deadline, response) => match result {
-                    Err(_) => Err(Error::Timeout),
-                    Ok(Err(_)) => Err(Error::Closed),
+                    Err(elapsed) => Err(elapsed.into()),
+                    Ok(Err(closed)) => Err(closed.into()),
                     Ok(Ok(Err(error))) => Err(error),
                     Ok(Ok(Ok(negotiated))) => Ok(Stream::new(negotiated.stream, deadline, negotiated.cancellation, permit, &limits, traffic)),
                 }
@@ -635,7 +621,7 @@ impl Driver {
                 continue;
             }
 
-            retry.next = Instant::now() + DIAL_RETRY;
+            retry.next = Instant::now() + DIAL_RETRY_DELAY;
             let options = DialOpts::peer_id(*peer)
                 .condition(PeerCondition::DisconnectedAndNotDialing)
                 .addresses(config.addresses.clone())
@@ -702,9 +688,11 @@ fn publish_error(error: gossipsub::PublishError) -> Error {
         }
         gossipsub::PublishError::AllQueuesFull(_) => Error::Overloaded,
         gossipsub::PublishError::MessageTooLarge => Error::invalid("gossip message too large"),
-        gossipsub::PublishError::SigningError(_) => Error::internal("gossip signing failed"),
-        gossipsub::PublishError::TransformFailed(_) => {
-            Error::invalid("gossip publication rejected")
+        gossipsub::PublishError::SigningError(error) => {
+            Error::internal("gossip signing failed").with_source(error)
+        }
+        gossipsub::PublishError::TransformFailed(error) => {
+            Error::invalid("gossip publication rejected").with_source(error)
         }
     }
 }

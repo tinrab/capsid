@@ -1,15 +1,14 @@
 use std::{
     collections::BTreeSet,
     fs::{self, File},
-    io::{self, ErrorKind, Read, Seek, SeekFrom},
+    io::{self, ErrorKind, Read},
     net::Shutdown,
     path::Path,
-    result,
-    str::FromStr,
     time::{Duration, SystemTime},
 };
 
-use capsid_core::{IgnoreNotFound, files, len_u64, units::MIB};
+use capsid_artifact::read_piece;
+use capsid_core::{IgnoreNotFound, files, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_file::{Snapshot, send_with_reply};
 use capsid_host::{Entries, STAGING_GRACE, StateRoot};
@@ -18,13 +17,13 @@ use capsid_model::{
     bundle::{Bundle, MAX_BYTES, MAX_ENTRIES, Mount},
 };
 use capsid_protocol::{
-    ContentDigest, DigestError,
+    ContentDigest, HexDigest,
     copy::{self, Ack, Action, Response},
     ports, read_frame, write_frame,
 };
 use capsid_runtime::Channel;
 
-pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+pub const SWEEP_INTERVAL: Duration = Duration::from_mins(1);
 
 // The canonical tar adds a header and padding to every entry, and PAX records
 // to long names, so it is longer than the content.
@@ -55,10 +54,11 @@ pub fn store(root: &StateRoot, id: &ContentDigest, input: &mut impl Read) -> Res
             .open(&path)?
             .set_modified(SystemTime::now())?;
     } else {
-        let mut staged = tempfile::NamedTempFile::new_in(&directory)?;
-        snapshot.write_archive(staged.as_file_mut())?;
-        staged.as_file().sync_all()?;
-        staged.persist(&path).map_err(|error| error.error)?;
+        files::atomic_write(&path, |file| {
+            snapshot
+                .write_archive(file)
+                .map_err(capsid_file::Error::into_io)
+        })?;
     }
 
     describe(id, &path)
@@ -70,43 +70,27 @@ pub fn read_chunk(
     offset: u64,
     limit: usize,
 ) -> Result<Vec<u8>> {
-    let mut file = File::open(root.bundle(id)).map_err(|error| missing(id, error))?;
+    let file = File::open(root.bundle(id)).map_err(|error| missing(id, error))?;
     if offset > file.metadata()?.len() {
         return Err(Error::invalid("bundle offset exceeds its stream"));
     }
-
-    file.seek(SeekFrom::Start(offset))?;
-    let mut bytes = Vec::with_capacity(limit);
-    file.take(len_u64(limit)).read_to_end(&mut bytes)?;
-    Ok(bytes)
+    read_piece(file, offset, limit)
 }
 
 // Removes stored bundles that nothing references and that are older than
-// STAGING_GRACE, and returns how many it removed. A pushed bundle is
+// STAGING_GRACE, with what an interrupted import left. A pushed bundle is
 // unreferenced until the run that names it is created.
-pub fn sweep(root: &StateRoot, referenced: &BTreeSet<ContentDigest>) -> Result<usize> {
-    let mut removed = 0;
-    for (id, path) in capsid_host::named_entries::<Hex>(&root.bundles(), Entries::Skip)? {
-        if referenced.contains(&id.0) || !capsid_host::older_than(&path, STAGING_GRACE)? {
+pub fn sweep(root: &StateRoot, referenced: &BTreeSet<ContentDigest>) -> Result<()> {
+    let directory = root.bundles();
+    capsid_host::sweep_temporaries(&directory)?;
+    for (HexDigest(id), path) in capsid_host::named_entries(&directory, Entries::Skip)? {
+        if referenced.contains(&id) || !capsid_host::older_than(&path, STAGING_GRACE)? {
             continue;
         }
 
-        if fs::remove_file(path).ignore_not_found()?.is_some() {
-            removed += 1;
-        }
+        fs::remove_file(path).ignore_not_found()?;
     }
-    Ok(removed)
-}
-
-// A stored bundle's file name: the hex form of its digest.
-struct Hex(ContentDigest);
-
-impl FromStr for Hex {
-    type Err = DigestError;
-
-    fn from_str(name: &str) -> result::Result<Self, Self::Err> {
-        ContentDigest::from_hex(name).map(Self)
-    }
+    Ok(())
 }
 
 pub fn remove(root: &StateRoot, id: &ContentDigest) -> Result<()> {
@@ -147,7 +131,7 @@ pub fn deliver(
             durable: false,
         },
     };
-    let mut guest = channel.open(ports::COPY, copy::DEADLINE)?;
+    let mut guest = channel.open(ports::COPY, copy::TRANSFER_TIMEOUT)?;
     write_frame(&mut guest, &request)?;
     match read_frame(&mut guest)? {
         Response::Ready => {}
@@ -195,7 +179,7 @@ fn describe(id: &ContentDigest, path: &Path) -> Result<Bundle> {
 fn missing(id: &ContentDigest, error: io::Error) -> Error {
     if error.kind() == ErrorKind::NotFound {
         Error::not_found(format!(
-            "bundle {id} is not on this node; import it with capsid bundle import"
+            "bundle {id} is not on this node; import it with `capsid bundle import`"
         ))
     } else {
         error.into()

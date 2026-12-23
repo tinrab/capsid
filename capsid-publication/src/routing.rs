@@ -24,8 +24,11 @@ use tokio::{net::UnixStream, task};
 #[derive(Clone)]
 pub struct Endpoint {
     pub upstream: Upstream,
+
     pub attempt: AttemptId,
+
     pub revision: Option<RevisionId>,
+
     pub ports: Vec<PublishedPort>,
 }
 
@@ -71,6 +74,7 @@ impl Endpoint {
 #[derive(Default)]
 pub struct Backends {
     endpoints: Vec<Endpoint>,
+
     split: Option<Split>,
 }
 
@@ -160,7 +164,9 @@ pub(crate) struct Connections(Arc<Mutex<Counted>>);
 #[derive(Default)]
 struct Counted {
     admission: Admission,
+
     waiting: u32,
+
     active: BTreeMap<AttemptId, u32>,
 }
 
@@ -216,6 +222,7 @@ impl Drop for Waiting {
 
 pub(crate) struct ConnectionCount {
     connections: Connections,
+
     attempt: AttemptId,
 }
 

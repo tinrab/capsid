@@ -125,6 +125,6 @@ The host's workload, `script-host`, always has `failover = "replace_unreachable"
 
 ## Where the code is
 
-`capsid-isolate` is the host; its objects are in `src/executor/durable.rs`, their alarms in `src/alarms.rs`, and their WebSockets in `src/sockets.rs`.
-Its Web APIs, such as `Request`, `fetch`, and `crypto`, are in `js/runtime.js`, with native parts in Rust.
+`capsid-isolate` is the host; its objects are in `src/executor/durable.rs`, their alarms in `src/alarms/`, and their WebSockets in `src/sockets.rs`.
+Its Web APIs, such as `Request`, `fetch`, and `crypto`, are in `js/web.js`, with native parts in Rust, the bindings of `env` in `js/bindings.js`, and the instances of durables in `js/durables.js`.
 The controller's records are in `capsid-store`, and the reconciliation of each project's host is in its `scripts/hosts.rs`.

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use capsid_model::SecretId;
 use capsid_protocol::network::PROXY_ADDRESS;
 
 use super::*;
@@ -7,9 +8,9 @@ use super::*;
 fn routes() -> Result<BTreeMap<String, BrokerRoute>> {
     let route: BrokerRoute = serde_json::from_value(serde_json::json!({
         "upstream":{"host":"api.example.com","port":443}, "methods":["POST"],"paths":["/v1/messages"],
-        "secret":{"id":uuid::Uuid::new_v4(),"revision":1},"credential_header":"authorization", "credential_prefix":"Bearer ",
+        "secret":{"id":SecretId::new(),"revision":1},"credential_header":"authorization", "credential_prefix":"Bearer ",
         "request_headers":["anthropic-version"], "response_headers":["request-id"],
-        "limits":{"concurrent":2,"requests":10,"bytes":32768,"lifetime_seconds":60,"idle_seconds":10}
+        "limits":{"concurrent":2,"requests":10,"bytes":32768,"lifetime_ms":60000,"idle_ms":10000}
     }))?;
     route.validate()?;
     Ok(BTreeMap::from([("api".into(), route)]))
@@ -186,7 +187,7 @@ fn test_connect_requires_an_exact_matching_authority_without_a_request_body() ->
     let mut headers = HeaderMap::new();
     headers.insert(header::HOST, HeaderValue::from_static("example.com"));
     let prepared = prepare(&Method::CONNECT, &"example.com:443".parse()?, &headers)?;
-    assert!(prepared.tunnel);
+    assert_eq!(prepared.handling, Handling::Tunnel);
     assert_eq!(
         prepared.destination,
         Destination::authority("example.com:443", None)?

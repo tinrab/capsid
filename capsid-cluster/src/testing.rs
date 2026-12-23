@@ -5,7 +5,7 @@ use capsid_cluster_protocol::{
     Enrollment, Grant,
     sessions::{Connect, Heartbeat},
 };
-use capsid_cluster_registry::Registry;
+use capsid_cluster_registry::{Moment, Registry};
 use capsid_core::testing::Result;
 use capsid_error::Error;
 use capsid_host::{StateRoot, testing::free_address};
@@ -60,28 +60,43 @@ pub(crate) fn enroll(
     role: Role,
     current: UnixMillis,
 ) -> Result<Certificate, Error> {
-    let grant = registry.token(role, 900, current)?;
+    let grant = registry.token(role, 900_000, current)?;
     registry.enroll(&enrollment(&grant, NodeId::new(), role)?, current)
+}
+
+// A new agent that has started `generation` times.
+pub(crate) fn tag(generation: u64) -> Result<AgentTag, Error> {
+    Ok(AgentTag {
+        id: AgentId::new(),
+        generation: NonZeroU64::new(generation)
+            .ok_or_else(|| Error::invalid("generation is zero"))?,
+    })
 }
 
 // A bootstrapped controller over a fresh state directory.
 pub(crate) struct Cluster {
     pub authority: Authority,
+
     pub root: tempfile::TempDir,
+
     pub identity: Identity,
 }
 
 // An enrolled node and the digest of the certificate the controller issued to it.
 pub(crate) struct Member {
     pub node: NodeId,
+
     pub peer: PeerDigest,
 }
 
 // An enrolled worker with an open session and one accepted heartbeat.
 pub(crate) struct ConnectedWorker {
     pub member: Member,
+
     pub epoch: NonZeroU64,
+
     pub session: WorkerSession,
+
     pub heartbeat: Heartbeat,
 }
 
@@ -132,7 +147,7 @@ impl Cluster {
         let mut registry = self.registry()?;
         let node = NodeId::new();
         let current = UnixMillis::now();
-        let grant = registry.token(role, 900, current)?;
+        let grant = registry.token(role, 900_000, current)?;
         let certificate = registry.enroll(&enrollment(&grant, node, role)?, current)?;
         Ok(Member {
             node,
@@ -155,21 +170,18 @@ impl Cluster {
     ) -> Result<ConnectedWorker, Error> {
         let member = self.worker()?;
         let mut registry = self.registry()?;
-        let current = UnixMillis::now();
+        let now = Moment::now()?;
         let session = registry
             .connect(
                 &member.peer,
                 &Connect {
                     protocol: versions::CLUSTER_PROTOCOL,
-                    agent: AgentTag {
-                        id: AgentId::new(),
-                        generation: NonZeroU64::MIN,
-                    },
-                    boot_id: report.boot_id.clone(),
+                    agent: tag(1)?,
+                    boot_id: report.boot_id,
                     last_controller_epoch: 0,
                 },
                 epoch,
-                current,
+                now,
             )?
             .session;
         report.id = member.node;
@@ -179,14 +191,7 @@ impl Cluster {
             sequence: NonZeroU64::MIN,
             report,
         };
-        registry.heartbeat(
-            &member.peer,
-            &heartbeat,
-            epoch,
-            current,
-            capsid_host::boot_time()?.ms,
-            Vec::new(),
-        )?;
+        registry.heartbeat(&member.peer, &heartbeat, epoch, now, Vec::new())?;
         Ok(ConnectedWorker {
             member,
             epoch,

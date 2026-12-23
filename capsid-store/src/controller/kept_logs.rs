@@ -19,9 +19,9 @@ macro_rules! kept {
     };
 }
 
-const LAST: &str = concat!("SELECT COALESCE(MAX(position), 0) FROM ", kept!());
+const LAST_POSITION: &str = concat!("SELECT COALESCE(MAX(position), 0) FROM ", kept!());
 
-const HELD: &str = concat!(
+const HELD_BYTES: &str = concat!(
     "SELECT COALESCE(SUM(bytes), 0) FROM ",
     kept!(),
     " WHERE ",
@@ -39,7 +39,7 @@ const BEYOND: &str = concat!(
     ") WHERE held > ?2"
 );
 
-const TRIM: [&str; 2] = [
+const DELETE_LOGS_THROUGH: [&str; 2] = [
     concat!(
         "DELETE FROM completion_logs WHERE position <= ?2 AND (",
         in_scope!("?1"),
@@ -70,7 +70,7 @@ pub(crate) struct Entry {
 }
 
 pub(crate) fn entry(connection: &Connection, logs: [&RetainedLog; 2]) -> Result<Entry> {
-    let last: u64 = records::one_row(connection, LAST, [], |row| row.get(0))?;
+    let last: u64 = records::one(connection, LAST_POSITION, [])?;
     let text: u64 = logs.iter().map(|log| len_u64(log.bytes.len())).sum();
     Ok(Entry {
         position: last + 1,
@@ -79,15 +79,14 @@ pub(crate) fn entry(connection: &Connection, logs: [&RetainedLog; 2]) -> Result<
 }
 
 pub(crate) fn held_bytes(connection: &Connection, scope: Scope) -> Result<u64> {
-    records::one_row(connection, HELD, [scope.glob()], |row| row.get(0))
+    records::one(connection, HELD_BYTES, [scope.glob()])
 }
 
-fn keep(tx: &Connection, scope: Scope, bytes: u64) -> Result<()> {
-    let beyond: Option<u64> =
-        records::one_row(tx, BEYOND, params![scope.glob(), bytes], |row| row.get(0))?;
+fn keep(connection: &Connection, scope: Scope, bytes: u64) -> Result<()> {
+    let beyond: Option<u64> = records::one(connection, BEYOND, params![scope.glob(), bytes])?;
     if let Some(beyond) = beyond {
-        for trim in TRIM {
-            records::execute(tx, trim, params![scope.glob(), beyond])?;
+        for delete in DELETE_LOGS_THROUGH {
+            records::execute(connection, delete, params![scope.glob(), beyond])?;
         }
     }
     Ok(())
@@ -95,12 +94,12 @@ fn keep(tx: &Connection, scope: Scope, bytes: u64) -> Result<()> {
 
 // Drops the oldest logs of a project and of those above it, as far as each may
 // keep. If the cluster has too many, they come from the tree with the most.
-pub(crate) fn trim(tx: &Connection, project: ProjectId) -> Result<()> {
-    let terms = projects::terms(tx, project)?;
+pub(crate) fn trim(connection: &Connection, project: ProjectId) -> Result<()> {
+    let terms = projects::terms(connection, project)?;
     for (index, level) in terms.levels.iter().enumerate() {
         if let Some(bound) = terms.level_limit(index, Limit::LogMib) {
             keep(
-                tx,
+                connection,
                 Scope::Subtree(level.project),
                 bound.value.saturating_mul(MIB),
             )?;
@@ -108,11 +107,16 @@ pub(crate) fn trim(tx: &Connection, project: ProjectId) -> Result<()> {
     }
 
     let most = MAX_KEPT_MIB * MIB;
-    let total = held_bytes(tx, Scope::All)?;
+    let total = held_bytes(connection, Scope::All)?;
     if total > most {
-        let (top, held): (ProjectId, u64) =
-            records::one_row(tx, LARGEST, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        keep(tx, Scope::Subtree(top), held.saturating_sub(total - most))?;
+        let (top, held): (ProjectId, u64) = records::one_row(connection, LARGEST, [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        keep(
+            connection,
+            Scope::Subtree(top),
+            held.saturating_sub(total - most),
+        )?;
     }
     Ok(())
 }

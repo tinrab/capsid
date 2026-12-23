@@ -3,17 +3,21 @@ use std::fs;
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
 use capsid_host::{StateRoot, secret::MAX_SECRET_BYTES};
-use capsid_model::{ProjectId, project::CreateRequest};
+use capsid_model::{ProjectId, time::UnixMillis};
 use rusqlite::ToSql;
 
 use crate::{
     controller::secrets::*,
     scope::Scope,
-    testing::{self, keyring, new_instance},
+    testing::{self, keyring, new_instance, project},
 };
 
 fn wrong() -> Result<Keyring> {
     Ok(Keyring::unsealed(SealingKey::random()?))
+}
+
+fn current(store: &ControllerStore, name: &str) -> Result<Option<SecretMetadata>> {
+    Ok(get(&store.connection, store.project(), name)?)
 }
 
 #[test]
@@ -53,7 +57,7 @@ fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisi
         )?,
         first
     );
-    assert_eq!(store.get_secret("database")?, Some(second.clone()));
+    assert_eq!(current(&store, "database")?, Some(second.clone()));
     assert_eq!(
         store
             .resolve_secret(&key, Scope::All, first.reference)?
@@ -71,7 +75,7 @@ fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisi
     drop(store);
     fs::remove_file(&path)?;
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    assert_eq!(store.get_secret("database")?, Some(second.clone()));
+    assert_eq!(current(&store, "database")?, Some(second.clone()));
     assert_eq!(
         store.put_secret(
             create,
@@ -177,8 +181,8 @@ fn test_changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue(
             )
             .is_err()
     );
-    assert_eq!(store.get_secret("credential")?, Some(second));
-    assert_eq!(store.get_secret("other-name")?, None);
+    assert_eq!(current(&store, "credential")?, Some(second));
+    assert_eq!(current(&store, "other-name")?, None);
     let count: i64 =
         store
             .connection
@@ -247,8 +251,8 @@ fn test_wrong_key_cannot_create_a_new_name_update_replay_or_resolve() -> Result 
             .resolve_secret(&wrong, Scope::All, first.reference)
             .is_err()
     );
-    assert_eq!(store.get_secret("another")?, None);
-    assert_eq!(store.get_secret("credential")?, Some(first));
+    assert_eq!(current(&store, "another")?, None);
+    assert_eq!(current(&store, "credential")?, Some(first));
     Ok(())
 }
 
@@ -342,7 +346,7 @@ fn test_tampered_ciphertext_and_missing_keyring_fail_closed() -> Result {
             )
             .is_err()
     );
-    assert_eq!(store.get_secret("another")?, None);
+    assert_eq!(current(&store, "another")?, None);
     Ok(())
 }
 
@@ -391,7 +395,7 @@ fn test_rejected_names_and_oversize_values_leave_no_catalogue_or_project_key() -
             .connection
             .query_row("SELECT COUNT(*) FROM project_keys", [], |row| row.get(0))?;
     assert_eq!(count, 0);
-    assert_eq!(store.get_secret("credential")?, None);
+    assert_eq!(current(&store, "credential")?, None);
     Ok(())
 }
 
@@ -572,6 +576,42 @@ fn test_delivery_follows_the_newest_revision_or_keeps_a_pinned_one() -> Result {
 }
 
 #[test]
+fn test_a_secret_keeps_its_newest_revisions_and_those_a_binding_pins() -> Result {
+    let mut store = testing::store()?;
+    let key = keyring(&mut store)?;
+    let mut references = Vec::new();
+    for _ in 0..MAX_REVISIONS + 2 {
+        let stored = store.put_secret(
+            RequestId::new(),
+            &key,
+            "credential",
+            references.last().copied(),
+            b"value",
+            UnixMillis::now(),
+        )?;
+        references.push(stored.reference);
+        if references.len() == 2 {
+            bound_instance(&mut store, "web", &[("PINNED", "credential@2")], &[])?;
+        }
+    }
+    assert!(
+        store
+            .resolve_secret(&key, Scope::All, references[0])
+            .is_err()
+    );
+    for reference in &references[1..] {
+        store.resolve_secret(&key, Scope::All, *reference)?;
+    }
+    assert!(
+        store
+            .check_secret_bindings([&binding("credential@1")?])
+            .is_err()
+    );
+    store.check_secret_bindings([&binding("credential@2")?])?;
+    Ok(())
+}
+
+#[test]
 fn test_delivery_needs_a_key_only_when_a_value_is_sent() -> Result {
     let mut store = testing::store()?;
     let key = keyring(&mut store)?;
@@ -691,7 +731,15 @@ fn test_removal_names_the_instances_that_bind_a_secret_until_they_are_removed() 
 }
 
 // One record of each kind that binds a secret, and how to retire it.
-const RECORDS: [(&str, &[&str], &str); 6] = [
+const RECORDS: [(&str, &[&str], &str); 7] = [
+    (
+        "registry logins",
+        &[
+            "INSERT INTO registry_logins (project, registry, username, secret)
+            VALUES (?1, 'registry.example', 'operator', 'database')",
+        ],
+        "DELETE FROM registry_logins",
+    ),
     (
         "pending runs",
         &["INSERT INTO run_intents (request, project, name, record)
@@ -756,7 +804,7 @@ fn test_removal_names_every_kind_of_record_that_still_uses_a_secret() -> Result 
         )?;
         // Egress brokers name a secret by ID; the rest bind it by name.
         let record = if kind == "egress policies" {
-            serde_json::json!({ "secret": stored.reference })
+            serde_json::json!({ "definition": { "spec": { "secret": stored.reference } } })
         } else {
             serde_json::json!({ "spec": { "secrets": { "environment": { "TOKEN": "database" } } } })
         }
@@ -804,7 +852,7 @@ fn test_a_restored_controller_opens_its_secrets_with_the_same_root() -> Result {
         format: 0,
         id: snapshot_id(),
         cluster: ClusterId::new(),
-        authority: backup.epoch.uuid(),
+        authority: backup.epoch,
         controller: NodeId::new(),
         member: backup.member,
         index: backup.index,
@@ -831,21 +879,6 @@ fn test_a_restored_controller_opens_its_secrets_with_the_same_root() -> Result {
         b"kept-credential"
     );
     Ok(())
-}
-
-fn project(store: &mut ControllerStore, path: &str) -> Result<ProjectId> {
-    Ok(store
-        .create_project(
-            &CreateRequest {
-                request_id: RequestId::new(),
-                path: path.into(),
-                kind: None,
-                profile: None,
-                labels: Default::default(),
-            },
-            UnixMillis::now(),
-        )?
-        .id)
 }
 
 #[test]

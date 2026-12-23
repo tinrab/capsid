@@ -49,7 +49,7 @@ where
     Ok(path
         .file_name()
         .and_then(|name| name.to_str())
-        .ok_or_else(|| Error::internal(what))?
+        .ok_or_else(|| Error::corrupt(what))?
         .parse::<T>()?)
 }
 

@@ -63,8 +63,9 @@ pub async fn register(
             let key = Zeroizing::new(
                 URL_SAFE_NO_PAD
                     .decode(binding.hmac_key.as_bytes())
-                    .map_err(|_| {
+                    .map_err(|error| {
                         Error::invalid("the external account binding's HMAC key is not base64url")
+                            .with_source(error)
                     })?,
             );
             Ok::<_, Error>(ExternalAccountKey::new(binding.key_id.clone(), &key))

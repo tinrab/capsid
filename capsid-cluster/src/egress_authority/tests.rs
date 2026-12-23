@@ -6,22 +6,28 @@ use capsid_error as error;
 use capsid_host::StateRoot;
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AgentId, AgentTag, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState, OperationKind,
-    RequestId, Valid, cluster::WorkerSession, execution::Command, time::UnixMillis, versions,
+    EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId, Valid,
+    cluster::WorkerSession, egress, execution::Command, time::UnixMillis, versions,
 };
-use capsid_placement::node::{Capability, Capacity};
+use capsid_placement::node::Capability;
 use capsid_store::testing::{new_instance, reporting, spec, valid_name};
 
 use super::*;
-use crate::testing::Cluster;
+use crate::testing::{Cluster, tag};
 
 struct Fixture {
     cluster: Cluster,
+
     peer: PeerDigest,
+
     epoch: NonZeroU64,
+
     session: WorkerSession,
+
     store: ControllerStore,
+
     instance: Instance,
+
     command: Command,
 }
 
@@ -30,17 +36,6 @@ impl Fixture {
         let cluster = Cluster::create()?;
         let mut report = reporting(&[Capability::Execution, Capability::RestrictedEgress]);
         report.boot_id = capsid_host::boot_id()?;
-        report.capacity = Capacity {
-            logical_cpus: 2,
-            vcpus: 2,
-            memory_total_mib: 2048,
-            memory_available_mib: 1024,
-            storage_total_bytes: 4096,
-            storage_available_bytes: 2048,
-            checkpoint_total_bytes: 1 << 40,
-            checkpoint_free_bytes: 1 << 40,
-            gpus: Vec::new(),
-        };
         let worker = cluster.connected_worker(report)?;
         let node = worker.member.node;
         let mut store = cluster.store()?;
@@ -58,10 +53,11 @@ impl Fixture {
                     concurrent: 2,
                     requests: 10,
                     bytes: 1024,
-                    lifetime_seconds: 60,
-                    idle_seconds: 10,
+                    lifetime_ms: 60_000,
+                    idle_ms: 10_000,
                 },
             }))?,
+            UnixMillis::from_ms(1),
         )?;
         let spec = InstanceSpec {
             argv: vec!["/bin/true".to_owned()],
@@ -178,10 +174,14 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
         original.id,
         original.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
-    fixture
-        .store
-        .request_operation(original.id, RequestId::new(), OperationKind::Remove)?;
+    fixture.store.request_operation(
+        original.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
     fixture.another_worker()?;
     let mut spec = original.spec.clone();
     spec.name = valid_name("replacement");
@@ -202,7 +202,7 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
         proof: Termination {
             instance: original.id,
             attempt: original.attempt,
-            host_boot_id: boot.clone(),
+            host_boot_id: boot,
             supervisor: None,
             cleanup: CleanupState::TerminationConfirmed,
         },
@@ -224,7 +224,7 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
     let old = fixture.store.find_egress_grant(handle.grant)?;
     assert_eq!(
         old.usage,
-        grants::Usage {
+        egress::Usage {
             requests: 1,
             bytes: 17,
             active: 0
@@ -392,15 +392,12 @@ fn test_replaced_worker_session_cannot_issue_a_grant() -> Result {
         &fixture.peer,
         &sessions::Connect {
             protocol: versions::CLUSTER_PROTOCOL,
-            agent: AgentTag {
-                id: AgentId::new(),
-                generation: NonZeroU64::new(2).ok_or("zero generation")?,
-            },
+            agent: tag(2)?,
             boot_id: capsid_host::boot_id()?,
             last_controller_epoch: fixture.epoch.get(),
         },
         fixture.epoch,
-        UnixMillis::now(),
+        Moment::now()?,
     )?;
     drop(registry);
     let stale = fixture
@@ -455,7 +452,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
                 last_controller_epoch: previous.get(),
             },
             epoch,
-            UnixMillis::now(),
+            Moment::now()?,
         )?
         .session;
     drop(registry);
@@ -474,8 +471,7 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
             report,
         },
         epoch,
-        UnixMillis::now(),
-        capsid_host::boot_time()?.ms,
+        Moment::now()?,
         Vec::new(),
     )?;
     drop(registry);

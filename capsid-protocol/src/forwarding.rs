@@ -1,5 +1,9 @@
 use std::{num::NonZeroU16, time::Duration};
 
+use capsid_core::{
+    is_default,
+    units::{KIB, bytes_usize},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -12,7 +16,7 @@ pub const MAX_PORTS: usize = 16;
 // Forwarded streams into one attempt.
 pub const MAX_CONNECTIONS: usize = 128;
 
-pub const MAX_DATA_BYTES: usize = 16 * 1024;
+pub const MAX_DATA_BYTES: usize = bytes_usize(16 * KIB);
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -66,7 +70,7 @@ pub struct Request {
 
     // From a TCP attachment, whose caller may run commands in the sandbox and
     // so may reach the ports that it doesn't declare too.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub attached: bool,
 }
 

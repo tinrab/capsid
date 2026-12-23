@@ -56,7 +56,7 @@ fn test_a_user_certificate_carries_the_key_principals_and_a_valid_signature() ->
             public_key: &user,
             key_id: "alice@ops",
             principals: &principals,
-            lifetime_ms: HOUR_MS,
+            ttl: Duration::from_hours(1),
             now: NOW,
         },
     )?
@@ -108,7 +108,7 @@ fn test_a_host_certificate_has_no_extensions() -> Result {
             public_key: &host,
             key_id: "db",
             principals: &names,
-            lifetime_ms: HOUR_MS,
+            ttl: Duration::from_hours(1),
             now: NOW,
         },
     )?
@@ -137,7 +137,7 @@ fn test_keys_of_unknown_types_mismatched_blobs_or_extra_fields_are_refused() -> 
         public_key,
         key_id: "x",
         principals: &[],
-        lifetime_ms: HOUR_MS,
+        ttl: Duration::from_hours(1),
         now: NOW,
     };
     let user = user_key()?;

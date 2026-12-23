@@ -1,7 +1,10 @@
 use std::{fs, os::unix::fs::MetadataExt as _, path::Path};
 
 use capsid_protocol::{
-    boot::{CONTAINER_CHANNEL, CONTAINER_DATA, CONTAINER_UPPER, Network},
+    boot::{
+        CONTAINER_AGENT, CONTAINER_CHANNEL, CONTAINER_DATA, CONTAINER_UPPER, Network,
+        RUN_DIRECTORY, RUN_OPTIONS,
+    },
     volume::{hidden_lower, hidden_output},
 };
 use rustix::fs::{major, minor};
@@ -17,14 +20,12 @@ pub(crate) const CONFIG_FILE: &str = "config.json";
 
 const OCI_VERSION: &str = "1.1.0";
 
-const AGENT: &str = "/.capsid/agent";
-
 // `runsc` forwards the driver's calls for these uses only.
 const GPU_ENVIRONMENT: [&str; 1] = ["NVIDIA_DRIVER_CAPABILITIES=compute,utility"];
 
 const DEVICE_MODE: u32 = 0o666;
 
-const OPEN_FILES: u64 = 1024 * 1024;
+const OPEN_FILES: u64 = 1_048_576;
 
 // What Docker gives a container, without NET_RAW, and SYS_ADMIN, with which
 // the agent mounts writable datasets and drops before it starts a process.
@@ -50,7 +51,7 @@ pub(crate) fn config(sandbox: &Sandbox) -> Result<Value> {
         "ociVersion": OCI_VERSION,
         "process": {
             "user": {"uid": 0, "gid": 0},
-            "args": [AGENT],
+            "args": [CONTAINER_AGENT],
             "env": if sandbox.gpus.is_some() { &GPU_ENVIRONMENT[..] } else { &[] },
             "cwd": "/",
             "capabilities": {
@@ -110,13 +111,14 @@ fn mounts(sandbox: &Sandbox) -> Vec<Value> {
                 "mode=1777", "nosuid", "nodev", format!("size={}m", sandbox.shared_memory_mib),
             ],
         }),
-        // Sockets, identity files, and up to 16 secret files of 64 KiB, as in a
-        // VM or a container.
         json!({
-            "destination": "/run/capsid", "type": "tmpfs", "source": "tmpfs",
-            "options": ["mode=0755", "size=2m", "nodev", "nosuid", "noexec"],
+            "destination": RUN_DIRECTORY, "type": "tmpfs", "source": "tmpfs",
+            "options": RUN_OPTIONS
+                .split(',')
+                .chain(["nodev", "nosuid", "noexec"])
+                .collect::<Vec<_>>(),
         }),
-        bind(&sandbox.agent, AGENT, true),
+        bind(&sandbox.agent, CONTAINER_AGENT, true),
         bind(&sandbox.channel, CONTAINER_CHANNEL, false),
         bind(&sandbox.data(), CONTAINER_DATA, false),
         // What the sandbox changed, which `capsid commit` reads.

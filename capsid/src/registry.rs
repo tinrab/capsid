@@ -1,28 +1,36 @@
-use std::{io::Write, process::ExitCode};
+use std::process::ExitCode;
 
 use capsid_client::Client;
-use capsid_error::{Error, Result};
-use capsid_model::api::{RegistryLogin, RegistryLogout, RegistryLogoutRequest, route};
+use capsid_error::Result;
+use capsid_model::{
+    SecretName,
+    api::route,
+    registry::{RegistryLogin, RegistryLogoutRequest},
+};
 use clap::Subcommand;
 
 use crate::output::{Output, Table};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Use a username and a secret at a registry")]
     Login {
         registry: String,
 
-        #[arg(long)]
+        #[arg(long, help = "The username at the registry")]
         username: String,
 
-        #[arg(long)]
-        secret: String,
+        #[arg(
+            long,
+            help = "The secret of the project that holds the password or token"
+        )]
+        secret: SecretName,
     },
 
-    Logout {
-        registry: String,
-    },
+    #[command(about = "Forget the login at a registry")]
+    Logout { registry: String },
 
+    #[command(about = "List the logins")]
     Ls,
 }
 
@@ -43,17 +51,16 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                     },
                 )
                 .await?;
-            output.show(&login, |out| {
-                writeln!(out, "logged in to {} as {}", login.registry, login.username)
-            })?;
+            output.line(
+                &login,
+                format_args!("logged in to {} as {}", login.registry, login.username),
+            )?;
         }
         Command::Logout { registry } => {
-            let logout: RegistryLogout = client
+            let login: RegistryLogin = client
                 .post(route::REGISTRY_LOGOUT, &RegistryLogoutRequest { registry })
                 .await?;
-            if !logout.removed {
-                return Err(Error::not_found("no login for this registry"));
-            }
+            output.line(&login, format_args!("logged out of {}", login.registry))?;
         }
         Command::Ls => {
             let logins: Vec<RegistryLogin> = client.get(route::REGISTRY_LOGINS).await?;

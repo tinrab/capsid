@@ -1,25 +1,20 @@
 use std::{
     collections::BTreeSet,
     fs,
-    os::unix::fs::MetadataExt,
-    path::Path,
     time::{Duration, SystemTime},
 };
 
-use capsid_core::{IgnoreNotFound, units::DAY_MS};
+use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
-use capsid_host::{Entries, StateRoot};
+use capsid_host::{DiskSpace, Entries, StateRoot, allocated_in};
 use capsid_model::{ProjectId, dataset::Manifest};
-use capsid_protocol::ContentDigest;
-use rustix::fs::statvfs;
+use capsid_protocol::{ContentDigest, HexDigest};
 use serde::{Deserialize, Serialize};
 
 use crate::{Key, disk::remove_disk, files};
 
 // A file that no version names yet may belong to an upload that goes on.
-const UPLOAD_GRACE: Duration = Duration::from_millis(DAY_MS);
-
-const BLOCK_BYTES: u64 = 512;
+const UPLOAD_GRACE: Duration = Duration::from_hours(24);
 
 // Datasets take a quarter of the filesystem unless a limit was set.
 const DEFAULT_LIMIT_SHARE: u64 = 4;
@@ -42,23 +37,11 @@ fn projects(root: &StateRoot) -> Result<Vec<ProjectId>> {
 fn versions(root: &StateRoot) -> Result<Vec<Stored>> {
     let mut stored = Vec::new();
     for project in projects(root)? {
-        let Some(entries) =
-            fs::read_dir(root.datasets_of(project).manifests()).ignore_not_found()?
-        else {
-            continue;
-        };
-        for entry in entries {
-            let entry = entry?;
-            let Some(manifest) = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| ContentDigest::from_hex(name).ok())
-            else {
-                continue;
-            };
+        let manifests = root.datasets_of(project).manifests();
+        for (HexDigest(manifest), path) in capsid_host::named_entries(&manifests, Entries::Skip)? {
             let key = Key { project, manifest };
             // A version is used through its tree or its disk.
-            let mut used = entry.metadata()?.modified()?;
+            let mut used = fs::metadata(path)?.modified()?;
             for copy in [
                 files::checked_out(root, &key),
                 root.dataset_disk(project, &key.manifest),
@@ -74,6 +57,23 @@ fn versions(root: &StateRoot) -> Result<Vec<Stored>> {
     Ok(stored)
 }
 
+// The files that a version lists.
+fn listed(root: &StateRoot, key: &Key) -> Result<BTreeSet<ContentDigest>> {
+    let manifest = Manifest::decode(&files::read_manifest(root, key)?)?;
+    Ok(manifest.objects().into_keys().cloned().collect())
+}
+
+// The files that the stored versions of a project list.
+fn named(root: &StateRoot, project: ProjectId) -> Result<BTreeSet<ContentDigest>> {
+    let mut named = BTreeSet::new();
+    for stored in versions(root)? {
+        if stored.key.project == project {
+            named.extend(listed(root, &stored.key)?);
+        }
+    }
+    Ok(named)
+}
+
 fn remove_version(root: &StateRoot, key: &Key) -> Result<()> {
     let directory = key.directory(root);
     fs::remove_file(directory.manifests().join(key.manifest.hex())).ignore_not_found()?;
@@ -81,37 +81,33 @@ fn remove_version(root: &StateRoot, key: &Key) -> Result<()> {
     remove_disk(root, key)
 }
 
+// Removes a version with the files that no other version lists. What another
+// transfer has written so far stays, since that names its files last.
+fn evict(root: &StateRoot, key: &Key) -> Result<()> {
+    let files = listed(root, key)?;
+    remove_version(root, key)?;
+    for digest in files.difference(&named(root, key.project)?) {
+        fs::remove_file(files::object(root, key.project, digest)).ignore_not_found()?;
+        fs::remove_file(files::executable(root, key.project, digest)).ignore_not_found()?;
+    }
+    Ok(())
+}
+
 // Removes the files that no stored version names and that were last written
 // before `before`.
 fn remove_unnamed(root: &StateRoot, before: SystemTime) -> Result<()> {
-    let versions = versions(root)?;
     for project in projects(root)? {
-        let mut named = BTreeSet::new();
-        for stored in &versions {
-            if stored.key.project == project {
-                let manifest = Manifest::decode(&files::read_manifest(root, &stored.key)?)?;
-                named.extend(manifest.objects().into_keys().cloned());
-            }
-        }
-
-        let Some(entries) = fs::read_dir(root.datasets_of(project).objects()).ignore_not_found()?
-        else {
-            continue;
-        };
-        for entry in entries {
-            let entry = entry?;
-            let name = entry.file_name();
-            let digest = name
-                .to_str()
-                .and_then(|name| name.split('.').next())
-                .and_then(|name| ContentDigest::from_hex(name).ok());
-            if digest.is_some_and(|digest| named.contains(&digest))
-                || entry.metadata()?.modified()? >= before
+        let named = named(root, project)?;
+        for path in capsid_host::sorted_entries(&root.datasets_of(project).objects())? {
+            // An executable copy goes with the file that it copies.
+            let digest = capsid_host::parsed_name::<HexDigest>(&path.with_extension(""));
+            if digest.is_some_and(|HexDigest(digest)| named.contains(&digest))
+                || fs::metadata(&path)?.modified()? >= before
             {
                 continue;
             }
 
-            fs::remove_file(entry.path()).ignore_not_found()?;
+            fs::remove_file(path).ignore_not_found()?;
         }
     }
     Ok(())
@@ -128,21 +124,6 @@ pub fn sweep(root: &StateRoot, recorded: &BTreeSet<Key>) -> Result<()> {
         }
     }
     remove_unnamed(root, before)
-}
-
-// The room that stored files take, each counted once.
-pub(crate) fn size(directory: &Path) -> Result<u64> {
-    let Some(entries) = fs::read_dir(directory).ignore_not_found()? else {
-        return Ok(0);
-    };
-    let mut bytes = 0;
-    for entry in entries {
-        // One may be finished, and renamed, while this counts.
-        if let Some(metadata) = entry?.metadata().ignore_not_found()? {
-            bytes += metadata.blocks() * BLOCK_BYTES;
-        }
-    }
-    Ok(bytes)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -163,8 +144,7 @@ pub fn limit(root: &StateRoot, bytes: Option<u64>) -> Result<u64> {
         return Ok(options.limit_bytes);
     }
 
-    let space = statvfs(&**root)?;
-    Ok(space.f_blocks.saturating_mul(space.f_frsize) / DEFAULT_LIMIT_SHARE)
+    Ok(DiskSpace::of(root)?.total_bytes / DEFAULT_LIMIT_SHARE)
 }
 
 // Makes room on a worker for `needed` more bytes. Versions that no sandbox here
@@ -174,9 +154,13 @@ pub fn make_room(root: &StateRoot, used: &BTreeSet<Key>, needed: u64) -> Result<
     let total = || -> Result<u64> {
         projects(root)?
             .into_iter()
-            .map(|project| size(&root.datasets_of(project).objects()))
+            .map(|project| Ok(allocated_in(&root.datasets_of(project).objects())?))
             .sum()
     };
+    if total()?.saturating_add(needed) > limit {
+        remove_unnamed(root, SystemTime::now() - UPLOAD_GRACE)?;
+    }
+
     let mut unused: Vec<Stored> = versions(root)?
         .into_iter()
         .filter(|stored| !used.contains(&stored.key))
@@ -185,12 +169,11 @@ pub fn make_room(root: &StateRoot, used: &BTreeSet<Key>, needed: u64) -> Result<
     let mut unused = unused.into_iter();
     while total()?.saturating_add(needed) > limit {
         let Some(oldest) = unused.next() else {
-            return Err(Error::quota_exceeded(format!(
+            return Err(Error::storage_full(format!(
                 "a dataset of {needed} bytes does not fit in the {limit} bytes that this worker keeps for datasets"
             )));
         };
-        remove_version(root, &oldest.key)?;
-        remove_unnamed(root, SystemTime::now())?;
+        evict(root, &oldest.key)?;
     }
     Ok(())
 }

@@ -13,7 +13,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
-from acceptance_suite import REPO
+from repository import REPO
 
 sys.path.insert(0, str(REPO / "examples/ledgers"))
 sys.path.insert(0, str(REPO / "sdk/python"))
@@ -22,8 +22,6 @@ import capsid.ledger  # noqa: E402
 import capsid.testing  # noqa: E402
 import session  # noqa: E402
 import swarm  # noqa: E402
-
-ENTRIES = capsid.ledger.ENTRIES
 
 
 class Writer(capsid.Client):
@@ -127,7 +125,7 @@ class FakeGuest(capsid.testing.FakeLedgers):
             if child is None:
                 return self.error(404, "not_found", "no such child")
             if path[1:] == ["logs"]:
-                return 200, {"text": "crawled\n", "offset": 0, "next_offset": 8}
+                return 200, {"text": "crawled\n", "offset": 0, "next": 8}
             if method == "DELETE":
                 del self.children[path[0]]
             return 200, child
@@ -296,13 +294,13 @@ class LedgerClientTest(unittest.TestCase):
 
     def test_a_claim_fences_other_writers_and_older_epochs(self):
         holder = self.ledger("session", "holder")
-        self.assertEqual(holder.claim(), 1)
+        self.assertEqual(holder.claim(), capsid.Claimed(epoch=1, index=1))
         holder.append(b"by holder")
         other = self.ledger("session", "other")
         with self.assertRaises(capsid.Conflict):
             other.append(b"by other")
         stale = holder.epoch
-        self.assertEqual(other.claim(expect_next=3), 2)
+        self.assertEqual(other.claim(expect_next=3).epoch, 2)
         holder.epoch = stale
         with self.assertRaises(capsid.Conflict) as error:
             holder.append(b"late")
@@ -336,7 +334,7 @@ class LedgerClientTest(unittest.TestCase):
         self.assertEqual(stored.size_bytes, 15)
         with self.assertRaises(capsid.Conflict):
             tasks.trim(3)
-        self.assertEqual(tasks.trim(2), 3)
+        self.assertEqual(tasks.trim(2).first, 3)
         page = tasks.read(1)
         self.assertEqual(page.snapshot.index, 2)
         self.assertEqual([entry.data for entry in page.entries], [b"3"])

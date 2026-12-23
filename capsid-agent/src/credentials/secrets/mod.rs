@@ -6,41 +6,34 @@ use std::{
     thread,
 };
 
-use capsid_core::{diagnostic, sync::lock};
+use capsid_core::sync::lock;
 use capsid_guest::{Error, Result, transport::Transport};
 use capsid_protocol::{
-    Signal, reason,
+    Signal,
     secrets::{
         DIRECTORY, Delivery, OnChange, PATH, SecretBinding, SecretValues, SecretsRequest,
         validate_environment_value,
     },
 };
-use nix::{sys::signal::killpg, unistd::Pid};
+use rustix::process::{Pid, kill_process_group};
 
 use crate::{
-    credentials::{RETRY, call, guest_directory, open_directory, prepare, replace},
+    credentials::{
+        Delivered, RETRY_DELAY, WAIT_MS, call, guest_directory, open_directory, prepare, replace,
+    },
     identity::Identity,
     process::to_signal,
 };
 
-// How long the host may hold a call until a followed secret changes; it
-// holds it for at most its own limit.
-const WAIT_MS: u64 = 5_000;
-
-#[derive(Default)]
-struct Progress {
-    // The values bound to environment variables, once every secret has been
-    // delivered.
-    environment: Option<BTreeMap<String, String>>,
-    error: Option<String>,
-    // The main process, which a signal reaction reaches.
-    main: Option<Pid>,
-}
-
 // Writes the attempt's secret files and keeps them at the newest revision of
 // each secret they follow, for as long as the guest runs.
 pub(crate) struct Secrets {
-    progress: Arc<Mutex<Progress>>,
+    // The values bound to environment variables, once every secret has been
+    // delivered.
+    environment: Arc<Delivered<BTreeMap<String, String>>>,
+
+    // The main process, which a signal reaction reaches.
+    main: Arc<Mutex<Option<Pid>>>,
 }
 
 impl Secrets {
@@ -54,31 +47,32 @@ impl Secrets {
             prepare(&directory, owner)?;
         }
 
-        let progress = Arc::new(Mutex::new(Progress::default()));
-        let shared = Arc::clone(&progress);
+        let environment = Delivered::new("waiting for secrets");
+        let main = Arc::new(Mutex::new(None));
+        let (delivered, process) = (Arc::clone(&environment), Arc::clone(&main));
         let owner = owner.clone();
-        thread::spawn(move || deliver(&transport, &delivery, &directory, &owner, &shared));
-        Ok(Self { progress })
+        thread::Builder::new()
+            .name("secrets".into())
+            .spawn(move || {
+                deliver(
+                    &transport, &delivery, &directory, &owner, &delivered, &process,
+                );
+            })?;
+        Ok(Self { environment, main })
     }
 
     // Why the application cannot start yet, or `None` once every secret is in
     // place.
     pub(crate) fn pending(&self) -> Option<String> {
-        let progress = lock(&self.progress);
-        progress.environment.is_none().then(|| {
-            progress
-                .error
-                .clone()
-                .unwrap_or_else(|| "waiting for secrets".to_owned())
-        })
+        self.environment.pending()
     }
 
     pub(crate) fn environment(&self) -> BTreeMap<String, String> {
-        lock(&self.progress).environment.clone().unwrap_or_default()
+        self.environment.value()
     }
 
     pub(crate) fn started(&self, main: Pid) {
-        lock(&self.progress).main = Some(main);
+        *lock(&self.main) = Some(main);
     }
 }
 
@@ -87,23 +81,24 @@ fn deliver(
     delivery: &Delivery,
     directory: &Path,
     owner: &Identity,
-    progress: &Mutex<Progress>,
+    delivered: &Delivered<BTreeMap<String, String>>,
+    main: &Mutex<Option<Pid>>,
 ) {
     // A running process keeps its environment, so only files follow a secret.
     let follows = delivery.files.values().any(SecretBinding::follows);
     let mut known = BTreeMap::new();
-    let mut delivered = false;
+    let mut first = true;
     loop {
         let request = SecretsRequest {
             known: known.clone(),
-            wait_ms: if delivered { WAIT_MS } else { 0 },
+            wait_ms: if first { 0 } else { WAIT_MS },
         };
         let applied = call(transport, PATH, &request).and_then(|reply: SecretValues| {
             let Changes {
                 files,
                 environment,
                 signals,
-            } = changes(delivery, &reply, !delivered)?;
+            } = changes(delivery, &reply, first)?;
             write(&files, directory, owner)?;
             for (selector, value) in &reply.values {
                 known.insert(selector.clone(), value.held);
@@ -112,23 +107,19 @@ fn deliver(
         });
         match applied {
             Ok((environment, signals)) => {
-                let mut progress = lock(progress);
-                progress.error = None;
-                signal(progress.main, &signals);
-                if !delivered {
-                    progress.environment = Some(environment);
-                    delivered = true;
+                signal(*lock(main), &signals);
+                if first {
+                    delivered.deliver(environment);
+                    first = false;
                 }
             }
             Err(failure) => {
-                let message = format!("secrets: {}", reason::of(&failure));
-                diagnostic::warning!("{message}");
-                lock(progress).error = Some(message);
-                thread::sleep(RETRY);
+                delivered.failed("secrets", &failure);
+                thread::sleep(RETRY_DELAY);
             }
         }
 
-        if delivered && !follows {
+        if !first && !follows {
             return;
         }
     }
@@ -138,7 +129,9 @@ fn deliver(
 // reply, and the signals the main process gets after the files change.
 struct Changes<'a> {
     files: Vec<(&'a str, &'a [u8])>,
+
     environment: BTreeMap<String, String>,
+
     signals: Vec<Signal>,
 }
 
@@ -212,7 +205,7 @@ fn signal(main: Option<Pid>, signals: &[Signal]) {
     };
     for signal in signals {
         if let Ok(signal) = to_signal(signal.number()) {
-            let _ = killpg(main, signal);
+            let _ = kill_process_group(main, signal);
         }
     }
 }

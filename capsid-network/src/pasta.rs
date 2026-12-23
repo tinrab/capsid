@@ -8,7 +8,7 @@ use crate::{
     command::{self, Namespace, Route},
     lease::LeaseRecord,
     preflight::PASTA,
-    uplink::GUEST_LINK,
+    uplink::UPLINK_LINK,
 };
 
 // Runs in the uplink helper, which the supervisor started in the node's
@@ -20,13 +20,8 @@ pub fn run_uplink(root: &StateRoot, attempt: AttemptId) -> Result<Infallible> {
         return Err(Error::internal("network uplink received no start token"));
     }
 
-    let lease = LeaseRecord::read(&root.attempt(attempt))?
-        .ok_or_else(|| Error::not_found("network lease is missing"))?;
-    if lease.attempt != attempt || !capsid_host::bind_to_owner(&lease.supervisor)? {
-        return Err(Error::conflict("network uplink lost its supervisor"));
-    }
-
-    let namespaces = format!("/proc/{}/ns", lease.supervisor.pid);
+    let lease = LeaseRecord::of_helper(root, attempt)?;
+    let namespaces = format!("/proc/{}/ns", lease.supervisor.process.pid);
     let error = Command::new(PASTA).args(arguments(&namespaces)).exec();
     Err(error.into())
 }
@@ -39,7 +34,7 @@ fn arguments(namespaces: &str) -> Vec<String> {
         "--config-net",
         "--no-map-gw",
         "--ns-ifname",
-        GUEST_LINK,
+        UPLINK_LINK,
         "--tcp-ports",
         "none",
         "--udp-ports",
@@ -67,7 +62,7 @@ pub(crate) fn ready() -> Result<bool> {
         command::ip_json(Namespace::Current, &["-4", "route", "show", "default"])?;
     Ok(routes
         .iter()
-        .any(|route| route.dev.as_deref() == Some(GUEST_LINK)))
+        .any(|route| route.dev.as_deref() == Some(UPLINK_LINK)))
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@ use crate::{GuestCall, GuestReply};
 #[serde(deny_unknown_fields)]
 pub struct GuestCallRequest {
     pub session: WorkerSession,
+
     pub call: GuestCall,
 }
 

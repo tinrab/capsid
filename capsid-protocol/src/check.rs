@@ -54,6 +54,7 @@ impl fmt::Display for CheckResult {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "CheckStatus"))]
 #[serde(deny_unknown_fields)]
 pub struct Status {
     pub ready: bool,

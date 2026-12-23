@@ -9,8 +9,7 @@ mod snapshot;
 
 use std::{
     collections::BTreeMap,
-    env, fs,
-    io::Write as _,
+    env,
     path::{Component, Path, PathBuf},
     process::ExitCode,
 };
@@ -18,7 +17,7 @@ use std::{
 use capsid_client::Client;
 use capsid_error::{Error, Result};
 use capsid_model::{
-    Launch, Resources, Runtime, Selector,
+    Launch, Name, Resources, Runtime, Selector,
     access::{Principal, Whoami},
     cluster::Labels,
     dev::{FILE, File, LOCK, Lock, MAX_FILE_BYTES, MAX_LOCK_BYTES},
@@ -26,13 +25,25 @@ use capsid_model::{
     job::Settings,
     workload::{self, Kind, Template},
 };
-use capsid_protocol::read_bounded;
+use capsid_protocol::ContentDigest;
 use clap::Subcommand;
 
-use crate::output::Output;
+use crate::{
+    definition::read_text,
+    dev::instance::{commands, prebuild},
+    home,
+    output::Output,
+};
 
 // The tags every sandbox, job, and service of `capsid dev` carries.
 pub(crate) const TAG_ENVIRONMENT: &str = "dev.environment";
+
+const INSTANCE_PREFIX: &str = "dev-";
+
+// The longest DNS label, which a project's name is.
+const MAX_INSTANCE_NAME: usize = 63;
+
+const DIGEST_DIGITS: usize = 8;
 
 const TAG_INSTANCE: &str = "dev.instance";
 
@@ -60,39 +71,39 @@ pub(crate) enum Command {
     Up(instance::UpArgs),
 
     #[command(about = "Copy a running instance into projects below it, each starting where it is")]
-    Fork(instance::ForkArgs),
+    Fork(prebuild::ForkArgs),
 
     #[command(
         about = "Save a box after its first start and the [dev] prebuild commands, for new boxes below to start from"
     )]
-    Prebuild(instance::PrebuildArgs),
+    Prebuild(prebuild::PrebuildArgs),
 
     #[command(about = "Stop an instance's box and services; --purge removes its project")]
     Down(instance::DownArgs),
 
-    #[command(about = "The instances below the current project")]
+    #[command(about = "List the instances below the current project")]
     Ls,
 
     #[command(about = "Push the working tree to an instance's box, then run a command there")]
-    Exec(instance::ExecArgs),
+    Exec(commands::ExecArgs),
 
-    #[command(about = "A shell in an instance's box, after a push")]
+    #[command(about = "Open a shell in an instance's box, after a push")]
     Shell(instance::InstanceArgs),
 
     #[command(about = "Push the working tree to an instance's box; --watch keeps pushing")]
-    Sync(instance::SyncArgs),
+    Sync(commands::SyncArgs),
 
     #[command(about = "Copy a path from an instance's box into the working tree")]
-    Pull(instance::PullArgs),
+    Pull(commands::PullArgs),
 
-    #[command(about = "The box's changes to tracked files, as a patch")]
+    #[command(about = "Show the box's changes to tracked files, as a patch")]
     Diff(instance::InstanceArgs),
 
     #[command(about = "Forward ports of an instance's box to this machine's loopback")]
-    Forward(instance::ForwardArgs),
+    Forward(commands::ForwardArgs),
 
     #[command(about = "Open a port of an instance's box in the browser")]
-    Open(instance::OpenArgs),
+    Open(commands::OpenArgs),
 }
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
@@ -107,22 +118,22 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let instance = instance::enter(client, &found, selected.instance).await?;
             let runtime = found.runtime(false);
             let image = build::build(&instance, &found, &lock, runtime, output).await?;
-            output.show(&image, |out| writeln!(out, "{image}"))?;
+            output.line(&image, &image)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Run(args) => run::run(client, &found, args, output).await,
         Command::Up(args) => instance::up(client, &found, args, output).await,
-        Command::Fork(args) => instance::fork(client, &found, args, output).await,
-        Command::Prebuild(args) => instance::prebuild(client, &found, args, output).await,
-        Command::Down(args) => instance::down(client, &found, args, output).await,
+        Command::Fork(args) => prebuild::fork(client, &found, args, output).await,
+        Command::Prebuild(args) => prebuild::prebuild(client, &found, args, output).await,
+        Command::Down(args) => instance::down(client, args, output).await,
         Command::Ls => instance::list(client, output).await,
-        Command::Exec(args) => instance::exec(client, &found, args, output).await,
-        Command::Shell(selected) => instance::shell(client, &found, selected, output).await,
-        Command::Sync(args) => instance::sync(client, &found, args, output).await,
-        Command::Pull(args) => instance::pull(client, &found, args, output).await,
-        Command::Diff(selected) => instance::diff(client, &found, selected).await,
-        Command::Forward(args) => instance::forward(client, &found, args).await,
-        Command::Open(args) => instance::open(client, &found, args, output).await,
+        Command::Exec(args) => commands::exec(client, &found, args, output).await,
+        Command::Shell(selected) => commands::login(client, &found, selected, output).await,
+        Command::Sync(args) => commands::sync(client, &found, args, output).await,
+        Command::Pull(args) => commands::pull(client, &found, args, output).await,
+        Command::Diff(selected) => commands::diff(client, &found, selected).await,
+        Command::Forward(args) => commands::forward(client, &found, args, output).await,
+        Command::Open(args) => commands::open(client, &found, args, output).await,
     }
 }
 
@@ -256,25 +267,32 @@ impl Found {
     }
 }
 
-fn read_text(path: &Path, most: u64) -> Result<String> {
-    let bytes = read_bounded(fs::File::open(path)?, most)?;
-    String::from_utf8(bytes).map_err(|error| {
-        Error::invalid(format!("{} is not UTF-8", path.display())).with_source(error)
-    })
+// The instance of who runs `capsid dev`: the signed-in person, or `$USER`.
+pub(crate) fn instance_name(whoami: &Whoami) -> String {
+    match &whoami.principal {
+        Principal::Person { name, .. } => name_for(name),
+        _ => name_for(&env::var("USER").unwrap_or_else(|_| "dev".to_owned())),
+    }
 }
 
-// Who runs `capsid dev`: the signed-in person, or `$USER`.
-pub(crate) fn person(whoami: &Whoami) -> String {
-    let name = match &whoami.principal {
-        Principal::Person { name, .. } => name.clone(),
-        _ => env::var("USER").unwrap_or_else(|_| "dev".to_owned()),
-    };
-    let label: String = name
+// `dev-` and as much of `person` as a project name can hold, or a digest of a
+// name that has no ASCII letter or digit.
+fn name_for(person: &str) -> String {
+    let label: String = person
         .to_lowercase()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    label.trim_matches('-').to_owned()
+    let mut name = format!("{INSTANCE_PREFIX}{}", label.trim_matches('-'));
+    // Every character is ASCII by now.
+    name.truncate(MAX_INSTANCE_NAME);
+    let name = name.trim_end_matches('-');
+    if name.len() > INSTANCE_PREFIX.len() {
+        return name.to_owned();
+    }
+
+    let digest = ContentDigest::of(person.as_bytes());
+    format!("{INSTANCE_PREFIX}{}", &digest.hex()[..DIGEST_DIGITS])
 }
 
 pub(crate) fn tags(found: &Found, instance: Option<&str>) -> Result<Labels> {
@@ -287,7 +305,7 @@ pub(crate) fn tags(found: &Found, instance: Option<&str>) -> Result<Labels> {
 
 // One replica of `launch` as a workload of `kind`.
 pub(crate) fn workload_spec(
-    name: &str,
+    name: Name,
     kind: Kind,
     job: Option<Settings>,
     launch: Launch,
@@ -298,7 +316,7 @@ pub(crate) fn workload_spec(
         disruption: Default::default(),
         replicas: 1,
         template: Template {
-            name: name.to_owned(),
+            name,
             kind,
             tcp: Default::default(),
             job,
@@ -333,10 +351,7 @@ pub(crate) fn tree_path(path: &str, what: &str) -> Result<()> {
 
 // Where the CLI keeps what it can make again, or none when the user has no home.
 pub(crate) fn cache_directory() -> Option<PathBuf> {
-    let cache = env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
-    Some(cache.join("capsid"))
+    Some(home::directory("XDG_CACHE_HOME", ".cache")?.join("capsid"))
 }
 
 // `value` in single quotes for the shell.
@@ -355,6 +370,20 @@ mod tests {
         for path in ["", "/tmp", "../up", "a/../b", "./renders"] {
             assert!(tree_path(path, "--out").is_err(), "{path}");
         }
+    }
+
+    #[test]
+    fn test_an_instance_is_named_after_any_person() {
+        assert_eq!(name_for("Ana Test"), "dev-ana-test");
+        assert_eq!(name_for("ana@example.com"), "dev-ana-example-com");
+        let digest = name_for("李雷");
+        assert_eq!(digest.len(), INSTANCE_PREFIX.len() + DIGEST_DIGITS);
+        assert_ne!(digest, name_for("韩梅梅"));
+        let long = name_for(&"ab.".repeat(40));
+        assert!(
+            long.len() <= MAX_INSTANCE_NAME && !long.ends_with('-'),
+            "{long}"
+        );
     }
 
     #[test]

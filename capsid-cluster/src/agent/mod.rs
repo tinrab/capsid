@@ -1,32 +1,34 @@
+mod host;
+mod peer_ingress;
+
 use std::{
     fs,
     num::NonZeroU64,
-    process,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use capsid_attempt::lease::Leases;
 use capsid_cluster_protocol::sessions::{Ack, Connect, Connected, Disconnect, Heartbeat};
-use capsid_core::{Category, ErrorReport, diagnostic};
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_durable_storage::Shards;
 use capsid_edge::{Edge, Listen};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{Streams, gateway as guest};
-use capsid_host::{ServiceTask, StateRoot, userfault};
+use capsid_host::{ProcessOnBoot, ServiceTask, StateRoot, userfault};
 use capsid_identity::{
     Connectivity, ControlTransport, Identity, Membership, PeerDigest, private_read,
 };
 use capsid_ledger_storage::Ledgers;
 use capsid_membership::{
-    self as membership, MemberLink, Renewer, load_membership,
+    self as membership, MemberLink, Renewer, fatal, load_membership,
     p2p::{Network, PeerTraffic},
     renew_locked,
 };
 use capsid_model::{
-    AgentTag, ClusterId, NodeId, ProcessIdentity, RuntimeMode,
+    AgentTag, ClusterId, NodeId, RuntimeMode,
     cluster::{Endpoint, Labels, Role, WorkerSession},
-    time::{BootId, UnixMillis},
+    time::UnixMillis,
     versions,
 };
 use capsid_network::protection;
@@ -36,7 +38,7 @@ use capsid_recovery as recovery;
 use capsid_runtime::Drivers;
 use capsid_worker::{Host, HostBudget, Worker, WorkerConfig};
 use capsid_worker_journal::WorkerJournal;
-use capsid_workspace_host::gateway as workspace;
+use capsid_workspace_host::{GatewayService, gateway as workspace};
 pub use host::HostWorker;
 use peer_ingress::PeerIngress;
 use serde::{Deserialize, Serialize};
@@ -46,7 +48,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     attachments::worker::{Attachments, Handles},
     blobs::{BlobHolders, Keeper},
-    delivery::{Delivery, Routed, TransferOptions},
+    delivery::{self, Delivery, TransferOptions},
     durables::ShardOwners,
     edge::{Replicas, Shares, addresses::Announcer},
     enrolled::Enrolled,
@@ -65,7 +67,7 @@ const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum State {
     Starting,
 
@@ -86,7 +88,20 @@ pub enum State {
     Stopped,
 }
 
+impl State {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Connected { .. } => "connected",
+            Self::Disconnected { .. } => "disconnected",
+            Self::Unavailable { .. } => "unavailable",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Record {
     pub cluster: ClusterId,
 
@@ -94,9 +109,7 @@ pub struct Record {
 
     pub agent: AgentTag,
 
-    pub host_boot_id: BootId,
-
-    pub process: ProcessIdentity,
+    pub process: ProcessOnBoot,
 
     pub state: State,
 
@@ -110,7 +123,7 @@ pub struct Record {
     pub execution_error: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub struct AgentStatus {
     pub record: Record,
 
@@ -121,8 +134,7 @@ pub struct AgentStatus {
 
 pub fn status(root: &StateRoot) -> Result<AgentStatus> {
     let record: Record = private_read(&root.agent_status())?;
-    let process_live = record.host_boot_id == capsid_host::boot_id()?
-        && capsid_host::process_is_live(&record.process)?;
+    let process_live = record.process.is_live(&capsid_host::boot_id()?)?;
     let connectivity = Connectivity::load(root)?;
     Ok(AgentStatus {
         record,
@@ -134,6 +146,7 @@ pub fn status(root: &StateRoot) -> Result<AgentStatus> {
 // The worker's controller session: its renewed membership and its heartbeats.
 struct ClientState {
     renewer: Renewer,
+
     heartbeats: Heartbeats,
 }
 
@@ -148,9 +161,7 @@ impl ClientState {
     async fn tick(&mut self, report: Report) -> Result<Ack> {
         let membership = self.renewer.renew().await?;
         let ack = self.heartbeats.tick(membership, report).await?;
-        if !ack.controllers.is_empty()
-            && let Err(error) = self.renewer.save_controllers(&ack.controllers)
-        {
+        if let Err(error) = self.renewer.save_controllers(&ack.controllers) {
             diagnostic::error!("worker controller list: {}", error.report());
         }
         Ok(ack)
@@ -163,11 +174,17 @@ impl ClientState {
 
 struct Heartbeats {
     link: MemberLink,
+
     journal: WorkerJournal,
+
     tag: AgentTag,
+
     last_epoch: u64,
+
     session: Option<WorkerSession>,
+
     sequence: u64,
+
     pending: Option<Heartbeat>,
 }
 
@@ -236,7 +253,7 @@ impl Heartbeats {
         let request = Connect {
             protocol: versions::CLUSTER_PROTOCOL,
             agent: self.tag,
-            boot_id: report.boot_id.clone(),
+            boot_id: report.boot_id,
             last_controller_epoch: self.last_epoch,
         };
         let connected: Connected = self.link.call_as(membership, &request).await?;
@@ -286,16 +303,6 @@ impl Heartbeats {
             sequence,
         };
         let _ = time::timeout(DISCONNECT_TIMEOUT, self.link.call_as(membership, &request)).await;
-    }
-}
-
-fn label(state: &State) -> &'static str {
-    match state {
-        State::Starting => "starting",
-        State::Connected { .. } => "connected",
-        State::Disconnected { .. } => "disconnected",
-        State::Unavailable { .. } => "unavailable",
-        State::Stopped => "stopped",
     }
 }
 
@@ -374,10 +381,6 @@ impl Reach {
     }
 }
 
-fn diagnostic(error: &Error) -> String {
-    reason::of(&error)
-}
-
 pub async fn serve(mut host: Host, settings: Settings, connectivity: Connectivity) -> Result<()> {
     host.network.validate()?;
     let _lock = membership::lock_node(&host.root)?;
@@ -418,7 +421,7 @@ pub async fn serve(mut host: Host, settings: Settings, connectivity: Connectivit
         Ok(services) => services,
         Err(error) => {
             agent.record.state = State::Unavailable {
-                reason: diagnostic(&error),
+                reason: reason::of(&error),
             };
             agent.save()?;
             return Err(error);
@@ -442,9 +445,13 @@ async fn run_until_shutdown(agent: &mut Agent, services: &Services) -> Result<()
 
 struct Agent {
     root: StateRoot,
+
     reach: Reach,
+
     settings: Settings,
+
     client: ClientState,
+
     record: Record,
 }
 
@@ -454,10 +461,9 @@ impl Agent {
         let membership = client.renewer.membership();
         let record = Record {
             cluster: membership.cluster.id,
-            node: membership.certificate.member.node,
+            node: membership.node(),
             agent: client.heartbeats.tag,
-            host_boot_id: capsid_host::boot_id()?,
-            process: capsid_host::process_identity(process::id())?,
+            process: ProcessOnBoot::current()?,
             state: State::Starting,
             certificate_sha256: membership.certificate.member.certificate_sha256.clone(),
             certificate_expires_at: membership.certificate.member.expires_at,
@@ -483,7 +489,7 @@ impl Agent {
     }
 
     async fn run(&mut self, services: &Services, stop: &CancellationToken) -> Result<()> {
-        let mut previous = label(&self.record.state);
+        let mut previous = self.record.state.kind();
         loop {
             let report = self.report(services)?;
             // The controller heard from the worker no earlier than this, so
@@ -502,8 +508,8 @@ impl Agent {
 
             services.update(result.as_ref().ok());
             self.observe(result)?;
-            if label(&self.record.state) != previous {
-                previous = label(&self.record.state);
+            if self.record.state.kind() != previous {
+                previous = self.record.state.kind();
                 let node = self.record.node;
                 match self.record.state {
                     State::Disconnected { .. } | State::Unavailable { .. } => {
@@ -559,20 +565,15 @@ impl Agent {
                 controller_epoch: ack.session.controller_epoch,
                 sequence: ack.sequence,
             },
-            Err(error)
-                if matches!(
-                    error.category(),
-                    Category::PermissionDenied | Category::InvalidInput
-                ) =>
-            {
+            Err(error) if fatal(&error) => {
                 self.record.state = State::Unavailable {
-                    reason: diagnostic(&error),
+                    reason: reason::of(&error),
                 };
                 self.save()?;
                 return Err(error);
             }
             Err(error) => State::Disconnected {
-                reason: diagnostic(&error),
+                reason: reason::of(&error),
             },
         };
         let certificate = &self.client.renewer.membership().certificate.member;
@@ -585,22 +586,38 @@ impl Agent {
 // The worker's long-running services, each following the current controller session.
 struct Services {
     edge: Option<Edge>,
+
     announcer: Option<Announcer>,
+
     logs: ServiceTask<Error>,
+
     blobs: ServiceTask<Error>,
+
     // For the edge and the log export, which ask the leader on their own.
     session: watch::Sender<Option<WorkerSession>>,
+
     link: MemberLink,
+
     worker: Enrolled,
+
     egress: capsid_egress_authority::Authority,
-    workspace_gateway: workspace::Service,
-    guest_gateway: guest::Service,
+
+    workspace_gateway: GatewayService,
+
+    guest_gateway: GatewayService,
+
     shards: Shards,
+
     claims: ServiceTask<Error>,
+
     delivery: Delivery,
+
     attachments: Attachments,
+
     private: Option<private_services::Gateway>,
+
     ingress: Option<ServiceTask<Error>>,
+
     peer: Option<PeerIngress>,
 }
 
@@ -615,8 +632,11 @@ impl Services {
     ) -> Result<Self> {
         let (root, mode) = (host.root.clone(), host.mode);
         let egress = capsid_egress_authority::Authority::start(root.clone(), link.clone())?;
-        let workspace_gateway =
-            workspace::Service::start(root.clone(), mode, workspaces::connector(root.clone()));
+        let workspace_gateway = workspace::start(
+            root.clone(),
+            mode,
+            workspaces::connector(root.clone(), link.clone()),
+        );
         let streams = Streams::default();
         let shards = Shards::new(root.clone(), Arc::new(ReplicaPeers::new(root.clone())));
         let session = watch::Sender::new(None);
@@ -627,20 +647,16 @@ impl Services {
         );
         // A worker that has routes is enrolled; one beside a controller
         // enrolls after its services start.
-        let asleep = if let Some(table) = private_services::RouteTable::load(&root)? {
-            let node = load_membership(&root, Role::Worker)?
-                .certificate
-                .member
-                .node;
+        let table = private_services::RouteTable::load(&root)?;
+        if let Some(table) = &table {
+            let node = load_membership(&root, Role::Worker)?.node();
             shards.route(node, &table.routes)?;
             ledgers.route(node, &table.routes)?;
-            table.routes.sleepers
-        } else {
-            Vec::new()
-        };
+        }
 
         let calls = CallCounter::default();
-        let guest_gateway = guest::Service::start(
+        let holders = BlobHolders::new(root.clone());
+        let guest_gateway = guest::start(
             root.clone(),
             mode,
             link.clone(),
@@ -653,7 +669,7 @@ impl Services {
                     calls.clone(),
                 )),
                 ledgers: Arc::new(LedgerClient::new(root.clone(), ledgers.clone())),
-                holders: Arc::new(BlobHolders::new(root.clone())),
+                holders: Arc::new(holders.clone()),
             },
         );
         let keys = LeaderKeys::new(link.clone(), session.subscribe(), Handle::current());
@@ -671,16 +687,19 @@ impl Services {
         // page server can serve the memory as it arrives.
         let restores_lazily = userfault::available(worker.mode == RuntimeMode::Jailed);
         let sleepers = worker.sleepers().clone();
-        sleepers.replace(asleep);
+        if let Some(table) = table {
+            sleepers.replace(table.routes.sleepers);
+        }
+
         let worker = Enrolled::start(worker)?;
         let shares = Shares::open(root.clone())?;
         let delivery = Delivery::start(
-            &root,
-            &link,
-            worker.signals(),
-            &calls,
-            &shares,
-            &Routed {
+            delivery::Handles {
+                root: root.clone(),
+                link: link.clone(),
+                signals: worker.signals().clone(),
+                calls: calls.clone(),
+                shares: shares.clone(),
                 shards: shards.clone(),
                 ledgers: ledgers.clone(),
                 sleepers,
@@ -700,19 +719,16 @@ impl Services {
                 ledgers: ledgers.clone(),
             },
         );
-        let private = if reach.ingress() {
-            Some(private_services::Gateway::start(
-                root.clone(),
-                calls.clone(),
-            )?)
-        } else {
-            None
-        };
+        let private = reach
+            .ingress()
+            .then(|| private_services::Gateway::start(root.clone(), calls.clone()))
+            .transpose()?;
         let local = ingress_server::Serving {
             calls: calls.clone(),
             shares: shares.clone(),
             shards: shards.clone(),
             ledgers: ledgers.clone(),
+            holders: holders.clone(),
         };
         let serving = private.is_some().then(|| local.clone());
         let direct = || attachments.direct(worker.management());
@@ -731,19 +747,19 @@ impl Services {
             })
             .transpose()?;
         let logs = log_export::start(root.clone(), link.clone(), session.subscribe());
-        let blobs = Keeper::new(root.clone(), link.clone(), session.subscribe()).start();
-        let (edge, announcer) = match edge {
+        let blobs = Keeper::new(holders, link.clone(), session.subscribe()).start();
+        let mut announcer = None;
+        let edge = match edge {
             Some(listen) => {
                 let replicas =
                     Replicas::new(shares.clone(), calls, link.clone(), session.subscribe());
                 let edge = Edge::start(listen, Arc::new(replicas)).await?;
-                let announcer = listen
-                    .shared
-                    .then(|| Announcer::start(root.clone(), &shares, edge.shared()))
-                    .transpose()?;
-                (Some(edge), announcer)
+                if listen.shared {
+                    announcer = Some(Announcer::start(root.clone(), &shares, edge.shared())?);
+                }
+                Some(edge)
             }
-            None => (None, None),
+            None => None,
         };
         Ok(Self {
             edge,
@@ -787,6 +803,10 @@ impl Services {
             peer.check()?;
         }
 
+        self.delivery.check()?;
+        self.attachments.check()?;
+        self.workspace_gateway.check()?;
+        self.guest_gateway.check()?;
         self.logs.check()?;
         self.blobs.check()?;
         self.claims.check()?;
@@ -809,15 +829,9 @@ impl Services {
 
     async fn shutdown(self) -> Result<()> {
         // Before the edge closes its listener, so that clients go elsewhere.
-        let announcer = match self.announcer {
-            Some(announcer) => announcer.shutdown().await,
-            None => Ok(()),
-        };
+        let announcer = stop(self.announcer, Announcer::shutdown).await;
         // Before the rest, so that its requests still find what they need.
-        let edge = match self.edge {
-            Some(edge) => edge.shutdown().await,
-            None => Ok(()),
-        };
+        let edge = stop(self.edge, Edge::shutdown).await;
         let logs = self.logs.shutdown().await;
         let blobs = self.blobs.shutdown().await;
         let claims = self.claims.shutdown().await;
@@ -825,18 +839,9 @@ impl Services {
         self.workspace_gateway.shutdown().await;
         self.guest_gateway.shutdown().await;
         let attachments = self.attachments.shutdown().await;
-        let ingress = match self.ingress {
-            Some(ingress) => ingress.shutdown().await,
-            None => Ok(()),
-        };
-        let private = match self.private {
-            Some(private) => private.shutdown().await,
-            None => Ok(()),
-        };
-        let peer = match self.peer {
-            Some(peer) => peer.shutdown().await,
-            None => Ok(()),
-        };
+        let ingress = stop(self.ingress, ServiceTask::shutdown).await;
+        let private = stop(self.private, private_services::Gateway::shutdown).await;
+        let peer = stop(self.peer, PeerIngress::shutdown).await;
         edge.and(announcer)
             .and(delivery)
             .and(attachments)
@@ -850,8 +855,15 @@ impl Services {
     }
 }
 
-mod host;
-mod peer_ingress;
+async fn stop<T, F: Future<Output = Result<()>>>(
+    service: Option<T>,
+    shutdown: impl FnOnce(T) -> F,
+) -> Result<()> {
+    match service {
+        Some(service) => shutdown(service).await,
+        None => Ok(()),
+    }
+}
 
 #[cfg(test)]
 mod tests;

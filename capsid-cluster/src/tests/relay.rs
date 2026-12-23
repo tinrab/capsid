@@ -12,24 +12,31 @@ use capsid_error::Error;
 use capsid_host::{StateRoot, testing::free_address};
 use capsid_identity::{ControlTransport, Credentials, Identity, PeerDigest, SigningRequest};
 use capsid_model::{
-    AgentId, AgentTag, NodeId, RequestId,
+    NodeId, RequestId,
     cluster::{Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,
 };
-use capsid_placement::node::{Capability, Capacity, Ingress, NodeAddress};
+use capsid_placement::node::{Capability, Ingress, NodeAddress};
 use capsid_store::testing::reporting;
 
-use crate::testing::Cluster;
+use crate::testing::{Cluster, tag};
 
 struct Fixture {
     cluster: Cluster,
+
     proxy: NodeId,
+
     proxy_peer: PeerDigest,
+
     worker: NodeId,
+
     worker_peer: PeerDigest,
+
     epoch: NonZeroU64,
+
     session: WorkerSession,
+
     report: Heartbeat,
 }
 
@@ -44,22 +51,11 @@ impl Fixture {
             Capability::DirectAttachments,
             Capability::Execution,
         ]);
-        report.boot_id = BootId::from(RequestId::new().to_string());
+        report.boot_id = BootId::new();
         report.ingress = Some(Ingress::Direct {
             version: versions::CLUSTER_PROTOCOL,
             endpoint: "127.0.0.1:45556".parse()?,
         });
-        report.capacity = Capacity {
-            logical_cpus: 2,
-            vcpus: 2,
-            memory_total_mib: 1024,
-            memory_available_mib: 512,
-            storage_total_bytes: 4096,
-            storage_available_bytes: 2048,
-            checkpoint_total_bytes: 1 << 40,
-            checkpoint_free_bytes: 1 << 40,
-            gpus: Vec::new(),
-        };
         let worker = cluster.connected_worker(report)?;
         Ok(Self {
             cluster,
@@ -96,13 +92,6 @@ impl Fixture {
         let mut registry = self.cluster.registry()?;
         Ok(registry.poll_relay(&self.proxy_peer, self.epoch, poll.clone(), Moment::now()?)?)
     }
-}
-
-fn tag(generation: u64) -> Result<AgentTag> {
-    Ok(AgentTag {
-        id: AgentId::new(),
-        generation: NonZeroU64::new(generation).ok_or_else(|| Error::internal("zero"))?,
-    })
 }
 
 #[test]
@@ -211,8 +200,7 @@ fn test_relay_selection_never_falls_back_after_configuration_and_requires_live_c
         &f.worker_peer,
         &f.report,
         f.epoch,
-        UnixMillis::now(),
-        capsid_host::boot_time()?.ms,
+        Moment::now()?,
         Vec::new(),
     )?;
     assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
@@ -312,8 +300,7 @@ fn test_clients_require_acknowledgement_of_the_current_controller_and_exact_work
         &f.worker_peer,
         &f.report,
         f.epoch,
-        UnixMillis::now(),
-        capsid_host::boot_time()?.ms,
+        Moment::now()?,
         Vec::new(),
     )?;
     assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
@@ -337,7 +324,7 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
         .await?;
     let identity: Identity = capsid_identity::private_read(&state.cluster().identity())?;
     let mut registry = Registry::open(service.authority(), identity.clone())?;
-    let token = registry.token(Role::Proxy, 900, UnixMillis::now())?;
+    let token = registry.token(Role::Proxy, 900_000, UnixMillis::now())?;
     let node = NodeId::new();
     let key = SigningRequest::generate()?;
     let cert = registry.enroll(
@@ -373,6 +360,7 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
     assert_eq!(snapshot.node, node);
     assert!(snapshot.workers.is_empty());
     assert!(snapshot.epoch.get() > 0);
+    assert_eq!(snapshot.controllers, info.controllers);
     service.shutdown().await;
     Ok(())
 }

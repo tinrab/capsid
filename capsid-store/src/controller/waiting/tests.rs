@@ -2,7 +2,7 @@ use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_model::{
     InstanceSpec, NamedCreation, RunSpec, Valid, api::Creation, placement::Priority,
-    run::RunSource, workload::Spec,
+    run::RunSource, time::UnixMillis, workload::Spec,
 };
 use capsid_placement::Candidate;
 
@@ -14,6 +14,7 @@ use crate::{
 
 struct Cluster {
     store: ControllerStore,
+
     workers: [Candidate; 1],
 }
 
@@ -21,7 +22,9 @@ struct Cluster {
 #[derive(Clone)]
 struct Work {
     request: RequestId,
+
     run: NamedCreation,
+
     spec: InstanceSpec,
 }
 
@@ -65,8 +68,12 @@ impl Cluster {
             manifest: work.run.manifest.clone(),
             spec: Box::new(work.spec.clone()),
         };
-        self.store
-            .begin_run(work.request, work.run.run.clone(), source)?;
+        self.store.begin_run(
+            work.request,
+            work.run.run.clone(),
+            source,
+            UnixMillis::now(),
+        )?;
         Ok(work)
     }
 
@@ -84,7 +91,7 @@ impl Cluster {
 
     // Whether the work started.
     fn attempt(&mut self, work: &Work) -> Result<Option<Creation>> {
-        let new = NewInstance::new(work.request, work.spec.clone())
+        let new = NewInstance::new(work.request, work.spec.clone(), UnixMillis::now())
             .run(work.run.clone())
             .scheduled(&self.workers);
         match self.store.create_instance(new) {
@@ -161,6 +168,7 @@ fn test_priority_then_the_smaller_project_then_age_decide() -> Result {
             manifest: urgent.run.manifest.clone(),
             spec: Box::new(urgent.spec.clone()),
         },
+        UnixMillis::now(),
     )?;
     for work in [&first, &second, &smaller, &urgent] {
         assert!(!cluster.starts(work)?);

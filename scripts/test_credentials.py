@@ -8,12 +8,10 @@ A restart replaces the user, a revocation the database refuses shows on the
 instance until it succeeds, and removing the sandbox drops its last user.
 """
 
-import subprocess
-
 from acceptance_arguments import POSTGRES_LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_suite import suite
-from cli_session import CliSession
+from cli_session import CliSession, seal_key
 
 DIRECTORY = "/run/capsid/credentials/db"
 
@@ -33,40 +31,25 @@ SETUP = (
 
 
 def main():
-    parser = suite_parser(
+    args = suite_parser(
         __doc__,
         "capsid",
         "assets",
         postgres_layout=POSTGRES_LAYOUT,
-    )
-    args = parser.parse_args()
-    with suite(args, "capsid-k-") as report:
-        base = report.root
-        root = base / "s"
-        root.mkdir(mode=0o700)
-        key = base / "seal.key"
+    ).parse_args()
+    with suite(args) as report:
         session = CliSession(
             args.capsid,
-            root,
+            report.state(),
             report.directory,
             args.assets,
-            daemon_args=["--seal-file", key],
+            daemon_args=(
+                "--seal-file",
+                seal_key(args.capsid, report.root / "seal.key"),
+            ),
         )
         report.defer(session.stop_daemon)
-
-        # Leave no VM behind when a check failed midway.
-        @report.defer
-        def remove_sandboxes():
-            if not report.passed and session.daemon and session.daemon.poll() is None:
-                for name in ("app", "db"):
-                    remove(name, expected=None)
-
-        subprocess.run(
-            [session.capsid, "keyring", "keygen", "--output", key],
-            capture_output=True,
-            check=True,
-            timeout=10,
-        )
+        report.defer(session.remove_everything)
         port = unused_port()
         admin = f"postgres://postgres:{ADMIN_PASSWORD}@127.0.0.1:{port}/postgres"
 
@@ -89,12 +72,12 @@ def main():
             ).strip()
 
         def running(name):
-            observed = session.json("inspect", name)["observed"]
+            observed = session.inspect(name)["observed"]
             return observed["kind"] == "running"
 
-        def remove(name, expected=0):
-            session.execute("stop", name, expected=expected, timeout=120)
-            session.execute("rm", name, expected=expected, timeout=120)
+        def remove(name):
+            session.command("stop", name)
+            session.command("rm", name)
 
         def put_admin(value, expect=None):
             options = ["--expect", expect] if expect else []
@@ -105,9 +88,7 @@ def main():
             return f"{reference['id']}:{reference['revision']}"
 
         session.start()
-        session.command(
-            "image", "import", args.postgres_layout, "--name", "postgres", timeout=300
-        )
+        session.import_image(args.postgres_layout, "postgres")
         session.command(
             "run", "-d", "--name", "db", "--memory-mib", 256, "--writable-mib", 128,
             "--egress", "none", "-p", f"{port}:5432",
@@ -115,7 +96,6 @@ def main():
             # TCP logins need their password, loopback included.
             "-e", "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256",
             "--entrypoint", "/bin/sh", "postgres", "--", "-c", START_POSTGRES,
-            timeout=300,
         )  # fmt: skip
         # The image's first start runs a server on a socket only; TCP answers
         # once the real one is up.
@@ -141,7 +121,6 @@ def main():
             "run", "-d", "--name", "app", "--memory-mib", 128, "--writable-mib", 32,
             "--egress", "none", "--credential", "db=orders",
             "--entrypoint", "/bin/sh", "postgres", "--", "-c", "sleep infinity",
-            timeout=300,
         )  # fmt: skip
         session.wait(lambda: running("app"), 120)
         [first] = credentials("app")
@@ -162,11 +141,11 @@ def main():
         assert "password authentication failed" in wrong.stderr, wrong.stderr
         refused = sql("INSERT INTO orders VALUES (2)", url=url, expected=1)
         assert "permission denied" in refused.stderr, refused.stderr
-        report.check("an_attempt_logs_in_as_its_own_user_with_only_the_roles_grants")
+        report.check("an attempt logs in as its own user with only its role's grants")
 
-        session.command("stop", "app", timeout=120)
+        session.command("stop", "app")
         session.wait(lambda: username not in users(), 60)
-        session.command("start", "app", timeout=300)
+        session.command("start", "app")
         session.wait(lambda: running("app"), 120)
         replacement = read("app", "username")
         assert replacement != username
@@ -176,10 +155,10 @@ def main():
             for credential in credentials("app")
         }
         assert states == {username: "revoked", replacement: "issued"}, states
-        report.check("a_new_attempt_gets_a_new_user_and_the_old_one_is_dropped")
+        report.check("a new attempt gets a new user and the old one is dropped")
 
         reference = put_admin(admin.replace(ADMIN_PASSWORD, "wrong"), reference)
-        session.command("stop", "app", timeout=120)
+        session.command("stop", "app")
 
         def failing():
             [credential] = [
@@ -199,12 +178,12 @@ def main():
         put_admin(admin, reference)
         # The retry waits out its backoff, ten seconds after the first failure.
         session.wait(lambda: replacement not in users(), 90)
-        report.check("a_refused_revocation_shows_on_the_instance_and_is_retried")
+        report.check("a refused revocation shows on the instance and is retried")
 
-        session.command("start", "app", timeout=300)
+        session.command("start", "app")
         session.wait(lambda: running("app"), 120)
         last = read("app", "username")
-        session.refused("issuer", "rm", "orders", contains="still bound by")
+        session.refused("issuer", "rm", "orders", contains="still used by")
         remove("app")
         session.wait(lambda: last not in users(), 60)
         session.wait(
@@ -213,8 +192,10 @@ def main():
             ),
             60,
         )
-        assert session.json("issuer", "ls") == []
-        report.check("removing_the_sandbox_drops_its_user_and_frees_the_issuer")
+        report.check(
+            "removing the sandbox drops its user and frees the issuer",
+            session.json("issuer", "ls") == [],
+        )
 
         remove("db")
         report.succeed()

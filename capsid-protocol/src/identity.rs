@@ -2,7 +2,11 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    name::NameRule,
+    time::UnixMillis,
+};
 
 // Where the guest agent writes an attempt's credentials.
 pub const DIRECTORY: &str = "/run/capsid/identity";
@@ -27,7 +31,9 @@ const MAX_CERTIFICATE_NAMES: usize = 32;
 
 const MAX_AUDIENCE_BYTES: usize = 256;
 
-const MAX_NAME_BYTES: usize = 64;
+const TOKEN_FILE_NAME: NameRule = NameRule::dns_label("a token file name");
+
+const CERTIFICATE_FILE_NAME: NameRule = NameRule::dns_label("a certificate file name");
 
 // The guest API path that issues a token, under the guest API's prefix.
 pub const TOKEN_PATH: &str = "/identity";
@@ -43,6 +49,7 @@ pub fn issue_path(name: &str) -> String {
 // The credentials an attempt asks to have written for it, and renewed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "IdentityDelivery"))]
 #[serde(deny_unknown_fields)]
 pub struct Delivery {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -62,7 +69,9 @@ impl Delivery {
 
     pub fn validate(&self) -> Result<()> {
         if self.tokens.len() > MAX_TOKEN_FILES {
-            return Err(Error::invalid("an attempt takes at most 8 token files"));
+            return Err(Error::invalid(format!(
+                "an attempt takes at most {MAX_TOKEN_FILES} token files"
+            )));
         }
 
         for (index, file) in self.tokens.iter().enumerate() {
@@ -107,12 +116,12 @@ pub struct CertificateFile {
     pub names: Vec<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifetime_seconds: Option<u32>,
+    pub lifetime_ms: Option<u64>,
 }
 
 impl CertificateFile {
     pub fn validate(&self) -> Result<()> {
-        validate_file_name(&self.name, "a certificate file name")?;
+        CERTIFICATE_FILE_NAME.validate(&self.name)?;
         if self.names.is_empty() || self.names.len() > MAX_CERTIFICATE_NAMES {
             return Err(Error::invalid(format!(
                 "a certificate file names 1 to {MAX_CERTIFICATE_NAMES} DNS names"
@@ -133,7 +142,7 @@ impl FromStr for CertificateFile {
                 name: name.to_owned(),
                 ca: ca.to_owned(),
                 names: names.split(',').map(str::to_owned).collect(),
-                lifetime_seconds: None,
+                lifetime_ms: None,
             })
         });
         let file =
@@ -141,22 +150,6 @@ impl FromStr for CertificateFile {
         file.validate()?;
         Ok(file)
     }
-}
-
-fn validate_file_name(name: &str, what: &str) -> Result<()> {
-    let bytes = name.as_bytes();
-    if bytes.is_empty()
-        || bytes.len() > MAX_NAME_BYTES
-        || !bytes
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
-        || bytes[0] == b'-'
-    {
-        return Err(Error::invalid(format!(
-            "{what} is 1 to 64 lowercase letters, digits, and dashes"
-        )));
-    }
-    Ok(())
 }
 
 // A token for `audience`, written to `<name>.jwt`.
@@ -169,12 +162,12 @@ pub struct TokenFile {
     pub audience: String,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifetime_seconds: Option<u32>,
+    pub lifetime_ms: Option<u64>,
 }
 
 impl TokenFile {
     pub fn validate(&self) -> Result<()> {
-        validate_file_name(&self.name, "a token file name")?;
+        TOKEN_FILE_NAME.validate(&self.name)?;
         validate_audience(&self.audience)
     }
 }
@@ -189,7 +182,7 @@ impl FromStr for TokenFile {
         let file = Self {
             name: name.to_owned(),
             audience: audience.to_owned(),
-            lifetime_seconds: None,
+            lifetime_ms: None,
         };
         file.validate()?;
         Ok(file)
@@ -201,9 +194,9 @@ fn validate_audience(audience: &str) -> Result<()> {
         || audience.len() > MAX_AUDIENCE_BYTES
         || audience.chars().any(char::is_control)
     {
-        return Err(Error::invalid(
-            "an audience is 1 to 256 bytes without control characters",
-        ));
+        return Err(Error::invalid(format!(
+            "an audience is 1 to {MAX_AUDIENCE_BYTES} bytes without control characters"
+        )));
     }
     Ok(())
 }
@@ -215,7 +208,7 @@ pub struct TokenRequest {
     pub audience: String,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifetime_seconds: Option<u32>,
+    pub lifetime_ms: Option<u64>,
 }
 
 impl TokenRequest {
@@ -229,7 +222,7 @@ impl TokenRequest {
 #[serde(deny_unknown_fields)]
 pub struct CertificateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifetime_seconds: Option<u32>,
+    pub lifetime_ms: Option<u64>,
 }
 
 // A bearer credential, so its `Debug` leaves the token out.
@@ -239,14 +232,14 @@ pub struct CertificateRequest {
 pub struct Token {
     pub token: String,
 
-    pub expires_at_ms: u64,
+    pub expires_at: UnixMillis,
 }
 
 impl fmt::Debug for Token {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Token")
-            .field("expires_at_ms", &self.expires_at_ms)
+            .field("expires_at", &self.expires_at)
             .finish_non_exhaustive()
     }
 }
@@ -265,7 +258,7 @@ pub struct Certificate {
 
     pub bundle: String,
 
-    pub expires_at_ms: u64,
+    pub expires_at: UnixMillis,
 }
 
 impl fmt::Debug for Certificate {
@@ -273,7 +266,7 @@ impl fmt::Debug for Certificate {
         formatter
             .debug_struct("Certificate")
             .field("spiffe_id", &self.spiffe_id)
-            .field("expires_at_ms", &self.expires_at_ms)
+            .field("expires_at", &self.expires_at)
             .finish_non_exhaustive()
     }
 }
@@ -291,7 +284,7 @@ pub struct IssueRequest {
     pub csr: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lifetime_seconds: Option<u32>,
+    pub lifetime_ms: Option<u64>,
 }
 
 // A certificate of a project's authority, with the roots that verify it;
@@ -308,14 +301,14 @@ pub struct Issued {
 
     pub bundle: String,
 
-    pub expires_at_ms: u64,
+    pub expires_at: UnixMillis,
 }
 
 impl fmt::Debug for Issued {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Issued")
-            .field("expires_at_ms", &self.expires_at_ms)
+            .field("expires_at", &self.expires_at)
             .finish_non_exhaustive()
     }
 }

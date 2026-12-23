@@ -140,7 +140,13 @@ fn test_workload_certificate_chains_to_its_authority() -> Result {
     let authority_pem = String::from_utf8(authority.public.clone())?;
     let now = UnixMillis::now();
     let id = claims().capsid.spiffe_id("cluster.example");
-    let issued = issue_certificate(&authority_pem, &authority.private, &id, now, 600)?;
+    let issued = issue_certificate(
+        &authority_pem,
+        &authority.private,
+        &id,
+        now,
+        Duration::from_mins(10),
+    )?;
     assert_eq!(
         issued.expires_at,
         UnixMillis::from_secs(now.as_secs() + 600)
@@ -166,7 +172,7 @@ fn test_workload_certificate_chains_to_its_authority() -> Result {
         &other.private,
         "spiffe://cluster.example/project/x/instance/y",
         now,
-        600,
+        Duration::from_mins(10),
     )?;
     assert!(
         verifier

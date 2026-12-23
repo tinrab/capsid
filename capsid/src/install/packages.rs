@@ -37,7 +37,7 @@ pub(crate) fn check_host() -> Result<()> {
         ));
     }
 
-    if !Path::new(KVM).exists() {
+    if !Path::new(KVM).try_exists()? {
         return Err(Error::unsupported(
             "the host has no /dev/kvm; turn on virtualization, or nested virtualization for a VM",
         ));
@@ -67,7 +67,7 @@ pub(crate) fn install_missing() -> Result<Vec<&'static str>> {
 
     if !debian_like(&fs::read_to_string(OS_RELEASE).unwrap_or_default()) {
         return Err(Error::unsupported(format!(
-            "install these packages, or your distribution's names for them, then run capsid install again: {}",
+            "install these packages, or your distribution's names for them, then run `capsid install` again: {}",
             missing.join(" ")
         )));
     }

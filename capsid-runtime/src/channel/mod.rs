@@ -1,3 +1,4 @@
+mod directory;
 mod session;
 
 use std::{
@@ -12,7 +13,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::Category;
 use capsid_host::StateRoot;
 use capsid_model::AttemptId;
 use capsid_protocol::{
@@ -22,6 +22,8 @@ use capsid_protocol::{
     stream::RESUME_TIMEOUT,
     write_frame,
 };
+pub use directory::check_channel;
+pub(crate) use directory::reset_channel;
 use rustix::fs::{self, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 pub use session::attached;
@@ -215,14 +217,14 @@ impl Channel {
             let left = deadline.saturating_duration_since(Instant::now());
             let result = self.request_timeout(attempt, id, action.clone(), left);
             let captured = match &result {
-                Ok(GuestResult::Error { category, .. }) => *category == Category::Busy,
+                Ok(_) => false,
                 Err(Error::Io(error)) => matches!(
                     error.kind(),
                     io::ErrorKind::ConnectionReset
                         | io::ErrorKind::BrokenPipe
                         | io::ErrorKind::UnexpectedEof
                 ),
-                _ => false,
+                Err(error) => error.is_busy(),
             };
             if !captured || left <= CAPTURED_INTERVAL {
                 return result;
@@ -265,7 +267,10 @@ impl Channel {
         }
 
         response.result.validate()?;
-        Ok(response.result)
+        match response.result {
+            GuestResult::Error { category, message } => Err(Error::failure(category, message)),
+            result => Ok(result),
+        }
     }
 }
 
@@ -313,6 +318,7 @@ impl Acknowledgement {
 
 pub struct DeadlineStream {
     stream: UnixStream,
+
     deadline: Instant,
 }
 

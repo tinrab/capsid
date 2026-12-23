@@ -3,7 +3,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::ErrorReport;
 use capsid_guest::{Error, Result};
 use capsid_protocol::{
     ExecOverrides, ExecState, GuestResult, GuestState, VERSION, WorkspaceGrantId, claim,
@@ -15,7 +14,7 @@ use capsid_protocol::{
     volume,
     workspace::{self, Mount},
 };
-use nix::sys::signal::Signal;
+use rustix::process::Signal;
 
 use crate::{
     agent::{
@@ -33,7 +32,7 @@ use crate::{
 
 const MAX_EXECS: usize = 256;
 
-const MAX_FREEZE: Duration = Duration::from_secs(60);
+const MAX_FREEZE_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl Agent {
     fn mounts(&self) -> Result<&Mounts> {
@@ -139,7 +138,10 @@ impl Agent {
         self.volumes
             .as_mut()
             .ok_or_else(|| Error::not_found("this guest mounts no volumes"))?
-            .freeze(device, Duration::from_millis(thaw_after_ms).min(MAX_FREEZE))?;
+            .freeze(
+                device,
+                Duration::from_millis(thaw_after_ms).min(MAX_FREEZE_TIMEOUT),
+            )?;
         Ok(self.state_result())
     }
 
@@ -194,8 +196,10 @@ impl Agent {
             }
             Err(failure) => {
                 let failure = Arc::new(failure);
-                self.main =
-                    MainProcess::Failed(format!("volume mounting failed: {}", failure.report()));
+                self.main = MainProcess::Failed(format!(
+                    "volume mounting failed: {}",
+                    reason::of(&*failure)
+                ));
                 self.mount_failure = Some(Arc::clone(&failure));
                 Err(mount_failure(&failure))
             }
@@ -234,7 +238,7 @@ impl Agent {
         // A durable sandbox's storage opens as it starts, so that its alarm
         // is delivered even before a request.
         if launch.env.contains_key(DURABLE_KEY_VARIABLE) {
-            self.storage.start_alarms();
+            self.storage.start_alarms()?;
         }
 
         self.boot = BootMode::Application {
@@ -245,7 +249,7 @@ impl Agent {
         };
         self.main = match self.prepare(launch) {
             Ok(main) => main,
-            Err(error) => MainProcess::Failed(error.report().to_string()),
+            Err(error) => MainProcess::Failed(reason::of(&error)),
         };
         self.advance_startup(Instant::now());
         Ok(self.state_result())
@@ -645,7 +649,7 @@ impl Agent {
             }
             MainProcess::Starting { init, .. } => {
                 init.kill();
-                self.sidecars.stop(Signal::SIGKILL);
+                self.sidecars.stop(Signal::KILL);
                 self.main = MainProcess::Ready;
                 self.exit = Exit::Acknowledged;
             }

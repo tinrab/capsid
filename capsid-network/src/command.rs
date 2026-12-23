@@ -7,13 +7,17 @@ use std::{
     time::Duration,
 };
 
+use capsid_core::units::KIB;
 use capsid_error::{Error, Result};
 use serde::{Deserialize, de::DeserializeOwned};
 
-const MAX_OUTPUT: u64 = 512 * 1024;
-const MAX_ERROR_OUTPUT: u64 = 4096;
-const TIMEOUT: Duration = Duration::from_secs(5);
-pub(crate) const THREAD_NAMESPACE: &str = "/proc/thread-self/ns/net";
+const MAX_OUTPUT: u64 = 512 * KIB;
+
+const MAX_ERROR_OUTPUT: u64 = 4 * KIB;
+
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub const THREAD_NAMESPACE: &str = "/proc/thread-self/ns/net";
 
 // The namespace a command runs in: the calling thread's, the node namespace
 // that the supervisor left after unsharing its own, or a container's.
@@ -122,9 +126,13 @@ enum Stdout {
 
 struct Output {
     success: bool,
+
     code: Option<i32>,
+
     status: String,
+
     stdout: Vec<u8>,
+
     error: String,
 }
 
@@ -167,7 +175,7 @@ fn execute(
         })
         .stderr(stderr.try_clone()?)
         .spawn()?;
-    let Some(status) = capsid_host::wait_bounded(&mut child, TIMEOUT)? else {
+    let Some(status) = capsid_host::wait_bounded(&mut child, COMMAND_TIMEOUT)? else {
         return Err(Error::timed_out(format!(
             "network command {name} timed out"
         )));
@@ -188,6 +196,7 @@ fn execute(
     })
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `ip` writes it, and may say more
 #[derive(Deserialize)]
 pub(crate) struct Route {
     #[serde(default)]
@@ -197,6 +206,7 @@ pub(crate) struct Route {
     pub dev: Option<String>,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `ip` writes it, and may say more
 #[derive(Deserialize)]
 pub(crate) struct Link {
     pub ifname: String,
@@ -205,24 +215,28 @@ pub(crate) struct Link {
     pub ifalias: Option<String>,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `ip` writes it, and may say more
 #[derive(Deserialize)]
 pub(crate) struct Interface {
     #[serde(default)]
     pub addr_info: Vec<InterfaceAddress>,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `ip` writes it, and may say more
 #[derive(Deserialize)]
 pub(crate) struct InterfaceAddress {
     #[serde(default)]
     pub local: Option<Ipv4Addr>,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `nft` writes it, and may say more
 #[derive(Debug, Deserialize)]
 pub struct Ruleset {
     pub nftables: Vec<Object>,
 }
 
 // Each object in `nft -json` output has exactly one key naming its kind.
+// no-slop-allow: require-deny-unknown-fields -- `nft` writes it, and may say more
 #[derive(Debug, Deserialize)]
 pub struct Object {
     #[serde(default)]
@@ -235,6 +249,7 @@ pub struct Object {
     pub counter: Option<Counter>,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `nft` writes it, and may say more
 #[derive(Debug, Deserialize)]
 pub struct Counter {
     pub table: String,
@@ -244,6 +259,7 @@ pub struct Counter {
     pub packets: u64,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `nft` writes it, and may say more
 #[derive(Debug, Deserialize)]
 pub struct Table {
     pub family: String,
@@ -254,6 +270,7 @@ pub struct Table {
     pub comment: Option<String>,
 }
 
+// no-slop-allow: require-deny-unknown-fields -- `nft` writes it, and may say more
 #[derive(Debug, Deserialize)]
 pub struct Set {
     pub family: String,

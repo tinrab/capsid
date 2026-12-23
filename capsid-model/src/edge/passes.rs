@@ -1,5 +1,6 @@
 use std::{str::FromStr, time::Duration};
 
+use capsid_core::units::{KIB, bytes_usize};
 use serde::{Deserialize, Serialize};
 
 use super::validate_host;
@@ -19,7 +20,7 @@ pub const TICKET_TTL: Duration = Duration::from_mins(1);
 
 pub const PASS_TTL: Duration = Duration::from_hours(12);
 
-const MAX_PATH_BYTES: usize = 4 * 1024;
+const MAX_PATH_BYTES: usize = bytes_usize(4 * KIB);
 
 // What someone wants to open, from the URL they have.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +106,7 @@ pub struct Entered {
 // host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct PassClaims {
     pub jti: PassId,
 

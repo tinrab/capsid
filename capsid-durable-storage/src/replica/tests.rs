@@ -3,8 +3,8 @@
 // workers on one thread, a network whose every message the seeded schedule
 // delivers, delays, or loses, owners and replica sets that the leader changes
 // while commits and claims are on their way, and workers that restart. Each
-// commit writes one page that records the generation and sequence that wrote
-// it, so a file's pages are the history of the commits it holds.
+// commit writes one page that records the version that wrote it, so a file's
+// pages are the history of the commits it holds.
 //
 // It runs in both fencings. With `Fencing::Shard` one owner writes every
 // key. With `Fencing::Key` each key's sandbox runs on a worker the leader
@@ -16,13 +16,16 @@ use std::{
     fs, mem, thread,
 };
 
-use capsid_core::{testing::Result, uuid::Uuid};
+use capsid_core::{
+    testing::{Result, Rng},
+    uuid::Uuid,
+};
 use capsid_host::StateRoot;
-use capsid_model::{DurableClassId, NodeId, private_network::Fencing};
+use capsid_model::{DurableClassId, NodeId, private_network::Fencing, time::UnixMillis};
 use capsid_protocol::durable::Page;
 
 use super::*;
-use crate::shard::{Applied, object_name, remove_others};
+use crate::shard::{Applied, Writer, object_name, remove_others};
 
 const SHARD: u16 = 0;
 
@@ -38,28 +41,6 @@ const MAX_SEQUENCE: u64 = 200;
 const STEPS: usize = 3000;
 
 const SEEDS: u64 = 40;
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        let mut value = self.0;
-        value ^= value << 13;
-        value ^= value >> 7;
-        value ^= value << 17;
-        self.0 = value;
-        value
-    }
-
-    fn below(&mut self, count: usize) -> usize {
-        let count = u64::try_from(count).unwrap_or(u64::MAX).max(1);
-        usize::try_from(self.next() % count).unwrap_or_default()
-    }
-
-    fn chance(&mut self, percent: u64) -> bool {
-        self.next() % 100 < percent
-    }
-}
 
 // What a worker's routes say of the shard, and with key fencing, where each
 // key's sandbox runs and at which generation of the key.
@@ -88,7 +69,7 @@ impl Route {
 // A key's object as the worker of its sandbox last claimed or committed it.
 #[derive(Debug, Clone, Copy)]
 struct Held {
-    key_generation: u64,
+    writer: Writer,
 
     shard_generation: u64,
 
@@ -156,8 +137,8 @@ enum Job {
         // The worker that must hold every object after the claim; none for
         // a key's sandbox.
         local: Option<NodeId>,
-        // The key whose object a sandbox claims, at its generation.
-        object: Option<(&'static str, u64)>,
+        // The key whose object a sandbox claims, with the claim's number.
+        object: Option<(&'static str, Writer)>,
         route: Route,
         round: ClaimRound,
         phase: Box<Phase>,
@@ -213,6 +194,9 @@ struct World {
 
     claimed_keys: BTreeMap<&'static str, u64>,
 
+    // The number of the last claim of a key's object.
+    last_claim: u64,
+
     stats: Stats,
 }
 
@@ -220,11 +204,16 @@ fn node_id(index: u128) -> NodeId {
     NodeId::from_uuid(Uuid::from_u128(index + 1))
 }
 
-// The page a commit writes: the generation and sequence that wrote it.
+fn unreached() -> Error {
+    Error::busy("the replica did not answer")
+}
+
+// The page a commit writes: the version that wrote it.
 fn page(version: Version) -> Page {
     let mut data = vec![0; 512];
     data[..8].copy_from_slice(&version.generation.to_be_bytes());
     data[8..16].copy_from_slice(&version.sequence.to_be_bytes());
+    data[16..24].copy_from_slice(&version.claim.to_be_bytes());
     Page {
         number: u32::try_from(version.sequence).unwrap_or(u32::MAX),
         data,
@@ -233,19 +222,20 @@ fn page(version: Version) -> Page {
 
 // The alarm a commit sets, so the alarm index can be checked against the
 // version each replica holds.
-fn alarm_of(version: Version) -> u64 {
-    version.generation * 1_000_000 + version.sequence
+fn alarm_of(version: Version) -> UnixMillis {
+    UnixMillis::from_ms(version.generation * 1_000_000 + version.sequence)
 }
 
-// The commits a file holds, as the generation that wrote each sequence.
-fn history(data: &[u8]) -> BTreeMap<u64, u64> {
+// The commits a file holds, as the writer of each sequence.
+fn history(data: &[u8]) -> BTreeMap<u64, Writer> {
     data.as_chunks::<512>()
         .0
         .iter()
         .filter_map(|page| {
             let generation = u64::from_be_bytes(page[..8].try_into().ok()?);
             let sequence = u64::from_be_bytes(page[8..16].try_into().ok()?);
-            Some((sequence, generation))
+            let claim = u64::from_be_bytes(page[16..24].try_into().ok()?);
+            Some((sequence, Writer { generation, claim }))
         })
         .collect()
 }
@@ -296,7 +286,7 @@ impl World {
             _directory: directory,
             class,
             fencing,
-            rng: Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
+            rng: Rng::new(seed),
             lossy: true,
             ids,
             nodes,
@@ -307,6 +297,7 @@ impl World {
             acknowledged: BTreeMap::new(),
             claimed: 0,
             claimed_keys: BTreeMap::new(),
+            last_claim: 0,
             stats: Stats::default(),
         };
         for id in world.ids.clone() {
@@ -401,8 +392,8 @@ impl World {
                 ..
             } => {
                 let (node, key, version, late) = (*node, *key, *version, *late);
-                let next = round.receive(from, reply.as_ref());
-                self.commit_step(job, node, key, version, late, next)
+                let outcome = round.receive(from, reply.as_ref());
+                self.commit_step(job, node, key, version, late, outcome)
             }
             Job::Claim { done: true, .. } => Ok(()),
             Job::Claim { .. } => self.claim_step(job, from, reply),
@@ -416,88 +407,89 @@ impl World {
         key: &'static str,
         version: Version,
         late: bool,
-        next: Next,
+        outcome: Option<Outcome>,
     ) -> Result {
-        match next {
-            Next::Wait => Ok(()),
-            Next::Copy(target) => {
-                self.stats.copies += 1;
-                let generation = self.node(node)?.route.generation;
-                // With key fencing, a replica that took the commit sends its
-                // copy, as `Shards` fetches it.
-                let source = match (self.fencing, &self.jobs[job]) {
-                    (Fencing::Key, Job::Commit { round, .. }) => round.holder(),
-                    _ => Some(node),
-                };
-                let copy = match source {
-                    Some(source) => self.node(source)?.store.export(&object_name(key))?,
-                    None => None,
-                };
-                if let Some(copy) = copy {
-                    self.send(
-                        node,
-                        target,
-                        job,
-                        Request::Install {
-                            class: self.class,
-                            shard: SHARD,
-                            generation,
-                            name: object_name(key),
-                            copy: Arc::new(copy),
-                        },
-                    )
-                } else {
-                    self.local.push_back((job, target, None));
-                    Ok(())
-                }
+        if let Some(outcome) = outcome {
+            if let Job::Commit { done, .. } = &mut self.jobs[job] {
+                *done = true;
             }
-            Next::Done(outcome) => {
-                if let Job::Commit { done, .. } = &mut self.jobs[job] {
-                    *done = true;
+            let held = self.node(node)?.held.get_mut(key);
+            if outcome == Outcome::Durable {
+                if late {
+                    return Err(format!(
+                        "commit {version:?} of {key} was acknowledged although a newer claim had finished before it started"
+                    )
+                    .into());
                 }
-                let held = self.node(node)?.held.get_mut(key);
-                if outcome == Outcome::Durable {
-                    if late {
-                        return Err(format!(
-                            "commit {version:?} of {key} was acknowledged although a newer claim had finished before it started"
-                        )
-                        .into());
-                    }
-                    if let Some(held) = held
-                        && held.key_generation == version.generation
-                    {
-                        held.version = Some(version);
-                    }
-                    self.stats.acknowledged += 1;
-                    self.acknowledged.entry(key).or_default().push(version);
-                } else {
-                    self.node(node)?.held.remove(key);
-                    self.stats.unacknowledged += 1;
+                if let Some(held) = held
+                    && held.writer == version.writer()
+                {
+                    held.version = Some(version);
                 }
-                Ok(())
+                self.stats.acknowledged += 1;
+                self.acknowledged.entry(key).or_default().push(version);
+            } else {
+                self.node(node)?.held.remove(key);
+                self.stats.unacknowledged += 1;
             }
         }
+
+        while let Job::Commit { round, .. } = &mut self.jobs[job]
+            && let Some(CopyStep { source, target }) = round.next_copy()
+        {
+            self.stats.copies += 1;
+            let generation = self.node(node)?.route.generation;
+            let Some(copy) = self.node(source)?.store.export(&object_name(key))? else {
+                self.local.push_back((job, target, None));
+                continue;
+            };
+            self.send(
+                node,
+                target,
+                job,
+                Request::Install {
+                    class: self.class,
+                    shard: SHARD,
+                    generation,
+                    name: object_name(key),
+                    writer: Some(version.writer()),
+                    copy: Arc::new(copy),
+                },
+            )?;
+        }
+        Ok(())
     }
 
     fn claim_step(&mut self, job: usize, from: NodeId, reply: Option<Reply>) -> Result {
+        // A claim of a key's object may go on before the last replica
+        // answers, as `Shards::ask` does.
+        let early = self.lossy && self.rng.chance(50);
         let Job::Claim {
             node,
             local,
+            object,
             route,
             round,
             phase,
             transfers,
             done,
-            ..
         } = &mut self.jobs[job]
         else {
             return Ok(());
         };
         let (node, local, route) = (*node, *local, route.clone());
+        // The answer of a replica that the claim went on without; the claim
+        // fetches from and copies to only those that had answered.
+        if !matches!(**phase, Phase::Asking) && round.pending.contains(&from) {
+            round.receive(from, Err(unreached()));
+            return Ok(());
+        }
+
         match &mut **phase {
             Phase::Asking => {
-                round.receive(from, reply.as_ref());
-                if !round.pending.is_empty() {
+                round.receive(from, reply.ok_or_else(unreached));
+                let decided = early && object.is_some() && round.is_decided();
+                if !round.pending.is_empty() && !decided {
                     return Ok(());
                 }
                 if let Ok(plan) = round.plan() {
@@ -552,7 +544,9 @@ impl World {
         transfer: Transfer,
         copy: Arc<ObjectFile>,
     ) -> Result {
-        if let Job::Claim { phase, .. } = &mut self.jobs[job] {
+        let mut writer = None;
+        if let Job::Claim { phase, object, .. } = &mut self.jobs[job] {
+            writer = object.map(|(_, writer)| writer);
             **phase = Phase::Copying(Copying {
                 transfer: transfer.clone(),
                 waiting: transfer.targets.len(),
@@ -569,6 +563,7 @@ impl World {
                     shard: SHARD,
                     generation: route.generation,
                     name: transfer.name.clone(),
+                    writer,
                     copy: Arc::clone(&copy),
                 },
             )?;
@@ -644,13 +639,14 @@ impl World {
         };
         *done = true;
         let (node, object, route) = (*node, *object, route.clone());
-        if let Some((key, generation)) = object {
+        if let Some((key, writer)) = object {
+            let generation = writer.generation;
             let newest = round.newest(&object_name(key)).map(|(version, _)| version);
             let stamped = newest.map(|version| round.stamp(version));
             self.stats.claims += 1;
             let claimed = self.claimed_keys.entry(key).or_default();
             *claimed = (*claimed).max(generation);
-            self.check_key(key, generation, newest)?;
+            self.check_key(key, writer, newest)?;
             let worker = self.node(node)?;
             if worker.route.generation == route.generation
                 && worker.route.seats.get(key) == Some(&(node, generation))
@@ -658,7 +654,7 @@ impl World {
                 worker.held.insert(
                     key,
                     Held {
-                        key_generation: generation,
+                        writer,
                         shard_generation: route.generation,
                         version: stamped,
                     },
@@ -692,12 +688,14 @@ impl World {
                     let indexed = alarms
                         .iter()
                         .find(|alarm| alarm.key == key)
-                        .map(|alarm| alarm.due_at_ms);
+                        .map(|alarm| alarm.due_at);
+                    let writer = history(&copy.data)
+                        .get(&copy.version.sequence)
+                        .copied()
+                        .unwrap_or_default();
                     let written = Version {
-                        generation: history(&copy.data)
-                            .get(&copy.version.sequence)
-                            .copied()
-                            .unwrap_or_default(),
+                        generation: writer.generation,
+                        claim: writer.claim,
                         sequence: copy.version.sequence,
                     };
                     if indexed != Some(alarm_of(written)) {
@@ -716,7 +714,7 @@ impl World {
                 .iter()
                 .filter(|version| version.generation < before)
             {
-                if held.get(&version.sequence) != Some(&version.generation) {
+                if held.get(&version.sequence) != Some(&version.writer()) {
                     return Err(format!(
                         "the claim at generation {before} lost commit {version:?} of {key}: {held:?}"
                     )
@@ -727,9 +725,9 @@ impl World {
         Ok(())
     }
 
-    // The newest version of `key` that a sandbox's claim at `generation`
-    // found holds every commit acknowledged at an older generation.
-    fn check_key(&mut self, key: &'static str, generation: u64, newest: Option<Version>) -> Result {
+    // The newest version of `key` that the claim of a sandbox found holds
+    // every commit of an older writer that was acknowledged.
+    fn check_key(&mut self, key: &'static str, writer: Writer, newest: Option<Version>) -> Result {
         let mut held = BTreeMap::new();
         if let Some(version) = newest {
             for id in self.ids.clone() {
@@ -747,11 +745,11 @@ impl World {
             .get(key)
             .into_iter()
             .flatten()
-            .filter(|version| version.generation < generation)
+            .filter(|version| version.writer() < writer)
         {
-            if held.get(&version.sequence) != Some(&version.generation) {
+            if held.get(&version.sequence) != Some(&version.writer()) {
                 return Err(format!(
-                    "the claim of {key} at generation {generation} lost commit {version:?}: {held:?}"
+                    "the claim of {key} by {writer:?} lost commit {version:?}: {held:?}"
                 )
                 .into());
             }
@@ -767,7 +765,7 @@ impl World {
             node.claimed = None;
         }
         node.held.retain(|key, held| {
-            route.seats.get(key) == Some(&(id, held.key_generation))
+            route.seats.get(key) == Some(&(id, held.writer.generation))
                 && route.generation == held.shard_generation
         });
         // A worker that keeps no replica of the shard deletes it.
@@ -784,14 +782,14 @@ impl World {
     // which copies the shard to the others.
     fn move_shard(&mut self) -> Result {
         self.stats.moves += 1;
-        let owner = self.ids[self.rng.below(self.ids.len())];
+        let owner = self.ids[self.rng.index(self.ids.len())];
         let old = self.leader.replicas.clone();
         let mut replicas = vec![owner];
         if self.rng.chance(60) {
             replicas.extend(old.iter().filter(|node| **node != owner));
         }
         while replicas.len() < 3 {
-            let other = self.ids[self.rng.below(self.ids.len())];
+            let other = self.ids[self.rng.index(self.ids.len())];
             if !replicas.contains(&other) {
                 replicas.push(other);
             }
@@ -817,8 +815,8 @@ impl World {
     // The leader starts a key's sandbox on another worker, at the key's next
     // generation.
     fn move_key(&mut self) -> Result {
-        let key = KEYS[self.rng.below(KEYS.len())];
-        let node = self.ids[self.rng.below(self.ids.len())];
+        let key = KEYS[self.rng.index(KEYS.len())];
+        let node = self.ids[self.rng.index(self.ids.len())];
         let generation = self.leader.seats.get(key).map_or(0, |(_, g)| *g) + 1;
         self.leader.seats.insert(key, (node, generation));
         self.stats.moves += 1;
@@ -838,11 +836,14 @@ impl World {
         if running || !keeps || self.node(id)?.claimed == Some(route.generation) {
             return Ok(());
         }
-        let stamp = match self.fencing {
-            Fencing::Shard => route.generation,
-            Fencing::Key => 0,
+        let writer = match self.fencing {
+            Fencing::Shard => Writer {
+                generation: route.generation,
+                claim: 0,
+            },
+            Fencing::Key => Writer::default(),
         };
-        let round = ClaimRound::new(Some(id), stamp, 0, &route.replicas, &route.previous);
+        let round = ClaimRound::new(Some(id), writer, 0, &route.replicas, &route.previous);
         self.start_round(id, Some(id), None, route, round)
     }
 
@@ -858,20 +859,25 @@ impl World {
             return Ok(());
         };
         let current = self.node(id)?.held.get(key).is_some_and(|held| {
-            held.key_generation == generation && held.shard_generation == route.generation
+            held.writer.generation == generation && held.shard_generation == route.generation
         });
         if running || seat != id || current || !route.previous.is_empty() {
             return Ok(());
         }
-        let round = ClaimRound::new(None, generation, 0, &route.replicas, &[]);
-        self.start_round(id, None, Some((key, generation)), route, round)
+        self.last_claim += 1;
+        let writer = Writer {
+            generation,
+            claim: self.last_claim,
+        };
+        let round = ClaimRound::new(None, writer, 0, &route.replicas, &[]);
+        self.start_round(id, None, Some((key, writer)), route, round)
     }
 
     fn start_round(
         &mut self,
         id: NodeId,
         local: Option<NodeId>,
-        object: Option<(&'static str, u64)>,
+        object: Option<(&'static str, Writer)>,
         route: Route,
         round: ClaimRound,
     ) -> Result {
@@ -897,9 +903,9 @@ impl World {
                     class: self.class,
                     shard: SHARD,
                     generation,
-                    object: object.map(|(key, generation)| ObjectClaim {
+                    object: object.map(|(key, writer)| ObjectClaim {
                         key: key.to_owned(),
-                        generation,
+                        writer,
                     }),
                 },
             )?;
@@ -924,16 +930,13 @@ impl World {
         {
             return Ok(());
         }
-        if node
-            .store
-            .claim(route.generation, route.generation)
-            .is_err()
-        {
+        if node.store.claim(route.generation).is_err() {
             return Ok(());
         }
         let base = node.store.version(&object_name(key))?;
         let version = Version {
             generation: route.generation,
+            claim: 0,
             sequence: base.map_or(0, |base| base.sequence) + 1,
         };
         if version.sequence > MAX_SEQUENCE {
@@ -948,13 +951,17 @@ impl World {
             page_size: PAGE_SIZE,
             size_pages: u32::try_from(version.sequence)?,
             pages: vec![page(version)],
-            alarm_at_ms: Some(alarm_of(version)),
+            alarm_at: Some(alarm_of(version)),
         });
-        if node.store.apply(&commit, commit.generation, base, LIMIT)? != Applied::Applied {
+        if node
+            .store
+            .apply(&commit, 0, commit.generation, base, LIMIT)?
+            != Applied::Applied
+        {
             return Err("an owner's own copy was behind".into());
         }
         let mut round = CommitRound::new(Some(id), &route.replicas);
-        let next = round.receive(id, Some(&Reply::Applied));
+        let first = round.receive(id, Some(&Reply::Applied));
         let targets = round.targets();
         let job = self.jobs.len();
         self.jobs.push(Job::Commit {
@@ -972,12 +979,13 @@ impl World {
                 job,
                 Request::Apply {
                     generation: version.generation,
+                    claim: version.claim,
                     base,
                     commit: Arc::clone(&commit),
                 },
             )?;
         }
-        self.commit_step(job, id, key, version, late > version.generation, next)?;
+        self.commit_step(job, id, key, version, late > version.generation, first)?;
         self.pump()
     }
 
@@ -989,7 +997,7 @@ impl World {
         let Some(held) = node.held.get(key).copied() else {
             return Ok(());
         };
-        if route.seats.get(key) != Some(&(id, held.key_generation))
+        if route.seats.get(key) != Some(&(id, held.writer.generation))
             || held.shard_generation != route.generation
             || !route.previous.is_empty()
         {
@@ -997,7 +1005,8 @@ impl World {
         }
         let base = held.version;
         let version = Version {
-            generation: held.key_generation,
+            generation: held.writer.generation,
+            claim: held.writer.claim,
             sequence: base.map_or(0, |base| base.sequence) + 1,
         };
         if version.sequence > MAX_SEQUENCE {
@@ -1012,7 +1021,7 @@ impl World {
             page_size: PAGE_SIZE,
             size_pages: u32::try_from(version.sequence)?,
             pages: vec![page(version)],
-            alarm_at_ms: Some(alarm_of(version)),
+            alarm_at: Some(alarm_of(version)),
         });
         let round = CommitRound::new(None, &route.replicas);
         let targets = round.targets();
@@ -1032,6 +1041,7 @@ impl World {
                 job,
                 Request::Apply {
                     generation: route.generation,
+                    claim: version.claim,
                     base,
                     commit: Arc::clone(&commit),
                 },
@@ -1048,18 +1058,18 @@ impl World {
 
     fn step(&mut self) -> Result {
         let roll = self.rng.below(100);
-        let id = self.ids[self.rng.below(self.ids.len())];
+        let id = self.ids[self.rng.index(self.ids.len())];
         match roll {
             0..=56 if !self.network.is_empty() => {
-                let index = self.rng.below(self.network.len());
+                let index = self.rng.index(self.network.len());
                 self.deliver(index, false)
             }
             57..=61 if !self.network.is_empty() => {
-                let index = self.rng.below(self.network.len());
+                let index = self.rng.index(self.network.len());
                 self.deliver(index, true)
             }
             0..=79 => {
-                let key = KEYS[self.rng.below(KEYS.len())];
+                let key = KEYS[self.rng.index(KEYS.len())];
                 if self.committing(id, key) {
                     return Ok(());
                 }
@@ -1067,7 +1077,7 @@ impl World {
             }
             80..=82 => self.start_claim(id),
             83..=85 => {
-                let key = KEYS[self.rng.below(KEYS.len())];
+                let key = KEYS[self.rng.index(KEYS.len())];
                 self.start_key_claim(id, key)
             }
             86 if self.fencing == Fencing::Key && self.rng.chance(50) => self.move_key(),
@@ -1086,11 +1096,21 @@ impl World {
         }
     }
 
+    // Loses the requests on their way to `nodes`.
+    fn lose_requests(&mut self, nodes: &[NodeId]) -> Result {
+        while let Some(index) = self.network.iter().position(|envelope| {
+            nodes.contains(&envelope.to) && matches!(envelope.body, Body::Request(_))
+        }) {
+            self.deliver(index, true)?;
+        }
+        Ok(())
+    }
+
     // Delivers everything still on its way, without losses.
     fn drain(&mut self) -> Result {
         let lossy = mem::replace(&mut self.lossy, false);
         while !self.network.is_empty() {
-            let index = self.rng.below(self.network.len());
+            let index = self.rng.index(self.network.len());
             self.deliver(index, false)?;
         }
         self.lossy = lossy;
@@ -1190,7 +1210,7 @@ impl World {
                 .node(node)?
                 .held
                 .get(key)
-                .map(|held| held.key_generation)
+                .map(|held| held.writer.generation)
                 != Some(generation)
             {
                 return Err(format!("the sandbox of {key} could not claim it").into());
@@ -1209,7 +1229,11 @@ impl World {
                 let copy = self.node(id)?.store.export(&object_name(key))?;
                 newest = newest.max(copy.map(|copy| copy.version));
             }
-            self.check_key(key, u64::MAX, newest)?;
+            let last = Writer {
+                generation: u64::MAX,
+                claim: u64::MAX,
+            };
+            self.check_key(key, last, newest)?;
         }
 
         for key in KEYS {
@@ -1297,6 +1321,115 @@ fn test_no_acknowledged_commit_of_a_key_is_lost_across_sandbox_moves_and_replica
     Ok(())
 }
 
+fn writer(generation: u64, claim: u64) -> Writer {
+    Writer { generation, claim }
+}
+
+// One key, written by hand: a sandbox's commit reaches only C, and the
+// sandbox claims again without C and writes another commit in its place. C
+// must not count the failed one as the other, or a later claim could take it.
+#[test]
+fn test_a_commit_in_the_place_of_a_failed_one_is_another_version() -> Result {
+    let mut world = World::create(13, Fencing::Key)?;
+    world.lossy = false;
+    let [a, b, c, d] = [world.ids[0], world.ids[1], world.ids[2], world.ids[3]];
+    world.leader.seats.insert("alpha", (d, 1));
+    for id in world.ids.clone() {
+        world.update_route(id)?;
+    }
+
+    world.start_key_claim(d, "alpha")?;
+    world.drain()?;
+    world.start_commit(d, "alpha")?;
+    world.drain()?;
+    world.start_commit(d, "alpha")?;
+    world.lose_requests(&[a, b])?;
+    world.drain()?;
+    assert_eq!(world.stats.unacknowledged, 1);
+
+    world.start_key_claim(d, "alpha")?;
+    world.lose_requests(&[c])?;
+    world.drain()?;
+    world.start_commit(d, "alpha")?;
+    world.drain()?;
+    let first = Version {
+        generation: 1,
+        claim: 1,
+        sequence: 1,
+    };
+    let second = Version {
+        claim: 2,
+        sequence: 2,
+        ..first
+    };
+    assert_eq!(world.acknowledged["alpha"], vec![first, second]);
+
+    let expected = BTreeMap::from([(1, first.writer()), (2, second.writer())]);
+    for id in [a, b, c] {
+        let copy = world.node(id)?.store.export(&object_name("alpha"))?;
+        let copy = copy.ok_or("a replica holds nothing")?;
+        assert_eq!(copy.version, second);
+        assert_eq!(history(&copy.data), expected);
+    }
+    Ok(())
+}
+
+// One key, written by hand: B is behind when the third commit of the old
+// sandbox reaches it, and the whole copy it gets instead arrives after the
+// new sandbox claimed the key at B and C, without that commit. The copy must
+// not count, or the commit would be acknowledged and lost.
+#[test]
+fn test_a_copy_for_an_old_sandboxs_commit_is_fenced_by_the_new_one() -> Result {
+    let mut world = World::create(17, Fencing::Key)?;
+    world.lossy = false;
+    let [a, b, c, d] = [world.ids[0], world.ids[1], world.ids[2], world.ids[3]];
+    world.leader.seats.insert("alpha", (d, 1));
+    for id in world.ids.clone() {
+        world.update_route(id)?;
+    }
+
+    world.start_key_claim(d, "alpha")?;
+    world.drain()?;
+    world.start_commit(d, "alpha")?;
+    world.drain()?;
+    world.start_commit(d, "alpha")?;
+    world.lose_requests(&[b])?;
+    world.drain()?;
+    assert_eq!(world.acknowledged["alpha"].len(), 2);
+
+    // A takes the third before B answers that it is behind.
+    world.start_commit(d, "alpha")?;
+    world.lose_requests(&[c])?;
+    for (from, to) in [(d, a), (a, d), (d, b), (b, d)] {
+        let index = world
+            .network
+            .iter()
+            .position(|envelope| envelope.from == from && envelope.to == to)
+            .ok_or("a message is missing")?;
+        world.deliver(index, false)?;
+    }
+    let copy = world
+        .network
+        .iter()
+        .position(|envelope| matches!(envelope.body, Body::Request(Request::Install { .. })))
+        .ok_or("no copy went to the replica that is behind")?;
+    let copy = world.network.swap_remove(copy);
+    assert_eq!(copy.to, b);
+
+    world.leader.seats.insert("alpha", (c, 2));
+    world.update_route(c)?;
+    world.start_key_claim(c, "alpha")?;
+    world.lose_requests(&[a])?;
+    world.drain()?;
+    assert_eq!(world.claimed_keys["alpha"], 2);
+
+    world.network.push(copy);
+    world.drain()?;
+    assert_eq!(world.acknowledged["alpha"].len(), 2);
+    assert_eq!(world.stats.unacknowledged, 1);
+    Ok(())
+}
+
 // One key, written by hand: a sandbox's commits after a newer sandbox of
 // the key claimed it are refused, from any worker, and the newer one goes on
 // from the last acknowledged commit.
@@ -1351,7 +1484,8 @@ fn test_an_old_sandbox_of_a_key_is_fenced_by_the_new_one() -> Result {
             .ok_or("c holds nothing")?
             .data,
     );
-    assert_eq!(held, BTreeMap::from([(1, 1), (2, 1), (3, 2)]));
+    let (old, new) = (writer(1, 1), writer(2, 2));
+    assert_eq!(held, BTreeMap::from([(1, old), (2, old), (3, new)]));
     Ok(())
 }
 
@@ -1430,7 +1564,11 @@ fn test_an_old_owner_is_fenced_and_a_behind_replica_catches_up() -> Result {
             .ok_or("b holds nothing")?
             .data,
     );
-    assert_eq!(held, BTreeMap::from([(1, 1), (2, 1), (3, 1), (4, 2)]));
+    let (old, new) = (writer(1, 0), writer(2, 0));
+    assert_eq!(
+        held,
+        BTreeMap::from([(1, old), (2, old), (3, old), (4, new)])
+    );
     Ok(())
 }
 
@@ -1447,18 +1585,20 @@ fn test_messages_round_trip() -> Result {
         size_pages: 1,
         pages: vec![page(Version {
             generation: 3,
+            claim: 0,
             sequence: 1,
         })],
-        alarm_at_ms: Some(1_700_000_000_000),
+        alarm_at: Some(UnixMillis::from_ms(1_700_000_000_000)),
     });
     let copy = Arc::new(ObjectFile {
         version: Version {
             generation: 3,
+            claim: 9,
             sequence: 4,
         },
         page_size: PAGE_SIZE,
         key: "k".to_owned(),
-        alarm_at_ms: Some(1_700_000_000_000),
+        alarm_at: Some(UnixMillis::from_ms(1_700_000_000_000)),
         data: vec![5; 1024],
     });
     for request in [
@@ -1474,11 +1614,12 @@ fn test_messages_round_trip() -> Result {
             generation: 3,
             object: Some(ObjectClaim {
                 key: "k".to_owned(),
-                generation: 5,
+                writer: writer(5, 9),
             }),
         },
         Request::Apply {
             generation: 3,
+            claim: 9,
             base: None,
             commit,
         },
@@ -1487,6 +1628,7 @@ fn test_messages_round_trip() -> Result {
             shard: 2,
             generation: 3,
             name: object_name("k"),
+            writer: Some(writer(5, 9)),
             copy: Arc::clone(&copy),
         },
         Request::Fetch {
@@ -1518,9 +1660,10 @@ fn test_messages_round_trip() -> Result {
     Ok(())
 }
 
-// A schedule that loses a served version without the stamp: generation 1 leaves version (1, 1) on A alone,
-// generation 2 leaves (2, 1) on B alone, generation 3 claims A and C and
-// serves (1, 1), and generation 4 claims B and C.
+// A schedule that loses a served version without the stamp: generation 1
+// leaves version (1, 1) on A alone, generation 2 leaves (2, 1) on B alone,
+// generation 3 claims A and C and serves (1, 1), and generation 4 claims B
+// and C.
 #[test]
 fn test_a_claim_stamps_what_it_serves_so_an_older_fork_loses_to_it() -> Result {
     let [a, b, c] = [node_id(0), node_id(1), node_id(2)];
@@ -1534,23 +1677,24 @@ fn test_a_claim_stamps_what_it_serves_so_an_older_fork_loses_to_it() -> Result {
     };
     let version = |generation, sequence| Version {
         generation,
+        claim: 0,
         sequence,
     };
 
-    let mut third = ClaimRound::new(Some(a), 3, 0, &replicas, &[]);
-    third.receive(a, Some(&claimed(&[(&name, version(1, 1))])));
-    third.receive(b, None);
-    third.receive(c, Some(&claimed(&[])));
+    let mut third = ClaimRound::new(Some(a), writer(3, 0), 0, &replicas, &[]);
+    third.receive(a, Ok(claimed(&[(&name, version(1, 1))])));
+    third.receive(b, Err(unreached()));
+    third.receive(c, Ok(claimed(&[])));
     let plan = third.plan()?;
     assert_eq!(plan.len(), 1);
     assert_eq!(plan[0].version, version(1, 1));
     assert_eq!(plan[0].stamped, version(3, 1));
     assert_eq!(plan[0].targets, vec![a, c]);
 
-    let mut fourth = ClaimRound::new(Some(b), 4, 0, &replicas, &[]);
-    fourth.receive(a, None);
-    fourth.receive(b, Some(&claimed(&[(&name, version(2, 1))])));
-    fourth.receive(c, Some(&claimed(&[(&name, version(3, 1))])));
+    let mut fourth = ClaimRound::new(Some(b), writer(4, 0), 0, &replicas, &[]);
+    fourth.receive(a, Err(unreached()));
+    fourth.receive(b, Ok(claimed(&[(&name, version(2, 1))])));
+    fourth.receive(c, Ok(claimed(&[(&name, version(3, 1))])));
     let plan = fourth.plan()?;
     assert_eq!(plan[0].version, version(3, 1));
     assert_eq!(plan[0].source, c);

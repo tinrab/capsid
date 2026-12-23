@@ -1,17 +1,16 @@
-use std::{collections::BTreeSet, net::SocketAddr};
+use std::net::SocketAddr;
 
 use capsid_cluster_protocol::{AsNode, Enrollment, Renewal, sessions::Availability};
-use capsid_cluster_registry::{Registry, placement::require_worker};
+use capsid_cluster_registry::{Registry, placement::require_worker, testing::report};
 use capsid_core::{Category, files, testing::Result};
 use capsid_host::{StateRoot, testing::free_address};
 use capsid_identity::{Certificate, ControlTransport, Identity, Membership, SigningRequest};
-use capsid_membership::{RENEW_BEFORE, load_membership};
+use capsid_membership::{RENEWAL_MARGIN, load_membership};
 use capsid_model::{
-    Runtime as InstanceRuntime, RuntimeMode,
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
-use capsid_placement::node::{self, Capacity};
+use capsid_placement::node;
 use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 
@@ -48,7 +47,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot
     let key = SigningRequest::generate()?;
     let past = UnixMillis::now() - age;
     let mut registry = Registry::open(service.authority(), identity.clone())?;
-    let grant = registry.token(Role::Worker, 900, past)?;
+    let grant = registry.token(Role::Worker, 900_000, past)?;
     let certificate = registry.enroll(
         &Enrollment {
             cluster: info.id,
@@ -68,34 +67,8 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot
         },
     )?;
     let report = Report {
-        restore: None,
-        peer_network: None,
-        edge: None,
-        edge_tls: None,
-        edge_addresses: None,
-        ingress: None,
-        scheduling: None,
-        capabilities: [Capability::Execution].into(),
-        execution_error: None,
-        id: node,
         boot_id: capsid_host::boot_id()?,
-        architecture: "x86_64".into(),
-        operating_system: "linux".into(),
-        runtimes: BTreeSet::from([InstanceRuntime::Firecracker]),
-        guest_assets: None,
-        mode: RuntimeMode::Confined,
-        settled_at: Default::default(),
-        capacity: Capacity {
-            logical_cpus: 2,
-            vcpus: 2,
-            memory_total_mib: 1024,
-            memory_available_mib: 512,
-            storage_total_bytes: 4096,
-            storage_available_bytes: 2048,
-            checkpoint_total_bytes: 1 << 40,
-            checkpoint_free_bytes: 1 << 40,
-            gpus: Vec::new(),
-        },
+        ..report(node)
     };
     Ok((root, service, worker, report))
 }
@@ -130,7 +103,7 @@ async fn test_heartbeats_teach_a_worker_controllers_that_joined_after_its_enroll
     let joined: SocketAddr = "127.0.0.1:9".parse()?;
     {
         let mut registry = Registry::open(service.authority(), identity.clone())?;
-        let grant = registry.token(Role::Controller, 900, UnixMillis::now())?;
+        let grant = registry.token(Role::Controller, 900_000, UnixMillis::now())?;
         registry.join_controller(&grant.token, NodeId::new(), joined, None, UnixMillis::now())?;
     }
     let enrolled = load_membership(&worker, Role::Worker)?.cluster.controllers;
@@ -226,7 +199,7 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
             .member
             .expires_at
             .duration_since(UnixMillis::now())
-            > RENEW_BEFORE
+            > RENEWAL_MARGIN
     );
     let mut client = client_state(&worker)?;
     client.tick(report).await?;

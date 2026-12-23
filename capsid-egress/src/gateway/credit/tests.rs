@@ -22,9 +22,13 @@ use crate::{
 
 struct Fixture {
     reservation: Reservation,
+
     limit: u64,
+
     charged: Mutex<u64>,
+
     calls: AtomicUsize,
+
     unavailable: AtomicBool,
 }
 
@@ -57,7 +61,7 @@ impl Fixture {
         Ok(Authorized {
             sent_at: Instant::now(),
             response: Response {
-                now_ms: 1000,
+                answered_at: UnixMillis::from_ms(1000),
                 reply: Reply::Reservation(reservation),
             },
         })
@@ -75,8 +79,8 @@ fn fixture(limit: u64) -> Result<Arc<Fixture>> {
             },
             bytes: 0,
             state: OperationState::Dispatched,
-            deadline_ms: 31_000,
-            idle_seconds: 5,
+            expires_at: UnixMillis::from_ms(31_000),
+            idle_ms: 5_000,
         },
         limit,
         charged: Mutex::new(0),
@@ -165,11 +169,15 @@ fn test_network_latency_consumes_deadline_without_relying_on_worker_wall_clock()
     let authorized = Authorized {
         sent_at: Instant::now() - Duration::from_secs(2),
         response: Response {
-            now_ms: 1000,
+            answered_at: UnixMillis::from_ms(1000),
             reply: Reply::Reservation(fixture.reservation.clone()),
         },
     };
-    assert!(authorized.deadline(2000).is_err());
-    assert!(authorized.deadline(1000 + 3_600_001).is_err());
+    assert!(authorized.deadline(UnixMillis::from_ms(2000)).is_err());
+    assert!(
+        authorized
+            .deadline(UnixMillis::from_ms(1000 + 3_600_001))
+            .is_err()
+    );
     Ok(())
 }

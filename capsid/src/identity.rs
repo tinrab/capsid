@@ -1,11 +1,8 @@
-use std::{
-    io::{self, IsTerminal, Read},
-    process::ExitCode,
-    time::Duration,
-};
+use std::{process::ExitCode, time::Duration};
 
 use capsid_client::Client;
-use capsid_error::{Error, Result};
+use capsid_core::{millis, units::KIB};
+use capsid_error::Result;
 use capsid_identity::workload::{Expected, verify_token};
 use capsid_model::{
     api::route,
@@ -13,43 +10,46 @@ use capsid_model::{
     time::UnixMillis,
 };
 use clap::{Args, Subcommand};
+use zeroize::Zeroizing;
 
 use crate::{
     cli::parse,
-    conversion::to_u32,
     output::{self, Output},
+    piped,
 };
 
-const MAX_TOKEN_BYTES: u64 = 16 * 1024;
+const MAX_TOKEN_BYTES: u64 = 16 * KIB;
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Show the identity settings and the signing keys")]
     Inspect,
 
+    #[command(about = "Change the issuer, the trust domain, or how long tokens last")]
     Set(Set),
 
     #[command(
-        about = "Publishes a new key of each kind, which signs once verifiers have had the publish delay to fetch it"
+        about = "Publish a new key of each kind, which signs once verifiers have had the publish delay to fetch it"
     )]
     Rotate {
-        #[arg(long)]
+        #[arg(long, help = "Only this kind of key; both by default")]
         kind: Option<KeyKind>,
 
-        #[arg(long, help = "Signs with the new key at once, for a key that leaked")]
+        #[arg(long, help = "Sign with the new key at once, for a key that leaked")]
         now: bool,
     },
 
-    #[command(about = "Prints the key set, for publishing at the issuer URL")]
+    #[command(about = "Print the key set, for publishing at the issuer URL")]
     Jwks,
 
-    #[command(about = "Prints the OpenID discovery document, for publishing at the issuer URL")]
+    #[command(about = "Print the OpenID discovery document, for publishing at the issuer URL")]
     Discovery,
 
     #[command(
-        about = "Checks a token, given or read from stdin, against the published keys, and prints its claims"
+        about = "Check a token, given or read from stdin, against the published keys, and print its claims"
     )]
     Verify {
-        #[arg(long)]
+        #[arg(long, help = "The audience the token has to name")]
         audience: Option<String>,
 
         token: Option<String>,
@@ -64,34 +64,22 @@ pub(crate) struct Set {
     )]
     issuer: Option<String>,
 
-    #[arg(long)]
+    #[arg(long, help = "The trust domain of SPIFFE IDs")]
     trust_domain: Option<String>,
 
     #[arg(
         long,
         value_parser = parse::duration,
-        help = "The lifetime of a token or certificate that asks for none, in whole seconds, such as 15m"
+        help = "The lifetime of a token or certificate that asks for none, such as 15m"
     )]
     default_lifetime: Option<Duration>,
 
     #[arg(
         long,
         value_parser = parse::duration,
-        help = "The longest lifetime a token or certificate may ask for, in whole seconds, such as 24h"
+        help = "The longest lifetime a token or certificate may ask for, at most 1h"
     )]
     max_lifetime: Option<Duration>,
-}
-
-// A lifetime flag as the whole seconds the settings record.
-fn lifetime_seconds(lifetime: Option<Duration>, flag: &str) -> Result<Option<u32>> {
-    lifetime
-        .map(|lifetime| {
-            to_u32(
-                parse::seconds(lifetime, flag, 1..=u64::from(u32::MAX))?,
-                flag,
-            )
-        })
-        .transpose()
 }
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
@@ -104,11 +92,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let update = SettingsUpdate {
                 trust_domain: set.trust_domain,
                 issuer: set.issuer,
-                default_lifetime_seconds: lifetime_seconds(
-                    set.default_lifetime,
-                    "--default-lifetime",
-                )?,
-                max_lifetime_seconds: lifetime_seconds(set.max_lifetime, "--max-lifetime")?,
+                default_lifetime_ms: set.default_lifetime.map(millis),
+                max_lifetime_ms: set.max_lifetime.map(millis),
             };
             let settings: Settings = client.post(route::IDENTITY_SETTINGS, &update).await?;
             output.describe(&settings)?;
@@ -129,8 +114,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Verify { audience, token } => {
             let token = match token {
-                Some(token) => token,
-                None => read_token()?,
+                Some(token) => Zeroizing::new(token),
+                None => piped::secret("the token", MAX_TOKEN_BYTES)?,
             };
             let keys: Jwks = client.get(route::IDENTITY_JWKS).await?;
             let status: Status = client.get(route::IDENTITY).await?;
@@ -144,18 +129,4 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-fn read_token() -> Result<String> {
-    if io::stdin().is_terminal() {
-        return Err(Error::invalid(
-            "pass the token as an argument or pipe it to stdin",
-        ));
-    }
-
-    let mut token = String::new();
-    io::stdin()
-        .take(MAX_TOKEN_BYTES)
-        .read_to_string(&mut token)?;
-    Ok(token.trim().to_owned())
 }

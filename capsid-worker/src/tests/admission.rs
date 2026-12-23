@@ -22,7 +22,7 @@ fn test_transient_admission_preserves_attempt_without_allocation_and_allows_canc
                 reason: Some(PendingReason::ReservationsUnavailable),
             }
         );
-        assert!(worker.journal.get(instance.attempt)?.is_none());
+        assert!(worker.journal.get_attempt(instance.attempt)?.is_none());
         assert!(!worker.root.attempt(instance.attempt).exists());
         assert!(worker.children.is_empty());
     }
@@ -67,7 +67,7 @@ fn test_permanent_admission_failure_is_not_hidden_by_capacity_pressure() -> Resu
             ..
         }
     ));
-    assert!(worker.journal.get(instance.attempt)?.is_none());
+    assert!(worker.journal.get_attempt(instance.attempt)?.is_none());
     assert!(worker.children.is_empty());
     Ok(())
 }
@@ -124,7 +124,7 @@ fn test_unadmitted_intents_do_not_block_each_other_and_claims_survive_reopen() -
     }));
     for instance in &queued {
         worker.reconcile_one(instance, &queued)?;
-        assert!(worker.journal.get(instance.attempt)?.is_none());
+        assert!(worker.journal.get_attempt(instance.attempt)?.is_none());
     }
     worker.reserve_management(Some(Reservations::default()));
     worker.reconcile_one(&first, &queued)?;
@@ -148,7 +148,7 @@ fn test_unadmitted_intents_do_not_block_each_other_and_claims_survive_reopen() -
         worker.reservations(&queued, None)?.memory_mib,
         reserved_memory_mib(&first.spec)?
     );
-    assert!(worker.journal.get(second.attempt)?.is_none());
+    assert!(worker.journal.get_attempt(second.attempt)?.is_none());
     Ok(())
 }
 
@@ -173,7 +173,7 @@ fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stay
             ..
         }
     ));
-    assert!(worker.journal.get(failed.attempt)?.is_none());
+    assert!(worker.journal.get_attempt(failed.attempt)?.is_none());
     assert_eq!(
         worker.reservations(slice::from_ref(&failed), None)?,
         Reservations::default()
@@ -228,10 +228,10 @@ fn test_cpu_claims_block_new_starts_until_confirmed_termination() -> Result {
     for owner in &all[1..] {
         let mut record = worker
             .journal
-            .get(owner.attempt)?
+            .get_attempt(owner.attempt)?
             .ok_or("missing resource claim")?;
         record.cleanup = CleanupState::TerminationConfirmed;
-        worker.journal.put(&record)?;
+        worker.journal.put_attempt(&record, UnixMillis::now())?;
         assert!(
             worker.reserve_attempt(owner).is_err(),
             "terminated claim resurrected"

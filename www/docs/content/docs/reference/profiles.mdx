@@ -7,7 +7,7 @@ A profile is a set of limits with a name, like a plan that a provider sells.
 Every project at the top of the tree has one.
 
 ```sh
-capsid profile set free \
+capsid profile put free \
   --vcpus 2 --memory 4GiB --instances 5 \
   --ceiling instance_vcpus=1 --ceiling script_cpu_ms=50 \
   --default script_cpu_ms=10 \
@@ -39,6 +39,7 @@ How much a project can have at one time.
 | `--dataset-size`    | What datasets hold together                       | No limit        |
 | `--buckets`         | Buckets                                           | 512             |
 | `--bucket-size`     | What buckets hold together                        | No limit        |
+| `--secrets`         | Named secrets                                     | 2,048           |
 | `--functions`       | Functions                                         | 128             |
 | `--durable-classes` | Durable classes                                   | 8               |
 | `--durable-size`    | What the durables of its classes store together   | No limit        |
@@ -192,7 +193,7 @@ To give a customer workers of their own, put a label and a taint on the workers,
 
 ```sh
 capsid worker --state-dir /var/lib/capsid-worker --label pool=x --taint pool=x
-capsid profile set pool-x --placement pool=x --tolerations pool=x
+capsid profile put pool-x --placement pool=x --tolerations pool=x
 capsid project set x --profile pool-x
 ```
 
@@ -201,7 +202,7 @@ capsid project set x --profile pool-x
 How much a project can use in a day or a month, as `--budget MEASURE=AMOUNT/PERIOD`:
 
 ```sh
-capsid profile set team \
+capsid profile put team \
   --budget vcpu_seconds=360000/month \
   --budget gpu_seconds.h100-80gb=36000/month \
   --budget cost=500/month:stop

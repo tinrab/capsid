@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_authority::{Commits, FRESH};
+use capsid_authority::{Commits, REPORT_TTL};
 use capsid_error::Result;
 use capsid_model::{AttemptId, autoscale::Measured, load::Reporter};
 use capsid_proxy::{ingress::GRANT_TTL, routes};
@@ -76,7 +76,7 @@ impl Reports {
                     .as_ref()
                     .map_or_else(|| led_for(&commits, round.now), |(_, age)| *age);
                 match calls {
-                    Some((calls, age)) if age < FRESH => {
+                    Some((calls, age)) if age < REPORT_TTL => {
                         for (attempt, count) in calls.active {
                             if service.attempts.contains_key(&attempt) && count > 0 {
                                 measured.active += u64::from(count);

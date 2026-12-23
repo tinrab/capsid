@@ -8,6 +8,7 @@ use capsid_model::{
     execution::Observation,
     logs::{LOG_CAPACITY, LogStream},
     project::Limit,
+    time::{BootId, UnixMillis},
     worker::{CleanupState, WorkerRecord},
 };
 
@@ -54,7 +55,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
         ownership: Some(WorkerRecord {
             instance: first.id,
             attempt: first.attempt,
-            host_boot_id: "test".into(),
+            host_boot_id: BootId::new(),
             supervisor: None,
             observed: instance.observed.clone(),
             cleanup: CleanupState::Pending,
@@ -62,7 +63,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
         held: None,
         completion: Some(completion("old-output")?),
     };
-    store.worker_observation(node, &observed)?;
+    store.worker_observation(node, &observed, UnixMillis::from_ms(1))?;
     assert!(!store.completion_ready(&first)?);
     assert!(
         store
@@ -71,9 +72,9 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     );
     observed.sequence = NonZeroU64::new(2).ok_or("zero")?;
     observed.ownership.as_mut().ok_or("no owner")?.cleanup = CleanupState::TerminationConfirmed;
-    store.worker_observation(node, &observed)?;
+    store.worker_observation(node, &observed, UnixMillis::from_ms(1))?;
     assert!(store.completion_ready(&first)?);
-    store.worker_observation(node, &observed)?;
+    store.worker_observation(node, &observed, UnixMillis::from_ms(1))?;
     let record: String = store.connection.query_row(
         "SELECT record FROM execution_assignments WHERE instance = ?1",
         [first.id],
@@ -91,15 +92,25 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
             .bytes,
         b"old-output"
     );
-    store.request_operation(first.id, RequestId::new(), OperationKind::Stop)?;
-    store.request_operation(first.id, RequestId::new(), OperationKind::Start)?;
+    store.request_operation(
+        first.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
+    store.request_operation(
+        first.id,
+        RequestId::new(),
+        OperationKind::Start,
+        UnixMillis::now(),
+    )?;
     let next = store.find_instance("remote")?;
     assert_ne!(next.attempt, first.attempt);
     assert!(!store.completion_ready(&next)?);
     store.retain_remote_completion(first.id, next.attempt, &completion("new-output")?)?;
     observed.sequence = NonZeroU64::new(3).ok_or("zero")?;
     observed.completion = Some(completion("stale-output")?);
-    store.worker_observation(node, &observed)?;
+    store.worker_observation(node, &observed, UnixMillis::from_ms(1))?;
     assert_eq!(
         store
             .get_remote_completion_log(first.id, first.attempt, LogStream::Application)?
@@ -120,9 +131,20 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
         ObservedState::Stopped {
             outcome: Some(capsid_protocol::ExitOutcome::Code(0)),
         },
+        UnixMillis::now(),
     )?;
-    store.request_operation(first.id, RequestId::new(), OperationKind::Remove)?;
-    store.observe_instance(first.id, next.attempt, ObservedState::Removed)?;
+    store.request_operation(
+        first.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
+    store.observe_instance(
+        first.id,
+        next.attempt,
+        ObservedState::Removed,
+        UnixMillis::now(),
+    )?;
     assert!(
         store
             .find_attempt(first.id.to_string(), first.attempt)

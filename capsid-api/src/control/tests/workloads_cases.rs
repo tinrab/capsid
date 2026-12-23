@@ -19,7 +19,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             &mut world.core,
         ),
     );
-    // A plan sees only its own project, so A's world.service reads as world.a new one.
+    // A plan sees only its own project, so A's service reads as a new one.
     let planned = dispatch(
         workloads::Plan {
             request: PlanRequest {
@@ -31,7 +31,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     assert_eq!(planned.action, Action::Create);
     assert!(planned.generation.is_none());
     cases.covered.insert(route::WORKLOAD_PLANS);
-    // Project A's records changed, but B's world.caller reads only B's events.
+    // Project A's records changed, but B's caller reads only B's events.
     let events = dispatch(
         events::List {
             caller: world.caller.clone(),
@@ -62,16 +62,22 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     );
     cases.hidden(
         &[route::WORKLOAD_REVISIONS],
-        dispatch(workloads::Revisions { target: web() }, &mut world.core),
+        dispatch(workloads::ListRevisions { target: web() }, &mut world.core),
     );
     cases.hidden(
         &[route::WORKLOAD_RUNS],
-        dispatch(workloads::JobRuns { target: web() }, &mut world.core),
+        dispatch(
+            workloads::ListRuns {
+                target: web(),
+                after: None,
+            },
+            &mut world.core,
+        ),
     );
     cases.hidden(
         &[route::WORKLOAD_RUN],
         dispatch(
-            workloads::JobRun {
+            workloads::GetRun {
                 target: web(),
                 run: JobRunId::new(),
             },
@@ -81,7 +87,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.hidden(
         &[route::WORKLOAD_RETRY],
         dispatch(
-            workloads::JobRetry {
+            workloads::Retry {
                 target: web(),
                 request: RetryRequest {
                     request_id: RequestId::new(),
@@ -109,10 +115,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             workloads::Traffic {
                 target: web(),
-                request: TrafficRequest {
-                    request_id: RequestId::new(),
-                    percent: 25,
-                },
+                request: TrafficRequest { percent: 25 },
             },
             &mut world.core,
         ),
@@ -135,7 +138,10 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             workloads::StartAction {
                 target: web(),
                 action: Name::create("flush")?,
-                ordinal: None,
+                request: ActionRequest {
+                    request_id: RequestId::new(),
+                    ordinal: None,
+                },
             },
             &mut world.core,
         ),

@@ -1,3 +1,4 @@
+use capsid_core::named_enum;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -74,9 +75,9 @@ pub(crate) struct Exec {
     pub(crate) env: Vec<String>,
 
     #[schemars(
-        description = "Seconds before the command gets SIGTERM; 60 by default, at most 600"
+        description = "Milliseconds before the command gets SIGTERM; 60000 by default, at most 600000"
     )]
-    pub(crate) timeout_seconds: Option<u64>,
+    pub(crate) timeout_ms: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -106,13 +107,13 @@ pub(crate) struct Read {
     pub(crate) length: Option<u64>,
 }
 
-#[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Encoding {
-    #[default]
-    Text,
-
-    Base64,
+named_enum! {
+    #[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
+    pub(crate) enum Encoding {
+        #[default]
+        Text = "text",
+        Base64 = "base64",
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]

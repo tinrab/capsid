@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 use capsid_identity::PeerDigest;
-use capsid_model::{AgentTag, NodeId};
+use capsid_model::{AgentTag, NodeId, cluster::Endpoint};
 use capsid_placement::node::{Ingress, NodeAddress};
 use serde::{Deserialize, Serialize};
 
@@ -51,4 +51,7 @@ pub struct RelayAssignment {
     pub epoch: NonZeroU64,
 
     pub workers: BTreeMap<NodeId, Ingress>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controllers: Vec<Endpoint>,
 }

@@ -28,6 +28,7 @@ impl Challenges {
 
 pub(crate) struct Held {
     challenges: Challenges,
+
     host: String,
 }
 

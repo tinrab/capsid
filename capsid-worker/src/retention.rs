@@ -1,15 +1,16 @@
 use std::{fs, path::Path};
 
 use capsid_attempt::{Snapshot, logs};
-use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, units::MIB};
+use capsid_core::{ErrorReport, IgnoreNotFound, units::MIB};
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
+use capsid_host::StateRoot;
 use capsid_model::{
-    Attempt, versions,
+    Attempt, AttemptId,
+    time::UnixMillis,
     worker::{CleanupState, WorkerRecord},
 };
-use rustix::fs::statvfs;
 
 use crate::Worker;
 
@@ -18,11 +19,24 @@ pub(crate) const METADATA_HEADROOM: u64 = 16 * MIB;
 // Checks that the file system of a database has room for another attempt's
 // records.
 pub fn admit_metadata(database: &Path) -> Result<()> {
-    let space = statvfs(database)?;
-    if space.f_bavail.saturating_mul(space.f_frsize) < METADATA_HEADROOM {
-        return Err(Error::busy(
+    if capsid_host::available_disk_bytes(database)? < METADATA_HEADROOM {
+        return Err(Error::storage_full(
             "insufficient metadata disk headroom; free storage before starting another attempt",
         ));
+    }
+    Ok(())
+}
+
+// Removes the files of an attempt whose processes ended, and its jail.
+pub(crate) fn remove_attempt_files(root: &StateRoot, attempt: AttemptId) -> Result<()> {
+    for path in [root.attempt(attempt).to_path_buf(), root.jail(attempt)] {
+        fs::remove_dir_all(&path).ignore_not_found()?;
+        // A removal before this one may have crashed ahead of its sync.
+        if let Some(parent) = path.parent()
+            && parent.try_exists()?
+        {
+            capsid_host::sync_directory(parent)?;
+        }
     }
     Ok(())
 }
@@ -39,15 +53,13 @@ impl Worker {
             if logs::awaits_export(&self.root, attempt.id)? {
                 continue;
             }
-            match self
+
+            let collected = self
                 .collect_attempt_files(&attempt)
-                .and_then(|record| Ok(self.journal.collected_execution(&record)?))
-            {
-                Ok(()) => {}
-                Err(error) => {
-                    diagnostic::error!("attempt history {}: {}", attempt.id, error.report());
-                }
-            }
+                .and_then(|record| Ok(self.journal.collected_execution(&record)?));
+            let failure = collected.err().map(|error| error.report().to_string());
+            let what = format!("attempt history {}", attempt.id);
+            self.history_failures.update(attempt.id, &what, failure);
         }
         Ok(())
     }
@@ -55,7 +67,7 @@ impl Worker {
     fn collect_attempt_files(&mut self, attempt: &Attempt) -> Result<WorkerRecord> {
         let mut record = self
             .journal
-            .get(attempt.id)?
+            .get_attempt(attempt.id)?
             .filter(|record| {
                 record.instance == attempt.instance && record.cleanup != CleanupState::Pending
             })
@@ -64,37 +76,17 @@ impl Worker {
             return Ok(record);
         }
 
-        let directory = self.root.attempt(attempt.id);
-        if let Some(snapshot) = capsid_host::read_json_optional::<Snapshot>(&directory.status())? {
-            if snapshot.attempt != attempt.id || snapshot.schema_version != versions::STATE_RECORD {
-                return Err(Error::internal(
-                    "historical snapshot identity or version mismatch",
-                ));
-            }
-            if snapshot.host_boot_id == self.boot
-                && (snapshot.live(&self.boot)? || snapshot.runtime.is_live()?)
-            {
-                return Err(Error::busy("historical execution is still live"));
-            }
+        if let Some(snapshot) = Snapshot::load(&self.root, attempt.id)?
+            && snapshot.live(&self.boot)?
+        {
+            return Err(Error::busy("historical execution is still live"));
         }
 
         fault::point(&self.root, "history_collecting", attempt.id)?;
         disk::collect_attempt(&self.root, attempt.id)?;
-        for parent in [self.root.attempts(), self.root.firecracker_jails()] {
-            let path = parent.join(attempt.id.to_string());
-            match fs::remove_dir_all(&path).ignore_not_found()? {
-                Some(()) => capsid_host::sync_directory(&parent)?,
-                None => {
-                    // A prior deletion may have crashed before syncing its parent.
-                    if parent.exists() {
-                        capsid_host::sync_directory(&parent)?;
-                    }
-                }
-            }
-        }
-
+        remove_attempt_files(&self.root, attempt.id)?;
         record.cleanup = CleanupState::ResourcesRemoved;
-        self.journal.put(&record)?;
+        self.journal.put_attempt(&record, UnixMillis::now())?;
         fault::point(&self.root, "history_files_removed", attempt.id)?;
         Ok(record)
     }

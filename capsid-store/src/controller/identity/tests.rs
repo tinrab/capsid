@@ -1,7 +1,10 @@
-use capsid_core::testing::Result;
+use capsid_core::{
+    testing::Result,
+    units::{MINUTE_MS, SECOND_MS},
+};
 use capsid_host::secret::Keyring;
 use capsid_identity::workload::{Expected, verify_token};
-use capsid_model::{RequestId, identity::MAX_LIFETIME_SECONDS, workload::WORKLOAD_ENVIRONMENT};
+use capsid_model::{RequestId, identity::MAX_LIFETIME_MS, workload::WORKLOAD_ENVIRONMENT};
 
 use super::*;
 use crate::testing::{self, new_instance, spec};
@@ -29,13 +32,13 @@ fn token(
 ) -> Result<Token> {
     let request = TokenRequest {
         audience: "sts.example".to_owned(),
-        lifetime_seconds: None,
+        lifetime_ms: None,
     };
     Ok(store.issue_identity_token(root, instance, &request, at)?)
 }
 
 fn verify(store: &ControllerStore, token: &Token, at: UnixMillis) -> Result<Claims> {
-    let settings = store.identity_settings()?;
+    let settings = store.inspect_identity()?.settings;
     let issuer = settings.token_issuer();
     let expected = Expected {
         issuer: Some(&issuer),
@@ -56,7 +59,7 @@ fn header(token: &Token) -> &str {
 
 fn states(store: &ControllerStore, kind: KeyKind) -> Result<Vec<KeyState>> {
     Ok(store
-        .identity_status()?
+        .inspect_identity()?
         .keys
         .into_iter()
         .filter(|key| key.kind == kind)
@@ -85,11 +88,8 @@ fn test_a_token_names_the_attempt_and_verifies() -> Result {
     store.maintain_identity(&root, NOW)?;
     let issued = token(&store, &root, &instance, NOW)?;
     let claims = verify(&store, &issued, NOW)?;
-    let settings = store.identity_settings()?;
-    assert_eq!(
-        settings.trust_domain,
-        store.authority_epoch()?.uuid().to_string()
-    );
+    let settings = store.inspect_identity()?.settings;
+    assert_eq!(settings.trust_domain, store.authority_epoch().to_string());
     assert_eq!(claims.iss, format!("spiffe://{}", settings.trust_domain));
     assert_eq!(
         claims.sub,
@@ -103,20 +103,20 @@ fn test_a_token_names_the_attempt_and_verifies() -> Result {
     assert_eq!(claims.capsid.instance_name, "api-1");
     assert_eq!(
         claims.exp - claims.iat,
-        u64::from(settings.default_lifetime_seconds)
+        settings.default_lifetime_ms / SECOND_MS
     );
-    assert_eq!(issued.expires_at_ms, claims.exp * 1000);
+    assert_eq!(issued.expires_at, UnixMillis::from_secs(claims.exp));
 
     let too_long = TokenRequest {
         audience: "sts.example".to_owned(),
-        lifetime_seconds: Some(settings.max_lifetime_seconds + 1),
+        lifetime_ms: Some(settings.max_lifetime_ms + 1),
     };
     assert!(
         store
             .issue_identity_token(&root, &instance, &too_long, NOW)
             .is_err()
     );
-    let after = NOW + Duration::from_secs(u64::from(settings.default_lifetime_seconds) + 120);
+    let after = NOW.after(settings.default_lifetime_ms + 2 * MINUTE_MS);
     assert!(verify(&store, &issued, after).is_err());
     Ok(())
 }
@@ -135,13 +135,13 @@ fn test_settings_change_the_issuer_and_trust_domain() -> Result {
             issuer: Some(invalid.to_owned()),
             ..SettingsUpdate::default()
         };
-        assert!(store.set_identity_settings(&update).is_err(), "{invalid}");
+        assert!(store.put_identity_settings(&update).is_err(), "{invalid}");
     }
 
-    store.set_identity_settings(&SettingsUpdate {
+    store.put_identity_settings(&SettingsUpdate {
         issuer: Some("https://issuer.example".to_owned()),
         trust_domain: Some("prod.example".to_owned()),
-        default_lifetime_seconds: Some(60),
+        default_lifetime_ms: Some(MINUTE_MS),
         ..SettingsUpdate::default()
     })?;
     let discovery = store.identity_discovery()?;
@@ -155,10 +155,10 @@ fn test_settings_change_the_issuer_and_trust_domain() -> Result {
     assert_eq!(claims.exp - claims.iat, 60);
 
     let longer_default = SettingsUpdate {
-        default_lifetime_seconds: Some(MAX_LIFETIME_SECONDS + 1),
+        default_lifetime_ms: Some(MAX_LIFETIME_MS + 1),
         ..SettingsUpdate::default()
     };
-    assert!(store.set_identity_settings(&longer_default).is_err());
+    assert!(store.put_identity_settings(&longer_default).is_err());
     Ok(())
 }
 
@@ -225,7 +225,7 @@ fn test_rotating_now_signs_with_the_new_key_at_once() -> Result {
 fn test_an_old_key_rotates_on_its_own() -> Result {
     let (mut store, root, _) = fixture()?;
     store.maintain_identity(&root, NOW)?;
-    store.maintain_identity(&root, NOW + ROTATION_AGE)?;
+    store.maintain_identity(&root, NOW + ROTATION_INTERVAL)?;
     assert_eq!(
         states(&store, KeyKind::Token)?,
         [KeyState::Active, KeyState::Next]
@@ -245,18 +245,18 @@ fn test_a_certificate_names_the_spiffe_id_with_every_published_authority() -> Re
         &root,
         &instance,
         &CertificateRequest {
-            lifetime_seconds: Some(60),
+            lifetime_ms: Some(60_000),
         },
         NOW,
     )?;
-    let settings = store.identity_settings()?;
+    let settings = store.inspect_identity()?.settings;
     assert!(certificate.spiffe_id.ends_with("/instance/api-1"));
     assert!(
         certificate
             .spiffe_id
             .starts_with(&format!("spiffe://{}/", settings.trust_domain))
     );
-    assert_eq!(certificate.expires_at_ms, (NOW.as_secs() + 60) * 1000);
+    assert_eq!(certificate.expires_at, NOW.after(60_000));
     assert_eq!(certificate.bundle.matches("BEGIN CERTIFICATE").count(), 1);
     store.rotate_identity(
         &root,

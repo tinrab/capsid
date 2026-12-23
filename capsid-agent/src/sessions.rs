@@ -9,47 +9,45 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_core::{ErrorReport, len_u64, sync::lock};
-use capsid_guest::{Error, Result, Server, files::nonblocking, transport::Transport};
+use capsid_core::{len_u64, sync::lock};
+use capsid_guest::{
+    Error, Result, Server,
+    files::{nonblocking, not_ready},
+    transport::Transport,
+};
 use capsid_protocol::{
-    AttemptId, ExitOutcome, FrameDecoder, ports, read_frame,
+    AttemptId, ExitOutcome, FrameDecoder, ports, read_frame, reason,
     session::{Attach, BUFFER_BYTES, CHUNK, Event, Input, Options, Rejection, Size},
     write_frame,
 };
 use capsid_relay::{Handshake, StopFlag};
-use nix::{
-    sys::signal::{Signal, killpg},
-    unistd::Pid,
-};
 use rustix::{
     event::{self, PollFlags, Timespec},
-    fs::{self, Gid, Mode, OFlags, Uid},
+    fs::{self, Mode, OFlags},
     io::Errno,
     pipe::{self, PipeFlags},
-    process,
+    process::{self, Pid, Signal, kill_process_group},
     pty::{self, OpenptFlags},
     termios::{self, Winsize},
 };
 
 use crate::{
     conversion::to_usize,
-    process::{Confinement, LaunchContext, child_pid, command, to_signal},
+    process::{Confinement, LaunchContext, command, to_signal},
 };
 
-const INITIAL_ATTACHMENT: Duration = Duration::from_secs(30);
+const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(30);
 
-const ATTACHMENT_POLL: Duration = Duration::from_millis(10);
+const ATTACHMENT_INTERVAL: Duration = Duration::from_millis(10);
 
 const MAX_OUTPUT_CHUNKS: usize = 64;
 
+// An attachment reads no further input while this many signals wait.
+const MAX_QUEUED_SIGNALS: usize = 16;
+
 const MAX_READS_PER_TICK: usize = 16;
 
-const FORWARDED_SIGNALS: [Signal; 4] = [
-    Signal::SIGHUP,
-    Signal::SIGINT,
-    Signal::SIGQUIT,
-    Signal::SIGTERM,
-];
+const FORWARDED_SIGNALS: [Signal; 4] = [Signal::HUP, Signal::INT, Signal::QUIT, Signal::TERM];
 
 type SharedState = Arc<Mutex<State>>;
 
@@ -72,33 +70,57 @@ impl Registry {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stream {
+    Stdout,
+    Stderr,
+}
+
 struct Chunk {
     offset: u64,
-    stderr: bool,
+
+    stream: Stream,
+
     bytes: Vec<u8>,
 }
 
 struct Pending {
     bytes: Vec<u8>,
+
     written: usize,
+
     next: u64,
+
     terminal: bool,
 }
 
 pub(crate) struct State {
     options: Options,
+
     attached: bool,
+
     initial_attachment_deadline: Option<Instant>,
+
     sent: u64,
+
     output: VecDeque<Chunk>,
+
     retained: usize,
+
     next: u64,
+
     input: VecDeque<u8>,
+
     eof: bool,
+
     resize: Option<Size>,
+
     signals: VecDeque<Signal>,
+
     outcome: Option<ExitOutcome>,
+
     drained: bool,
+
     failure: Option<String>,
 }
 
@@ -107,7 +129,7 @@ impl State {
         Self {
             options,
             attached: false,
-            initial_attachment_deadline: Some(Instant::now() + INITIAL_ATTACHMENT),
+            initial_attachment_deadline: Some(Instant::now() + ATTACHMENT_TIMEOUT),
             sent: 0,
             output: VecDeque::new(),
             retained: 0,
@@ -164,7 +186,7 @@ impl State {
         true
     }
 
-    fn append(&mut self, bytes: &[u8], stderr: bool) -> Result<()> {
+    fn append(&mut self, bytes: &[u8], stream: Stream) -> Result<()> {
         let offset = self.next;
         self.next = self
             .next
@@ -172,12 +194,12 @@ impl State {
             .ok_or_else(|| Error::conflict("session output offset exhausted"))?;
         self.output.push_back(Chunk {
             offset,
-            stderr,
+            stream,
             bytes: bytes.to_vec(),
         });
         self.retained += bytes.len();
         // Bound metadata too, even for alternating one-byte stdout/stderr reads.
-        while self.retained > BUFFER_BYTES || self.output.len() > 64 {
+        while self.retained > BUFFER_BYTES || self.output.len() > MAX_OUTPUT_CHUNKS {
             if let Some(old) = self.output.pop_front() {
                 self.retained -= old.bytes.len();
             }
@@ -196,7 +218,7 @@ impl State {
                 let start = to_usize(offset - chunk.offset, "session output offset")?;
                 return Ok(Some(Event::Data {
                     offset,
-                    stderr: chunk.stderr,
+                    stderr: chunk.stream == Stream::Stderr,
                     bytes: chunk.bytes[start..].to_vec(),
                 }));
             }
@@ -215,10 +237,13 @@ impl State {
 }
 
 pub(crate) struct Session {
-    pub pid: Pid,
+    pub(crate) pid: Pid,
+
     state: Arc<Mutex<State>>,
+
     input: Option<File>,
-    output: Vec<(File, bool)>,
+
+    output: Vec<(File, Stream)>,
 }
 
 impl Session {
@@ -261,7 +286,7 @@ impl Session {
         }
 
         if let Some(error) = failed {
-            state.failure = Some(format!("command I/O failed: {}", error.report()));
+            state.failure = Some(format!("command I/O failed: {}", reason::of(&error)));
         }
     }
 }
@@ -271,21 +296,19 @@ fn deliver_controls(state: &mut State, master: Option<&File>, leader: Pid) {
         && let Some(master) = master
         && let Err(error) = termios::tcsetwinsize(master, winsize(size))
     {
-        state.failure = Some(format!("terminal resize failed: {}", error.report()));
+        state.failure = Some(format!("terminal resize failed: {}", reason::of(&error)));
     }
 
     let tty = state.options.tty;
     for signal in state.signals.drain(..) {
         // Only an unreaped leader's group can be signalled, avoiding PID reuse.
         let group = if let Some(master) = master.filter(|_| tty) {
-            termios::tcgetpgrp(master)
-                .ok()
-                .map(|pid| Pid::from_raw(pid.as_raw_nonzero().get()))
+            termios::tcgetpgrp(master).ok()
         } else {
             Some(leader)
         };
         if let Some(group) = group {
-            let _ = killpg(group, signal);
+            let _ = kill_process_group(group, signal);
         }
     }
 }
@@ -303,18 +326,14 @@ fn write_input(state: &mut State, input: &mut Option<File>) {
         Ok(count) => {
             state.input.drain(..count);
         }
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-            ) => {}
+        Err(error) if not_ready(&error) => {}
         // The command closed its input or its terminal hung up.
         Err(error) if matches!(Errno::from_io_error(&error), Some(Errno::IO | Errno::PIPE)) => {
             state.input.clear();
             state.eof = true;
         }
         Err(error) => {
-            state.failure = Some(format!("command input failed: {}", error.report()));
+            state.failure = Some(format!("command input failed: {}", reason::of(&error)));
             state.input.clear();
             state.eof = true;
             input.take();
@@ -322,10 +341,10 @@ fn write_input(state: &mut State, input: &mut Option<File>) {
     }
 }
 
-fn read_output(state: &mut State, outputs: &mut Vec<(File, bool)>) -> Option<Error> {
+fn read_output(state: &mut State, outputs: &mut Vec<(File, Stream)>) -> Option<Error> {
     let mut bytes = [0; CHUNK];
     let mut failed = None;
-    outputs.retain_mut(|(output, stderr)| {
+    outputs.retain_mut(|(output, stream)| {
         // Bounded work per command keeps management and other sessions responsive.
         for _ in 0..MAX_READS_PER_TICK {
             if !state.capture_available() {
@@ -334,7 +353,7 @@ fn read_output(state: &mut State, outputs: &mut Vec<(File, bool)>) -> Option<Err
             match output.read(&mut bytes) {
                 Ok(0) => return false,
                 Ok(count) => {
-                    if let Err(error) = state.append(&bytes[..count], *stderr) {
+                    if let Err(error) = state.append(&bytes[..count], *stream) {
                         failed = Some(error);
                         return false;
                     }
@@ -416,7 +435,7 @@ pub(crate) fn spawn(
     }
 
     let child = command.spawn()?;
-    let pid = child_pid(&child)?;
+    let pid = Pid::from_child(&child);
     // PID 1 records the leader before its next reap, independently of attachments.
     drop(child);
     Ok(Session {
@@ -427,7 +446,7 @@ pub(crate) fn spawn(
     })
 }
 
-type Streams = (Option<File>, Vec<(File, bool)>);
+type Streams = (Option<File>, Vec<(File, Stream)>);
 
 fn terminal_streams(
     command: &mut Command,
@@ -459,8 +478,8 @@ fn terminal_streams(
     // Grant the image user access to its terminal without exposing other PTYs.
     fs::fchown(
         &slave,
-        Some(Uid::from_raw(context.identity.uid.as_raw())),
-        Some(Gid::from_raw(context.identity.gid.as_raw())),
+        Some(context.identity.uid),
+        Some(context.identity.gid),
     )?;
     termios::tcsetwinsize(
         &master,
@@ -473,7 +492,7 @@ fn terminal_streams(
         .stdin(Stdio::from(slave.try_clone()?))
         .stdout(Stdio::from(slave.try_clone()?))
         .stderr(Stdio::from(slave));
-    Ok((Some(master.try_clone()?), vec![(master, false)]))
+    Ok((Some(master.try_clone()?), vec![(master, Stream::Stdout)]))
 }
 
 fn pipe_streams(command: &mut Command, options: Options) -> Result<Streams> {
@@ -493,8 +512,8 @@ fn pipe_streams(command: &mut Command, options: Options) -> Result<Streams> {
     Ok((
         input,
         vec![
-            (File::from(stdout_read), false),
-            (File::from(stderr_read), true),
+            (File::from(stdout_read), Stream::Stdout),
+            (File::from(stderr_read), Stream::Stderr),
         ],
     ))
 }
@@ -538,7 +557,7 @@ fn attach(
         // Leave bytes in the transport when the command cannot accept more input.
         let can_read = {
             let state = lock(&state);
-            state.input.len() <= BUFFER_BYTES - CHUNK && state.signals.len() < 16
+            state.input.len() <= BUFFER_BYTES - CHUNK && state.signals.len() < MAX_QUEUED_SIGNALS
         };
         if can_read && let Some(input) = decoder.read::<Input>(&mut socket)? {
             progress = true;
@@ -567,16 +586,12 @@ fn attach(
                         pending = None;
                     }
                 }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    ) => {}
+                Err(error) if not_ready(&error) => {}
                 Err(error) => return Err(error.into()),
             }
         }
         if !progress {
-            thread::sleep(ATTACHMENT_POLL);
+            thread::sleep(ATTACHMENT_INTERVAL);
         }
     }
     Ok(())
@@ -687,7 +702,12 @@ mod tests {
     fn test_tiny_output_bounds_metadata_and_backpressure_preserves_unsent_bytes() -> Result<()> {
         let mut state = empty_state();
         for index in 0..100_000 {
-            state.append(b"x", index % 2 == 0)?;
+            let stream = if index % 2 == 0 {
+                Stream::Stderr
+            } else {
+                Stream::Stdout
+            };
+            state.append(b"x", stream)?;
         }
         assert_eq!((state.output.len(), state.retained), (64, 64));
         assert!(matches!(
@@ -710,7 +730,7 @@ mod tests {
     #[test]
     fn test_a_reused_pid_cannot_overwrite_a_retained_exit_result() {
         let previous = Session {
-            pid: Pid::from_raw(42),
+            pid: Pid::INIT,
             state: Arc::new(Mutex::new(empty_state())),
             input: None,
             output: Vec::new(),

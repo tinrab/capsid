@@ -8,23 +8,25 @@ use rusqlite::{Connection, ToSql, params, types::ToSqlOutput};
 
 use crate::{Registry, ensure_capacity};
 
-const INSERT_CERTIFICATE: &str = "INSERT INTO certificates VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+const INSERT_CERTIFICATE: &str =
+    "INSERT INTO certificates (sha256, node, role, receipt, csr_sha256, expires_at, record)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
-const LIVE_CERTIFICATE_BY_HASH: &str =
+const LIVE_CERTIFICATE_BY_SHA256: &str =
     "SELECT c.record FROM certificates c JOIN nodes n ON n.id = c.node AND n.role = c.role WHERE
-        c.hash = ?1 AND c.expires > ?2 AND n.revoked = 0 AND n.role = ?3";
+        c.sha256 = ?1 AND c.expires_at > ?2 AND n.revoked = 0 AND n.role = ?3";
 
-const FORGOTTEN_BY_HASH: &str =
+const FORGOTTEN_BY_SHA256: &str =
     "SELECT n.forgotten FROM certificates c JOIN nodes n ON n.id = c.node AND n.role = c.role
-        WHERE c.hash = ?1";
+        WHERE c.sha256 = ?1";
 
 const CERTIFICATE_BY_RECEIPT: &str =
-    "SELECT node, csr_hash, record FROM certificates WHERE receipt = ?1";
+    "SELECT node, csr_sha256, record FROM certificates WHERE receipt = ?1";
 
 pub(crate) const DELETE_MEMBER_CERTIFICATES: &str =
     "DELETE FROM certificates WHERE node = ?1 AND role = ?2";
 
-const DELETE_EXPIRED_CERTIFICATES: &str = "DELETE FROM certificates WHERE expires <= ?1";
+const DELETE_EXPIRED_CERTIFICATES: &str = "DELETE FROM certificates WHERE expires_at <= ?1";
 
 const COUNT_CERTIFICATES_BY_NODE: &str = "SELECT COUNT(*) FROM certificates WHERE node = ?1";
 
@@ -53,7 +55,7 @@ pub(crate) fn insert_certificate(
     certificate: &Certificate,
     node: NodeId,
     receipt: &Receipt,
-    csr_hash: &ContentDigest,
+    csr_sha256: &ContentDigest,
     record: &str,
 ) -> Result<()> {
     records::execute(
@@ -64,7 +66,7 @@ pub(crate) fn insert_certificate(
             node,
             certificate.member.role,
             receipt,
-            csr_hash,
+            csr_sha256,
             certificate.member.expires_at,
             record
         ],
@@ -75,7 +77,7 @@ pub(crate) fn insert_certificate(
 struct AcceptedRenewal {
     node: NodeId,
 
-    csr_hash: ContentDigest,
+    csr_sha256: ContentDigest,
 
     record: String,
 }
@@ -83,76 +85,67 @@ struct AcceptedRenewal {
 pub fn authorize(
     connection: &Connection,
     peer: &PeerDigest,
-    current: UnixMillis,
+    now: UnixMillis,
     role: Role,
 ) -> Result<MemberInfo> {
-    let record: Option<String> = records::value(
+    let certificate: Option<Certificate> = records::get(
         connection,
-        LIVE_CERTIFICATE_BY_HASH,
-        params![peer, current, role],
+        LIVE_CERTIFICATE_BY_SHA256,
+        params![peer, now, role],
     )?;
-    let Some(record) = record else {
-        return Err(denial(connection, peer, role)?);
-    };
-    let certificate: Certificate = serde_json::from_str(&record)?;
-    Ok(certificate.member)
+    match certificate {
+        Some(certificate) => Ok(certificate.member),
+        None => Err(denial(connection, peer, role)?),
+    }
 }
 
 // A worker the operator forgot keeps its old state; it learns that it must be
 // wiped rather than wait for a revocation that will not be lifted.
 fn denial(connection: &Connection, peer: &PeerDigest, role: Role) -> Result<Error> {
-    let forgotten: Option<bool> = records::value(connection, FORGOTTEN_BY_HASH, [peer])?;
+    let forgotten: Option<bool> = records::value(connection, FORGOTTEN_BY_SHA256, [peer])?;
     Ok(if forgotten == Some(true) {
         Error::denied(
             "this worker was forgotten as lost; wipe its state directory and enroll it again with a new token",
         )
     } else {
-        Error::denied(format!(
-            "{} identity is unknown, expired, or revoked",
-            role.as_str()
-        ))
+        Error::denied(format!("{role} identity is unknown, expired, or revoked"))
     })
 }
 
 impl Registry {
-    pub fn authorize(
-        &self,
-        peer: &PeerDigest,
-        current: UnixMillis,
-        role: Role,
-    ) -> Result<MemberInfo> {
-        authorize(&self.connection, peer, current, role)
+    pub fn authorize(&self, peer: &PeerDigest, now: UnixMillis, role: Role) -> Result<MemberInfo> {
+        authorize(&self.connection, peer, now, role)
     }
 
     pub fn renew(
         &mut self,
         peer: &PeerDigest,
         request: &Renewal,
-        current: UnixMillis,
+        now: UnixMillis,
         role: Role,
     ) -> Result<Certificate> {
         let tx = self.connection.write()?;
-        let member = authorize(&tx, peer, current, role)?;
+        let member = authorize(&tx, peer, now, role)?;
         let receipt = Receipt::Renew(request.request_id);
-        let csr_hash = ContentDigest::of(&request.csr);
+        let csr_sha256 = ContentDigest::of(&request.csr);
         let accepted: Option<AcceptedRenewal> =
             records::row(&tx, CERTIFICATE_BY_RECEIPT, [&receipt], |r| {
                 Ok(AcceptedRenewal {
                     node: r.get(0)?,
-                    csr_hash: r.get(1)?,
+                    csr_sha256: r.get(1)?,
                     record: r.get(2)?,
                 })
             })?;
         if let Some(accepted) = accepted {
-            if accepted.node != member.node || accepted.csr_hash != csr_hash {
+            if accepted.node != member.node || accepted.csr_sha256 != csr_sha256 {
                 return Err(Error::conflict(
                     "renewal request identity conflicts with its accepted receipt",
                 ));
             }
-            return Ok(serde_json::from_str(&accepted.record)?);
+            return Ok(records::decode(&accepted.record)?);
         }
 
-        records::execute(&tx, DELETE_EXPIRED_CERTIFICATES, [current])?;
+        records::execute(&tx, DELETE_EXPIRED_CERTIFICATES, [now])?;
         ensure_capacity(
             &tx,
             COUNT_CERTIFICATES_BY_NODE,
@@ -160,20 +153,15 @@ impl Registry {
             MAX_CERTIFICATES_PER_NODE,
             "node certificate renewal capacity is full until old certificates expire",
         )?;
-        let certificate = capsid_identity::sign(
-            &self.identity,
-            member.node,
-            member.role,
-            &request.csr,
-            current,
-        )?;
+        let certificate =
+            capsid_identity::sign(&self.identity, member.node, member.role, &request.csr, now)?;
         insert_certificate(
             &tx,
             &certificate,
             member.node,
             &receipt,
-            &csr_hash,
-            &serde_json::to_string(&certificate)?,
+            &csr_sha256,
+            &records::encode(&certificate)?,
         )?;
         tx.commit()?;
         Ok(certificate)

@@ -38,14 +38,14 @@ Run Python through `uv`; the justfile does this for every script.
 | Every acceptance suite, after building fixtures                                                           | `just test-all <report-dir>` (`--only <suite or group>`)                          |
 | Build the root-capable test VM, then drive it                                                             | `just vm-build`, `just vm up`, `just vm run <recipe>`                             |
 | Repository syntax rules                                                                                   | `cargo xtask no-slop` (`--fix`, `--fix-dry-run`, `-p <crate>`)                    |
-| The API's JSON Schema for the TypeScript SDK                                                              | `cargo xtask api-schema` (`--check`), then `pnpm --filter @capsidjs/sdk generate` |
+| The API's JSON Schema for the TypeScript SDK, and the constants both SDKs share with the model            | `cargo xtask api-schema` (`--check`), then `pnpm --filter @capsidjs/sdk generate` |
 
 - `just --list` describes every recipe; the acceptance suites live in `scripts/test_*.py`.
 - `just lint` runs `scripts/dev.py` first, which checks formatting, the local links in every Markdown file (`scripts/check_docs.py`), and Ruff, then `cargo xtask no-slop`, then `cargo xtask api-schema --check`; when `pnpm` is on the path, it checks that the TypeScript SDK's generated types match the schema and runs the workspace's lint, typecheck, and format check; Clippy comes last.
 - Acceptance suites start real VMs: they need KVM and the fixtures that `just fixtures` builds in `fixtures/`, which is gitignored.
   A fixture rebuilds when its inputs change, such as the guest agent; `just test-all` runs it first.
   The suites that need root run in the test VM with `just vm run test-all /results/all --root`.
-- Suites that inject faults, such as `test-ha`, need a binary built with the `fault-injection` feature.
+- Suites that inject faults, such as `test-ha`, need a binary built with the `fault-injection` feature: `just test-all` builds one, a suite that can't do without it reports `BLOCKED`, and the others leave out their fault cases.
 - Work that needs root, such as the jailer, gVisor, and Docker daemon settings, runs in the test VM described in `nix/capsid-test-vm.nix` and `scripts/vm.py`.
   It mounts the checkout read-only and writes results to `.artifacts/vm/results`; build on the host first.
 - Do not run several cargo commands at once against the shared `target/` directory; concurrent builds delete each other's artifacts.
@@ -60,7 +60,7 @@ The layers, from the bottom:
 2. Guest programs: `capsid-guest`, `capsid-durable-sqlite`, `capsid-agent`, `capsid-builder`, `capsid-workspace`, and `capsid-isolate`, which build for musl and run only in guests.
 3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-kms`, `capsid-acme`, `capsid-oidc`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, and `capsid-issuer`.
 4. Storage and errors: `capsid-database`, `capsid-placement`, `capsid-authority`, `capsid-image-catalog`, `capsid-worker-journal`, `capsid-store`, `capsid-error`, and `capsid-fault`.
-5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-dataset`, `capsid-disk`, `capsid-durable-storage`, `capsid-segment-log`, `capsid-ledger-storage`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
+5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-dataset`, `capsid-disk`, `capsid-quorum`, `capsid-durable-storage`, `capsid-segment-log`, `capsid-ledger-storage`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
 6. Cluster: `capsid-cluster-protocol`, `capsid-membership`, `capsid-cluster-registry`, `capsid-egress-authority`, `capsid-attachment`, `capsid-proxy`, `capsid-edge`, and `capsid-announce`.
 7. The worker: `capsid-worker`.
 8. Controllers: `capsid-controller`, then the domains that take its `Context` (`capsid-recovery`, `capsid-job`, `capsid-relocation`, `capsid-workload`, `capsid-workspace-host`), then `capsid-guest-gateway`, `capsid-cluster`, and `capsid-api`.
@@ -72,8 +72,8 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Shared definitions
 
-- `capsid-core`: what every crate shares, the guest programs included: the `named_enum!`, `uuid_id!`, `string_newtype!`, `sql_text!`, `checked_conversions!`, and `failure_constructors!` macros, `Category` and the `Failure` error with its chain walk, locks that survive poisoning, polling, throttles, request rates, atomic files, `/proc` readers, length-prefixed frames, range checks, `Scratch` directories, diagnostics, error reports, and unit constants.
-  It depends only on std, serde, uuid, base64, and rustix, with rusqlite behind its `sql` feature and schemars behind its `schema` feature.
+- `capsid-core`: what every crate shares, the guest programs included: the `named_enum!`, `uuid_id!`, `string_newtype!`, `sql_text!`, `checked_conversions!`, `failure_constructors!`, and `wrapped_errors!` macros, `Category` and the `Failure` error with its chain walk, locks that survive poisoning, polling, throttles, request rates, atomic files, `/proc` readers, length-prefixed frames, range checks, `Scratch` directories, diagnostics, error reports, and unit constants.
+  It depends only on std, serde, uuid, base64, rustix, and zeroize, with rusqlite behind its `sql` feature and schemars behind its `schema` feature.
 - `capsid-protocol`: versioned, size-bounded messages between the host and the guest, with the IDs they carry, vsock ports, the frame codec, and SHA-256 content digests.
   Its `fs` module has the operations of `capsid fs` on one file at a time, which travel as a copy action, with their limits and replies.
 - `capsid-model`: the instance specs, lifecycle types, API request and reply types, API route table, time types, and IDs that the CLI, the host, and manifests share, with their validation; it re-exports the IDs from `capsid-protocol`.
@@ -82,7 +82,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its `release` module has `release.json`, which names a release's files by digest and the formats it reads and writes.
 - `capsid-nix`: what Capsid reads of Nix without Nix, written from the specifications in Nix's manual: nix32, store paths, signed `.narinfo` files, and a streaming reader of Nix archives that writes tar entries.
 - `capsid-image`, `capsid-registry`, `capsid-oci-spec`: OCI image selection and validation, applying layers to a root directory, registry pulls and pushes, the OCI data models, and in `capsid-image`'s `artifact` the shapes of the bundle and script artifacts that `capsid-registry` pushes and pulls.
-  `capsid-oci-spec` derives in part from oci-spec-rs; `capsid-oci-spec/tools/generate_models.py` regenerates its models from the pinned sources in `capsid-oci-spec/tests/spec/`.
+  `capsid-oci-spec` derives in part from oci-spec-rs; `capsid-oci-spec/tools/generate_models.py` regenerates its image models from the pinned sources in `capsid-oci-spec/tests/spec/`.
 - `capsid-file`: file snapshots and publication for `capsid cp`, in `operations` the `capsid fs` operations confined to a sandbox's root, and in `archive` the canonical tar whose digest is a bundle's ID.
 - `capsid-raft`: the replicated command log behind several controllers.
 - `capsid-p2p`: peer networking between hosts over libp2p.
@@ -102,12 +102,12 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Its copy service runs `capsid fs` operations as the copy owner, with no copy slot or receipt, since each operation is safe to repeat.
 - `capsid-builder`: the guest program that unpacks OCI images; the host never runs filesystem tools on image content.
 - `capsid-workspace`: the guest service behind shared workspaces.
-- `capsid-isolate`: the script host, which runs a project's JavaScript scripts in V8 isolates through the `v8` crate, with the Web APIs in `js/runtime.js` and the streams of the WHATWG standard in `js/streams.js`; bodies pass through it in pieces, over the channel in `body`; it reads scripts through the guest API, and reaches what a version binds in `env` there too, naming the script in `x-capsid-script`: buckets, KMS keys, certificate authorities, functions, its sandboxes, the project API as `env.CAPSID`, and the events its `event` handler takes.
+- `capsid-isolate`: the script host, which runs a project's JavaScript scripts in V8 isolates through the `v8` crate, with the runtime layer in `js/`: the Web APIs in `web.js`, the streams of the WHATWG standard in `streams.js`, the bindings of `env` in `bindings.js`, the instances of durables in `durables.js`, and the events of an invocation in `runtime.js`; bodies pass through it in pieces, over the channel in `body`; it reads scripts through the guest API, and reaches what a version binds in `env` there too, naming the script in `x-capsid-script`: buckets, KMS keys, certificate authorities, functions, its sandboxes, the project API as `env.CAPSID`, and the events its `event` handler takes.
   It is not a default member, since it links V8.
 
 ### Host primitives
 
-- `capsid-host`: durable files, versioned records, file locks, the state layout (`StateRoot` and its directory types), process identity, liveness, and boot time, owner binding and bounded child waits, the runtime mode (`Jailed` for a root daemon in the host's own user namespace, `Confined` otherwise), joining another process's namespaces, transient units of the system's or the user's systemd manager (`systemd::Units`), deadlines, service tasks, output capture, and in `net` the frame codec, stream relays, accept loops, permit admission, HTTP upgrades and header parsing, and hop-by-hop header rules.
+- `capsid-host`: durable files, versioned records, file locks, the state layout (`StateRoot` and its directory types), process identity, liveness, and boot time, with `ProcessOnBoot` for a process that a record names, owner binding and bounded child waits, the runtime mode (`Jailed` for a root daemon in the host's own user namespace, `Confined` otherwise), joining another process's namespaces, transient units of the system's or the user's systemd manager (`systemd::Units`), deadlines, service tasks, output capture, and in `net` the frame codec, stream relays, accept loops that outlive a failed accept, permit admission, HTTP bodies, client connections, and header parsing, and in `net::hop` the hop-by-hop header rules with the forwarding of a request that may switch protocols.
   Its `secret` module has the sealing keys and their contexts, secret values, key shares, the sealed stream of controller snapshots (64 KiB records, each bound to its place), the sealed files of checkpoints and setup snapshots, whose 64 KiB pieces sit in fixed slots after a sealed map of which hold data, so `SealedFile` opens one piece without the rest, `LedgerCipher`, which seals a ledger's entries and snapshots on a worker's disk, and `KeyDirectory`, the host's directory of keys in `/dev/shm`.
   Its `userfault` module has the userfaultfd calls of the page server, each `unsafe` with its invariant, and whether a VMM can make one; its `verified` module records in an extended attribute that a file matched its digest, so an unchanged artifact isn't hashed again.
   Its `Error` carries a `Category`, which `capsid-error` keeps when it converts or classifies one.
@@ -124,8 +124,9 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   It fetches the metadata documents of OAuth clients whose IDs are URLs, only from public addresses.
 - `capsid-runtime`: the instance runtimes: Firecracker commands, through the jailer or, on a confined host, the `confine` task in `firecracker::confine`, which shuts the VMM in its VM directory with no capabilities, configuration with the balloon that gives freed guest memory back, and snapshots, the `Guest` check that a worker boots only its own guest assets' kernel and runtime disk, the gVisor bundle and launcher in `gvisor`, the Docker `Engine` and its probes, the host runtime's unpacking, namespaces, and mounts in `host`, the guest `Channel`, the `Drivers` a host discovers, with the systemd manager its attempts run under, and the boot `Artifact` records with their integrity checks.
   Its `Error` carries a `Category` and the Docker client's errors, classified by HTTP status.
-- `capsid-task`: the command line of the internal helper tasks, `Task`, `TaskKind`, and `Invocation`, with which the binary re-executes itself as a supervisor, a preparer, a network helper, or the `join` task that a user unit starts in the worker's namespaces, and `spawn_helper`, which launches one.
+- `capsid-task`: the command line of the internal helper tasks, `Task`, `AttemptTask` for the tasks that take only an attempt, and `Invocation`, with which the binary re-executes itself as a supervisor, a preparer, a network helper, or the `join` task that a user unit starts in the worker's namespaces, and `spawn_helper`, which launches one.
 - `capsid-client`: the HTTP client for the daemon API over its Unix socket or SSH, with the `Stream` and `Attachment` types it returns.
+  Its `call` module says how long the daemon may take to answer each route.
   The CLI completes operations the daemon delegates to a peer worker through the `Delegate` trait, which `capsid_attachment::direct::delegated::Delegator` implements.
 - `capsid-egress`: guest egress: access policies and their validation, grants and their wire types, the egress gateway with its broker credentials and byte credit, and the DNS resolver that pins destinations.
   The gateway reaches its accounting authority through the `Authority` trait, which the egress helper process in `capsid-daemon` implements.
@@ -134,12 +135,13 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 ### Storage and errors
 
 - `capsid-database`: what the SQLite databases share: `StoreError`, opening a database and checking its schema version, the `records` helpers that run named statements, record encoding, `Target` lookups, and transaction helpers.
-  Its `testing` feature exposes the database fixtures.
 - `capsid-placement`: node capacity reports, the memory and disk reservations that placement and worker admission share, the choice of a worker for an instance under its placement rules, the instances a preemption would stop, and the worker to keep free for what waited long.
 - `capsid-authority`: the controller's SQLite authority replicated over `capsid-raft`, with the controller and registry schemas, leadership, joins, snapshots, commit notifications, and, in the leader's memory, the load that publishers, proxies, and workers report, with when each sandbox that may sleep was last busy.
 - `capsid-image-catalog`: the image, pull, and prune databases.
 - `capsid-worker-journal`: a worker's journal: its membership, the attempts it runs and their history, and the deliveries it received from controllers.
+  Its `testing` feature exposes a journal of an enrolled worker.
 - `capsid-store`: `ControllerStore`, the controller's records over the authority, with request receipts, the queue of what waits for room, and the recovery database.
+  Its `named` module looks records up by ID or name for every record that `named!` declares, and its `controller::bindings` module finds the instances, runs, workloads, pools, functions, and scripts that bind a bucket, a secret, or another record, so that nothing in use is removed.
   Its `edge` module keeps routes and API keys and compiles the edges' table; `edge::passes` keeps the tickets and passes of people who open a route, and `edge::addresses` the addresses that edges share, with their BGP passwords sealed under the keyring's root.
   Its `buckets` module keeps the objects of buckets as rows, with their conditions, listings, and the blobs they name, and in `holders` the three workers that hold each blob, which it picks, repairs, and forgets.
   Its `children` module keeps the sandboxes that a sandbox or a script started, by `Parent`.
@@ -161,16 +163,17 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Node runtime
 
-- `capsid-attempt`: the records of one instance attempt that the worker and the VM supervisor share: `SupervisorConfig`, `ProcessState` with recorded child processes, `Snapshot`, stop intents, network options, private network context, the attempt's logs, and `local_channel`, which opens a checked guest channel.
+- `capsid-attempt`: the records of one instance attempt that the worker and the VM supervisor share: `SupervisorConfig` and `Snapshot`, each with its checked `load`, `ProcessState` with recorded child processes, stop intents, network options, private network context, the attempt's logs, and `local_channel`, which opens a checked guest channel.
   Its `keys` module has the keys of checkpoints and volumes that the worker gets from the leader through the `Keys` trait, implemented in `capsid-cluster`, and hands to the supervisor in the `KeyDirectory`.
   Its `lease` module has the file in which a worker tells its supervisors how long the attempts with a standby may run on.
-- `capsid-artifact`: the content-addressed artifact cache and the prepared images stored in it, and in `blob` the blobs of buckets on a worker: pieces under a digest, uploads under an ID, joins of parts, and the sweep.
+- `capsid-artifact`: the content-addressed artifact cache and the prepared images stored in it, in `pieces` the files of one directory that arrive in pieces and are named by digest, which datasets use too, and in `blob` the blobs of buckets on a worker: uploads under an ID, joins of parts, and the sweep.
 - `capsid-bundle`: code bundles, stored as canonical tars and staged into guests before launch.
 - `capsid-dataset`: versioned datasets: files by digest for each project, resumable copies between hosts, the directories that sandboxes mount, the read-only ext4 disk of a version that Firecracker attaches, what a worker removes to make room, and the new versions that sandboxes wrote.
   A Firecracker guest's agent mounts each version's drive, an overlay over it for a writable (`:rw`) mount, and sends a new version's tree back after a clean exit; under gVisor the agent mounts the overlays over versions that runsc binds at hidden paths.
 - `capsid-disk`: instance and volume disks: claims, leases, backing files, and the ext4 formatter.
-- `capsid-durable-storage`: the storage of durables on a worker: the database files of each shard's objects under `durables/<class>/<shard>/`, which it writes without SQLite, the replica protocol with its commit and claim rounds and a deterministic simulation of them, the worker's shard routes and lease, the requests, serial turns, and alarms of its durable sandboxes, and the meters it reports to the leader.
-- `capsid-segment-log`: a log kept on up to three workers: a replica's append-only chunk files and snapshots, encrypted with the log's cipher, the sequencer that numbers entries and acknowledges them at a majority, generations and log generations, the claim round that adopts the log a new sequencer serves, trims, and a simulation with mutations that checks no acknowledged entry is lost.
+- `capsid-quorum`: what durables and ledgers share to keep data on several workers: the fence of generations, the majorities a claim needs, the `Peers` trait through which requests reach the other replicas, with their timeouts, the table of the replicas' stores a worker has open, and reports that are sent again until the leader took them.
+- `capsid-durable-storage`: the storage of durables on a worker, built on `capsid-quorum`: the database files of each shard's objects under `durables/<class>/<shard>/`, which it writes without SQLite, the replica protocol with its commit and claim rounds and a deterministic simulation of them, the worker's shard routes and lease, the requests, serial turns, and alarms of its durable sandboxes, and the meters it reports to the leader.
+- `capsid-segment-log`: a log kept on up to three workers, built on `capsid-quorum`: a replica's append-only chunk files and snapshots, encrypted with the log's cipher, the sequencer that numbers entries and acknowledges them at a majority, generations and log generations, the claim round that adopts the log a new sequencer serves, trims, and a simulation with mutations that checks no acknowledged entry is lost.
 - `capsid-ledger-storage`: ledgers on a worker, built on `capsid-segment-log`: the replicas under `ledgers/<id>/`, opened with each ledger's key from the leader through the `LedgerKeys` trait, which `capsid-cluster` implements, and the sequencers a worker runs from its routes, claims and epochs, the window that answers retries by request ID, limits on size, batches, and rate, snapshots, and the report to the leader.
 - `capsid-network`: per-attempt network namespaces, their uplinks (a veth to the node on a jailed host, and on a confined one a user namespace of the attempt's own with `pasta` started outside it), nftables egress and protection rules, and the daemons inside them.
   Its `rules/` holds the nftables rules and limits it embeds, and a README that describes them; the blocked destination set they share is in `capsid-attempt/rules/`.
@@ -186,7 +189,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ### Cluster
 
-- `capsid-cluster-protocol`: the wire protocol between nodes: the route table, the request client and its TLS connections, enrollment, grant, renewal, recovery, peer binding, and session messages, relay plans, and their limits and ALPN names.
+- `capsid-cluster-protocol`: the wire protocol between nodes: the route table, the request client and its TLS connections, enrollment, grant, renewal, recovery, peer binding, and session messages, relay plans with their limits, and in `worker_protocol` the ALPN names of what workers serve to other nodes.
 - `capsid-membership`: a member's side of the cluster: enrollment, certificate renewal and recovery, peer bindings, and the libp2p runtime with its authority checks.
 - `capsid-cluster-registry`: the controller's record of members: enrollment tokens, certificates, peer bindings, worker sessions, relays, and the placement helpers that read them.
 - `capsid-egress-authority`: the egress authority service a worker runs: the local socket its egress gateway asks for grants, accounting, and credentials, which it forwards to the controller.
@@ -212,7 +215,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `capsid-guest-gateway`: the host side of calls a guest makes: child sandboxes, function calls, brokered attachments, script hosts' storage and calls to durables, calls to ledgers, uses of KMS keys, certificates of project authorities, buckets in `gateway::buckets` and their S3 form in `gateway::s3`, with the `Holders` trait in `blobs` through which writes and reads reach the workers that hold a blob, and the gateway each worker runs.
   A script host's call acts for the script it names, checked against that script's active version, and `api` forwards the requests of a script or of a workload's sandbox to the project API.
   Its `durables` module has the `Owners` trait that reaches a shard's owner, which `capsid-cluster` implements.
-- `capsid-cluster`: the controller's server for members, dispatch of worker calls, deliveries, controller connections, private services, in `blobs` the steps of bucket blobs that controllers and workers send to the workers that hold them, with the copies the leader asks for and the sweep, in `project_api` the `ProjectApi` trait through which the leader serves the requests of scripts and sandboxes to the project API, in `durables` the requests to durable shard owners from edges and other workers, in `replicas` the connections between the workers that keep a shard's replicas, in `ledgers` the segment log's requests between a ledger's replicas and calls from other workers to its sequencer, in `checkpoint_reads` the reads of a checkpoint from the worker that holds it by the workers that restore it, the agent each enrolled worker runs, and in `log_export` what sends logs on to a project's OTLP sink.
+- `capsid-cluster`: the controller's server for members, dispatch of worker calls, deliveries, controller connections, private services, in `peer_connections` the one transport for requests between workers, in `blobs` the steps of bucket blobs that controllers and workers send to the workers that hold them, with the copies the leader asks for and the sweep, in `project_api` the `ProjectApi` trait through which the leader serves the requests of scripts and sandboxes to the project API, in `durables` the requests to durable shard owners from edges and other workers, in `replicas` the requests between the workers that keep a shard's replicas, in `ledgers` the segment log's requests between a ledger's replicas and calls from other workers to its sequencer, in `checkpoint_reads` the reads of a checkpoint from the worker that holds it by the workers that restore it, the agent each enrolled worker runs, and in `log_export` what sends logs on to a project's OTLP sink.
 - `capsid-api`: the HTTP API on the Unix socket and the TLS network listener, with API tokens, roles, and authorization, and the same router for the requests that scripts and sandboxes forward, which act as the script or the sandbox's workload with the roles granted to it.
   Its `ssh` module is the SSH gateway a controller serves at `--ssh-listen`: certificates from projects' SSH authorities sign in as the `ssh/AUTHORITY/PRINCIPAL` subject, with the cluster's host key from the controller store, and the login names the sandbox; shells and commands run as exec sessions, the `sftp` subsystem as `capsid fs` operations, and `direct-tcpip` as TCP attachments to any port on the sandbox's loopback but the guest API's.
   Its `sign_in` module runs a person's sign-in on the leader as one streamed request: the device code, then the session once the provider vouches for a person who holds a role.
@@ -240,15 +243,15 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `scripts/`: fixture builders, the suite runner, and the acceptance suites with their shared modules.
 - `nix/`: the test VM.
 - `sdk/python`: the Python SDK, the `capsid` package.
-- `sdk/typescript`: the TypeScript packages published under `@capsidjs`: `sdk`, the client of the HTTP API with `@capsidjs/sdk/guest` for programs in a sandbox, whose types `scripts/generate.ts` writes from `schema/api.json`; `testing`, a fake daemon on a Unix socket that the SDK's tests run against, and ledgers kept in memory for the tests of a `Replica`; and `script`, the types of a script's handlers, `env`, and `ctx`.
-  They are ESM with no runtime dependencies, built with `tsc` and tested with `node --test`.
-- The root is a pnpm and Turborepo workspace of `www/docs`, the packages in `sdk/typescript`, and `examples/scripts/typed`; run `pnpm install`, `pnpm build`, `pnpm lint`, `pnpm typecheck`, and `pnpm test` from the root.
+- `sdk/typescript`: the TypeScript packages published under `@capsidjs`: `sdk`, the client of the HTTP API with `@capsidjs/sdk/guest` for programs in a sandbox and `@capsidjs/sdk/protocol` for fakes that answer it, whose types `scripts/generate.ts` writes from `schema/api.json`; `testing`, a fake daemon on a Unix socket that the SDK's tests run against, and ledgers kept in memory for the tests of a `Replica`; and `script`, the types of a script's handlers, `env`, and `ctx`.
+  They are ESM with no runtime dependencies, built with `tsc` and tested with `node --test`; their compiler, lint, and format settings are in `sdk/typescript` itself.
+- The root is a pnpm and Turborepo workspace of `www/docs`, the packages in `sdk/typescript`, `examples/databases`, and `examples/scripts/typed`; run `pnpm install`, `pnpm build`, `pnpm lint`, `pnpm typecheck`, and `pnpm test` from the root.
   Node and pnpm come from the host.
   `www/docs` is the documentation site, built with Fumadocs on TanStack Start; its pages are MDX files in `www/docs/content/docs`, and `pnpm lint` (Oxlint), `pnpm format` (Oxfmt), and `pnpm typecheck` check it.
   It has tabs for getting started and concepts, guides, reference, and architecture; `www/docs/README.md` says what belongs in each and how to write it.
   When a change alters a command, a manifest field, a limit, or how a part works, update its pages in the same change.
   `pnpm deploy:production` deploys it with Alchemy to a Cloudflare Worker at `capsid.rabzelj.com`, as `www/docs/README.md` describes.
-- `xtask`: the `no-slop` checker, and `api-schema`, which writes the JSON Schema of the API types that `capsid-model` and `capsid-protocol` derive behind their `schema` feature; it is a workspace member but not a default member, so plain cargo commands skip it.
+- `xtask`: the `no-slop` checker, and `api-schema`, which writes the JSON Schema of the API types that `capsid-model` and `capsid-protocol` derive behind their `schema` feature, and the constants that both SDKs share with them; it is a workspace member but not a default member, so plain cargo commands skip it.
 - Dependency versions are declared only in the root `[workspace.dependencies]`, and members use `x.workspace = true`; lints also live at the root.
   `xtask` declares the dependencies only it uses itself.
 
@@ -265,7 +268,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 
 ## The no-slop checker
 
-`cargo xtask no-slop` must report no errors; warn-level rules, such as `no-discarded-error`, list sites to review.
+`cargo xtask no-slop` must report nothing.
 It reads written Rust syntax without building the crates.
 Its rules live in `xtask/src/no_slop/rules/`, one module per rule, registered in `rules/mod.rs`; levels and exclusions are in `[workspace.metadata.no-slop]` in the root `Cargo.toml`.
 `xtask/src/no_slop/UPSTREAM.md` records where the copy came from, which rules are off and why, and where it differs from upstream.
@@ -290,8 +293,15 @@ The rules include:
 - a failed integer conversion returns the out-of-range error, never `try_from(..).unwrap_or(X::MAX)` (`no-saturating-try-from`);
 - `lock`, `IgnoreNotFound`, `is_default` (also for zero), the test `Result` alias, and the `KIB`, `MIB`, and `GIB` constants come from `capsid-core`, never a copy (`no-shared-helper-copies`);
 - Tokio runtimes are built in `main` or through `capsid-daemon`'s `runtime::block_on`, outside tests and examples (`no-runtime-builder`);
-- unit conversions scale by named constants such as `SECOND_MS`, never a written `1000`, `1_000_000`, or `1_000_000_000` (`no-unit-literal-math`);
-- `map_err(|_| ..)` keeps the original error as a source or says why it carries nothing (`no-discarded-error`, a warning).
+- unit conversions scale by named constants such as `SECOND_MS` and `MIB`, never a written `1000` or `1024` or a power of either (`no-unit-literal-math`);
+- a `Duration` constant's name ends in its kind: `_TIMEOUT`, `_INTERVAL`, `_DELAY`, `_GRACE`, `_TTL`, or `_MARGIN` (`no-unnamed-duration-kind`);
+- `map_err(|_| ..)` keeps the original error as a source or says why it carries nothing (`no-discarded-error`), and an error is attached with `with_source`, never printed into another error's message; elsewhere it becomes text through `report()` (`no-printed-error`);
+- types that derive `Deserialize` refuse unknown fields, except documents of other parties, whose exception says whose they are (`require-deny-unknown-fields`);
+- an enum of unit variants that is serialized is a `named_enum!` (`require-named-enum`);
+- SQL statements are named constants, except `PRAGMA` and transactions (`no-inline-sql`);
+- `try_exists()?` instead of `exists()` (`no-unchecked-exists`);
+- an inline test module over 120 lines moves to `name/tests.rs` (`no-long-inline-tests`);
+- a blank line separates the fields of a struct (`require-field-spacing`, with a fix).
 
 Exceptions take the form `// no-slop-allow: <rule> -- <reason>` on the line before the target.
 

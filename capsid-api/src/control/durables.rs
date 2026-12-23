@@ -1,6 +1,7 @@
 use capsid_attachment::Target;
 use capsid_cluster_registry::placement::placement_candidates;
 use capsid_controller::{Context, Request};
+use capsid_database::target;
 use capsid_error::Result;
 use capsid_model::{
     DurableClassId, RequestId, Valid,
@@ -51,37 +52,6 @@ impl Request for CreateClass {
     }
 }
 
-pub(crate) struct UpdateClass {
-    pub target: String,
-
-    pub request: ClassRequest,
-}
-
-impl Request for UpdateClass {
-    type Reply = DurableClass;
-
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
-    }
-
-    fn run(self, context: Context<'_>) -> Result<DurableClass> {
-        let request = self.request;
-        if let Some(class) = context.store.replay_durable_class(
-            request.request_id,
-            Some(&self.target),
-            &request.spec,
-        )? {
-            return Ok(class);
-        }
-
-        let spec = Valid::create(request.spec)?;
-        let source = source(&context, &spec)?;
-        Ok(context
-            .store
-            .update_durable_class(&self.target, request.request_id, spec, source)?)
-    }
-}
-
 pub(crate) struct ListClasses;
 
 impl Request for ListClasses {
@@ -104,6 +74,42 @@ impl Request for GetClass {
     }
 }
 
+pub(crate) struct UpdateClass {
+    pub target: String,
+
+    pub request: ClassRequest,
+}
+
+impl Request for UpdateClass {
+    type Reply = DurableClass;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<DurableClass> {
+        let request = self.request;
+        let target = target::Target::from(&self.target);
+        if let Some(class) =
+            context
+                .store
+                .replay_durable_class(request.request_id, Some(&target), &request.spec)?
+        {
+            return Ok(class);
+        }
+
+        let spec = Valid::create(request.spec)?;
+        let source = source(&context, &spec)?;
+        Ok(context.store.update_durable_class(
+            target,
+            request.request_id,
+            spec,
+            source,
+            context.wall,
+        )?)
+    }
+}
+
 pub(crate) struct RemoveClass {
     pub target: String,
 }
@@ -116,11 +122,11 @@ impl Request for RemoveClass {
     }
 }
 
-pub(crate) struct Shards {
+pub(crate) struct ListShards {
     pub target: String,
 }
 
-impl Request for Shards {
+impl Request for ListShards {
     type Reply = Vec<Shard>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<Shard>> {
@@ -185,7 +191,9 @@ impl Request for Restart {
     type Reply = Durable;
 
     fn run(self, context: Context<'_>) -> Result<Durable> {
-        Ok(context.store.restart_durable(&self.class, &self.key)?)
+        Ok(context
+            .store
+            .restart_durable(&self.class, &self.key, context.wall)?)
     }
 }
 
@@ -199,29 +207,40 @@ impl Request for Remove {
     type Reply = Durable;
 
     fn run(self, context: Context<'_>) -> Result<Durable> {
-        Ok(context.store.remove_durable(&self.class, &self.key)?)
+        Ok(context
+            .store
+            .remove_durable(&self.class, &self.key, context.wall)?)
     }
 }
 
-// The host attempt that owns the shard of a script durable's key now, as an
-// attachment reaches it; none while the shard has no owner.
 pub(crate) struct ScriptOwner {
     pub class: String,
 
     pub key: String,
 }
 
-impl Request for ScriptOwner {
-    type Reply = (DurableClassId, Option<Target>);
+pub(crate) struct Owned {
+    pub class: DurableClassId,
 
-    fn run(self, context: Context<'_>) -> Result<(DurableClassId, Option<Target>)> {
-        let (class, shard) = context.store.durable_owner(&self.class, &self.key)?;
-        let target = shard.owner.map(|owner| Target {
+    // The host attempt that owns the shard of the key now, as an attachment
+    // reaches it; none while the shard has no owner.
+    pub owner: Option<Target>,
+}
+
+impl Request for ScriptOwner {
+    type Reply = Owned;
+
+    fn run(self, context: Context<'_>) -> Result<Owned> {
+        let (class, shard) = context.store.find_durable_shard(&self.class, &self.key)?;
+        let owner = shard.owner.map(|owner| Target {
             project: class.project,
             node: owner.node,
             instance: owner.instance,
             attempt: owner.attempt,
         });
-        Ok((class.id, target))
+        Ok(Owned {
+            class: class.id,
+            owner,
+        })
     }
 }

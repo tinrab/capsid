@@ -1,23 +1,25 @@
 use std::{sync::Arc, time::Duration};
 
 use axum::{
-    body::{self, Body},
+    body::Body,
     extract::{Path, RawQuery, Request, State},
     http::{HeaderName, HeaderValue, StatusCode},
     response::Response,
 };
-use capsid_authority::MAX_READ_WAIT;
-use capsid_cluster_protocol::{API_PROTOCOL, Route, upgrade_connect};
+use capsid_authority::READ_WAIT_TIMEOUT;
+use capsid_cluster_protocol::{API_PROTOCOL, Route};
 use capsid_error::{Error, Result};
 use capsid_host::{
-    net::{self, Upgrade, hop},
+    net::{
+        self, body,
+        hop::{self, Switch},
+        read_body,
+    },
     with_deadline,
 };
 use capsid_membership::load_membership;
 use capsid_model::{api::DELEGATION_HEADER, cluster::Role, script::SCRIPT_HEADER};
 use capsid_protocol::guest::PATH_PREFIX;
-use hyper::{client::conn::http1, upgrade};
-use hyper_util::rt::TokioIo;
 
 use crate::{
     api::{ApiReply, ApiRequest, ApiStream, MAX_API_REQUEST_BYTES},
@@ -26,7 +28,7 @@ use crate::{
 
 // How long the leader has to answer a sandbox's request to the API, after
 // the longest wait of a long poll such as `/v1/events?wait_ms=`.
-const API_TIMEOUT: Duration = MAX_READ_WAIT.saturating_add(Duration::from_secs(30));
+const API_TIMEOUT: Duration = READ_WAIT_TIMEOUT.saturating_add(Duration::from_secs(30));
 
 // The request headers a sandbox's call passes on: the project it selects, its
 // request ID, and what its body is. A bearer is never passed, since the
@@ -61,23 +63,19 @@ pub(crate) async fn forward(
         Some(query) => format!("{PATH_PREFIX}/{path}?{query}"),
         None => format!("{PATH_PREFIX}/{path}"),
     };
-    if let Some(protocol) = hop::take_upgrade(request.headers_mut()) {
+    if let Some(switch) = Switch::take(&mut request) {
         let head = ApiStream {
             session,
             instance: instance.id,
             attempt: instance.attempt,
             script,
         };
-        return stream(&context, head, path, protocol, request).await;
+        return stream(&context, head, path, switch, request).await;
     }
 
     let (parts, body) = request.into_parts();
     let (method, headers) = (parts.method, parts.headers);
-    let body = body::to_bytes(body, MAX_API_REQUEST_BYTES)
-        .await
-        .map_err(|error| {
-            Error::invalid("request body exceeds its size limit").with_source(error)
-        })?;
+    let body = read_body(body, MAX_API_REQUEST_BYTES, "a request to the API").await?;
     let headers = headers
         .iter()
         .filter(|(name, _)| forwarded(name.as_str()))
@@ -107,20 +105,13 @@ async fn stream(
     context: &Context,
     head: ApiStream,
     path: String,
-    protocol: HeaderValue,
-    mut request: Request,
+    switch: Switch,
+    request: Request,
 ) -> Result<Response> {
     let gateway = &context.gateway;
-    let named = protocol
-        .to_str()
-        .map_err(|error| Error::invalid("invalid Upgrade header").with_source(error))?
-        .to_owned();
-    let mut builder = net::upgrade_request(
-        hyper::Request::builder()
-            .method(request.method().clone())
-            .uri(&path),
-        &named,
-    );
+    let mut builder = hyper::Request::builder()
+        .method(request.method())
+        .uri(&path);
     for (name, value) in request.headers() {
         if forwarded(name.as_str()) {
             builder = builder.header(name, value);
@@ -128,47 +119,27 @@ async fn stream(
     }
 
     let upstream = builder
-        .body(Body::empty())
+        .body(body::empty())
         .map_err(|error| Error::invalid("invalid request to the API").with_source(error))?;
     let opening = async {
         let member = load_membership(&gateway.root, Role::Worker)?;
-        let leader = upgrade_connect(
-            &gateway.root,
-            &member.cluster,
-            member.credentials(),
-            Route::GuestApi,
-            API_PROTOCOL,
-            &head,
-        )
-        .await?;
-        let (mut sender, connection) =
-            http1::handshake(TokioIo::new(leader))
-                .await
-                .map_err(|error| {
-                    Error::internal("HTTP handshake with the leader failed").with_source(error)
-                })?;
+        let leader = gateway
+            .link
+            .upgrade(&member, Route::GuestApi, API_PROTOCOL, &head)
+            .await?;
+        let mut sender = net::handshake(leader).await?;
+        Ok::<_, Error>(hop::forward_upgrade(upstream, Some(switch), &mut sender).await?)
+    };
+    let (response, switched) = with_deadline(API_TIMEOUT, "project API", opening).await??;
+    if let Some(switched) = switched {
         tokio::spawn(async move {
-            let _ = connection.with_upgrades().await;
+            if let Ok((mut guest, mut api)) = switched.streams().await {
+                // An exec session may sit idle as long as its program does.
+                let _ = net::copy(&mut guest, &mut api).await;
+            }
         });
-        Ok::<_, Error>(net::upgrade(&mut sender, upstream, &named).await?)
-    };
-    let mut api = match with_deadline(API_TIMEOUT, "project API", opening).await?? {
-        Upgrade::Switched(api) => api,
-        Upgrade::Refused(refused) => {
-            let (mut parts, body) = refused.into_parts();
-            hop::strip(&mut parts.headers)?;
-            return Ok(Response::from_parts(parts, Body::new(body)));
-        }
-    };
-
-    let guest = upgrade::on(&mut request);
-    tokio::spawn(async move {
-        if let Ok(guest) = guest.await {
-            // An exec session may sit idle as long as its program does.
-            let _ = net::copy(&mut TokioIo::new(guest), &mut api).await;
-        }
-    });
-    Ok(net::switching_to(protocol))
+    }
+    Ok(response.map(Body::new))
 }
 
 fn response(reply: ApiReply) -> Result<Response> {

@@ -1,8 +1,10 @@
 use std::{fs, ops::RangeInclusive};
 
 use capsid_core::testing::Result;
+use capsid_host::secret::SealingKey;
 
 use super::*;
+use crate::testing::fixed_cipher;
 
 fn entry(index: u64, generation: u64) -> Entry {
     Entry {
@@ -46,7 +48,7 @@ fn test_appends_survive_a_reopen_and_read_back_in_order() -> Result {
         store.append(1, Some(position(3, 1)), &entries(4..=5, 1), 4, 0)?,
         Appended::Through(5)
     );
-    store.save()?;
+    store.save(store.state.clone())?;
     drop(store);
 
     let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
@@ -127,15 +129,100 @@ fn test_a_cut_interrupted_by_a_crash_is_finished_on_open() -> Result {
     let mut store = open(directory.path(), 1)?;
     store.append(1, None, &entries(1..=4, 1), 0, 0)?;
     // The new log generation and the mark are saved, the cut isn't made.
-    store.state.log_generation = 2;
-    store.state.accepted = 2;
-    store.state.truncate_after = Some(2);
-    store.save()?;
+    store.save(State {
+        log_generation: 2,
+        accepted: 2,
+        truncate_after: Some(2),
+        ..store.state.clone()
+    })?;
     drop(store);
 
     let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
     assert_eq!(indexes(&store)?, vec![(1, 1), (2, 1)]);
     assert_eq!(store.state().truncate_after, None);
+    Ok(())
+}
+
+// The second chunk can't be created while a directory has its name, so the
+// append fails after it wrote its first records, and so does the cut.
+#[test]
+fn test_a_failed_append_leaves_nothing_that_a_later_one_takes_for_its_own() -> Result {
+    let directory = tempfile::tempdir()?;
+    let mut store = open(directory.path(), 1)?;
+    store.append(1, None, &entries(1..=1, 1), 0, 0)?;
+    let batch = |fill: u8| -> Vec<Entry> {
+        (2..=5)
+            .map(|index| Entry {
+                index,
+                generation: 1,
+                data: vec![fill; bytes_usize(3 * MIB)],
+            })
+            .collect()
+    };
+    let blocked = store.chunk_path(5);
+    fs::create_dir(&blocked)?;
+    let first = Some(position(1, 1));
+    assert!(store.append(1, first, &batch(1), 0, 0).is_err());
+    assert_eq!(store.last(), first);
+    assert!(store.append(1, first, &batch(2), 0, 0).is_err());
+    assert_eq!(store.last(), first);
+
+    fs::remove_dir(&blocked)?;
+    assert_eq!(
+        store.append(1, first, &batch(3), 0, 0)?,
+        Appended::Through(5)
+    );
+    assert_eq!(store.read(2, 5, usize::MAX, u64::MAX)?, batch(3));
+    drop(store);
+    let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
+    assert_eq!(store.read(2, 5, usize::MAX, u64::MAX)?, batch(3));
+    Ok(())
+}
+
+#[test]
+fn test_a_snapshot_past_the_log_interrupted_by_a_crash_drops_the_old_entries() -> Result {
+    let directory = tempfile::tempdir()?;
+    let mut store = open(directory.path(), 1)?;
+    store.append(1, None, &entries(1..=2, 1), 0, 0)?;
+    // The new base and the mark are saved, the old entries aren't cut.
+    store.save(State {
+        base: Some(position(10, 1)),
+        committed: 10,
+        truncate_after: Some(0),
+        ..store.state.clone()
+    })?;
+    drop(store);
+
+    let mut store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
+    assert_eq!(store.last(), Some(position(10, 1)));
+    assert_eq!(
+        store.append(1, Some(position(10, 1)), &entries(11..=11, 1), 11, 0)?,
+        Appended::Through(11)
+    );
+    drop(store);
+    let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
+    assert_eq!(indexes(&store)?, vec![(11, 1)]);
+    Ok(())
+}
+
+// A sequencer that doesn't know how far a replica's snapshot reaches sends
+// entries from below its trim point.
+#[test]
+fn test_a_newer_generation_repeats_entries_below_the_trim_point() -> Result {
+    let directory = tempfile::tempdir()?;
+    let mut store = open(directory.path(), 1)?;
+    store.append(1, None, &entries(1..=5, 1), 0, 0)?;
+    put_snapshot(&mut store, 1, 3)?;
+    assert_eq!(store.state().committed, 3);
+    assert_eq!(store.trim(3)?, 4);
+
+    store.accept(2)?;
+    assert_eq!(
+        store.append(2, Some(position(1, 1)), &entries(2..=5, 1), 3, 5)?,
+        Appended::Through(5)
+    );
+    assert_eq!(store.state().log_generation, 2);
+    assert_eq!(indexes(&store)?, vec![(4, 1), (5, 1)]);
     Ok(())
 }
 
@@ -336,7 +423,7 @@ fn test_records_roll_over_into_new_chunks_and_trim_drops_whole_ones() -> Result 
     let big = |index| Entry {
         index,
         generation: 1,
-        data: vec![u8::try_from(index % 251).unwrap_or_default(); 3 * 1024 * 1024],
+        data: vec![u8::try_from(index % 251).unwrap_or_default(); bytes_usize(3 * MIB)],
     };
     for index in 1..=8 {
         let prev = (index > 1).then(|| Position {

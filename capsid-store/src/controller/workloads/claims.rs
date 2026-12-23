@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    InstanceSpec, NodeId, ProjectId, RequestId, Valid, VolumeMount, WorkloadId,
+    InstanceSpec, Name, NodeId, ProjectId, RequestId, Valid, VolumeMount, WorkloadId,
+    time::UnixMillis,
     volume::{Owner, State as VolumeState, Volume},
     workload::{State, Template, Workload},
 };
@@ -14,17 +15,14 @@ use crate::{
         ControllerStore,
         placement::{self, NewVolumes},
         projects::policy,
+        volumes::VolumeInput,
         workloads::find,
     },
+    named,
     scope::Scope,
 };
 
-const BY_NAME: &str = "SELECT record FROM volumes WHERE name = ?1 AND project = ?2";
-
-const WORKLOAD_BY_NAME: &str =
-    "SELECT record FROM workload_records WHERE name = ?1 AND project = ?2";
-
-const OWNED: &str = "
+const LIST_OWNED_VOLUMES: &str = "
     SELECT record FROM volumes
     WHERE project = ?1 AND state <> 'removed'
         AND json_extract(record, '$.owner.workload') = ?2
@@ -47,11 +45,7 @@ pub enum ClaimVolumes {
 
 // The volume with the name `owner` claims, whoever owns it.
 fn claimed(connection: &Connection, project: ProjectId, owner: &Owner) -> Result<Option<Volume>> {
-    records::get(
-        connection,
-        BY_NAME,
-        params![owner.volume_name()?.as_str(), project],
-    )
+    named::get_in(connection, project, &owner.volume_name()?)
 }
 
 // Refuses a deploy or scale whose replicas would claim a volume name that
@@ -64,7 +58,7 @@ pub(crate) fn check_names(
     replicas: u16,
 ) -> Result<()> {
     for ordinal in 0..replicas {
-        for (owner, claim) in template.claims(ordinal)? {
+        for (owner, claim) in template.claims(ordinal) {
             let Some(volume) = claimed(connection, project, &owner)? else {
                 continue;
             };
@@ -90,9 +84,9 @@ pub(crate) fn check_names(
 pub(crate) fn owned(
     connection: &Connection,
     project: ProjectId,
-    workload: &str,
+    workload: &Name,
 ) -> Result<Vec<Volume>> {
-    records::list(connection, OWNED, params![project, workload])
+    records::list(connection, LIST_OWNED_VOLUMES, params![project, workload])
 }
 
 // Whether a replica of the active workload that owns `volume` still holds it.
@@ -100,11 +94,7 @@ pub(crate) fn held(connection: &Connection, volume: &Volume) -> Result<bool> {
     let Some(owner) = &volume.owner else {
         return Ok(false);
     };
-    let found: Option<Workload> = records::get(
-        connection,
-        WORKLOAD_BY_NAME,
-        params![owner.workload.as_str(), volume.project],
-    )?;
+    let found = named::get_in::<Workload>(connection, volume.project, &owner.workload)?;
     Ok(found.is_some_and(|workload| {
         workload
             .replicas
@@ -125,7 +115,7 @@ impl ControllerStore {
         let mut mounts = Vec::new();
         let mut existing = Vec::new();
         let mut missing = false;
-        for (owner, claim) in template.claims(ordinal)? {
+        for (owner, claim) in template.claims(ordinal) {
             let Some(volume) = claimed(&self.connection, workload.project, &owner)? else {
                 missing = true;
                 continue;
@@ -178,41 +168,28 @@ impl ControllerStore {
         template: &Template,
         ordinal: u16,
         worker: NodeId,
+        now: UnixMillis,
     ) -> Result<()> {
         let workload = find(&self.connection, workload)?;
-        let scope = self.scope;
-        self.set_scope(Scope::Project(workload.project));
-        let created = self.create_claims(&workload, template, ordinal, worker);
-        self.set_scope(scope);
-        created
-    }
+        self.in_scope(Scope::Project(workload.project), |store| {
+            for (owner, claim) in template.claims(ordinal) {
+                if claimed(&store.connection, workload.project, &owner)?.is_some() {
+                    continue;
+                }
 
-    fn create_claims(
-        &mut self,
-        workload: &Workload,
-        template: &Template,
-        ordinal: u16,
-        worker: NodeId,
-    ) -> Result<()> {
-        for (owner, claim) in template.claims(ordinal)? {
-            if claimed(&self.connection, workload.project, &owner)?.is_some() {
-                continue;
+                let spec = claim.volume(owner.volume_name()?, template.launch.runtime);
+                let input = VolumeInput {
+                    spec: Valid::create(spec)?,
+                    backup: None,
+                    backups: claim.backups.clone().map(Valid::create).transpose()?,
+                    owner: Some(owner),
+                };
+                // The name is what makes this idempotent: a second try finds the
+                // volume the first one made.
+                store.create_volume(RequestId::new(), input, worker, now)?;
             }
-
-            let spec = claim.volume(owner.volume_name()?, template.launch.runtime);
-            let backups = claim.backups.clone().map(Valid::create).transpose()?;
-            // The name is what makes this idempotent: a second try finds the
-            // volume the first one made.
-            self.create_owned_volume(
-                RequestId::new(),
-                Valid::create(spec)?,
-                worker,
-                None,
-                backups,
-                Some(owner),
-            )?;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     // The worker for a stateful replica's first start, before its claims
@@ -225,6 +202,7 @@ impl ControllerStore {
         template: &Template,
         spec: &InstanceSpec,
         candidates: &[Candidate],
+        now: UnixMillis,
     ) -> Result<NodeId> {
         let tx = self.connection.snapshot()?;
         let workload = find(&tx, workload)?;
@@ -248,24 +226,23 @@ impl ControllerStore {
             },
             spec,
             candidates,
+            now,
         )
     }
 
     // Removes the volumes a removed workload's replicas owned.
-    pub fn remove_owned_volumes(&mut self, workload: WorkloadId) -> Result<()> {
+    pub(crate) fn remove_owned_volumes(
+        &mut self,
+        workload: WorkloadId,
+        now: UnixMillis,
+    ) -> Result<()> {
         let workload = find(&self.connection, workload)?;
-        let scope = self.scope;
-        self.set_scope(Scope::Project(workload.project));
-        let removed = self.remove_claims(&workload);
-        self.set_scope(scope);
-        removed
-    }
-
-    fn remove_claims(&mut self, workload: &Workload) -> Result<()> {
-        for volume in owned(&self.connection, workload.project, &workload.name)? {
-            let request = RequestId::derived(volume.request_id, "owner removal");
-            self.remove_volume(volume.id, request)?;
-        }
-        Ok(())
+        self.in_scope(Scope::Project(workload.project), |store| {
+            for volume in owned(&store.connection, workload.project, &workload.name)? {
+                let request = RequestId::derived(volume.request_id, "owner removal");
+                store.remove_volume(volume.id, request, now)?;
+            }
+            Ok(())
+        })
     }
 }

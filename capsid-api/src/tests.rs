@@ -9,10 +9,11 @@ use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_model::{
     EgressPolicy, InstanceSpec, Launch, NamedCreation, ObservedState, OperationKind, RequestId,
-    RunSpec, Standby, Valid, access,
+    RunSpec, Valid, access,
     api::{CreateRequest, Creation, RunRequest},
     run::RunResponse,
-    time,
+    standby::Standby,
+    time::UnixMillis,
 };
 use capsid_store::testing::{image_id, new_instance, spec, valid_name};
 use serde_json::json;
@@ -22,7 +23,7 @@ use crate::control::{
     instances::{Create, Run},
 };
 
-fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply, Error> {
+pub(crate) fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply, Error> {
     execute(request, core.context()?)
 }
 
@@ -31,13 +32,19 @@ fn remove(core: &mut Core, created: &Creation) -> Result<(), Error> {
         created.instance.id,
         created.instance.attempt,
         ObservedState::Stopped { outcome: None },
+        UnixMillis::now(),
     )?;
-    core.store
-        .request_operation(created.instance.id, RequestId::new(), OperationKind::Remove)?;
+    core.store.request_operation(
+        created.instance.id,
+        RequestId::new(),
+        OperationKind::Remove,
+        UnixMillis::now(),
+    )?;
     core.store.observe_instance(
         created.instance.id,
         created.instance.attempt,
         ObservedState::Removed,
+        UnixMillis::now(),
     )?;
     Ok(())
 }
@@ -213,12 +220,16 @@ fn test_grant_inspection_shows_what_a_stopped_instance_left_uncertain() -> Resul
     let definition: Definition = serde_json::from_value(json!({
         "kind":"policy", "spec":{
             "permissions":[{"destination":{"host":"example.com","port":443},"operation":"connect"}],
-            "limits":{"concurrent":2,"requests":10,"bytes":1024,"lifetime_seconds":60,"idle_seconds":10}
+            "limits":{"concurrent":2,"requests":10,"bytes":1024,"lifetime_ms":60000,"idle_ms":10000}
         }
     }))?;
-    let policy =
-        core.store
-            .put_egress(RequestId::new(), "agent", None, Valid::create(definition)?)?;
+    let policy = core.store.put_egress(
+        RequestId::new(),
+        "agent",
+        None,
+        Valid::create(definition)?,
+        UnixMillis::from_ms(1),
+    )?;
     let spec = InstanceSpec {
         argv: vec!["/bin/true".to_owned()],
         egress: EgressPolicy::Restricted(policy.reference),
@@ -228,7 +239,7 @@ fn test_grant_inspection_shows_what_a_stopped_instance_left_uncertain() -> Resul
         .store
         .create_instance(new_instance(RequestId::new(), spec))?
         .instance;
-    let now = time::UnixMillis::now();
+    let now = UnixMillis::now();
     let grant = core.store.issue_egress_grant(
         Issue {
             request_id: RequestId::new(),
@@ -257,8 +268,12 @@ fn test_grant_inspection_shows_what_a_stopped_instance_left_uncertain() -> Resul
     )?;
     core.store.reserve_egress_bytes(id, &handle, 7, now)?;
     core.store.dispatch_egress_operation(id, &handle, now)?;
-    core.store
-        .request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    core.store.request_operation(
+        instance.id,
+        RequestId::new(),
+        OperationKind::Stop,
+        UnixMillis::now(),
+    )?;
 
     core.store
         .close_egress_operation(id, &handle, Outcome::Uncertain)?;

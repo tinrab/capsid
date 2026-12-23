@@ -1,29 +1,34 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    AttemptId, CheckpointId, Instance, NodeId, RequestId, VolumeId,
-    volume::{Export, Moving, Purpose, Source, State, Volume, remote::CAPACITY},
+    CheckpointId, Instance, NodeId, RequestId, VolumeId,
+    time::UnixMillis,
+    volume::{Export, Moving, Purpose, Source, State, Volume},
 };
 use rusqlite::Connection;
 
 use crate::controller::{
-    failure, placement,
+    failure,
     volumes::{
-        self, backups::reassign_backups, catalog::RETAINED_ON_WORKER, insert_volume, update_volume,
+        self,
+        backups::reassign_backups,
+        catalog::{NewVolume, insert_new},
+        update_volume,
     },
 };
 
-const BY_REQUEST: &str =
+const VOLUME_BY_REQUEST: &str =
     "SELECT record FROM volumes WHERE json_extract(record, '$.request_id') = ?1";
 
 // Fills a spare of a volume on `node` from its data. Nothing but the sandbox
 // that travels with it may use the volume meanwhile.
 pub(crate) fn prepare(
-    tx: &Connection,
+    connection: &Connection,
     old: Volume,
     request: RequestId,
     node: NodeId,
+    now: UnixMillis,
 ) -> Result<Volume> {
-    if let Some(spare) = records::get(tx, BY_REQUEST, [request])? {
+    if let Some(spare) = records::get(connection, VOLUME_BY_REQUEST, [request])? {
         return Ok(spare);
     }
 
@@ -31,9 +36,16 @@ pub(crate) fn prepare(
         return Err(StoreError::conflict("the volume is already on that worker"));
     }
 
-    let spare = insert(tx, &old, request, node, Source::Volume { id: old.id })?;
+    let spare = insert(
+        connection,
+        &old,
+        request,
+        node,
+        Source::Volume { id: old.id },
+        now,
+    )?;
     update_volume(
-        tx,
+        connection,
         &Volume {
             moving: Some(Moving {
                 to: spare.id,
@@ -43,6 +55,7 @@ pub(crate) fn prepare(
             move_error: None,
             ..old
         },
+        now,
     )?;
     Ok(spare)
 }
@@ -50,65 +63,53 @@ pub(crate) fn prepare(
 // A spare of a volume on `node` that a restore fills from mount `mount` of a
 // checkpoint.
 pub(crate) fn from_checkpoint(
-    tx: &Connection,
+    connection: &Connection,
     old: &Volume,
     request: RequestId,
     node: NodeId,
     checkpoint: CheckpointId,
     mount: u16,
+    now: UnixMillis,
 ) -> Result<Volume> {
     let source = Source::Checkpoint {
         id: checkpoint,
         mount,
     };
-    insert(tx, old, request, node, source)
+    insert(connection, old, request, node, source, now)
 }
 
 fn insert(
-    tx: &Connection,
+    connection: &Connection,
     old: &Volume,
     request: RequestId,
     node: NodeId,
     source: Source,
+    now: UnixMillis,
 ) -> Result<Volume> {
-    placement::admit_node(tx, node)?;
-    records::ensure_capacity(tx, RETAINED_ON_WORKER, [node], CAPACITY, || {
-        StoreError::quota_exceeded(
-            "worker volume catalogue is full, including retained removal records",
-        )
-    })?;
-    let spare = Volume {
-        created_by: old.created_by.clone(),
-        project: old.project,
-        worker: node,
-        source: Some(source),
-        moving: None,
-        move_error: None,
-        owner: None,
-        spare: true,
-        backup: None,
-        backups: None,
-        id: VolumeId::new(),
-        attempt: AttemptId::new(),
-        request_id: request,
-        spec: old.spec.clone(),
-        state: State::Creating,
-    };
-    insert_volume(tx, &spare)?;
-    Ok(spare)
+    insert_new(
+        connection,
+        NewVolume {
+            spare: true,
+            owner: None,
+            backups: None,
+            ..NewVolume::replacing(old, request, node, source)
+        },
+        now,
+    )
 }
 
 // Puts the spares in the place of the volumes that `instance` mounts: they
 // take the names, the owners, and the backups, and the old ones become the
 // spares.
 pub(crate) fn swap(
-    tx: &Connection,
+    connection: &Connection,
     instance: &mut Instance,
     pairs: &[(VolumeId, VolumeId)],
+    now: UnixMillis,
 ) -> Result<()> {
     for &(from, to) in pairs {
-        let mut old = volumes::find(tx, from)?;
-        let mut new = volumes::find(tx, to)?;
+        let mut old = volumes::find(connection, from)?;
+        let mut new = volumes::find(connection, to)?;
         // The restore that starts in this transaction fills one that comes from
         // a checkpoint.
         let filled = new.state == State::Ready
@@ -128,9 +129,9 @@ pub(crate) fn swap(
         old.spare = true;
         old.moving = None;
         // The old one gives up the name before the new one takes it.
-        update_volume(tx, &old)?;
-        update_volume(tx, &new)?;
-        reassign_backups(tx, from, to)?;
+        update_volume(connection, &old, now)?;
+        update_volume(connection, &new, now)?;
+        reassign_backups(connection, from, to, now)?;
         for mount in &mut instance.spec.mounts {
             if mount.volume == from {
                 mount.volume = to;
@@ -141,15 +142,15 @@ pub(crate) fn swap(
 }
 
 // Deletes a spare, if it is one.
-pub(crate) fn discard(tx: &Connection, id: VolumeId) -> Result<()> {
-    let mut spare = volumes::find(tx, id)?;
+pub(crate) fn discard(connection: &Connection, id: VolumeId, now: UnixMillis) -> Result<()> {
+    let mut spare = volumes::find(connection, id)?;
     if spare.spare && !matches!(spare.state, State::Deleting | State::Removed) {
-        spare.state = if failure::lost(tx, spare.worker)? {
+        spare.state = if failure::lost(connection, spare.worker)? {
             State::Removed
         } else {
             State::Deleting
         };
-        update_volume(tx, &spare)?;
+        update_volume(connection, &spare, now)?;
     }
     Ok(())
 }

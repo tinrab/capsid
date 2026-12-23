@@ -1,5 +1,6 @@
-use std::io;
+use std::{collections::HashSet, io};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use capsid_core::{Category, testing};
 use serde_json::{Value, json};
 use tokio::{io::AsyncReadExt, net::TcpListener};
@@ -110,7 +111,7 @@ fn test_saved_resolutions_round_trip_and_reject_tampering() -> Result<()> {
     let restored: ResolvedImage = serde_json::from_value(saved.clone())?;
     assert_eq!(restored.manifest(), &manifest);
     let mut tampered = saved.clone();
-    tampered["metadata"][0]["bytes"][0] = json!(b'[');
+    tampered["metadata"][0]["bytes"] = json!(STANDARD.encode("[]"));
     assert!(serde_json::from_value::<ResolvedImage>(tampered).is_err());
     let mut unknown = saved;
     unknown["selection_policy"] = json!("legacy");

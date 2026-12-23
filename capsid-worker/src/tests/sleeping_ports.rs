@@ -8,7 +8,7 @@ use capsid_model::{PublishedPort, private_network::Sleeper};
 
 use super::*;
 
-const PATIENCE: Duration = Duration::from_secs(5);
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn free_port() -> Result<PublishedPort> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -18,7 +18,7 @@ fn free_port() -> Result<PublishedPort> {
 
 fn connect(port: &PublishedPort) -> Result<TcpStream> {
     let stream = TcpStream::connect((port.bind_address, port.host_port.get()))?;
-    stream.set_read_timeout(Some(PATIENCE))?;
+    stream.set_read_timeout(Some(ANSWER_TIMEOUT))?;
     Ok(stream)
 }
 
@@ -58,14 +58,17 @@ fn stopped() -> Result<(
     );
 
     let outcome = ObservedState::Stopped { outcome: None };
-    worker.journal.put(&WorkerRecord {
-        instance: instance.id,
-        attempt: instance.attempt,
-        host_boot_id: worker.boot.clone(),
-        supervisor: None,
-        observed: outcome.clone(),
-        cleanup: CleanupState::TerminationConfirmed,
-    })?;
+    worker.journal.put_attempt(
+        &WorkerRecord {
+            instance: instance.id,
+            attempt: instance.attempt,
+            host_boot_id: worker.boot,
+            supervisor: None,
+            observed: outcome.clone(),
+            cleanup: CleanupState::TerminationConfirmed,
+        },
+        UnixMillis::now(),
+    )?;
     worker
         .journal
         .observe_execution(instance.id, instance.attempt, outcome)?;
@@ -75,7 +78,7 @@ fn stopped() -> Result<(
 }
 
 fn held(worker: &mut Worker, id: InstanceId) -> Result {
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
     while worker.sleepers().waiting().get(&id) != Some(&1) {
         if Instant::now() > deadline {
             return Err("the connection is not held".into());

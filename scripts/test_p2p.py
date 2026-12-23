@@ -1,502 +1,338 @@
 #!/usr/bin/env python3
-"""Exercise standalone libp2p applications over direct and firewall-isolated relay paths."""
+"""Exercise standalone libp2p applications, directly and through a relay behind a firewall."""
 
 import base64
 import errno
 import json
-import os
 import shutil
 import signal
 import socket
-import struct
 import subprocess
 import sys
-import time
-import tomllib
-from pathlib import Path
 
 from acceptance_arguments import suite_parser
-from acceptance_network import Namespace, command, host_namespace, namespaced
-from acceptance_process import resources
-from acceptance_suite import REPO, suite
+from acceptance_network import Namespace, command, links, reenter_namespace
+from acceptance_suite import suite
+from guest_channel import receive, send
 from guest_images import digest
 from p2p_operations import wait
 
-
-def receive(stream):
-    def exact(length):
-        result = bytearray()
-        while len(result) < length:
-            data = stream.recv(length - len(result))
-            if not data:
-                raise RuntimeError("private peer API closed")
-            result.extend(data)
-        return bytes(result)
-
-    length = struct.unpack("!I", exact(4))[0]
-    if length > 8 * 1024 * 1024:
-        raise RuntimeError("oversized private peer response")
-    envelope = json.loads(exact(length))
-    assert envelope["version"] == 4
-    response = envelope["body"]
-    if response["kind"] == "error":
-        raise RuntimeError(response["message"])
-    return response
+ADDRESSES = {
+    "a": "/ip4/10.89.1.2/tcp/19001",
+    "b": "/ip4/10.89.2.2/tcp/19002",
+    "c": "/ip4/10.89.1.2/tcp/19003",
+    "d": "/ip4/10.89.2.2/tcp/19004",
+    "relay": "/ip4/10.88.0.1/tcp/19000",
+}
+# `a` and `b` are in one application network, `c` and `d` in another; `a` and `c`
+# run in the first namespace, `b` and `d` in the second.
+PLACES = {"a": 0, "b": 1, "c": 0, "d": 1}
+PROTOCOLS = ["echo-v1", "objects-v1"]
+LOCAL_VERSION = 4
+MESSAGE_BYTES = 8 * 1024 * 1024
 
 
-def subscribe(root):
+def answer(stream):
+    envelope = receive(stream, MESSAGE_BYTES)
+    assert envelope["version"] == LOCAL_VERSION, envelope
+    assert envelope["body"]["kind"] != "error", envelope
+    return envelope["body"]
+
+
+def subscribe(directory):
     stream = socket.socket(socket.AF_UNIX)
     stream.settimeout(15)
-    stream.connect(str(root / "peer.sock"))
-    data = json.dumps(
-        {"version": 4, "body": {"kind": "subscribe", "topic": "objects"}}
-    ).encode()
-    stream.sendall(struct.pack("!I", len(data)) + data)
-    assert receive(stream) == {"kind": "subscribed", "topic": "objects"}
+    stream.connect(str(directory / "peer.sock"))
+    body = {"kind": "subscribe", "topic": "objects"}
+    send(stream, {"version": LOCAL_VERSION, "body": body})
+    assert answer(stream) == {"kind": "subscribed", "topic": "objects"}
     return stream
 
 
-class Fixture:
-    def __init__(self, binary, report):
-        self.binary, self.report = binary, report
-        self.root, self.output = report.root, report.directory
+class Peers:
+    def __init__(self, args, report):
+        self.report = report
+        self.root = report.root
+        self.binary = self.root / "capsid"
+        shutil.copy2(args.capsid, self.binary)
         self.processes = {}
-        self.logs = []
-        self.namespaces = []
-        self.identities = {}
-        self.configs = {}
-        self.evidence = []
-        self.started = time.monotonic()
+        self.starts = 0
+        self.namespaces = [self.namespace(index) for index in range(2)]
+        report.defer(self.close)
+        self.input = self.root / "input.bin"
+        self.input.write_bytes(b"binary request\x00\xff\n" * 200)
+        self.object = self.root / "object.bin"
+        self.object.write_bytes(b"opaque application object\x00\xff" * 1024)
+        self.ids = {name: self.json(name, "init")["peer"] for name in ADDRESSES}
+        self.full = {
+            name: f"{address}/p2p/{self.ids[name]}"
+            for name, address in ADDRESSES.items()
+        }
+        self.configs = self.configure()
 
-    def cli(self, name, *args, check=True):
-        result = subprocess.run(
+    def namespace(self, index):
+        namespace = Namespace()
+        self.report.defer(namespace.close)
+        outer, subnet = f"peer{index}", f"10.89.{index + 1}"
+        command("ip", "link", "add", outer, "type", "veth", "peer", "name", "uplink")
+        command("ip", "link", "set", "uplink", "netns", namespace.process.pid)
+        command("ip", "address", "add", f"{subnet}.1/30", "dev", outer)
+        command("ip", "link", "set", outer, "up")
+        namespace.run("ip", "link", "set", "lo", "up")
+        namespace.run("ip", "address", "add", f"{subnet}.2/30", "dev", "uplink")
+        namespace.run("ip", "link", "set", "uplink", "up")
+        namespace.run("ip", "route", "add", "default", "via", f"{subnet}.1")
+        return namespace
+
+    def configure(self):
+        def peer(name, *addresses):
+            application = name != "relay"
+            return {
+                "id": self.ids[name],
+                "addresses": addresses,
+                "protocols": PROTOCOLS if application else [],
+                "gossip": application,
+            }
+
+        def relayed(name):
+            return {**peer(name), "protocols": [], "gossip": False}
+
+        full = self.full
+        peers = {
+            "a": [peer("b", full["b"]), peer("c", full["c"])],
+            "b": [peer("a")],
+            "c": [peer("d", full["d"]), peer("a")],
+            "d": [peer("c")],
+            "relay": [relayed("a"), relayed("b")],
+        }
+        for name in ("a", "b"):
+            peers[name].append(peer("relay", full["relay"]))
+        return {
+            name: {
+                "network": "second-objects" if name in ("c", "d") else "local-objects",
+                "listen": [address],
+                "advertise": [address],
+                "peers": peers[name],
+                "protocols": PROTOCOLS if name != "relay" else [],
+                "topics": ["objects"] if name != "relay" else [],
+                "relays": [],
+                "relay_server": {} if name == "relay" else None,
+                "limits": {"operation_timeout_ms": 30_000},
+            }
+            for name, address in ADDRESSES.items()
+        }
+
+    def cli(self, name, *argv):
+        return subprocess.run(
             [
-                str(self.binary),
-                "--json",
-                "peer",
-                *map(str, args),
-                "--state-dir",
-                str(self.root / name),
+                *(self.binary, "--json", "peer", *argv),
+                *("--state-dir", self.root / name),
             ],
             capture_output=True,
+            text=True,
             timeout=40,
+            check=False,
         )
-        if check and result.returncode:
-            raise RuntimeError(result.stderr.decode(errors="replace"))
-        return result
+
+    def run(self, name, *argv):
+        result = self.cli(name, *argv)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    def json(self, name, *argv):
+        return json.loads(self.run(name, *argv))
 
     def inspect(self, name):
-        if name in self.processes and self.processes[name].poll() is not None:
-            raise RuntimeError(f"peer {name} exited")
-        return json.loads(self.cli(name, "inspect").stdout)
+        process = self.processes.get(name)
+        assert process is None or process.poll() is None, f"peer {name} exited"
+        return self.json(name, "inspect")
 
-    def start(self, name, namespace=None):
-        path = self.root / f"{name}.json"
-        path.write_text(json.dumps(self.configs[name]))
-        # Configurations contain public identities and permissions, never key material.
-        (self.output / f"{name}-config.json").write_text(path.read_text())
-        log = (self.output / f"{name}-{len(self.logs)}.log").open("wb")
-        self.logs.append(log)
-        prefix = namespace.prefix() if namespace else []
-        args = [
-            *prefix,
-            str(self.binary),
-            "peer",
-            "run",
-            "--state-dir",
-            str(self.root / name),
-            "--config",
-            str(path),
-        ]
+    def start(self, name):
+        config = self.root / f"{name}.json"
+        config.write_text(json.dumps(self.configs[name]))
+        argv = [self.binary, "peer", "run", "--state-dir", self.root / name]
+        argv += ["--config", config]
         if name != "relay":
-            args += ["--echo", "--validate-announcements"]
+            argv = [*self.namespaces[PLACES[name]].prefix(), *argv]
+            argv += ["--echo", "--validate-announcements"]
         if name in ("b", "d"):
-            args += ["--object", str(self.root / "object.bin")]
-        self.processes[name] = subprocess.Popen(args, stdout=log, stderr=log)
-        wait(lambda: self.inspect(name), f"{name} local API")
+            argv += ["--object", self.object]
+        self.starts += 1
+        with (self.report.directory / f"{name}-{self.starts}.log").open("wb") as log:
+            self.processes[name] = subprocess.Popen(argv, stdout=log, stderr=log)
+        wait(lambda: self.inspect(name), f"the local API of {name}")
 
     def stop(self, name):
-        process = self.processes.pop(name, None)
-        if process is None:
-            return
-        if process.poll() is None:
-            process.send_signal(signal.SIGINT)
+        process = self.processes.pop(name)
+        process.send_signal(signal.SIGINT)
         try:
-            result = process.wait(timeout=12)
+            assert process.wait(timeout=12) == 0, f"{name}: {process.returncode}"
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
-            raise RuntimeError(f"peer {name} did not shut down gracefully") from None
-        if result:
-            raise RuntimeError(f"peer {name} exited with {result}")
-        assert not (self.root / name / "peer.sock").exists()
-        assert not (self.root / name / "control.sock").exists()
+            raise
+        for socket_name in ("peer.sock", "control.sock"):
+            assert not (self.root / name / socket_name).exists()
 
-    def checked(self, name, **evidence):
-        self.evidence.append(
-            {
-                "name": name,
-                "elapsed_seconds": time.monotonic() - self.started,
-                "processes": {
-                    name: resources(process.pid)
-                    for name, process in self.processes.items()
-                    if process.poll() is None
-                },
-                **evidence,
-            }
-        )
-        self.report.check(name)
+    def close(self):
+        failures = []
+        for name in list(self.processes):
+            try:
+                self.stop(name)
+            except (AssertionError, subprocess.TimeoutExpired) as error:
+                failures.append(str(error))
+        assert not failures, failures
 
-    def exchange(self, mode, source="a", destination="b"):
-        connected = wait(
-            lambda: [
-                connection
-                for connection in self.inspect(source)["status"]["connections"]
-                if connection["peer"] == self.identities[destination]
-                and connection["network_verified"]
-                and connection["relayed"] == (mode == "relay")
-            ],
-            f"{mode} {source}-{destination} connection",
+    def request(self, source, destination, protocol="echo-v1"):
+        """The reply of `destination`, or None where the request is refused."""
+        output = self.root / "reply.bin"
+        output.unlink(missing_ok=True)
+        result = self.cli(
+            *(source, "request", self.ids[destination], protocol),
+            *("--input", self.input, "--output", output),
         )
-        self.cli(
-            source,
-            "request",
-            self.identities[destination],
-            "echo-v1",
-            "--input",
-            self.root / "input.bin",
-            "--output",
-            self.root / f"echo-{source}-{destination}.bin",
+        if result.returncode == 0:
+            return output.read_bytes()
+        assert not output.exists(), result.stderr
+        return None
+
+    def connected(self, source, destination, relayed):
+        return any(
+            connection["peer"] == self.ids[destination]
+            and connection["network_verified"]
+            and connection["relayed"] == relayed
+            for connection in self.inspect(source)["status"]["connections"]
         )
-        assert (self.root / f"echo-{source}-{destination}.bin").read_bytes() == (
-            self.root / "input.bin"
-        ).read_bytes()
-        expected = digest(self.root / "object.bin")
+
+    def exchange(self, source, destination, relayed=False):
+        """A request, an announcement, and an object go between two peers."""
+        wait(
+            lambda: self.connected(source, destination, relayed),
+            f"the connection from {source} to {destination}",
+        )
+        assert self.request(source, destination) == self.input.read_bytes()
+        name = digest(self.object)
         with (
             subscribe(self.root / source) as subscriber,
             subscribe(self.root / destination),
         ):
-
-            def publish():
-                result = self.cli(
-                    destination, "announce", "objects", expected, check=False
-                )
-                return result.returncode == 0
-
-            wait(publish, "accepted object announcement")
-            message = receive(subscriber)
-            assert message["source"] == self.identities[destination]
-            assert base64.b64decode(message["data"]).decode() == expected
-        self.cli(
-            source,
-            "fetch",
-            self.identities[destination],
-            expected,
-            "--output",
-            self.root / f"fetched-{source}-{destination}.bin",
-        )
-        assert digest(self.root / f"fetched-{source}-{destination}.bin") == expected
-        self.checked(
-            f"{mode}_{source}_{destination}_binary_gossip_verified_fetch",
-            path=connected,
-            object_sha256=expected,
-        )
-
-    def interrupted_raw_stream(self):
-        process = subprocess.Popen(
-            [
-                str(self.binary),
-                "peer",
-                "stream",
-                "--state-dir",
-                str(self.root / "a"),
-                self.identities["b"],
-                "echo-v1",
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        try:
-            process.stdin.write(struct.pack("!I", 1024) + b"x" * 100)
-            process.stdin.flush()
             wait(
-                lambda: self.inspect("b")["active_streams"] > 0,
-                "active partial raw stream",
+                lambda: (
+                    self.cli(destination, "announce", "objects", name).returncode == 0
+                ),
+                "an accepted announcement",
             )
-            failed_peer = self.processes.pop("b")
-            failed_peer.kill()
-            failed_peer.wait(timeout=5)
-            process.stdin.close()
-            code = process.wait(timeout=10)
-            error = process.stderr.read().decode(errors="replace")
-            assert code != 0, "lost peer was reported as a successful raw stream"
-            wait(
-                lambda: self.inspect("a")["active_streams"] == 0,
-                "failed raw stream permit released",
-            )
-            self.checked(
-                "interrupted_raw_stream_reports_failure",
-                exit_code=code,
-                diagnostic=error[:512],
-            )
-        finally:
-            if process.poll() is None:
-                process.kill()
-                process.wait(timeout=5)
-            for pipe in (process.stdin, process.stdout, process.stderr):
-                if pipe and not pipe.closed:
-                    pipe.close()
-
-    def close(self):
-        errors = []
-        for name in list(self.processes):
-            try:
-                self.stop(name)
-            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-                errors.append(str(error))
-        for namespace in reversed(self.namespaces):
-            namespace.close()
-        for log in self.logs:
-            log.close()
-        if errors:
-            raise RuntimeError("; ".join(errors))
+            message = answer(subscriber)
+            assert message["source"] == self.ids[destination]
+            assert base64.b64decode(message["data"]).decode() == name
+        fetched = self.root / "fetched.bin"
+        fetched.unlink(missing_ok=True)
+        self.run(source, "fetch", self.ids[destination], name, "--output", fetched)
+        assert digest(fetched) == name
 
 
-def network(fixture):
-    command("ip", "link", "set", "lo", "up")
-    command("ip", "address", "add", "10.88.0.1/32", "dev", "lo")
-    command("sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
-    for index in range(2):
-        namespace = Namespace()
-        fixture.namespaces.append(namespace)
-        link = f"peer{index}"
-        command("ip", "link", "add", link, "type", "veth", "peer", "name", "uplink")
-        command("ip", "link", "set", "uplink", "netns", namespace.process.pid)
-        command("ip", "address", "add", f"10.89.{index + 1}.1/30", "dev", link)
-        command("ip", "link", "set", link, "up")
-        namespace.run("ip", "link", "set", "lo", "up")
-        namespace.run(
-            "ip", "address", "add", f"10.89.{index + 1}.2/30", "dev", "uplink"
-        )
-        namespace.run("ip", "link", "set", "uplink", "up")
-        namespace.run("ip", "route", "add", "default", "via", f"10.89.{index + 1}.1")
-
-
-def run(fixture):
-    network(fixture)
-    for name in ("a", "b", "c", "d", "relay"):
-        fixture.identities[name] = json.loads(fixture.cli(name, "init").stdout)["peer"]
-    addresses = {
-        "a": "/ip4/10.89.1.2/tcp/19001",
-        "b": "/ip4/10.89.2.2/tcp/19002",
-        "c": "/ip4/10.89.1.2/tcp/19003",
-        "d": "/ip4/10.89.2.2/tcp/19004",
-        "relay": "/ip4/10.88.0.1/tcp/19000",
-    }
-    full = {
-        name: f"{address}/p2p/{fixture.identities[name]}"
-        for name, address in addresses.items()
-    }
-
-    def peer(name, paths, application=True):
-        return {
-            "id": fixture.identities[name],
-            "addresses": paths,
-            "protocols": ["echo-v1", "objects-v1"] if application else [],
-            "gossip": application,
-        }
-
-    for name in ("a", "b", "c", "d", "relay"):
-        fixture.configs[name] = {
-            "network": "second-objects" if name in ("c", "d") else "local-objects",
-            "listen": [addresses[name]],
-            "advertise": [addresses[name]],
-            "peers": [],
-            "protocols": ["echo-v1", "objects-v1"] if name != "relay" else [],
-            "topics": ["objects"] if name != "relay" else [],
-            "relays": [],
-            "relay_server": {} if name == "relay" else None,
-            "limits": {"operation_timeout_ms": 30_000},
-        }
-    fixture.configs["relay"]["peers"] = [peer("a", [], False), peer("b", [], False)]
-    fixture.configs["a"]["peers"] = [
-        peer("b", [full["b"]]),
-        peer("c", [full["c"]]),
-        peer("relay", [full["relay"]], False),
-    ]
-    fixture.configs["b"]["peers"] = [
-        peer("a", []),
-        peer("relay", [full["relay"]], False),
-    ]
-    fixture.configs["c"]["peers"] = [peer("d", [full["d"]]), peer("a", [])]
-    fixture.configs["d"]["peers"] = [peer("c", [])]
-    (fixture.root / "input.bin").write_bytes(b"binary request\x00\xff\n" * 200)
-    (fixture.root / "object.bin").write_bytes(
-        b"opaque application object\x00\xff" * 1024
+def lost_peer(peers):
+    """A raw stream fails when the peer at its other end dies."""
+    stream = subprocess.Popen(
+        [
+            *(peers.binary, "peer", "stream", "--state-dir", peers.root / "a"),
+            *(peers.ids["b"], "echo-v1"),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
     )
-    fixture.start("relay")
-    fixture.start("b", fixture.namespaces[1])
-    fixture.start("a", fixture.namespaces[0])
-    fixture.start("d", fixture.namespaces[1])
-    fixture.start("c", fixture.namespaces[0])
-    fixture.exchange("direct")
-    fixture.exchange("direct", "c", "d")
-    cross = fixture.cli(
-        "a",
-        "request",
-        fixture.identities["c"],
-        "echo-v1",
-        "--input",
-        fixture.root / "input.bin",
-        "--output",
-        fixture.root / "cross-network.bin",
-        check=False,
-    )
-    assert cross.returncode != 0 and not (fixture.root / "cross-network.bin").exists()
-    management = fixture.cli(
-        "a",
-        "request",
-        fixture.identities["b"],
-        "capsid-control-v1",
-        "--input",
-        fixture.root / "input.bin",
-        "--output",
-        fixture.root / "management.bin",
-        check=False,
-    )
-    assert management.returncode != 0 and not (fixture.root / "management.bin").exists()
-    fixture.checked(
-        "separate_application_networks_and_management_denied",
-        cross_network_error=cross.stderr.decode(errors="replace")[:512],
-        management_error=management.stderr.decode(errors="replace")[:512],
-    )
-    fixture.interrupted_raw_stream()
-    fixture.stop("a")
-    fixture.stop("b")
-    fixture.stop("c")
-    fixture.stop("d")
+    try:
+        # A frame that says 1024 bytes and has 100.
+        stream.stdin.write((1024).to_bytes(4) + b"x" * 100)
+        stream.stdin.flush()
+        wait(lambda: peers.inspect("b")["active_streams"] > 0, "the open stream")
+        lost = peers.processes.pop("b")
+        lost.kill()
+        lost.wait(timeout=5)
+        _, error = stream.communicate(timeout=10)
+        assert stream.returncode != 0, error
+        wait(lambda: peers.inspect("a")["active_streams"] == 0, "the stream's end")
+    finally:
+        if stream.poll() is None:
+            stream.kill()
+            stream.communicate(timeout=5)
+    peers.report.check("a stream fails when its peer dies")
+
+
+def direct(peers):
+    for name in ("relay", "b", "a", "d", "c"):
+        peers.start(name)
+    peers.exchange("a", "b")
+    peers.exchange("c", "d")
+    peers.report.check("peers of one network exchange requests, messages, and objects")
+    assert peers.request("a", "c") is None
+    assert peers.request("a", "b", "capsid-control-v1") is None
+    peers.report.check("a peer refuses other networks and Capsid's own protocols")
+    lost_peer(peers)
+    for name in ("a", "c", "d"):
+        peers.stop(name)
+
+
+def through_relay(peers):
+    """The same between peers whose own connections a firewall drops."""
     command(
-        "nft",
-        "-f",
-        "-",
+        *("nft", "-f", "-"),
         input="""table inet capsid_p2p {
             counter direct_denied { }
             chain forward {
                 type filter hook forward priority filter; policy drop;
                 counter name direct_denied drop;
             }
-        }
-        """,
+        }""",
     )
-    probe = fixture.namespaces[0].run(
-        sys.executable,
-        "-c",
-        "import socket; s=socket.socket(); s.settimeout(0.5); "
-        "r=s.connect_ex(('10.89.2.2',19002)); print(r); assert r != 0",
+    probe = peers.namespaces[0].run(
+        *(sys.executable, "-c"),
+        "import socket; s = socket.socket(); s.settimeout(0.5);"
+        " print(s.connect_ex(('10.89.2.2', 19002)))",
     )
     assert int(probe) in (errno.EAGAIN, errno.ETIMEDOUT), probe
-    fixture.checked("direct_path_blocked", connect_result=probe.strip())
-    fixture.configs["a"]["peers"][0]["addresses"] = [
-        f"{full['relay']}/p2p-circuit/p2p/{fixture.identities['b']}"
+    relay = peers.full["relay"]
+    peers.configs["a"]["peers"][0]["addresses"] = [
+        f"{relay}/p2p-circuit/p2p/{peers.ids['b']}"
     ]
-    fixture.configs["b"]["peers"][0]["addresses"] = []
-    for name in ("a", "b"):
-        fixture.configs[name]["relays"] = [full["relay"]]
-    fixture.start("b", fixture.namespaces[1])
-    fixture.start("a", fixture.namespaces[0])
-    fixture.exchange("relay")
-    fixture.stop("relay")
-    wait(
-        lambda: not fixture.inspect("a")["status"]["reservations"],
-        "relay loss observed",
+    for name in ("b", "a"):
+        peers.configs[name]["relays"] = [relay]
+        peers.start(name)
+    peers.exchange("a", "b", relayed=True)
+    listed = command(
+        "nft", "-j", "list", "counter", "inet", "capsid_p2p", "direct_denied"
     )
-    fixture.start("relay")
-    wait(
-        lambda: (
-            fixture.identities["relay"]
-            in fixture.inspect("b")["status"]["reservations"]
-        ),
-        "relay reservation recovered",
-        timeout=65,
-    )
-    fixture.exchange("relay")
-    fixture.checked("relay_restart_preserves_identity", identities=fixture.identities)
-    fixture.cli("a", "revoke", fixture.identities["b"])
-    result = fixture.cli(
-        "a",
-        "request",
-        fixture.identities["b"],
-        "echo-v1",
-        "--input",
-        fixture.root / "input.bin",
-        "--output",
-        fixture.root / "revoked.bin",
-        check=False,
-    )
-    assert result.returncode != 0 and not (fixture.root / "revoked.bin").exists()
-    fixture.checked("revoked_peer_denied")
-    (fixture.output / "firewall.json").write_text(
-        command("nft", "-j", "list", "table", "inet", "capsid_p2p")
-    )
-    counters = json.loads((fixture.output / "firewall.json").read_text())["nftables"]
-    assert any(
-        entry.get("counter", {}).get("name") == "direct_denied"
-        and entry["counter"]["packets"] > 0
-        for entry in counters
-    )
+    counters = [
+        row["counter"] for row in json.loads(listed)["nftables"] if "counter" in row
+    ]
+    assert counters[0]["packets"] > 0, counters
+    peers.report.check("peers that can't reach each other exchange the same by a relay")
+
+    def reserved(name):
+        return peers.ids["relay"] in peers.inspect(name)["status"]["reservations"]
+
+    peers.stop("relay")
+    wait(lambda: not reserved("a"), "the loss of the relay")
+    peers.start("relay")
+    wait(lambda: reserved("b"), "a new reservation at the relay", 65)
+    peers.exchange("a", "b", relayed=True)
+    peers.report.check("peers come back to a relay that restarted")
 
 
 def main():
     args = suite_parser(__doc__, "capsid").parse_args()
-    original = host_namespace()
-    if not original:
-        argv, env = namespaced(__file__, sys.argv[1:])
-        os.execvpe(argv[0], argv, env)
-    assert original != os.readlink("/proc/self/ns/net")
-    assert {entry["ifname"] for entry in json.loads(command("ip", "-j", "link"))} == {
-        "lo"
-    }
-    with suite(
-        args,
-        "capsid-p2p-",
-        requires=None,
-        dependencies={
-            package["name"]: package["version"]
-            for package in tomllib.loads((REPO / "Cargo.lock").read_text())["package"]
-            if package["name"].startswith("libp2p")
-            or package["name"] in ("multiaddr", "yamux", "tokio")
-        },
-        source={
-            str(path.relative_to(REPO)): digest(path)
-            for path in [
-                REPO / "Cargo.toml",
-                REPO / "Cargo.lock",
-                *sorted(REPO.glob("capsid*/Cargo.toml")),
-                *sorted(REPO.glob("capsid*/src/**/*.rs")),
-                REPO / "scripts/acceptance_network.py",
-                REPO / "scripts/acceptance_process.py",
-                Path(__file__).resolve(),
-            ]
-        },
-        scope="Local standalone application networking in disposable namespaces. No controller, guest assets, or VMs. No internet NAT or physical-host qualification.",
-    ) as report:
-        binary = report.root / "capsid"
-        shutil.copy2(args.capsid.resolve(strict=True), binary)
-        fixture = Fixture(binary, report)
-
-        @report.defer
-        def close():
-            report["evidence"] = fixture.evidence
-            fixture.close()
-            report["cleanup"] = {
-                "owned_processes": 0,
-                "owned_namespaces": 0,
-                "owned_peer_sockets": 0,
-                "owned_vms": 0,
-            }
-
-        run(fixture)
+    reenter_namespace()
+    with suite(args, requires=None) as report:
+        assert links().keys() == {"lo"}
+        command("ip", "link", "set", "lo", "up")
+        command("ip", "address", "add", "10.88.0.1/32", "dev", "lo")
+        command("sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
+        peers = Peers(args, report)
+        direct(peers)
+        through_relay(peers)
+        peers.run("a", "revoke", peers.ids["b"])
+        report.check("a revoked peer gets no answer", peers.request("a", "b") is None)
         report.succeed()
 
 

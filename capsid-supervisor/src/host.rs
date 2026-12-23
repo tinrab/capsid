@@ -1,7 +1,4 @@
-use std::{
-    fs,
-    process::{Command, Stdio},
-};
+use std::process::{Command, Stdio};
 
 use capsid_artifact::image;
 use capsid_attempt::SupervisorConfig;
@@ -11,10 +8,12 @@ use capsid_host::StateRoot;
 use capsid_image::Owners;
 use capsid_model::AttemptId;
 use capsid_runtime::{
-    DiskSource, Host, LaunchSpec, RuntimeConfig,
+    DiskSource, LaunchSpec,
     host::{self, Sandbox},
 };
-use capsid_task::{Invocation, Task};
+use capsid_task::{AttemptTask, Invocation};
+
+use crate::unpacking::unpack_image;
 
 // Makes sure the instance has its root, unpacking the image the first time.
 // The unpacking runs as a task of its own, inside a user namespace.
@@ -33,28 +32,13 @@ pub(crate) fn prepare(
         }
 
         files::private_directory(&directory)?;
-        let staging = directory.host_root_staging();
-        host::remove_root(&staging)?;
-        files::private_directory(&staging)?;
-        let output = Invocation::new(
+        unpack_image(
             state,
-            Task::HostUnpack {
-                attempt: config.attempt,
-            },
-        )
-        .reexec()
-        .stdin(Stdio::null())
-        .output()?;
-        if !output.status.success() {
-            host::remove_root(&staging)?;
-            return Err(Error::invalid(format!(
-                "unpacking the image for the host runtime failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
-        }
-
-        fs::rename(host::unpacked(&staging), &root)?;
-        host::remove_root(&staging)?;
+            AttemptTask::HostUnpack,
+            config.attempt,
+            &directory.host_root_staging(),
+            &root,
+        )?;
     }
 
     Ok(host::prepare(state, launch)?)
@@ -63,7 +47,7 @@ pub(crate) fn prepare(
 // The process that creates the attempt's namespaces; its first process is
 // the guest agent.
 pub(crate) fn command(state: &StateRoot, attempt: AttemptId) -> Command {
-    let mut command = Invocation::new(state, Task::HostLaunch { attempt }).reexec();
+    let mut command = Invocation::of_attempt(state, AttemptTask::HostLaunch, attempt).reexec();
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -72,7 +56,7 @@ pub(crate) fn command(state: &StateRoot, attempt: AttemptId) -> Command {
 }
 
 pub fn run_unpack(state: &StateRoot, attempt: AttemptId) -> Result<()> {
-    let config = read_config(state, attempt)?;
+    let config = SupervisorConfig::load(state, attempt)?;
     let image = image::container_image(state, &config.spec.image)?;
     let staging = state.instance(config.instance).host_root_staging();
     Ok(host::unpack(
@@ -84,7 +68,7 @@ pub fn run_unpack(state: &StateRoot, attempt: AttemptId) -> Result<()> {
 }
 
 pub fn run_launch(state: &StateRoot, attempt: AttemptId) -> Result<()> {
-    let mut init = Invocation::new(state, Task::HostInit { attempt }).reexec();
+    let mut init = Invocation::of_attempt(state, AttemptTask::HostInit, attempt).reexec();
     init.stdin(Stdio::null());
     let status = host::launch(init)?;
     if !status.success() {
@@ -96,31 +80,12 @@ pub fn run_launch(state: &StateRoot, attempt: AttemptId) -> Result<()> {
 }
 
 pub fn run_init(state: &StateRoot, attempt: AttemptId) -> Result<()> {
-    let config = read_config(state, attempt)?;
+    let config = SupervisorConfig::load(state, attempt)?;
     let sandbox = Sandbox::of(
         state,
         config.instance,
         config.spec.name.as_str(),
-        settings(&config)?,
+        config.runtime.host()?,
     );
     match host::init(&sandbox)? {}
-}
-
-pub(crate) fn read_config(state: &StateRoot, attempt: AttemptId) -> Result<SupervisorConfig> {
-    let config: SupervisorConfig = capsid_host::read_json(&state.attempt(attempt).supervisor())?;
-    if config.attempt != attempt {
-        return Err(Error::internal(
-            "supervisor config has the wrong attempt identity",
-        ));
-    }
-    Ok(config)
-}
-
-fn settings(config: &SupervisorConfig) -> Result<&Host> {
-    match &config.runtime {
-        RuntimeConfig::Host(host) => Ok(host),
-        RuntimeConfig::Firecracker(_) | RuntimeConfig::Gvisor(_) | RuntimeConfig::Docker(_) => Err(
-            Error::internal("the attempt does not run in the host runtime"),
-        ),
-    }
 }

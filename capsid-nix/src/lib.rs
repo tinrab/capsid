@@ -1,6 +1,7 @@
 // Written from the protocols in Nix's manual (`doc/manual/source/protocols/`):
 // nix32, store paths, `.narinfo`, and the Nix archive. No code comes from Nix.
 
+mod conversion;
 mod error;
 mod hash;
 mod nar;

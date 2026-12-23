@@ -10,18 +10,17 @@ every fault has ended and left nothing behind.
 """
 
 import json
-import os
 import random
 import threading
 import time
 
-from acceptance_arguments import suite_parser
-from acceptance_suite import REPO, suite
+from acceptance_arguments import DATABASE_IMAGE, suite_parser
+from acceptance_suite import suite
 from cli_session import CliSession
-from cluster_fixture import Cluster, free_endpoint
+from cluster_fixture import Cluster
 from history import Operation, check
-
-FIXTURES = REPO / "fixtures"
+from patched_text import patched
+from repository import REPO
 
 UNSET_NETWORK = "00000000-0000-0000-0000-000000000000"
 
@@ -156,66 +155,38 @@ class Clients:
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
-    with suite(args, "cft") as report:
-        root, output = report.root, report.directory
-        os.environ["CAPSID_CONFIG_DIR"] = str(root / "client")
-        state = root / "state"
-        state.mkdir(mode=0o700)
-        session = CliSession(
-            args.capsid.resolve(), state, output, args.assets.resolve()
-        )
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
+    with suite(args) as report:
+        output = report.directory
+        state = report.state()
+        session = CliSession(args.capsid, state, output, args.assets)
         cluster = Cluster(report, session, 3, cpus=None)
 
-        @report.defer
-        def diagnose():
-            if report.passed or session.daemon is None or session.daemon.poll():
-                return
-            for key, argv in (
-                ("faults", ("fault", "ls")),
-                ("kv", ("workload", "inspect", "kv")),
-                ("ledger", ("ledger", "inspect", "kv")),
-            ):
-                result = session.execute("--json", *argv, expected=None)
-                report[key] = result.stdout + result.stderr
-
-        session.start()
-        session.command("cluster", "init", "--endpoint", free_endpoint())
-        nodes = [cluster.join(index) for index in range(3)]
-        for index in range(3):
-            cluster.start(index)
-        # The controller's own worker has no ingress the others reach.
-        controller = next(
-            node["id"]
-            for node in session.json("cluster", "nodes")
-            if node["id"] not in nodes
+        report.diagnose(
+            session,
+            {
+                "faults": ("fault", "ls"),
+                "kv": ("workload", "inspect", "kv"),
+                "ledger": ("ledger", "inspect", "kv"),
+            },
         )
-        session.command("cluster", "drain", controller, "--timeout", "1s", "-d")
 
-        session.command(
-            "image",
-            "import",
-            "--name",
-            "database-examples",
-            FIXTURES / "oci/database.oci.tar",
-            timeout=600,
-        )
+        cluster.up(drain_controller=True)
+        session.import_image(DATABASE_IMAGE, "database-examples")
         session.command("ledger", "create", "kv")
         network = session.json(
             "network",
             "create",
             "store",
             *("--service", "kv:8080", "--ordinals", "kv=3", "--holder", "kv=kv"),
-            timeout=300,
         )
         manifest = (REPO / "examples/databases/kv.toml").read_text()
-        path = root / "kv.toml"
+        path = report.root / "kv.toml"
         path.write_text(
-            manifest.replace(UNSET_NETWORK, network["id"])
+            patched(manifest, {UNSET_NETWORK: network["id"]})
             + '\n[environment]\nKV_SNAPSHOT_EVERY = "20"\n'
         )
-        session.command("deploy", path, "-d", timeout=300)
+        session.command("deploy", path, "-d")
         store = Store(session)
         session.wait(store.running, timeout=600, description="three kv replicas")
         session.wait(store.holder, timeout=120, description="a kv holder")
@@ -235,7 +206,7 @@ def main():
         session.wait(settled, timeout=120, description="three ledger replicas")
 
         def fault(*argv):
-            created = session.json("fault", *argv, timeout=120)
+            created = session.json("fault", *argv)
             return created["id"]
 
         def ended(fault_id):
@@ -314,9 +285,7 @@ def main():
         paused = store.instance(holder)
         pause = fault("pause", f"workload/kv/{holder}", "--for", LASTING)
         session.wait(
-            lambda: (
-                not session.json("inspect", paused)["observed"].get("application_ready")
-            ),
+            lambda: not session.inspect(paused)["observed"].get("application_ready"),
             timeout=30,
             description="the paused replica not ready",
         )
@@ -331,7 +300,7 @@ def main():
         # claim, and the kill ends with it.
         (holder,) = store.holder()
         killed = store.instance(holder)
-        attempt = session.json("inspect", killed)["attempt"]
+        attempt = session.inspect(killed)["attempt"]
         kill = fault("kill", f"workload/kv/{holder}")
         session.wait(
             lambda: (ended(kill) or {}).get("reason") == "done",
@@ -341,12 +310,12 @@ def main():
         session.wait(store.running, timeout=300, description="the replicas again")
         report.check(
             "a killed replica restarts in a new attempt and writes go on",
-            session.json("inspect", killed)["attempt"] != attempt and progress(),
+            session.inspect(killed)["attempt"] != attempt and progress(),
         )
 
         # A clock step moves the guest's time, and back at the end.
         def skew(instance):
-            result = session.execute("exec", instance, "--", "date", "+%s", timeout=60)
+            result = session.execute("exec", instance, "--", "date", "+%s")
             return int(result.stdout.strip()) - time.time()
 
         stepped = store.instance(0)
@@ -404,14 +373,14 @@ def main():
 
         faults = session.json("fault", "ls")
         live = store.running() or {}
-        instances = [session.json("inspect", i) for i in live.values()]
+        instances = [session.inspect(i) for i in live.values()]
         report.check(
             "every fault ended and no instance keeps one",
             len(faults) == 7
             and all(f["state"]["kind"] == "ended" for f in faults)
             and not any(instance.get("fault") for instance in instances),
         )
-        session.command("workload", "rm", "kv", timeout=300)
+        session.command("workload", "rm", "kv")
         report.succeed()
 
 

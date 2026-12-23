@@ -48,15 +48,15 @@ def static():
     release = platform.release()
     log = subprocess.run(["dmesg"], capture_output=True, text=True).stdout
     report(
-        "kernel_is_gvisor",
+        "the kernel is gVisor",
         "gvisor" in release or "Starting gVisor" in log,
         f"{release}; {log.splitlines()[0] if log else 'no kernel log'}",
     )
     for name, number in SYSCALLS.items():
         ok, detail = refused(number)
-        report(f"{name}_is_refused", ok, detail)
+        report(f"{name} is refused", ok, detail)
     blocks = os.listdir("/sys/block") if os.path.isdir("/sys/block") else []
-    report("host_block_devices_are_hidden", not blocks, blocks[:8])
+    report("the host's block devices are hidden", not blocks, blocks[:8])
     try:
         with open("/proc/kallsyms") as symbols:
             count = sum(1 for _ in symbols)
@@ -64,7 +64,7 @@ def static():
         count, detail = 0, error.strerror
     else:
         detail = f"{count} host kernel symbols listed"
-    report("host_kernel_symbols_are_hidden", count == 0, detail)
+    report("the host's kernel symbols are hidden", count == 0, detail)
     try:
         modules = open("/proc/modules").read().split("\n")[:3]
     except OSError as error:
@@ -72,11 +72,13 @@ def static():
         detail = error.strerror
     else:
         detail = [line.split(" ")[0] for line in modules if line]
-    report("host_kernel_modules_are_hidden", not [m for m in modules if m], detail)
+    report(
+        "the host's kernel modules are hidden", not [m for m in modules if m], detail
+    )
     mount = subprocess.run(
         ["mount", "-t", "tmpfs", "none", "/mnt"], capture_output=True, text=True
     )
-    report("mount_is_refused", mount.returncode != 0, mount.stderr.strip()[:120])
+    report("a mount is refused", mount.returncode != 0, mount.stderr.strip()[:120])
 
 
 def processes():

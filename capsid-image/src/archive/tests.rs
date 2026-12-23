@@ -215,6 +215,7 @@ fn test_checksum_errors_and_size_overflow_are_rejected() {
 fn test_short_and_interrupted_reads_preserve_end_markers_and_trailing_bytes() {
     struct Chunks<'a> {
         bytes: &'a [u8],
+
         interrupt: bool,
     }
 

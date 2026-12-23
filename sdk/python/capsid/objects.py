@@ -10,34 +10,31 @@ writes its `status`.
         print(event["name"], event["change"])
 """
 
-import urllib.parse
 import uuid
 from collections.abc import Iterator, Mapping
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from capsid.host import Cli
+from capsid.guest import _milliseconds, _segment
+from capsid.host import Cli
 
-# How long one read of the events waits for the next.
-WATCH_WAIT_MS = 10_000
+# How many seconds one read of the events waits for the next.
+WATCH_WAIT = 10.0
 
 
 class Objects:
     """The objects of one kind in the project the `Cli` selects."""
 
-    def __init__(self, kind: str, *, cli: "Cli | None" = None) -> None:
+    def __init__(self, kind: str, *, cli: Cli | None = None) -> None:
         self.kind = kind
         self._cli = cli
 
     def _path(self, name: str | None = None) -> str:
-        path = f"/kinds/{urllib.parse.quote(self.kind)}/objects"
+        path = f"/kinds/{_segment(self.kind)}/objects"
         if name is not None:
-            path += f"/{urllib.parse.quote(name)}"
+            path += f"/{_segment(name)}"
         return path
 
     def _call(self, method: str, path: str, body: Any = None, query=None) -> Any:
-        from capsid.host import Cli
-
         client = (self._cli or Cli.default()).client()
         return client.call(method, path, query, body)
 
@@ -77,7 +74,10 @@ class Objects:
         """
         prefix = f"{self.kind}/"
         while True:
-            query: dict[str, Any] = {"kinds": "object", "wait_ms": WATCH_WAIT_MS}
+            query: dict[str, Any] = {
+                "kinds": "object",
+                "wait_ms": _milliseconds(WATCH_WAIT),
+            }
             if after is not None:
                 query["after"] = after
             page = self._call("GET", "/events", query=query)
@@ -87,6 +87,6 @@ class Objects:
             after = page["next"]
 
 
-def objects(kind: str, *, cli: "Cli | None" = None) -> Objects:
+def objects(kind: str, *, cli: Cli | None = None) -> Objects:
     """The objects of `kind`, which this project or one above it declares."""
     return Objects(kind, cli=cli)

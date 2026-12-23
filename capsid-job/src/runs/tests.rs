@@ -6,7 +6,7 @@ use capsid_controller::testing;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_image_catalog::ImageCatalog;
-use capsid_model::{InstanceSpec, NodeId, PreparationId, ProjectId, Runtime};
+use capsid_model::{InstanceSpec, NodeId, PreparationId, ProjectId, Runtime, time::UnixMillis};
 use capsid_protocol::ContentDigest;
 use capsid_store::testing::{candidate, image_id, node, valid_name};
 
@@ -80,9 +80,9 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
     let mut other = run.clone();
     other.name = valid_name("cancelled");
     start(&mut core.context()?, cancelled, other)?;
-    cancel(&mut core.store, cancelled)?;
+    cancel(&mut core.store, cancelled, UnixMillis::now())?;
     let transaction = catalog.transaction()?;
-    transaction.remove_names(id)?;
+    transaction.delete_names(id)?;
     transaction.commit()?;
     testing::reopen_store(&mut core)?;
     assert!(matches!(
@@ -103,7 +103,7 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
         assert_eq!(retained.run.launch.placement.node, target);
         assert_eq!(retained.source, RunSource::Preparation { preparation: id });
         assert!(core.store.get_creation(cancelled)?.is_none());
-        cancel(&mut core.store, request)?;
+        cancel(&mut core.store, request, UnixMillis::now())?;
         poll(&mut core.context()?, true)?;
         assert_eq!(
             core.store.list_instances()?,
@@ -173,6 +173,7 @@ fn test_resolved_capacity_wait_survives_restart_without_allocating_attempts() ->
             manifest: ContentDigest::read(b"manifest".as_slice())?,
             spec: Box::new(spec),
         },
+        UnixMillis::now(),
     )?;
     // No worker is online.
     poll(&mut core.context()?, true)?;

@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_attempt::SupervisorConfig;
-use capsid_core::{Category, IgnoreNotFound, files, units::MIB};
+use capsid_core::{IgnoreNotFound, files, units::MIB};
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, MANIFEST, StateRoot, StorageLimits};
 use capsid_model::{AttemptId, ProjectId, checkpoint::Manifest, project::queue_share};
@@ -16,8 +16,6 @@ use uuid::Uuid;
 
 use crate::opened;
 
-const BLOCK_BYTES: u64 = 512;
-
 // Space that a capture or a transfer is about to fill in its directories. The
 // lock on its file ends with the process, so a reader can tell a promise that
 // nobody keeps any more.
@@ -25,13 +23,16 @@ const BLOCK_BYTES: u64 = 512;
 #[serde(deny_unknown_fields)]
 struct Promise {
     project: ProjectId,
+
     bytes: u64,
+
     directories: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
 pub struct Reservation {
     path: PathBuf,
+
     _lock: FileLock,
 }
 
@@ -45,6 +46,7 @@ impl Drop for Reservation {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usage {
     pub stored: u64,
+
     pub promised: u64,
 }
 
@@ -62,7 +64,9 @@ impl Usage {
 #[derive(Default)]
 struct Ledger {
     all: Usage,
+
     projects: BTreeMap<ProjectId, Usage>,
+
     // A file linked into several places counts where it is seen first.
     seen: BTreeSet<(u64, u64)>,
 }
@@ -91,7 +95,9 @@ impl Ledger {
         let mut directories = capsid_host::sorted_entries(&root.opened())?;
         directories.extend(capsid_host::sorted_entries(&root.checkpoints())?);
         for directory in directories {
-            if promised.contains(&directory) || !fs::symlink_metadata(&directory)?.is_dir() {
+            // A sweep may remove one while this counts.
+            let present = fs::symlink_metadata(&directory).ignore_not_found()?;
+            if promised.contains(&directory) || !present.is_some_and(|found| found.is_dir()) {
                 continue;
             }
 
@@ -118,9 +124,7 @@ impl Ledger {
         for (id, _) in
             capsid_host::named_entries::<AttemptId>(&root.attempts(), capsid_host::Entries::Skip)?
         {
-            let Some(config): Option<SupervisorConfig> =
-                capsid_host::read_json_optional(&root.attempt(id).supervisor())?
-            else {
+            let Some(config) = SupervisorConfig::load(root, id).ignore_not_found()? else {
                 continue;
             };
             // A start from a boot snapshot links its memory, which has a budget
@@ -160,7 +164,7 @@ impl Ledger {
             return Usage::default();
         }
 
-        let stored = metadata.blocks().saturating_mul(BLOCK_BYTES);
+        let stored = capsid_host::allocated(metadata);
         Usage {
             stored,
             promised: metadata.len().saturating_sub(stored),
@@ -198,6 +202,7 @@ fn usage(root: &StateRoot) -> Result<Usage> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Room {
     pub total: u64,
+
     pub free: u64,
 }
 
@@ -266,14 +271,11 @@ fn check(
     bytes: u64,
 ) -> Result<()> {
     let refuse = |free: u64, of: &str| {
-        Err(Error::failure(
-            Category::StorageFull,
-            format!(
-                "the checkpoint needs {} MiB, and {} MiB are free {of}",
-                bytes.div_ceil(MIB),
-                free / MIB
-            ),
-        ))
+        Err(Error::storage_full(format!(
+            "the checkpoint needs {} MiB, and {} MiB are free {of}",
+            bytes.div_ceil(MIB),
+            free / MIB
+        )))
     };
     let budget = budget(limits, all);
     if bytes > budget {
@@ -299,7 +301,7 @@ fn check(
 mod tests {
     use std::fs::File;
 
-    use capsid_core::{testing::Result, units::GIB};
+    use capsid_core::{Category, testing::Result, units::GIB};
     use capsid_host::StorageOptions;
 
     use super::*;

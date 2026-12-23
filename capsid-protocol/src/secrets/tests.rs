@@ -1,8 +1,15 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
 use super::*;
+use crate::Name;
 
 fn binding(value: &str) -> SecretBinding {
+    value
+        .parse()
+        .unwrap_or_else(|error| panic!("{value}: {error}"))
+}
+
+fn name(value: &str) -> Name {
     value
         .parse()
         .unwrap_or_else(|error| panic!("{value}: {error}"))
@@ -11,7 +18,7 @@ fn binding(value: &str) -> SecretBinding {
 #[test]
 fn test_bindings_parse_and_print_their_selector_and_reaction() {
     let followed = binding("api-token");
-    assert_eq!(followed.secret, "api-token");
+    assert_eq!(followed.secret.as_str(), "api-token");
     assert!(followed.follows());
     assert_eq!(followed.on_change, OnChange::Nothing);
     assert_eq!(followed.to_string(), "api-token");
@@ -49,7 +56,7 @@ fn test_bindings_serialize_as_their_text() -> serde_json::Result<()> {
         credentials: BTreeMap::from([(
             "db".to_owned(),
             CredentialBinding {
-                issuer: "orders".to_owned(),
+                issuer: name("orders"),
                 environment: BTreeMap::from([("DATABASE_URL".to_owned(), Part::Url)]),
             },
         )]),
@@ -103,17 +110,17 @@ fn test_delivery_refuses_signals_on_environment_and_unsafe_file_names() {
     };
     assert!(many.validate().is_err());
     for issuer in ["", "a b", "a/b"] {
-        let invalid = Delivery {
-            credentials: BTreeMap::from([("db".to_owned(), credential(issuer))]),
-            ..Delivery::default()
-        };
-        assert!(invalid.validate().is_err(), "{issuer}");
+        let invalid = serde_json::json!({"credentials": {"db": {"issuer": issuer}}});
+        assert!(
+            serde_json::from_value::<Delivery>(invalid).is_err(),
+            "{issuer}"
+        );
     }
 }
 
 fn credential(issuer: &str) -> CredentialBinding {
     CredentialBinding {
-        issuer: issuer.to_owned(),
+        issuer: name(issuer),
         environment: BTreeMap::new(),
     }
 }
@@ -130,7 +137,7 @@ fn test_environment_values_are_utf8_without_nul() {
 fn test_secret_values_leave_their_bytes_out_of_debug() {
     let value = SecretValue {
         held: HeldSecret {
-            id: Uuid::new_v4(),
+            id: SecretId::new(),
             revision: NonZeroU64::MIN,
         },
         value: b"hunter2".to_vec(),

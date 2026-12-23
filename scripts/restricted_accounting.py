@@ -1,146 +1,82 @@
-"""Lose committed enrolled accounting replies without replaying guest mutations."""
+"""Lose the replies to an enrolled worker's accounting requests, after the controller
+committed them, and check that no request of the sandbox is sent twice."""
 
-import json
 import subprocess
 
-from proxy_fixture import end
+from acceptance_process import stop
+
+MUTATION = (
+    "/bin/busybox wget -T 3 -Y off -O /state/accounting-result "
+    '--post-data=fixture "$CAPSID_BROKER_URL/api/v1/stream"'
+)
 
 
-def run(session, root, report, instance, execution_state):
-    flags = execution_state / "faults"
-    flags.mkdir(mode=0o700, exist_ok=True)
-    directory = execution_state / "attempts" / instance["attempt"]
-    original_lease = json.loads((directory / "network.json").read_text())
-    original_status = json.loads((directory / "status.json").read_text())
-    observations, checks = [], []
-
-    def command(*args):
-        return session.json(*args)
-
-    def inspect():
-        return command("egress", "status", instance["id"])
+def run(lab):
+    session, upstream, instance = lab.session, lab.upstream, lab.service
+    processes = lab.processes(instance)
+    observations = []
 
     def idle():
-        value = inspect()
-        return value if not value["open_operations"] else None
+        value = lab.details(instance)
+        return value["grant"] if not value["open_operations"] else None
 
-    def count():
-        return json.loads((root / "broker-observed.json").read_text())["requests"]
+    def operation(grant, name):
+        page = session.json("egress", "operations", grant["id"])
+        return next(each for each in page["operations"] if each["id"] == name)
 
-    def arguments(program):
-        return [
-            session.capsid,
-            "--socket",
-            session.socket_path,
-            "exec",
-            instance["id"],
-            "--",
-            "/bin/sh",
-            "-c",
-            program,
-        ]
-
-    def guest(program):
-        return subprocess.run(
-            arguments(program),
-            capture_output=True,
-            timeout=15,
-            env=session.environment,
-        )
-
-    mutation = (
-        "/bin/busybox wget -T 3 -Y off -O /state/accounting-result "
-        '--post-data=fixture "$CAPSID_BROKER_URL/api/v1/stream"'
-    )
     for stage, outcome in [
         ("reserve", "cancelled"),
         ("dispatch", "uncertain"),
         ("credit", "uncertain"),
         ("close", "completed"),
     ]:
-        print(f"ACCOUNTING: losing committed {stage} reply", flush=True)
         before = session.wait(idle, timeout=15)
-        observed = count()
-        flag = flags / f"egress_{stage}_reply"
-        flag.with_suffix(".reached").unlink(missing_ok=True)
-        flag.with_suffix(".hold").touch()
-        flag.write_text("lose committed accounting response\n")
-        client = subprocess.Popen(
-            arguments(mutation),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=session.environment,
+        count = upstream.requests()
+        # Only a request whose close reply was lost reached the upstream.
+        reached_upstream = stage == "close"
+        flag = session.pause(
+            f"egress_{stage}_reply", root=lab.execution, hold_reply=True
+        )
+        client = session.spawn(
+            *("exec", instance["id"], "--", "/bin/sh", "-c", MUTATION),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         try:
-            session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=10)
-            reached = json.loads(flag.with_suffix(".reached").read_text())
-            operations = command("egress", "operations", before["grant"]["id"])[
-                "operations"
-            ]
-            committed = next(
-                value for value in operations if value["id"] == reached["binding"]
-            )
+            reached = session.reached(flag)
+            committed = operation(before, reached["binding"])
             flag.unlink()
-            client.communicate(timeout=15)
-            code = client.returncode
+            client.wait(timeout=15)
         finally:
-            flag.unlink(missing_ok=True)
-            flag.with_suffix(".hold").unlink(missing_ok=True)
-            end(client)
-        assert (code == 0) == (stage == "close"), stage
+            session.resume(flag)
+            stop(client)
+        assert (client.returncode == 0) == reached_upstream, stage
         after = session.wait(idle, timeout=15)
-        retained = command("egress", "operations", after["grant"]["id"])["operations"]
-        operation = next(
-            value for value in retained if value["id"] == reached["binding"]
-        )
-        assert operation["state"] == {"kind": "closed", "outcome": outcome}, operation
-        for key in ("id", "grant", "deadline_ms", "target"):
-            assert operation[key] == committed[key], (stage, key)
-        assert operation["bytes"] >= committed["bytes"]
-        assert after["grant"]["id"] == before["grant"]["id"]
-        assert (
-            after["grant"]["usage"]["requests"]
-            == before["grant"]["usage"]["requests"] + 1
-        )
-        assert after["grant"]["usage"]["bytes"] >= before["grant"]["usage"]["bytes"]
-        assert count() == observed + (stage == "close")
-        session.wait(
-            lambda: (
-                guest(
-                    "/bin/busybox wget -T 3 -Y on -O /state/accounting-page "
-                    "http://page.fixture.test/"
-                ).returncode
-                == 0
-            ),
-            timeout=15,
-        )
-        assert count() == observed + (stage == "close")
-        assert guest(mutation).returncode == 0
-        assert count() == observed + (stage == "close") + 1
-        current_lease = json.loads((directory / "network.json").read_text())
-        current_status = json.loads((directory / "status.json").read_text())
-        for key in ("supervisor", "proxy", "dns", "gateway"):
-            assert current_lease.get(key) == original_lease.get(key), (stage, key)
-        assert current_status["runtime"] == original_status["runtime"]
+        settled = operation(after, reached["binding"])
+        assert settled["state"] == {"kind": "closed", "outcome": outcome}, settled
+        for key in ("id", "grant", "expires_at", "target"):
+            assert settled[key] == committed[key], (stage, key)
+        assert settled["bytes"] >= committed["bytes"]
+        assert after["id"] == before["id"]
+        assert after["usage"]["requests"] == before["usage"]["requests"] + 1
+        assert after["usage"]["bytes"] >= before["usage"]["bytes"]
+        session.wait(lambda: lab.reaches_page(instance), timeout=15)
+        assert upstream.requests() == count + reached_upstream
+        lab.shell(instance, MUTATION)
+        assert upstream.requests() == count + reached_upstream + 1
+        assert lab.processes(instance) == processes, stage
         current = session.inspect(instance["id"])
-        assert current["attempt"] == instance["attempt"]
-        assert current["observed"]["kind"] == "running"
+        assert current["attempt"] == instance["attempt"], current
         observations.append(
             {
                 "stage": stage,
                 "before": before,
-                "after_cleanup": after,
-                "retained_operation": operation,
-                "committed_operation": committed,
-                "fault": reached,
-                "broker_requests_after_explicit_mutation": count(),
+                "after": after,
+                "committed": committed,
+                "settled": settled,
             }
         )
-        (report / "accounting-loss.json").write_text(
-            json.dumps(observations, indent=2) + "\n"
+        lab.save("accounting-loss", observations)
+        lab.report.check(
+            f"a lost {stage} reply costs the grant one request, sent at most once"
         )
-        checks.append(
-            f"lost_enrolled_{stage}_reply_keeps_credit_and_identity_without_replay"
-        )
-    return checks

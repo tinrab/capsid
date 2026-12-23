@@ -3,9 +3,12 @@ use std::{
     thread::{self, Builder},
 };
 
-use capsid_core::thread::JoinExt as _;
+use capsid_core::{
+    thread::JoinExt as _,
+    units::{KIB, bytes_usize},
+};
 
-const SENDER_STACK_BYTES: usize = 256 * 1024;
+const SENDER_STACK_BYTES: usize = bytes_usize(256 * KIB);
 
 // What each side of `send_with_reply` ended with.
 pub struct Exchange<W, E, T> {

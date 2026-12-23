@@ -1,6 +1,6 @@
 ---
 title: Kinds
-description: The files for capsid kind deploy and capsid object apply, the fields of an object, how objects are removed, and how a kind's script owns what it creates.
+description: The files for capsid kind deploy and capsid object put, the fields of an object, how objects are removed, and how a kind's script owns what it creates.
 ---
 
 A kind is a type of record that a project declares, with a JSON Schema for its specs and the [script](/docs/reference/script#reconcile) or the workload that reconciles them.
@@ -70,13 +70,13 @@ count = 3
 ```
 
 ```sh
-capsid object apply one.toml
-capsid object get counter one
+capsid object put one.toml
+capsid object inspect counter one
 capsid object ls counter
 capsid object rm counter one
 ```
 
-`capsid object apply` creates the object in the selected project, or changes its spec.
+`capsid object put` creates the object in the selected project, or changes its spec.
 The spec goes through the project's [admission hooks](/docs/guides/check-deploys-with-a-hook), as the operation `object`, and then the kind's schema, which refuses a spec that doesn't match with the first three reasons.
 `--if-revision N` refuses the change with `conflict` if the object is at another revision; `--if-revision 0` creates it only if it doesn't exist.
 `capsid object ls KIND` lists the kind's objects in the selected project.
@@ -110,7 +110,7 @@ One with finalizers stays, refusing changes to its spec, until the kind's script
 It is for an object whose script is gone or broken: the script gets no chance to clean up what it made outside Capsid.
 It takes `kind.write` on the kind in the project that declares it, so a tenant who writes objects can't force one.
 
-`capsid project purge` starts removing every object of the project and waits for their finalizers, as it waits for anything else it can't remove yet.
+`capsid project rm --purge --yes` starts removing every object of the project and waits for their finalizers, as it waits for anything else it can't remove yet.
 Then it removes the project's kinds, then its scripts.
 
 ## Owners

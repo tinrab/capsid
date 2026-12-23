@@ -25,6 +25,7 @@ macro_rules! checked_conversions {
                 value: impl ::core::convert::TryInto<$ty>,
                 name: &str,
             ) -> ::core::result::Result<$ty, $error> {
+                // A failed conversion says only that the value was out of range.
                 value.try_into().map_err(|_| <$error>::out_of_range(name))
             }
         )*

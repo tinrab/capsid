@@ -5,7 +5,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use capsid_core::{IgnoreNotFound, files};
+use capsid_core::{IgnoreNotFound, Scratch, files};
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, MANIFEST, StateRoot, secret::SealingKey};
 use capsid_model::{CheckpointId, RuntimeMode, checkpoint::Manifest};
@@ -17,7 +17,7 @@ use crate::{keys, ledger, manifest::files};
 
 // How long an opened copy that no sandbox maps is kept for the next restore
 // or fork, such as the forks that follow a capture.
-pub const IDLE: Duration = Duration::from_mins(10);
+pub const IDLE_TTL: Duration = Duration::from_mins(10);
 
 // The files a VM maps; a link from a VM directory is a use of the copy.
 const MAPPED: [&str; 2] = [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE];
@@ -60,7 +60,7 @@ pub(crate) fn ensure(
     }
 
     let stage = staging(root, manifest.id);
-    remove_tree(&stage)?;
+    capsid_host::remove_tree(&stage)?;
     // The sealed files hold at least as many bytes as their plaintext has data.
     let _reserved = ledger::reserve(
         root,
@@ -68,19 +68,54 @@ pub(crate) fn ensure(
         manifest.size_bytes(),
         vec![stage.clone(), target.clone()],
     )?;
-    files::private_directory(&stage)?;
-    let sealed = root.checkpoint(manifest.id);
-    for (name, _) in files(manifest) {
-        keys::open(
-            key,
-            keys::binding(manifest.id, &name)?,
-            &sealed.join(&name),
-            &stage.join(&name),
-        )?;
-    }
-
+    let names: Vec<String> = files(manifest).into_iter().map(|(name, _)| name).collect();
+    open(
+        &root.checkpoint(manifest.id),
+        &stage,
+        manifest.id,
+        &names,
+        key,
+        manifest.mode,
+    )?;
     publish(&stage, &target, manifest)?;
     Ok(target)
+}
+
+// Opens the sealed files `names` of `checkpoint` in the directory `sealed`
+// into `stage`, which must not exist, for VMs to map.
+pub fn open<N: AsRef<str>>(
+    sealed: &Path,
+    stage: &Path,
+    checkpoint: CheckpointId,
+    names: &[N],
+    key: &SealingKey,
+    mode: RuntimeMode,
+) -> Result<()> {
+    files::private_directory(stage)?;
+    for name in names {
+        let name = name.as_ref();
+        keys::open(
+            key,
+            keys::binding(checkpoint, name)?,
+            &sealed.join(name),
+            &stage.join(name),
+        )?;
+    }
+    protect(stage, mode)
+}
+
+// Firecracker maps the files privately and needs them unchanged for as long
+// as a VM runs; a jailed one reads them as nobody.
+fn protect(stage: &Path, mode: RuntimeMode) -> Result<()> {
+    for name in MAPPED {
+        let path = stage.join(name);
+        if mode == RuntimeMode::Jailed {
+            capsid_host::chown_nobody(&path)?;
+        }
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400))?;
+    }
+    Ok(())
 }
 
 // Keeps the plaintext a capture left in `stage` as its checkpoint's opened
@@ -93,42 +128,26 @@ pub(crate) fn keep(root: &StateRoot, manifest: &Manifest, stage: &Path) -> Resul
     }
 
     let opening = staging(root, manifest.id);
-    remove_tree(&opening)?;
+    capsid_host::remove_tree(&opening)?;
     files::private_directory(&opening)?;
     for (name, _) in files(manifest) {
         fs::rename(stage.join(&name), opening.join(&name))?;
     }
 
+    protect(&opening, manifest.mode)?;
     publish(&opening, &target, manifest)
 }
 
 fn publish(stage: &Path, target: &Path, manifest: &Manifest) -> Result<()> {
-    for name in MAPPED {
-        let path = stage.join(name);
-        // Firecracker maps the files privately and needs them unchanged for
-        // as long as a VM runs; a jailed one reads them as nobody.
-        if manifest.mode == RuntimeMode::Jailed {
-            capsid_host::chown_nobody(&path)?;
-        }
-
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o400))?;
-    }
-
     capsid_host::atomic_json(&stage.join(MANIFEST), manifest)?;
     capsid_host::sync_directory(stage)?;
     capsid_host::rename_durable(stage, target)?;
     Ok(())
 }
 
-// Links the copy's memory and machine state into `vm` as a restore's files,
-// and clones its disk to `disk`. The caller holds `lock`.
-pub(crate) fn link(
-    copy: &Path,
-    vm: &Path,
-    disk: &Path,
-    mode: RuntimeMode,
-    _lock: &FileLock,
-) -> Result<()> {
+// Links the memory and machine state of `copy` into `vm` as a restore's files,
+// and clones its disk to `disk`. The caller holds the lock on the copy.
+pub fn link(copy: &Path, vm: &Path, disk: &Path, mode: RuntimeMode) -> Result<()> {
     for (name, restore) in [
         (SNAPSHOT_MEMORY, RESTORE_MEMORY),
         (SNAPSHOT_MACHINE, RESTORE_MACHINE),
@@ -136,15 +155,26 @@ pub(crate) fn link(
         fs::remove_file(vm.join(restore)).ignore_not_found()?;
         fs::hard_link(copy.join(name), vm.join(restore))?;
     }
+    clone_disk(
+        &copy.join(PRIVATE_DISK),
+        disk,
+        None,
+        mode == RuntimeMode::Jailed,
+    )
+}
 
-    fs::remove_file(disk).ignore_not_found()?;
-    let file = capsid_host::clone_private(&copy.join(PRIVATE_DISK), disk, None)?;
-    if mode == RuntimeMode::Jailed {
-        capsid_host::fchown_nobody(&file)?;
+// Clones a captured disk to `disk`, so that a crash leaves the whole clone or
+// none. With `bytes`, a source of another size fails.
+pub fn clone_disk(source: &Path, disk: &Path, bytes: Option<u64>, nobody: bool) -> Result<()> {
+    let staging = Scratch::new(disk.with_extension("clone.tmp"));
+    fs::remove_file(staging.path()).ignore_not_found()?;
+    let clone = capsid_host::clone_private(source, staging.path(), bytes)?;
+    if nobody {
+        capsid_host::fchown_nobody(&clone)?;
     }
 
-    file.sync_all()?;
-    Ok(())
+    clone.sync_all()?;
+    Ok(capsid_host::rename_durable(staging.path(), disk)?)
 }
 
 // Removes the opened copy of a checkpoint that is gone. Sandboxes that link
@@ -155,15 +185,15 @@ pub fn remove(root: &StateRoot, checkpoint: CheckpointId) -> Result<()> {
     }
 
     let _lock = lock(root, checkpoint)?;
-    remove_tree(&directory(root, checkpoint))?;
-    remove_tree(&staging(root, checkpoint))
+    capsid_host::remove_tree(&directory(root, checkpoint))?;
+    Ok(capsid_host::remove_tree(&staging(root, checkpoint))?)
 }
 
 // Removes opened copies whose checkpoint is gone or that no sandbox has
-// linked for `IDLE`, and what a dead restore left half made.
+// linked for `IDLE_TTL`, and what a dead restore left half made.
 pub fn sweep(root: &StateRoot) -> Result<()> {
     sweep_where(root, |checkpoint, copy| {
-        Ok(!root.checkpoint(checkpoint).try_exists()? || unused_for(copy, IDLE)?)
+        Ok(!root.checkpoint(checkpoint).try_exists()? || unused_for(copy, IDLE_TTL)?)
     })
 }
 
@@ -192,7 +222,7 @@ fn sweep_where(
             if let Ok(checkpoint) = checkpoint.parse()
                 && try_lock(root, checkpoint)?.is_some()
             {
-                remove_tree(&path)?;
+                capsid_host::remove_tree(&path)?;
             }
 
             continue;
@@ -222,7 +252,7 @@ fn sweep_where(
         if let Some(_lock) = try_lock(root, checkpoint)?
             && remove(checkpoint, &path)?
         {
-            remove_tree(&path)?;
+            capsid_host::remove_tree(&path)?;
         }
     }
     Ok(())
@@ -250,11 +280,6 @@ fn changed_within(metadata: &Metadata, idle: Duration) -> bool {
         .as_secs();
     let changed = metadata.ctime().max(0).unsigned_abs();
     now.saturating_sub(changed) < idle.as_secs()
-}
-
-fn remove_tree(path: &Path) -> Result<()> {
-    fs::remove_dir_all(path).ignore_not_found()?;
-    Ok(())
 }
 
 #[cfg(test)]

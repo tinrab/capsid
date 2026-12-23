@@ -1,24 +1,22 @@
-use std::str::FromStr;
-
-use capsid_database::{Result, StoreError, records, target::Target};
+use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    Instance, ProjectId, RequestId, WorkloadId, WorkspaceId, WorkspaceMount, WorkspaceMountRequest,
-    workspace::{AttachRequest, State},
+    Instance, ProjectId, RequestId, VolumeMount, WorkloadId, WorkspaceId, WorkspaceMount,
+    WorkspaceMountRequest, workspace::AttachRequest,
 };
-use capsid_protocol::{path, workspace};
+use capsid_protocol::{path, workspace::RequiredMount};
 use rusqlite::Connection;
 
 use crate::{
-    controller::workspaces::{attachments::attach, find},
+    controller::workspaces::{attachments::attach, find_ready},
     scope::Scope,
 };
 
-const RUN_REFERENCES: &str = "
+const LIST_RUNS: &str = "
     SELECT DISTINCT request
     FROM run_intents, json_each(run_intents.record, '$.workspaces') AS mount
     WHERE run_intents.name IS NOT NULL AND json_extract(mount.value, '$.workspace') = ?1";
 
-const WORKLOAD_REFERENCES: &str = "
+const LIST_WORKLOADS: &str = "
     SELECT DISTINCT w.id
     FROM workloads w
     JOIN workload_revisions r ON r.workload = w.id,
@@ -34,10 +32,7 @@ pub(crate) fn resolve(
     requests
         .iter()
         .map(|request| {
-            let workspace = find(connection, Scope::Project(project), &request.workspace)?;
-            if workspace.state != State::Ready {
-                return Err(StoreError::conflict("declared workspace is not ready"));
-            }
+            let workspace = find_ready(connection, Scope::Project(project), &request.workspace)?;
             Ok(WorkspaceMount {
                 workspace: workspace.id,
                 target: request.target.clone(),
@@ -51,13 +46,11 @@ pub(crate) fn validate(
     connection: &Connection,
     project: ProjectId,
     mounts: &[WorkspaceMount],
-    blocks: &[capsid_model::VolumeMount],
+    blocks: &[VolumeMount],
 ) -> Result<()> {
     WorkspaceMount::validate_all(mounts)?;
     for mount in mounts {
-        if find(connection, Scope::Project(project), mount.workspace)?.state != State::Ready {
-            return Err(StoreError::conflict("declared workspace is not ready"));
-        }
+        find_ready(connection, Scope::Project(project), mount.workspace)?;
         if blocks
             .iter()
             .any(|block| path::overlap(&block.target, &mount.target))
@@ -70,13 +63,18 @@ pub(crate) fn validate(
     Ok(())
 }
 
-pub(crate) fn create(connection: &Connection, instance: &mut Instance) -> Result<()> {
+// Attaches the workspaces that a new instance declares.
+pub(crate) fn attach_declared(connection: &Connection, instance: &mut Instance) -> Result<()> {
     for mount in &instance.spec.workspaces {
-        let value = attach(
+        let workspace = find_ready(
             connection,
             Scope::Project(instance.project),
-            &Target::Id(mount.workspace),
-            AttachRequest {
+            mount.workspace,
+        )?;
+        let value = attach(
+            connection,
+            &workspace,
+            &AttachRequest {
                 request_id: RequestId::internal(),
                 instance: instance.id.to_string(),
                 expected_attempt: instance.attempt,
@@ -84,7 +82,7 @@ pub(crate) fn create(connection: &Connection, instance: &mut Instance) -> Result
                 access: mount.access,
             },
         )?;
-        instance.startup_workspaces.push(workspace::RequiredMount {
+        instance.startup_workspaces.push(RequiredMount {
             attachment: value.id,
             target: value.target,
             access: value.access,
@@ -95,23 +93,13 @@ pub(crate) fn create(connection: &Connection, instance: &mut Instance) -> Result
 
 pub(crate) struct References {
     pub runs: Vec<RequestId>,
+
     pub workloads: Vec<WorkloadId>,
 }
 
 pub(crate) fn references(connection: &Connection, id: WorkspaceId) -> Result<References> {
     Ok(References {
-        runs: owners(connection, RUN_REFERENCES, id)?,
-        workloads: owners(connection, WORKLOAD_REFERENCES, id)?,
+        runs: records::values(connection, LIST_RUNS, [id])?,
+        workloads: records::values(connection, LIST_WORKLOADS, [id])?,
     })
-}
-
-fn owners<T: FromStr>(connection: &Connection, sql: &str, id: WorkspaceId) -> Result<Vec<T>> {
-    records::values::<String>(connection, sql, [id])?
-        .into_iter()
-        .map(|owner| {
-            owner
-                .parse()
-                .map_err(|_| StoreError::corrupt("stored workspace declaration owner is corrupt"))
-        })
-        .collect()
 }

@@ -5,6 +5,7 @@ use capsid_model::{
     Attempt, DesiredState, Instance, InstanceId, NodeId, ObservedState,
     checkpoint::{Checkpoint, State},
     execution::{Command, Observation},
+    time::UnixMillis,
     worker::CleanupState,
 };
 use rusqlite::{Connection, params};
@@ -15,9 +16,10 @@ use crate::{
     controller::{
         ControllerStore, checkpoints,
         dispatch::{
-            ATTEMPT_HISTORY_BY_INSTANCE, Assignment, DELETE_ATTEMPT_HISTORY_BY_INSTANCE,
-            DELETE_EXECUTION_ASSIGNMENT_BY_INSTANCE, Extras, Observed, Order, PUT_ASSIGNMENT,
-            assignment, compose, observation_digest, replayed, terminated, without_log_tails,
+            Assignment, DELETE_ATTEMPT_HISTORY_BY_INSTANCE,
+            DELETE_EXECUTION_ASSIGNMENT_BY_INSTANCE, Extras, LIST_ATTEMPT_HISTORY, Observed, Order,
+            assignment, compose, observation_digest, put_assignment, replayed, terminated,
+            without_log_tails,
         },
         failure,
         instances::{self, INSERT_ATTEMPT_HISTORY, update_instance},
@@ -26,21 +28,23 @@ use crate::{
     },
 };
 
-const DEPARTURE: &str = "SELECT record FROM departures WHERE instance = ?1 AND node = ?2";
+const DEPARTURE_BY_NODE: &str = "SELECT record FROM departures WHERE instance = ?1 AND node = ?2";
 
-const OF_INSTANCE: &str = "SELECT record FROM departures WHERE instance = ?1 ORDER BY node";
+const LIST_DEPARTURES_OF_INSTANCE: &str =
+    "SELECT record FROM departures WHERE instance = ?1 ORDER BY node";
 
-const FROM_NODE: &str = "SELECT record FROM departures WHERE node = ?1 ORDER BY instance";
+const LIST_DEPARTURES_FROM_NODE: &str =
+    "SELECT record FROM departures WHERE node = ?1 ORDER BY instance";
 
-const ALL: &str = "SELECT record FROM departures ORDER BY instance, node";
+const LIST_DEPARTURES: &str = "SELECT record FROM departures ORDER BY instance, node";
 
-const PUT: &str = "
+const PUT_DEPARTURE: &str = "
     INSERT INTO departures (instance, node, record) VALUES (?1, ?2, ?3)
     ON CONFLICT(instance, node) DO UPDATE SET record = excluded.record";
 
-const DELETE: &str = "DELETE FROM departures WHERE instance = ?1 AND node = ?2";
+const DELETE_DEPARTURE: &str = "DELETE FROM departures WHERE instance = ?1 AND node = ?2";
 
-const DELETE_FROM_NODE: &str = "DELETE FROM departures WHERE node = ?1";
+const DELETE_DEPARTURES_FROM_NODE: &str = "DELETE FROM departures WHERE node = ?1";
 
 // What a worker still has of an instance that another worker runs now. It
 // keeps everything until the instance has landed there.
@@ -70,35 +74,39 @@ impl Departure {
         self.instance.worker
     }
 
-    fn save(&self, tx: &Connection) -> Result<()> {
+    fn put(&self, connection: &Connection) -> Result<()> {
         records::execute(
-            tx,
-            PUT,
+            connection,
+            PUT_DEPARTURE,
             params![self.instance.id, self.node(), records::encode(self)?],
         )?;
         Ok(())
     }
 
     // Forgets the departure once the worker has nothing of the instance.
-    fn settle(&self, tx: &Connection) -> Result<()> {
+    fn settle(&self, connection: &Connection) -> Result<()> {
         if self.removed
             && self.discarded.is_empty()
-            && !checkpoints::held(tx, self.instance.id, self.node())?
+            && !checkpoints::held(connection, self.instance.id, self.node())?
         {
-            records::execute(tx, DELETE, params![self.instance.id, self.node()])?;
+            records::execute(
+                connection,
+                DELETE_DEPARTURE,
+                params![self.instance.id, self.node()],
+            )?;
             return Ok(());
         }
-        self.save(tx)
+        self.put(connection)
     }
 }
 
 fn get(connection: &Connection, instance: InstanceId, node: NodeId) -> Result<Option<Departure>> {
-    records::get(connection, DEPARTURE, params![instance, node])
+    records::get(connection, DEPARTURE_BY_NODE, params![instance, node])
 }
 
 // The instances that left `node` and still have something there.
 pub(crate) fn departed(connection: &Connection, node: NodeId) -> Result<Vec<InstanceId>> {
-    let departures: Vec<Departure> = records::list(connection, FROM_NODE, [node])?;
+    let departures: Vec<Departure> = records::list(connection, LIST_DEPARTURES_FROM_NODE, [node])?;
     Ok(departures
         .into_iter()
         .map(|departure| departure.instance.id)
@@ -107,12 +115,13 @@ pub(crate) fn departed(connection: &Connection, node: NodeId) -> Result<Vec<Inst
 
 // Does for the instances that left `node` what `dispatch::adopt` does for those
 // that are on it.
-pub(crate) fn adopt(tx: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<()> {
-    for mut departure in records::list::<Departure>(tx, FROM_NODE, [node])? {
+pub(crate) fn adopt(connection: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<()> {
+    for mut departure in records::list::<Departure>(connection, LIST_DEPARTURES_FROM_NODE, [node])?
+    {
         if let Some(entry) = &mut departure.assignment {
             entry.command = entry.command.max(accepted);
             entry.fingerprint.clear();
-            departure.save(tx)?;
+            departure.put(connection)?;
         }
     }
     Ok(())
@@ -120,7 +129,8 @@ pub(crate) fn adopt(tx: &Connection, node: NodeId, accepted: NonZeroU64) -> Resu
 
 // The workers an instance can't come back to until they removed what it left.
 pub(crate) fn clearing(connection: &Connection, instance: InstanceId) -> Result<Vec<NodeId>> {
-    let departures: Vec<Departure> = records::list(connection, OF_INSTANCE, [instance])?;
+    let departures: Vec<Departure> =
+        records::list(connection, LIST_DEPARTURES_OF_INSTANCE, [instance])?;
     Ok(departures
         .into_iter()
         .filter(|departure| !departure.removed || !departure.discarded.is_empty())
@@ -130,25 +140,34 @@ pub(crate) fn clearing(connection: &Connection, instance: InstanceId) -> Result<
 
 // The worker that takes an instance back if it doesn't land.
 pub(crate) fn origin(connection: &Connection, instance: InstanceId) -> Result<Option<Instance>> {
-    let departures: Vec<Departure> = records::list(connection, OF_INSTANCE, [instance])?;
+    let departures: Vec<Departure> =
+        records::list(connection, LIST_DEPARTURES_OF_INSTANCE, [instance])?;
     Ok(departures
         .into_iter()
         .find(|departure| !departure.released)
         .map(|departure| departure.instance))
 }
 
-pub(crate) fn forget_worker(tx: &Connection, node: NodeId) -> Result<()> {
-    records::execute(tx, DELETE_FROM_NODE, [node])?;
+pub(crate) fn forget_worker(connection: &Connection, node: NodeId) -> Result<()> {
+    records::execute(connection, DELETE_DEPARTURES_FROM_NODE, [node])?;
     Ok(())
 }
 
 // Takes what the controller knows of an instance's attempts on its worker away
 // from the instance, as it leaves.
-fn depart(tx: &Connection, instance: &Instance, released: bool) -> Result<Departure> {
-    let history = records::list(tx, ATTEMPT_HISTORY_BY_INSTANCE, [instance.id])?;
-    let assignment = assignment(tx, instance.id)?;
-    records::execute(tx, DELETE_EXECUTION_ASSIGNMENT_BY_INSTANCE, [instance.id])?;
-    records::execute(tx, DELETE_ATTEMPT_HISTORY_BY_INSTANCE, [instance.id])?;
+fn depart(connection: &Connection, instance: &Instance, released: bool) -> Result<Departure> {
+    let history = records::list(connection, LIST_ATTEMPT_HISTORY, [instance.id])?;
+    let assignment = assignment(connection, instance.id)?;
+    records::execute(
+        connection,
+        DELETE_EXECUTION_ASSIGNMENT_BY_INSTANCE,
+        [instance.id],
+    )?;
+    records::execute(
+        connection,
+        DELETE_ATTEMPT_HISTORY_BY_INSTANCE,
+        [instance.id],
+    )?;
     Ok(Departure {
         instance: instance.clone(),
         history,
@@ -165,79 +184,94 @@ fn depart(tx: &Connection, instance: &Instance, released: bool) -> Result<Depart
 // Gives an ended instance to another worker under its own ID, where it starts
 // with nothing but what was copied there. The worker it leaves keeps its files
 // until `release`.
-pub(crate) fn hand_over(tx: &Connection, id: InstanceId, node: NodeId) -> Result<Instance> {
-    let instance = instances::find(tx, id)?;
-    if !terminated(tx, &instance)? {
+pub(crate) fn hand_over(
+    connection: &Connection,
+    id: InstanceId,
+    node: NodeId,
+    now: UnixMillis,
+) -> Result<Instance> {
+    let instance = instances::find(connection, id)?;
+    if !terminated(connection, &instance)? {
         return Err(StoreError::busy(
             "the instance's last attempt has not ended on its worker",
         ));
     }
-    leave(tx, instance, node)
+    leave(connection, instance, node, now)
 }
 
 // The same for an instance whose worker is gone, where its last attempt may run
 // no longer than its lease, which is over.
-pub(crate) fn take_over(tx: &Connection, id: InstanceId, node: NodeId) -> Result<Instance> {
-    let instance = instances::find(tx, id)?;
-    if !lapsed(tx, &instance)? {
+pub(crate) fn take_over(
+    connection: &Connection,
+    id: InstanceId,
+    node: NodeId,
+    now: UnixMillis,
+) -> Result<Instance> {
+    let instance = instances::find(connection, id)?;
+    if !lapsed(connection, &instance)? {
         return Err(StoreError::busy("the instance may run on its worker"));
     }
-    leave(tx, instance, node)
+    leave(connection, instance, node, now)
 }
 
-fn leave(tx: &Connection, mut instance: Instance, node: NodeId) -> Result<Instance> {
+fn leave(
+    connection: &Connection,
+    mut instance: Instance,
+    node: NodeId,
+    now: UnixMillis,
+) -> Result<Instance> {
     let id = instance.id;
-    if clearing(tx, id)?.contains(&node) {
+    if clearing(connection, id)?.contains(&node) {
         return Err(StoreError::busy(
             "the worker still removes what the instance left there",
         ));
     }
 
-    records::execute(tx, DELETE, params![id, node])?;
-    let departure = depart(tx, &instance, false)?;
+    records::execute(connection, DELETE_DEPARTURE, params![id, node])?;
+    let departure = depart(connection, &instance, false)?;
     // A lost worker has nothing to clean up.
-    if !failure::lost(tx, instance.worker)? {
-        departure.save(tx)?;
+    if !failure::lost(connection, instance.worker)? {
+        departure.put(connection)?;
     }
 
     instance.worker = node;
     instance.previous_attempt = None;
     instance.arrived = true;
-    update_instance(tx, &instance)?;
+    update_instance(connection, &instance, now)?;
     Ok(instance)
 }
 
 // Undoes `hand_over` for an instance that did not land: the worker it left
 // takes it back as it was, and the other one removes what it made.
-pub(crate) fn hand_back(tx: &Connection, id: InstanceId) -> Result<Instance> {
-    let mut instance = instances::find(tx, id)?;
-    let origin = origin(tx, id)?
+pub(crate) fn hand_back(
+    connection: &Connection,
+    id: InstanceId,
+    now: UnixMillis,
+) -> Result<Instance> {
+    let mut instance = instances::find(connection, id)?;
+    let origin = origin(connection, id)?
         .ok_or_else(|| StoreError::conflict("the worker that the instance left is gone"))?;
-    let departure = get(tx, id, origin.worker)?
+    let departure = get(connection, id, origin.worker)?
         .ok_or_else(|| StoreError::corrupt("a departure is not stored under its worker"))?;
-    if !terminated(tx, &instance)? && !lapsed(tx, &instance)? {
+    if !terminated(connection, &instance)? && !lapsed(connection, &instance)? {
         return Err(StoreError::busy(
             "the instance's last attempt has not ended on its worker",
         ));
     }
 
-    records::execute(tx, DELETE, params![id, origin.worker])?;
-    let left = depart(tx, &instance, true)?;
-    if !instance.arrived && !failure::lost(tx, instance.worker)? {
-        left.save(tx)?;
+    records::execute(connection, DELETE_DEPARTURE, params![id, origin.worker])?;
+    let left = depart(connection, &instance, true)?;
+    if !instance.arrived && !failure::lost(connection, instance.worker)? {
+        left.put(connection)?;
     }
 
     if let Some(assignment) = &departure.assignment {
-        records::execute(
-            tx,
-            PUT_ASSIGNMENT,
-            params![id, records::encode(assignment)?],
-        )?;
+        put_assignment(connection, id, assignment)?;
     }
 
     for attempt in &departure.history {
         records::execute(
-            tx,
+            connection,
             INSERT_ATTEMPT_HISTORY,
             params![attempt.id, id, records::encode(attempt)?],
         )?;
@@ -250,17 +284,21 @@ pub(crate) fn hand_back(tx: &Connection, id: InstanceId) -> Result<Instance> {
     instance.spec = origin.spec;
     instance.desired = DesiredState::Stopped;
     instance.observed = origin.observed;
-    update_instance(tx, &instance)?;
+    update_instance(connection, &instance, now)?;
     Ok(instance)
 }
 
 // The instance has landed: the worker it left removes what it has, with the
 // files of `taken`, the checkpoint that went along.
-pub(crate) fn release(tx: &Connection, id: InstanceId, taken: Option<&Checkpoint>) -> Result<()> {
-    let Some(origin) = origin(tx, id)? else {
+pub(crate) fn release(
+    connection: &Connection,
+    id: InstanceId,
+    taken: Option<&Checkpoint>,
+) -> Result<()> {
+    let Some(origin) = origin(connection, id)? else {
         return Ok(());
     };
-    let Some(mut departure) = get(tx, id, origin.worker)? else {
+    let Some(mut departure) = get(connection, id, origin.worker)? else {
         return Ok(());
     };
     departure.released = true;
@@ -268,7 +306,7 @@ pub(crate) fn release(tx: &Connection, id: InstanceId, taken: Option<&Checkpoint
     // which the worker sweeps.
     if departure.instance.arrived {
         departure.removed = true;
-        return departure.settle(tx);
+        return departure.settle(connection);
     }
 
     if let Some(taken) = taken {
@@ -276,17 +314,17 @@ pub(crate) fn release(tx: &Connection, id: InstanceId, taken: Option<&Checkpoint
         taken.state = State::Deleting;
         departure.discarded.push(checkpoints::bare(taken));
     }
-    departure.save(tx)
+    departure.put(connection)
 }
 
 // The next command for a worker about an instance that left it.
 pub(crate) fn next_command(
-    tx: &Connection,
+    connection: &Connection,
     last: u64,
     node: NodeId,
     id: InstanceId,
 ) -> Result<Option<Command>> {
-    let Some(mut departure) = get(tx, id, node)? else {
+    let Some(mut departure) = get(connection, id, node)? else {
         return Ok(None);
     };
     if departure.instance.arrived {
@@ -294,7 +332,7 @@ pub(crate) fn next_command(
     }
 
     let mut instance = departure.instance.clone();
-    let mut work = checkpoints::worker_work(tx, id, node)?;
+    let mut work = checkpoints::worker_work(connection, id, node)?;
     if departure.released {
         instance.desired = DesiredState::Absent;
         instance.observed = ObservedState::Deleting;
@@ -307,7 +345,7 @@ pub(crate) fn next_command(
         instance: id,
         observed: departure.instance.observed.clone(),
     });
-    let restore = checkpoints::restore_source(tx, id, instance.attempt)?;
+    let restore = checkpoints::restore_source(connection, id, instance.attempt)?;
     let composed = compose(
         last,
         departure.assignment.take(),
@@ -327,12 +365,13 @@ pub(crate) fn next_command(
         return Ok(None);
     };
     departure.assignment = Some(entry);
-    departure.save(tx)?;
+    departure.put(connection)?;
     Ok(Some(command))
 }
 
 impl ControllerStore {
-    pub fn departures(&self, node: NodeId) -> Result<Vec<InstanceId>> {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn list_departures(&self, node: NodeId) -> Result<Vec<InstanceId>> {
         departed(&self.connection, node)
     }
 
@@ -342,6 +381,7 @@ impl ControllerStore {
         &mut self,
         node: NodeId,
         observation: &Observation,
+        now: UnixMillis,
     ) -> Result<bool> {
         let id = observation.instance.id;
         let tx = self.connection.write()?;
@@ -377,7 +417,7 @@ impl ControllerStore {
             .iter()
             .cloned()
             .partition(|report| departure.discarded.iter().any(|gone| gone.id == report.id));
-        checkpoints::observe_worker(&tx, id, &reported)?;
+        checkpoints::observe_worker(&tx, id, &reported, now)?;
         departure.discarded.retain(|gone| {
             !discarded
                 .iter()
@@ -404,8 +444,8 @@ impl ControllerStore {
 impl OfflineDatabase {
     // The instances that left a worker which still has something of them, as
     // they were then, with their attempts there.
-    pub fn departures(&self) -> Result<Vec<(Instance, Vec<Attempt>)>> {
-        let departures: Vec<Departure> = records::list(self.connection(), ALL, [])?;
+    pub fn list_departed_instances(&self) -> Result<Vec<(Instance, Vec<Attempt>)>> {
+        let departures: Vec<Departure> = records::list(self.connection(), LIST_DEPARTURES, [])?;
         Ok(departures
             .into_iter()
             .filter(|departure| !departure.removed && !departure.instance.arrived)
