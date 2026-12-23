@@ -47,9 +47,10 @@ A _DNS label_ has 1 to 63 lowercase letters, digits, or `-`, starts and ends wit
 
 **Rules**
 
-- `replace_unreachable` is for services, and can't be used with `standby = "always"`.
+- `replace_unreachable` replaces a replica once its worker has been silent for 40 seconds.
+  It's for services, and can't be used with `standby = "always"`.
   It doesn't replace a replica that has a volume, a workspace it writes, or `placement.node`.
-- Once you declare a worker lost, its replicas are replaced with `retain` too.
+- Once you declare a worker lost with `capsid cluster forget`, its replicas are replaced with `retain` too.
 - `ordering = "parallel"` needs `[volumes]`.
 - `seed` is for services, and can't be used with `[[mounts]]`.
 - With `standby = "asleep"`, the copy is made [while the replica sleeps](/docs/guides/let-idle-sandboxes-sleep#survive-the-loss-of-its-host).
@@ -72,7 +73,7 @@ Each replica gets three variables: `CAPSID_WORKLOAD` is the workload's name, `CA
 | `user`              | the image's | `USER` or `USER:GROUP`, up to 256 bytes     | Who runs the program, by name or number                     |
 | `stop_signal`       | the image's | 1 to 31                                     | The number of the signal that asks the program to stop      |
 | `stop_grace_ms`     | 2,000       | 0 to 300,000 (5 minutes)                    | How long a stop may take before the program is killed       |
-| `pre_stop`          | none        | a [command](#actions)                       | A command to run before the signal                          |
+| `pre_stop`          | none        | up to 128 arguments, each up to 4,096 bytes | A command to run before the signal, as a list               |
 | `restart`           | `"never"`   | `never`, `on_failure`, `unless_stopped`     | When to start the program again after it exits              |
 | `lifetime_ms`       | none        | 1 to 2,592,000,000 (30 days)                | How long after the request to start an attempt it's stopped |
 
@@ -539,7 +540,7 @@ Remove the workload and deploy it again to change one of these:
 
 You can't change `size_mib` of a `[volumes.NAME]` table either; give the table a new name, which makes new volumes.
 
-A deploy fails with `conflict` while an earlier update runs, while the workload is being removed, and after you stopped it with `capsid stop`.
+A deploy that replaces replicas fails with `conflict` while an earlier update runs, while the workload is being removed, and while a replica is stopped with `capsid stop`.
 
 ## Autoscaling
 
@@ -627,7 +628,6 @@ Each `[actions.NAME]` table is a command that people can run with [`capsid workl
 | `working_directory` | the program's | as for the program | Where the command starts          |
 
 There can be at most 16 tables.
-`[pre_stop]` has the same fields.
 
 ## Access to Capsid from inside
 
