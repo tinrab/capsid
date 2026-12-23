@@ -3,156 +3,184 @@ title: The script host
 description: How Capsid runs many small JavaScript handlers in one VM with V8 isolates, limits each one, and replaces versions without a restart.
 ---
 
-Starting a VM for a handler that runs for two milliseconds is a waste.
-[Scripts](/docs/guides/run-javascript-handlers) share one instead.
+[Scripts](/docs/guides/run-javascript-handlers) of one project share a script host, an ordinary Capsid service that runs a program built on V8, the JavaScript engine in Chrome.
+Each script gets an **isolate** in it, a JavaScript environment with its own memory that can't see the others.
+Creating an isolate takes far less work than booting a VM, which matters for a handler that runs for two milliseconds.
 
-A script host is an ordinary Capsid service that runs `capsid-isolate`, a program built on V8, the JavaScript engine in Chrome.
-The leader deploys one, named `script-host`, for each project with a script or a script-backed durable class, from settings in the project's record, and removes it with the last of them.
-Each script gets an **isolate** in it: its own JavaScript world, with its own memory, that can't see the others.
-Creating one is far cheaper than booting a VM.
+The leader deploys a host, named `script-host`, for each project that has a script or a script-backed durable class.
+It removes the host with the last of them.
 
-## Two walls
+## What separates scripts
 
-An isolate is a good wall, but V8 is a large program, and people do find holes in it.
-So Capsid doesn't rely on it between customers.
+V8 is a large program, and people do find ways out of its isolates.
+Capsid relies on isolates only between scripts of the same project.
 
-Each project has its own script host, and each replica of it is in its own VM or gVisor sandbox.
-Scripts of the same project are separated by isolates.
-Scripts of different projects are separated by whatever [runtime](/docs/architecture/runtimes) the hosts use.
+Scripts of different projects never share a host.
+Each replica of a host is in its own VM or gVisor sandbox, so the [runtime](/docs/architecture/runtimes) separates projects.
 
-## From deploy to running
+## From a deploy to a running version
 
 1. `capsid script deploy` stores the new version on the controller.
 2. Every replica of the project's host asks for changes once a second, through the [guest API](/docs/architecture/guest-agent#the-guest-api).
-   A replica sees the new version and tries to load it.
-3. If it loads, the replica says so, and the version becomes the active one.
-   If it has a syntax error or takes more than a second of CPU to start, the deploy fails and the old version stays.
-4. The next request gets the new version.
+   When it sees the new version, it tries to load it.
+3. If the version loads, the replica reports that, and the version becomes the active one.
+4. The next request goes to the new version.
    Requests that are already running finish on the old one.
 
-No process restarts for any of this.
+No process restarts.
+If the version has a syntax error or takes more than a second of CPU time to start, the deploy fails and the old version stays active.
 
-## The image
+### The host's image
 
-The daemon's guest assets carry `capsid-isolate.oci.tar`, an OCI archive with one layer: the static `capsid-isolate` program and the empty directories a runtime mounts over, without a shell.
-The assets' manifest records its digest, which the daemon checks at start, as it does for the guest agent.
-When the leader first places a host for a runtime, it imports the archive as an image that no project names, so no user can run or replace it, and the builder turns it into a disk for Firecracker or a root for gVisor.
-Workers get the prepared image from the controller like any other.
-`capsid-isolate` brings its own root certificates for HTTPS, since the image has none.
+The image of the host is part of the guest assets, whose digests the daemon checks when it starts.
+It holds one static program and no shell.
+
+When the leader first places a host, it imports the image without a name, so nobody can run or replace it.
+For Firecracker, the builder turns it into a disk; for gVisor, each worker unpacks it the first time it runs a host.
 
 ## Requests
 
-A replica takes requests on one port, which only Capsid reaches: from edges, from `capsid script fetch` through the guest agent, and from workers for durable objects.
-Each request names its script in the `x-capsid-script` header, which the edge sets from the route and removes from clients' requests.
-The edge treats the host as it does any service: it picks a ready replica and counts its requests.
-With `capsid script host --max-replicas` above `--replicas`, the host gets an autoscaler that adds a replica for every 64 edge requests at once, or when its CPU is above 70%; without it, the host keeps `--replicas`, 1 by default.
+A replica takes requests on one port that only Capsid can reach.
+They come from edges, from `capsid script fetch`, and from workers that call durable objects.
+Each request names its script in the `x-capsid-script` header.
+The edge sets the header from the route, and removes it from what clients send.
 
-The control plane also refuses the host's guest API to any other instance: only the replicas of a project's host may read its scripts and their secrets, which the controller checks by the workload that created the instance.
+An edge treats the host like any other service: it picks a ready replica and counts its requests.
+The host has as many replicas as `capsid script host --replicas` says, 1 by default.
+If `--max-replicas` is higher, an autoscaler adds a replica for every 64 edge requests at once, or when the host's CPU is above 70%.
 
 ## Inside the host
 
 The host has one thread for each CPU.
-A version always runs on the same thread, because an isolate can't be moved to another.
+All versions of a script run on the same thread, which a hash of the script's name picks.
+One script can therefore use at most one CPU of each replica.
 
 Within an isolate, requests take turns.
 While one waits for a `fetch`, another can run, as in Node.js or a browser.
 Requests to the same version share its global variables, so don't keep one user's data there.
 
 An isolate stays loaded for the next request.
-When memory is short, the host drops the idle one that hasn't been used for the longest time.
+When memory is short, or when a thread holds 64 isolates, the host drops the idle one that has been unused for the longest.
+An isolate with an open stream or with durable objects in memory isn't idle.
+If no isolate can be dropped, the request fails as busy.
+
+## Limits
+
+A script has these limits unless its deploy or the project's [profile](/docs/reference/profiles) sets others:
+
+| Limit                        | Default | When a script exceeds it                                            |
+| ---------------------------- | ------- | ------------------------------------------------------------------- |
+| CPU time                     | 30 s    | The host interrupts it, even in an endless loop.                    |
+| Memory                       | 128 MiB | The host discards the isolate, and the next request gets a new one. |
+| Time to answer               | 60 s    | The caller gets an error.                                           |
+| Time to stream               | 10 min  | The answer breaks off.                                              |
+| `ctx.waitUntil` after answer | 30 s    | The host stops the work that is left.                               |
+| `fetch` calls                | 1,000   | Further calls fail.                                                 |
+
+CPU time counts only while the script runs, so waiting for a slow API uses none.
+A second thread checks every 10 milliseconds how much CPU time the running script has used.
+
+V8 limits an isolate's heap, but the bytes in `ArrayBuffer`s are outside that heap.
+The host adds them up after each turn.
+If an isolate still holds more than its memory limit after a garbage collection, the host discards it.
 
 ## Streams
 
-A body goes through the host in pieces, each the size that the other side sent it in.
-Between the network and the isolate is a channel with room for one piece, so a script that writes faster than its client reads waits, and stops reading from its own source.
-Nothing else limits how much a stream buffers.
+A body passes through the host in pieces, each the size in which the other side sent it.
+Between the network and the isolate there's room for one piece.
+A script that writes faster than its client reads therefore waits, and stops reading from its own source.
 
-The channel also needs an explicit end.
-If one side goes away without it, such as an isolate that broke its memory limit, the other side fails, and the client sees a broken connection instead of a short answer.
+A stream needs an explicit end.
+If one side disappears without it, for example an isolate that exceeded its memory limit, the client sees a broken connection and not a short answer.
 
-When a client closes its connection, the host drops its side of the answer.
-The isolate hears of it in its next turn, which aborts `request.signal` and cancels the stream, and that closes the `fetch`, bucket read, or function call behind it.
-
-An isolate with an open stream can't be dropped to make room.
+When a client closes its connection, the host tells the isolate in its next turn.
+That aborts `request.signal` and cancels the stream, which also closes the `fetch`, bucket read, or function call behind it.
 
 ## Connections to the guest API
 
-Buckets, functions, commits, and calls to objects on other hosts all go through the guest API, and a stream holds its connection for as long as it lasts.
-The gateway takes 256 connections from a script host, instead of the 16 of any other guest.
+Buckets, functions, commits, and calls to objects on other hosts all use the guest API, and a stream holds its connection for as long as it lasts.
+A script host may therefore have 256 connections, where any other guest has 16.
+
 Requests that scripts cause share 224 of them, and wait for a free one in order.
 The other 32 are for Capsid's own traffic, such as commits and alarms, so open streams can't keep an object from committing.
 
-Each of the host's requests says that the end of its side means it has left.
-The agent then closes the connection to the gateway at once, which ends a read or a call that the script cancelled.
-
-## Keeping a script in bounds
-
-| Limit          | Default | When a script goes over it                                      |
-| -------------- | ------- | --------------------------------------------------------------- |
-| CPU time       | 30 s    | It's interrupted, even in an endless loop                       |
-| Memory         | 128 MiB | The isolate is thrown away, and the next request gets a new one |
-| Time to answer | 60 s    | The caller gets an error                                        |
-| Time to stream | 10 min  | The answer breaks off                                           |
-| `fetch` calls  | 1,000   | Further calls fail                                              |
-
-CPU time counts only while the script is running.
-Waiting for a slow API is free.
-
-V8 bounds an isolate's heap, but not the bytes in its `ArrayBuffer`s, which are outside it.
-The host adds those up after each turn, and an isolate that still holds more than its memory limit after a garbage collection has gone over it.
-
-To catch endless loops, a second thread checks every 10 milliseconds how much CPU time the running script has used.
+When a script cancels a read or a call, the host closes its side of the connection.
+The agent then closes the connection to the worker at once, which ends the work there.
 
 ## Cron
 
-Every replica knows the schedules, and at the right time each of them tries to claim the run.
-The controller lets one win.
-So a schedule fires once, however many replicas the host has.
+Every replica knows the schedules, and each tries to claim a run when it's due.
+The controller accepts one claim, so a schedule fires once however many replicas the host has.
 
 ## Durable objects
 
-The host's replicas also run the objects of the project's script-backed [durable classes](/docs/reference/durable-class).
-The leader gives each shard of a class to one ready replica, and that replica runs every object of the shard, one event at a time.
-At the end of a turn, the replica sends the turn's writes to its worker as one commit and holds the turn's responses and socket messages until the worker says a majority of the shard's replicas have it.
-[Durable storage](/docs/architecture/durable-storage) describes the replicas, generations, and failover.
+The replicas also run the objects of the project's script-backed [durable classes](/docs/reference/durable-class).
+The leader gives each shard of a class to one ready replica, which runs every object of the shard, one event at a time.
 
-The replica reads its shards' alarms from its worker's index, and looks again every second for shards it gained.
-It holds the objects' WebSockets itself, up to 65,536, so an object can leave memory while its sockets stay open.
-When it loses a shard, or stops, it closes that shard's sockets with 1012.
+At the end of a turn, the replica sends the turn's writes to its worker as one commit.
+It holds back the turn's responses and socket messages until a majority of the shard's copies have the commit.
+[Durable storage](/docs/architecture/durable-storage) describes these copies and what happens when an owner fails.
 
-The host's workload, `script-host`, always has `failover = "replace_unreachable"`: when its worker is unavailable, about 40 seconds after its last report, the leader starts a replacement replica elsewhere.
-`capsid workload` commands can't change it, and no other workload can take its name.
+The replica reads its shards' alarms from its worker, and checks every second for shards it gained.
+It holds the WebSockets of the objects itself, up to 65,536, so an object can leave memory while its sockets stay open.
+
+## When a host fails
+
+If a replica's worker is unavailable, the leader starts a replacement on another worker, about 40 seconds after the worker's last report.
+Other workloads choose this with `failover = "replace_unreachable"`; the script host always has it.
+
+Requests that were running on the lost replica fail, and edges send the next ones to a ready replica.
+With one replica, scripts don't answer until the replacement is ready.
+
+When a replica loses a shard or stops, it closes that shard's sockets with code 1012, so clients should connect again.
+
+You can't change the host with `capsid workload`, and no other workload can take the name `script-host`.
+`capsid script host` changes its settings.
 
 ## What a script host asks for
 
-`/v1/scripts`, `/v1/script-versions`, and `/v1/script-meters` are for `capsid-isolate`, and work only in a replica of the project's [script host](/docs/reference/script#the-script-host), which Capsid runs.
-So are these, which [durable objects](/docs/reference/durable-object) use:
+These requests of the guest API work only in a replica of the project's [script host](/docs/reference/script#the-script-host).
+The controller checks that by the workload that created the instance.
 
-| Request                                                      | Does                                                                                                          |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/storage/commits`                                   | Keeps one commit of an object's database on the worker, and answers once it's kept                            |
-| `GET /v1/storage/objects/CLASS/KEY`                          | Returns the worker's copy of an object's database, with `shard` and `generation`, and claims that generation  |
-| `GET /v1/storage/alarms?class=&shard=&generation=`           | Lists the alarms of the shard's objects, from the worker's index, once the worker has claimed that generation |
-| `GET /v1/storage/object-states/CLASS/KEY?shard=&generation=` | Returns what the worker's copy of an object holds, for `capsid durable inspect`                               |
-| Any method on `/v1/durables/CLASS/KEY[/PATH]`                | Sends the request to the object `KEY` of the class with ID `CLASS`, wherever its shard's host runs            |
+Through `/v1/scripts`, `/v1/script-versions`, and `/v1/script-meters`, the host reads the project's scripts and reports what they used.
 
-A host commits and reads only the shards it owns at their current generation; the worker answers 409 otherwise.
-A request to `/v1/durables` goes to the object with the path below the key, the query, the method, the headers, and the body, up to 32 MiB, and answers with the object's response.
-The worker sends it to the host that owns the key's shard, on this worker or another, and tries again for up to 10 seconds while the shard has no owner or moves.
-A response that Capsid gave instead of the object has an `x-capsid-durable-failure` header.
+[Durable objects](/docs/reference/durable-object) use these requests:
+
+| Request                                                      | What it does                                                                                        |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `POST /v1/storage/commits`                                   | Stores one commit of an object's database, and answers once it's stored                             |
+| `GET /v1/storage/objects/CLASS/KEY?shard=&generation=`       | Returns the worker's copy of an object's database, and claims the generation that the request names |
+| `GET /v1/storage/alarms?class=&shard=&generation=`           | Lists the alarms of the shard's objects, once the worker has claimed that generation                |
+| `GET /v1/storage/object-states/CLASS/KEY?shard=&generation=` | Returns what the worker's copy of an object holds, for `capsid durable inspect`                     |
+| Any method on `/v1/durables/CLASS/KEY[/PATH]`                | Sends the request to the object `KEY` of the class with ID `CLASS`, wherever its shard's host runs  |
+
+A host commits to and reads only the shards that it owns at their current generation.
+The worker answers 409 otherwise.
+
+A request to `/v1/durables` reaches the object with its path below the key, query, method, headers, and body, up to 32 MiB.
+The worker sends it to the host that owns the key's shard.
+While the shard has no owner or moves, the worker tries again for up to 10 seconds.
+If Capsid answers in place of the object, the response has an `x-capsid-durable-failure` header.
 
 A host acts for one of its scripts by naming it in `x-capsid-script`.
-`/v1/children`, `/v1/functions`, `/v1/kms`, `/v1/ca`, and `/v1/events` then check what that script's active version binds, and two more routes act as the script:
+Requests for sandboxes, functions, buckets, ledgers, KMS keys, certificate authorities, and events then have the access that the script's active version binds.
+Three more requests act for a script:
 
-| Request                        | Does                                                                                                                                       |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Any method on `/v1/api/PATH`   | Sends the request to the project API's `/v1/PATH`, with the [roles granted to the script](/docs/reference/script-bindings#the-project-api) |
-| `POST /v1/scripts/NAME/events` | Claims or renews delivering the script's events, with `delivered`, the sequence its last batch reached                                     |
+| Request                        | What it does                                                                                                                                |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Any method on `/v1/api/PATH`   | Sends the request to `/v1/PATH` of the project API, with the [roles granted to the script](/docs/reference/script-bindings#the-project-api) |
+| `POST /v1/scripts/NAME/crons`  | Claims one run of a schedule                                                                                                                |
+| `POST /v1/scripts/NAME/events` | Claims or renews the delivery of the script's events, and says how far the last batch reached                                               |
 
-The guest agent of a durable sandbox with storage uses `/v1/storage/commits` too, and `/v1/storage/seat`, `/v1/storage/database`, and `/v1/storage/alarm`, for its own key only.
+The guest agent of a durable sandbox with storage uses `/v1/storage/commits` too.
+It also uses `/v1/storage/seat`, `/v1/storage/database`, and `/v1/storage/alarm`, for its own key only.
 
 ## Where the code is
 
-`capsid-isolate` is the host; its objects are in `src/executor/durable.rs`, their alarms in `src/alarms/`, and their WebSockets in `src/sockets.rs`.
-Its Web APIs, such as `Request`, `fetch`, and `crypto`, are in `js/web.js`, with native parts in Rust, the bindings of `env` in `js/bindings.js`, and the instances of durables in `js/durables.js`.
-The controller's records are in `capsid-store`, and the reconciliation of each project's host is in its `scripts/hosts.rs`.
+| Crate                  | What it holds                                                                                                           |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `capsid-isolate`       | The host: threads and isolates in `src/executor/`, alarms in `src/alarms/`, and WebSockets in `src/sockets.rs`          |
+| `capsid-isolate`, `js` | The Web APIs in `web.js` and `streams.js`, the bindings of `env` in `bindings.js`, and durable objects in `durables.js` |
+| `capsid-store`         | Scripts, versions, and schedules, and the deploy of each project's host in `scripts/hosts.rs`                           |
+| `capsid-guest-gateway` | The worker's side of the requests above, in `gateway::scripts`, `gateway::storage`, and `gateway::durables`             |
+| `capsid-edge`          | Routes to scripts                                                                                                       |
