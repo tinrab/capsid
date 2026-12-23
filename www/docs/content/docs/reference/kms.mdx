@@ -89,6 +89,28 @@ For more, encrypt the data yourself with a data key:
 3. Forget the plaintext key.
    To read the data, decrypt the stored ciphertext.
 
+In a sandbox that binds the key `files`, with the `cryptography` package:
+
+```python
+import os
+
+import capsid
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+files = capsid.KmsKey("files")
+
+
+def seal(path: str, data: bytes) -> tuple[str, bytes]:
+    key = files.data_key(context=path)
+    nonce = os.urandom(12)
+    return key.ciphertext, nonce + AESGCM(key.plaintext).encrypt(nonce, data, None)
+
+
+def read(path: str, stored_key: str, sealed: bytes) -> bytes:
+    key = files.decrypt(stored_key, context=path)
+    return AESGCM(key).decrypt(sealed[:12], sealed[12:], None)
+```
+
 ## Bindings
 
 A sandbox or a script can use only the keys that it binds:

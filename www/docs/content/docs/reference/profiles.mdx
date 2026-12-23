@@ -291,6 +291,8 @@ capsid profile put team \
 - With `:stop`, Capsid also suspends the project until the next period begins or you raise the budget.
 - Capsid adds up usage once a minute, so a project can go over a budget by what it uses in about a minute.
 - Days and months are in UTC.
+- A price has at most 12 decimal places and is at most 1,000,000.
+  A project can keep 1,000 prices, with the ones that a later price replaced.
 - A `budget` event is recorded at 50, 80, and 100 percent.
 - `--budget` replaces all budgets of the profile, and `--clear-budgets` removes them.
   A profile can have 16.

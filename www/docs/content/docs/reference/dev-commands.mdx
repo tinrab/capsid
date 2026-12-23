@@ -88,6 +88,7 @@ An instance is a project below the current one.
 
 - The default instance is `dev-PERSON`, from the name of the person who signed in, or from `$USER`.
   The name is in lowercase, every character but an ASCII letter or digit becomes `-`, and it has at most 63 characters.
+  A name without any ASCII letter or digit becomes a digest of 8 characters.
 - `--instance` can also be a path below the current project, such as `dev-ana/fork-2`.
   `up` takes only a name.
 - The box gets the tree and runs the `[dev] prebuild` commands only at its first start.
@@ -150,7 +151,7 @@ It takes a checkpoint of each service and then of the box, without stopping them
 
 - Without names, it makes `fork-1`, or `fork-1` to `fork-N` with `--count N`.
   You can't give names and `--count` together.
-- Each service's data is from the time of its own checkpoint, so two services can differ by a few seconds.
+- Each service's data is from the time of its own checkpoint, so what two services hold can be from different moments.
 - Every service in the file and the box have to run or sleep, or the command fails with `precondition_failed`.
 - It removes the checkpoints when the copies run, unless you use `--keep`.
 - A copy gets a network with the same addresses as the instance's, and routes of its own.
