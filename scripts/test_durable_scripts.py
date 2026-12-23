@@ -205,7 +205,7 @@ def stored_version(root, class_id, key):
     )
 
 
-def cluster_suite(args):
+def cluster(args):
     with suite(args) as report:
         root = report.root
         session = CliSession(
@@ -406,13 +406,8 @@ def cluster_suite(args):
         report.succeed()
 
 
-def main():
-    args = suite_parser(__doc__, "capsid", "assets", "cluster").parse_args()
-    if args.cluster:
-        cluster_suite(args)
-        return
+def single(args):
     with suite(args) as report:
-        root = report.root
         root = report.state()
         edge = unused_port()
         session = CliSession(
@@ -862,6 +857,14 @@ def main():
             "workload" not in session.json("script", "host"),
         )
         report.succeed()
+
+
+def main():
+    args = suite_parser(__doc__, "capsid", "assets", "cluster").parse_args()
+    if args.cluster:
+        cluster(args)
+    else:
+        single(args)
 
 
 if __name__ == "__main__":

@@ -420,7 +420,7 @@ if __name__ == "__main__":
 """
 
 
-def cluster_commit(session, cluster, image, report):
+def cluster_commit(report, session, cluster, image):
     """Run job group members from an image committed on the controller."""
     session.command(
         "run",
@@ -998,7 +998,7 @@ def check_models(report, session, project, args, edge):
     session.wait(lambda: session.json("function", "ls") == [], 120)
 
 
-def single(args, report):
+def single(report, args):
     edge = unused_port()
     session = CliSession(
         args.capsid,
@@ -1038,7 +1038,7 @@ def single(args, report):
     report.check("no sandbox outlives its function")
 
 
-def cluster(args, report):
+def cluster(report, args):
     # Their own workers take no functions.
     controllers = Controllers(
         report, args.capsid, args.assets, daemon_args=("--taint", HOST_TAINT)
@@ -1118,7 +1118,7 @@ def cluster(args, report):
     report.check("nothing is left, also on the worker that came back")
     # The archive that a commit adds to is on the controller that pulled it.
     current.command("pull", args.image, timeout=900)
-    cluster_commit(current, workers, args.image, report)
+    cluster_commit(report, current, workers, args.image)
 
 
 def main():
@@ -1127,9 +1127,9 @@ def main():
     args = parser.parse_args()
     with suite(args, image=args.image) as report:
         if args.cluster:
-            cluster(args, report)
+            cluster(report, args)
         else:
-            single(args, report)
+            single(report, args)
         report.succeed()
 
 

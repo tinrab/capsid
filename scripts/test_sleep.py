@@ -168,7 +168,7 @@ class Sleeper:
         )
 
 
-def cluster(session, report, image):
+def cluster(report, session, image):
     """Wake sandboxes on a worker other than the one they slept on."""
     workers = Cluster(report, session, 2, cpus=1)
     session.initialize_cluster()
@@ -243,10 +243,10 @@ def cluster(session, report, image):
     session.command("stop", "plain")
     for name in ("plain", "stateful", "occupant"):
         session.command("rm", name)
-    standby(session, report, image, workers)
+    standby(report, session, image, workers)
 
 
-def standby(session, report, image, workers):
+def standby(report, session, image, workers):
     """Lose the workers of sandboxes that sleep, with a copy on the other one."""
     nodes = workers.nodes
     session.command("volume", "create", "kept", "--node", nodes[0], "--size", "64MiB")
@@ -368,7 +368,7 @@ def main():
         session.start()
         session.command("pull", args.image, timeout=900)
         if args.cluster:
-            cluster(session, report, args.image)
+            cluster(report, session, args.image)
             report.succeed()
             return
 

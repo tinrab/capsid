@@ -104,7 +104,7 @@ class Mcp:
         self.process.wait(timeout=30)
 
 
-def mcp_session(mcp, report):
+def mcp_session(report, mcp):
     initialized = mcp.request(
         "initialize",
         {
@@ -279,7 +279,7 @@ while True:
 """
 
 
-def exec_from_a_sandbox(session, report):
+def exec_from_a_sandbox(report, session):
     session.import_image(PYTHON_LAYOUT, "python")
     manifest = write_manifest(
         report.root,
@@ -413,9 +413,9 @@ def main():
         with (report.directory / "mcp.log").open("wb") as log:
             mcp = Mcp(session, log)
         report.defer(mcp.process.kill)
-        mcp_session(mcp, report)
+        mcp_session(report, mcp)
         mcp.close()
-        exec_from_a_sandbox(session, report)
+        exec_from_a_sandbox(report, session)
         report.succeed()
 
 

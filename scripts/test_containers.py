@@ -79,7 +79,7 @@ def fetch(endpoint):
         return response.read().decode()
 
 
-def check_volumes(session, runtime, run, report):
+def check_volumes(report, session, runtime, run):
     """Volumes outlive their containers, and one container at a time writes one."""
     session.command("volume", "create", "data", "--size", "64MiB", "--runtime", runtime)
     mount = "volume=data,target=/data,mode=rw"
@@ -186,7 +186,7 @@ def main():
         report.check("secret environment reaches the container")
 
         if jailed() or not gvisor:
-            check_volumes(session, args.runtime, run, report)
+            check_volumes(report, session, args.runtime, run)
 
         endpoint = free_endpoint()
         server = (

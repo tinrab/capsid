@@ -93,7 +93,7 @@ class Writer:
 
 def single(args):
     with suite(args) as report:
-        root = report.root
+        root = report.state()
         session = CliSession(args.capsid, root, report.directory, args.assets)
         report.defer(session.stop_daemon)
         session.start()
@@ -351,7 +351,7 @@ def single(args):
         report.succeed()
 
 
-def cluster_suite(args):
+def cluster(args):
     with suite(args) as report:
         output = report.directory
         session = CliSession(args.capsid, report.state(), output, args.assets)
@@ -593,7 +593,7 @@ def check_fork(report, session, ledger, entries, epoch, output):
 def main():
     args = suite_parser(__doc__, "capsid", "assets", "cluster").parse_args()
     if args.cluster:
-        cluster_suite(args)
+        cluster(args)
     else:
         single(args)
 

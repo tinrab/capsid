@@ -92,7 +92,7 @@ def sandboxes(session, name):
     return None
 
 
-def check(args, report):
+def check(report, args):
     session = CliSession(args.capsid, report.state(), report.directory, args.assets)
     report.defer(NodeObserver(session).close)
     report.defer(session.stop_daemon)
@@ -150,7 +150,7 @@ def check(args, report):
 def main():
     args = suite_parser(__doc__, "capsid", "assets", "image").parse_args()
     with suite(args, image=args.image) as report:
-        check(args, report)
+        check(report, args)
         report.succeed()
 
 

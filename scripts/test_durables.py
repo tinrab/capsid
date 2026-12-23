@@ -98,7 +98,7 @@ def notes(root, image, name, *, serial=False, idle_ms=IDLE_MS, labels=None):
     return path
 
 
-def storage_checks(session, report, root, image, pool):
+def storage_checks(report, session, root, image, pool):
     """Rows, serial requests, alarms, and calls of a class with storage."""
 
     def fetch(target, path, *arguments):
@@ -209,7 +209,7 @@ def storage_checks(session, report, root, image, pool):
     session.json("script", "rm", "greeter")
 
 
-def cluster_suite(args):
+def cluster(args):
     with suite(args, image=args.image) as report:
         state = report.state()
         session = CliSession(args.capsid, state, report.directory, args.assets)
@@ -300,11 +300,7 @@ def cluster_suite(args):
         report.succeed()
 
 
-def main():
-    args = suite_parser(__doc__, "capsid", "assets", "image", "cluster").parse_args()
-    if args.cluster:
-        cluster_suite(args)
-        return
+def single(args):
     with suite(args, image=args.image) as report:
         root = report.root
         session = CliSession(args.capsid, root, report.directory, args.assets)
@@ -548,11 +544,19 @@ def main():
         session.wait(lambda: session.json("durable", "ls", "resume") == [], timeout=180)
         session.json("durable", "class", "rm", "resume")
 
-        storage_checks(session, report, root, args.image, pool)
+        storage_checks(report, session, root, args.image, pool)
         session.wait(lambda: session.json("ps") == [], timeout=180)
         session.wait(lambda: terminal(root), timeout=60)
         report.check("no instance or volume outlives its sandbox", volumes() == {})
         report.succeed()
+
+
+def main():
+    args = suite_parser(__doc__, "capsid", "assets", "image", "cluster").parse_args()
+    if args.cluster:
+        cluster(args)
+    else:
+        single(args)
 
 
 if __name__ == "__main__":

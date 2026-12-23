@@ -171,7 +171,7 @@ def echoed_by_port(port):
     )
 
 
-def connections_live_through_captures(session, cli, image, report):
+def connections_live_through_captures(report, session, cli, image):
     """Capture a sandbox three times while it is used in every way a host can."""
     session.json("ledger", "create", "notes", "--max-size", "16MiB")
     session.wait(
@@ -295,7 +295,7 @@ def remember_marker(sandbox):
     return sandbox.fs.read("/root/marker").decode(), holder
 
 
-def moves_with_a_volume(cli, nodes, image, report):
+def moves_with_a_volume(report, cli, nodes, image):
     """Move a sandbox with a volume there, back, and there again."""
     cli.output("volume", "create", "work", "--node", nodes[0], "--size", "64MiB")
     box = capsid.Sandbox.create(
@@ -472,7 +472,7 @@ def cluster(report, session, cli, args):
     # The command's session lives in the guest, which the moves carried along.
     with contextlib.suppress(capsid.SandboxError, capsid.ExecError, capsid.CapsidError):
         ticker.kill()
-    moves_with_a_volume(cli, nodes, image, report)
+    moves_with_a_volume(report, cli, nodes, image)
 
     marker, holder = remember_marker(box)
     checkpoint = box.checkpoint()
@@ -914,7 +914,7 @@ def single(report, session, cli, args):
     seals_checkpoints(report, session, box)
     forks_a_running_one(report, session, box, ticker)
     forks_with_a_volume(report, session, cli, image)
-    connections_live_through_captures(session, cli, image, report)
+    connections_live_through_captures(report, session, cli, image)
     stops_at_its_lifetime(report, cli, image)
 
 

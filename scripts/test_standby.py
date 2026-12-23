@@ -193,7 +193,7 @@ def files_of(root, ids):
     ]
 
 
-def killed(session, report, workers, counter):
+def killed(report, session, workers, counter):
     """The worker dies with everything on it."""
     old = workers.nodes.index(counter.inspect()["worker"])
     before = counter.count()
@@ -245,7 +245,7 @@ def killed(session, report, workers, counter):
     report.check("its old worker removes every file of it once it is back")
 
 
-def cut_off(session, report, workers, counter):
+def cut_off(report, session, workers, counter):
     """The worker says nothing for good while its VM runs on."""
     save = counter.save()
     record = counter.inspect()
@@ -304,7 +304,7 @@ def cut_off(session, report, workers, counter):
     report.check("the worker that was cut off removes it once it is back")
 
 
-def cut_off_briefly(session, report, workers, counter):
+def cut_off_briefly(report, session, workers, counter):
     """The worker is back before anybody takes the sandbox over."""
     record = counter.inspect()
     worker = workers.workers[workers.nodes.index(record["worker"])]
@@ -332,7 +332,7 @@ def cut_off_briefly(session, report, workers, counter):
     )
 
 
-def died_in_a_save(session, report, workers, counter):
+def died_in_a_save(report, session, workers, counter):
     """The daemon of the sandbox's worker dies while a save is under way."""
     record = counter.inspect()
     old = workers.nodes.index(record["worker"])
@@ -358,7 +358,7 @@ def died_in_a_save(session, report, workers, counter):
     )
 
 
-def service(session, report, image):
+def service(report, session, image):
     """A service's replica keeps its place and its memory."""
     manifest = report.root / "web.toml"
     manifest.write_text(SERVICE.format(image=image))
@@ -374,7 +374,7 @@ def service(session, report, image):
     return web
 
 
-def service_taken_over(session, report, workers, web):
+def service_taken_over(report, session, workers, web):
     """The replica goes on from its save when its worker is killed."""
     save = web.save()
     old = workers.nodes.index(web.inspect()["worker"])
@@ -397,7 +397,7 @@ def service_taken_over(session, report, workers, web):
     workers.start(old)
 
 
-def box(session, report, image):
+def box(report, session, image):
     """A box whose file asks for a standby is saved as well."""
     tree = report.root / "repository"
     tree.mkdir()
@@ -428,13 +428,13 @@ def main():
         workers.up()
 
         counter = Counter(session, "counter", args.image, workers.nodes[0])
-        web = service(session, report, args.image)
-        killed(session, report, workers, counter)
-        cut_off_briefly(session, report, workers, counter)
-        died_in_a_save(session, report, workers, counter)
-        cut_off(session, report, workers, counter)
-        service_taken_over(session, report, workers, web)
-        box(session, report, args.image)
+        web = service(report, session, args.image)
+        killed(report, session, workers, counter)
+        cut_off_briefly(report, session, workers, counter)
+        died_in_a_save(report, session, workers, counter)
+        cut_off(report, session, workers, counter)
+        service_taken_over(report, session, workers, web)
+        box(report, session, args.image)
 
         session.command("workload", "rm", "web")
         session.command("stop", "counter")

@@ -21,7 +21,7 @@ from workspace_guest import (
 )
 
 
-def checks(storage, parent, child, report):
+def checks(report, storage, parent, child):
     workspace, foreign = identity(), identity()
     create = {
         "kind": "create",
@@ -182,7 +182,7 @@ def main():
         child = Guest(report, args.prepared)
         launch(parent, "parent")
         launch(child, "child")
-        workspace, create = checks(storage, parent, child, report)
+        workspace, create = checks(report, storage, parent, child)
         stop_guest(storage)
         storage = storage_guest(report, args.prepared, disk)
         assert rpc(storage, create)["state"] == "ready"
