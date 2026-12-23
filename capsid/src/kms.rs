@@ -23,7 +23,7 @@ use crate::{
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    #[command(about = "Create a key that never leaves the leader")]
+    #[command(about = "Create a key that only the leader opens")]
     Create {
         name: Name,
 

@@ -68,14 +68,14 @@ If no isolate can be dropped, the request fails as busy.
 
 A script has these limits unless its deploy or the project's [profile](/docs/reference/profiles) sets others:
 
-| Limit                        | Default | When a script exceeds it                                            |
-| ---------------------------- | ------- | ------------------------------------------------------------------- |
-| CPU time                     | 30 s    | The host interrupts it, even in an endless loop.                    |
-| Memory                       | 128 MiB | The host discards the isolate, and the next request gets a new one. |
-| Time to answer               | 60 s    | The caller gets an error.                                           |
-| Time to stream               | 10 min  | The answer breaks off.                                              |
-| `ctx.waitUntil` after answer | 30 s    | The host stops the work that is left.                               |
-| `fetch` calls                | 1,000   | Further calls fail.                                                 |
+| Limit                                    | Default | When a script exceeds it                                            |
+| ---------------------------------------- | ------- | ------------------------------------------------------------------- |
+| CPU time                                 | 30 s    | The host interrupts it, even in an endless loop.                    |
+| Memory                                   | 128 MiB | The host discards the isolate, and the next request gets a new one. |
+| Time to answer                           | 60 s    | The caller gets an error.                                           |
+| Time to stream                           | 10 min  | The answer breaks off.                                              |
+| `ctx.waitUntil` after answer             | 30 s    | The host stops the work that is left.                               |
+| `fetch` calls and requests through `env` | 1,000   | Further calls fail.                                                 |
 
 CPU time counts only while the script runs, so waiting for a slow API uses none.
 A second thread checks every 10 milliseconds how much CPU time the running script has used.
@@ -118,7 +118,7 @@ The replicas also run the objects of the project's script-backed [durable classe
 The leader gives each shard of a class to one ready replica, which runs every object of the shard.
 
 At the end of a turn, the replica sends the turn's writes to its worker as one commit.
-It holds back the turn's responses and socket messages until a majority of the shard's copies have the commit.
+It holds back the turn's responses, socket messages, `fetch` requests, and calls through `env` until a majority of the shard's copies have the commit.
 [Durable storage](/docs/architecture/durable-storage) describes these copies and what happens when an owner fails.
 
 The replica reads its shards' alarms from its worker, and checks every second for shards it gained.

@@ -176,7 +176,7 @@ Replicas keep running; only the way in is gone.
 What clients notice depends on how they found the edge.
 With a [shared address](/docs/reference/edge-address), they lose their connections to it, and new ones reach another edge.
 That takes under a second if the daemon died.
-If the host died, it takes 9 seconds with BGP by default, a second with BFD, or 3 to 4 signs of life with a floating address.
+If the host died, it takes 9 seconds with BGP by default, under a second with BFD, or 3 to 4 signs of life with a floating address.
 [Edge addresses](/docs/reference/edge-address#how-fast-it-moves) has the whole table.
 Without a shared address, clients fail until the edge is back or DNS names another.
 

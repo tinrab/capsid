@@ -4,7 +4,9 @@ description: Bring back a worker whose certificate expired, and a cluster that l
 ---
 
 In this guide, you bring back a worker that the cluster refuses, and a cluster that has no leader.
-Sandboxes keep running through both, so take the time to find out which one you have.
+Most sandboxes keep running through both, so take the time to find out which one you have.
+A sandbox with `--standby always` is paused after 20 seconds without a leader, and durables with storage refuse requests.
+[When things fail](/docs/architecture/failures#most-controllers-or-all-of-them) lists what stops.
 
 | What you see                                                               | What to do                                                                 |
 | -------------------------------------------------------------------------- | -------------------------------------------------------------------------- |

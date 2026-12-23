@@ -33,17 +33,17 @@ A _DNS label_ has 1 to 63 lowercase letters, digits, or `-`, starts and ends wit
 
 ## The workload
 
-| Field              | Default             | Range                                         | Meaning                                                                                                          |
-| ------------------ | ------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `name`             | required            | a name                                        | The workload to create, or to update if it exists                                                                |
-| `kind`             | required            | `service`, `job`, `system`                    | A service runs until you remove it, a job runs to its end, and a system workload runs on every matching worker   |
-| `replicas`         | 1                   | 0 to 256                                      | How many replicas to run                                                                                         |
-| `failover`         | `"retain"`          | `retain`, `replace_unreachable`               | Whether an unreachable worker's replicas wait for it or get replacements                                         |
-| `ordering`         | `"ordered"`         | `ordered`, `parallel`                         | Whether replicas with `[volumes]` start one after another or all at once                                         |
-| `seed`             | none                | a name or an ID                               | A [checkpoint](/docs/guides/checkpoint-and-fork#seed-a-workload) that new replicas start from instead of booting |
-| `sleep_after_ms`   | none                | 60,000 to 2,592,000,000 (1 minute to 30 days) | How long the replica stays idle before it [sleeps](/docs/guides/let-idle-sandboxes-sleep#services)               |
-| `standby`          | `"none"`            | `none`, `asleep`, `always`                    | When a second worker keeps a copy of the replica                                                                 |
-| `standby_every_ms` | 300,000 (5 minutes) | 60,000 to 86,400,000 (1 minute to 1 day)      | How long after one save the next one starts                                                                      |
+| Field              | Default             | Range                                         | Meaning                                                                                                        |
+| ------------------ | ------------------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `name`             | required            | a name                                        | The workload to create, or to update if it exists                                                              |
+| `kind`             | required            | `service`, `job`, `system`                    | A service runs until you remove it, a job runs to its end, and a system workload runs on every matching worker |
+| `replicas`         | 1                   | 0 to 256                                      | How many replicas to run                                                                                       |
+| `failover`         | `"retain"`          | `retain`, `replace_unreachable`               | Whether an unreachable worker's replicas wait for it or get replacements                                       |
+| `ordering`         | `"ordered"`         | `ordered`, `parallel`                         | Whether replicas with `[volumes]` start one after another or all at once                                       |
+| `seed`             | none                | a name or an ID                               | A [checkpoint](/docs/guides/start-replicas-from-a-checkpoint) that new replicas start from instead of booting  |
+| `sleep_after_ms`   | none                | 60,000 to 2,592,000,000 (1 minute to 30 days) | How long the replica stays idle before it [sleeps](/docs/guides/let-idle-sandboxes-sleep#services)             |
+| `standby`          | `"none"`            | `none`, `asleep`, `always`                    | When a second worker keeps a copy of the replica                                                               |
+| `standby_every_ms` | 300,000 (5 minutes) | 60,000 to 86,400,000 (1 minute to 1 day)      | How long after one save the next one starts                                                                    |
 
 **Rules**
 
@@ -53,13 +53,29 @@ A _DNS label_ has 1 to 63 lowercase letters, digits, or `-`, starts and ends wit
 - Once you declare a worker lost with `capsid cluster forget`, its replicas are replaced with `retain` too.
 - `ordering = "parallel"` needs `[volumes]`.
 - `seed` is for services, and can't be used with `[[mounts]]`.
-  The [seed's rules](/docs/guides/checkpoint-and-fork#seed-a-workload) say what the checkpoint and the service must have in common.
+  [Seeds](#seeds) has its other rules.
 - With `standby = "asleep"`, the copy is made [while the replica sleeps](/docs/guides/let-idle-sandboxes-sleep#survive-the-loss-of-its-host).
   With `always`, it's made [while the replica runs too](/docs/guides/survive-the-loss-of-a-host).
 - `standby_every_ms` needs `standby = "always"`.
 - [What can't be combined](#what-cant-be-combined) has the other rules about replicas, sleep, and system workloads.
 
 Each replica gets three variables: `CAPSID_WORKLOAD` is the workload's name, `CAPSID_REPLICA` is `NAME-ORDINAL`, and `CAPSID_REPLICA_ORDINAL` is the replica's number, from 0.
+
+### Seeds
+
+With `seed`, a new replica [continues from a checkpoint](/docs/guides/start-replicas-from-a-checkpoint) instead of booting.
+
+**Rules**
+
+- The service has to run what the checkpoint ran, with the same image, command, environment, resources, and secrets.
+  Otherwise the deploy fails, and names the first field that differs.
+- Its [`[volumes]`](#volumesname) have to be the checkpoint's, at the same paths and sizes.
+  Each replica gets copies of them, under its own names.
+- Only a replica's first start uses the seed.
+  A restart, or a replica that already has its volumes, boots as usual, so a seed never rolls data back.
+- The program still has the environment of the replica that was saved, such as its `CAPSID_REPLICA_ORDINAL`.
+- Once you remove the checkpoint, new replicas boot.
+  If the checkpoint exists but no worker that can restore it is online, they wait.
 
 ## The program
 

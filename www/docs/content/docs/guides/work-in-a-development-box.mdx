@@ -1,0 +1,138 @@
+---
+title: Work in a development box
+description: Edit and test code in a sandbox that stays between commands, give it a database, and let an agent work in an instance of its own.
+---
+
+Each `capsid dev run` starts clean.
+To edit and test in a loop, use a **box**, a sandbox of your own that stays.
+In this guide, you start one, give it a database, and then start a second one for an agent.
+
+## Before you start
+
+- The `bookshop` repository from [Set up a development environment](/docs/guides/set-up-a-development-environment).
+- 6 vCPUs, 7 GiB of memory, and 20 GiB of disk free on the host, for the box, the database, and the agent's box.
+
+## Start the box
+
+A box belongs to your instance, and keeps `/work` between commands:
+
+```sh
+capsid dev up
+capsid dev exec -- npm test
+```
+
+`capsid dev up` prints the instance's path, such as `default/dev-ana`.
+`capsid dev exec` first sends what you changed or deleted since the last time, then runs the command in the box.
+
+For a file that you changed in both places, your machine's version wins.
+Paths that the snapshot leaves out, such as `dist/`, stay in the box as they are.
+
+- `capsid dev shell` opens a shell in the box.
+- `capsid dev sync --watch` sends every change as you save it.
+- `capsid dev pull PATH` copies a path from the box into your tree.
+
+## Add a database
+
+Services that the code talks to go in `capsid.toml`, each as a [service manifest](/docs/reference/manifest) without `name` and `kind`:
+
+```toml
+[services.db]
+image = "docker.io/library/postgres:17"
+exposed_ports = [5432]
+
+[services.db.environment]
+POSTGRES_PASSWORD = "dev"
+POSTGRES_INITDB_ARGS = "--auth-host=scram-sha-256"
+
+[services.db.resources]
+vcpus = 1
+memory_mib = 512
+writable_mib = 1024
+
+[services.db.readiness]
+kind = "tcp"
+port = 5432
+```
+
+Capsid delivers connections to a sandbox from its own `127.0.0.1`, which this image trusts without a password.
+`POSTGRES_INITDB_ARGS` makes it ask for the password there too.
+
+Add a test that uses it:
+
+```js title="db.test.js"
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import pg from 'pg';
+
+test('reaches the database', async () => {
+  const client = new pg.Client({ host: 'db', user: 'postgres', password: 'dev' });
+  await client.connect();
+  const { rows } = await client.query('SELECT 1 + 1 AS two');
+  await client.end();
+  assert.equal(rows[0].two, 2);
+});
+```
+
+```sh
+capsid dev up
+capsid dev exec -- npm test
+```
+
+`capsid dev up` starts what's new or changed, and keeps `/work`.
+
+The box and the service share a private network, on which the service's name is its host name.
+Commands of `capsid dev run` aren't on it.
+
+<Callout type="warn">
+
+Once the instance has a service with `exposed_ports`, you can't add or remove such a service, or change its ports, without making the instance again: `capsid dev down --purge --yes`, then `capsid dev up`.
+This removes `/work` and the services' data, so save what you need with `capsid dev diff` or `capsid dev pull` first.
+
+</Callout>
+
+## Leave it
+
+The box and the services [sleep](/docs/guides/let-idle-sandboxes-sleep) after 30 minutes without use, and give their memory back.
+The next `capsid dev exec` or shell wakes the box, and its first connection to the database wakes the database.
+Connections from before the sleep are closed, so programs have to open theirs again.
+
+A server in the box that nobody is connected to doesn't count as use.
+`sleep_after_ms` under [`[dev]`](/docs/reference/dev-file#dev) changes the time, and `0` turns sleep off.
+A box with a GPU can't sleep.
+
+## Give an agent its own instance
+
+Name another instance, and an agent can work in it without touching yours.
+Here, a shell command stands in for the agent:
+
+```sh
+capsid dev up agent-1
+capsid dev exec --instance agent-1 -- sh -c 'echo "// Prices are in cents." >> price.js'
+capsid dev diff --instance agent-1 > agent-1.patch
+git apply agent-1.patch
+```
+
+`capsid dev diff` prints what changed in the box since the last push, new files included.
+It needs `git` in the box, which this image has.
+
+## Clean up
+
+`capsid dev ls` lists the instances.
+`capsid dev down` removes the box, the services, and any other workload in the instance's project.
+It keeps `/work`, but a service loses its data unless it's on a volume.
+
+To remove the instances with everything in them, add `--purge`:
+
+```sh
+capsid dev down --instance agent-1 --purge --yes
+capsid dev down --purge --yes
+```
+
+[The next guide](/docs/guides/share-a-development-environment) uses the `bookshop` directory again.
+If you don't need it, delete it.
+
+## Next
+
+- [Share a development environment with a team](/docs/guides/share-a-development-environment): shared services, boxes that start warm, and URLs
+- [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep): the same for your own services
+- [`capsid dev`](/docs/reference/dev-commands): what each command does, and its limits

@@ -113,68 +113,13 @@ capsid checkpoint fork CHECKPOINT --name trial-api --network trial
 `trial` has the same services as `app`, at the same addresses, and `trial-api` provides there what the original provides in `app`.
 Connections through the network that were open at the checkpoint end in the copy, so its programs have to connect again.
 
-## Seed a workload
-
-New replicas of a [service](/docs/guides/deploy-a-web-service) can start from a checkpoint, the **seed**, instead of booting.
-That helps if the program takes long to start.
-Deploy a service to take the checkpoint from:
-
-```toml title="pages.toml"
-name = "pages"
-kind = "service"
-image = "docker.io/library/python:3.13-slim"
-argv = ["python3", "-m", "http.server", "8000"]
-
-[resources]
-vcpus = 1
-memory_mib = 256
-
-[readiness]
-kind = "http"
-port = 8000
-path = "/"
-```
-
-```sh
-capsid deploy pages.toml
-capsid ps
-```
-
-Take the name of its replica from `capsid ps`, where it starts with `wl-`, and use it as `INSTANCE`.
-A replica can be checkpointed only with `--keep-running`:
-
-```sh
-capsid checkpoint create INSTANCE --name warm --keep-running
-```
-
-Copy the file to `pages-copies.toml`, and replace its first two lines with these:
-
-```toml
-name = "pages-copies"
-kind = "service"
-seed = "warm"
-replicas = 2
-```
-
-```sh
-capsid deploy pages-copies.toml
-```
-
-Every new replica of `pages-copies` continues from the checkpoint.
-
-- The service has to run what the checkpoint ran, with the same image, command, environment, resources, and secrets, or the deploy fails and names the first field that differs.
-- Its [`[volumes]`](/docs/reference/manifest) have to be the checkpoint's, at the same paths and sizes. Each replica gets copies of them, under its own names.
-- Only a replica's first start uses the seed. A restart, or a replica that already has its volumes, boots as usual, so a seed never rolls data back.
-- The program still has the environment of the replica that was saved, such as its `CAPSID_REPLICA_ORDINAL`.
-- Once you remove the checkpoint, new replicas boot. If the checkpoint exists but no worker that can restore it is online, they wait.
-
 ## Share with projects below
 
 ```sh
-capsid checkpoint share warm --with subtree
+capsid checkpoint share tally-ready --with subtree
 ```
 
-The projects below can then use the name `warm` in `capsid checkpoint fork` and as a `seed`.
+The projects below can then use the name `tally-ready` in `capsid checkpoint fork`, and as the [`seed`](/docs/guides/start-replicas-from-a-checkpoint) of a service.
 To fork it, a person there needs `checkpoint.write` in their own project, which `member` has.
 `--with none` stops new forks.
 
@@ -213,7 +158,6 @@ with capsid.Sandbox.create(IMAGE) as original:
 Remove the copies first:
 
 ```sh
-capsid workload rm pages-copies
 for name in tally-copy idea-1 idea-2 idea-3 writer-copy; do
   capsid stop $name
   capsid rm $name
@@ -221,13 +165,11 @@ done
 capsid volume rm writer-copy-drafts --yes
 ```
 
-A sandbox or a replica can't be removed while it has checkpoints, not even failed ones, so remove those next:
+A sandbox can't be removed while it has checkpoints, not even failed ones, so remove those next:
 
 ```sh
-capsid checkpoint rm warm
 capsid checkpoint rm tally-ready
 capsid checkpoint rm writer-ready
-capsid workload rm pages
 capsid stop tally
 capsid rm tally
 capsid stop writer
@@ -237,5 +179,6 @@ capsid volume rm drafts --yes
 
 ## Next
 
+- [Start replicas from a checkpoint](/docs/guides/start-replicas-from-a-checkpoint): new replicas of a service that skip a slow start.
 - [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep): checkpoints that Capsid takes and restores for you.
 - [Checkpoints](/docs/architecture/checkpoints): how capture, fork, and restore work.

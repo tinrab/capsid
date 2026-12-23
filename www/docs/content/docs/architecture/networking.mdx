@@ -110,7 +110,8 @@ If the daemon runs as root, the publisher is a service of its own, and the port 
 
 ## Policies and private networks
 
-With an allowlist, the guest can reach only a proxy in its own namespace, which decides about each connection.
+With an allowlist, the guest can reach only the DNS server, the private services it's allowed to call, and a proxy in its own namespace.
+The proxy decides about each connection to the internet.
 [The egress gateway](/docs/architecture/egress-gateway) describes it.
 
 Private services have addresses in `198.19.0.0/16`.

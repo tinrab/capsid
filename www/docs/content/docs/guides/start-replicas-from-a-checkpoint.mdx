@@ -1,0 +1,87 @@
+---
+title: Start replicas from a checkpoint
+description: Give a service a checkpoint as its seed, so that new replicas continue a program that is already running and skip a slow start.
+---
+
+Some programs take minutes to load a model or fill a cache before they can answer.
+In this guide, you start such a service once, save a replica that is ready, and let every new replica continue from there.
+
+## Before you start
+
+- You need a host with 10 GiB of free disk space in `/var/lib`.
+- The replicas have to run in Firecracker, which is the default.
+
+## Deploy the first service
+
+This one takes 20 seconds before it answers, as a stand-in for a program that loads a lot:
+
+```toml title="pages.toml"
+name = "pages"
+kind = "service"
+image = "docker.io/library/python:3.13-slim"
+argv = ["sh", "-c", "sleep 20; exec python3 -m http.server 8000"]
+
+[resources]
+vcpus = 1
+memory_mib = 256
+
+[readiness]
+kind = "http"
+port = 8000
+path = "/"
+```
+
+```sh
+capsid deploy pages.toml
+capsid ps
+```
+
+## Save a replica
+
+Take the name of the replica from `capsid ps`, where it starts with `wl-`, and use it as `INSTANCE`.
+A replica can be checkpointed only with `--keep-running`:
+
+```sh
+capsid checkpoint create INSTANCE --name warm --keep-running
+```
+
+## Deploy the copies
+
+The checkpoint is the **seed** of a second service.
+Copy the file to `pages-copies.toml`, and replace its first two lines with these:
+
+```toml
+name = "pages-copies"
+kind = "service"
+seed = "warm"
+replicas = 2
+```
+
+```sh
+capsid deploy pages-copies.toml
+```
+
+Both replicas continue from the checkpoint, so they're ready without the 20 seconds.
+So does every replica that you add later: change `replicas` to 3, and deploy the file again.
+
+A restart boots as usual, and takes the 20 seconds again.
+
+The service has to run what the checkpoint ran.
+If the image, the command, or another field differs, the deploy fails and names the field.
+The [manifest reference](/docs/reference/manifest#seeds) has all the rules.
+
+## Clean up
+
+Remove the checkpoint before the service that it came from, because a replica with checkpoints can't be removed:
+
+```sh
+capsid workload rm pages-copies
+capsid checkpoint rm warm
+capsid workload rm pages
+```
+
+## Next
+
+- [Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork): copies of a single sandbox.
+- [Scale a service with its load](/docs/guides/scale-a-service): replicas that come and go with the load.
+- [Keep sandboxes warm with a pool](/docs/guides/keep-sandboxes-warm): running sandboxes that wait for whoever needs one.

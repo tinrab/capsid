@@ -109,7 +109,7 @@ So a test that kills VMs, with `capsid fault kill` for example, doesn't find eve
 
 Capsid sends a file in pieces of up to 1 MiB.
 For volumes, backups, and checkpoints, it sends only the length of an empty stretch in place of its zeros.
-Images are sent whole.
+Images are sent with their zeros.
 
 If the connection drops, the copy continues after the last piece that arrived.
 When every piece is there, the receiver checks the hash, and only then gives the file its real name.

@@ -5,7 +5,7 @@ description: Encrypt card numbers or tokens with a Capsid KMS key, so that the s
 
 In this guide, one sandbox encrypts customers' payment tokens and can't decrypt them.
 A second one, for billing, can.
-The key stays on the leader, and neither sandbox ever has it.
+Only the leader opens the key, and neither sandbox ever has it.
 
 ## Before you start
 

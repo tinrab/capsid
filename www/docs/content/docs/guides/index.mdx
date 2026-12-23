@@ -21,7 +21,7 @@ You need a host with a running daemon, so start with [Installation](/docs/instal
 - [Use GPUs](/docs/guides/use-gpus): pick a kind and a runtime, and allow GPUs in a project.
 - [Share a model between sandboxes](/docs/guides/share-a-model): one copy of a model's files for any number of sandboxes.
 - [Connect to a sandbox over SSH](/docs/guides/connect-to-a-sandbox-over-ssh): `ssh`, `scp`, and `sftp` without a server in the sandbox.
-- [Run an image on this machine](/docs/guides/run-image-locally): one image in a VM on your machine, without a daemon.
+- [Run an image on this machine](/docs/guides/run-image-locally): one image in a VM of its own, without root or a daemon that you manage.
 - [Find out why something won't start](/docs/guides/find-out-why-it-wont-start): where to look, and what the messages mean.
 
 ## Agents and development
@@ -30,6 +30,7 @@ You need a host with a running daemon, so start with [Installation](/docs/instal
 - [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp): sandboxes, files, and checkpoints as MCP tools.
 - [Crawl websites with a swarm of browsers](/docs/guides/crawl-with-a-browser-swarm): an agent that starts a browser for each page.
 - [Set up a development environment](/docs/guides/set-up-a-development-environment): run a repository's commands on the cluster, from `capsid.toml`.
+- [Work in a development box](/docs/guides/work-in-a-development-box): a sandbox that stays between commands, with a database.
 - [Share a development environment with a team](/docs/guides/share-a-development-environment): shared services, warm boxes, copies, and a browser.
 - [Test on a GPU you don't have](/docs/guides/test-on-a-gpu-you-dont-have): CUDA tests on a GPU of the cluster.
 - [Render many files on a cluster](/docs/guides/render-many-files-on-a-cluster): one job for each Blender scene.
@@ -38,6 +39,7 @@ You need a host with a running daemon, so start with [Installation](/docs/instal
 
 - [Deploy a web service](/docs/guides/deploy-a-web-service): checks, updates, and rollback.
 - [Scale a service with its load](/docs/guides/scale-a-service): add and remove replicas with the load.
+- [Start replicas from a checkpoint](/docs/guides/start-replicas-from-a-checkpoint): new replicas that skip a slow start.
 - [Scale workers on a queue](/docs/guides/scale-workers-on-a-queue): replicas that follow the length of a queue.
 - [Run a database](/docs/guides/run-a-database): PostgreSQL with a volume and backups.
 - [Schedule cron jobs](/docs/guides/schedule-cron-jobs): run something every night.

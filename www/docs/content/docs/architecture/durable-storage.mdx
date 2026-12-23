@@ -3,12 +3,12 @@ title: Durable storage
 description: How the storage of durables is kept on up to three workers, how a commit is acknowledged, and how it survives the loss of a worker.
 ---
 
-Each durable keeps its data in a SQLite database of its own, and every commit of it reaches the disks of most of up to three workers before the durable answers.
+An object of a script class keeps its data in a SQLite database of its own, and so does a durable sandbox with `storage_mib`.
+Every commit reaches the disks of most of up to three workers before the durable answers.
 When a worker is lost, the storage it served moves to another worker without an operator, with every commit that was acknowledged.
 Generations, numbers that only grow, keep the old side from writing after that.
 
-Objects of [script classes](/docs/reference/durable-object) and durable sandboxes with [storage](/docs/reference/durable-class#storage) both work this way.
-They [differ in who writes](#durable-sandboxes-with-storage).
+[Objects](/docs/reference/durable-object) and durable sandboxes with [storage](/docs/reference/durable-class#storage) [differ in who writes](#durable-sandboxes-with-storage).
 
 ## Where the data is
 

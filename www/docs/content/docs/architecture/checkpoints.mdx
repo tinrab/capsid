@@ -159,7 +159,7 @@ Connections that were open through that network break in the restored instance o
 An instance that reads datasets can too, and its fork reads the same versions.
 
 A replica of a service can be checkpointed only with `--keep-running`.
-You can fork that checkpoint or [seed a workload](/docs/guides/checkpoint-and-fork#seed-a-workload) from it, but you can't restore it into the replica.
+You can fork that checkpoint or [start other replicas](/docs/guides/start-replicas-from-a-checkpoint) from it, but you can't restore it into the replica.
 The checkpoint that a replica sleeps in is the exception.
 
 Durable sandboxes and sleeping sandboxes take their checkpoint **in place**: the volumes stay where they are, and nothing is cloned.

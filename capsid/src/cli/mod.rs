@@ -271,7 +271,7 @@ pub(crate) enum DaemonCommands {
 
     #[command(
         subcommand,
-        about = "Keys that encrypt and sign on the leader without leaving it"
+        about = "Keys that encrypt and sign on the leader and are never shown"
     )]
     Kms(kms::Command),
 

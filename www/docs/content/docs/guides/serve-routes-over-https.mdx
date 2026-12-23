@@ -47,7 +47,7 @@ capsid certificate acme inspect
 ```
 
 The leader registers the account when it orders the first certificate.
-If the output has `idle`, the leader orders nothing, and `idle` says why: the keyring is sealed, or no allowed edge has `--edge-acme`.
+If the output has `idle`, the leader orders nothing, and `idle` says [why](/docs/reference/edge#certificates).
 
 ## Deploy a service with a route
 
@@ -104,7 +104,8 @@ capsid certificate ls
 capsid certificate inspect www.example.com
 ```
 
-For a certificate that is `failed`, both show the CA's error, such as a name whose DNS points elsewhere, and when the leader tries again.
+For a certificate that is `failed`, both show the CA's error, such as a name whose DNS points elsewhere.
+`inspect` also shows when the leader tries again.
 The waits grow [from a minute to a day](/docs/reference/edge#orders-and-renewals).
 If the leader orders nothing at all, `capsid certificate acme inspect` shows [why](/docs/reference/edge#certificates) after `idle`.
 

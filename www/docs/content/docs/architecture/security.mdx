@@ -242,7 +242,7 @@ The password of a [shared address](/docs/reference/edge-address) is on the edges
 On a host with `--edge-shared`, whoever manages the cluster decides which addresses the host takes and which routers it talks to.
 A router can't change the host's routes in return, since Capsid imports none.
 
-## Keys that never leave the leader
+## Keys that only the leader opens
 
 A [KMS key](/docs/reference/kms) is opened only on the leader, for one operation at a time.
 Sandboxes, scripts, and API callers send data and get back ciphertexts, plaintexts, or signatures.

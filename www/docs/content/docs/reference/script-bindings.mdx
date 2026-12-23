@@ -215,7 +215,7 @@ export default {
 | Method                              | Returns                                                                                                         |
 | ----------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `issue({ names, csr, lifetimeMs })` | `certificate`, `key`, which is `null` for a CSR, `bundle`, and `expiresAt` in milliseconds since the Unix epoch |
-| `bundle()`                          | The roots in PEM                                                                                                |
+| `bundle()`                          | The roots in PEM, or `authorized_keys` lines for an SSH authority                                               |
 
 ## Functions
 

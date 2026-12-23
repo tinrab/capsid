@@ -157,7 +157,7 @@ capsid role put counter-writer --owner platform --action object.read --action ob
 capsid --project platform/acme token create acme --role counter-writer --on kind/counter
 ```
 
-A kind's own script writes the status and finalizers of its objects without a grant.
+A kind's reconciler, its script or its workload, writes the status and finalizers of its objects without a grant.
 
 ## Granting
 
