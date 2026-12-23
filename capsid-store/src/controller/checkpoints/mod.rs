@@ -436,7 +436,7 @@ fn find_mutable(
     let record: Checkpoint = named::find_named(connection, scope, target)?;
     if record.purpose == Purpose::Save {
         return Err(StoreError::conflict(
-            "the checkpoint is a save, which Capsid replaces and removes by itself",
+            "the checkpoint is a save, which only Capsid replaces and removes",
         ));
     }
     Ok(record)
@@ -481,7 +481,7 @@ pub(crate) fn admit_fork(
 fn check_kept(record: &Checkpoint) -> Result<()> {
     if record.purpose != Purpose::Kept {
         return Err(StoreError::conflict(
-            "Capsid took this checkpoint for its sandbox, which alone goes on from it",
+            "Capsid took this checkpoint for its sandbox, and only that sandbox resumes from it",
         ));
     }
     Ok(())
@@ -872,7 +872,7 @@ pub(crate) fn resumable(
 pub(crate) fn drop_save(connection: &Connection, id: CheckpointId) -> Result<()> {
     let record = find(connection, id)?;
     if matches!(record.state, State::Restoring { .. }) {
-        return Err(StoreError::busy("the sandbox still goes on from the save"));
+        return Err(StoreError::busy("the sandbox is still resuming from the save"));
     }
     drop_record(connection, record)
 }

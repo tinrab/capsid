@@ -282,7 +282,7 @@ capsid moves [OPTIONS]
 
 ## capsid checkpoint
 
-Checkpoints of Firecracker sandboxes: their memory and disks, to restore later or to copy.
+Checkpoints of Firecracker sandboxes: their memory and disks, to resume from later or to copy.
 
 ### capsid checkpoint create
 
@@ -292,13 +292,13 @@ Capture a running sandbox, which then stops unless `--keep-running`.
 capsid checkpoint create [OPTIONS] <INSTANCE>
 ```
 
-| Option                    | Meaning                                                              |
-| ------------------------- | -------------------------------------------------------------------- |
-| `--name NAME`             | A name to call the checkpoint by                                     |
-| `--keep-running`          | Pause the sandbox for the capture instead of stopping it             |
-| `-d`, `--detach`          | Return without waiting for the result                                |
-| `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
-| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+| Option                    | Meaning                                                                   |
+| ------------------------- | ------------------------------------------------------------------------- |
+| `--name NAME`             | A name to call the checkpoint by                                          |
+| `--keep-running`          | The sandbox pauses for the capture and keeps running, instead of stopping |
+| `-d`, `--detach`          | Return without waiting for the result                                     |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                             |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once      |
 
 **Rules**
 

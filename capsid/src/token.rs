@@ -12,9 +12,7 @@ use capsid_error::{Error, Result};
 use capsid_host::atomic_json;
 use capsid_model::{
     Name,
-    access::{
-        CreateTokenRequest, Created, DEFAULT_TOKEN_TTL_MS, MEMBER, ObjectTarget, Token, Whoami,
-    },
+    access::{CreateTokenRequest, Created, MEMBER, ObjectTarget, Token, Whoami},
     api::route,
 };
 use clap::Subcommand;
@@ -41,9 +39,10 @@ pub(crate) enum Command {
         #[arg(
             long,
             value_parser = parse::duration,
+            default_value = "90d",
             help = "Lifetime with a unit, such as 30d, 12h, or 90m"
         )]
-        ttl: Option<Duration>,
+        ttl: Duration,
 
         #[arg(
             long,
@@ -143,7 +142,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 name,
                 role,
                 on,
-                ttl_ms: ttl.map_or(DEFAULT_TOKEN_TTL_MS, millis),
+                ttl_ms: millis(ttl),
             };
             let created: Created = client.post(route::TOKENS, &request).await?;
             let project = created.token.project_name.clone();

@@ -481,7 +481,7 @@ capsid token create [OPTIONS] <NAME>
 | --------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `--role ROLE`               | `member` | The role the token holds                                                                                                     |
 | `--on ON`                   |          | What the role is on; the selected project by default                                                                         |
-| `--ttl TTL`                 | none     | Lifetime with a unit, such as 30d, 12h, or 90m                                                                               |
+| `--ttl TTL`                 | `90d`    | Lifetime with a unit, such as 30d, 12h, or 90m                                                                               |
 | `--credentials CREDENTIALS` | none     | Write a credentials file for `capsid context add --credentials` or CAPSID_CREDENTIALS instead of printing the token          |
 | `--server SERVERS`          |          | A controller's network API as NODE=HOST:PORT; by default the credentials name the controller that answers                    |
 | `--url URL`                 | none     | The URL of the cluster's route to the API, such as https://capsid.example, which the credentials name instead of controllers |

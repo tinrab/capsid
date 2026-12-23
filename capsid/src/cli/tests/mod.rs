@@ -1,9 +1,10 @@
 mod docs;
 mod reference;
 
-use std::iter;
+use std::{iter, time::Duration};
 
 use capsid_core::testing::Result;
+use capsid_model::access::DEFAULT_TOKEN_TTL_MS;
 use clap::CommandFactory;
 
 use super::*;
@@ -48,6 +49,18 @@ fn test_no_argument_reuses_a_global_id() {
         walk(sub, &globals, sub.get_name(), &mut clashes);
     }
     assert!(clashes.is_empty(), "{clashes:?}");
+}
+
+#[test]
+fn test_a_token_lasts_as_long_as_the_model_says_by_default() -> Result {
+    let cli = Cli::try_parse_from(["capsid", "token", "create", "ci"])?;
+    let Commands::Connected(DaemonCommands::Token(token::Command::Create { ttl, .. })) =
+        cli.command
+    else {
+        return Err("`token create` parsed as another command".into());
+    };
+    assert_eq!(ttl, Duration::from_millis(DEFAULT_TOKEN_TTL_MS));
+    Ok(())
 }
 
 // Clap checks argument types only when it builds the values.

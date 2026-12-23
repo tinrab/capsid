@@ -140,7 +140,7 @@ pub(crate) enum Command {
         #[arg(
             short = 'f',
             long,
-            help = "Wait for the call to start, and print its output until it ends"
+            help = "Wait for the call to start, and follow it until it ends"
         )]
         follow: bool,
     },

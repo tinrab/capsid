@@ -1040,7 +1040,7 @@ impl Validate for StreamRequest {
         range::check("wait_ms", self.wait_ms, 0..=MAX_WAIT_MS)?;
         if self.offset > 0 && self.attempt.is_none() {
             return Err(Error::invalid(
-                "name the attempt that the stream goes on from",
+                "name the attempt whose stream the offset is in",
             ));
         }
         Ok(())
