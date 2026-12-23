@@ -1,0 +1,50 @@
+---
+title: MCP tools
+description: The tools that capsid mcp and the API's MCP endpoint give to an agent, with their limits, retries, and failures.
+---
+
+`capsid mcp` serves these tools over standard input and output, and the API serves the same ones at `/v1/mcp`.
+[Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp) sets up both.
+
+## Tools
+
+| Tool                                                                                                 | Does                                                                                            |
+| ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `sandbox_run`                                                                                        | Starts a sandbox from an image and waits until it runs                                          |
+| `sandbox_list`, `sandbox_inspect`                                                                    | Lists sandboxes, or describes one in full                                                       |
+| `sandbox_exec`                                                                                       | Runs a command and returns its exit, stdout, and stderr                                         |
+| `sandbox_stop`, `sandbox_remove`                                                                     | Stops a sandbox, or removes it after stopping it                                                |
+| `sandbox_fork`                                                                                       | Starts copies of a running sandbox, with its processes, memory, and files, and keeps it running |
+| `fs_stat`, `fs_list`, `fs_read`, `fs_write`, `fs_chmod`, `fs_mkdir`, `fs_remove`, `fs_rename`        | Work with one file or directory at a time, as [`capsid fs`](/docs/reference/files) does         |
+| `checkpoint_create`, `checkpoint_list`, `checkpoint_restore`, `checkpoint_fork`, `checkpoint_remove` | Capture a sandbox, take it back to a capture, or start new sandboxes from one                   |
+
+**Rules**
+
+- `sandbox_run` starts a sandbox with 1 vCPU, 512 MiB of memory, and 2 GiB of disk, unless the model asks for other sizes.
+- These sandboxes have no network access, and no tool gives it to them.
+  Put what the agent needs, such as a compiler or packages, [into an image](/docs/guides/build-an-image-from-a-dockerfile) in its project.
+- `sandbox_exec` waits up to 60 seconds, or up to 600 with `timeout_ms`.
+  Capsid then sends SIGTERM to a command that still runs, and the result says `timed_out`.
+- `sandbox_exec` returns the last 64 KiB of stdout and of stderr, with the number of bytes cut before them.
+- `fs_read` returns up to 1 MiB, as text if the bytes are UTF-8 and as base64 otherwise, and says whether the file ends there.
+- `fs_write` takes text, or base64 with `"encoding": "base64"`.
+- `sandbox_run`, `sandbox_fork`, `checkpoint_create`, `checkpoint_restore`, and `checkpoint_fork` take an optional `request_id`, and return the one they used.
+  A second call with the same ID returns the first one's result, so a client can retry after a lost connection.
+  The `fs_` tools are [safe to repeat](/docs/reference/files#retries) without one.
+
+## Failures
+
+A failed call is a tool error with the body that `capsid --json` prints:
+
+```json
+{ "failure": "not_found", "reason": "/work/plan.txt doesn't exist" }
+```
+
+From `failure`, the model can tell a missing file from a stopped sandbox or a full disk.
+[Failures and exit codes](/docs/reference/failures) lists the categories.
+
+## Access
+
+The tools act with the roles of the client's token, or of the person who signed in.
+`capsid mcp` works in the project that `--project` or its context selects.
+Over HTTP, `/v1/mcp/PROJECT` names the project, and `/v1/mcp` means the caller's own.

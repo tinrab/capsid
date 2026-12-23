@@ -123,8 +123,6 @@ An edge serves the address while all of these hold:
 
 None of them needs a controller, so edges keep the address while no controller answers, and take it again after a restart.
 
-[When an edge doesn't have the address](/docs/guides/share-an-address-between-edges#when-an-edge-doesnt-have-the-address) says what to do for each reason.
-
 With `--json`, `inspect` adds these fields for each edge:
 
 | Field            | Meaning                                                                  |
@@ -134,6 +132,25 @@ With `--json`, `inspect` adds these fields for each edge:
 | `passes_to`      | The edge that gets the packets of connections that this one doesn't know |
 | `passed_packets` | How many packets it has passed on                                        |
 | `sessions`       | Each BGP peer, with the state of the session as BIRD names it            |
+
+### Reasons
+
+An edge that doesn't have the address says why:
+
+| Reason                                                     | What to do                                                                                                                                                                   |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `the worker is offline`                                    | Start its daemon, or see why the leader can't reach it                                                                                                                       |
+| `the worker runs without --edge-shared`                    | Install it again with the flag                                                                                                                                               |
+| `the edge has yet to get the address`                      | Wait a few seconds                                                                                                                                                           |
+| `the edge has yet to get its certificates from the leader` | Wait, or see [why a certificate fails](/docs/guides/serve-routes-over-https#when-it-fails)                                                                                   |
+| `the edge takes no connections at the address`             | The daemon hangs, or a firewall on the host drops connections from the host to itself                                                                                        |
+| `the keyring is sealed, so the edge has no password …`     | Open the [keyring](/docs/concepts/secrets-and-identity#the-keyring)                                                                                                          |
+| `… has the same address and selects this edge too`         | Two records name this edge for one address. Change the labels of one                                                                                                         |
+| `another record has other settings for the BGP peer …`     | Two records name one router. Give both the same BGP settings and password                                                                                                    |
+| `no network of this host has …`                            | Give an interface of the host an address in the shared address's network                                                                                                     |
+| `the host has no default gateway`                          | Add a default route, or name the router's address in `peers`                                                                                                                 |
+| `the host has no route to the BGP peer …`                  | Add a route, or set `multihop` for a router that is on none of the host's links                                                                                              |
+| `no BGP session is up`                                     | The router refuses the session or can't be reached: check both AS numbers, the password, and `multihop`. Some routers also refuse an edge for a minute after a session broke |
 
 ## How fast it moves
 

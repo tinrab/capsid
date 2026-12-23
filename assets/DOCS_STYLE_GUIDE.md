@@ -115,7 +115,7 @@ The site has four tabs.
 A page has one job, and the tab decides which.
 If a page needs a part that belongs to another kind, move that part and link to it.
 
-The lengths are what a reader gets through, not a target.
+The lengths are what a reader gets through, not a target, and code blocks don't count.
 A page that is much longer usually has two jobs.
 
 ### Concepts: what is it?

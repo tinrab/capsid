@@ -22,6 +22,7 @@
     "---Commands---",
     "cli",
     "files",
+    "mcp",
     "failures",
     "---Projects---",
     "profiles",

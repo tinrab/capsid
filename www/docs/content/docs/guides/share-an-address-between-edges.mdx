@@ -176,22 +176,12 @@ After the restart, `capsid cluster resume NODE` gives the edge its address back.
 
 ## When an edge doesn't have the address
 
-`capsid cluster address inspect` gives the reason for each edge:
+```sh
+capsid cluster address inspect web
+```
 
-| Reason                                                     | What to do                                                                                                                                                                   |
-| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `the worker is offline`                                    | Start its daemon, or see why the leader can't reach it                                                                                                                       |
-| `the worker runs without --edge-shared`                    | Install it again with the flag                                                                                                                                               |
-| `the edge has yet to get the address`                      | Wait a few seconds                                                                                                                                                           |
-| `the edge has yet to get its certificates from the leader` | Wait, or see [why a certificate fails](/docs/guides/serve-routes-over-https#when-it-fails)                                                                                   |
-| `the edge takes no connections at the address`             | The daemon hangs, or a firewall on the host drops connections from the host to itself                                                                                        |
-| `the keyring is sealed, so the edge has no password …`     | Open the [keyring](/docs/concepts/secrets-and-identity#the-keyring)                                                                                                          |
-| `… has the same address and selects this edge too`         | Two records name this edge for one address. Change the labels of one                                                                                                         |
-| `another record has other settings for the BGP peer …`     | Two records name one router. Give both the same BGP settings and password                                                                                                    |
-| `no network of this host has …`                            | Give an interface of the host an address in the shared address's network                                                                                                     |
-| `the host has no default gateway`                          | Add a default route, or name the router's address in `peers`                                                                                                                 |
-| `the host has no route to the BGP peer …`                  | Add a route, or set `multihop` for a router that is on none of the host's links                                                                                              |
-| `no BGP session is up`                                     | The router refuses the session or can't be reached: check both AS numbers, the password, and `multihop`. Some routers also refuse an edge for a minute after a session broke |
+The output gives the reason for each edge, such as `no BGP session is up`.
+[Reasons](/docs/reference/edge-address#reasons) lists them all, with what to do.
 
 For an alert, `/v1/metrics` has [`capsid_edge_address_announced`](/docs/reference/metrics#shared-addresses), which is 1 for each edge that has an address.
 
