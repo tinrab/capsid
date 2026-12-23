@@ -13,6 +13,9 @@ from acceptance_arguments import ASSETS
 from acceptance_http import free_endpoint
 from acceptance_process import process, remember, stop, wait_until
 from acceptance_suite import Blocked
+from guest_images import rust_constant
+
+API_VERSION = rust_constant("capsid-model/src/api/mod.rs", "VERSION")
 
 # The exit codes of a failure of Capsid itself, one for each category, and the
 # category each stands for.
@@ -301,7 +304,9 @@ class CliSession:
         connection = UnixHTTP(self.socket_path)
         try:
             connection.request("GET", "/v1/health")
-            return connection.getresponse().status == 200
+            response = connection.getresponse()
+            health = json.loads(response.read())
+            return response.status == 200 and health["api_version"] == API_VERSION
         finally:
             connection.close()
 
