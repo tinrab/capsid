@@ -64,9 +64,7 @@ impl Worker {
         match answer {
             GuestResult::Accepted => Ok(None),
             GuestResult::CredentialsPending { message } => Ok(Some(message)),
-            _ => Err(Error::internal(
-                "guest gave an unexpected answer to a claim",
-            )),
+            _ => Err(Error::unexpected_reply("the guest agent")),
         }
     }
 }

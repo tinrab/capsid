@@ -41,9 +41,7 @@ pub(crate) fn stage_bundles(
             state: GuestState::Ready,
         } => {}
         _ => {
-            return Err(Error::internal(
-                "unexpected guest file staging acknowledgement",
-            ));
+            return Err(Error::unexpected_reply("the guest agent"));
         }
     }
 
@@ -78,9 +76,7 @@ pub(crate) fn configure_volumes(
         GuestResult::State {
             state: GuestState::Ready,
         } => Ok(()),
-        _ => Err(Error::internal(
-            "unexpected guest volume mount acknowledgement",
-        )),
+        _ => Err(Error::unexpected_reply("the guest agent")),
     }
 }
 

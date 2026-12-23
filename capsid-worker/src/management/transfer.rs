@@ -126,7 +126,7 @@ fn transfer<T: AsyncRead + AsyncWrite + Unpin>(
         }
         (_, _, reply) => {
             completed(reply, may_have_written)?;
-            Err(Error::internal("invalid management copy response"))
+            Err(Error::unexpected_reply("the guest agent"))
         }
     }
 }
@@ -225,7 +225,7 @@ fn completed(reply: Response, may_have_written: &mut bool) -> Result<Receipt> {
             *may_have_written = true;
             Err(Error::internal(message))
         }
-        Response::Ready => Err(Error::internal("unexpected management copy ready response")),
+        Response::Ready => Err(Error::unexpected_reply("the guest agent")),
     }
 }
 

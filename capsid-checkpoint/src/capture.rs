@@ -444,7 +444,7 @@ fn ask(config: &SupervisorConfig, channel: &Channel, action: Action) -> Result<S
         {
             Ok(status)
         }
-        _ => Err(Error::invalid("unexpected checkpoint barrier response")),
+        _ => Err(Error::unexpected_reply("the guest agent")),
     }
 }
 
