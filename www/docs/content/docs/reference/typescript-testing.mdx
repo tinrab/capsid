@@ -1,0 +1,167 @@
+---
+title: 'TypeScript SDK: tests'
+description: The @capsidjs/testing package, which has a fake daemon and ledgers in memory, so that tests of code for Capsid run without sandboxes.
+---
+
+The `@capsidjs/testing` package has two fakes for the tests of code that uses the [`@capsidjs/sdk`](/docs/reference/typescript-sdk) package.
+`FakeDaemon` answers the API that `Client` uses, and `FakeLedgers` answers the ledger routes of the guest API.
+Both keep everything in memory, and start no sandboxes.
+
+```ts
+import { Client } from '@capsidjs/sdk';
+import { FakeDaemon } from '@capsidjs/testing';
+
+const daemon = await FakeDaemon.start({
+  functions: { add: (args) => Number(args[0]) + Number(args[1]) },
+});
+const client = await Client.connect({ socket: daemon.socket });
+console.log(await client.function('add').call([2, 3]));
+
+const sandbox = await client.createSandbox('docker.io/library/alpine:3.22', { name: 'box' });
+console.log((await sandbox.exec(['echo', 'hi'])).stdout.toString());
+client.close();
+await daemon.close();
+```
+
+## Every name
+
+| Names                                                                      | Section                     |
+| -------------------------------------------------------------------------- | --------------------------- |
+| `FakeDaemon`, `FakeOptions`, `Command`, `Ran`, `defaultCommand`, `Handler` | [FakeDaemon](#fakedaemon)   |
+| `FakeLedgers`, `FakeLedgersOptions`                                        | [FakeLedgers](#fakeledgers) |
+
+## FakeDaemon
+
+`FakeDaemon.start(options)` listens on a Unix socket, and returns the daemon.
+
+| Option of `FakeOptions` | Default                          | Meaning                                                           |
+| ----------------------- | -------------------------------- | ----------------------------------------------------------------- |
+| `socket`                | one in a new temporary directory | The path of the socket                                            |
+| `exec`                  | `defaultCommand`                 | A `Command`, the function that runs the commands of all sandboxes |
+| `functions`             | none                             | A `Handler` for the name of each function                         |
+| `project`               | `'default'`                      | The project's name in the answers                                 |
+
+| Name        | Meaning                                                                           |
+| ----------- | --------------------------------------------------------------------------------- |
+| `socket`    | The path of the socket, for `Client.connect({ socket })`                          |
+| `sandboxes` | A `Map` of the sandboxes by name, with their `state`, `spec`, `files`, and `logs` |
+| `close()`   | Stops the daemon, and removes the directory that it created                       |
+
+A `Command` is a function `(argv, stdin, files)`.
+It gets the command's arguments, its whole standard input, and a `Map` of the sandbox's files by path.
+It returns a `Ran`, or a promise of one:
+
+| Field of `Ran`     | Default | Meaning                      |
+| ------------------ | ------- | ---------------------------- |
+| `stdout`, `stderr` | nothing | The output, as bytes or text |
+| `code`             | 0       | The exit status              |
+
+`defaultCommand` knows `echo`, `cat` without a file, `exit`, and `sh -c` with one of these.
+For any other program, it returns the code 127.
+
+A `Handler` is a function `(args, kwargs, method)`, which gets the arguments of a call.
+What it returns, or its promise resolves to, is the call's result.
+If it throws, the call fails with a `CallError` of the `kind` `raised`.
+
+```ts
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { Client } from '@capsidjs/sdk';
+import { FakeDaemon, defaultCommand } from '@capsidjs/testing';
+
+test('the report is written', async () => {
+  const daemon = await FakeDaemon.start({
+    exec: (argv, stdin, files) => {
+      if (argv[0] !== 'report') return defaultCommand(argv, stdin, files);
+      files.set('/out.txt', Buffer.from('all is well'));
+      return { stdout: 'written\n' };
+    },
+  });
+  const client = await Client.connect({ socket: daemon.socket });
+  const sandbox = await client.createSandbox('registry.example/report:1');
+  await sandbox.exec(['report']);
+  assert.equal((await sandbox.fs.read('/out.txt')).toString(), 'all is well');
+  client.close();
+  await daemon.close();
+});
+```
+
+**What differs from Capsid**
+
+- `env`, `workdir`, and `user` of a command have no effect.
+  A command's output arrives once it has ended.
+- A sandbox keeps only files.
+  `mkdir` and `chmod` do nothing, and a directory exists while it has a file.
+- A checkpoint copies the files, and forks start with that copy.
+- Objects have no schema and no reconciler, and `remove` removes them at once.
+  A wrong `ifRevision` throws `PreconditionFailed`, where Capsid throws `Conflict`.
+- A result stays after it was read.
+- Tokens and grants are stored, but every request is allowed.
+- `client.events()` doesn't filter by `name`, and `client.usage()` returns an empty array.
+- Any other route throws `NotFound`.
+
+The package also has the command `capsid-fake-daemon`, which serves a fake daemon for programs in any language.
+It prints the path of its socket, and runs until it gets SIGINT or SIGTERM:
+
+```sh
+npx capsid-fake-daemon /tmp/capsid-fake.sock
+```
+
+Without a path, it makes a socket in a new directory.
+
+## FakeLedgers
+
+`new FakeLedgers(names, options)` keeps [ledgers](/docs/reference/typescript-in-a-sandbox#ledgers) with these names, with the rules of the guest API.
+Several sandboxes can share them, each through a `Guest` of its own:
+
+```ts
+import { FakeLedgers } from '@capsidjs/testing';
+
+const ledgers = new FakeLedgers(['orders'], { seed: 7 });
+const first = ledgers.guest('a').ledger('orders');
+const second = ledgers.guest('b').ledger('orders');
+await first.append(['one']);
+console.log((await second.read()).entries[0].data.toString());
+```
+
+| Option of `FakeLedgersOptions` | Default | Meaning                                                            |
+| ------------------------------ | ------- | ------------------------------------------------------------------ |
+| `seed`                         | none    | A number that decides when faults happen. Without one, none happen |
+| `chance`                       | 0.05    | How often each kind of fault happens to a write, from 0 to 1       |
+
+With a seed, it answers some writes with 503 or 504, before or after they took effect, takes the claim away, and trims to a snapshot.
+The same seed gives the same faults.
+
+| Method                                | Meaning                                                                                                                     |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `guest(sandbox)`                      | Returns the `Guest` of a sandbox with this name. It has only `identity`, `lifecycle`, `handedOver`, `ledger`, and `replica` |
+| `stop(sandbox, { reason, deadline })` | Sends the sandbox a `stopping` event, with the reason `retire` and a deadline of 60 seconds by default                      |
+| `handedOver(sandbox)`                 | Returns whether the sandbox has answered it                                                                                 |
+| `event(sandbox, kind, fields)`        | Sends the sandbox another lifecycle event, such as `woke`                                                                   |
+| `takeClaim(name)`                     | Takes the claim of a ledger away, so that its holder's next write is refused                                                |
+| `bounds(name)`                        | Returns `first`, the first index that the ledger keeps, and `next`, the next one that it gives                              |
+
+## Your own fake
+
+`@capsidjs/sdk/protocol` has what a fake of Capsid needs to answer the client:
+
+| Name                                        | Meaning                                                                                                         |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `Transport`                                 | The class that sends the client's requests. Override `send(method, route, request)` to answer them in your test |
+| `Request`, `Reply`                          | The types that `send` gets and returns                                                                          |
+| `encodeFrame(body)`, `encodeFrames(bodies)` | Put a length before each of the bodies, as ledger entries and command sessions are sent                         |
+| `decodeFrames(data)`                        | Returns the bodies of whole frames                                                                              |
+| `readFrames(head, chunks, limit)`           | Yields the bodies of the frames in a stream, each up to `limit` bytes                                           |
+
+It also exports these constants:
+
+| Constants                                                                                                    | What they hold                                                                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `API_VERSION`, `GUEST_PROTOCOL_VERSION`, `EXEC_PROTOCOL`                                                     | The versions of the API and of the guest agent's protocol, and the name that a command session upgrades to                                                                     |
+| `VERSION_HEADER`, `PROJECT_HEADER`, `REQUEST_HEADER`, `NEXT_HEADER`, `FOLLOWER_HEADER`, `LEADER_NODE_HEADER` | The headers of the API                                                                                                                                                         |
+| `SNAPSHOT_INDEX_HEADER`, `SNAPSHOT_DIGEST_HEADER`, `BUCKET_METADATA_PREFIX`                                  | The headers of ledger snapshots, and the start of the headers with an object's metadata                                                                                        |
+| `LEDGER_ENTRIES_TYPE`, `SNAPSHOT_OBJECTS_TYPE`                                                               | The content types of ledger entries and of a snapshot of bucket objects                                                                                                        |
+| `MAX_FILE_PIECE_BYTES`, `MAX_PAYLOAD_BYTES`, `MAX_PAYLOAD_PARTS`, `MAX_FRAME_BYTES`, `SESSION_CHUNK_BYTES`   | The most bytes of one file request, of one part of a call's arguments, how many parts, the most bytes of a session's frame, and how many bytes of input the client puts in one |
+| `MAX_WORK_WAIT_MS`, `MAX_LEDGER_WAIT_MS`                                                                     | The longest waits for a kind's objects and for ledger entries                                                                                                                  |
+| `GUEST_SOCKET`                                                                                               | The path of the guest API's socket in a sandbox                                                                                                                                |

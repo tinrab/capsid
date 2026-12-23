@@ -342,7 +342,7 @@ The [function reference](/docs/reference/function#steps) has the limits, and [Ru
 
 `@app.durable(...)` declares a class whose objects are [durables](/docs/reference/durable-class).
 Each key has an object of its own, in a sandbox of its own.
-The object has a SQLite database that outlives the sandbox and is kept on three workers.
+The object has a SQLite database that outlives the sandbox and is kept on up to three workers.
 
 ```python
 @app.durable(storage_mib=64)

@@ -84,6 +84,25 @@ export AWS_ENDPOINT_URL=http://127.0.0.1:7377 AWS_ACCESS_KEY_ID=any AWS_SECRET_A
 aws s3 cp report.pdf s3://reports/2026/report.pdf
 ```
 
+`boto3` needs the bucket in the path:
+
+```python
+import boto3
+from botocore.config import Config
+
+s3 = boto3.client(
+    "s3",
+    endpoint_url="http://127.0.0.1:7377",
+    region_name="us-east-1",
+    aws_access_key_id="any",
+    aws_secret_access_key="any",
+    config=Config(s3={"addressing_style": "path"}),
+)
+s3.upload_file("report.pdf", "reports", "2026/report.pdf")
+```
+
+S3 clients need the guest API's TCP address, which a sandbox on the `host` runtime doesn't have.
+
 | Operations                                                                               | Rules                                                         |
 | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | `ListBuckets`, `HeadBucket`, `GetBucketLocation`, `ListObjectsV2`                        |                                                               |
@@ -119,3 +138,5 @@ If the worker restarts, the next request of the upload gets a 404 with the code 
 | A key          | 1 to 1,024 bytes, without NUL                                                              |
 | The metadata   | 2,048 bytes. Names have lowercase letters, digits, and hyphens, and values printable ASCII |
 | A content type | 256 bytes                                                                                  |
+| Objects        | 1,000,000 in a project                                                                     |
+| Buckets        | 4,096 in a cluster                                                                         |

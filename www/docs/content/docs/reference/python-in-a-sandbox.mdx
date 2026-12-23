@@ -30,7 +30,7 @@ A name that the settings don't list raises `NotFound` or `PermissionDenied`.
 | `broker(name)`                                       | Returns the URL of a [broker route](/docs/reference/egress#broker-route)                                            |
 | `brokers()`                                          | Returns the sandbox's broker routes                                                                                 |
 | `events(kinds=None, after=None, name=None, wait=30)` | Yields the [events](/docs/reference/guest-api#events) of the project, forever                                       |
-| `lifecycle(after=0, wait=30)`                        | Yields the sandbox's own [events](/docs/reference/guest-api#sleep-and-wake), such as `sleeping` and `woke`, forever |
+| `lifecycle(after=0, wait=30)`                        | Yields the sandbox's own [events](/docs/reference/guest-api#sleep-and-wake), such as `woke` and `restored`, forever |
 | `hold(seconds)`                                      | Keeps the sandbox awake for up to 3,600 seconds (1 hour). `hold(0)` ends the hold                                   |
 | `handed_over()`                                      | Tells Capsid, after a `stopping` event, that it can stop the sandbox                                                |
 | `service(name)`                                      | Returns a [`Service`](#services)                                                                                    |
