@@ -37,7 +37,7 @@ def held_admission(lab):
     """A worker that says it has no room."""
     wait_while_held(
         lab,
-        lab.execution / "faults/worker_admission_busy",
+        lab.session.pause("worker_admission_busy", root=lab.execution),
         WAITING_FOR_ROOM,
         "worker resource capacity is unavailable",
     )
@@ -49,7 +49,8 @@ def held_admission(lab):
 def lost_grant(lab):
     """A grant whose reply is lost after the controller committed it, also through a
     crash of the controller."""
-    flag = lab.session.root / "faults/egress_launch_reply"
+    # A lost reply is lost again until the flag goes.
+    flag = lab.session.pause("egress_launch_reply", hold_reply=True)
     message = "authenticated controller authority is unavailable"
     wait_while_held(lab, flag, WAITING_FOR_GRANT, message, crash=True)
     lab.report.check(
@@ -61,11 +62,6 @@ def wait_while_held(lab, flag, expected, message, *, crash=False):
     """Deploy the job while the fault `flag` holds it as `expected`, for longer than
     it may run, and check that it then completes in its first attempt."""
     session = lab.session
-    flag.parent.mkdir(mode=0o700, exist_ok=True)
-    if crash:
-        # A lost reply is lost again until the flag goes.
-        flag.with_suffix(".hold").touch()
-    flag.touch()
     log = lab.directory / "preparation-wait.log"
 
     def watch():
@@ -85,7 +81,7 @@ def wait_while_held(lab, flag, expected, message, *, crash=False):
 
     try:
         lab.deploy(definition(lab))
-        session.wait(flag.with_suffix(".reached").exists, timeout=120)
+        session.reached(flag, 120)
         pending = session.wait(held)
         instance, job = pending["instance"], pending["job"]["id"]
         granted = grant_of(lab, instance)
@@ -128,20 +124,18 @@ def wait_while_held(lab, flag, expected, message, *, crash=False):
         assert grant["usage"]["active"] == 0, grant
         lab.grants.append(grant["id"])
     finally:
-        flag.unlink(missing_ok=True)
-        flag.with_suffix(".hold").unlink(missing_ok=True)
+        session.resume(flag)
         lab.remove(JOB)
 
 
 def refused_grant(lab, *, category):
     """A controller that refuses the grant after it committed it."""
     session = lab.session
-    flag = session.root / "faults/egress_launch_rejected"
-    flag.parent.mkdir(mode=0o700, exist_ok=True)
+    flag = session.pause("egress_launch_rejected")
     flag.write_text(category + "\n")
     try:
         lab.deploy(definition(lab))
-        session.wait(flag.with_suffix(".reached").exists, timeout=120)
+        session.reached(flag, 120)
         result = session.execute("--json", "workload", "wait", JOB, expected=125)
         completed = json.loads(result.stdout)
         assert completed["attempts"] == 1, completed

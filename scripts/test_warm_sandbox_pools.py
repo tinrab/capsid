@@ -72,13 +72,7 @@ def main():
         report.diagnose(session, {"failed_pool": ["pool", "inspect", "agents"]})
         executor = concurrent.futures.ThreadPoolExecutor(max_workers=3)
         report.defer(executor.shutdown, cancel_futures=True)
-        flags = root / "faults"
-        flags.mkdir(mode=0o700)
-        capacity = flags / "run_capacity"
-        cleanup = flags / "pool_cleanup"
-        unreported = flags / "lease_unreported"
-        for flag in (capacity, cleanup, unreported):
-            report.defer(flag.unlink, missing_ok=True)
+        report.defer(session.release_faults)
 
         def inspect(pool="agents"):
             return session.request("GET", f"/v1/pools/{pool}")
@@ -162,7 +156,7 @@ def main():
         definition = write_manifest(root, POOL)
         create_request = str(uuid.uuid4())
         if faults:
-            capacity.touch()
+            capacity = session.pause("run_capacity")
         initial = session.json(
             "pool", "deploy", definition, "--request-id", create_request
         )
@@ -237,7 +231,7 @@ def main():
         pending = executor.submit(claim_http, pending_request)
         session.wait(lambda: inspect()["counts"]["waiters"] == 1)
         if faults:
-            cleanup.touch()
+            cleanup = session.pause("pool_cleanup")
         released = release(first)
         repeated = release(first)
         assert released["id"] == repeated["id"]
@@ -358,10 +352,10 @@ def main():
         )
         settled(1, total=1)
         if faults:
-            unreported.touch()
+            unreported = session.pause("lease_unreported")
             reserved_input = claim_input()
             lost = session.send("/v1/pools/agents/claim", reserved_input)
-            session.wait(unreported.with_suffix(".reached").exists, timeout=20)
+            session.reached(unreported, 20)
             reserved = inspect_claim(reserved_input["request_id"])
             assert reserved["state"]["kind"] == "reserved", reserved
             selected = reserved["state"]["selection"]

@@ -82,8 +82,7 @@ class Attempt:
         with (lab.report.directory / f"client-{name}.log").open("wb") as log:
             self.client = session.spawn(*self.launch, stdout=log, stderr=log)
         lab.report.defer(stop, self.client)
-        session.reached(self.flag, 15)
-        reached = json.loads(self.flag.with_suffix(".reached").read_text())
+        reached = session.reached(self.flag, 15)
         self.instance = session.inspect(name)
         self.id = self.instance["attempt"]
         self.directory = lab.root / "attempts" / self.id

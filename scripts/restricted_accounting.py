@@ -1,7 +1,6 @@
 """Lose the replies to an enrolled worker's accounting requests, after the controller
 committed them, and check that no request of the sandbox is sent twice."""
 
-import json
 import subprocess
 
 from acceptance_process import stop
@@ -14,8 +13,6 @@ MUTATION = (
 
 def run(lab):
     session, upstream, instance = lab.session, lab.upstream, lab.service
-    flags = lab.execution / "faults"
-    flags.mkdir(mode=0o700, exist_ok=True)
     processes = lab.processes(instance)
     observations = []
 
@@ -37,24 +34,21 @@ def run(lab):
         count = upstream.requests()
         # Only a request whose close reply was lost reached the upstream.
         reached_upstream = stage == "close"
-        flag = flags / f"egress_{stage}_reply"
-        flag.with_suffix(".reached").unlink(missing_ok=True)
-        flag.with_suffix(".hold").touch()
-        flag.touch()
+        flag = session.pause(
+            f"egress_{stage}_reply", root=lab.execution, hold_reply=True
+        )
         client = session.spawn(
             *("exec", instance["id"], "--", "/bin/sh", "-c", MUTATION),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         try:
-            session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=10)
-            reached = json.loads(flag.with_suffix(".reached").read_text())
+            reached = session.reached(flag)
             committed = operation(before, reached["binding"])
             flag.unlink()
             client.wait(timeout=15)
         finally:
-            flag.unlink(missing_ok=True)
-            flag.with_suffix(".hold").unlink(missing_ok=True)
+            session.resume(flag)
             stop(client)
         assert (client.returncode == 0) == reached_upstream, stage
         after = session.wait(idle, timeout=15)

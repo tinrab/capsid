@@ -37,8 +37,6 @@ def main():
         current = root / "test-bin/current"
         shutil.copyfile(args.capsid, current)
         current.chmod(0o700)
-        flags = root / "faults"
-        flags.mkdir(mode=0o700)
         clients = []
 
         report.defer(NodeObserver(session).close)
@@ -48,9 +46,7 @@ def main():
         @report.defer
         def release():
             close_all(clients)
-            for flag in flags.iterdir():
-                if not flag.name.endswith(".reached"):
-                    flag.unlink()
+            session.release_faults()
 
         def inspect(name):
             return session.json("workload", "inspect", name)
@@ -113,12 +109,6 @@ def main():
             value = inspect(name)
             rollout = value["workload"]["replicas"][0].get("rollout") or {}
             return value if rollout.get("phase", {}).get("blocked") else None
-
-        def pause(name):
-            flag = flags / name
-            flag.with_suffix(".reached").unlink(missing_ok=True)
-            flag.touch()
-            return flag
 
         def unready_http(name):
             value = inspect(name)
@@ -273,7 +263,7 @@ def main():
         registry.selected = registry.primary
         session.command("pull", registry.authority + "/test/app:latest")
         if faults:
-            flag = pause("rollout_capacity")
+            flag = session.pause("rollout_capacity")
             deploy(definition("web", "capacity", port), "-d")
             capacity = session.wait(lambda: blocked_phase("web"))
             assert capacity.get("candidate") is None and fetch(port) == b"v1\n"
@@ -319,7 +309,7 @@ def main():
                 "-d",
             )
             session.wait(lambda: inspect("web").get("acquisition") is not None)
-            flag = pause("rollout_before_create")
+            flag = session.pause("rollout_before_create")
             registry.manifest_gate.set()
             prepared = session.wait(
                 lambda: (
@@ -350,11 +340,11 @@ def main():
 
             # Pin a revision that never gets a VM, cancel its launch, then use
             # that exact selection after the registry alias changes.
-            flag = pause("rollout_before_create")
+            flag = session.pause("rollout_before_create")
             uncreated_request = str(uuid.uuid4())
             uncreated_path = definition("web", "pinned-before-vm", port)
             uncreated = deploy(uncreated_path, "-d", "--request-id", uncreated_request)
-            session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=30)
+            session.reached(flag, 30)
             selected_source = session.wait(
                 lambda: (
                     value
@@ -417,10 +407,10 @@ def main():
                     "rollout_retiring",
                 )
             ):
-                flag = pause(checkpoint)
+                flag = session.pause(checkpoint)
                 value = f"checkpoint-{index}"
                 accepted = deploy(definition("web", value, port, drain=0), "-d")
-                session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=40)
+                session.reached(flag, 40)
                 before = inspect("web")
                 session.crash_daemon()
                 session.start()
@@ -437,14 +427,13 @@ def main():
                 session.wait(lambda: phase("web", "succeeded"), timeout=40)
                 session.wait(lambda: fetch(port) == (value + "\n").encode())
                 assert len(session.json("ps")) == 1
-                flag.with_suffix(".reached").unlink()
             report.check(
                 "a crash at each of the five steps of an update leaves one VM, of the new revision"
             )
 
-            flag = pause("rollout_ready")
+            flag = session.pause("rollout_ready")
             accepted = deploy(definition("web", "cancelled", port), "-d")
-            session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=40)
+            session.reached(flag, 40)
             before = inspect("web")
             session.command("stop", before["instance"]["id"])
             session.wait(lambda: phase("web", "failed"), timeout=30)
@@ -469,9 +458,9 @@ def main():
             fetch(port) == b"forced-drain\n",
         )
         if faults:
-            flag = pause("rollout_created")
+            flag = session.pause("rollout_created")
             deploy(definition("web", "removed-candidate", port), "-d")
-            session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=40)
+            session.reached(flag, 40)
             before = inspect("web")
             removed = session.request(
                 "POST",
@@ -510,7 +499,7 @@ def main():
         )
         assert fetch(port) == b"one\n"
         if faults:
-            flag = pause("rollout_before_create")
+            flag = session.pause("rollout_before_create")
         accepted = deploy(
             definition(
                 "writer", "two", port, volume="data", strategy="stop_before_start"
@@ -518,7 +507,7 @@ def main():
             "-d",
         )
         if faults:
-            session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=30)
+            session.reached(flag, 30)
             assert inspect("writer").get("candidate") is None
             assert not process(initial_snapshot["supervisor"]) and not process(
                 initial_snapshot["runtime"]["process"]

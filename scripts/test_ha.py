@@ -156,7 +156,7 @@ def main():
 
         def release(name):
             for controller in controllers:
-                (controller.root / "faults" / name).unlink(missing_ok=True)
+                controller.resume(controller.root / "faults" / name)
 
         def node_epoch(controller):
             for entry in controller.json("cluster", "nodes"):
@@ -548,9 +548,7 @@ def main():
         current.wait(
             lambda: current.json("pool", "inspect", "warm")["counts"]["ready"] == 1, 180
         )
-        unreported = execution / "faults" / "lease_unreported"
-        unreported.parent.mkdir(exist_ok=True)
-        unreported.touch()
+        unreported = current.pause("lease_unreported", root=execution)
         request = str(uuid.uuid4())
         claim = ("pool", "claim", "warm", "--request-id", request, "--lease", "10m")
         asked = threading.Thread(
@@ -560,7 +558,7 @@ def main():
             daemon=True,
         )
         asked.start()
-        current.wait(unreported.with_suffix(".reached").exists, 60)
+        current.reached(unreported, 60)
         reserved = current.json("pool", "lease", request)
         assert reserved["state"]["kind"] == "reserved", reserved
         old, current = fail_over()

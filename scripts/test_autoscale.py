@@ -46,8 +46,7 @@ def main():
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
         image = f"{registry.authority}/test/app:latest"
-        capacity = root / "faults/service_capacity_busy"
-        report.defer(capacity.unlink, missing_ok=True)
+        report.defer(session.release_faults)
         clients = []
         held = None
 
@@ -148,7 +147,6 @@ def main():
 
         session.start()
         session.command("pull", image)
-        capacity.parent.mkdir(mode=0o700)
         deploy_web()
         first = session.wait(lambda: settled(1), timeout=40)
         original = first["replicas"][0]["instance"]
@@ -172,7 +170,7 @@ def main():
             and idle["progress"] == {"kind": "at_limit", "direction": "down"},
         )
         if faults:
-            capacity.touch()
+            capacity = session.pause("service_capacity_busy")
         for _ in range(3):
             stream()
         session.wait(
@@ -189,7 +187,7 @@ def main():
             timeout=30,
         )
         if faults:
-            session.wait(lambda: capacity.with_suffix(".reached").exists(), timeout=20)
+            session.reached(capacity, 20)
             pending = session.wait(
                 lambda: (
                     (

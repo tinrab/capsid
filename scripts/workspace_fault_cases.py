@@ -19,9 +19,6 @@ PROC_COMMAND = (
 class WorkspaceFaults:
     def __init__(self, session, root, report):
         self.session, self.root, self.report = session, root, report
-        self.flags = root / "faults"
-        self.flags.mkdir(exist_ok=True, mode=0o700)
-        self.armed = []
 
     def execute(self, name, *argv, expected=0):
         return self.session.command("exec", name, "--", *argv, expected=expected)
@@ -47,27 +44,12 @@ class WorkspaceFaults:
             timeout=40,
         )
 
-    def arm(self, name, *, hold=False):
-        flag = self.flags / name
-        flag.with_suffix(".reached").unlink(missing_ok=True)
-        flag.touch(mode=0o600)
-        if hold:
-            flag.with_suffix(".hold").touch(mode=0o600)
-        self.armed.append(flag)
-        return flag
-
     def reached(self, flag):
-        record = self.session.wait(
-            lambda: json.loads(flag.with_suffix(".reached").read_text()), timeout=12
-        )
+        record = self.session.reached(flag, 12)
         self.report.setdefault("lost_reply_checkpoints", []).append(
             {"name": flag.name, **record}
         )
         return record
-
-    def release(self, flag):
-        flag.unlink(missing_ok=True)
-        flag.with_suffix(".hold").unlink(missing_ok=True)
 
     def attach(
         self, workspace, instance, target, *, write=False, request=None, wait=True
@@ -110,7 +92,7 @@ class WorkspaceFaults:
         )
 
     def rpc_recovery(self, reader, writer):
-        create_flag = self.arm("workspace_create_reply")
+        create_flag = self.session.pause("workspace_create_reply")
         request = str(uuid.uuid4())
         create = (
             "workspace",
@@ -140,12 +122,12 @@ class WorkspaceFaults:
             request,
             expected=FAILURE,
         )
-        self.release(create_flag)
+        self.session.resume(create_flag)
         self.session.wait(
             lambda: self.workspace(value["id"])["state"]["kind"] == "ready", timeout=20
         )
 
-        grant_flag = self.arm("workspace_grant_reply")
+        grant_flag = self.session.pause("workspace_grant_reply")
         nonce = str(uuid.uuid4())
         attached = self.attach(
             "fault-io", "parent", "/workspaces/fault", request=nonce, wait=False
@@ -158,8 +140,10 @@ class WorkspaceFaults:
             )["id"]
             == attached["id"]
         )
-        mount_flag = self.arm(f"workspace_mount_reply-{grant}", hold=True)
-        self.release(grant_flag)
+        mount_flag = self.session.pause(
+            f"workspace_mount_reply-{grant}", hold_reply=True
+        )
+        self.session.resume(grant_flag)
         assert self.reached(mount_flag)["binding"] == grant
         assert self.attachment(attached)["execution"]["mount"] == "mounting"
         self.session.wait(
@@ -183,7 +167,7 @@ class WorkspaceFaults:
         ]
         self.session.crash_daemon()
         assert all(process(identity) for identity in identities)
-        self.release(mount_flag)
+        self.session.resume(mount_flag)
         self.session.start()
         reader = self.mounted(reader, fresh=reader["execution"]["id"])
         writer = self.mounted(writer, fresh=writer["execution"]["id"])
@@ -205,8 +189,8 @@ class WorkspaceFaults:
         )
 
         grant = attached["execution"]["id"]
-        unmount_flag = self.arm(f"workspace_unmount_reply-{grant}")
-        revoke_flag = self.arm(f"workspace_revoke_reply-{grant}")
+        unmount_flag = self.session.pause(f"workspace_unmount_reply-{grant}")
+        revoke_flag = self.session.pause(f"workspace_revoke_reply-{grant}")
         nonce = str(uuid.uuid4())
         command = ("workspace", "detach", attached["id"], "--request-id", nonce)
         self.session.command(*command)
@@ -214,10 +198,10 @@ class WorkspaceFaults:
         assert self.attachment(attached)["execution"]["grant"]["kind"] == "active"
         self.session.command(*command)
         self.session.command(*command, "--revoke", expected=FAILURE)
-        self.release(unmount_flag)
+        self.session.resume(unmount_flag)
         assert self.reached(revoke_flag)["binding"] == grant
         assert self.attachment(attached)["execution"]["grant"]["kind"] == "revoking"
-        self.release(revoke_flag)
+        self.session.resume(revoke_flag)
         self.session.wait(
             lambda: (
                 self.attachment(attached)["execution"]["grant"]["kind"] == "revoked"
@@ -228,7 +212,7 @@ class WorkspaceFaults:
             "a detach whose replies were lost stays pending until a replay confirms it"
         )
 
-        delete_flag = self.arm("workspace_delete_reply")
+        delete_flag = self.session.pause("workspace_delete_reply")
         removal = str(uuid.uuid4())
         remove = ("workspace", "rm", value["id"], "--request-id", removal)
         self.session.command(*remove)
@@ -236,7 +220,7 @@ class WorkspaceFaults:
         assert self.workspace(value["id"])["state"]["kind"] == "deleting"
         self.shell("storage", f"test ! -e /storage/workspaces/{value['id']}")
         self.session.command(*remove)
-        self.release(delete_flag)
+        self.session.resume(delete_flag)
         self.session.wait(
             lambda: self.workspace(value["id"])["state"]["kind"] == "removed",
             timeout=20,
@@ -368,7 +352,9 @@ class WorkspaceFaults:
             grant = writer["execution"]["id"]
             # Hold the server's fencing response so guest cleanup cannot hide
             # the failed mount before we observe it. The RPC deadline still applies.
-            flag = self.arm(f"workspace_revoke_reply-{grant}", hold=True)
+            flag = self.session.pause(
+                f"workspace_revoke_reply-{grant}", hold_reply=True
+            )
             listing = self.shell("child", PROC_COMMAND)
             self.report.setdefault("helper_process_listings", []).append(listing)
             pids = [
@@ -396,7 +382,7 @@ class WorkspaceFaults:
                 "forbidden",
                 expected=1,
             )
-            self.release(flag)
+            self.session.resume(flag)
             writer = self.mounted(writer, fresh=grant)
             assert self.execute("parent", "cat", "/workspaces/alpha/result") == "first"
         self.report.check(
@@ -426,7 +412,7 @@ class WorkspaceFaults:
         pid, ticks = int(owned["pid"]), int(owned["start_ticks"])
         assert pid > 1 and ticks > 0
         ready, release = f"/state/open-ready-{grant}", f"/state/open-release-{grant}"
-        flag = self.arm(f"workspace_revoke_reply-{grant}", hold=True)
+        flag = self.session.pause(f"workspace_revoke_reply-{grant}", hold_reply=True)
         with ThreadPoolExecutor(max_workers=1) as executor:
             pending = executor.submit(
                 self.execute,
@@ -487,7 +473,7 @@ class WorkspaceFaults:
             finally:
                 self.execute("child", "touch", release)
             pending.result(timeout=5)
-        self.release(flag)
+        self.session.resume(flag)
         writer = self.mounted(writer, fresh=grant)
         assert self.mounted(reader)["execution"]["id"] == reader["execution"]["id"]
         assert all(
@@ -841,5 +827,4 @@ class WorkspaceFaults:
             reader, writer = self.control_load(reader, writer)
             return self.service_restart(reader, writer)
         finally:
-            for flag in self.armed:
-                self.release(flag)
+            self.session.release_faults()

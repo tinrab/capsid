@@ -360,22 +360,29 @@ class CliSession:
         finally:
             startup["seconds"] = time.monotonic() - started
 
-    def pause(self, point):
-        """Hold the daemon at fault point `point` until the flag file that is
-        returned goes. Needs a binary with `fault_injection`."""
-        flag = self.root / "faults" / point
+    def pause(self, point, *, root=None, hold_reply=False):
+        """Raise the fault `point` in the daemon, or in the node whose state is in
+        `root`, until the flag file that is returned goes. Most points hold the
+        node there; one that loses a reply does so at once, or holds it as well with
+        `hold_reply`. Needs a binary with `fault_injection`."""
+        flag = (root or self.root) / "faults" / point
         flag.parent.mkdir(mode=0o700, exist_ok=True)
         flag.with_suffix(".reached").unlink(missing_ok=True)
+        if hold_reply:
+            flag.with_suffix(".hold").touch()
         flag.touch()
         return flag
 
     def reached(self, flag, timeout=10):
-        """Wait until the daemon is at the fault point of `flag`."""
-        self.wait(
-            flag.with_suffix(".reached").exists,
-            timeout,
-            description=f"the fault point {flag.name}",
-        )
+        """Wait until a node is at the fault point of `flag`, and return what it was
+        acting on."""
+        record = flag.with_suffix(".reached")
+        self.wait(record.exists, timeout, description=f"the fault point {flag.name}")
+        return json.loads(record.read_text())
+
+    def resume(self, flag):
+        flag.unlink(missing_ok=True)
+        flag.with_suffix(".hold").unlink(missing_ok=True)
 
     def release_faults(self):
         """Remove every flag, so that nothing the daemon does waits any more."""

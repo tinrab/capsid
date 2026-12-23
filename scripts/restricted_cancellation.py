@@ -1,6 +1,5 @@
 """Stop or remove a job while its worker still waits for the egress grant."""
 
-import json
 import uuid
 
 from acceptance_process import holds
@@ -9,16 +8,11 @@ from restricted_preparation import JOB, WAITING_FOR_GRANT, definition
 
 def run(lab, *, action):
     session = lab.session
-    flags = session.root / "faults"
-    flags.mkdir(mode=0o700, exist_ok=True)
-    launch = flags / "egress_launch_delayed"
-    launch.with_suffix(".hold").touch()
-    launch.touch()
+    launch = session.pause("egress_launch_delayed", hold_reply=True)
     path, request = definition(lab), str(uuid.uuid4())
-    armed = [launch]
     try:
         lab.deploy(path, request=request)
-        session.wait(lambda: launch.with_suffix(".reached").exists(), timeout=120)
+        session.reached(launch, 120)
 
         def waiting():
             value = lab.inspect(JOB)
@@ -47,33 +41,28 @@ def run(lab, *, action):
             value = session.json("egress", "grant", grant["id"])
             return value if value["state"]["kind"] == "revoked" else None
 
-        cleanup = flags / f"egress_termination_reply-{instance['attempt']}"
-        acknowledged = cleanup.with_suffix(".reached")
-        cleanup.with_suffix(".hold").touch()
-        cleanup.touch()
-        armed.append(cleanup)
+        termination = f"egress_termination_reply-{instance['attempt']}"
+        cleanup = session.pause(termination, hold_reply=True)
         target = (
             f"/v1/instances/{instance['id']}/stop"
             if action == "stop"
             else f"/v1/workloads/{workload}/remove"
         )
         accepted = session.request("POST", target, {"request_id": str(uuid.uuid4())})
-        session.wait(acknowledged.exists)
+        first = session.reached(cleanup)
         session.wait(revoked)
         session.wait(lambda: job()["state"]["kind"] in ("stopping", "finished"))
         assert job()["attempts"] == 0
         assert directory.exists(), "the attempt went before its cleanup was confirmed"
-        first = json.loads(acknowledged.read_text())
         assert first["binding"] == instance["attempt"], first
         # The grant's late reply must not start what was cancelled.
         launch.unlink()
         holds(never_launched, 0.5)
         session.crash_daemon()
-        acknowledged.unlink(missing_ok=True)
+        session.pause(termination, hold_reply=True)
         holds(lambda: never_launched() and directory.exists(), 6)
         session.start()
-        session.wait(acknowledged.exists, timeout=30)
-        assert json.loads(acknowledged.read_text())["process"] != first["process"]
+        assert session.reached(cleanup, 30)["process"] != first["process"]
         assert directory.exists() and job()["attempts"] == 0
         lab.report.check(
             f"a job that a {action} ends while it waits for its grant never launches",
@@ -112,9 +101,7 @@ def run(lab, *, action):
         )
         lab.grants.append(grant["id"])
     finally:
-        for flag in armed:
-            flag.unlink(missing_ok=True)
-            flag.with_suffix(".hold").unlink(missing_ok=True)
+        session.release_faults()
         if not session.running:
             session.start()
         lab.remove(JOB)

@@ -116,8 +116,7 @@ def setup_crash(lab, point):
     with (lab.report.directory / f"{name}.log").open("wb") as log:
         client = session.spawn(*argv, stdout=log, stderr=subprocess.STDOUT)
     try:
-        session.reached(flag, 15)
-        reached = json.loads(flag.with_suffix(".reached").read_bytes())
+        reached = session.reached(flag, 15)
         lease = lab.record(reached, "network")
         assert lab.record(reached, "status")["runtime"]["kind"] == "not_started"
         assert kill(reached["process"])

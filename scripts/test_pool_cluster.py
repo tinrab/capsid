@@ -242,14 +242,12 @@ def main():
         session.json("cluster", "resume", node)
 
         worker = cluster.workers[cluster.nodes.index(other)]
-        unreported = worker.root / "faults/lease_unreported"
-        unreported.parent.mkdir(exist_ok=True)
-        unreported.touch()
+        unreported = session.pause("lease_unreported", root=worker.root)
         request = str(uuid.uuid4())
         lost = session.send(
             "/v1/pools/warm/claim", {"request_id": request, "lease_ms": 60_000}
         )
-        session.wait(unreported.with_suffix(".reached").exists, 30)
+        session.reached(unreported, 30)
         session.crash_daemon()
         lost.close()
         unreported.unlink()

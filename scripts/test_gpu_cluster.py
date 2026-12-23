@@ -224,10 +224,9 @@ def main():
         remove("steady", "elsewhere")
         session.wait(lambda: not held(), timeout=60)
 
-        flag = cluster.workers[1].root / "faults" / "worker_gpus_assigned"
-        flag.touch()
+        flag = session.pause("worker_gpus_assigned", root=cluster.workers[1].root)
         spawn("crashed", "--gpu", "h100-80gb")
-        session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=60)
+        session.reached(flag, 60)
         daemon = cluster.workers[1].daemon
         daemon.send_signal(signal.SIGKILL)
         daemon.wait(timeout=30)
