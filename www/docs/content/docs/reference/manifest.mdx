@@ -381,7 +381,10 @@ Each entry puts a [code bundle](/docs/reference/cli/files#capsid-bundle) into th
 | `bundle` | required | a digest | The bundle          |
 | `target` | required | a path   | Where its files are |
 
-There can be at most 4 entries.
+**Rules**
+
+- There can be at most 4 entries.
+- A `target` can't be `/`, lie under `/dev`, `/proc`, `/sys`, or `/run/capsid`, or overlap another bundle, volume, workspace, or dataset.
 
 ## Secrets and identity
 
@@ -422,8 +425,13 @@ Each table asks an [issuer](/docs/guides/connect-to-a-database) for a database u
 | `issuer`      | required | a name                                           | The issuer that creates the user              |
 | `environment` | none     | variables, each `username`, `password`, or `url` | The variables that get the parts of the login |
 
-There can be at most 4 tables.
 The same parts are written to files in `/run/capsid/credentials/NAME/`.
+
+**Rules**
+
+- There can be at most 4 tables.
+- A variable can't have the name of one in `[environment]`, in `[secrets.environment]`, or of another issuer's.
+- A workload with such a table can't use `sleep_after_ms` or `standby`, and its replicas can't be checkpointed.
 
 ### `[identity]`
 
@@ -651,7 +659,10 @@ Each `[actions.NAME]` table is a command that people can run with [`capsid workl
 | `user`              | the program's | as for the program | Who runs the command              |
 | `working_directory` | the program's | as for the program | Where the command starts          |
 
-There can be at most 16 tables.
+**Rules**
+
+- There can be at most 16 tables.
+- `NAME` is a name like that of a workload.
 
 ## Access to Capsid from inside
 
@@ -688,7 +699,11 @@ Each entry of `[[ledgers]]`, `[[buckets]]`, `[[ca]]`, and `[[kms]]` has a `name`
 | `memory_mib` | required | 1 and up    | The memory that they share       |
 | `images`     | required | at least 1  | The images that they can run     |
 
-Each table names a ledger, bucket, authority, or key once.
+**Rules**
+
+- Each of `[[ledgers]]`, `[[buckets]]`, `[[ca]]`, and `[[kms]]` can name the same record only once.
+- `[children]` needs all four of its fields.
+
 The roles [granted to the workload](/docs/reference/roles#workloads) let it use the [project API](/docs/reference/guest-api#the-project-api), with no field here.
 
 ## What can't be combined

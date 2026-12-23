@@ -71,7 +71,11 @@ names = ["api.internal.acme.example"]
 | `names`       | required        | 1 to 32                | The DNS names of the certificate   |
 | `lifetime_ms` | the authority's | 600,000 to its maximum | How long each certificate is valid |
 
-A sandbox can have 16 of them.
+**Rules**
+
+- A sandbox can have 16 of them, each with another `name`.
+- Each of `names` is one of the authority's domains or below one.
+
 `capsid run --certificate web=internal:api.internal.acme.example` does the same for a run.
 
 The guest agent writes `certificate.pem`, `key.pem`, and `bundle.pem` to `/run/capsid/certificates/web/` before the application starts.
