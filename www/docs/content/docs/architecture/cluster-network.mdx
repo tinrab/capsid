@@ -3,10 +3,9 @@ title: How hosts talk to each other
 description: How a host joins a Capsid cluster and proves who it is, why workers call the controllers, and when you need libp2p, relays, or proxies.
 ---
 
-A cluster is a group of hosts that trust the same certificate authority.
-The first daemon creates that authority when it first starts, for itself and its own worker.
-`capsid cluster init` opens the cluster to other hosts.
-From then on, every connection between hosts uses certificates it signed, in both directions.
+A cluster is a group of hosts that trust the same certificate authority, and every connection between them uses certificates that it signed, in both directions.
+Workers open connections to the controllers, and the controllers never open one to a worker for commands.
+The first daemon creates the authority when it first starts, for itself and its own worker, and `capsid cluster init` opens the cluster to other hosts.
 
 ## Joining
 
@@ -17,86 +16,92 @@ From then on, every connection between hosts uses certificates it signed, in bot
 4. The controller checks the secret and signs a certificate for this host and its role: worker, proxy, or controller.
 
 The private key never leaves the host.
-Because the enrollment file holds the cluster's certificate, the new host also knows that it's talking to the right controller, and not just the other way around.
+The new host also knows that it talks to the right controller, because the enrollment file holds the cluster's certificate.
 
 If the reply gets lost, the host can send the same request again and gets the same certificate.
-Anyone else who tries to use the secret after that is refused.
+Anyone else who uses the secret after that is refused.
 
 ## Certificates that expire in a day
 
 A host's certificate is valid for 24 hours, and the host renews it during the last one.
-So a stolen certificate is soon worthless, and nobody has to remember a yearly renewal.
+So a stolen certificate is useful for a day at most, and nobody has to remember a yearly renewal.
 
-The price is that a host that's been off for more than a day has an expired certificate and can't renew it.
-It keeps its identity, and you bring it back with `capsid node recovery-request` and `capsid cluster recover`.
+A host that has been off for longer has an expired certificate and can't renew it.
+It keeps its identity, and you [recover it](/docs/guides/recover-a-cluster) with a request file that a controller signs.
 
-You can also cut a host off at once with `capsid cluster revoke`.
+`capsid cluster revoke` cuts a host off from the controllers at once.
+[Security](/docs/architecture/security#cut-off-a-worker) says what the host can still reach until its certificate expires.
 
 ## Workers call the controllers
 
-A worker opens the connection, reports how it's doing every two seconds, and asks what it should be running.
-The controllers never have to connect to a worker.
+A worker opens the connection, reports how it's doing every 2 seconds, and asks what it should run.
 So a worker can be behind a firewall or NAT, as long as it can reach the controllers.
-
 A worker that hasn't reported for 10 seconds is shown as offline.
 
 The worker inside a daemon does the same, over a Unix socket in the state directory.
 
 ### Asking and waiting
 
-If a worker asked again and again, it would either ask too often or find out too late.
-So the leader doesn't answer a request for work until there's something to do.
-If nothing comes up for five seconds, it answers that there's nothing, and the worker asks again.
+A worker that asked again and again would either ask too often or find out too late.
+So it keeps one request for work open, and the leader answers when there's something to do.
+If there is nothing for 5 seconds, the leader answers that there's nothing, and the worker asks again.
 
 The leader knows which instances each write to its database changed, and on which workers they are.
 It wakes only those workers, and one answer can hold up to 64 commands.
 
-News travels the other way in requests of its own.
-When something changes on the worker, it sends that at once, the oldest first.
-The leader accepts or refuses each piece separately, so one it can't use doesn't hold up the rest.
+When something changes on the worker, it reports that at once in a request of its own, the oldest change first.
+The leader accepts or refuses each change separately, so one that it can't use doesn't hold up the rest.
 
 A worker's requests share one HTTP/2 connection to the leader.
-Images, code, checkpoints, and volumes go over a second one, so a large copy doesn't delay a command.
+Images, code, checkpoints, and volumes use a second one, so a large copy doesn't delay a command.
 Terminals and other long streams each get a connection of their own.
-
-Workers that keep replicas of the same durable shard or [ledger](/docs/architecture/segment-log) connect to each other directly, with the same certificates, and keep the connection open.
-A sandbox's call to a ledger goes the same way, from its worker to the worker of the ledger's sequencer.
-A worker that restores a checkpoint another worker holds reads it the same way, over one connection for the whole copy.
-So do the pieces of [bucket](/docs/concepts/buckets) objects between the workers that hold them.
-Every such request has a deadline, so a worker that lost power holds nobody up.
 
 Each worker has a session with the current leader.
 When another controller becomes the leader, the old sessions end and the workers start new ones.
-A late message from an old session is then easy to recognize, and is refused.
+A late message from an old session is refused.
+
+## Workers call each other
+
+Some data travels between two workers directly, with the same certificates:
+
+- the copies that the replicas of a [durable shard](/docs/architecture/durable-storage) or a [ledger](/docs/architecture/segment-log) send each other;
+- calls to a ledger, from the sandbox's worker to the one with its sequencer;
+- calls to a durable, from the caller's worker to the one that owns its shard or runs its sandbox;
+- the pieces of [bucket](/docs/architecture/buckets) objects, between the workers that hold them;
+- a checkpoint, from the worker that holds it to one that restores it.
+
+Requests between two workers share a connection, which closes after a minute without any and is replaced after 4 minutes.
+A copy of a checkpoint uses one connection from start to end.
+Every request has a deadline, so a worker that lost power doesn't hold the others up for longer than that.
 
 ## Connections to a worker
 
-Some traffic should go straight to the worker, such as a terminal, a file copy, or a call between two private services.
+A terminal, a file copy, or a call between two private services goes straight to the worker.
 For that, others have to be able to reach it.
 You choose how when you start the worker:
 
 | Option                       | How others reach the worker                           |
 | ---------------------------- | ----------------------------------------------------- |
-| `--ingress-endpoint IP:PORT` | Directly over TCP, at an address you give             |
+| `--ingress-endpoint IP:PORT` | Directly over TCP, at an address that you give        |
 | `--libp2p-ingress`           | Over libp2p, through a relay if there's no direct way |
 | `--control-only`             | Not at all                                            |
 
-A worker with `--control-only` still runs instances, but can't take part in private networks.
+A worker with `--control-only` still runs instances, but can't take part in private networks, and keeps no replicas of durables or ledgers.
 
 The worker inside a daemon has no such option.
 Others reach it through the controller's own address.
 If the controllers talk over libp2p, only its own host can reach it, so services there can't be published from another controller.
 
-Being able to reach a worker isn't permission to use it.
+An address alone doesn't let anyone in.
 For each `exec`, copy, or forwarded port, the controller hands out a short-lived certificate for that one operation, and the worker checks it.
 
 A worker can have 256 of these open at the same time, and one project can use at most 128 of them.
 
 ## libp2p
 
-[libp2p](https://libp2p.io/) is a library for connecting machines that can't easily reach each other.
+[libp2p](https://libp2p.io/) is a library for connecting hosts that have no direct way to each other.
 Capsid can use it under its own connections, for hosts in different networks.
-TLS with the cluster's certificates runs inside it, so a relay in the middle passes on bytes it can't read.
+TLS with the cluster's certificates runs inside it, so a relay in the middle passes on bytes that it can't read.
 
 If your hosts can reach each other over plain TCP, you don't need it.
 
@@ -106,18 +111,19 @@ Two more kinds of hosts can join a cluster, and neither runs instances.
 
 A **proxy** publishes a service's ports, for example on a host with a public address.
 It gets the list of ready replicas from the controller and forwards connections to their workers.
-If the controllers are away, it goes on with the list it has.
+If it can't reach a controller, it uses the list that it has.
 
-A **relay** passes on `exec`, copy, and port-forward connections to workers your laptop can't reach.
+A **relay** passes on `exec`, copy, and port-forward connections to workers that your machine can't reach.
 
 ## Where the code is
 
-| Crate                     | What it holds                                         |
-| ------------------------- | ----------------------------------------------------- |
-| `capsid-identity`         | The certificate authority and TLS settings            |
-| `capsid-membership`       | Joining, renewing, and recovering, on the host's side |
-| `capsid-cluster-registry` | The same, on the controller's side, and the sessions  |
-| `capsid-cluster-protocol` | The messages                                          |
-| `capsid-cluster`          | The controller's server and the worker's agent        |
-| `capsid-p2p`              | libp2p                                                |
-| `capsid-proxy`            | Proxies and relays                                    |
+| Crate                     | What it holds                                                                                                               |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `capsid-identity`         | The certificate authority and TLS settings                                                                                  |
+| `capsid-membership`       | Joining, renewing, and recovering, on the host's side                                                                       |
+| `capsid-cluster-registry` | The same, on the controller's side, and the sessions                                                                        |
+| `capsid-cluster-protocol` | The messages                                                                                                                |
+| `capsid-cluster`          | The controller's server, the worker's agent in `src/agent/`, and the connections between workers in `src/peer_connections/` |
+| `capsid-attachment`       | Which worker a terminal, a copy, or a forward goes to, and the certificates for each one                                    |
+| `capsid-p2p`              | libp2p                                                                                                                      |
+| `capsid-proxy`            | Proxies and relays                                                                                                          |

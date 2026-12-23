@@ -1,13 +1,11 @@
 ---
 title: Replication between controllers
-description: How several Capsid controllers share one SQLite database through Raft, what happens when the leader dies, and what happens when most controllers are gone.
+description: How several Capsid controllers share one SQLite database through Raft, and what happens when the leader or most controllers are lost.
 ---
 
-With one controller, losing that host means losing the part of Capsid that makes decisions.
-With three, you can lose any one of them.
-
-Each controller has a full copy of the database on its own disk.
-They keep the copies the same with [Raft](https://raft.github.io/), a well-known way for a group of machines to agree on a list of changes in order.
+With three controllers, a cluster can lose any one of them and still make decisions.
+Each controller keeps a full copy of the database on its disk.
+They keep the copies the same with [Raft](https://raft.github.io/), a protocol with which a group of hosts agrees on a list of changes in order.
 
 ## How a change is made
 
@@ -26,79 +24,74 @@ sequenceDiagram
   Leader->>Daemon: applied to the database
 ```
 
-The trick is in the first step.
-The control loop runs its SQL in a normal SQLite transaction, and SQLite's session extension records which rows changed.
-Capsid then rolls the transaction back and sends the recorded rows through Raft.
+1. The control loop runs its SQL in a normal SQLite transaction, and SQLite's session extension records which rows changed.
+2. Capsid rolls the transaction back, and the leader sends the recorded rows to the other controllers through Raft.
+3. Once a majority of the controllers has saved the change, every controller applies the same rows to its own copy.
 
-Once a majority of the controllers has saved the change, every controller applies the same rows to its own copy.
+Raft carries the rows and not the SQL, because SQL can give another result on each controller.
+A function that reads the clock or makes a random ID runs once, on the leader, and the others copy its result.
 
-So Raft carries results, not instructions.
-A function that reads the clock or makes a random ID runs once, on the leader, and the others copy what came out.
-
-The rest of the code doesn't need to know about any of this.
-It opens a transaction, writes, and commits.
+The rest of the code opens a transaction, writes, and commits, as it would with one database.
 
 ## When the leader dies
 
 The leader sends the others a heartbeat every 250 milliseconds.
-If they hear nothing for three to four seconds, they elect a new leader from among themselves.
+If they hear nothing for 3 to 4 seconds, they elect a new leader from among themselves.
 
-A new leader first checks with a majority that it really is the leader, and applies everything that was agreed before.
-Then it starts the control loop's work from the records in the database.
-An update, a drain, or a project removal that the old leader began carries on with the new one.
+A new leader first checks with a majority that it is the leader, and applies everything that was agreed before.
+Then it starts the control loop's work from the records in the database, so an update, a drain, or a project removal that the old leader began continues.
 
 Deadlines are stored as ordinary dates and times, so they mean the same to every controller.
-The time a new replica has to stay healthy, or the time a drain may take, doesn't start over.
-If the controllers' clocks differ by three seconds, such a deadline can shift by three seconds, so keep them in sync with NTP.
+The time that a new replica has to stay healthy, or that a drain may take, doesn't start over.
+If the controllers' clocks differ by 3 seconds, such a deadline can shift by 3 seconds, so keep them in sync with NTP.
 
 Your instances don't notice.
 The workers find the new leader and reconnect to it.
 
 ## When most controllers are gone
 
-Raft needs a majority: two out of three, or three out of five.
-Without one, nobody can make changes.
-Deploys fail and nothing new starts, but what's already running keeps running.
+Raft needs a majority: two of three, or three of five.
+Without one, nobody can make changes, so deploys fail and nothing new starts.
+What's already running keeps running, with [some exceptions](/docs/architecture/failures#most-controllers-or-all-of-them).
 
-This is also why two controllers are worse than one.
-Both have to be up, so you've doubled the chance that something stops you.
+This is also why two controllers are worse than one: both have to run, so there are twice as many hosts whose loss stops you.
 Run one, or three.
 
 If the others aren't coming back, you can [restore a snapshot](/docs/guides/back-up-the-controllers) into a new controller.
 
 ## Talking to a follower
 
-You can send a command to any controller, but only the leader makes changes.
+On a controller's own socket, a follower refuses a change and says who the leader is.
+It answers reads from its own copy, which can be a moment behind, and the CLI prints a warning when that happens.
 
-On a controller's own socket, a follower refuses a change and tells you who the leader is.
-It does answer reads, from its own copy, which can be a moment behind.
-The CLI prints a warning when that happens.
+Over the network API, the credentials file lists the controllers, and the client finds the leader among them.
+Before a follower checks your token, it makes sure that its copy is current, so a token that you've revoked doesn't still work there.
 
-Over the network API, you don't have to think about it.
-The credentials file lists the controllers, and the client finds the leader among them.
-Before a follower checks your token, it makes sure that its copy is up to date, so a token you've just revoked doesn't still work there.
-
-## If a commit has no answer
+## When a commit gets no answer
 
 Sometimes the leader proposes a change and gets no reply within 30 seconds.
-The change may have been agreed, or not.
+The change may have been agreed on, or not.
 
-Capsid doesn't guess.
-That controller stops using its database, gives up the lead, and exits with code 75.
-Its service manager starts it again, and the restart applies whatever was agreed; meanwhile, the others elect a leader if they can.
+That controller then stops using its database, gives up the lead, and exits with code 75.
+Its service manager starts it again, and the restart applies whatever was agreed on.
+Meanwhile, the others elect a leader if they can.
 Sandboxes on its host keep running, as they do through any restart of the daemon.
-A controller that's down for a moment is better than one that acts on old information.
+
+A controller that kept running could act on a database that lacks a change which the others have.
 
 ## Adding a controller
 
 A new controller joins as a learner: it receives the changes but has no vote.
-When it has caught up, the leader gives it a vote by itself.
+When it has caught up, the leader gives it a vote.
 
-The log doesn't grow forever.
-After every 1,024 changes, a controller saves a snapshot of the database and drops the log entries it covers.
-A controller that was away too long gets the snapshot first, then the changes after it.
+After every 1,024 changes, a controller saves a snapshot of the database and drops the log entries that it covers, so the log stays small.
+A controller that was away too long gets the snapshot first, and then the changes after it.
 
 ## Where the code is
 
-`capsid-raft` connects the [openraft](https://github.com/databendlabs/openraft) library to SQLite.
-`capsid-authority` puts the controller's databases on top of it, with leadership, joins, and snapshots.
+| Crate              | What it holds                                                                                |
+| ------------------ | -------------------------------------------------------------------------------------------- |
+| `capsid-raft`      | The [openraft](https://github.com/databendlabs/openraft) library over SQLite                 |
+| `capsid-authority` | The controller's databases on top of it, leadership, joins, and snapshots in `src/snapshot/` |
+| `capsid-database`  | Transactions and record helpers that the databases share                                     |
+| `capsid-api`       | What a follower answers, and the check of its copy before a token's                          |
