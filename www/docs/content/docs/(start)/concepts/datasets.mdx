@@ -1,93 +1,92 @@
 ---
 title: Datasets
-description: Versioned files, such as model weights, that any number of sandboxes read at the same time, how versions are made, and where the copies are.
+description: Versioned files, such as model weights, that many sandboxes read at once, and how a sandbox writes a new version.
 ---
 
 A dataset is a directory of files with a name and numbered versions.
-Use it for files that many sandboxes read and that rarely change, such as the weights of a model.
+Use one for large files that many sandboxes read and that rarely change, such as the weights of a model.
 
 ```sh
 capsid dataset create weights
 capsid dataset put weights ./model
-capsid run --rm --dataset weights=/models IMAGE -- ls /models
+capsid run --rm --dataset weights=/models docker.io/library/alpine:3.22 -- ls /models
 ```
 
-A [volume](/docs/concepts/storage#volumes) is the opposite: one instance uses it at a time and can write to it.
+A [volume](/docs/concepts/storage#volumes) is the opposite: one sandbox uses it at a time, and can change it.
+For many small files that change often, use a [bucket](/docs/concepts/buckets).
 
 ## Versions
 
-Each `put` makes the next version, unless the files are the same as in the newest one.
 A version never changes.
+Each `put` makes the next one, unless the files are the same as in the newest.
+`capsid dataset get weights ./model` copies the newest version to your machine, and fetches only what you don't have.
 
-| You write                  | You get                                       |
+What you write after the name decides what the sandbox gets:
+
+| You write                  | The sandbox gets                              |
 | -------------------------- | --------------------------------------------- |
 | `--dataset weights=/m`     | The newest version                            |
 | `--dataset weights:3=/m`   | Version 3                                     |
 | `--dataset weights:new=/m` | An empty directory that becomes a new version |
 | `--dataset src:4=/work:rw` | Version 4, which the sandbox may change       |
 
-With `:rw`, the sandbox's writes go to an overlay on its writable disk and change no version.
-A `:new` target may sit inside an `:rw` one, as `capsid dev run --out` uses it.
+With `:rw`, the changes are on the sandbox's writable disk, and version 4 stays as it is.
 
-A function, pool, service, or job keeps the version that was the newest when you deployed it.
-Deploy it again to get a newer one.
+The newest version is chosen when you create a sandbox, or deploy a service, a job, a function, or a pool.
+A restart doesn't pick a newer one; deploy again to get it.
 
 ## Write a version from a sandbox
 
-With `:new`, the program writes the files itself, for example by downloading or training a model.
-If it exits with status 0, Capsid publishes what it wrote a moment later.
-Otherwise the files are dropped.
-
-The files are on the sandbox's writable disk until then, so make that large enough with `--writable-mib`.
-If the project has no room for the new version, the worker keeps the files and tries again for a day.
-The files together can't be larger than the sandbox's writable disk, and a file with holes counts in full.
-New versions that wait on a worker can take half of its room for datasets.
-One that doesn't fit is dropped.
-The `gvisor` and `firecracker` runtimes can write versions.
-
-## Download a version
-
-`capsid dataset get` copies the newest version, or the one `--version` names, into a directory:
+With `:new`, a program writes the files itself, for example by downloading or training a model:
 
 ```sh
-capsid dataset get weights ./model
+capsid run --rm --dataset weights:new=/out docker.io/library/alpine:3.22 -- \
+  sh -c "echo trained > /out/model.txt"
 ```
 
-Files that are there with the same contents stay, so a second `get` fetches only what changed.
-`--delete` also removes what the directory holds that the version doesn't.
+If the program exits with status 0, Capsid publishes what it wrote a moment later.
+Otherwise the files are dropped.
+
+Until then, the files are on the sandbox's writable disk, so make that large enough with `--writable-mib`.
+A file with holes counts in full.
+If the project has no room for the version, the worker keeps the files and tries again for a day, and then drops them.
+A version that would leave a worker's waiting versions with more than half of its room for datasets is dropped at once.
 
 ## Where the files are
 
 The controllers keep every version.
-A worker copies a version when the first sandbox there needs it, and all sandboxes on the worker share that copy.
-For VMs, the worker also makes one read-only disk of the version, which every VM there that reads it gets as a drive.
-An interrupted copy or upload goes on where it stopped, and every file is checked against its SHA-256 digest.
+A worker copies a version when the first sandbox there needs it, and all its sandboxes share that copy.
+So the first start on a worker takes as long as the copy, and later ones don't.
+Capsid prefers a worker that already has the version.
 
-Capsid prefers a worker that has the version already.
-Copies that no instance on the worker uses are removed when it needs the room, the one that was used longest ago first.
-`--dataset-storage` on the worker sets the limit, which is a quarter of the filesystem by default.
+An interrupted upload or copy continues where it stopped, and every file is checked against its SHA-256 digest.
 
-Equal files of one project are stored once, also across its versions and datasets.
-Projects never share files with each other, so nobody can find out what others have.
+A worker's copies take at most a quarter of the filesystem, or what `--dataset-storage` says.
+When it needs room, it removes the copies that no sandbox uses, the one used longest ago first.
+
+Equal files are stored once in a project, across all its datasets and versions.
+Projects never share files with each other this way, so nobody can find out what others have.
 
 ## Who can use it
 
 A dataset belongs to a project.
-`capsid dataset share weights --with subtree` lets the projects below read it, and your project still pays for the storage.
-They can't write to it or list its files through the API.
+With `capsid dataset share weights --with subtree`, the projects below can mount it, and yours still pays for the storage.
+They can't write a version, or list its files through the API.
 
-`capsid dataset rm` refuses while an instance, or anything you deployed, mounts the dataset.
+You can remove one version, or the whole dataset, once no sandbox and nothing you deployed mounts it.
 
-## What works where
+## Limits
 
-| Runtime       | Read | Write a new version |
-| ------------- | ---- | ------------------- |
-| `gvisor`      | Yes  | Yes                 |
-| `docker`      | Yes  | No                  |
-| `firecracker` | Yes  | Yes                 |
-| `host`        | No   | No                  |
+The `gvisor` and `firecracker` runtimes read and write versions, `docker` only reads them, and `host` has no datasets.
 
 A version has at most 20,000 files and directories, and a file at most 1 TiB.
+A dataset has at most 1,000 versions, and a sandbox mounts at most 8 datasets.
 Links have to lead to a file or directory of the same version.
-The [profile](/docs/reference/profiles) of a project limits how large a version can be and how much the datasets hold together.
-An upload counts before it's published, and files that no version needs are deleted after a day.
+The project's [profile](/docs/reference/profiles) can limit the size of a version and of all datasets together.
+
+## Next
+
+- [Share a model](/docs/guides/share-a-model) downloads weights into a dataset and serves them.
+- The [commands](/docs/reference/cli/storage#capsid-dataset) list every option.
+- The [manifest](/docs/reference/manifest) has the `[[datasets]]` table for services and jobs.
+- [Datasets in a VM](/docs/architecture/storage#datasets-in-a-vm) explains how VMs share one copy.

@@ -1,10 +1,10 @@
 ---
 title: Ledgers
-description: An ordered list of binary entries that sandboxes share, kept on up to three workers, for building your own replicated state.
+description: An ordered list of entries that several sandboxes append to and read, for building state that they agree on.
 ---
 
 A **ledger** is an ordered list of entries that several sandboxes append to and read.
-Each entry is bytes with an index, and once an append is answered, every reader sees that entry at that index, in the same order, forever.
+Once an append is answered, the entry has an index, and every reader sees it there, in the same order.
 
 ```sh
 capsid ledger create events
@@ -12,123 +12,87 @@ capsid ledger append events "first"
 capsid ledger read events
 ```
 
-A sandbox uses the ledgers in its `ledgers` setting through the [guest API](/docs/reference/guest-api-ledgers), or from Python:
+A sandbox uses the ledgers that its launch names, such as with `capsid run --ledger events`:
 
 ```python
 import capsid
 
 events = capsid.Ledger("events")
-events.append("first", "second")
-for entry in events.follow():
-    print(entry.index, entry.text())
+events.append("second", "third")
+for entry in events.read().entries:
+    print(entry.index, entry.data)
 ```
+
+`events.follow()` waits for more, and gives you each entry as it's appended.
 
 ## When to use one
 
-| You have                                                                                   | Use                                  |
-| ------------------------------------------------------------------------------------------ | ------------------------------------ |
-| State of one key that one copy of your code serves                                         | A [durable](/docs/concepts/durables) |
-| Files that one instance writes                                                             | A [volume](/docs/concepts/storage)   |
-| Several sandboxes that must agree on an order of events, or a store you replicate yourself | A ledger                             |
+| You have                                                                     | Use                                        |
+| ---------------------------------------------------------------------------- | ------------------------------------------ |
+| State of one key that one copy of your code serves                           | A [durable](/docs/concepts/durables)       |
+| Files that one sandbox writes                                                | A [volume](/docs/concepts/storage#volumes) |
+| Several sandboxes that must agree on an order, or a store that you replicate | A ledger                                   |
 
-A ledger is the shared log underneath something you build: a queue of tasks that workers take in turn, the history an agent resumes from, or a database whose replicas each apply the same entries.
+A ledger is what you build on: a queue of tasks that workers take in turn, the history that an agent resumes from, or a database whose replicas each apply the same entries.
 [`examples/ledgers`](https://github.com/tinrab/capsid/tree/main/examples/ledgers) has the queue and the history, and [`examples/databases`](https://github.com/tinrab/capsid/tree/main/examples/databases) two databases.
 
 ## One writer at a time
 
-Until someone claims a ledger, every sandbox that binds it for `append` can write.
-A **claim** makes one sandbox the holder at a new **epoch**, and from then on only the holder's writes go in, each naming that epoch.
-A later claim raises the epoch, so the old holder's writes are refused, even if it doesn't know yet that it lost.
+Until someone claims a ledger, every sandbox that has it for `append` can write.
+A **claim** makes one sandbox the holder, and from then on only its writes are accepted:
 
 ```python
 with events.holding():
     events.append("only I write now")
 ```
 
-A claim with `expect_next` succeeds only if the ledger ends where you expect, so when several sandboxes race for a ledger, one wins.
-`tail` says who holds it and whether that sandbox still runs, which tells the others when to take over.
+A later claim takes the ledger from the holder, whose writes are then refused, even if it doesn't know yet that it lost.
+So two sandboxes that both think they're in charge can't both write.
+The same holds for a sandbox that went back in time, such as a fork or one restored from a checkpoint.
 
-Callers often need to reach the holder, since only it takes writes.
-A private network's [holder name](/docs/reference/private-network#reach-the-replica-that-writes), such as `holder.kv`, leads to whichever replica holds the ledger's claim.
+Once a ledger has been claimed, it takes writes only under a claim.
+After the block above, which releases the claim, an append without one is refused.
 
-A sandbox that went back in time can still think it holds a claim.
-After `restored`, `forked`, or `woke` in its [lifecycle events](/docs/reference/guest-api#sleep-and-wake), a holder checks `tail` before it writes again: a fork is a new instance, and a restored or woken sandbox may have lost the claim while it was away.
-The ledger refuses its writes either way, since they name the old epoch.
-
-## Replicas
-
-The SDKs' `Replica` does what every store on a ledger needs: it follows the ledger into a state, claims the ledger when no one holds it, releases the claim when the sandbox is told `stopping`, checks its claim after the events above, and stores snapshots.
-The state is any object with four methods, `applied`, `apply`, `snapshot`, and `restore`, so the same replica works over SQLite, a map in memory, or anything with an atomic write.
-Python's `SQLiteState` is one, which copies a SQLite file page by page.
+If other sandboxes need to reach the holder, a private network can give it [a name](/docs/reference/private-network#reach-the-replica-that-writes), such as `holder.kv`.
 
 ## Snapshots
 
-A ledger holds 1 GiB unless you give it more, snapshots included.
-To keep it small, store your state as a **snapshot** at an index and trim the entries before it.
-A reader that starts below the trim point gets the snapshot first, then the entries after it.
+A ledger holds 1 GiB unless you give it more, up to 16 GiB, and then refuses appends.
+To keep it small, store your state as a **snapshot** at an index, and trim the entries before it.
+Entries stay until you trim them.
 
-A ledger keeps one snapshot unless it was created with `--keep-snapshots`, up to 16.
-When it keeps several, a trim stops at the oldest, so the entries since each kept snapshot stay, and you can go back to any of them:
+A reader that starts before the oldest entry gets the snapshot first, and then the entries after it.
+With `--keep-snapshots 4`, the ledger keeps the last four and the entries since the oldest, so you can go back to any of them.
 
-```sh
-capsid ledger create events --keep-snapshots 4
-capsid ledger snapshot ls events
-```
-
-When your state is too large for one snapshot, or already lives in files, put the files in a [bucket](/docs/concepts/buckets) and store the list of them as the snapshot, with each object's ETag:
-
-```python
-written = capsid.Bucket("pages").put("segment-7", data)
-events.put_snapshot_objects(index, [
-    {"bucket": "pages", "key": written.key, "etag": written.etag},
-])
-```
-
-Each object must have that ETag when the snapshot is stored.
-While the ledger keeps the snapshot, nobody can overwrite or delete those objects, or remove their bucket.
-Once the ledger drops the snapshot, the objects are yours to change again.
+`Replica` in the Python and TypeScript SDKs does this for you: it applies the entries to your state, claims the ledger when nobody holds it, and stores snapshots.
 
 ## Forks
 
-A **fork** is a new ledger with what another held through an index: the snapshot at or below it, then the entries up to it, at the same indexes.
+A **fork** is a new ledger with what another held up to an index:
 
 ```sh
 capsid ledger fork events events-before-the-bug --at 1200
 ```
 
-Without `--at`, the fork copies the whole ledger, which makes it a branch you can write to without touching the source.
-With an earlier index it is a point-in-time copy, as far back as the oldest snapshot the source keeps.
-The fork ends with a release, so the first sandbox to write to it claims it, and the source goes on as before.
+Without `--at`, it copies the whole ledger.
+The source stays as it is, and the first sandbox that writes to the fork has to claim it.
 
-## Where the entries are
+## When a worker is lost
 
-In a cluster, a ledger's entries are on up to three workers, and an append is answered once two of them have written it to disk.
-The workers keep them encrypted, under a key of the ledger's own that only the leader hands out.
-If a worker is lost, the ledger moves to the others about 6 seconds after the worker's last heartbeat, and every answered append is still there.
-An append that was in flight when the worker went may or may not be in; the SDK and the CLI retry it with the same request ID, and the ledger applies it once.
-On a single host, the entries have one copy.
-A cluster holds up to 4,096 ledgers.
+A ledger's entries are on up to three workers, and an append is answered once most of them have written it to disk.
+With three, you can lose one: the ledger continues on the others about 6 seconds later, with every answered append.
+With two, it waits until the lost one is back, or until you remove it with `capsid cluster forget`.
+On a single host, there's one copy.
 
-## In scripts
+An append that was under way may or may not be in the ledger.
+The SDK and the CLI send it again with the same request ID, and the ledger adds it once.
 
-A [script](/docs/reference/script-bindings#ledgers) binds ledgers in its `[ledgers]` table and gets each one in `env`:
-
-```js
-export default {
-  async fetch(request, env) {
-    const { epoch } = await env.EVENTS.claim();
-    await env.EVENTS.append(['first', 'second'], { epoch });
-    const page = await env.EVENTS.read({ from: 1 });
-    return Response.json(page.entries.length);
-  },
-};
-```
-
-Every invocation of the script shares the binding, so it keeps no epoch: a write under a claim names the epoch the claim returned.
-A program in a sandbox can use `Ledger` from [`@capsidjs/sdk/guest`](/docs/reference/typescript-sdk), which keeps the epoch like the Python SDK.
+The entries are encrypted on disk.
+While the [keyring](/docs/concepts/secrets-and-identity#the-keyring) is sealed, workers can't get the keys of ledgers they don't have open.
 
 ## Next
 
-- [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) runs two stores whose replicas follow one ledger each, and [Branch a database](/docs/guides/branch-a-database) copies one at an index.
-- The [guest API](/docs/reference/guest-api-ledgers) and the [Python SDK](/docs/reference/python-in-a-sandbox#ledgers) have every request and method.
+- [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) runs stores whose replicas follow one.
+- [Branch a database](/docs/guides/branch-a-database) copies a database at an index.
+- The [guest API](/docs/reference/guest-api-ledgers), the [Python SDK](/docs/reference/python-in-a-sandbox#ledgers), and [scripts](/docs/reference/script-bindings#ledgers) have every request, method, and limit.
 - [The segment log](/docs/architecture/segment-log) explains how a ledger stays correct when workers fail.
