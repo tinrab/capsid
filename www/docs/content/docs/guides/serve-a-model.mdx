@@ -21,7 +21,7 @@ import capsid
 image = capsid.Image("docker.io/library/python:3.13-slim").pip(
     "torch==2.9.0", "transformers==4.57.1"
 )
-app = capsid.App("chat", image=image)
+app = capsid.App("llm", image=image)
 
 
 @app.cls(
@@ -92,14 +92,14 @@ Any Python program can now call it:
 ```python
 import capsid
 
-chat = capsid.Class.lookup("chat", "Chat")()
+chat = capsid.Class.lookup("llm", "Chat")()
 print(chat.answer.remote("What is a virtual machine?"))
 ```
 
 So can the shell:
 
 ```sh
-capsid function call chat-chat --method answer '"What is a virtual machine?"'
+capsid function call llm-chat --method answer '"What is a virtual machine?"'
 ```
 
 After 5 minutes without a call, as `idle` says, Capsid removes the sandbox and frees its GPU.
@@ -108,7 +108,7 @@ The next call waits for a new one.
 To keep one sandbox ready at all times:
 
 ```sh
-capsid function scale chat-chat --warm 1
+capsid function scale llm-chat --warm 1
 ```
 
 That lasts until the next deploy, so also add `warm=1` to `@app.cls`.
@@ -125,7 +125,7 @@ sudo capsid install --edge 127.0.0.1:8000
 Create a route to the class, and a key for it:
 
 ```sh
-capsid route put ask --function chat-chat
+capsid route put ask --function llm-chat
 capsid key create ask-client --route ask
 export KEY=csk_…
 ```
@@ -157,7 +157,7 @@ The route sends the model's answers as they are.
 To check a question, change it, or keep the answers, put a [script](/docs/guides/run-javascript-handlers) in front.
 [`examples/scripts/assistant`](https://github.com/tinrab/capsid/tree/main/examples/scripts/assistant) calls `tell`, sends each piece as a server-sent event, and keeps the whole answer in a [bucket](/docs/concepts/buckets).
 
-It binds the function `chat-chat` and the bucket `answers`, which must exist before you deploy it:
+It binds the function `llm-chat` and the bucket `answers`, which must exist before you deploy it:
 
 ```sh
 git clone --depth 1 https://github.com/tinrab/capsid capsid-source
@@ -205,7 +205,7 @@ Connections don't survive in a copy, so open them in a function with `after_snap
 
 Capsid moves the GPU's memory into the sandbox before it saves the copy, so `memory_mib` has to be large enough for both.
 The NVIDIA driver has to support this.
-If it doesn't work, `capsid logs function/chat-chat` says so, and sandboxes start without a copy.
+If it doesn't work, `capsid logs function/llm-chat` says so, and sandboxes start without a copy.
 
 ## Offer several sizes
 
@@ -230,7 +230,7 @@ Up to 8 sizes can have sandboxes at the same time, or as many as `max_parameter_
 ## Find out why loading fails
 
 ```sh
-capsid function inspect chat-chat
+capsid function inspect llm-chat
 ```
 
 `blocked` has the end of the traceback.
@@ -239,13 +239,13 @@ After 5 failed starts in a row, the waiting calls fail with it.
 To look around, open a shell in a sandbox with the same image, files, and GPU:
 
 ```sh
-capsid function shell chat-chat
+capsid function shell llm-chat
 ```
 
 A command after `--` runs instead of the shell:
 
 ```sh
-capsid function shell chat-chat -- python3 -c 'import torch; print(torch.cuda.is_available())'
+capsid function shell llm-chat -- python3 -c 'import torch; print(torch.cuda.is_available())'
 ```
 
 ## Clean up
@@ -255,7 +255,7 @@ capsid script rm assistant
 capsid bucket rm answers --yes
 capsid key rm ask-client
 capsid route rm ask
-capsid function rm chat-chat
+capsid function rm llm-chat
 ```
 
 The dataset `smollm` stays for other sandboxes.

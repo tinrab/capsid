@@ -15,6 +15,7 @@ LANGUAGES = {
     "mermaid",
     "nix",
     "python",
+    "rust",
     "sh",
     "sql",
     "toml",
