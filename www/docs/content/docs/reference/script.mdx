@@ -1,11 +1,9 @@
 ---
 title: Script
-description: The fields of script.toml, the handlers a script can export, the JavaScript APIs it can use, its limits, what it can bind, how it acts on the cluster, and the API of the durable objects it exports.
+description: The fields and limits of script.toml, the settings of a project's script host, and how versions, registries, and invocation logs work.
 ---
 
-A script is a folder with a `script.toml` and some JavaScript modules.
-Deploy it with `capsid script deploy DIRECTORY`.
-The project's [script host](#the-script-host) runs it.
+A script is a folder with a `script.toml` and some JavaScript modules, which `capsid script deploy DIRECTORY` deploys to the project's [script host](#the-script-host).
 
 ```toml title="script.toml"
 name = "hello"
@@ -24,6 +22,9 @@ ROOMS = "rooms"
 
 [buckets]
 FILES = "uploads"
+
+[ledgers]
+AUDIT = "audit:read"
 
 [kms]
 ORDERS = "orders"
@@ -46,118 +47,228 @@ cpu_ms = 1000
 memory_mib = 64
 ```
 
-| Field          | Meaning                                                                                                                                        |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`         | Required                                                                                                                                       |
-| `main`         | The module that exports the handlers, `index.js` by default                                                                                    |
-| `modules`      | The module files to deploy, relative to `script.toml`; by default every module file in the folder                                              |
-| `crons`        | Up to 4 cron expressions, in UTC                                                                                                               |
-| `events`       | The kinds of the project's [events](/docs/reference/script-runtime#events) that the `event` handler gets                                       |
-| `events_below` | Whether the `event` handler also gets those kinds from the projects below, `false` by default                                                  |
-| `[vars]`       | Plain values for `env`, up to 5 KiB each                                                                                                       |
-| `[secrets]`    | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision                                                                             |
-| `[durables]`   | [Durable classes](/docs/reference/script-bindings#durables) for `env`, by class name                                                           |
-| `[buckets]`    | [Buckets](/docs/reference/script-bindings#buckets) for `env`, by bucket name                                                                   |
-| `[ledgers]`    | [Ledgers](/docs/reference/script-bindings#ledgers) for `env`: `NAME`, or `NAME:read` to only read                                              |
-| `[kms]`        | [KMS keys](/docs/reference/script-bindings#kms-keys) for `env`: `NAME`, or `NAME:encrypt` for only what reveals no plaintext and signs nothing |
-| `[ca]`         | [Certificate authorities](/docs/reference/script-bindings#certificate-authorities) for `env`: `NAME`, or `NAME:trust` to only read the roots   |
-| `[functions]`  | [Functions](/docs/reference/script-bindings#functions) for `env`, by function name                                                             |
-| `[sandboxes]`  | A budget for the script's [sandboxes](/docs/reference/script-bindings#sandboxes)                                                               |
-| `[limits]`     | See [Limits](#limits)                                                                                                                          |
+[Script runtime](/docs/reference/script-runtime) describes the handlers that the modules export.
+[Script bindings](/docs/reference/script-bindings) describes what each table puts in the handlers' `env`.
 
-A script has no routes of its own: a [route](/docs/reference/route#scripts) with `--script` leads to it, and `capsid script fetch` reaches it by name.
+## Fields
 
-Variables, secrets, and durable, bucket, ledger, KMS, authority, and function bindings together can be at most 128, and their names are identifiers of up to 128 bytes that can't start with `CAPSID_`.
-A name can be bound only once, and `CAPSID` and `SANDBOXES` are Capsid's own: see [The project API](/docs/reference/script-bindings#the-project-api) and [Sandboxes](/docs/reference/script-bindings#sandboxes).
+| Field          | Default               | Range                                                | Meaning                                                                                        |
+| -------------- | --------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `name`         | required              | 1 to 63 characters                                   | The script's name in its project                                                               |
+| `main`         | `"index.js"`          | a `.js` or `.mjs` module                             | The module that exports the handlers                                                           |
+| `modules`      | all in the folder     | 1 to 256 files                                       | The module files to deploy, relative to `script.toml`                                          |
+| `crons`        | none                  | up to 4 expressions of five fields                   | When the `scheduled` handler runs, in UTC                                                      |
+| `events`       | none                  | [event kinds](/docs/reference/script-runtime#events) | The kinds of the project's events that the `event` handler gets                                |
+| `events_below` | `false`               | `true`, `false`                                      | Whether the `event` handler also gets those kinds from the projects below                      |
+| `[vars]`       | none                  | up to 5 KiB each                                     | Plain values for `env`                                                                         |
+| `[secrets]`    | none                  | `NAME`, `NAME@REVISION`                              | [Secrets](/docs/concepts/secrets-and-identity) for `env`                                       |
+| `[durables]`   | none                  | names of classes                                     | [Durable classes](/docs/reference/script-bindings#durables) for `env`                          |
+| `[buckets]`    | none                  | names of buckets                                     | [Buckets](/docs/reference/script-bindings#buckets) for `env`                                   |
+| `[ledgers]`    | none                  | `NAME`, `NAME:read`                                  | [Ledgers](/docs/reference/script-bindings#ledgers) for `env`                                   |
+| `[kms]`        | none                  | `NAME`, `NAME:encrypt`                               | [KMS keys](/docs/reference/script-bindings#kms-keys) for `env`                                 |
+| `[ca]`         | none                  | `NAME`, `NAME:trust`                                 | [Certificate authorities](/docs/reference/script-bindings#certificate-authorities) for `env`   |
+| `[functions]`  | none                  | names of functions                                   | [Functions](/docs/reference/script-bindings#functions) for `env`                               |
+| `[sandboxes]`  | none                  |                                                      | The budget of [sandboxes](/docs/reference/script-bindings#sandboxes) that the script may start |
+| `[limits]`     | see [Limits](#limits) |                                                      | What one invocation may use                                                                    |
 
-## The script host
+**Rules**
 
-Capsid runs one service for each project that has a script or a durable class backed by one, and removes it with the last of them.
-Its replicas run `capsid-isolate` from an image that comes with Capsid, and each one runs all of the project's scripts.
-`capsid script host` shows and changes how it runs:
+- An unknown field is an error.
+- Without `modules`, Capsid deploys every module file in the folder and its subfolders.
+  It skips `node_modules` and names that start with `.`.
+- `events_below` needs `events`.
+- A secret without `@REVISION` is read at its latest revision each time a host loads the version.
+- The names in the tables are the names in `env`.
+  They have letters, digits, and `_`, up to 128 bytes, and can't start with a digit or with `CAPSID_`.
+- A name can be bound once in all the tables together.
+  `CAPSID` and `SANDBOXES` are reserved.
+- Variables, secrets, and bindings together can be at most 128, with at most 16 ledgers, 16 KMS keys, and 16 certificate authorities.
+- One version can bind a ledger, a KMS key, or an authority under one name only.
+- Every durable class, bucket, ledger, key, authority, and function that the file names must exist when you deploy.
 
-| Option            | Default       | Meaning                                                                              |
-| ----------------- | ------------- | ------------------------------------------------------------------------------------ |
-| `--replicas`      | 1             | The replicas it keeps, 1 to 256                                                      |
-| `--max-replicas`  | `replicas`    | Up to how many it adds for edge requests, 64 at once on each replica, and at 70% CPU |
-| `--cpus`          | 1             | vCPUs of each replica, 1 to 64                                                       |
-| `--memory-mib`    | 512           | Memory of each replica, 256 to 65,536, which its isolates share                      |
-| `--egress`        | `none`        | Where `fetch` may go: `none` or `public`                                             |
-| `--egress-policy` |               | An [egress policy](/docs/guides/restrict-outbound-traffic) of the project instead    |
-| `--runtime`       | `firecracker` | `firecracker` or `gvisor`                                                            |
-
-Without options, it shows the settings and the host's replicas.
-The host is a workload named `script-host`, which `capsid workload` commands show but don't change, and no workload of yours can take that name.
+A script has no address of its own.
+A [route](/docs/reference/route#scripts) with `--script` sends requests from the internet to it, and `capsid script fetch NAME PATH` sends one from your machine.
 
 ## Modules
 
-A script can import only its own files, by relative path.
-Files ending in `.js` or `.mjs` are modules, `.json` files are parsed, and `.txt`, `.html`, `.css`, `.md`, and `.svg` are imported as text.
-There can be at most 256 files, with 1 MiB in total.
+A module imports other files of the script by a path that starts with `./`, `../`, or `/`, where `/` is the folder of `script.toml`.
 
-To use packages from npm, bundle them into your files first.
+| Files                                  | Imported as                    |
+| -------------------------------------- | ------------------------------ |
+| `.js`, `.mjs`                          | A JavaScript module            |
+| `.json`                                | The parsed value, as `default` |
+| `.txt`, `.html`, `.css`, `.md`, `.svg` | The text, as `default`         |
+
+**Rules**
+
+- The files have at most 1 MiB in total.
+- A file's path has up to 256 bytes, without spaces or backslashes.
+- Packages can't be imported by name.
+  Bundle packages from npm into your files before you deploy.
+- `import()` inside a function fails; only `import` statements work.
 
 ## Limits
 
-| Field           | Default | Range               | Limits                                             | Over the limit |
-| --------------- | ------- | ------------------- | -------------------------------------------------- | -------------- |
-| `cpu_ms`        | 30,000  | 1 to 300,000        | CPU time for one request, without waiting          | 503            |
-| `memory_mib`    | 128     | 16 to 512           | Memory of the isolate, shared by its requests      | 503            |
-| `wall_ms`       | 60,000  | 1 to 600,000        | Time until the response                            | 504            |
-| `subrequests`   | 1,000   | 0 to 10,000         | Calls to `fetch`, handles, and `env` bindings      | The call fails |
-| `stream_ms`     | 600,000 | 1,000 to 86,400,000 | Time for the body of the response, after its start | It breaks off  |
-| `wait_until_ms` | 30,000  | 0 to 600,000        | Work after the end of the response                 | It's stopped   |
+These are the fields of `[limits]`:
 
-A project's profile can set other defaults, and ceilings.
-A deploy that asks for more than the ceiling is refused, and lowering a ceiling affects versions that are already running.
-A script that takes more than a second of CPU to load fails to deploy.
+| Field           | Default              | Range                                   | Meaning                                                         |
+| --------------- | -------------------- | --------------------------------------- | --------------------------------------------------------------- |
+| `cpu_ms`        | 30,000               | 1 to 300,000 (5 minutes)                | The CPU time of one invocation, without waiting                 |
+| `memory_mib`    | 128                  | 16 to 512                               | The memory of the isolate, which concurrent invocations share   |
+| `wall_ms`       | 60,000 (1 minute)    | 1 to 600,000 (10 minutes)               | The time until the response                                     |
+| `subrequests`   | 1,000                | 0 to 10,000                             | The requests one invocation sends, through `fetch` or a binding |
+| `stream_ms`     | 600,000 (10 minutes) | 1,000 to 86,400,000 (1 second to 1 day) | The time for the body of a streamed response, from its start    |
+| `wait_until_ms` | 30,000               | 0 to 600,000 (10 minutes)               | The time for `waitUntil` work after the end of the response     |
 
-Waiting for the next piece of a stream takes no CPU time, so a script that passes on a model's answer uses little.
-`memory_mib` covers the JavaScript heap and, apart from it, the bytes in `ArrayBuffer`s, such as the pieces of a stream that a script keeps.
+An **isolate** is a separate JavaScript heap in a replica's process.
+A loaded version has one on each vCPU that runs it, and concurrent invocations share it.
+Every other limit applies to one invocation.
 
-A replica gives isolates at most three quarters of its memory.
-It drops idle ones to make room.
+| Over            | What happens                                                                           |
+| --------------- | -------------------------------------------------------------------------------------- |
+| `cpu_ms`        | The host stops the isolate, and every invocation in it that hasn't answered gets a 503 |
+| `memory_mib`    | The same as for `cpu_ms`                                                               |
+| `wall_ms`       | The client gets a 504                                                                  |
+| `subrequests`   | The call throws                                                                        |
+| `stream_ms`     | The connection is cut                                                                  |
+| `wait_until_ms` | The work is stopped                                                                    |
+
+**Rules**
+
+- `memory_mib` limits the JavaScript heap.
+  The same limit applies a second time to the bytes in `ArrayBuffer`s, such as the pieces of a stream that a script keeps.
+- Waiting for the next piece of a stream takes no CPU time.
+- A project's [profile](/docs/reference/profiles#ceilings) can set other defaults, and ceilings below these ranges.
+  A deploy that asks for more than a ceiling is refused.
+- When a ceiling is lowered, it applies to the next invocation of versions that are already deployed.
+  An isolate that is already loaded keeps its memory limit.
+- Loading a version can take 1 second of CPU time.
+  A version that needs more fails to deploy.
+
+## The script host
+
+Capsid runs one service for each project that has a script, or a durable class backed by one.
+It removes the service when the last of them is removed.
+Every replica of this **script host** runs all of the project's scripts, from an image that comes with Capsid.
+
+`capsid script host` shows its settings and replicas, and [its options](/docs/reference/cli/scripts-and-routes#capsid-script-host) change them:
+
+| Option            | Default       | Range                   | Meaning                                                           |
+| ----------------- | ------------- | ----------------------- | ----------------------------------------------------------------- |
+| `--replicas`      | 1             | 1 to 256                | The replicas that always run                                      |
+| `--max-replicas`  | `--replicas`  | `--replicas` to 256     | The most replicas that autoscaling may start                      |
+| `--cpus`          | 1             | 1 to 64                 | The vCPUs of each replica                                         |
+| `--memory-mib`    | 512           | 256 to 65,536           | The memory of each replica, which its isolates share              |
+| `--egress`        | `none`        | `none`, `public`        | Where `fetch` can connect to                                      |
+| `--egress-policy` | none          | a policy of the project | The [egress policy](/docs/reference/egress) that `fetch` is under |
+| `--runtime`       | `firecracker` | `firecracker`, `gvisor` | The runtime of the replicas                                       |
+
+**Rules**
+
+- `--egress` and `--egress-policy` exclude each other.
+  Either one applies to every script of the project.
+- With `--max-replicas`, Capsid adds replicas above 64 concurrent edge requests on each, or above 70% CPU.
+- A replica that is being replaced gets 60 seconds to finish its streamed answers.
+- The host is a workload named `script-host`.
+  `capsid workload` commands show it and refuse to change it, and no workload of yours can have that name.
+
+A replica gives its isolates at most three quarters of its memory.
+It unloads the ones that have been idle the longest to make room.
+It loads at most 64 on each vCPU.
+An isolate with an open stream or a running invocation can't be unloaded, even after a newer version is active.
+At 512 MiB, a Firecracker replica has room for two isolates of the default size, so give the host more memory if your scripts hold streams for minutes.
+A version whose `memory_mib` is above the whole share fails to load.
 
 ## Versions
 
-Each deploy makes a version, named by a hash of its files.
-A version takes over when a replica of the host has loaded it without an error.
-The host's replicas look for changes every second, so the old version can answer for a moment longer.
+Each deploy makes a version, named by a hash of its `script.toml` and its modules.
+A changed limit therefore makes a new version, and deploying the same content again reuses the old one.
 
-Deploying the same files again reuses their version.
-`capsid script rollback` goes back to the previous one, `--version N` to another, and a script keeps its latest 16.
-`capsid script deploy` waits up to `--timeout`, 120 seconds by default, for the version to take over, and `--detach` returns at once.
+| State        | Meaning                                                                  |
+| ------------ | ------------------------------------------------------------------------ |
+| `validating` | No replica of the host has loaded it yet                                 |
+| `ready`      | A replica loaded it, so it is active or you can roll back to it          |
+| `failed`     | A replica couldn't load it; `capsid script inspect NAME` shows the error |
+
+A version becomes active when the first replica has loaded it.
+The replicas look for changes every second, so another replica can answer with the old version for a moment longer.
+The version fails if its main module exports neither handlers nor a class, or if a top-level `await` waits for something outside, such as a `fetch`.
+
+`capsid script deploy` waits up to `--timeout`, 120 seconds by default, until the version is ready or failed.
+`--detach` returns at once.
+
+`capsid script rollback NAME` activates the latest `ready` version before the active one, and `--version N` any other `ready` one.
+A script keeps its latest 16 versions, and the active one.
 
 A replica reads secrets when it loads a version, and keeps those values while the version is loaded.
 
 ## Registries
 
-`capsid script push NAME REF` pushes the active version to a registry, and `--version N` another one.
-The registry gets an OCI artifact of type `application/vnd.capsid.script.v1`: the spec from `script.toml` as its config, and the modules as one tar layer.
-`capsid script deploy REF` deploys it, in this project or another, and the version has the same hash it had when it was pushed:
+`capsid script push NAME REFERENCE` pushes the active version to a registry, and `--version N` another one.
+`capsid script deploy REFERENCE` deploys it, in this project or another:
 
 ```sh
 capsid script push hello registry.example.com/team/hello:v3
 capsid --project staging script deploy registry.example.com/team/hello:v3
 ```
 
-`deploy` reads its argument as a registry reference when no file or folder has that name.
-Both log in with the project's [registry login](/docs/concepts/images#private-registries).
-Secrets, durable classes, and buckets the spec names must exist in the project that deploys it.
+The artifact is an OCI artifact of type `application/vnd.capsid.script.v1`.
+Its config is the content of `script.toml`, and its one layer is a tar of the modules.
+
+**Rules**
+
+- `deploy` reads its argument as a registry reference if no file or folder has that name.
+- Both commands use the project's [registry login](/docs/concepts/images#private-registries).
+- The secrets, classes, buckets, and other records that the version names must exist in the project that deploys it.
+- A version that binds ledgers gets another hash in another project, since a version names its ledgers by their IDs.
 
 ## Logs
 
-Each request writes one line of JSON to its host's output.
-`capsid script logs NAME` collects them from all of the host's replicas.
-A line has the outcome, the status, CPU and wall time, what the script wrote to `console`, and the exception if there was one.
-The outcome is one of:
+Each invocation writes one line of JSON to the output of its host's replica.
+An invocation is a request, a cron, an event, a reconcile, or an event of a [durable object](/docs/reference/durable-object).
+`capsid script logs NAME` collects the lines from all replicas, and `--durable CLASS/KEY` prints only those of one object.
+A replica keeps its recent output only.
 
-- `ok`, `exception`, or `timeout`
-- `cancelled`, when the client left before it had the whole answer
-- `exceeded_cpu` or `exceeded_memory`
-- `load_failed`, when the version didn't load
-- `reset`, when the durable object it ran on reset
-- `budget`, when a budget of the project was used up
+| Field         | Meaning                                                                                                             |
+| ------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `finished_at` | When the invocation ended, in milliseconds since the Unix epoch                                                     |
+| `script`      | The script's name                                                                                                   |
+| `version`     | The version's hash                                                                                                  |
+| `event`       | `fetch`, `scheduled`, `event`, `reconcile`, `durable-fetch`, `durable-alarm`, `durable-socket`, or `durable-delete` |
+| `durable`     | The object's `CLASS/KEY`, for an event of an object                                                                 |
+| `outcome`     | How it ended, from the next table                                                                                   |
+| `status`      | The status of the response, if there was one                                                                        |
+| `cpu_ms`      | The CPU time                                                                                                        |
+| `wall_ms`     | The time from start to end                                                                                          |
+| `subrequests` | The requests it sent                                                                                                |
+| `logs`        | What the script wrote to `console`: a list of `level` and `message`, up to 1,024 lines of 16 KiB                    |
+| `truncated`   | `true` if `logs` lacks lines or parts of them                                                                       |
+| `error`       | The exception or the reason, if there was one                                                                       |
 
-A request, alarm, or WebSocket event of a [durable object](/docs/reference/durable-object) also has `durable`, its class and key as `CLASS/KEY`.
-`capsid script logs NAME --durable CLASS/KEY` prints only that object's lines.
+| Outcome           | Meaning                                                        |
+| ----------------- | -------------------------------------------------------------- |
+| `ok`              | The handler finished                                           |
+| `exception`       | The handler threw, or returned no `Response`                   |
+| `timeout`         | It took longer than `wall_ms`, `stream_ms`, or `wait_until_ms` |
+| `cancelled`       | The client left before it had the whole answer                 |
+| `exceeded_cpu`    | It used more than `cpu_ms`                                     |
+| `exceeded_memory` | The isolate used more than `memory_mib`                        |
+| `load_failed`     | The version couldn't be loaded                                 |
+| `reset`           | The durable object it ran on reset                             |
+| `budget`          | A budget of the project was used up, so it didn't run          |
+
+## Removal
+
+`capsid script rm NAME` removes a script with its versions, its [sandboxes](/docs/reference/script-bindings#sandboxes), and the roles granted to it.
+It fails while a durable class or a [kind](/docs/reference/kinds) names the script.
+
+## Access
+
+| To                                                             | You need                            |
+| -------------------------------------------------------------- | ----------------------------------- |
+| List and inspect scripts, and show the script host             | `script.read`                       |
+| Deploy, push, roll back, or remove, and change the script host | `script.write`                      |
+| Use `capsid script fetch`                                      | `script.read` and `instance.exec`   |
+| Use `capsid script logs`                                       | `script.read` and `instance.output` |
+
+A cluster has at most 1,024 scripts in all its projects, and a project's profile can lower that with the quota `scripts`.

@@ -1,10 +1,9 @@
 ---
 title: Durable objects
-description: "The class behind a script's durables: handlers, ctx, storage, steps, alarms, and WebSockets."
+description: 'The API of a JavaScript class behind a durable: its handlers, ctx, storage, when writes commit, steps, alarms, and WebSockets.'
 ---
 
-A script class backs each of its keys with an instance of a JavaScript class that the script exports, named by the class's `export`.
-The instance is an **object**: one per key, on the host that owns the key's shard.
+A durable **object** is an instance of a JavaScript class that a [script](/docs/reference/script) exports, one for each key of a [durable class](/docs/reference/durable-class) with `script` and `export`.
 
 ```js title="index.js"
 export class Room {
@@ -23,6 +22,7 @@ export class Room {
   }
 
   socketMessage(socket, data) {
+    this.ctx.storage.put('count', this.count() + 1);
     for (const other of this.ctx.sockets.list('member')) {
       other.send(`${socket.attachment.name}: ${data}`);
     }
@@ -38,143 +38,213 @@ export class Room {
 }
 ```
 
-The constructor gets `ctx` and the script's `env`.
-An object leaves memory after the class's `idle_ms` without an event, and the next event builds a new instance from storage.
+The object runs on the replica of the project's [script host](/docs/reference/script#the-script-host) that owns the key's shard.
+Its constructor gets `ctx` and the script's `env`.
+An object leaves memory after the class's `idle_ms` without an event, 10 seconds by default.
+The next event creates a new instance, which finds the same storage.
 
 ## Object handlers
 
-| Method                                        | Called for                                                     |
-| --------------------------------------------- | -------------------------------------------------------------- |
-| `fetch(request)`                              | A request from a route, the CLI, or a handle's `fetch`         |
-| `alarm(info)`                                 | The object's alarm                                             |
-| `socketMessage(socket, data)`                 | A message on an accepted socket: a string, or an `ArrayBuffer` |
-| `socketClose(socket, code, reason, wasClean)` | The client closed the socket, or its connection ended          |
-| `socketError(socket, error)`                  | The socket failed, such as on a message over the limit         |
-| Any other method                              | A call by name from a handle, with JSON arguments and result   |
+| Method                                        | Called for                                                                                                      |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `fetch(request)`                              | A request from a [route](/docs/reference/route#durables), the CLI, or a handle's `fetch`                        |
+| `alarm(info)`                                 | The object's [alarm](#alarms)                                                                                   |
+| `socketMessage(socket, data)`                 | A message on an accepted [WebSocket](#websockets): a string, or an `ArrayBuffer`                                |
+| `socketClose(socket, code, reason, wasClean)` | The client closed the socket, or its connection ended                                                           |
+| `socketError(socket, error)`                  | The socket failed, such as on a message over the limit                                                          |
+| Any other method                              | A call by name from a [handle](/docs/reference/script-bindings#durables), with JSON arguments and a JSON result |
 
-Callers can't call the handlers by name.
+Every handler can return a promise.
+Callers can't call the first five by name.
 
-An object runs one event at a time, in **turns**: a turn is the handler and the promises it waits on.
-Everything a turn writes is one transaction, committed when the turn ends.
-The response, and any socket message the turn sent, leave the host only after that commit is acknowledged by the shard's replicas, as [durable storage](/docs/architecture/durable-storage) describes.
-If the commit fails, the object resets: its events in flight fail, its sockets close with 1011, and the next event builds it again from storage.
-It also resets when a storage read or commit takes over 30 seconds, when an `exclusive` section fails, and when its project holds its whole `durable_mib` quota and the turn would grow it, which answers 507.
-If the isolate breaks its CPU or memory limit, every object in it resets.
-One turn's commit writes at most 32 MiB of pages.
+## Turns
 
-An object can answer with a [stream](/docs/reference/script-runtime#bodies-and-streams).
-Each piece leaves the host once the writes made before it are acknowledged, and if such a commit fails, the answer breaks off before that piece.
-Other events of the object run between two pieces.
-When a new version takes over, the key is deleted, or the shard moves to another host, an open answer gets 10 seconds to finish and is then broken off, so that it doesn't hold up the next event.
+A **turn** is the code an object runs until it waits for something outside, such as a `fetch` or a timer.
+The writes of a turn are one transaction, which commits when the turn ends.
+A handler that waits three times therefore has four turns, and its writes before the first wait are kept even if it throws later.
 
-Up to 128 events wait for an object, or fewer under the profile's `durable_waiting` ceiling; the next ones get a 503.
-An object leaves memory only when nothing waits for it and nothing it sent is held.
+Two turns of an object never run at the same time.
+While a handler waits, other events of the object can run.
+To change storage before and after a wait without another event in between, use [`ctx.exclusive`](#ctx).
+
+Nothing leaves the host before the writes made ahead of it are acknowledged by a majority of the shard's replicas.
+This holds for responses, each piece of a [streamed response](/docs/reference/script-runtime#bodies-and-streams), socket messages, `fetch` requests, and calls through `env`.
+[Durable storage](/docs/architecture/durable-storage) describes the replicas.
+
+## When an object resets
+
+When an object **resets**, its running events fail with a 503, its sockets close with the code 1011, and the next event creates it again from the last acknowledged commit.
+Events that wait for the object run on the new instance.
+An object resets when:
+
+- a commit fails;
+- a storage read or commit takes over 30 seconds;
+- the callback of `ctx.exclusive` throws or takes over 30 seconds;
+- its project has used up its `durable_mib` quota and the turn would grow the object.
+  The request then gets a 507;
+- its isolate uses more than `cpu_ms` or `memory_mib`, which resets every object in the isolate;
+- its replica lost the shard and got it back at a newer generation.
+
+When a new version of the script becomes active, the key is removed, or the shard moves to another replica, an open answer gets 10 seconds to finish.
+After that, its connection is cut.
+
+## Waiting requests
+
+Requests and method calls wait while their object is created, while `ctx.exclusive` runs, and while the object moves to a new version.
+Up to 128 of them wait for one object, or fewer under the profile's [`durable_waiting`](/docs/reference/profiles#ceilings) ceiling.
+The next ones get a 503.
+Alarms and socket events don't count.
+A waiting request whose client leaves doesn't run.
 
 ## `ctx`
 
-| Member                                            | What it does                                                                                           |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `ctx.key`                                         | The object's key                                                                                       |
-| `ctx.storage.sql(query, ...params)`               | Runs one SQL statement on the object's SQLite database and returns the rows as objects                 |
-| `ctx.storage.get(key)`                            | The value stored under `key`, or `undefined`                                                           |
-| `ctx.storage.put(key, value)`                     | Stores a value that JSON can encode                                                                    |
-| `ctx.storage.delete(key)`                         | Removes `key`, and returns whether it was there                                                        |
-| `ctx.storage.list({prefix, limit})`               | A `Map` of the keys that start with `prefix`, in order, at most `limit`                                |
-| `ctx.alarm.set(time)`                             | Sets the object's one alarm to a `Date` or milliseconds since the Unix epoch, replacing the one before |
-| `ctx.alarm.get()`                                 | The alarm's time in milliseconds, or `null`                                                            |
-| `ctx.alarm.delete()`                              | Clears the alarm                                                                                       |
-| `ctx.sockets.accept(request, {tags, attachment})` | Accepts a WebSocket upgrade, and returns `{socket, response}`; the handler returns `response`          |
-| `ctx.sockets.list(tag)`                           | The object's open sockets, those with `tag` if given                                                   |
-| `ctx.exclusive(callback)`                         | Holds the object's other events until `callback`'s promise settles, and returns it                     |
-| `ctx.waitUntil(promise)`                          | Lets work go on after the response                                                                     |
-| `ctx.step(name, fn)`                              | Runs `fn` once for `name` and returns its JSON result; later calls of the name return the recorded one |
-| `ctx.step.delete(name)`                           | Forgets the step's result, so the name runs again; returns whether it was there                        |
+| Member                                              | What it does                                                                                      |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `ctx.key`                                           | The object's key                                                                                  |
+| `ctx.storage.get(key)`                              | Returns the value stored under `key`, or `undefined`                                              |
+| `ctx.storage.put(key, value)`                       | Stores a value that JSON can encode                                                               |
+| `ctx.storage.delete(key)`                           | Removes `key`, and returns whether it existed                                                     |
+| `ctx.storage.list({ prefix, limit })`               | Returns a `Map` of the keys that start with `prefix`, in order, at most `limit`                   |
+| `ctx.storage.sql(query, ...params)`                 | Runs one SQL statement on the object's SQLite database, and returns the rows as objects           |
+| `ctx.alarm.set(time)`                               | Sets the object's one alarm to a `Date` or milliseconds since the Unix epoch                      |
+| `ctx.alarm.get()`                                   | Returns the alarm's time in milliseconds, or `null`                                               |
+| `ctx.alarm.delete()`                                | Clears the alarm                                                                                  |
+| `ctx.sockets.accept(request, { tags, attachment })` | Accepts a WebSocket upgrade, and returns `{ socket, response }`                                   |
+| `ctx.sockets.list(tag)`                             | Returns the object's open sockets, oldest first, or those with `tag`                              |
+| `ctx.exclusive(callback)`                           | Holds back the object's other events until the callback's promise settles, and returns its result |
+| `ctx.waitUntil(promise)`                            | Keeps the event running after the response, until the promise settles                             |
+| `ctx.step(name, fn)`                                | Runs `fn`, records its JSON result under `name`, and returns the recorded result to later calls   |
+| `ctx.step.delete(name)`                             | Forgets a step's result, and returns whether it existed                                           |
 
-`get`, `put`, `delete`, and `list` keep their values in a table of the same database, so `sql` and they share one transaction.
-SQL can't name tables that start with `_capsid_`, which hold those values, steps, the alarm, and the commit's sequence, and it can't attach databases, open transactions or savepoints, or change pragmas.
-A string or blob in one value can be at most 2 MiB, a statement at most 100,000 bytes, and the database at most the class's `storage_mib`.
-The time a statement takes counts toward the script's CPU limit, and a statement still running when the limit is reached ends and resets the object.
+**Rules**
 
-`ctx.exclusive` nests, and the outermost one holds for at most 30 seconds.
-If its callback throws, or the time runs out, the object resets.
+- Storage calls return at once, without a promise.
+- `ctx` works only while an event of the object runs.
+- Nested calls of `ctx.exclusive` belong to the outermost one, which has 30 seconds in all.
+
+### SQL
+
+`get`, `put`, `delete`, and `list` use a table of the same database, so they share a transaction with `sql`.
+
+```js
+this.ctx.storage.sql('CREATE TABLE IF NOT EXISTS message (id INTEGER PRIMARY KEY, body TEXT)');
+this.ctx.storage.sql('INSERT INTO message (body) VALUES (?)', 'hello');
+const rows = this.ctx.storage.sql('SELECT id, body FROM message ORDER BY id DESC LIMIT ?', 10);
+```
+
+**Rules**
+
+- A parameter is `null`, a boolean, a number, a 64-bit `BigInt`, a string, or bytes.
+- An integer beyond 2^53 − 1 is returned as a `BigInt`, and a blob as a `Uint8Array`.
+- Tables whose names start with `_capsid_` are hidden and refused.
+- `ATTACH`, `BEGIN`, `COMMIT`, and savepoints are refused.
+- The only pragmas are `foreign_key_list`, `index_info`, `index_list`, `index_xinfo`, `table_info`, `table_list`, and `table_xinfo`.
+- The time of a statement counts toward `cpu_ms`.
 
 ## Steps
 
-`await ctx.step(name, fn)` keeps work that must not run twice, such as a charge, in the object's storage.
-The result is written with the rest of the turn after `fn`'s promise resolves, and a request that runs the same name later, also after the object reset or moved, gets the recorded result without calling `fn`.
+`ctx.step(name, fn)` records the result of work that shouldn't run again, such as a charge.
+A later request that runs the same name gets the recorded result without calling `fn`, also after the object reset or moved.
 If `fn` throws, nothing is recorded.
-A step's name has 1 to 256 bytes, and its result at most 1 MiB of JSON.
 
 ```js
 async fetch(request) {
-  const order = new URL(request.url).searchParams.get("order");
-  const charge = await this.ctx.step(`charge-${order}`, () => chargeCard(order));
+  const order = new URL(request.url).searchParams.get('order');
+  const charge = await this.ctx.exclusive(() =>
+    this.ctx.step(`charge-${order}`, () => chargeCard(order)),
+  );
   return Response.json(charge);
 }
 ```
 
-Names are the object's, not one request's, so put an ID in them, and delete them with `ctx.step.delete` when the work is done; they stay until then.
-A step runs twice if the object resets after `fn` returned and before the turn's commit.
-Objects have no sleep of their own: an alarm wakes an object at a time, and a [Python function call](/docs/reference/function#steps) can sleep and wait for messages.
+**Rules**
+
+- Two overlapping requests can both run `fn`, since neither finds a result yet.
+  `ctx.exclusive` prevents this, as in the example, if `fn` takes less than 30 seconds.
+- A step runs again if the object resets after `fn` returned and before its result is committed.
+  Give the service that `fn` calls an ID, such as the order's, so that it can refuse the second call.
+- Names belong to the object and not to a request, so put an ID in them.
+  They stay until `ctx.step.delete`.
+- A name has 1 to 256 bytes, and a result at most 1 MiB of JSON. `undefined` is recorded as `null`.
+
+An object can't sleep inside a step.
+Use an alarm, or a [function call](/docs/reference/function#steps), which can sleep and wait for messages.
 
 ## Alarms
 
-Each object has at most one alarm, which `ctx.alarm.set` stores with the rest of the turn's writes, so it is set only once that turn commits.
-Only a class with an `alarm` method can set one.
-At its time, or right away if the time has passed, the host runs `alarm(info)` as a turn of its own, waking the object if it has left memory.
-`info` has `scheduledTime`, `retryCount`, and `isRetry`.
+An object has at most one alarm, and `ctx.alarm.set` replaces it.
+The alarm is stored with the turn's other writes.
+At its time, or at once if the time has passed, the host runs `alarm(info)`, and creates the object first if it isn't in memory.
 
-The alarm is cleared by the turn that ran it, when that turn succeeds and commits, unless the handler set a new one.
-Inside the handler, `ctx.alarm.get()` gives `null` until the handler sets another.
-An alarm runs at least once: if the handler throws or runs longer than 15 minutes, or the profile's `durable_alarm_ms` ceiling if it is lower, it runs again after 2 seconds, doubling up to 64 seconds, 6 retries in all.
-After the last retry the alarm is cleared.
+| Field of `info` | Meaning                                                      |
+| --------------- | ------------------------------------------------------------ |
+| `scheduledTime` | The time it was set to, in milliseconds since the Unix epoch |
+| `retryCount`    | How many times it was retried                                |
+| `isRetry`       | Whether this is a retry                                      |
 
-Alarms survive moves.
-The worker keeps an index of each shard's alarms, built from the commits, and a host that takes a shard reads it and runs what is due.
-A shard has an owner whenever the script host has a ready replica, so an alarm runs as long as the host does; with no replica, it runs once one is up again.
+**Rules**
+
+- Only a class with an `alarm` method can set an alarm.
+- The handler can run for 15 minutes, or less under the profile's `durable_alarm_ms` ceiling.
+- The alarm is cleared after the handler and its `waitUntil` work succeed, unless the handler set or deleted it.
+  The clearing is a commit of its own, so if the host stops before that commit, the alarm runs again.
+- In the handler, `ctx.alarm.get()` returns `null` until the handler sets another.
+- If the handler throws or runs out of time, it runs again after 2 seconds, then 4, doubling up to 64.
+  After 6 retries the alarm is cleared.
+- If the object can't be created, such as when the version can't be loaded or a budget is used up, the host tries again every 2 seconds.
+  That doesn't count as a retry.
+
+An alarm runs while the script host has a ready replica, also after its shard moved to another one.
+If there is none, the alarm runs once a replica is ready.
 
 ## WebSockets
 
-`ctx.sockets.accept` accepts a WebSocket upgrade that reached `fetch`, from a [route](/docs/reference/route#durables) or another script's handle.
-The host holds the socket, not the object: an object with open sockets still leaves memory after its idle time, and the next message builds it again.
-Each socket keeps its tags and its **attachment**, a JSON value that the host keeps while the object sleeps.
+`ctx.sockets.accept` accepts a WebSocket upgrade that reached `fetch`, and the handler must return the `response` it gives.
+The host keeps the connection, so an object with open sockets still leaves memory when it's idle, and the next message creates it again.
 
-A socket has `id`, `tags`, `attachment`, `setAttachment(value)`, `send(data)`, and `close(code, reason)`.
-`send` takes a string, an `ArrayBuffer`, or a typed array, and does nothing once the socket is closed.
-`close` takes 1000, the default, or a code from 3000 to 4999, and a reason of up to 123 bytes.
+| Member of a socket     | What it does                                                                                           |
+| ---------------------- | ------------------------------------------------------------------------------------------------------ |
+| `id`, `tags`           | The socket's ID, and the tags from `accept`                                                            |
+| `attachment`           | A JSON value that the host keeps with the socket while the object isn't in memory                      |
+| `setAttachment(value)` | Replaces the attachment. It throws on a closed socket                                                  |
+| `send(data)`           | Sends a string, an `ArrayBuffer`, or a typed array. It does nothing on a closed socket                 |
+| `close(code, reason)`  | Closes the socket with 1000, the default, or a code from 3000 to 4999, and a reason of up to 123 bytes |
 
-| Limit                            | Value                                                                        |
-| -------------------------------- | ---------------------------------------------------------------------------- |
-| Open sockets of one object       | 32,768, or the profile's `durable_sockets` ceiling; past it, `accept` throws |
-| Open sockets of one host replica | 65,536                                                                       |
-| One message                      | 1 MiB                                                                        |
-| One attachment, as JSON          | 16 KiB                                                                       |
-| Tags of one socket               | 10, of up to 256 bytes each                                                  |
-| Messages waiting to be sent      | 1,024, or 8 MiB of them; past that, the socket closes with 1008              |
+The object gets the messages of one socket in order, each after the handler of the one before it has ended.
+Messages of different sockets can overlap while a handler waits.
 
-Messages reach the object one at a time, as turns, in the order the client sent them.
-A message the object sends waits for the commits of the turns before it.
-When the client leaves, `socketClose` gets its code, or 1005 if it sent none, or 1006 if the connection dropped.
+`socketClose` gets the client's code, 1005 if the client sent none, and 1006 if the connection was lost.
+It doesn't run for sockets that the object or the host closed.
+The host closes sockets with these codes:
 
-The host closes sockets itself in these cases:
+| Code | When                                                                                        |
+| ---- | ------------------------------------------------------------------------------------------- |
+| 1000 | `capsid durable rm` removed the object                                                      |
+| 1008 | The client reads too slowly, and more than 1,024 messages or 8 MiB wait to be sent          |
+| 1011 | The object reset, or the upgrade didn't finish within 60 seconds                            |
+| 1012 | The shard moved to another replica, or the replica stopped. The client should connect again |
 
-| Code | When                                                                                      |
-| ---- | ----------------------------------------------------------------------------------------- |
-| 1000 | `capsid durable rm` deleted the object                                                    |
-| 1011 | The object reset                                                                          |
-| 1012 | The shard moved to another host, or the host replica stopped; the client should reconnect |
+## Removing a key
 
-## Handles
+`capsid durable rm CLASS/KEY --yes` removes the storage of one object, clears its alarm, and closes its sockets.
+The next event for the key starts with an empty database.
 
-A binding in `env` gives a handle on any object of the class: `env.ROOMS.get(key)`.
-`handle.fetch(request)` sends a request to the object's `fetch`, or `handle.fetch(url, init)` a new one, and `await handle.count()` calls its `count` method with JSON arguments, returning its JSON result.
-Only the class's own methods can be called; a method that throws rejects the call with an `Error` that carries its message.
-Each call counts as a subrequest.
-The body of a request to an object is sent whole, up to 32 MiB, and its response is a stream.
-A call from a turn waits until that turn's own writes so far are acknowledged.
+## Access
 
-## Deleting a key
+Requests from a route need what the [route's access](/docs/reference/route#access) asks for.
+`capsid durable fetch` needs `durable.act`, and `capsid durable rm` needs `durable.write`.
 
-`capsid durable rm CLASS/KEY --yes` deletes the storage of one object.
-The host that owns its shard commits an empty database in its place, fenced by the shard's generation like any write, clears its alarm, and closes its sockets with 1000.
-The next event for the key starts from an empty database.
+## Limits
+
+| Limit                            | Value                                                                |
+| -------------------------------- | -------------------------------------------------------------------- |
+| One value: a string or a blob    | 2 MiB                                                                |
+| One SQL statement                | 100,000 bytes                                                        |
+| One commit                       | 32 MiB of database pages                                             |
+| The database of one object       | The class's `storage_mib`, 1,024 by default                          |
+| Body of a request from a handle  | 32 MiB                                                               |
+| Open sockets of one object       | 32,768, or the profile's `durable_sockets`; past it, `accept` throws |
+| Open sockets of one host replica | 65,536                                                               |
+| One socket message               | 1 MiB                                                                |
+| One attachment, as JSON          | 16 KiB                                                               |
+| Tags of one socket               | 10, of up to 256 bytes each                                          |
