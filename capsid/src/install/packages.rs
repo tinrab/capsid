@@ -7,7 +7,7 @@ use rustix::process::geteuid;
 use crate::install::layout::{FORWARDING, SYSTEM_PATH};
 
 // The host's tools a daemon runs, and the Debian and Ubuntu package of each.
-pub(crate) const TOOLS: [(&str, &str); 7] = [
+pub(crate) const TOOLS: [(&str, &str); 9] = [
     ("ip", "iproute2"),
     ("nft", "nftables"),
     ("conntrack", "conntrack"),
@@ -15,6 +15,8 @@ pub(crate) const TOOLS: [(&str, &str); 7] = [
     ("unshare", "util-linux"),
     ("dnsmasq", "dnsmasq-base"),
     ("sysctl", "procps"),
+    ("mkfs.ext4", "e2fsprogs"),
+    ("systemd-run", "systemd"),
 ];
 
 pub(crate) const OS_RELEASE: &str = "/etc/os-release";
