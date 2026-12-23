@@ -132,6 +132,13 @@ An app chooses its own name, so the page that asks the person also shows what th
 The controller fetches an app's metadata document from the internet, and an attacker could name a URL in your own network.
 So it connects only to public addresses, and follows no redirect.
 
+### The SSH gateway
+
+A controller with `--ssh-listen` also takes [SSH connections](/docs/guides/connect-to-a-sandbox-over-ssh), at most 256 at once.
+It accepts only certificates: ones that the SSH authority of a project signed, and ones that the leader signed for a person's session.
+Passwords and plain keys are refused.
+A certificate has only the roles that its principal or person holds, so one without a role that reaches the sandbox can sign in but do nothing.
+
 ## What is encrypted
 
 Ciphertext on a disk is safe from whoever steals the disk or a backup.
