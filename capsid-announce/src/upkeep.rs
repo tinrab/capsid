@@ -502,6 +502,7 @@ impl Upkeep {
         let config = config.to_string();
         let changed = config != self.keepalived_config;
         if changed {
+            self.keepalived_config.clear();
             self.write(KEEPALIVED_CONFIG, &config)?;
         }
 
