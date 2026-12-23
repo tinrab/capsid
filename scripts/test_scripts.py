@@ -814,12 +814,8 @@ def main():
             return ["--project", project] if project else []
 
         def background(*argv, stderr=subprocess.PIPE):
-            return subprocess.Popen(
-                [str(session.capsid), "--socket", str(session.socket_path), *argv],
-                stdout=subprocess.PIPE,
-                stderr=stderr,
-                text=True,
-                env=session.environment,
+            return session.spawn(
+                *argv, stdout=subprocess.PIPE, stderr=stderr, text=True
             )
 
         def host(project=None, *settings):

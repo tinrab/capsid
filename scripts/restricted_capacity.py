@@ -20,13 +20,8 @@ def run(lab):
     def watch(log, *arguments):
         """Start a command that waits, and add what it reports to `log`."""
         with (lab.directory / log).open("a") as errors:
-            child = subprocess.Popen(
-                [session.capsid, "--socket", session.socket_path, *arguments],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=errors,
-                text=True,
-                env=session.environment,
+            child = session.spawn(
+                *arguments, stdout=subprocess.PIPE, stderr=errors, text=True
             )
         lab.report.defer(stop, child)
         return child

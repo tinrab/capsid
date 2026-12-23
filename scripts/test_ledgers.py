@@ -140,20 +140,8 @@ def single(args):
             (appended["start"], appended["end"]) == (1, 3),
         )
         binary = bytes(range(256))
-        result = subprocess.run(
-            [
-                str(args.capsid),
-                "--socket",
-                str(session.socket_path),
-                "--json",
-                "ledger",
-                "append",
-                "events",
-            ],
-            input=binary,
-            capture_output=True,
-            timeout=90,
-            check=True,
+        result = session.execute(
+            *("--json", "ledger", "append", "events"), input=binary, text=False
         )
         report.check(
             "binary data is one entry",
@@ -173,18 +161,8 @@ def single(args):
             [entry["index"] for entry in entries("--from", 2, "--limit", 2)] == [2, 3],
         )
 
-        follower = subprocess.Popen(
-            [
-                str(args.capsid),
-                "--socket",
-                str(session.socket_path),
-                "ledger",
-                "read",
-                "events",
-                "--from",
-                "5",
-                "--follow",
-            ],
+        follower = session.spawn(
+            *("ledger", "read", "events", "--from", 5, "--follow"),
             stdout=subprocess.PIPE,
             text=True,
         )
@@ -306,18 +284,8 @@ def single(args):
 
         # Four appends at once against a rate of two a second.
         racing = [
-            subprocess.Popen(
-                [
-                    str(session.capsid),
-                    "--socket",
-                    str(session.socket_path),
-                    "--project",
-                    "beta",
-                    "ledger",
-                    "append",
-                    "other",
-                    f"race-{number}",
-                ],
+            session.spawn(
+                *("--project", "beta", "ledger", "append", "other", f"race-{number}"),
                 stderr=subprocess.PIPE,
                 text=True,
             )

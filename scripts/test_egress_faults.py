@@ -5,7 +5,6 @@ the worker finishes the cleanup and leaves alone what isn't its own."""
 import errno
 import json
 import socket
-import subprocess
 import uuid
 
 from acceptance_arguments import suite_parser
@@ -86,12 +85,7 @@ class Attempt:
         )
         self.flag = session.pause(point)
         with (lab.report.directory / f"client-{name}.log").open("wb") as log:
-            self.client = subprocess.Popen(
-                [session.capsid, "--socket", session.socket_path]
-                + [str(argument) for argument in self.launch],
-                stdout=log,
-                stderr=log,
-            )
+            self.client = session.spawn(*self.launch, stdout=log, stderr=log)
         lab.report.defer(stop, self.client)
         session.reached(self.flag, 15)
         reached = json.loads(self.flag.with_suffix(".reached").read_text())

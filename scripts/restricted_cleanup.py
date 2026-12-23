@@ -24,12 +24,8 @@ def run(lab, *, action):
     lab.peer_path.partition()
     client = None
     try:
-        client = subprocess.Popen(
-            [session.capsid, "--socket", session.socket_path, *arguments],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=session.environment,
+        client = session.spawn(
+            *arguments, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
 
         def stopping():

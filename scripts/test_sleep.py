@@ -535,18 +535,10 @@ def main():
 
         put_to_sleep()
         local = unused_port()
-        forward = subprocess.Popen(
-            [
-                str(session.capsid),
-                "--socket",
-                str(session.socket_path),
-                "forward",
-                NAME,
-                f"{local}:{GUEST_PORT}",
-            ],
+        forward = session.spawn(
+            *("forward", NAME, f"{local}:{GUEST_PORT}"),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
-            env=session.environment,
         )
         try:
 

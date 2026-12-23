@@ -1,7 +1,6 @@
 """One sandbox that fetches a page and calls a broker route, until its grant is revoked."""
 
 import json
-import subprocess
 
 from acceptance_arguments import APP
 from acceptance_process import process
@@ -203,16 +202,12 @@ def open_stream(lab, grant):
     """Start a request whose response hangs, and return the command that waits for it."""
     session, upstream = lab.session, lab.upstream
     with (lab.directory / "stalled.log").open("wb") as log:
-        stream = subprocess.Popen(
-            [
-                *(session.capsid, "--socket", session.socket_path, "exec", "agent"),
-                *("--", "/bin/busybox", "wget", "-Y", "off", "-O", "/state/stalled"),
-                *("--post-data=fixture", f"http://{PROXY}/broker/live/v1/stall"),
-            ],
-            stdin=subprocess.DEVNULL,
+        stream = session.spawn(
+            *("exec", "agent", "--", "/bin/busybox", "wget", "-Y", "off"),
+            *("-O", "/state/stalled", "--post-data=fixture"),
+            f"http://{PROXY}/broker/live/v1/stall",
             stdout=log,
             stderr=log,
-            env=session.environment,
         )
     lab.report.defer(stream.kill)
     session.wait(upstream.stalled, timeout=8)

@@ -52,12 +52,11 @@ def main():
         wait(lambda: "CAPSID_AGENT_READY" in command("logs", "hello", "--serial"))
         report.check("an imported image runs and answers exec, inspect, and logs")
 
-        follower = subprocess.Popen(
-            [str(session.capsid), "--socket", str(socket_path), "logs", "-f", "hello"],
+        follower = session.spawn(
+            *("logs", "-f", "hello"),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            env=session.environment,
         )
         try:
             assert select.select([follower.stdout], [], [], 5)[0], (
@@ -77,11 +76,8 @@ def main():
         # Drop a creation response by killing the CLI once the instance exists,
         # then retry it through the CLI using the same request identity.
         lost_run = running("lost", "--request-id", str(uuid.uuid4()))
-        dropped = subprocess.Popen(
-            [str(session.capsid), "--socket", str(socket_path), *map(str, lost_run)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=session.environment,
+        dropped = session.spawn(
+            *lost_run, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
         try:
             lost = wait(

@@ -185,18 +185,32 @@ class CliSession:
             return None
         return json.loads(result.stdout)
 
-    def execute(self, *argv, expected=0, timeout=COMMAND_TIMEOUT, input=None):
+    def command_line(self, argv):
+        """The whole command line of the CLI command `argv` to this daemon."""
+        endpoint = () if self.credentials else ("--socket", self.socket_path)
+        return [str(value) for value in (self.capsid, *endpoint, *argv)]
+
+    def spawn(self, *argv, **options):
+        """Start a command, and return its process without waiting for it. It has no
+        input unless `options`, which are those of `Popen`, name one."""
+        return subprocess.Popen(
+            self.command_line(argv),
+            **{"stdin": subprocess.DEVNULL, "env": self.environment, **options},
+        )
+
+    def execute(
+        self, *argv, expected=0, timeout=COMMAND_TIMEOUT, input=None, text=True
+    ):
         """Retain both output streams when the diagnostic itself is under test.
 
         `expected` is an exit code, a set of them such as `FAILURE`, or None to
-        accept any.
+        accept any. Without `text` the input and the output are bytes.
         """
-        socket_argv = [] if self.credentials else ["--socket", str(self.socket_path)]
         result = subprocess.run(
-            [str(self.capsid), *socket_argv, *map(str, argv)],
+            self.command_line(argv),
             input=input,
             capture_output=True,
-            text=True,
+            text=text,
             timeout=timeout,
             check=False,
             env=self.environment,

@@ -412,18 +412,10 @@ def main():
         report.check("a drain keeps its deadline under a new leader")
 
         pause("workload_deleting")
-        removal = subprocess.Popen(
-            [
-                str(current.capsid),
-                "--socket",
-                str(current.socket_path),
-                "workload",
-                "rm",
-                "service",
-            ],
+        removal = current.spawn(
+            *("workload", "rm", "service"),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            env=current.environment,
         )
         old, current = fail_over("workload_deleting")
         removal.wait(timeout=30)

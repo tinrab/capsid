@@ -53,12 +53,8 @@ class Mcp:
     """A client of `capsid mcp` over its standard input and output."""
 
     def __init__(self, session, log):
-        self.process = subprocess.Popen(
-            [str(session.capsid), "--socket", str(session.socket_path), "mcp"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=log,
-            env=session.environment,
+        self.process = session.spawn(
+            "mcp", stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log
         )
         self.selector = selectors.DefaultSelector()
         self.selector.register(self.process.stdout, selectors.EVENT_READ)

@@ -936,12 +936,10 @@ def check_models(report, session, project, args, edge):
         "function", "call", name, "3", "--method", "words", "--stream"
     )
     report.check("the CLI prints a stream", streamed == "w0 w1 w2 ")
-    broken = subprocess.Popen(
-        [str(session.capsid), "--socket", str(session.socket_path), "function", "call"]
-        + [name, "100", "0.1", "--method", "words", "--stream"],
+    broken = session.spawn(
+        *("function", "call", name, "100", "0.1", "--method", "words", "--stream"),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env=session.environment,
     )
     first = broken.stdout.read(6)
     [latest] = [

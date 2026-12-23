@@ -4,7 +4,6 @@ import fcntl
 import os
 import pty
 import struct
-import subprocess
 import termios
 
 
@@ -12,13 +11,7 @@ def interactive(session, *argv):
     """Run a command on a pseudo-terminal, and return its status and what was shown."""
     primary, secondary = pty.openpty()
     fcntl.ioctl(secondary, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-    process = subprocess.Popen(
-        [str(session.capsid), "--socket", str(session.socket_path), *argv],
-        stdin=secondary,
-        stdout=secondary,
-        stderr=secondary,
-        env=session.environment,
-    )
+    process = session.spawn(*argv, stdin=secondary, stdout=secondary, stderr=secondary)
     os.close(secondary)
     output = b""
     try:

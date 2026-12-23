@@ -10,7 +10,6 @@ Requires a fault-injection build and `runsc`.
 """
 
 import signal
-import subprocess
 from collections import Counter
 
 from acceptance_arguments import suite_parser
@@ -61,15 +60,10 @@ def main():
 
         def spawn(name, *argv):
             """Start a run and leave it waiting for room."""
-            child = subprocess.Popen(
-                [
-                    str(session.capsid), "--socket", str(session.socket_path),
-                    "run", "-d", "--name", name, "--runtime", "gvisor", "--cpus", "1",
-                    "--memory-mib", "128", "--writable-mib", "32", *argv,
-                    "--entrypoint", "/bin/busybox", "base", "--", "sleep", "3600",
-                ],
-                stdin=subprocess.DEVNULL,
-                env=session.environment,
+            child = session.spawn(
+                "run", "-d", "--name", name, "--runtime", "gvisor", "--cpus", "1",
+                "--memory-mib", "128", "--writable-mib", "32", *argv,
+                "--entrypoint", "/bin/busybox", "base", "--", "sleep", "3600",
             )  # fmt: skip
             report.defer(lambda: child.poll() is None and child.kill())
             return child

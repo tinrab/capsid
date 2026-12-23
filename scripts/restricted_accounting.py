@@ -41,15 +41,10 @@ def run(lab):
         flag.with_suffix(".reached").unlink(missing_ok=True)
         flag.with_suffix(".hold").touch()
         flag.touch()
-        client = subprocess.Popen(
-            [
-                *(session.capsid, "--socket", session.socket_path),
-                *("exec", instance["id"], "--", "/bin/sh", "-c", MUTATION),
-            ],
-            stdin=subprocess.DEVNULL,
+        client = session.spawn(
+            *("exec", instance["id"], "--", "/bin/sh", "-c", MUTATION),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            env=session.environment,
         )
         try:
             session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=10)

@@ -96,11 +96,8 @@ def main():
             *("run", "-d", "--name", "waited", "--request-id", str(uuid.uuid4())),
             *(*host, "base", "--", "-c", "true"),
         )
-        with subprocess.Popen(
-            [*(session.capsid, "--socket", session.socket_path, *dev), *waited],
-            env=session.environment,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+        with session.spawn(
+            *dev, *waited, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         ) as waiting:
             try:
                 listed = session.wait(lambda: session.json(*dev, "pending"), 30)

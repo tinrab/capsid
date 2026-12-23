@@ -208,19 +208,11 @@ def main():
                 },
             },
         )
-        child = subprocess.Popen(
-            [
-                str(session.capsid),
-                "--socket",
-                str(session.socket_path),
-                "deploy",
-                str(definition),
-                "--json",
-            ],
+        child = session.spawn(
+            *("deploy", definition, "--json"),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            env=session.environment,
         )
         report.defer(stop, child)
 

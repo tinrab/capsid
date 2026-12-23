@@ -70,15 +70,10 @@ def wait_while_held(lab, flag, expected, message, *, crash=False):
 
     def watch():
         with log.open("a") as errors:
-            child = subprocess.Popen(
-                [
-                    *(session.capsid, "--socket", session.socket_path),
-                    *("workload", "wait", JOB, "--run", job),
-                ],
-                stdin=subprocess.DEVNULL,
+            child = session.spawn(
+                *("workload", "wait", JOB, "--run", job),
                 stdout=subprocess.DEVNULL,
                 stderr=errors,
-                env=session.environment,
             )
         lab.report.defer(stop, child)
         return child

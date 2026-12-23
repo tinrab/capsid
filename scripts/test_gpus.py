@@ -115,16 +115,12 @@ def main():
         for index in range(len(listed)):
             hold(index)
         session.wait(lambda: len(held()) == len(listed), timeout=60)
-        waiter = subprocess.Popen(
-            [
-                *[session.capsid, "--socket", session.socket_path],
-                *["run", "--runtime", args.runtime, "--egress", "none"],
-                *["-d", "--name", "waiter", "--gpu", "any", IMAGE],
-                *["--", "sleep", "600"],
-            ],
+        waiter = session.spawn(
+            *["run", "--runtime", args.runtime, "--egress", "none"],
+            *["-d", "--name", "waiter", "--gpu", "any", IMAGE],
+            *["--", "sleep", "600"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            env=session.environment,
         )
 
         def waits():

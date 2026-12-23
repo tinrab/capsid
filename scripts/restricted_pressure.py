@@ -35,16 +35,11 @@ def run(lab):
         for index in range(permits + 2):
             errors = lab.directory / f"stalled-{index}.log"
             with errors.open("wb") as log:
-                child = subprocess.Popen(
-                    [
-                        *(session.capsid, "--socket", session.socket_path),
-                        *("exec", "-i", instance["id"], "--"),
-                        *("/bin/busybox", "cat", "/dev/zero"),
-                    ],
-                    stdin=subprocess.DEVNULL,
+                child = session.spawn(
+                    *("exec", "-i", instance["id"], "--"),
+                    *("/bin/busybox", "cat", "/dev/zero"),
                     stdout=subprocess.PIPE,
                     stderr=log,
-                    env=session.environment,
                 )
             stalled.append((child, errors))
             time.sleep(0.2)

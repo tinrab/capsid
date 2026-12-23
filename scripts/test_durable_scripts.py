@@ -298,15 +298,11 @@ def cluster_suite(args):
             if placed[shard_of(key, SHARDS)]["owner"]["node"] != owner
         )
         session.wait(lambda: durable_fetch(away), timeout=120)
-        passing = subprocess.Popen(
-            [
-                str(session.capsid), "--socket", str(session.socket_path),
-                "durable", "fetch", "counters/alpha", f"/pass?from={away}",
-            ],
+        passing = session.spawn(
+            *("durable", "fetch", "counters/alpha", f"/pass?from={away}"),
             stdout=subprocess.PIPE,
             text=True,
-            env=session.environment,
-        )  # fmt: skip
+        )
         events = [(time.monotonic(), line.strip()) for line in passing.stdout]
         status = passing.wait(timeout=30)
         report["events"] = events

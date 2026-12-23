@@ -190,17 +190,13 @@ def connections_live_through_captures(session, cli, image, report):
     before = (box.inspect()["attempt"], box.exec("cat", boot, check=True).text)
     box.fs.write("/root/follow.py", FOLLOW)
     box.exec("sh", "-c", "setsid python3 /root/follow.py </dev/null >/dev/null 2>&1 &")
-    capsid_command = [str(session.capsid), "--socket", str(session.socket_path)]
-    forward = subprocess.Popen(
-        [*capsid_command, "forward", "talker", f"{forwarded}:{ECHO_PORT}"],
-        stdout=subprocess.DEVNULL,
-        env=session.environment,
+    forward = session.spawn(
+        *("forward", "talker", f"{forwarded}:{ECHO_PORT}"), stdout=subprocess.DEVNULL
     )
-    shell = subprocess.Popen(
-        [*capsid_command, "exec", "-i", "talker", "--", "cat"],
+    shell = session.spawn(
+        *("exec", "-i", "talker", "--", "cat"),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        env=session.environment,
     )
     try:
         uses = {

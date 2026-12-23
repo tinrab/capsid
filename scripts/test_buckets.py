@@ -28,7 +28,6 @@ import hashlib
 import json
 import os
 import shutil
-import subprocess
 
 from acceptance_arguments import PYTHON_LAYOUT, S3_CLIENTS, suite_parser
 from acceptance_suite import suite
@@ -203,19 +202,7 @@ def digest(data):
 
 def raw(session, *argv, input=None, expected=0):
     """A command whose input or output is bytes rather than text."""
-    result = subprocess.run(
-        [str(session.capsid), "--socket", str(session.socket_path), *map(str, argv)],
-        input=input,
-        capture_output=True,
-        timeout=300,
-        check=False,
-        env=session.environment,
-    )
-    if expected is not None and result.returncode != expected:
-        raise AssertionError(
-            f"capsid {' '.join(map(str, argv))} exited {result.returncode}: {result.stderr!r}"
-        )
-    return result
+    return session.execute(*argv, input=input, expected=expected, text=False)
 
 
 def fails(session, *argv, input=None):

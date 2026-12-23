@@ -108,15 +108,13 @@ def setup_crash(lab, point):
     flag = session.pause(point)
     name = point.replace("_", "-")
     argv = [
-        *(session.capsid, "--socket", session.socket_path, "run", "-d"),
-        *("--name", name, "--network", "app", "--egress", "none"),
+        *("run", "-d", "--name", name),
+        *("--network", "app", "--egress", "none"),
         *("--memory-mib", "256", "--writable-mib", "64"),
         *("--entrypoint", "/bin/sleep", "api", "--", "3600"),
     ]
     with (lab.report.directory / f"{name}.log").open("wb") as log:
-        client = subprocess.Popen(
-            argv, stdout=log, stderr=subprocess.STDOUT, env=session.environment
-        )
+        client = session.spawn(*argv, stdout=log, stderr=subprocess.STDOUT)
     try:
         session.reached(flag, 15)
         reached = json.loads(flag.with_suffix(".reached").read_bytes())

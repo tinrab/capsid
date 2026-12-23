@@ -335,12 +335,8 @@ def main():
         )
         forward_log = output / "forward.err"
         with forward_log.open("wb") as error:
-            forwarding = subprocess.Popen(
-                [str(session.capsid), "forward", "http", "0:8080"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=error,
-                env=alpha_member.environment,
+            forwarding = alpha_member.spawn(
+                *("forward", "http", "0:8080"), stdout=subprocess.DEVNULL, stderr=error
             )
         try:
 

@@ -47,14 +47,11 @@ def main():
 
         output = report.directory / "follow.jsonl"
         with output.open("w") as followed:
-            follower = subprocess.Popen(
-                [
-                    *(session.capsid, "--socket", session.socket_path, "--json"),
-                    *("events", "--follow", "--kind", "workload", "--name", "web"),
-                ],
+            follower = session.spawn(
+                *("--json", "events", "--follow", "--kind", "workload"),
+                *("--name", "web"),
                 stdout=followed,
                 stderr=subprocess.STDOUT,
-                env=session.environment,
             )
         report.defer(stop, follower)
 
