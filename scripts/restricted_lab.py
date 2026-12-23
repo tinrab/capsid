@@ -217,8 +217,7 @@ class Lab:
         kept = [
             *(path for state in states for path in state.rglob("*.json")),
             *(path for state in states for path in state.rglob("*.db")),
-            *self.directory.rglob("*.json"),
-            *self.directory.glob("*.log"),
+            *(path for path in self.directory.rglob("*") if path.is_file()),
         ]
         for path in kept:
             content = path.read_bytes()

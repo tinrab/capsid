@@ -1,6 +1,7 @@
 """A job and a service under pinned egress policies, through retries, updates, and a
 rollback, which every other case of enrolled or faulty nodes builds on."""
 
+import json
 import secrets
 import uuid
 
@@ -278,6 +279,7 @@ def run(lab, *parts, before=None):
         assert value["grant"]["policy"] == policy, value
         assert value["brokers"]["api"]["reference"] == route, value
         assert value["brokers"]["api"]["route"]["secret"] == secret, value
+        assert not any(each in json.dumps(value) for each in (token, rotated)), value
         return value["grant"]
 
     lab.deploy(lab.definition("restricted-job", "job", JOB))
