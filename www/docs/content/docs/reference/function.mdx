@@ -1,10 +1,10 @@
 ---
 title: Function
-description: Every field of a function file, when Capsid starts and stops its sandboxes, what counts as a retry, and how the program inside gets its calls.
+description: Every field of a function file, when Capsid starts and stops its sandboxes, what counts as a retry, and how the program gets its calls.
 ---
 
-A function runs each [call](/docs/concepts/functions) in a sandbox.
-`capsid function deploy FILE` creates it, or gives the one with the same name a new revision.
+A function file describes the sandboxes that run a [function's](/docs/concepts/functions) calls.
+[`capsid function deploy FILE`](/docs/reference/cli/functions#capsid-function-deploy) creates the function, or gives the one with the same name a new revision.
 
 From Python, the [SDK](/docs/reference/python-functions) does this for you.
 Write the file yourself if your function is in another language.
@@ -23,65 +23,65 @@ memory_mib = 512
 writable_mib = 512
 ```
 
-| Field                | Default             | Range or values          | Meaning                                                                                     |
-| -------------------- | ------------------- | ------------------------ | ------------------------------------------------------------------------------------------- |
-| `name`               | required            |                          | The function's name in its project                                                          |
-| `image`              | required            |                          | An image that's already here. Deploying doesn't pull                                        |
-| `argv`               | the image's         |                          | The program that [asks for calls](#the-program-inside)                                      |
-| `timeout_ms`         | 300,000             | 100 to a day             | How long one attempt may take                                                               |
-| `setup_timeout_ms`   | 300,000             | 1 second to an hour      | How long the program may take to ask for its first call                                     |
-| `idle_ms`            | 60,000              | 1 second to a day        | How long a sandbox beyond the `warm` ones waits for a call                                  |
-| `max_age_ms`         | no limit            | 1 minute to 30 days      | When a sandbox with `reuse` is replaced                                                     |
-| `retries`            | 0                   | 0 to 10                  | How often a failed call runs again                                                          |
-| `reuse`              | `false`             |                          | Lets a sandbox take another call after its first                                            |
-| `calls_per_sandbox`  | 1                   | 1 to 64                  | Calls that a sandbox has at the same time. Needs `reuse`                                    |
-| `target_calls`       | `calls_per_sandbox` | 1 to `calls_per_sandbox` | Calls in each sandbox before another one starts                                             |
-| `max_parameter_sets` | 8                   | 1 to 256                 | Sets of [parameters](#parameters) that have sandboxes at the same time                      |
-| `warm`               | 0                   | 0 to the next            | Sandboxes that wait for calls, on top of the busy ones                                      |
-| `max_sandboxes`      | 32                  | 1 to 256                 | The most at one time                                                                        |
-| `shared`             | `false`             |                          | Lets the [projects below](#shared-functions) call it                                        |
-| `snapshot`           | `false`             |                          | Starts sandboxes from a [copy](#snapshots) of one that is set up                            |
-| `[schedule]`         | none                |                          | [Calls it at set times](#schedule)                                                          |
-| `environment`        | empty               |                          | A table of variables                                                                        |
-| `egress`             | `none`              |                          | As in a [manifest](/docs/reference/manifest#network)                                        |
-| `functions`          | none                |                          | Functions that its sandboxes may call                                                       |
-| `durables`           | none                |                          | [Durable classes](/docs/reference/durable-class#requests) whose keys its sandboxes may call |
-| `[resources]`        | as in a manifest    |                          | As in a [manifest](/docs/reference/manifest#resources)                                      |
-| `[placement]`        | any worker          |                          | As in a [manifest](/docs/reference/manifest#placement)                                      |
+## Fields
 
-Secrets, bundles, datasets, and identity work as in a [manifest](/docs/reference/manifest).
-Volumes, workspaces, published ports, checks, restarts, and a lifetime don't exist for a function.
+| Field                | Default             | Range                                         | Meaning                                                                    |
+| -------------------- | ------------------- | --------------------------------------------- | -------------------------------------------------------------------------- |
+| `name`               | required            | 1 to 63 letters, digits, `-`, or `_`          | The function's name in its project, which starts with a letter or digit    |
+| `image`              | required            |                                               | An image that's prepared already, because a deploy doesn't pull            |
+| `timeout_ms`         | 300,000 (5 minutes) | 100 to 86,400,000 (1 day)                     | How long one attempt at a call may take                                    |
+| `retries`            | 0                   | 0 to 10                                       | How often a failed call runs again                                         |
+| `setup_timeout_ms`   | 300,000 (5 minutes) | 1,000 to 3,600,000 (1 hour)                   | How long the program may take to ask for its first call                    |
+| `idle_ms`            | 60,000 (1 minute)   | 1,000 to 86,400,000 (1 day)                   | How long a sandbox beyond the `warm` ones waits for a call                 |
+| `max_age_ms`         | none                | 60,000 to 2,592,000,000 (1 minute to 30 days) | How old a sandbox with `reuse` gets before another replaces it             |
+| `reuse`              | `false`             | `true`, `false`                               | Whether a sandbox can take another call after its first                    |
+| `calls_per_sandbox`  | 1                   | 1 to 64                                       | How many calls a sandbox has at the same time                              |
+| `target_calls`       | `calls_per_sandbox` | 1 to `calls_per_sandbox`                      | How many calls each sandbox gets before another one starts                 |
+| `max_parameter_sets` | 8                   | 1 to 256                                      | How many sets of [parameters](#parameters) have sandboxes at the same time |
+| `warm`               | 0                   | 0 to `max_sandboxes`                          | How many sandboxes wait for calls, in addition to the busy ones            |
+| `max_sandboxes`      | 32                  | 1 to 256                                      | The most sandboxes at one time                                             |
+| `shared`             | `false`             | `true`, `false`                               | Whether the [projects below](#shared-functions) can call it                |
+| `schedule`           | none                | a table                                       | When to [call it](#schedule)                                               |
+| `snapshot`           | `false`             | `true`, `false`                               | Whether sandboxes start from a [copy](#snapshots) of one that is set up    |
 
-With `--lease 10m`, the function goes away unless you deploy it again within 10 minutes.
+A function also takes these fields of a [manifest](/docs/reference/manifest), with the same defaults, ranges, and rules:
 
-## Limits
+| Fields                                                                                                       | Described in                                                                          |
+| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| `entrypoint`, `argv`, `environment`, `working_directory`, `user`, `stop_signal`, `stop_grace_ms`, `pre_stop` | [The program](/docs/reference/manifest#the-program)                                   |
+| `resources`, `runtime`                                                                                       | [Resources](/docs/reference/manifest#resources)                                       |
+| `init`, `sidecars`                                                                                           | [Init steps and sidecars](/docs/reference/manifest#init-steps-and-sidecars)           |
+| `egress`, `exposed_ports`, `private_network`                                                                 | [Network](/docs/reference/manifest#network)                                           |
+| `datasets`, `bundles`                                                                                        | [Storage](/docs/reference/manifest#storage)                                           |
+| `secrets`, `identity`                                                                                        | [Secrets and identity](/docs/reference/manifest#secrets-and-identity)                 |
+| `placement`, `priority`, `preemptible`, `tags`                                                               | [Placement](/docs/reference/manifest#placement)                                       |
+| `functions`, `durables`, `events`, `children`, `ledgers`, `buckets`, `ca`, `kms`                             | [Access to Capsid from inside](/docs/reference/manifest#access-to-capsid-from-inside) |
 
-| What                                  | Limit                                                  |
-| ------------------------------------- | ------------------------------------------------------ |
-| Functions in a cluster                | 1,024                                                  |
-| Calls that haven't finished           | 100,000 in a cluster, a quarter of them in one project |
-| The arguments or the result of a call | 100 MiB                                                |
-| Calls in one request                  | 256                                                    |
-| How long a result stays               | 1 day, or up to 7 if the caller asks                   |
+**Rules**
 
-The project named `default` can use all 100,000.
+- `calls_per_sandbox` above 1 needs `reuse`.
+- `reuse` can't be used with a dataset whose `version` is `"new"`.
+- `[[mounts]]`, `[[workspaces]]`, `published_ports`, `[readiness]`, `[liveness]`, `restart`, and `lifetime_ms` are refused.
+  Use `max_age_ms` in place of `lifetime_ms`.
+- `capsid function deploy --lease 10m` removes the function unless you deploy it again within 10 minutes.
+  A lease has 10 seconds to 1 day.
 
 ## Sandboxes
 
-The cluster starts a sandbox for each call that waits, until there are `max_sandboxes`.
+Capsid starts a sandbox for each call that waits, until there are `max_sandboxes`.
 At most 16 of a function's sandboxes start at the same time.
 
-Without `reuse`, a sandbox takes one call and is deleted.
-With it, the sandbox takes the next one.
-A sandbox that reaches `max_age_ms` stays until a new one is ready, or goes first if there's no room for both.
+Without `reuse`, a sandbox takes one call and is then deleted.
+With `reuse`, it takes the next one.
+Capsid measures how long sandboxes take to get ready and how long calls take.
+It starts another sandbox only if the running ones can't finish the waiting calls before the new one would be ready.
+A call that has waited that long gets a new sandbox in any case.
 
-The cluster measures how long sandboxes take to get ready, and how long calls take.
-With `reuse`, it adds a sandbox only for calls that the present ones wouldn't finish before the new one is ready.
-If a call has waited for that long anyway, it adds one.
+An idle sandbox is stopped after `idle_ms`, unless it's one of the `warm` ones.
+A sandbox that reaches `max_age_ms` stays until a new one is ready, or is stopped first if there's no room for both.
 
-A sandbox that has nothing to do goes after `idle_ms`, except for the `warm` ones.
-Idle sandboxes beyond the `warm` ones also give up their place to other work, whatever its priority.
-The `warm` ones stay, except for work of a higher priority in the same project or a project above.
+Idle sandboxes beyond the `warm` ones make room for any other work, whatever its priority.
+The `warm` ones make room only for work of a higher priority in the same project or a project above.
 On a full cluster, a sandbox with `reuse` [stops between two calls](/docs/architecture/scheduling#small-and-large) if others need its room more.
 
 `capsid function scale NAME --warm 2 --max 10` changes both numbers until the next deploy, without a new revision.
@@ -89,43 +89,50 @@ On a full cluster, a sandbox with `reuse` [stops between two calls](/docs/archit
 ### Setup
 
 `setup_timeout_ms` starts when the program does, so copying an image or a dataset doesn't count.
-If the program reports that it [can't get ready](/docs/reference/guest-api-functions), or takes too long, the cluster tries another sandbox, after a pause that grows.
-`capsid function inspect` shows the error as `blocked`, and for each sandbox what it's `waiting` for.
+If the program reports that it [can't get ready](/docs/reference/guest-api-functions#running-calls), or takes too long, Capsid tries another sandbox after a pause that grows.
+`capsid function inspect` shows the error as `blocked`, and what each sandbox is `waiting` for.
 
 ### Snapshots
 
-With `snapshot`, a worker saves the function's first sandbox after its setup, and starts the next ones from the copy.
-That helps if the setup takes long, such as to import PyTorch or load a model.
+With `snapshot`, a worker saves the function's first sandbox after its setup and starts the next ones from the copy.
+This shortens a long setup, such as importing PyTorch or loading a model.
 
-The program has to say when it's set up, by stopping itself with SIGSTOP.
+The program says that it's set up by stopping itself with SIGSTOP.
 Capsid continues it with SIGCONT, in the first sandbox and in each copy.
 The Python SDK does this for you.
 
 In a copy:
 
-- Memory and files are as they were. That includes secrets, which are then in a file that only root can read on the worker.
-- The identity is its own. Ask for tokens and certificates after the program goes on.
-- Connections from before are dead.
-- Random numbers repeat if the program seeded its generator before. The SDK seeds those of Python, NumPy, and PyTorch again.
+- Memory and files are as they were, secrets included.
+  Only root can read the saved file on the worker.
+- The identity is the copy's, so ask for tokens and certificates after SIGCONT.
+- Connections from before the copy are closed.
+- Random numbers repeat if the program seeded its generator before.
+  The SDK seeds those of Python, NumPy, and PyTorch again.
 
-It works under Firecracker and gVisor, and with one GPU under gVisor.
-Use gVisor 20261026 or later for this: 20260406 crashed in our tests when a program stopped itself.
-The worker needs free disk of four times the sandbox's memory and writable disk.
-With Docker, several GPUs, or a dataset under Firecracker, sandboxes start normally.
+| Runtime       | Sandboxes that start from a copy |
+| ------------- | -------------------------------- |
+| `firecracker` | Those without a dataset          |
+| `gvisor`      | Those with up to 1 GPU           |
+| `docker`      | None                             |
 
-Each worker makes its own copy, and deletes it when it wasn't used for a day.
-If a program fails in a copy, the worker goes back to normal starts for that revision.
+The others start as usual.
+Under gVisor, use version 20261026 or later, because a program that stops itself crashes version 20260406.
+The worker needs free disk space of 4 times the sandbox's `memory_mib` and `writable_mib`.
+
+Each worker makes its own copy, and deletes it when no sandbox has used it for a day.
+If a program fails in a copy, the worker starts that revision's sandboxes as usual from then on.
 
 ### Parameters
 
-A call can have up to 16 parameters, which are names with text values and 1 KiB in total.
-It only goes to a sandbox that was started with the same ones, and finds them there in `CAPSID_PARAMETERS`, as JSON.
-If `max_parameter_sets` sets have sandboxes, the calls of another set wait until one of them has nothing to do.
+A call can have up to 16 parameters, which are names with text values, 1 KiB in total.
+It runs only in a sandbox that was started with the same ones, and finds them in the variable `CAPSID_PARAMETERS` as JSON.
+If `max_parameter_sets` sets have sandboxes, the calls of another set wait until one of them is idle.
 
-### When a sandbox has to stop
+### Stopping
 
-The program gets SIGTERM, and `stop_grace_ms` to finish.
-In that time it can still report its calls, or hand them back for another sandbox.
+A sandbox that has to stop gets its `stop_signal`, and `stop_grace_ms` to finish.
+In that time the program can report its calls, or hand them back for another sandbox.
 
 ### Writing a dataset
 
@@ -134,98 +141,114 @@ The version is published when the program ends with status 0.
 
 ### Streams
 
-A caller can ask for a stream, and then reads what the program writes while the call runs.
-The worker holds up to 1 MiB that the caller hasn't read, or 4 MiB for all calls of a sandbox.
+A caller can ask for a stream and read what the program writes while the call runs.
+The worker holds up to 1 MiB that the caller hasn't read, and up to 4 MiB for all calls of a sandbox.
 When that's full, the program waits.
 
-Until the caller has read something, a failed call runs again as usual.
-After that, it fails.
+A failed call is retried only if the caller hasn't read anything yet.
 
-### Which call goes first
+### The order of calls
 
-Calls that someone waits for go before those that were only sent: `capsid function call` before `capsid function call --detach`, and `remote()` in Python before `spawn()` and `map()`.
-Within each group, the oldest goes first.
+Calls that a caller waits for run before those that were only sent.
+So `capsid function call` runs before `capsid function call --detach`, and `remote()` in Python before `spawn()` and `map()`.
+Within each group, the oldest call runs first.
 
 ## Retries
 
-| What happened                                                | What the call does                                                          |
-| ------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| The function raised an error, crashed, or ran out of time    | Uses up a retry                                                             |
-| Its worker was lost, drained, or needed for more urgent work | Runs again without using up a retry, up to 10 times                         |
-| A sandbox didn't start                                       | Waits for another. After 5 in a row, the waiting calls fail with the reason |
-| The project's profile no longer allows the sandbox           | Waits until it does. `capsid function inspect` shows the reason             |
+| What happened                                                        | What the call does                                                                        |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| The function raised an error, crashed, or ran out of time            | Uses up a retry                                                                           |
+| The program reported the error as `fatal`                            | Fails, with no retry                                                                      |
+| Its worker was lost, was drained, or was needed for more urgent work | Runs again without using up a retry, up to 10 times                                       |
+| The call sleeps or waits for a message                               | Runs again later without using up a retry; see [Steps](#steps)                            |
+| A sandbox didn't start                                               | Waits for another. After 5 failed starts in a row, the waiting calls fail with the reason |
+| The project's profile stopped allowing the sandbox                   | Waits until it's allowed again. `capsid function inspect` shows the reason                |
 
-If a call runs out of time, the program can end it and go on.
-If it doesn't within 2 seconds, the sandbox is stopped, and its other calls move to another one.
+If a call runs out of time, the program can end it and keep running.
+If the program doesn't end it within 2 seconds, the sandbox is stopped, and its other calls move to another one.
 
-So a call can run more than once, even with `retries = 0`.
-If that's a problem, let the function check whether the work is already done.
-
-A call that sleeps or waits for a message uses up no retry; see [Steps](#steps).
+A call can run more than once, even with `retries = 0`.
+If that would do harm, let the function check whether the work is done already.
 
 ## Steps
 
-A call can record steps, sleep, and wait for messages, so that its work survives a lost sandbox and it holds no sandbox while it waits.
-The Python SDK has [`capsid.step`, `capsid.sleep`, and `capsid.receive`](/docs/reference/python-functions#steps-sleeps-and-messages); a program in another language uses the [guest API](/docs/reference/guest-api-functions).
+A call can record steps, sleep, and wait for messages.
+Its work then survives a lost sandbox, and it needs no sandbox while it waits.
+The Python SDK has [`capsid.step`, `capsid.sleep`, and `capsid.receive`](/docs/reference/python-functions#steps-sleeps-and-messages), and a program in another language uses the [guest API](/docs/reference/guest-api-functions#steps-sleeps-and-messages).
 
-- A step's result is recorded under the call and the step's name, and every later attempt at the call reads it instead of running the step again.
-- A sleep records when it ends, and the attempt then ends with the verdict `suspended`: the call goes back to the queue until that time, and its sandbox is free for other calls or stops.
-- A wait for a message does the same until the message comes or its timeout passes.
-  `capsid function send CALL NAME [JSON]` delivers a message, `null` without a value, and so do `Call.send` in Python and `POST /v1/functions/ID/messages`.
-- Steps, sleeps, and messages stay with the call until its result expires, or its caller has read the result, as `remote()` does.
-- `capsid function inspect` shows what a queued call waits for in `waiting`.
+- A step's result is recorded under the call and the step's name.
+  Every later attempt at the call reads the result instead of running the step again.
+- A sleep ends the attempt, and the call runs again from its start when the time is over.
+- A wait does the same until the message arrives or the wait's timeout passes.
+- [`capsid function send CALL NAME [JSON]`](/docs/reference/cli/functions#capsid-function-send) sends a message, and so do `Call.send` in Python and `POST /v1/functions/ID/messages`.
 
-| What                                 | Limit                                                |
-| ------------------------------------ | ---------------------------------------------------- |
-| Steps, sleeps, and waits of one call | 1,000 together, the profile ceiling `function_steps` |
-| Messages that one call holds         | 1,000 not yet received, the same ceiling             |
-| A step's result, and a message       | 1 MiB                                                |
-| A sleep, and a wait for a message    | 30 days, the profile ceiling `function_sleep_ms`     |
-| A step's, sleep's, or message's name | 1 to 256 bytes, without control characters           |
+**Rules**
 
-A call sent as a stream can't sleep or wait, since its reader would see the stream start again.
-A call holds one message of each name: a different second one is refused, and the same one again changes nothing.
-A message whose wait already timed out is refused too.
-Steps, sleeps, and messages each have their own names, so a step and a message can share one.
-A message to a call that has ended is refused.
+- Steps, sleeps, and messages stay until the call's result expires, or until a caller such as `remote()` has read it.
+- A call that was sent as a stream can't sleep or wait, because its reader would see the stream start again.
+- A call holds one message of each name.
+  A different second one is refused, and the same one again changes nothing.
+- A message is refused if its wait has timed out or its call has ended.
+- A step, a sleep, and a message can have the same name.
+
+| What                                  | Limit                                             |
+| ------------------------------------- | ------------------------------------------------- |
+| Steps, sleeps, and waits of one call  | 1,000 together, or the profile's `function_steps` |
+| Messages that wait in one call        | 1,000, or the profile's `function_steps`          |
+| A step's result, and a message        | 1 MiB                                             |
+| A sleep, and a wait for a message     | 30 days, or the profile's `function_sleep_ms`     |
+| The name of a step, sleep, or message | 1 to 256 bytes, without control characters        |
+
+`capsid function inspect` shows what a queued call waits for as `waiting`.
 
 ## Revisions
 
-A deploy that changes what the sandboxes run makes a new revision.
-A call keeps the revision that it was sent to, so calls on their way finish with the old code.
+A deploy makes a new revision if it changes the image, `reuse`, `calls_per_sandbox`, `setup_timeout_ms`, `snapshot`, or any field from the manifest.
+Any other change applies at once.
+A call keeps the revision that it was sent to, so calls that are running or waiting finish with the old code.
 
-The last 10 revisions stay.
+The current revision and the 10 before it stay.
 `capsid function rollback NAME` deploys the one before the current one again, and `--revision` picks another.
 
 ## Shared functions
 
 With `shared = true`, all projects below the function's own can call it by its name.
-If a project has a function with that name itself, it gets its own.
+If a project has a function with that name too, its calls run its own.
 
-The sandboxes run in the project that owns the function, with its secrets, and count there.
-The callers see only the calls that came from their project.
-One project below can have 6,250 unfinished calls in the functions that a project shares.
+The sandboxes run in the project that owns the function, with its secrets, and count toward its quota.
+Callers see only the calls that came from their own project.
 
 ## Schedule
 
-| Field         | Default  | Meaning                                                        |
-| ------------- | -------- | -------------------------------------------------------------- |
-| `cron`        | required | A cron expression, with an optional field for seconds first    |
-| `timezone`    | UTC      | Such as `Europe/Ljubljana`                                     |
-| `concurrency` | `skip`   | If the last call is still going: `skip`, `queue`, or `replace` |
+| Field         | Default  | Range                      | Meaning                                                        |
+| ------------- | -------- | -------------------------- | -------------------------------------------------------------- |
+| `cron`        | required | a cron expression          | When to call the function                                      |
+| `timezone`    | `"UTC"`  | an IANA time zone          | The time zone of `cron`, such as `Europe/Ljubljana`            |
+| `concurrency` | `"skip"` | `skip`, `queue`, `replace` | What happens to a scheduled call while the last one still runs |
+| `input`       | none     | a table                    | The arguments of each scheduled call                           |
 
-A scheduled call has no arguments.
-Deploying a function with a schedule doesn't call it.
+`[schedule.input]` has these fields:
+
+| Field    | Default  | Range             | Meaning                                                                 |
+| -------- | -------- | ----------------- | ----------------------------------------------------------------------- |
+| `format` | required | `json`, `pickle`  | How the arguments are written                                           |
+| `data`   | empty    | up to 4,096 bytes | The arguments in base64; for `json`, an object with `args` and `kwargs` |
+
+**Rules**
+
+- A cron expression can have a field for seconds before the other five.
+- Without `input`, a scheduled call has the format `json` and empty `data`.
+- A deploy starts no call, and one that changes `[schedule]` counts from then.
 
 ## Removal
 
-`capsid function rm NAME` cancels its calls and stops its sandboxes.
+`capsid function rm NAME` cancels the function's calls and stops its sandboxes.
 The name is free at once.
-Results of calls that had already finished stay for as long as their callers asked.
+Results of calls that had finished stay for as long as their callers asked.
 
 ## The program inside
 
-The program asks the [guest API](/docs/reference/guest-api-functions) for a call, does the work, reports the result, and asks again.
+The program asks the [guest API](/docs/reference/guest-api-functions#running-calls) for a call, does the work, reports the result, and asks again.
 
 ```python title="A runner that adds numbers"
 import base64
@@ -240,7 +263,8 @@ def post(path, body):
         {"content-type": "application/json"},
     )
     with urllib.request.urlopen(request) as response:
-        return json.load(response)
+        text = response.read()
+    return json.loads(text) if text else None
 
 
 while (answer := post("/calls/next", {"holding": [], "wait_ms": 20000})) != "stop":
@@ -254,3 +278,18 @@ while (answer := post("/calls/next", {"holding": [], "wait_ms": 20000})) != "sto
         {"verdict": "returned", "payload": {"format": "json", "data": value}},
     )
 ```
+
+Arguments of more than 1 MiB come as `input.parts` without `data`, which this runner doesn't handle.
+It also reports no errors, so a call with other arguments ends the program.
+
+## Limits
+
+| What                                                                       | Limit                                                                                 |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Functions in a cluster                                                     | 1,024                                                                                 |
+| Unfinished calls in a cluster                                              | 100,000                                                                               |
+| Unfinished calls in one project                                            | 25,000, or 100,000 in the project named `default`                                     |
+| Unfinished calls of a project below in the functions that a project shares | 6,250                                                                                 |
+| The arguments or the result of a call                                      | 100 MiB                                                                               |
+| Calls in one request                                                       | 256                                                                                   |
+| How long a result stays                                                    | 1 day by default, or 60,000 to 604,800,000 ms (1 minute to 7 days) if the caller asks |
