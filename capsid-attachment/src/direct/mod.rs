@@ -25,14 +25,12 @@ use tokio_rustls::client::TlsStream;
 
 use crate::{
     Access, Broker, ClaimState, Delegated, Destination, Entry, Failure, MAX_TICKET_BYTES,
-    Operation, Target, Ticket, at_capacity,
+    Operation, PREPARE_TTL, Target, Ticket, at_capacity,
 };
 
 pub const GRANT_TTL: Duration = Duration::from_secs(60);
 
 const DRAIN_GRACE: Duration = Duration::from_secs(3);
-
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 
 const CLAIM_TTL: Duration = Duration::from_secs(10);
 
@@ -442,21 +440,30 @@ impl Broker {
 
 pub async fn connect(delegation: &Delegation, socket: Attachment) -> Result<TlsStream<Attachment>> {
     delegation.validate()?;
+    let ticket = &delegation.ticket;
+    let mut stream = capsid_cluster_protocol::connect_worker(
+        &delegation.cluster,
+        delegation.issued.credentials(),
+        ticket.target.node(),
+        WorkerProtocol::Attachment,
+        socket,
+    )
+    .await?;
     let handshake = async {
-        let mut stream = capsid_cluster_protocol::connect_worker(
-            &delegation.cluster,
-            delegation.issued.credentials(),
-            delegation.ticket.target.node(),
-            WorkerProtocol::Attachment,
-            socket,
-        )
-        .await?;
-        write_frame(&mut stream, &delegation.ticket).await?;
+        write_frame(&mut stream, ticket).await?;
         let answer: Handshake = read_frame(&mut stream).await?;
         match answer.failure {
             Some(failure) => Err(failure.error()),
-            None => Ok(stream),
+            None => Ok(()),
         }
     };
-    capsid_host::with_deadline(HANDSHAKE_TIMEOUT, "worker attachment handshake", handshake).await?
+    // The worker claims the ticket and prepares its side before it answers.
+    let (claim, _) = windows(&ticket.operation);
+    capsid_host::with_deadline(
+        claim + PREPARE_TTL,
+        "worker attachment handshake",
+        handshake,
+    )
+    .await??;
+    Ok(stream)
 }
