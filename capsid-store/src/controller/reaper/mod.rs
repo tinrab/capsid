@@ -363,6 +363,10 @@ fn expired_egress(connection: &Connection, horizon: UnixMillis) -> Result<Vec<St
         })?;
     let mut expired = Vec::new();
     for (id, project) in removed {
+        if len_u64(expired.len()) == u64::from(REAP_BATCH) {
+            break;
+        }
+
         if bindings::users(connection, project, Bound::Egress(id))?.is_empty() {
             expired.push(id.to_string());
         }

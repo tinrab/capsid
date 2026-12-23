@@ -287,7 +287,9 @@ fn element(xml: &str, tag: &str) -> Option<String> {
 
 // A request body of XML, at most `limit` bytes.
 async fn xml_body(body: Body, limit: usize, what: &str) -> Result<String> {
-    let body = read_body(body, limit, what).await?;
+    let body = read_body(body, limit, what)
+        .await
+        .map_err(|error| Error::invalid("the request's XML is unreadable").with_source(error))?;
     String::from_utf8(body.to_vec())
         .map_err(|error| Error::invalid("the request is not UTF-8").with_source(error))
 }

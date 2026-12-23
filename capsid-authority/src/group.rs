@@ -102,6 +102,11 @@ pub(crate) fn runtime() -> Result<runtime::Runtime> {
         .build()?)
 }
 
+// Without a source, since callers retry only what `StoreError::Authority` holds.
+fn runtime_stopped() -> StoreError {
+    StoreError::authority("controller consensus runtime stopped")
+}
+
 pub(crate) fn wait<T: Send + 'static>(
     runtime: &runtime::Runtime,
     future: impl Future<Output = T> + Send + 'static,
@@ -110,13 +115,7 @@ pub(crate) fn wait<T: Send + 'static>(
     runtime.spawn(async move {
         let _ = sender.send(future.await);
     });
-    // An error with a source would no longer count as infrastructure.
-    let Ok(value) = receiver.recv() else {
-        return Err(StoreError::authority(
-            "controller consensus runtime stopped",
-        ));
-    };
-    Ok(value)
+    receiver.recv().or_else(|_| Err(runtime_stopped()))
 }
 
 impl Group {
@@ -235,10 +234,7 @@ impl Group {
         &self,
         future: impl Future<Output = T> + Send + 'static,
     ) -> Result<T> {
-        let runtime = self
-            .runtime
-            .as_ref()
-            .ok_or_else(|| StoreError::authority("controller consensus runtime stopped"))?;
+        let runtime = self.runtime.as_ref().ok_or_else(runtime_stopped)?;
         wait(runtime, future)
     }
 
@@ -270,19 +266,14 @@ impl Group {
     // Runs on the consensus runtime, whose tasks own the raft's connections,
     // and may be awaited from any other runtime.
     pub(crate) async fn read_index(&self) -> Result<()> {
-        let runtime = self
-            .runtime
-            .as_ref()
-            .ok_or_else(|| StoreError::authority("controller consensus runtime stopped"))?;
+        let runtime = self.runtime.as_ref().ok_or_else(runtime_stopped)?;
         let read = runtime.spawn(time::timeout(CONFIRM_TIMEOUT, (self.read_index)()));
         match read.await {
             Ok(Ok(result)) => Ok(result?),
             Ok(Err(_)) => Err(StoreError::busy(
                 "the leader's latest changes were not applied in time",
             )),
-            Err(_) => Err(StoreError::authority(
-                "controller consensus runtime stopped",
-            )),
+            Err(_) => Err(runtime_stopped()),
         }
     }
 
