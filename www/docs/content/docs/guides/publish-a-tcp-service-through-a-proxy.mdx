@@ -1,31 +1,159 @@
 ---
 title: Publish a TCP service through a proxy
-description: Give a service that isn't HTTP a fixed address that survives the loss of a controller.
+description: Give a service that isn't HTTP a fixed address that stays the same when the leader or a worker is lost.
 ---
 
-A proxy gives a TCP service one address that stays the same when a controller or a worker is lost.
+In a cluster, the published port of a service is open on the leader's host, and moves when another controller becomes the leader.
+In this guide, a host of its own runs a **proxy**, which gives Redis one address that doesn't move.
 
-A service's published port is open on the leader's host, so after a failover it's on another one.
-For HTTP, run [edges](/docs/reference/edge#edges) on two or more workers, and point your DNS records at them.
-They serve all routes, and keep going while the controllers elect a leader:
+For HTTP, use an [edge](/docs/guides/serve-routes-over-https) instead, or several that [share an address](/docs/guides/share-an-address-between-edges).
 
-```sh
-sudo capsid worker --state-dir /var/lib/capsid-worker --ingress-endpoint 10.0.0.21:7443 \
-  --edge 0.0.0.0:443 --edge-certificates /etc/capsid/certificates
+## Before you start
+
+You need:
+
+- a [cluster](/docs/guides/set-up-a-cluster) whose workers were installed with `--ingress-endpoint`, as `capsid cluster up` does;
+- another Linux host with systemd that runs nothing of Capsid, here `10.0.0.30`, for the proxy.
+  It needs no KVM;
+- the release archive that the cluster runs.
+
+The proxy's host has to reach port 7000 of each controller and port 7001 of each worker.
+
+## Deploy the service
+
+```toml title="session-store.toml"
+name = "session-store"
+kind = "service"
+image = "docker.io/library/redis:8"
+replicas = 1
+published_ports = ["127.0.0.1:6379:6379"]
+
+[resources]
+vcpus = 1
+memory_mib = 512
+
+[readiness]
+kind = "tcp"
+port = 6379
 ```
 
-Allow each one with `capsid node allow-edge NODE`.
-
-For other protocols, run a proxy on a separate host.
-
-On the leader, write an enrollment file with `--role proxy`, and copy it to the proxy's host.
-There:
-
 ```sh
-sudo capsid proxy join --state-dir /var/lib/capsid-proxy --enrollment-file /root/proxy.json
-sudo capsid proxy serve --state-dir /var/lib/capsid-proxy --service web --publish 0.0.0.0:80:8080
+capsid deploy session-store.toml
 ```
 
-This sends port 80 of the proxy to port 8080 of the service `web`.
-The proxy connects to the workers directly, so it keeps going while the controllers elect a leader.
-The workers need an `--ingress-endpoint`.
+A proxy can publish only guest ports that `published_ports` has, here 6379.
+The address `127.0.0.1` keeps the port on the leader's host closed to others.
+
+## Enroll the proxy
+
+On the leader, write an enrollment file for the proxy, and copy it with the release to the proxy's host:
+
+```sh
+sudo capsid cluster token --role proxy --output /root/proxy.json
+sudo scp /root/proxy.json capsid-VERSION-x86_64-linux.tar.zst root@10.0.0.30:/root/
+```
+
+The file works once, and only for 15 minutes.
+
+On the proxy's host, unpack the release and copy its `capsid` command.
+`capsid install` isn't for proxies:
+
+```sh
+sudo -i
+tar --zstd -xf capsid-VERSION-x86_64-linux.tar.zst
+install capsid-VERSION/bin/capsid /usr/local/bin/capsid
+capsid proxy join --state-dir /var/lib/capsid-proxy --enrollment-file /root/proxy.json
+```
+
+## Run it as a service
+
+`capsid proxy serve` runs in the foreground, so give it a systemd unit:
+
+```ini title="/etc/systemd/system/capsid-proxy.service"
+[Unit]
+Description=Capsid proxy for session-store
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/capsid proxy serve --state-dir /var/lib/capsid-proxy --service session-store --publish 10.0.0.30:6379:6379
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`--publish` takes the address and port on this host, and then the guest port.
+This Redis has no password, so the unit names a private address.
+
+The service's name must exist in only one project of the cluster.
+If it's in several, use the ID that `capsid workload inspect session-store` prints.
+
+```sh
+systemctl daemon-reload
+systemctl enable --now capsid-proxy
+capsid proxy status --state-dir /var/lib/capsid-proxy
+```
+
+When `bound` and `connected` are `true`, the port is open and the proxy follows the leader.
+If they aren't, `error` says why.
+
+From another host on the network:
+
+```sh
+redis-cli -h 10.0.0.30 ping
+```
+
+```txt
+PONG
+```
+
+## What happens when a host is lost
+
+- **The leader:** the proxy keeps its list of ready replicas, so connections and new calls work while the controllers elect another leader.
+  Then it follows the new one.
+- **A worker:** its connections break.
+  The proxy sends new ones to a replica elsewhere, as soon as one is ready.
+- **The proxy's host:** its address is gone.
+  Enroll a second proxy on another host if clients can use two addresses.
+
+If the proxy's host doesn't come back, the cluster still counts its ports as open, and can't finish removing the service.
+Make sure that the host is off, and then say so, with the proxy's ID from `capsid cluster nodes` in place of `NODE`:
+
+```sh
+capsid cluster proxy-ownership NODE
+capsid cluster fence-proxy NODE --expected-sha256 SHA256 --evidence 'powered off at the provider'
+```
+
+`SHA256` is the value that the first command prints in `sha256`.
+
+## Change what it publishes
+
+A proxy keeps the service and ports that it started with.
+For others, run `capsid cluster token` and `capsid proxy join` again, with another state directory, and give that proxy a unit of its own.
+One host can run several proxies.
+
+## Clean up
+
+On a controller, remove the service.
+The proxy then closes its port and exits:
+
+```sh
+capsid workload rm session-store
+capsid cluster revoke NODE
+```
+
+On the proxy's host:
+
+```sh
+systemctl disable --now capsid-proxy
+rm -r /etc/systemd/system/capsid-proxy.service /var/lib/capsid-proxy /usr/local/bin/capsid
+systemctl daemon-reload
+```
+
+## Next
+
+- [Proxies and relays](/docs/architecture/cluster-network#proxies-and-relays): how connections reach the workers
+- [Commands of `capsid proxy`](/docs/reference/cli/clusters#capsid-proxy)
+- [Drain, replace, or lose a host](/docs/guides/drain-or-replace-a-host)
