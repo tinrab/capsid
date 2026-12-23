@@ -20,7 +20,7 @@ Where older code differs, change it to match when you touch it.
 
 - **Platform.** Capsid builds for Linux only. Do not gate individual items on `target_os`.
 - **Shared code.** A helper that two crates need lives in `capsid-core`, the bottom crate, which also builds for the musl guests.
-  It holds the `named_enum!`, `uuid_id!`, `string_newtype!`, `sql_text!`, `checked_conversions!`, and `failure_constructors!` macros, `Category` and `Failure`, `sync::{lock, read, write}`, `poll_until`, `IgnoreNotFound`, `files`, `procfs`, `frame`, `range::check`, `Scratch`, `thread::JoinExt`, `throttle::Every`, `diagnostic`, `ErrorReport`, `units`, and `testing::{Result, Rng}`.
+  It holds the `named_enum!`, `uuid_id!`, `string_newtype!`, `sql_text!`, `checked_conversions!`, `failure_constructors!`, and `wrapped_errors!` macros, `Category` and `Failure`, `sync::{lock, read, write}`, `poll_until`, `IgnoreNotFound`, `files`, `procfs`, `frame`, `range::check`, `Scratch`, `thread::JoinExt`, `throttle::Every`, `diagnostic`, `ErrorReport`, `units`, and `testing::{Result, Rng}`.
   No other crate writes its own copy of one of these.
 - **Integer conversions.** Conversions between integer types are checked and named: each crate declares `capsid_core::checked_conversions!(Error { to_u64 -> u64, ... })` in its `conversion.rs` and calls `to_u64(value, "what")?`, which returns the crate's out-of-range error.
   `usize` to `u64` goes through `capsid_core::len_u64`, and a `Duration` to milliseconds through `capsid_core::millis`.
