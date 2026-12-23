@@ -21,21 +21,20 @@ systemctl cat capsid | grep ExecStart
 ```
 
 ```txt
-ExecStart="/opt/capsid/current/bin/capsid" "daemon" "--guest-assets" "/opt/capsid/current/guest/builder.json" "--seal-file" "/etc/capsid/seal.key" "--api-listen" "10.0.0.10:7443"
+ExecStart="/opt/capsid/current/bin/capsid" "daemon" "--guest-assets" "/opt/capsid/current/guest/builder.json" "--seal-file" "/etc/capsid/seal.key" "--label" "disk=nvme"
 ```
 
 On a worker of a cluster, the service is `capsid-worker`, and the command after `capsid` is `worker`.
 
 `capsid install` always writes `--guest-assets`, `--seal-file`, and, on a worker, `--state-dir`.
-The rest are the flags that you gave it, here only `--api-listen`.
+The rest are the flags that you gave it, here only `--label`.
 
 ## Run install with all the flags
 
-This keeps `--api-listen`, adds a label, and lets cached images take 200 GiB:
+This keeps the label and lets cached images take up to 200 GiB:
 
 ```sh
-sudo capsid install --api-listen 10.0.0.10:7443 --label disk=nvme \
-  -- --image-storage 200GiB
+sudo capsid install --label disk=nvme -- --image-storage 200GiB
 ```
 
 ```txt
@@ -43,13 +42,16 @@ Capsid VERSION runs as capsid.service
 ```
 
 A flag that you leave out is removed from the service.
-Without `--api-listen` in this command, the daemon would stop serving its API on the network.
+Without `--label disk=nvme` in this command, the host would lose the label.
 
 `capsid install` restarts the daemon if the flags changed.
 Sandboxes keep running during the restart, while the API and an edge on this host don't answer.
 
 A worker or a controller of a cluster stays in the cluster.
 Don't pass `--join` again.
+
+The cluster also stores the address of `--api-listen`, and the daemon uses the stored one if you leave the flag out.
+[Use Capsid from another machine](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens) shows how to change both.
 
 ## Put other flags after `--`
 
@@ -89,12 +91,11 @@ Run `capsid install` with the right ones.
 Run `capsid install` with the flags that the first step showed:
 
 ```sh
-sudo capsid install --api-listen 10.0.0.10:7443
+sudo capsid install --label disk=nvme
 ```
 
 ## Next
 
 - [Every flag of `capsid install`, the daemon, and a worker](/docs/reference/cli/host)
-- [Use Capsid from another machine](/docs/guides/use-capsid-from-another-machine): what else `--api-listen` needs
 - [Add gVisor or Docker](/docs/guides/add-a-runtime)
 - [Serve routes over HTTPS](/docs/guides/serve-routes-over-https)

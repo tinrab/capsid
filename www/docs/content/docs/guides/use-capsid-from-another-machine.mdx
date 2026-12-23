@@ -1,49 +1,148 @@
 ---
 title: Use Capsid from another machine
-description: Run capsid on your machine against a host, over SSH, with a token, or through a route.
+description: Run capsid on your machine against a host, over SSH, with a token, or through a route to the API.
 ---
 
-The `capsid` command on your machine can use a daemon on another host.
+In this guide, you run `capsid` on your own machine, and it works on a host.
+There are three ways to connect, and each needs only its own section:
 
-If you can log in to the server with SSH, that's all you need.
-Add a **context** for it, and the `capsid` command on your laptop uses the server:
+- **SSH**, if you can sign in to the host as root or with `sudo`.
+- **A token**, for people and programs that shouldn't have SSH access and can reach the host's network.
+- **A route**, for clients on the internet, with a certificate that everybody trusts.
+
+## Before you start
+
+- A host that was set up as in [Installation](/docs/installation).
+- The `capsid` command of the same release on your machine.
+  [Get a release](/docs/installation#get-a-release) says how to install only the command.
+
+## Connect over SSH
+
+On your machine, add a **context**, which is a name for a daemon, and make it the active one:
 
 ```sh
-capsid context add server --endpoint ssh://root@server.example
-capsid context use server
+capsid context add lab --endpoint ssh://root@server.example
+capsid context use lab
 capsid ps
 ```
 
-To let people in who shouldn't have SSH access, give them a token.
-For that, the daemon has to listen on the network.
-Say the server's IP address is `203.0.113.10`.
-Run this once on the server:
+`capsid ps` lists the host's sandboxes, or only the header if there are none.
+
+If you don't sign in as root, add `--sudo`.
+`capsid` then runs through `sudo` on the host, which must not ask that login for a password:
 
 ```sh
-capsid install --api-listen 203.0.113.10:7443
-capsid cluster init --endpoint 127.0.0.1:7000
-capsid token create ana --credentials ana.json
+capsid context add lab --endpoint ssh://operator@server.example --sudo
 ```
 
-Use the address itself, not a host name or `0.0.0.0`, because it's written into the file that Ana gets.
-`--endpoint` is where the other hosts of a cluster reach this one, and takes a private or loopback address; a server on its own can use loopback.
+`capsid` uses your `ssh` command, so your keys, your agent, and the names in `~/.ssh/config` work.
+Whoever connects this way is root in Capsid.
 
-Send the file to Ana in a safe way, since it's as good as a password.
+## Let people in with tokens
+
+A token works without an account on the host, and only for what its role allows.
+For that, the daemon serves its API on the network, over TLS.
+
+In this example, `203.0.113.10` is the host's address for its clients, and `10.0.0.10` is its private address.
+Run these on the host:
+
+```sh
+sudo capsid install --api-listen 203.0.113.10:7443
+sudo capsid cluster init --endpoint 10.0.0.10:7000
+```
+
+- `capsid install` replaces the daemon's flags, so [pass the ones it had](/docs/guides/change-the-daemons-flags) too.
+- `--api-listen` takes an IP address, and not `0.0.0.0`, because clients get this address in a file.
+  Open port 7443 in the host's firewall for them.
+- `--endpoint` is where other hosts would reach this one if it becomes part of [a cluster](/docs/guides/add-workers).
+  The address must be private: in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, or `fc00::/7`.
+  A host without one can use `127.0.0.1:7000`.
+
+<Callout type="warn">
+
+You can't change `--endpoint` later.
+With `127.0.0.1:7000`, no other host can ever join this one.
+
+</Callout>
+
+`capsid cluster init` also stores the API's address in the cluster, and `capsid token create` takes it from there.
+If you change `--api-listen` later, run `capsid cluster init` again with the same `--endpoint`.
+
+Create a token for Ana, in a file:
+
+```sh
+sudo capsid token create ana --credentials ana.json
+```
+
+The token has the role `member` in the project `default`, and lasts 90 days.
+`--role`, `--on`, and `--ttl` [change that](/docs/reference/cli/projects-and-access#capsid-token-create).
+
+The file belongs to root, since you ran the command with `sudo`.
+Send it to Ana as you'd send a password, then remove it from the host.
+
 On Ana's machine:
 
 ```sh
-capsid context add server --credentials ana.json
-capsid context use server
+capsid context add office --credentials ana.json
+capsid context use office
+capsid whoami
 ```
 
-[Access](/docs/concepts/access) explains what a token can do.
+`capsid whoami` shows the token's name, its roles, when it expires, and the addresses of the API.
+The context keeps its own copy of the credentials, so Ana can remove `ana.json`.
 
-When a cluster has [a route to its API](/docs/reference/route#the-api) at an edge, a token's file can name that route's URL instead, and needs no CA or addresses:
+## Connect through a route
+
+If the host is an edge that [serves HTTPS](/docs/guides/serve-routes-over-https), a route can lead to the API.
+Clients then need neither the host's address nor the cluster's own CA certificate.
+Point the DNS name `capsid.example.com` at the edge, and run these on the host:
 
 ```sh
-capsid token create ana --credentials ana.json --url https://capsid.acme.example
+sudo capsid route put api --api --access public --host capsid.example.com
+sudo capsid token create ben --credentials ben.json --url https://capsid.example.com
 ```
 
-Inside a sandbox, the `capsid` command needs no context: when you name none, it uses the sandbox's [guest API](/docs/reference/guest-api#the-project-api), with the roles granted to the sandbox's workload.
+`--access public` lets every request through to the API, which refuses those without a valid token.
+This way needs no `--api-listen`.
 
-To let people open shells in sandboxes with plain `ssh` and a certificate from their project's SSH authority, also pass `--ssh-listen 203.0.113.10:2222` to `capsid install`; [Connect to a sandbox over SSH](/docs/guides/connect-to-a-sandbox-over-ssh) shows the rest.
+Ben adds the file as Ana did:
+
+```sh
+capsid context add shared --credentials ben.json
+capsid context use shared
+capsid whoami
+```
+
+[The API at an edge](/docs/reference/route#the-api) lists the rules for such a route.
+
+## Clean up
+
+On each machine, make the built-in context the active one, then remove the others:
+
+```sh
+capsid context use local
+capsid context rm lab
+```
+
+On the host, revoke the tokens and remove the route:
+
+```sh
+sudo capsid token revoke ana
+sudo capsid token revoke ben
+sudo capsid route rm api
+```
+
+The API's address stays in the cluster, so the daemon keeps serving there even without `--api-listen`.
+To close it for other machines, move it to the loopback address:
+
+```sh
+sudo capsid install --api-listen 127.0.0.1:7443
+sudo capsid cluster init --endpoint 10.0.0.10:7000
+```
+
+## Next
+
+- [Access](/docs/concepts/access) and [Roles](/docs/reference/roles): what a token can do
+- [Sign in with your identity provider](/docs/guides/sign-in-with-your-identity-provider): people use the accounts they have
+- [Connect to a sandbox over SSH](/docs/guides/connect-to-a-sandbox-over-ssh): shells in sandboxes with plain `ssh`
+- [The project API](/docs/reference/guest-api#the-project-api): `capsid` inside a sandbox, without a context

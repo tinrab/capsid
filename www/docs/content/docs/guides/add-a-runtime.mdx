@@ -1,27 +1,110 @@
 ---
 title: Add gVisor or Docker
-description: Let sandboxes run in gVisor or Docker as well as Firecracker, for GPUs or images that need them.
+description: Let a host run sandboxes in gVisor or Docker as well as Firecracker, for GPUs or for trusted images.
 ---
 
-Firecracker is the default runtime, and a host can offer others beside it.
+In this guide, you add a second runtime to a host.
+Firecracker stays the default, and a sandbox asks for another one with `--runtime`.
+[Runtimes and isolation](/docs/architecture/runtimes) compares what each one protects against.
+
+## Before you start
+
+You need root on a host that was set up as in [Installation](/docs/installation).
+`capsid install` requires `/dev/kvm`, even if you only want gVisor or Docker.
+
+On a worker of a cluster, the steps are the same, and the service is `capsid-worker` instead of `capsid`.
 
 ## gVisor
 
-With [gVisor](https://gvisor.dev/docs/user_guide/install/), Capsid can run untrusted code on a server without KVM.
-Install its `runsc` program on the daemon's `PATH`, or name it with `--runsc PATH`.
-Docker isn't needed.
-To name it, pass `-- --runsc PATH` to `capsid install`.
-`capsid doctor` starts a small sandbox to check that it works.
+gVisor runs a sandbox on a kernel of its own, in user space, so it suits code that you don't trust.
+It's also the runtime for [GPUs](/docs/guides/use-gpus).
+It doesn't need Docker.
+
+Install gVisor's `runsc` in a directory on the daemon's `PATH`, such as `/usr/local/bin`:
+
+```sh
+url=https://storage.googleapis.com/gvisor/releases/release/latest/x86_64
+curl -fLO "$url/runsc" -O "$url/runsc.sha512"
+sha512sum -c runsc.sha512
+sudo install -m 755 runsc /usr/local/bin/runsc
+```
+
+gVisor maps memory in many pieces, and `capsid doctor` requires `vm.max_map_count` to be at least 262,144.
+Some distributions, such as Debian 12, have a lower default.
+Raise it if `sysctl vm.max_map_count` shows less:
+
+```sh
+echo 'vm.max_map_count = 1048576' | sudo tee /etc/sysctl.d/91-gvisor.conf
+sudo sysctl -p /etc/sysctl.d/91-gvisor.conf
+```
+
+The daemon looks for `runsc` when it starts, so restart it:
+
+```sh
+sudo systemctl restart capsid
+sudo capsid run --rm --runtime gvisor docker.io/library/alpine:3.22 -- dmesg
+```
+
+The output is gVisor's own boot log, which starts with a line such as `Starting gVisor...`.
+
+If the run waits instead, the daemon didn't find a working `runsc`.
+`sudo capsid doctor` has a line `PASS gvisor` with its version when it does, and the daemon logs why it left gVisor out:
+
+```sh
+journalctl -u capsid | grep gvisor
+```
+
+To keep `runsc` somewhere else, name it with [`capsid install -- --runsc PATH`](/docs/guides/change-the-daemons-flags).
+The daemon then refuses to start if that program doesn't work.
 
 ## Docker
 
-To run trusted images in plain containers, let the daemon use Docker:
+Docker runs a sandbox as a container on the host's kernel.
+Use it only for images that you trust.
+
+You need Docker Engine 25 or newer with cgroup v2.
+Check it, then give the daemon its socket:
 
 ```sh
+sudo capsid doctor --docker-socket /var/run/docker.sock
 sudo capsid install -- --docker-socket /var/run/docker.sock
+sudo capsid run --rm --runtime docker docker.io/library/alpine:3.22 -- uname -r
+```
+
+The last command prints the version of the host's kernel.
+`capsid install` replaces the daemon's flags, so [pass the ones it had](/docs/guides/change-the-daemons-flags) too.
+With this flag, the daemon starts only if Docker answers.
+
+The project `default` may use Docker.
+A project that you created may not, unless its [profile](/docs/reference/profiles#policy) lists the runtime:
+
+```sh
+sudo capsid profile put with-docker --runtimes firecracker,gvisor,docker
+sudo capsid project create legacy --profile with-docker
 ```
 
 ## The host runtime
 
-With `--allow-host-runtime` after `--`, projects that you allow can run images as normal processes.
-That gives you no protection from them, so read [Run an image on this machine](/docs/guides/run-image-locally) first.
+The host runtime runs images as normal processes, with no protection from them.
+[Run an image on this machine](/docs/guides/run-image-locally#use-the-host-runtime-with-a-daemon) shows how to turn it on.
+
+## Clean up
+
+Remove the sandboxes that use the runtime first, which `capsid ps` shows under RUNTIME.
+Then take the runtimes away:
+
+```sh
+sudo capsid project rm legacy
+sudo capsid profile rm with-docker
+sudo rm /usr/local/bin/runsc /etc/sysctl.d/91-gvisor.conf
+sudo capsid install
+```
+
+`capsid install` without flags removes `--docker-socket` and restarts the daemon.
+If the daemon never had that flag, restart it with `sudo systemctl restart capsid`.
+
+## Next
+
+- [Give a sandbox a GPU](/docs/guides/use-gpus)
+- [Runtimes and isolation](/docs/architecture/runtimes)
+- [Profiles](/docs/reference/profiles)
