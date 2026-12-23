@@ -337,7 +337,11 @@ fn trust(host: &str, key: &str) -> Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(&directory)?;
-    let path = directory.join("known_hosts");
+    let linked = directory.join("known_hosts");
+    // The replacement goes to the file a symlink points to, not over the link.
+    let path = fs::canonicalize(&linked)
+        .ignore_not_found()?
+        .unwrap_or(linked);
     let known = fs::read_to_string(&path)
         .ignore_not_found()?
         .unwrap_or_default();

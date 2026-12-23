@@ -150,7 +150,7 @@ pub(crate) async fn up(args: UpArgs, output: Output) -> Result<ExitCode> {
 
     if !stranded.sandboxes.is_empty() && !args.yes {
         return Err(Error::precondition_failed(format!(
-            "nothing was changed: the new Firecracker can't wake the sandboxes that sleep now: {}; wake them with capsid exec, or pass --yes to lose their memory",
+            "nothing was changed: the new Firecracker can't wake the sandboxes that sleep now: {}; wake them with `capsid exec`, or pass --yes to lose their memory",
             stranded.sandboxes.join(", ")
         )));
     }

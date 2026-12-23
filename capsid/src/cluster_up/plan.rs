@@ -182,7 +182,7 @@ fn check(file: &ClusterFile, probes: &[Probe], upgrade: bool) -> Result<bool> {
             && (exists || Some(&host.name) != starter)
         {
             problem(
-                "it already runs a Capsid of its own, which can't join a cluster; remove that with capsid uninstall --purge --yes there"
+                "it already runs a Capsid of its own, which can't join a cluster; remove that with `capsid uninstall --purge --yes` there"
                     .to_owned(),
             );
         } else if probe.joined.is_some() && !exists {

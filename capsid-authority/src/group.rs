@@ -115,7 +115,7 @@ pub(crate) fn wait<T: Send + 'static>(
     runtime.spawn(async move {
         let _ = sender.send(future.await);
     });
-    receiver.recv().or_else(|_| Err(runtime_stopped()))
+    receiver.recv().ok().ok_or_else(runtime_stopped)
 }
 
 impl Group {

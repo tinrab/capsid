@@ -304,7 +304,7 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
         && record.setup.role != role
     {
         return Err(Error::conflict(format!(
-            "this host runs {}; remove it with capsid uninstall before it runs {}",
+            "this host runs {}; remove it with `capsid uninstall` before it runs {}",
             unit_name(record.setup.role),
             unit_name(role)
         )));
@@ -417,7 +417,7 @@ fn purge() -> Result<()> {
     let mounts = fs::read_to_string("/proc/self/mountinfo")?;
     if let Some(mount) = mounts_under(&mounts, &states).first() {
         return Err(Error::precondition_failed(format!(
-            "{mount} is still mounted; unmount it, then run capsid uninstall --purge --yes again"
+            "{mount} is still mounted; unmount it, then run `capsid uninstall --purge --yes` again"
         )));
     }
 

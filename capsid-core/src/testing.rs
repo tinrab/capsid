@@ -1,5 +1,7 @@
 use std::{error, result, time::Duration};
 
+use crate::conversion::len_u64;
+
 pub type Result<T = (), E = Box<dyn error::Error>> = result::Result<T, E>;
 
 // A small generator for simulations, so that a seed always plays the same
