@@ -111,7 +111,9 @@ Two more kinds of hosts can join a cluster, and neither runs instances.
 
 A **proxy** publishes a service's ports, for example on a host with a public address.
 It gets the list of ready replicas from the controller and forwards connections to their workers.
-If it can't reach a controller, it uses the list that it has.
+Without a controller, it uses the list that it has, but takes new connections only for 1 to 5 minutes.
+The certificates that it shows the workers are valid for 5 minutes, and only a controller issues them.
+Connections that are open stay open.
 
 A **relay** passes on `exec`, copy, and port-forward connections to workers that your machine can't reach.
 

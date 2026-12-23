@@ -35,19 +35,19 @@ An instance with `unless_stopped` starts again, and one with `on_failure` doesn'
 Instances keep running, because their supervisors are separate processes.
 Several other things are part of the daemon, or of `capsid worker`, and stop with it:
 
-| Part of the host                           | While the daemon is away                                                            |
-| ------------------------------------------ | ----------------------------------------------------------------------------------- |
-| Instances and their network rules          | Keep running                                                                        |
-| Ports from `capsid run -p`                 | Stay open                                                                           |
-| Ports of a service                         | Stay open if the daemon runs as root; otherwise they close                          |
-| `exec`, copies, and port forwards          | End                                                                                 |
-| The [guest API](/docs/reference/guest-api) | Refuses calls: child sandboxes, functions, ledgers, buckets, KMS keys, certificates |
-| Storage of durables                        | Can't load or commit                                                                |
-| Private calls to and from the host         | End, and new ones fail                                                              |
-| Connections through an egress policy       | End within about 3 seconds, and new ones fail                                       |
-| Shared workspaces                          | Can't be read or written                                                            |
-| An edge on the host                        | Stops serving                                                                       |
-| A sandbox with `--standby always`          | Is [paused](#leases) after 20 seconds, and resumes when the daemon is back          |
+| Part of the host                           | While the daemon is away                                                                                                          |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| Instances and their network rules          | Keep running                                                                                                                      |
+| Ports from `capsid run -p`                 | Stay open                                                                                                                         |
+| Ports of a service                         | Stay open if the daemon runs as root; otherwise they close. Replicas on other workers get no new connections after 1 to 5 minutes |
+| `exec`, copies, and port forwards          | End                                                                                                                               |
+| The [guest API](/docs/reference/guest-api) | Refuses calls: child sandboxes, functions, ledgers, buckets, KMS keys, certificates                                               |
+| Storage of durables                        | Can't load or commit                                                                                                              |
+| Private calls to and from the host         | End, and new ones fail                                                                                                            |
+| Connections through an egress policy       | End within about 3 seconds, and new ones fail                                                                                     |
+| Shared workspaces                          | Can't be read or written                                                                                                          |
+| An edge on the host                        | Stops serving                                                                                                                     |
+| A sandbox with `--standby always`          | Is [paused](#leases) after 20 seconds, and resumes when the daemon is back                                                        |
 
 When the daemon starts, it reads its records, finds its supervisors, and continues.
 
@@ -201,7 +201,7 @@ It makes no difference to the workers whether one controller of three is left or
 | Deploys, scaling, wakes, moves       | Stop; nothing new starts                                                                       |
 | Private calls                        | Work between running replicas; a call that has to wake something waits for a minute and fails  |
 | Routes at an edge                    | Work for running replicas; calls of functions and the route to the API fail                    |
-| Proxies                              | Keep forwarding to the replicas they know                                                      |
+| Proxies                              | Keep open connections, and forward new ones for 1 to 5 minutes more                            |
 | Ports that a controller publishes    | Close on a controller that still runs but can't reach a majority                               |
 | Connections through an egress policy | End within about 3 seconds, and new ones are refused, since each needs the leader's permission |
 | The guest API                        | Refuses what needs the leader: child sandboxes, functions, buckets, KMS keys, and certificates |
@@ -210,9 +210,13 @@ It makes no difference to the workers whether one controller of three is left or
 | Sandboxes with `--standby always`    | Are [paused](#leases) after 20 seconds                                                         |
 | Identity tokens and certificates     | Stay valid until they expire, and aren't renewed                                               |
 
+Nobody can open a new command, copy, or port forward either.
+
+A proxy, or the process that holds a service's ports, connects to a replica on another worker with a certificate that only a controller can issue, and that's valid for 5 minutes.
+An edge and a private call use the worker's own certificate, which is valid for a day.
+
 All of this resumes with the next leader.
-Connections through an egress policy can take up to 30 seconds more, since the proxy asks less often the longer it gets no answer.
-Nobody can open a new command, copy, or port forward until then.
+Connections through an egress policy can take up to 30 seconds more, since the gateway asks less often the longer it gets no answer.
 
 Don't leave it like this for a day.
 Workers and proxies need a controller to renew their certificates, which are valid for 24 hours, and they stop working without a valid one.
