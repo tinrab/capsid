@@ -34,6 +34,9 @@ vcpus = 1
 memory_mib = 1024
 writable_mib = 512
 
+[environment]
+POSTGRES_INITDB_ARGS = "--auth-host=scram-sha-256"
+
 [secrets.environment]
 POSTGRES_PASSWORD = "notes-db-password"
 
@@ -51,7 +54,10 @@ The deploy waits until `pg_isready` succeeds.
 `stop_signal = 2` is SIGINT, which makes PostgreSQL close its connections and shut down cleanly.
 It has 30 seconds for that before Capsid kills it.
 
-PostgreSQL reads `POSTGRES_PASSWORD` only when it starts with an empty volume.
+`POSTGRES_INITDB_ARGS` makes PostgreSQL ask for the password on every TCP connection.
+Without it, the image trusts connections from `127.0.0.1`, and Capsid delivers connections from other sandboxes from that address.
+
+PostgreSQL reads both variables only when it starts with an empty volume.
 A new value of the secret doesn't change the password of an existing database.
 
 ## Create a table
@@ -72,6 +78,8 @@ Put that ID in the place of `INSTANCE`:
 capsid exec INSTANCE -- psql -U postgres -c 'CREATE TABLE notes (text text)'
 capsid exec INSTANCE -- psql -U postgres -c "INSERT INTO notes VALUES ('first')"
 ```
+
+`psql` needs no password here, because it connects over the socket inside the sandbox.
 
 To let other sandboxes connect, put them on a [private network](/docs/guides/connect-services) with the database.
 

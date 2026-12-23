@@ -190,7 +190,7 @@ Most of a cold start is spent loading the model.
 With `snapshot=True`, a worker saves the first sandbox after `load`, with what's on the GPU, and starts the next ones from that copy:
 
 ```python
-@app.cls(gpu="any", snapshot=True, ...)
+@app.cls(gpu="any", snapshot=True)
 class Chat:
     @capsid.enter
     def load(self):
