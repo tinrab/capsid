@@ -171,12 +171,12 @@ A command that works on the host itself, such as `capsid doctor` or `capsid inst
 
 Not every command has these options, but they mean the same on each that does.
 
-| Option               | Meaning                                                                      |
-| -------------------- | ---------------------------------------------------------------------------- |
-| `-d`, `--detach`     | Returns at once; without it, the command waits for what it starts            |
-| `--timeout DURATION` | How long to wait; what the command started keeps running when the time is up |
-| `--yes`              | Confirms that a command may remove data that can't be brought back           |
-| `--request-id ID`    | Sends a change again without doing it twice                                  |
+| Option               | Meaning                                                             |
+| -------------------- | ------------------------------------------------------------------- |
+| `-d`, `--detach`     | Returns at once; without it, the command waits for what it starts   |
+| `--timeout DURATION` | How long to wait; what the command started keeps running after that |
+| `--yes`              | Confirms that a command may remove data that can't be brought back  |
+| `--request-id ID`    | Sends a change again without doing it twice                         |
 
 **Rules**
 

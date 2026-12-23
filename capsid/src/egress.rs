@@ -41,7 +41,7 @@ pub(crate) enum Command {
     Operations {
         id: EgressGrantId,
 
-        #[arg(long, help = "Go on after this operation, for the next page")]
+        #[arg(long, help = "Start after this operation, for the next page")]
         after: Option<RequestId>,
 
         #[arg(

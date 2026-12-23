@@ -55,7 +55,7 @@ capsid run [OPTIONS] <IMAGE> [-- <ARGV>...]
 | `--restart RESTART`                                 | `never`                | `never`, `on_failure`, `unless_stopped`   | When to start the instance again after it ends                                                                                                                                                             |
 | `--lifetime LIFETIME`                               | none                   |                                           | How long the instance may run, such as 30m or 2h                                                                                                                                                           |
 | `--sleep-after SLEEP_AFTER`                         | none                   |                                           | Sleep after this long with nothing attached and no command running, such as 10m; the next exec, attach, file operation, SSH session, or connection to one of its ports wakes the sandbox                   |
-| `--standby WHEN`                                    | `none`                 | `none`, `asleep`, `always`                | Keep a copy of the sandbox on a second worker, where it goes on if its own is gone: `asleep` while it sleeps, or `always`, which also saves it while it runs; it then goes back to its last save           |
+| `--standby WHEN`                                    | `none`                 | `none`, `asleep`, `always`                | Keep a copy of the sandbox on a second worker, where it continues if its own is gone: `asleep` while it sleeps, or `always`, which also saves it while it runs and continues from the last save            |
 | `--standby-every STANDBY_EVERY`                     |                        |                                           | How long after one save a sandbox with `--standby always` gets the next, such as 10m; 5m by default                                                                                                        |
 | `--init COMMAND`                                    | none                   |                                           | A shell command that runs to completion before the application; repeat for several, which run in order                                                                                                     |
 | `--pre-stop COMMAND`                                | none                   |                                           | A shell command that runs when the instance stops, before the stop signal                                                                                                                                  |
@@ -282,7 +282,7 @@ capsid moves [OPTIONS]
 
 ## capsid checkpoint
 
-Checkpoints of Firecracker sandboxes: their memory and disks, to go on from later or to copy.
+Checkpoints of Firecracker sandboxes: their memory and disks, to restore later or to copy.
 
 ### capsid checkpoint create
 
@@ -295,7 +295,7 @@ capsid checkpoint create [OPTIONS] <INSTANCE>
 | Option                    | Meaning                                                              |
 | ------------------------- | -------------------------------------------------------------------- |
 | `--name NAME`             | A name to call the checkpoint by                                     |
-| `--keep-running`          | The sandbox pauses for the capture and goes on, instead of stopping  |
+| `--keep-running`          | Pause the sandbox for the capture instead of stopping it             |
 | `-d`, `--detach`          | Return without waiting for the result                                |
 | `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
 | `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |

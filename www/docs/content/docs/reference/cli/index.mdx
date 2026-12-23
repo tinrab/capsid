@@ -34,12 +34,12 @@ A command that works on the host itself, such as `capsid doctor` or `capsid inst
 
 Not every command has these options, but they mean the same on each that does.
 
-| Option               | Meaning                                                                      |
-| -------------------- | ---------------------------------------------------------------------------- |
-| `-d`, `--detach`     | Returns at once; without it, the command waits for what it starts            |
-| `--timeout DURATION` | How long to wait; what the command started keeps running when the time is up |
-| `--yes`              | Confirms that a command may remove data that can't be brought back           |
-| `--request-id ID`    | Sends a change again without doing it twice                                  |
+| Option               | Meaning                                                             |
+| -------------------- | ------------------------------------------------------------------- |
+| `-d`, `--detach`     | Returns at once; without it, the command waits for what it starts   |
+| `--timeout DURATION` | How long to wait; what the command started keeps running after that |
+| `--yes`              | Confirms that a command may remove data that can't be brought back  |
+| `--request-id ID`    | Sends a change again without doing it twice                         |
 
 **Rules**
 
@@ -66,7 +66,7 @@ Not every command has these options, but they mean the same on each that does.
 | [`capsid rm`](/docs/reference/cli/sandboxes#capsid-rm)                                 | Remove a stopped instance with its files                                                                                                                                                                            |
 | [`capsid move`](/docs/reference/cli/sandboxes#capsid-move)                             | Move a sandbox to another worker, with its memory, its files, and its volumes. One that sleeps moves asleep. Where no other worker can restore its memory, a sandbox with volumes stops and starts afresh with them |
 | [`capsid moves`](/docs/reference/cli/sandboxes#capsid-moves)                           | List the moves of sandboxes and workloads between workers                                                                                                                                                           |
-| [`capsid checkpoint`](/docs/reference/cli/sandboxes#capsid-checkpoint)                 | Checkpoints of Firecracker sandboxes: their memory and disks, to go on from later or to copy                                                                                                                        |
+| [`capsid checkpoint`](/docs/reference/cli/sandboxes#capsid-checkpoint)                 | Checkpoints of Firecracker sandboxes: their memory and disks, to restore later or to copy                                                                                                                           |
 | [`capsid checkpoint create`](/docs/reference/cli/sandboxes#capsid-checkpoint-create)   | Capture a running sandbox, which then stops unless `--keep-running`                                                                                                                                                 |
 | [`capsid checkpoint ls`](/docs/reference/cli/sandboxes#capsid-checkpoint-ls)           | List the checkpoints                                                                                                                                                                                                |
 | [`capsid checkpoint inspect`](/docs/reference/cli/sandboxes#capsid-checkpoint-inspect) | Show a checkpoint                                                                                                                                                                                                   |
@@ -139,7 +139,7 @@ Not every command has these options, but they mean the same on each that does.
 | [`capsid volume backup schedule`](/docs/reference/cli/storage#capsid-volume-backup-schedule) | Set or clear the volume's backup schedule                                        |
 | [`capsid dataset`](/docs/reference/cli/storage#capsid-dataset)                               | Versioned files, such as model weights, that many sandboxes read                 |
 | [`capsid dataset create`](/docs/reference/cli/storage#capsid-dataset-create)                 | Create a dataset without any version                                             |
-| [`capsid dataset put`](/docs/reference/cli/storage#capsid-dataset-put)                       | Publish a directory as the next version; a broken upload goes on                 |
+| [`capsid dataset put`](/docs/reference/cli/storage#capsid-dataset-put)                       | Publish a directory as the next version; a broken upload resumes                 |
 | [`capsid dataset get`](/docs/reference/cli/storage#capsid-dataset-get)                       | Download a version into a directory, skipping files it holds already             |
 | [`capsid dataset ls`](/docs/reference/cli/storage#capsid-dataset-ls)                         | List the datasets                                                                |
 | [`capsid dataset inspect`](/docs/reference/cli/storage#capsid-dataset-inspect)               | Show a dataset with its versions                                                 |
@@ -516,7 +516,7 @@ Not every command has these options, but they mean the same on each that does.
 | [`capsid node`](/docs/reference/cli/clusters#capsid-node)                                           | The cluster's workers, and this host's membership in a cluster                                                                                                                                       |
 | [`capsid node inspect`](/docs/reference/cli/clusters#capsid-node-inspect)                           | Show what a worker reports: its capacity, runtimes, and capabilities                                                                                                                                 |
 | [`capsid node gpus`](/docs/reference/cli/clusters#capsid-node-gpus)                                 | List the GPUs of every worker: their kinds, who holds them, and why one takes no work                                                                                                                |
-| [`capsid node withdraw-gpu`](/docs/reference/cli/clusters#capsid-node-withdraw-gpu)                 | Take a GPU out of service: what runs on it goes on, and nothing else starts there                                                                                                                    |
+| [`capsid node withdraw-gpu`](/docs/reference/cli/clusters#capsid-node-withdraw-gpu)                 | Take a GPU out of service: what runs on it keeps running, and nothing else starts there                                                                                                              |
 | [`capsid node return-gpu`](/docs/reference/cli/clusters#capsid-node-return-gpu)                     | Put a GPU back into service                                                                                                                                                                          |
 | [`capsid node allow-edge`](/docs/reference/cli/clusters#capsid-node-allow-edge)                     | Let a worker that runs with `--edge` have the routes and API keys of every project                                                                                                                   |
 | [`capsid node deny-edge`](/docs/reference/cli/clusters#capsid-node-deny-edge)                       | Take the routes and API keys of every project from a worker                                                                                                                                          |

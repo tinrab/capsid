@@ -198,7 +198,7 @@ capsid dataset create [OPTIONS] <NAME>
 
 ### capsid dataset put
 
-Publish a directory as the next version; a broken upload goes on.
+Publish a directory as the next version; a broken upload resumes.
 
 ```txt
 capsid dataset put [OPTIONS] <TARGET> <DIRECTORY>
@@ -216,9 +216,10 @@ Download a version into a directory, skipping files it holds already.
 capsid dataset get [OPTIONS] <TARGET> <DIRECTORY>
 ```
 
-| Option     | Meaning                                                  |
-| ---------- | -------------------------------------------------------- |
-| `--delete` | Remove what the directory holds that the version doesn't |
+| Option              | Meaning                                                  |
+| ------------------- | -------------------------------------------------------- |
+| `--version VERSION` | The version to download; the newest by default           |
+| `--delete`          | Remove what the directory holds that the version doesn't |
 
 ### capsid dataset ls
 
@@ -256,9 +257,10 @@ Remove a dataset, or one version of it, which needs `--yes`.
 capsid dataset rm [OPTIONS] <TARGET>
 ```
 
-| Option  | Meaning                      |
-| ------- | ---------------------------- |
-| `--yes` | Confirm what can't be undone |
+| Option              | Meaning                      |
+| ------------------- | ---------------------------- |
+| `--version VERSION` | Remove only this version     |
+| `--yes`             | Confirm what can't be undone |
 
 ## capsid bucket
 

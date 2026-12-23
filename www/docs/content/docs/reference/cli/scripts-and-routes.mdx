@@ -39,6 +39,10 @@ Push a version to a registry as an OCI artifact: the active one, or the numbered
 capsid script push [OPTIONS] <TARGET> <REFERENCE>
 ```
 
+| Option              | Meaning              |
+| ------------------- | -------------------- |
+| `--version VERSION` | The version's number |
+
 ### capsid script ls
 
 List the scripts.
@@ -65,6 +69,7 @@ capsid script rollback [OPTIONS] <TARGET>
 
 | Option                    | Meaning                                                              |
 | ------------------------- | -------------------------------------------------------------------- |
+| `--version VERSION`       | The version's number                                                 |
 | `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
 
 ### capsid script rm
@@ -110,15 +115,15 @@ Show the project's script host, which Capsid runs while the project has scripts,
 capsid script host [OPTIONS]
 ```
 
-| Option                          | Values                                    | Meaning                                                                                         |
-| ------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `--replicas REPLICAS`           |                                           | The replicas it keeps; 1 by default                                                             |
-| `--max-replicas MAX_REPLICAS`   |                                           | Up to how many replicas it scales for edge requests and CPU; as many as `--replicas` by default |
-| `--cpus CPUS`                   |                                           | The vCPUs of each replica                                                                       |
-| `--memory-mib MEMORY_MIB`       |                                           | The memory of each replica, which its isolates share                                            |
-| `--egress EGRESS`               |                                           | Where scripts' `fetch` may go: none or public                                                   |
-| `--egress-policy EGRESS_POLICY` |                                           | An egress policy of the project that scripts' `fetch` follows                                   |
-| `--runtime RUNTIME`             | `firecracker`, `gvisor`, `docker`, `host` | The runtime of the script host                                                                  |
+| Option                          | Values                  | Meaning                                                                                         |
+| ------------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------- |
+| `--replicas REPLICAS`           |                         | The replicas it keeps; 1 by default                                                             |
+| `--max-replicas MAX_REPLICAS`   |                         | Up to how many replicas it scales for edge requests and CPU; as many as `--replicas` by default |
+| `--cpus CPUS`                   |                         | The vCPUs of each replica                                                                       |
+| `--memory-mib MEMORY_MIB`       |                         | The memory of each replica, which its isolates share                                            |
+| `--egress EGRESS`               |                         | Where scripts' `fetch` may go: none or public                                                   |
+| `--egress-policy EGRESS_POLICY` |                         | An egress policy of the project that scripts' `fetch` follows                                   |
+| `--runtime RUNTIME`             | `firecracker`, `gvisor` | The runtime of the script host                                                                  |
 
 **Rules**
 

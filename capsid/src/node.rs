@@ -60,7 +60,7 @@ pub(crate) enum DaemonCommand {
     },
 
     #[command(
-        about = "Take a GPU out of service: what runs on it goes on, and nothing else starts there"
+        about = "Take a GPU out of service: what runs on it keeps running, and nothing else starts there"
     )]
     WithdrawGpu {
         #[arg(help = "The UUID that `capsid node gpus` lists")]

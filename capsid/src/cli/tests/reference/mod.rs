@@ -25,9 +25,6 @@ const ROUTE: &str = "/docs/reference/cli";
 
 const WRITE: &str = "CAPSID_WRITE_DOCS";
 
-// Options that clap adds to every command.
-const BUILT_IN: [&str; 2] = ["help", "version"];
-
 // More names than this make a table too wide to read, so they go below it.
 const MAX_LISTED: usize = 8;
 
@@ -189,6 +186,14 @@ fn visible(command: &Command) -> impl Iterator<Item = &Command> {
         .filter(|sub| !sub.is_hide_set() && sub.get_name() != "help")
 }
 
+// The help and version options that clap adds itself.
+fn is_built_in(argument: &Arg) -> bool {
+    matches!(
+        argument.get_action(),
+        ArgAction::Help | ArgAction::HelpShort | ArgAction::HelpLong | ArgAction::Version
+    )
+}
+
 fn about(command: &Command) -> String {
     plain(command.get_about())
 }
@@ -209,9 +214,7 @@ fn describe(page: &mut String, command: &Command, path: &str, level: usize) {
     let own: Vec<&Arg> = command
         .get_arguments()
         .filter(|argument| {
-            !argument.is_hide_set()
-                && !BUILT_IN.contains(&argument.get_id().as_str())
-                && !inherited(argument, path)
+            !argument.is_hide_set() && !is_built_in(argument) && !inherited(argument, path)
         })
         .collect();
     let has_children = visible(command).next().is_some();
