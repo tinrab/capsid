@@ -3,25 +3,103 @@ title: Buckets
 description: Where a bucket's bytes and records are, and what happens when a worker that holds them is lost.
 ---
 
-A [bucket](/docs/concepts/buckets) is rows in the controllers' database, one for each object, over files on three workers under `buckets/<project>/blobs/`, named by their SHA-256.
-A blob never changes, so a put writes the blob first and the row last, and no reader ever sees half an object.
+A [bucket](/docs/concepts/buckets) has two parts.
+Its records, one row for each object, are in the controllers' database, and the bytes are files on up to three workers, called the holders.
+A put writes the bytes first and the row last, so no reader ever sees half an object.
 
-The leader picks a blob's holders when a put is admitted.
-The workers that already hold the digest come first; the rest are picked by a hash of the project and the digest, or at random for a body whose digest isn't known yet, among the workers that other hosts can reach, or every worker when none can be reached.
-A sandbox's own worker comes first for its puts, so its bytes don't cross the network before they're stored once.
-Before `capsid cluster init`, the host is the one holder, and its controller sweeps the blobs it holds.
-The controllers reach holders over the cluster's private connections, through the worker that runs beside them, and send each step of a write or a read as one message.
+The bytes of one object are a **blob**, a file named by its SHA-256.
+A blob never changes, and objects with the same content in one project share it.
+Holders keep blobs under `buckets/<project>/blobs/` in their state directory.
 
-The CLI hashes a file first and sends it in 8 MiB pieces under its digest, which the API passes to the holder that has the most of the file, so a broken put goes on where it stopped and bytes a holder has aren't sent again.
-A sandbox's body goes to the first holder in 1 MiB pieces under a new upload ID, which names it by its digest at the end; an S3 multipart upload is one such upload for each part, all on the holders picked when it was created, which the first holder joins into one blob when it completes.
+## How a put is written
 
-Before the row is written, the writer asks the other holders to hold the blob.
-Each one copies from the first for up to 5 seconds and says whether it has the whole blob, and the writer asks again until two of the three have it, or a deadline of a minute and a second for each 4 MiB passes.
-Only then does the write reach the control actor, with the holders that have the blob.
-The leader records what each holder has; a read asks the holders that have the blob, the ones it heard from recently first, and moves to the next when one fails.
+```mermaid
+sequenceDiagram
+  participant Writer
+  participant Leader
+  participant First as First holder
+  participant Others as Other holders
+  Writer->>Leader: may I put this object?
+  Leader-->>Writer: yes, on these holders
+  Writer->>First: the bytes, in pieces
+  Writer->>Others: hold this blob
+  Others->>First: copy
+  Others-->>Writer: I have it
+  Writer->>Leader: write the row
+```
 
-A holder the leader hasn't heard from for a minute no longer counts, and the leader gives each blob with fewer than three holders that count a new one.
-The new holder finds the blob in its route table, copies it from one that has it within seconds, and tells the leader.
-Once three holders that count have a blob, the leader forgets the ones that are gone, and when no object names a blob any more, it forgets all of them.
-Each hour a worker asks the leader about its blobs that are a day old, removes those the leader no longer lists it as holding, and removes uploads that weren't finished after the same day.
-It checks the age and deletes under the file's lock, and a put that finds the blob already there touches it under the same lock, so a put never names a blob that the sweep is deleting.
+1. The writer asks the leader, which checks the bucket's access and picks the holders.
+   The writer is the controller that took the request, or a sandbox's worker.
+2. The writer sends the bytes to the first holder.
+3. It asks the other holders to hold the blob.
+   Each one copies it from the first, and answers within 5 seconds whether it has all of it.
+4. The writer asks again until most of the holders have the blob: two of three, both of two, or the only one.
+5. The leader writes the object's row, and records which holders have the blob.
+
+The put fails if step 4 takes longer than a minute, plus one second for each 4 MiB.
+
+### How the holders are picked
+
+Workers that already have the blob come first.
+The rest are picked by a hash of the project and the blob's digest, or at random if the digest isn't known yet.
+They're picked from the online workers that other hosts can reach, or from all online workers if none can be reached.
+
+A sandbox's own worker is the first holder of what the sandbox puts, so the bytes don't cross the network before they're stored once.
+
+With fewer than three workers, a blob has fewer holders.
+On a single host, that host is the only one.
+
+### How the bytes are sent
+
+The CLI hashes a file first and sends it in pieces of 8 MiB, to the holder that already has the most of it.
+If a put breaks off, the next try sends only the pieces that are missing.
+
+A sandbox doesn't have to know the digest before it starts.
+Its worker sends the bytes in pieces of 1 MiB under a temporary ID, and the first holder names the blob when the last piece has arrived.
+
+In a multipart upload through the S3 API, each part is an upload of its own.
+All parts are on the same holders, and the first holder joins them into one blob at the end.
+
+## How a get is read
+
+The reader asks the leader for the object's row, which names the blob and its holders.
+It asks the holders that have the blob, starting with the ones that the leader heard from last.
+If one fails, it asks the next.
+
+The controllers reach holders through the worker beside them.
+A controller started with `--no-worker` has none, so it refuses requests for the bytes of objects.
+Send those to a controller that runs a worker.
+
+## When a holder is lost
+
+A holder that the leader hasn't heard from for a minute no longer counts.
+The leader then takes these steps:
+
+1. It picks a new holder for each blob that has fewer than three holders that count.
+2. The new holder copies the blob from one that has it, and tells the leader.
+   Workers check every 2 seconds whether they have blobs to copy.
+3. When three holders that count have the blob, the leader forgets the lost one.
+
+If every holder of a blob is lost, the object's row is still there, but its bytes can't be read.
+
+If most of the holders of a put are out of reach, the put fails, and no row is written.
+
+## How space is freed
+
+When no object names a blob, the leader forgets its holders.
+
+Once an hour, each worker asks the leader about its blobs that are at least a day old, and deletes the ones that it shouldn't hold.
+It deletes uploads that weren't finished within a day too.
+
+A put can find its blob on a holder at the moment that the holder is about to delete it.
+Both take a lock on the file, and the put renews the file's age under that lock, so the blob stays.
+
+## Where the code is
+
+| Crate                  | What it holds                                                                       |
+| ---------------------- | ----------------------------------------------------------------------------------- |
+| `capsid-store`         | The rows of objects, in `buckets`, and the choice of holders, in `buckets::holders` |
+| `capsid-artifact`      | A holder's files: uploads, joins of parts, and the hourly sweep, in `blob`          |
+| `capsid-guest-gateway` | The writer's and the reader's side, in `blobs`, and the S3 API, in `gateway::s3`    |
+| `capsid-cluster`       | The messages between hosts, and the copies to new holders, in `blobs`               |
+| `capsid-api`           | Puts and gets from the CLI and the HTTP API                                         |
