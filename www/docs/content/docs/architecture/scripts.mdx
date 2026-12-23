@@ -161,6 +161,7 @@ Sandboxes use `/v1/durables` too, and [its reference](/docs/reference/guest-api-
 
 A host acts for one of its scripts by naming it in `x-capsid-script`.
 Requests for sandboxes, functions, buckets, ledgers, KMS keys, certificate authorities, and events then have the access that the script's active version binds.
+Requests for a [kind](/docs/reference/kinds) are accepted only from the script that reconciles it.
 Three more requests act for a script:
 
 | Request                        | What it does                                                                                                                                |
