@@ -75,14 +75,14 @@ With `--each` or `--count`, the command **fans out**: it starts a [job group](/d
 An instance is a project below the current one.
 `capsid dev up` creates these things in it:
 
-| What                             | Name                                                                        |
-| -------------------------------- | --------------------------------------------------------------------------- |
-| The box                          | the workload `box`                                                          |
-| A volume for `/work` in the box  | a volume of `box`                                                           |
-| Each `[services.NAME]`           | the workload `NAME`                                                         |
-| A private network, with services | `dev`                                                                       |
-| A route for each `forward` port  | `box-PORT`                                                                  |
-| Snapshots and outputs            | the datasets `dev-src-NAME` and `dev-out-NAME`, with the environment's name |
+| What                                                   | Name                                                                        |
+| ------------------------------------------------------ | --------------------------------------------------------------------------- |
+| The box                                                | the workload `box`                                                          |
+| A volume for `/work` in the box                        | a volume of `box`                                                           |
+| Each `[services.NAME]`                                 | the workload `NAME`                                                         |
+| A private network, for services with ports and imports | `dev`                                                                       |
+| A route for each `forward` port                        | `box-PORT`                                                                  |
+| Snapshots and outputs                                  | the datasets `dev-src-NAME` and `dev-out-NAME`, with the environment's name |
 
 **Rules**
 
@@ -152,6 +152,7 @@ It takes a checkpoint of each service and then of the box, without stopping them
 - Without names, it makes `fork-1`, or `fork-1` to `fork-N` with `--count N`.
   You can't give names and `--count` together.
 - Each service's data is from the time of its own checkpoint, so what two services hold can be from different moments.
+- The box and every service have to be Firecracker VMs, because only those can be checkpointed.
 - Every service in the file and the box have to run or sleep, or the command fails with `precondition_failed`.
 - It removes the checkpoints when the copies run, unless you use `--keep`.
 - A copy gets a network with the same addresses as the instance's, and routes of its own.
@@ -171,7 +172,7 @@ New boxes in the projects below start from it.
 - A new prebuild replaces the old one only if the image, settings, and commands are the same.
   `prebuild --rm` also removes only the prebuilds of the file as it is, so run it before you change the file.
 - Boxes that started from a prebuild keep running after you remove it.
-- Boxes with a GPU can't start from a prebuild.
+- The box has to be a Firecracker VM, so there are no prebuilds for boxes with a GPU.
 
 ## Access
 

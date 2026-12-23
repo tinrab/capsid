@@ -71,7 +71,7 @@ The quota is how much a project and every project below it can hold together.
 
 **Rules**
 
-- The defaults apply to a top-level project.
+- The defaults apply to a top-level project and the projects below it together, and also with the profile `unrestricted`.
   Each is an eighth of what the whole cluster can hold, except for sessions, of which a daemon has 16.
   The project named `default` can use all of it.
 - A limit above what the cluster can hold is refused.

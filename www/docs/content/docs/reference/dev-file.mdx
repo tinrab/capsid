@@ -110,6 +110,7 @@ Capsid commits the result as an image, which the next step starts from.
 **Rules**
 
 - A file has at most 64 steps.
+- Capsid prints what a step prints to standard error.
 - A step runs again only when its script, a path or the contents of its inputs, or an earlier step changes.
   A change to its resources, `egress`, or `secrets` doesn't run it again.
 - `inputs` are relative to the file's directory and can't contain `..`.
@@ -145,8 +146,8 @@ It has the fields of a [service manifest](/docs/reference/manifest) without `nam
 - A file has at most 16 services, and none can be named `box`.
 - The box and the other services reach a service as `NAME:PORT`, on the ports in its `exposed_ports`.
 - `sleep_after_ms = 0` keeps the service awake whatever `[dev]` sets.
-- Once an instance runs, a service with ports can't be added or removed, and `exposed_ports` can't change.
-  `capsid dev up` then fails with `conflict` until you [purge the instance](/docs/reference/dev-commands#instances).
+- An instance gets its network with its first service with ports, or its first `import`.
+  After that, a service with ports can't be added or removed, and `exposed_ports` can't change: `capsid dev up` fails with `conflict` until you [purge the instance](/docs/reference/dev-commands#instances).
 
 ## `[dev]`
 
@@ -169,7 +170,7 @@ These fields apply to instances, and not to `capsid dev run`.
 - The first start of a box, with the copy of the tree and all of `prebuild`, has 30 minutes.
 - An `import` resolves to the nearest network of that name above the instance that [shares](/docs/reference/private-network#share-with-projects-below) the service.
 - `import` can't name a service that the file has, or two services with the same name.
-- Once an instance runs, `import` can't change without a purge, like the ports of its services.
+- Once an instance has its network, `import` can't change without a purge, like the ports of its services.
 
 ## `capsid.lock`
 
