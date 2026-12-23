@@ -1,0 +1,808 @@
+---
+title: HTTP API
+description: How a program calls Capsid's HTTP API without an SDK, and every route with its input, its answer, and the action it needs.
+---
+
+The CLI and the SDKs do everything through this API, and so can any program that speaks HTTP.
+On a host, the daemon's Unix socket answers without a sign-in:
+
+```sh
+sudo curl -s --unix-socket /run/capsid/api.sock http://capsid/v1/health
+```
+
+This starts a sandbox and reads the request until the sandbox exists:
+
+```sh
+ID=$(uuidgen)
+sudo curl -s --unix-socket /run/capsid/api.sock http://capsid/v1/runs \
+  -H 'content-type: application/json' \
+  -d '{"request_id": "'"$ID"'", "run": {"name": "api-demo", "image": "docker.io/library/alpine:3.22", "argv": ["sleep", "600"]}}'
+sudo curl -s --unix-socket /run/capsid/api.sock "http://capsid/v1/runs/$ID"
+sudo capsid stop api-demo
+sudo capsid rm api-demo
+```
+
+A sandbox reaches a smaller API of its own, the [guest API](/docs/reference/guest-api).
+
+## Where it listens
+
+| Address                                  | For                                                                                | Sign-in                                                          |
+| ---------------------------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| The daemon's Unix socket                 | Programs on the host                                                               | None. Whoever can open the socket can do everything              |
+| The address of `--api-listen`            | [Other machines](/docs/guides/use-capsid-from-another-machine) that reach the host | A bearer, over TLS with a certificate of the cluster's own CA    |
+| A [route](/docs/reference/route#the-api) | Clients anywhere                                                                   | A bearer, over TLS with the edge's certificate for the host name |
+
+The socket is `/run/capsid/api.sock`, unless the daemon has another `--socket`.
+The API speaks HTTP/1.1, and every path starts with `/v1`, except the sign-in pages and the metadata of issuers.
+
+`capsid token create --credentials` writes a JSON file with what a client needs:
+
+| Field            | Meaning                                                                             |
+| ---------------- | ----------------------------------------------------------------------------------- |
+| `token`          | The bearer                                                                          |
+| `url`            | The URL of the route, if the token was created with `--url`                         |
+| `servers`        | Without `url`: the `node` and the `address` of each controller                      |
+| `ca_certificate` | Without `url`: the CA certificate, in PEM, that signs the controllers' certificates |
+| `project`        | The project to select, if there is one                                              |
+
+A controller's certificate names it `controller-NODE.capsid.invalid`, with the `node` of its entry in `servers`:
+
+```sh
+jq -r .ca_certificate ana.json > ca.pem
+curl -s --cacert ca.pem --resolve controller-NODE.capsid.invalid:7443:203.0.113.10 \
+  -H "Authorization: Bearer $(jq -r .token ana.json)" \
+  https://controller-NODE.capsid.invalid:7443/v1/whoami
+```
+
+## Headers
+
+| Header                     | In       | Meaning                                                                                |
+| -------------------------- | -------- | -------------------------------------------------------------------------------------- |
+| `Authorization`            | Requests | `Bearer TOKEN`, with an API token or a session's token                                 |
+| `Content-Type`             | Requests | `application/json` for every JSON body                                                 |
+| `x-capsid-project`         | Requests | The [project](#projects-in-a-request) that the request acts in                         |
+| `x-capsid-api`             | Requests | The API's version that the client was written for                                      |
+| `x-capsid-request-id`      | Requests | The [request ID](#request-ids) of a write to a ledger                                  |
+| `x-capsid-secret-request`  | Requests | The request ID of a new secret value                                                   |
+| `x-capsid-secret-expected` | Requests | Store the secret only if this is its current reference                                 |
+| `x-capsid-transfer`        | Requests | The ID of an upload, from its receipt, so that the import finds the file               |
+| `x-capsid-next`            | Answers  | The `after` of the [next page](#pages)                                                 |
+| `x-capsid-follower`        | Answers  | Set by a controller that isn't the leader. The value is the leader's address, if known |
+| `x-capsid-leader-node`     | Answers  | The node ID of the leader, from such a controller                                      |
+
+### Projects in a request
+
+`x-capsid-project` takes a project's name, path, or ID.
+Without it, a request acts in the project of the token, or in `default`.
+`*` selects every project that the caller can see from its own project down, and reads the whole cluster on the Unix socket.
+A token that belongs to no project needs a role on the cluster for `*`.
+
+### Versions
+
+The version of this API is 2, and `GET /v1/health` returns it as `api_version`.
+If you send `x-capsid-api` with another version, the answer is `invalid_input`.
+Send it if you'd rather fail than misread an answer after an upgrade.
+[`capsid version`](/docs/reference/cli/host#capsid-version) prints the versions of the other formats.
+
+## Requests and answers
+
+Bodies are JSON, except where a table says otherwise.
+A field that the API doesn't know is refused.
+IDs are UUIDs, times are milliseconds since the Unix epoch, bytes inside JSON are base64, and digests are `sha256:` and 64 hex digits.
+
+In a path, a word in capitals is a parameter.
+`TARGET` and `NAME` are the object's name, and `TARGET` can also be its ID.
+Encode a `/` in a name or a key as `%2F`, except in the name of an image.
+
+### Request IDs
+
+Most requests that create or change something have a `request_id` in their body, a UUID that you make.
+If you don't know whether a request worked, send it again with the same ID and the same body.
+You get the first answer back, and nothing happens twice.
+Capsid remembers an ID for 24 hours, and a ledger the ID of an append for 60 seconds.
+
+The ID also names what the request started: `GET /v1/runs/ID` reads a run request, and `GET /v1/instances/TARGET/exec/ID` a command.
+
+### Pages
+
+The lists of instances, checkpoints, workloads, a job's runs, job groups, and egress entries come in pages of up to 500 records or about 4 MiB.
+While `x-capsid-next` is in the answer, send the request again with its value as `after`.
+A page can have fewer records, or none, before the last one, because the API leaves out what you may not read.
+Every other list comes whole.
+
+### Waiting
+
+Some reads take `wait_ms`, and answer early once there is something to read.
+
+| Route                                                    | Longest wait |
+| -------------------------------------------------------- | ------------ |
+| Logs                                                     | 2 seconds    |
+| Commands and actions                                     | 10 seconds   |
+| Events, the answers and streams of calls, ledger entries | 30 seconds   |
+
+Starting, stopping, sleeping, and removing an instance return an `Operation` that isn't finished.
+Read `GET /v1/operations/ID` until the `kind` of its `state` is `complete` or `failed`.
+
+### Upgrades
+
+A few routes turn the connection into a stream.
+The request has the headers `Connection: Upgrade` and `Upgrade` with the protocol from the table, and the answer has the status 101.
+Without these headers, the answer is `invalid_input`.
+`capsid-tcp-v1` carries the bytes of the TCP connection as they are.
+
+#### Sessions
+
+`capsid-exec-v1` carries frames in both directions.
+Each frame is a 4-byte big-endian length and that many bytes of JSON, at most 64 KiB.
+The client sends `SessionInput`, such as `{"kind": "data", "bytes": BASE64}` with up to 4 KiB, `eof`, `resize`, or `signal`.
+The API sends `SessionEvent`: `attached`, `data` with its `offset`, `gap` where output was lost, and `exit` at the end.
+If the connection breaks, the command keeps running.
+Connect again with the `offset` after the last byte that you read.
+
+## Failures
+
+A failure has a status of 400 or more, and this body:
+
+```json
+{ "failure": "not_found", "reason": "instance web not found" }
+```
+
+[Failures and exit codes](/docs/reference/failures) lists the categories with their statuses.
+Some requests fail before the API reads them, and their answer isn't JSON:
+
+| Status | When                                                                     |
+| ------ | ------------------------------------------------------------------------ |
+| 400    | The body isn't JSON, or a parameter in the path or query is malformed    |
+| 404    | No route has this path; the body is empty                                |
+| 405    | The route doesn't have this method; the body is empty                    |
+| 413    | The body is too large                                                    |
+| 415    | A JSON body came without `Content-Type: application/json`                |
+| 422    | The JSON lacks a field, or has one that is unknown or has the wrong type |
+
+With several controllers, only the leader makes changes.
+Another controller refuses them with `busy` and names the leader in `x-capsid-leader-node`, whose address is in `servers`.
+It answers most reads itself, and refuses those of images, uploads, prunes, pending work, and `/v1/top` in the same way.
+
+## Limits
+
+| What                                             | Limit                                                                                            |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| A request's body                                 | 64 KiB, except below                                                                             |
+| A script's deploy                                | 4 MiB                                                                                            |
+| Calls, a message, or a part of an input          | 2.5 MiB                                                                                          |
+| An operation on a file                           | 2 MiB                                                                                            |
+| The manifest of a dataset's version              | 16 MiB                                                                                           |
+| A request to a durable                           | 32 MiB                                                                                           |
+| A piece of a dataset's file or a bucket's object | 8 MiB                                                                                            |
+| A bundle                                         | 64 MiB of files                                                                                  |
+| An uploaded file                                 | 64 GiB, in 2 minutes                                                                             |
+| Connections to `--api-listen`                    | 256 at a time; more are closed                                                                   |
+| Copies of directories through one daemon         | 2 at a time, then `busy`                                                                         |
+| Sessions and TCP connections through one daemon  | 16 at a time, then `busy`                                                                        |
+| Requests in a minute                             | The [profile's](/docs/reference/profiles) rates for a project and a token, then `quota_exceeded` |
+
+## Types and the schema
+
+The tables below name the types of JSON bodies.
+
+- A name without `::`, such as `CreateRequest`, is a definition in the [JSON Schema](https://github.com/tinrab/capsid/blob/main/sdk/typescript/sdk/schema/api.json) of the API.
+  The npm package `@capsidjs/sdk` contains it as `schema/api.json`.
+  It covers what the SDKs use.
+- A name with `::`, such as `bucket::Bucket`, isn't in the schema.
+  It's a Rust type in a module of the crate [`capsid-model`](https://github.com/tinrab/capsid/tree/main/capsid-model/src), or of the crate that the name starts with, such as `capsid_egress`.
+
+`cargo xtask api-schema` writes the schema from the same Rust types that the daemon uses.
+
+## Routes
+
+**Action** is what the caller's [roles](/docs/reference/roles) must allow, on the object that the path names or else in the project.
+Actions of the kinds `cluster` and `metrics` must come from a role on the cluster.
+Instead of an action, some routes have one of these:
+
+| Action | Who can send the request                                                                |
+| ------ | --------------------------------------------------------------------------------------- |
+| open   | Everyone, without a bearer                                                              |
+| bearer | Everyone with a valid bearer; the text above the table says what else the request needs |
+| socket | Only programs on the host, through the Unix socket; elsewhere the answer is `not_found` |
+
+`ANY` stands for every method.
+
+### Sandboxes
+
+#### Runs
+
+A run request pulls and prepares its image first, then creates the instance.
+Until then, the answer is the request's state; afterwards, it is the instance with its first operation.
+
+| Route                     | Input        | Returns       | Action           | Meaning                                             |
+| ------------------------- | ------------ | ------------- | ---------------- | --------------------------------------------------- |
+| `POST /v1/runs`           | `RunRequest` | `RunResponse` | `instance.write` | Start a sandbox from an image, as `capsid run` does |
+| `GET /v1/runs/ID`         |              | `RunResponse` | `instance.read`  | Read the request with this request ID               |
+| `POST /v1/runs/ID/cancel` |              | `RunIntent`   | `instance.write` | Cancel a request that has no instance yet           |
+
+#### Instances
+
+| Route                                       | Input                     | Returns                      | Action           | Meaning                                                   |
+| ------------------------------------------- | ------------------------- | ---------------------------- | ---------------- | --------------------------------------------------------- |
+| `GET /v1/instances`                         | Query: `after`            | List of `Instance`           | `instance.read`  | List the instances                                        |
+| `POST /v1/instances`                        | `CreateRequest`           | `Creation`                   | `instance.write` | Create an instance from an image that is already prepared |
+| `GET /v1/instances/TARGET`                  |                           | `Instance`                   | `instance.read`  | Read an instance                                          |
+| `POST /v1/instances/TARGET/start`           | `InstanceRequest`         | `Operation`                  | `instance.write` | Start a stopped instance, or wake a sleeping one          |
+| `POST /v1/instances/TARGET/stop`            | `InstanceRequest`         | `Operation`                  | `instance.write` | Stop an instance; its files stay                          |
+| `POST /v1/instances/TARGET/sleep`           | `InstanceRequest`         | `Operation`                  | `instance.write` | Capture a running sandbox and stop its VM                 |
+| `POST /v1/instances/TARGET/wake`            |                           | `Instance`                   | `instance.exec`  | Wake a sleeping sandbox, and wait until it runs           |
+| `POST /v1/instances/TARGET/move`            | `relocation::MoveRequest` | `relocation::Relocation`     | `instance.write` | Move a sandbox to another worker                          |
+| `POST /v1/instances/TARGET/remove`          | `InstanceRequest`         | `Operation`                  | `instance.write` | Remove a stopped instance with its files                  |
+| `GET /v1/instances/TARGET/attempts`         |                           | List of `Attempt`            | `instance.read`  | List the attempts                                         |
+| `GET /v1/instances/TARGET/attempts/ATTEMPT` |                           | `Attempt`                    | `instance.read`  | Read an attempt                                           |
+| `GET /v1/operations/ID`                     |                           | `Operation`                  | `project.read`   | Read a start, stop, sleep, or removal                     |
+| `GET /v1/pending`                           |                           | List of `placement::Pending` | `instance.read`  | List what waits for room, and why                         |
+| `GET /v1/top`                               |                           | `top::Top`                   | `instance.read`  | Read what the running instances use                       |
+
+#### Programs in a sandbox
+
+| Route                                              | Input                                                   | Returns                                         | Action            | Meaning                                                           |
+| -------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------- | ----------------- | ----------------------------------------------------------------- |
+| `GET /v1/instances/TARGET/logs`                    | Query: `offset`, `serial`, `attempt`, `wait_ms`         | `GuestResult` of kind `logs`                    | `instance.output` | Read what the program wrote                                       |
+| `GET /v1/instances/TARGET/result`                  | Query: `attempt`                                        | The bytes                                       | `instance.output` | Read the result that the program posted                           |
+| `POST /v1/instances/TARGET/exec`                   | `ExecRequest`                                           | `GuestResult`                                   | `instance.exec`   | Run a command                                                     |
+| `GET /v1/instances/TARGET/exec/ID`                 | Query: `attempt`, `wait_ms`                             | `GuestResult` of kind `exec`                    | `instance.output` | Read a command's state and output by its request ID               |
+| `POST /v1/instances/TARGET/exec-sessions`          | `ExecSessionRequest`                                    | `GuestResult`                                   | `instance.output` | Start a command with a terminal or an open standard input         |
+| `GET /v1/instances/TARGET/exec-sessions/ID/attach` | Query: `attempt`, `offset`. Upgrade to `capsid-exec-v1` | [Session frames](#sessions)                     | `instance.exec`   | Connect to such a command                                         |
+| `GET /v1/instances/TARGET/tcp/PORT`                | Upgrade to `capsid-tcp-v1`                              | The connection's bytes                          | `instance.exec`   | Connect to a port in the sandbox                                  |
+| `POST /v1/instances/TARGET/fs`                     | `FsRequest`                                             | `FsReply`                                       | `instance.exec`   | Read or change [one file](/docs/reference/files)                  |
+| `POST /v1/instances/TARGET/files`                  | `api::CopyRequest`. Upgrade to `capsid-files-v1`        | A tar stream                                    | `instance.exec`   | Copy a directory, as `capsid cp` does                             |
+| `POST /v1/instances/TARGET/commit`                 | `api::CommitRequest`                                    | `image::Preparation`                            | `instance.exec`   | Save the sandbox's files as an image                              |
+| `GET /v1/instances/TARGET/credentials`             |                                                         | List of `issuer::Credential`                    | `instance.read`   | List the database users issued for the sandbox, without passwords |
+| `GET /v1/instances/TARGET/egress`                  |                                                         | `capsid_egress::grants::inspection::Inspection` | `instance.read`   | Read what the sandbox may reach, and what it used                 |
+
+#### Checkpoints
+
+| Route                                 | Input                      | Returns              | Action             | Meaning                                              |
+| ------------------------------------- | -------------------------- | -------------------- | ------------------ | ---------------------------------------------------- |
+| `GET /v1/checkpoints`                 | Query: `after`             | List of `Checkpoint` | `checkpoint.read`  | List the checkpoints                                 |
+| `POST /v1/checkpoints`                | `CheckpointCreateRequest`  | `Checkpoint`         | `checkpoint.write` | Capture a running sandbox                            |
+| `GET /v1/checkpoints/TARGET`          |                            | `Checkpoint`         | `checkpoint.read`  | Read a checkpoint                                    |
+| `POST /v1/checkpoints/TARGET/restore` | `IdempotentRequest`        | `RestoreReply`       | `checkpoint.write` | Start a stopped sandbox where its checkpoint left it |
+| `POST /v1/checkpoints/TARGET/fork`    | `ForkRequest`              | List of `Creation`   | `checkpoint.write` | Start new sandboxes from a checkpoint                |
+| `POST /v1/checkpoints/TARGET/export`  |                            | `Checkpoint`         | `checkpoint.write` | Copy a checkpoint to the controllers                 |
+| `POST /v1/checkpoints/TARGET/share`   | `checkpoint::ShareRequest` | `Checkpoint`         | `checkpoint.write` | Let the projects below fork it, or stop that         |
+| `POST /v1/checkpoints/TARGET/remove`  | `IdempotentRequest`        | `Checkpoint`         | `checkpoint.write` | Remove a checkpoint                                  |
+
+### Images and code
+
+#### Images
+
+An image's name, such as `docker.io/library/alpine:3.22`, goes into the path as it is, with its slashes.
+
+| Route                           | Input                                            | Returns                                              | Action           | Meaning                                          |
+| ------------------------------- | ------------------------------------------------ | ---------------------------------------------------- | ---------------- | ------------------------------------------------ |
+| `GET /v1/image-catalog`         |                                                  | List of `image::CatalogEntry`                        | `image.read`     | List the images                                  |
+| `GET /v1/image-catalog/NAME`    |                                                  | `image::ImageInspection`                             | `image.read`     | Read an image                                    |
+| `POST /v1/image-pulls`          | `image::pull::PullRequest`                       | `image::pull::PullOperation`                         | `image.write`    | Pull and prepare an image                        |
+| `GET /v1/image-pulls/ID`        |                                                  | `image::pull::PullOperation`                         | `image.read`     | Read a pull                                      |
+| `POST /v1/build-images`         | `image::BuildImageRequest`                       | `image::Preparation`                                 | `image.write`    | Prepare the image that `capsid build` runs in    |
+| `GET /v1/image-preparations/ID` |                                                  | `image::Preparation`                                 | `image.read`     | Read a preparation                               |
+| `PUT /v1/artifacts/ID`          | The file, with `x-capsid-transfer`               | `api::ArtifactReceipt`                               | `artifact.write` | Upload a file under its digest                   |
+| `POST /v1/image-imports`        | `image::ImportRequest`, with `x-capsid-transfer` | `image::Preparation`                                 | `image.write`    | Prepare an image from an uploaded archive        |
+| `GET /v1/image-archives/NAME`   |                                                  | A tar, with its SHA-256 in `x-capsid-archive-digest` | `image.read`     | Read an image as an OCI archive                  |
+| `POST /v1/image-pushes`         | `image::PushRequest`                             | `image::PushReceipt`                                 | `image.write`    | Push an image to a registry                      |
+| `POST /v1/image-shares`         | `image::ShareRequest`                            | `image::ImageInspection`                             | `image.write`    | Share an image with other projects, or stop that |
+| `POST /v1/nix-layers`           | `api::NixLayerRequest`                           | `image::Preparation`                                 | `image.write`    | Add Nix packages to an image as a layer          |
+
+#### Bundles
+
+| Route                        | Input                 | Returns                  | Action         | Meaning                          |
+| ---------------------------- | --------------------- | ------------------------ | -------------- | -------------------------------- |
+| `GET /v1/bundles`            |                       | List of `bundle::Bundle` | `bundle.read`  | List the bundles                 |
+| `PUT /v1/bundles/ID`         | A tar                 | `bundle::Bundle`         | `bundle.write` | Import a bundle under its digest |
+| `POST /v1/bundles/ID/remove` |                       | `bundle::Bundle`         | `bundle.write` | Remove a bundle                  |
+| `POST /v1/bundle-pushes`     | `bundle::PushRequest` | `image::PushReceipt`     | `bundle.write` | Push a bundle to a registry      |
+| `POST /v1/bundle-pulls`      | `bundle::PullRequest` | `bundle::Bundle`         | `bundle.write` | Pull a bundle from a registry    |
+
+### Services, jobs, and pools
+
+#### Workloads
+
+| Route                                              | Input                                   | Returns                                            | Action           | Meaning                                          |
+| -------------------------------------------------- | --------------------------------------- | -------------------------------------------------- | ---------------- | ------------------------------------------------ |
+| `GET /v1/workloads`                                | Query: `after`                          | List of `Workload`                                 | `workload.read`  | List the workloads                               |
+| `POST /v1/workloads`                               | `workload::DeployRequest`               | `workload::inspection::Inspection`                 | `workload.write` | Deploy a manifest                                |
+| `POST /v1/workload-plans`                          | `workload::plan::PlanRequest`           | `workload::plan::DeployPlan`                       | `workload.write` | Read what a deploy would change                  |
+| `GET /v1/workloads/TARGET`                         |                                         | `workload::inspection::Inspection`                 | `workload.read`  | Read a workload with its replicas                |
+| `POST /v1/workloads/TARGET/scale`                  | `workload::ScaleRequest`                | `workload::inspection::Inspection`                 | `workload.write` | Change the number of replicas                    |
+| `GET /v1/workloads/TARGET/revisions`               |                                         | List of `workload::inspection::RevisionInspection` | `workload.read`  | List the revisions                               |
+| `POST /v1/workloads/TARGET/rollback`               | `workload::rollout::RollbackRequest`    | `workload::inspection::Inspection`                 | `workload.write` | Return to an earlier revision                    |
+| `POST /v1/workloads/TARGET/promote`                | `workload::rollout::PromoteRequest`     | `workload::inspection::Inspection`                 | `workload.write` | Continue an update that waits after its canaries |
+| `POST /v1/workloads/TARGET/traffic`                | `workload::rollout::TrafficRequest`     | `workload::inspection::Inspection`                 | `workload.write` | Set the canaries' share of the traffic           |
+| `POST /v1/workloads/TARGET/move`                   | `relocation::MoveRequest`               | `relocation::Relocation`                           | `workload.write` | Move a service of one replica with its volumes   |
+| `POST /v1/workloads/TARGET/retry`                  | `job::RetryRequest`                     | `workload::inspection::Inspection`                 | `workload.write` | Run a failed job again                           |
+| `GET /v1/workloads/TARGET/runs`                    | Query: `after`                          | List of `Run`                                      | `workload.read`  | List a job's runs                                |
+| `GET /v1/workloads/TARGET/runs/RUN`                |                                         | `Run`                                              | `workload.read`  | Read a run of a job                              |
+| `POST /v1/workloads/TARGET/remove`                 | `workload::RemoveRequest`               | `workload::inspection::Inspection`                 | `workload.write` | Remove a workload                                |
+| `POST /v1/workloads/TARGET/actions/ACTION`         | `workload::action::ActionRequest`       | `workload::action::ActionStarted`                  | `workload.act`   | Run an action of the manifest in a replica       |
+| `GET /v1/workloads/TARGET/actions/ACTION/ID`       | Query: `instance`, `attempt`, `wait_ms` | `GuestResult` of kind `exec`                       | `workload.act`   | Read an action's state and output                |
+| `POST /v1/workloads/TARGET/autoscale`              | `autoscale::Mutation`                   | `workload::inspection::Inspection`                 | `workload.write` | Pause or resume autoscaling                      |
+| `GET /v1/workloads/TARGET/autoscale/queue`         |                                         | `QueueState`                                       | `workload.read`  | Read the queue that a service scales by          |
+| `POST /v1/workloads/TARGET/autoscale/queue`        | `autoscale::queue::Mutation`            | `QueueState`                                       | `workload.write` | Change who reports the queue                     |
+| `POST /v1/workloads/TARGET/autoscale/queue/report` | `Report`                                | `QueueState`                                       | `workload.write` | Report how long the queue is                     |
+
+#### Job groups
+
+| Route                               | Input                       | Returns                            | Action            | Meaning                               |
+| ----------------------------------- | --------------------------- | ---------------------------------- | ----------------- | ------------------------------------- |
+| `GET /v1/job-groups`                | Query: `after`              | List of `job::group::Group`        | `job_group.read`  | List the job groups                   |
+| `POST /v1/job-groups`               | `job::group::CreateRequest` | `job::group::Inspection`           | `job_group.write` | Create a job group                    |
+| `GET /v1/job-groups/TARGET`         |                             | `job::group::Inspection`           | `job_group.read`  | Read a job group                      |
+| `POST /v1/job-groups/TARGET/submit` | `job::group::SubmitRequest` | `workload::inspection::Inspection` | `job_group.write` | Add a job to a job group              |
+| `POST /v1/job-groups/TARGET/cancel` | `IdempotentRequest`         | `job::group::Inspection`           | `job_group.write` | Cancel the jobs that haven't finished |
+| `POST /v1/job-groups/TARGET/remove` | `IdempotentRequest`         | `job::group::Inspection`           | `job_group.write` | Remove a job group                    |
+
+#### Pools
+
+| Route                                 | Input                 | Returns              | Action       | Meaning                                 |
+| ------------------------------------- | --------------------- | -------------------- | ------------ | --------------------------------------- |
+| `GET /v1/pools`                       |                       | List of `pool::Pool` | `pool.read`  | List the pools                          |
+| `POST /v1/pools`                      | `pool::DeployRequest` | `pool::Inspection`   | `pool.write` | Create a pool, or change its spec       |
+| `GET /v1/pools/TARGET`                |                       | `pool::Inspection`   | `pool.read`  | Read a pool with its members and claims |
+| `POST /v1/pools/TARGET`               | `pool::ChangeRequest` | `pool::Pool`         | `pool.write` | Pause, resume, resize, or remove a pool |
+| `POST /v1/pools/TARGET/claim`         | `pool::ClaimRequest`  | `pool::Claim`        | `pool.act`   | Claim a sandbox                         |
+| `GET /v1/pool-claims/TARGET`          |                       | `pool::Claim`        | `pool.read`  | Read a claim                            |
+| `POST /v1/pool-claims/TARGET/renew`   | `pool::RenewRequest`  | `pool::Claim`        | `pool.act`   | Extend a claim                          |
+| `POST /v1/pool-claims/TARGET/cancel`  |                       | `pool::Claim`        | `pool.act`   | Cancel a claim                          |
+| `POST /v1/pool-claims/TARGET/release` | `api::ClaimRelease`   | `pool::Claim`        | `pool.act`   | Give a claimed sandbox back             |
+
+### Functions
+
+[Function](/docs/reference/function) has the rules of calls.
+`TARGET` is the function's name or ID, except in `/v1/calls/TARGET`, where it is a call's ID.
+
+| Route                                | Input                       | Returns                     | Action           | Meaning                                                     |
+| ------------------------------------ | --------------------------- | --------------------------- | ---------------- | ----------------------------------------------------------- |
+| `GET /v1/functions`                  |                             | List of `function::Summary` | `function.read`  | List the functions                                          |
+| `POST /v1/functions`                 | `DeployRequest`             | `Function`                  | `function.write` | Deploy a function                                           |
+| `GET /v1/functions/TARGET`           |                             | `function::Inspection`      | `function.read`  | Read a function with its sandboxes and latest calls         |
+| `POST /v1/functions/TARGET/scale`    | `function::ScaleRequest`    | `Function`                  | `function.write` | Change how many sandboxes it keeps and starts               |
+| `POST /v1/functions/TARGET/rollback` | `function::RollbackRequest` | `Function`                  | `function.write` | Return to an earlier revision                               |
+| `POST /v1/functions/TARGET/renew`    |                             | `Function`                  | `function.write` | Extend the lease of a function that has one                 |
+| `POST /v1/functions/TARGET/remove`   |                             | `Function`                  | `function.write` | Remove a function                                           |
+| `POST /v1/functions/TARGET/calls`    | `SubmitRequest`             | `Submitted`                 | `function.act`   | Submit up to 256 calls                                      |
+| `POST /v1/functions/TARGET/answers`  | `AnswersRequest`            | List of `Answer`            | `function.act`   | Wait for results                                            |
+| `POST /v1/functions/TARGET/cancel`   | `CancelRequest`             | Nothing, with status 204    | `function.act`   | Cancel calls                                                |
+| `POST /v1/functions/TARGET/messages` | `function::SendRequest`     | Nothing, with status 204    | `function.act`   | Send a call a message                                       |
+| `POST /v1/functions/TARGET/parts`    | `Part`                      | `KeptPart`                  | `function.act`   | Upload a part of an input that is too large for one request |
+| `POST /v1/functions/TARGET/result`   | `PartRequest`               | `Part`                      | `function.act`   | Read a part of a large result                               |
+| `POST /v1/functions/TARGET/stream`   | `function::StreamRequest`   | `function::StreamPage`      | `function.act`   | Read what a call yielded                                    |
+| `GET /v1/calls/TARGET`               |                             | `Call`                      | `function.read`  | Read a call                                                 |
+
+### Durables
+
+`KEY` is a durable's key.
+[Durable class](/docs/reference/durable-class) has the rules.
+
+| Route                                                   | Input                      | Returns                         | Action          | Meaning                                           |
+| ------------------------------------------------------- | -------------------------- | ------------------------------- | --------------- | ------------------------------------------------- |
+| `GET /v1/durable-classes`                               |                            | List of `durable::DurableClass` | `durable.read`  | List the classes                                  |
+| `POST /v1/durable-classes`                              | `durable::ClassRequest`    | `durable::DurableClass`         | `durable.write` | Create a class                                    |
+| `GET /v1/durable-classes/TARGET`                        |                            | `durable::DurableClass`         | `durable.read`  | Read a class                                      |
+| `POST /v1/durable-classes/TARGET`                       | `durable::ClassRequest`    | `durable::DurableClass`         | `durable.write` | Change a class                                    |
+| `POST /v1/durable-classes/TARGET/remove`                |                            | `durable::DurableClass`         | `durable.write` | Remove a class                                    |
+| `GET /v1/durable-classes/TARGET/shards`                 |                            | List of `durable::Shard`        | `durable.read`  | List a class's shards with their owners           |
+| `GET /v1/durable-classes/TARGET/durables`               |                            | List of `durable::Durable`      | `durable.read`  | List a class's sandboxes                          |
+| `GET /v1/durable-classes/TARGET/durables/KEY`           |                            | `durable::Inspected`            | `durable.read`  | Read a key                                        |
+| `POST /v1/durable-classes/TARGET/durables/KEY/activate` |                            | `durable::Inspection`           | `durable.write` | Start a key's sandbox, and wait until it's ready  |
+| `POST /v1/durable-classes/TARGET/durables/KEY/restart`  |                            | `durable::Durable`              | `durable.write` | Restart a key's sandbox                           |
+| `POST /v1/durable-classes/TARGET/durables/KEY/remove`   |                            | `durable::Removed`              | `durable.write` | Remove a key's sandbox and volume, or its storage |
+| `ANY /v1/durable-classes/TARGET/durables/KEY/fetch`     | Query: `path`. Any request | The key's response              | `durable.act`   | Send a request to a key                           |
+
+### Ledgers
+
+The routes from `entries` on work like those of the [guest API](/docs/reference/guest-api-ledgers), which has their parameters and formats.
+The writer is the operator.
+
+| Route                                    | Input                                       | Returns                  | Action         | Meaning                    |
+| ---------------------------------------- | ------------------------------------------- | ------------------------ | -------------- | -------------------------- |
+| `GET /v1/ledgers`                        |                                             | List of `ledger::Ledger` | `ledger.read`  | List the ledgers           |
+| `POST /v1/ledgers`                       | `ledger::CreateRequest`                     | `ledger::Ledger`         | `ledger.write` | Create a ledger            |
+| `GET /v1/ledgers/TARGET`                 |                                             | `ledger::Ledger`         | `ledger.read`  | Read a ledger              |
+| `POST /v1/ledgers/TARGET/fork`           | `ledger::ForkRequest`                       | `ledger::Ledger`         | `ledger.write` | Copy a ledger to a new one |
+| `POST /v1/ledgers/TARGET/remove`         | `IdempotentRequest`                         | `ledger::Ledger`         | `ledger.write` | Remove a ledger            |
+| `GET /v1/ledgers/TARGET/entries`         | Query: `from`, `limit`, `wait_ms`, `follow` | A page of entries        | `ledger.read`  | Read entries               |
+| `POST /v1/ledgers/TARGET/entries`        | The entries; query: `expect_next`, `epoch`  | `Appended`               | `ledger.write` | Append entries             |
+| `GET /v1/ledgers/TARGET/tail`            | Query: `linearizable`                       | `Tail`                   | `ledger.read`  | Read where the ledger ends |
+| `POST /v1/ledgers/TARGET/claim`          | Query: `expect_next`                        | `Claimed`                | `ledger.write` | Become the only writer     |
+| `POST /v1/ledgers/TARGET/release`        | Query: `epoch`                              | `Claimed`                | `ledger.write` | End a claim                |
+| `POST /v1/ledgers/TARGET/trim`           | Query: `through`, `epoch`                   | `Trimmed`                | `ledger.write` | Delete the oldest entries  |
+| `GET /v1/ledgers/TARGET/snapshots`       |                                             | List of descriptions     | `ledger.read`  | List the snapshots         |
+| `GET /v1/ledgers/TARGET/snapshots/INDEX` |                                             | The bytes                | `ledger.read`  | Read a snapshot            |
+| `PUT /v1/ledgers/TARGET/snapshots/INDEX` | The bytes; query: `epoch`                   | Its description          | `ledger.write` | Store a snapshot           |
+
+### Scripts and kinds
+
+#### Scripts
+
+| Route                              | Input                     | Returns                  | Action         | Meaning                                        |
+| ---------------------------------- | ------------------------- | ------------------------ | -------------- | ---------------------------------------------- |
+| `GET /v1/scripts`                  |                           | List of `script::Script` | `script.read`  | List the scripts                               |
+| `POST /v1/scripts`                 | `script::DeployRequest`   | `script::Version`        | `script.write` | Deploy a version of a script                   |
+| `GET /v1/scripts/TARGET`           |                           | `script::Inspection`     | `script.read`  | Read a script with its versions                |
+| `POST /v1/scripts/TARGET/rollback` | `script::RollbackRequest` | `script::Script`         | `script.write` | Return to an earlier version                   |
+| `POST /v1/scripts/TARGET/remove`   |                           | `script::Script`         | `script.write` | Remove a script                                |
+| `POST /v1/script-pushes`           | `script::PushRequest`     | `image::PushReceipt`     | `script.write` | Push a version to a registry                   |
+| `POST /v1/script-pulls`            | `script::PullRequest`     | `script::Version`        | `script.write` | Deploy a version from a registry               |
+| `GET /v1/script-host`              |                           | `script::HostStatus`     | `script.read`  | Read the settings of the project's script host |
+| `POST /v1/script-host`             | `HostSettings`            | `script::HostStatus`     | `script.write` | Change these settings                          |
+
+#### Kinds and their objects
+
+| Route                                     | Input                 | Returns                  | Action         | Meaning                    |
+| ----------------------------------------- | --------------------- | ------------------------ | -------------- | -------------------------- |
+| `GET /v1/kinds`                           |                       | List of `ReconcilerKind` | `kind.read`    | List the kinds             |
+| `GET /v1/kinds/NAME`                      |                       | `ReconcilerKind`         | `kind.read`    | Read a kind                |
+| `POST /v1/kinds/NAME`                     | `PutKindRequest`      | `ReconcilerKind`         | `kind.write`   | Create or change a kind    |
+| `POST /v1/kinds/NAME/remove`              |                       | `ReconcilerKind`         | `kind.write`   | Remove a kind              |
+| `GET /v1/kinds/KIND/objects`              |                       | List of `CustomObject`   | `object.read`  | List a kind's objects      |
+| `GET /v1/kinds/KIND/objects/NAME`         |                       | `CustomObject`           | `object.read`  | Read an object             |
+| `POST /v1/kinds/KIND/objects/NAME`        | `ApplyObjectRequest`  | `CustomObject`           | `object.write` | Create or change an object |
+| `POST /v1/kinds/KIND/objects/NAME/remove` | `RemoveObjectRequest` | `CustomObject`           | `object.write` | Remove an object           |
+
+### Storage
+
+#### Volumes and backups
+
+| Route                                   | Input                            | Returns                          | Action         | Meaning                           |
+| --------------------------------------- | -------------------------------- | -------------------------------- | -------------- | --------------------------------- |
+| `GET /v1/volumes`                       |                                  | List of `volume::Volume`         | `volume.read`  | List the volumes                  |
+| `POST /v1/volumes`                      | `volume::CreateRequest`          | `volume::Volume`                 | `volume.write` | Create a volume                   |
+| `GET /v1/volumes/TARGET`                |                                  | `volume::Inspection`             | `volume.read`  | Read a volume with what mounts it |
+| `POST /v1/volumes/TARGET/move`          | `relocation::MoveRequest`        | `volume::Volume`                 | `volume.write` | Move a volume to another worker   |
+| `POST /v1/volumes/TARGET/remove`        | `IdempotentRequest`              | `volume::Volume`                 | `volume.write` | Remove a volume with its data     |
+| `POST /v1/volumes/TARGET/backup-policy` | `volume::backup::PolicyRequest`  | `volume::Volume`                 | `volume.write` | Set or clear the backup schedule  |
+| `GET /v1/volumes/TARGET/backups`        |                                  | List of `volume::backup::Backup` | `volume.read`  | List a volume's backups           |
+| `POST /v1/volumes/TARGET/backups`       | `volume::backup::CreateRequest`  | `volume::backup::Backup`         | `volume.write` | Back up a volume                  |
+| `POST /v1/volumes/TARGET/restore`       | `volume::backup::RestoreRequest` | `volume::Volume`                 | `volume.write` | Restore a volume from a backup    |
+| `GET /v1/backups`                       | Query: `volume`                  | List of `volume::backup::Backup` | `backup.read`  | List the backups                  |
+| `GET /v1/backups/TARGET`                |                                  | `volume::backup::Backup`         | `backup.read`  | Read a backup                     |
+| `POST /v1/backups/TARGET/remove`        | `IdempotentRequest`              | `volume::backup::Backup`         | `backup.write` | Remove a backup                   |
+
+#### Buckets
+
+An object's key is in the query, not in the path.
+Reads take `Range`, `If-Match`, and `If-None-Match`.
+To store an object, send the pieces of its data to `blobs`, then name their digest in a `PUT`.
+
+| Route                               | Input                                           | Returns                  | Action         | Meaning                            |
+| ----------------------------------- | ----------------------------------------------- | ------------------------ | -------------- | ---------------------------------- |
+| `GET /v1/buckets`                   |                                                 | List of `bucket::Bucket` | `bucket.read`  | List the buckets                   |
+| `POST /v1/buckets`                  | `bucket::CreateRequest`                         | `bucket::Bucket`         | `bucket.write` | Create a bucket                    |
+| `GET /v1/buckets/TARGET`            |                                                 | `bucket::Inspection`     | `bucket.read`  | Read a bucket with what binds it   |
+| `POST /v1/buckets/TARGET/remove`    |                                                 | `bucket::Bucket`         | `bucket.write` | Remove a bucket with its objects   |
+| `GET /v1/buckets/TARGET/list`       | Query: `prefix`, `delimiter`, `after`, `limit`  | `bucket::Listing`        | `bucket.read`  | List objects                       |
+| `GET /v1/buckets/TARGET/head`       | Query: `key`, `if_match`                        | `bucket::Object`         | `bucket.read`  | Read an object's metadata          |
+| `GET /v1/buckets/TARGET/objects`    | Query: `key`, `if_match`                        | The bytes                | `bucket.read`  | Read an object                     |
+| `PUT /v1/buckets/TARGET/objects`    | `bucket::PutRequest`                            | `bucket::Object`         | `bucket.write` | Store an object from uploaded data |
+| `DELETE /v1/buckets/TARGET/objects` | Query: `key`, `if_match`                        | `bucket::Object`         | `bucket.write` | Delete an object                   |
+| `POST /v1/buckets/TARGET/copy`      | `bucket::CopyRequest`                           | `bucket::Object`         | `bucket.write` | Copy an object                     |
+| `PUT /v1/buckets/TARGET/blobs`      | Up to 8 MiB; query: `digest`, `bytes`, `offset` | The offset to send next  | `bucket.write` | Upload a piece of an object's data |
+
+#### Datasets
+
+| Route                               | Input                                           | Returns                    | Action          | Meaning                                                             |
+| ----------------------------------- | ----------------------------------------------- | -------------------------- | --------------- | ------------------------------------------------------------------- |
+| `GET /v1/datasets`                  |                                                 | List of `dataset::Dataset` | `dataset.read`  | List the datasets                                                   |
+| `POST /v1/datasets`                 | `dataset::CreateRequest`                        | `dataset::Dataset`         | `dataset.write` | Create a dataset                                                    |
+| `GET /v1/datasets/TARGET`           |                                                 | `dataset::Inspection`      | `dataset.read`  | Read a dataset with its versions                                    |
+| `POST /v1/datasets/TARGET/missing`  | `dataset::Manifest`                             | List of `dataset::Missing` | `dataset.write` | Read which files of a version to upload                             |
+| `PUT /v1/datasets/TARGET/files`     | Up to 8 MiB; query: `digest`, `bytes`, `offset` | The offset to send next    | `dataset.write` | Upload a piece of a file                                            |
+| `POST /v1/datasets/TARGET/versions` | `dataset::PublishRequest`                       | `dataset::Version`         | `dataset.write` | Publish a version                                                   |
+| `GET /v1/datasets/TARGET/files`     | Query: `manifest`, `file`, `offset`             | Up to 8 MiB                | `dataset.read`  | Read a piece of a file, or of the version's manifest without `file` |
+| `POST /v1/datasets/TARGET/share`    | `dataset::ShareRequest`                         | `dataset::Dataset`         | `dataset.write` | Let the projects below mount it, or stop that                       |
+| `POST /v1/datasets/TARGET/remove`   | `dataset::RemoveRequest`                        | `dataset::Dataset`         | `dataset.write` | Remove a version, or the dataset                                    |
+
+#### Workspaces
+
+| Route                                      | Input                      | Returns                        | Action            | Meaning                               |
+| ------------------------------------------ | -------------------------- | ------------------------------ | ----------------- | ------------------------------------- |
+| `GET /v1/workspaces`                       |                            | List of `workspace::Workspace` | `workspace.read`  | List the workspaces                   |
+| `POST /v1/workspaces`                      | `workspace::CreateRequest` | `workspace::Workspace`         | `workspace.write` | Create a workspace                    |
+| `GET /v1/workspaces/TARGET`                |                            | `workspace::Inspection`        | `workspace.read`  | Read a workspace with its attachments |
+| `POST /v1/workspaces/TARGET/attach`        | `workspace::AttachRequest` | `workspace::Attachment`        | `workspace.write` | Attach a workspace to a sandbox       |
+| `GET /v1/workspace-attachments/ID`         |                            | `workspace::Attachment`        | `workspace.read`  | Read an attachment                    |
+| `POST /v1/workspace-attachments/ID/detach` | `workspace::DetachRequest` | `workspace::Attachment`        | `workspace.write` | Detach a workspace                    |
+| `POST /v1/workspaces/TARGET/remove`        | `IdempotentRequest`        | `workspace::Workspace`         | `workspace.write` | Remove a workspace with its files     |
+
+### Networks and routes
+
+#### Private networks
+
+| Route                             | Input                            | Returns                            | Action          | Meaning                                                     |
+| --------------------------------- | -------------------------------- | ---------------------------------- | --------------- | ----------------------------------------------------------- |
+| `GET /v1/networks`                |                                  | List of `private_network::Network` | `network.read`  | List the networks                                           |
+| `POST /v1/networks`               | `private_network::CreateRequest` | `private_network::Network`         | `network.write` | Create a network                                            |
+| `GET /v1/networks/TARGET`         |                                  | `private_network::Inspection`      | `network.read`  | Read a network with its members                             |
+| `POST /v1/networks/TARGET/share`  | `private_network::ShareRequest`  | `private_network::Network`         | `network.write` | Let the projects below import a service of it, or stop that |
+| `POST /v1/networks/TARGET/remove` |                                  | `private_network::Network`         | `network.write` | Remove a network                                            |
+
+#### Egress
+
+`NAME` is the policy's or the broker route's name.
+
+| Route                                  | Input                                  | Returns                                | Action         | Meaning                                    |
+| -------------------------------------- | -------------------------------------- | -------------------------------------- | -------------- | ------------------------------------------ |
+| `GET /v1/egress`                       | Query: `after`                         | List of `capsid_egress::access::Entry` | `egress.read`  | List the egress policies and broker routes |
+| `GET /v1/egress/names/NAME`            |                                        | `capsid_egress::access::Entry`         | `egress.read`  | Read the latest revision                   |
+| `POST /v1/egress/names/NAME`           | `capsid_egress::access::PutRequest`    | `capsid_egress::access::Entry`         | `egress.write` | Store a revision                           |
+| `GET /v1/egress/revisions/ID/REVISION` |                                        | `capsid_egress::access::Entry`         | `egress.read`  | Read one revision                          |
+| `POST /v1/egress/remove`               | `capsid_egress::access::RemoveRequest` | `capsid_egress::access::Entry`         | `egress.write` | Remove a policy or a broker route          |
+| `GET /v1/log-sink`                     |                                        | `logs::SinkStatus`                     | `egress.read`  | Read where the project's logs are sent     |
+| `POST /v1/log-sink`                    | `logs::SetSinkRequest`                 | `logs::SinkStatus`                     | `egress.write` | Set or clear it                            |
+
+#### Routes
+
+| Route                           | Input                     | Returns                | Action          | Meaning                                                                                    |
+| ------------------------------- | ------------------------- | ---------------------- | --------------- | ------------------------------------------------------------------------------------------ |
+| `GET /v1/routes`                |                           | List of `edge::Route`  | `route.read`    | List the routes                                                                            |
+| `GET /v1/routes/NAME`           |                           | `edge::Route`          | `route.read`    | Read a route                                                                               |
+| `POST /v1/routes/NAME`          | `edge::PutRouteRequest`   | `edge::Route`          | `route.write`   | Create or change a route                                                                   |
+| `POST /v1/routes/NAME/remove`   |                           | `edge::Route`          | `route.write`   | Remove a route                                                                             |
+| `POST /v1/route-passes`         | `edge::passes::OpenRoute` | `edge::passes::Opened` | bearer          | Get a URL that signs a browser in to a route for people. It needs `route.act` on the route |
+| `GET /v1/api-keys`              |                           | List of `edge::ApiKey` | `api_key.read`  | List the API keys                                                                          |
+| `POST /v1/api-keys`             | `edge::CreateKeyRequest`  | `edge::CreatedKey`     | `api_key.write` | Create an API key, which only this answer shows                                            |
+| `POST /v1/api-keys/NAME/remove` |                           | `edge::ApiKey`         | `api_key.write` | Remove an API key                                                                          |
+
+#### Faults
+
+| Route                           | Input                  | Returns                | Action        | Meaning                  |
+| ------------------------------- | ---------------------- | ---------------------- | ------------- | ------------------------ |
+| `GET /v1/faults`                |                        | List of `fault::Fault` | `fault.read`  | List the injected faults |
+| `POST /v1/faults`               | `fault::CreateRequest` | `fault::Fault`         | `fault.write` | Inject a fault           |
+| `GET /v1/faults/TARGET`         |                        | `fault::Fault`         | `fault.read`  | Read a fault             |
+| `POST /v1/faults/TARGET/remove` |                        | `fault::Fault`         | `fault.write` | End a fault              |
+
+### Secrets and keys
+
+#### Secrets
+
+| Route                             | Input                                                                   | Returns                           | Action         | Meaning                                                  |
+| --------------------------------- | ----------------------------------------------------------------------- | --------------------------------- | -------------- | -------------------------------------------------------- |
+| `GET /v1/secrets`                 |                                                                         | List of `api::SecretMetadata`     | `secret.read`  | List the secrets, without values                         |
+| `GET /v1/secrets/NAME`            |                                                                         | `api::SecretInspection`           | `secret.read`  | Read what uses a secret; the value is never returned     |
+| `PUT /v1/secrets/NAME`            | The value as `application/octet-stream`, with `x-capsid-secret-request` | `api::SecretMetadata`             | `secret.write` | Store a value                                            |
+| `POST /v1/secrets/NAME/share`     | `api::SecretShareRequest`                                               | `api::SecretMetadata`             | `secret.write` | Let the projects below use it, or stop that              |
+| `POST /v1/secrets/NAME/remove`    |                                                                         | `api::SecretMetadata`             | `secret.write` | Remove a secret                                          |
+| `GET /v1/registry-logins`         |                                                                         | List of `registry::RegistryLogin` | `secret.read`  | List the registry logins                                 |
+| `POST /v1/registry-logins`        | `registry::RegistryLogin`                                               | `registry::RegistryLogin`         | `secret.write` | Store a user name, and name the secret with its password |
+| `POST /v1/registry-logins/remove` | `registry::RegistryLogoutRequest`                                       | `registry::RegistryLogin`         | `secret.write` | Remove a registry login                                  |
+| `GET /v1/issuers`                 |                                                                         | List of `issuer::Issuer`          | `secret.read`  | List the database issuers                                |
+| `GET /v1/issuers/NAME`            |                                                                         | `issuer::IssuerInspection`        | `secret.read`  | Read an issuer with its users                            |
+| `POST /v1/issuers/NAME`           | `issuer::PutIssuerRequest`                                              | `issuer::Issuer`                  | `secret.write` | Create or change an issuer                               |
+| `POST /v1/issuers/NAME/remove`    |                                                                         | `issuer::Issuer`                  | `secret.write` | Remove an issuer                                         |
+
+#### KMS keys
+
+| Route                        | Input               | Returns               | Action      | Meaning                                            |
+| ---------------------------- | ------------------- | --------------------- | ----------- | -------------------------------------------------- |
+| `GET /v1/kms`                |                     | List of `kms::KmsKey` | `kms.read`  | List the keys                                      |
+| `POST /v1/kms`               | `kms::KeySpec`      | `kms::KmsKey`         | `kms.write` | Create a key                                       |
+| `GET /v1/kms/TARGET`         |                     | `kms::KmsKey`         | `kms.read`  | Read a key with its versions                       |
+| `POST /v1/kms/TARGET`        | `kms::KeyUpdate`    | `kms::KmsKey`         | `kms.write` | Change how a key rotates, or delete old versions   |
+| `POST /v1/kms/TARGET/rotate` | `IdempotentRequest` | `kms::KmsKey`         | `kms.write` | Add a version                                      |
+| `POST /v1/kms/TARGET/use`    | `kms::Operation`    | `kms::Answer`         | `kms.act`   | Encrypt, decrypt, sign, verify, or make a data key |
+| `POST /v1/kms/TARGET/remove` |                     | `kms::KmsKey`         | `kms.write` | Remove a key                                       |
+
+#### Certificate authorities
+
+| Route                       | Input                                     | Returns                             | Action     | Meaning                                  |
+| --------------------------- | ----------------------------------------- | ----------------------------------- | ---------- | ---------------------------------------- |
+| `GET /v1/ca`                |                                           | List of `ca::Authority`             | `ca.read`  | List the authorities                     |
+| `POST /v1/ca`               | `ca::AuthoritySpec`                       | `ca::Authority`                     | `ca.write` | Create an authority                      |
+| `GET /v1/ca/TARGET`         |                                           | `ca::Authority`                     | `ca.read`  | Read an authority                        |
+| `POST /v1/ca/TARGET`        | `ca::AuthorityUpdate`                     | `ca::Authority`                     | `ca.write` | Change an authority                      |
+| `GET /v1/ca/TARGET/bundle`  |                                           | `ca::Bundle`                        | `ca.read`  | Read the certificates that clients trust |
+| `POST /v1/ca/TARGET/issue`  | `capsid_protocol::identity::IssueRequest` | `capsid_protocol::identity::Issued` | `ca.act`   | Issue a certificate with a new key       |
+| `POST /v1/ca/TARGET/sign`   | `ca::SignRequest`                         | `ca::Signed`                        | `ca.act`   | Sign a certificate request or an SSH key |
+| `POST /v1/ca/TARGET/rotate` | `IdempotentRequest`                       | `ca::Authority`                     | `ca.write` | Start using a new root                   |
+| `POST /v1/ca/TARGET/remove` |                                           | `ca::Authority`                     | `ca.write` | Remove an authority                      |
+
+### Projects and access
+
+#### Projects
+
+To create, change, or remove a project, you need `project.write` on the project above it, or on the cluster for a top-level project.
+A list shows only what you may read.
+
+| Route                                 | Input                    | Returns               | Action              | Meaning                                                        |
+| ------------------------------------- | ------------------------ | --------------------- | ------------------- | -------------------------------------------------------------- |
+| `GET /v1/projects`                    | Query: `selector`        | List of `Project`     | bearer              | List the projects                                              |
+| `POST /v1/projects`                   | `ProjectCreateRequest`   | `Project`             | bearer              | Create a project. `project.act` on the project above is enough |
+| `GET /v1/projects/TARGET`             |                          | `project::Inspection` | bearer              | Read a project with its terms                                  |
+| `POST /v1/projects/TARGET`            | `project::UpdateRequest` | `Project`             | bearer              | Change a project                                               |
+| `POST /v1/projects/TARGET/suspend`    |                          | `project::Transition` | bearer              | Stop what runs in a project, and refuse new work               |
+| `POST /v1/projects/TARGET/resume`     |                          | `project::Transition` | bearer              | End a suspension                                               |
+| `POST /v1/projects/TARGET/rotate-key` |                          | `keyring::ProjectKey` | bearer              | Give a project a new encryption key                            |
+| `POST /v1/projects/TARGET/remove`     | `project::RemoveRequest` | `Project`             | bearer              | Remove a project                                               |
+| `GET /v1/restriction`                 |                          | `profile::Terms`      | `restriction.read`  | Read the limits of the project and of those above it           |
+| `POST /v1/restriction`                | `profile::LimitsUpdate`  | `profile::Terms`      | `restriction.write` | Set the project's own limits                                   |
+
+#### Profiles and prices
+
+`owner` is the project that owns the profile, or the cluster without it.
+Profiles need `profile.read` or `profile.write` there.
+Reading prices needs `usage.read`, and setting them `project.write` on the project above.
+
+| Route                           | Input                                    | Returns                | Action | Meaning                    |
+| ------------------------------- | ---------------------------------------- | ---------------------- | ------ | -------------------------- |
+| `GET /v1/profiles`              | Query: `owner`                           | `profile::ProfileList` | bearer | List the profiles          |
+| `GET /v1/profiles/NAME`         | Query: `owner`                           | `profile::Profile`     | bearer | Read a profile             |
+| `POST /v1/profiles/NAME`        | `profile::ProfileUpdate`; query: `owner` | `profile::Profile`     | bearer | Create or change a profile |
+| `POST /v1/profiles/NAME/remove` | Query: `owner`                           | `profile::Profile`     | bearer | Remove a profile           |
+| `GET /v1/prices`                | Query: `project`                         | List of `price::Level` | bearer | List the prices            |
+| `POST /v1/prices`               | `price::SetRequest`                      | `price::Level`         | bearer | Set prices                 |
+
+#### Tokens
+
+These need `token.read` or `token.write`.
+Everyone can read their own token.
+
+| Route                           | Input                | Returns         | Action | Meaning                                                                                                               |
+| ------------------------------- | -------------------- | --------------- | ------ | --------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/tokens`                |                      | List of `Token` | bearer | List the tokens, without their secrets                                                                                |
+| `POST /v1/tokens`               | `CreateTokenRequest` | `Created`       | bearer | Create a token, which only this answer shows. You need what [granting](/docs/reference/roles#granting) its role needs |
+| `GET /v1/tokens/TARGET`         |                      | `Token`         | bearer | Read a token                                                                                                          |
+| `POST /v1/tokens/TARGET/revoke` |                      | `Token`         | bearer | Revoke a token                                                                                                        |
+| `GET /v1/whoami`                |                      | `Whoami`        | bearer | Read who you are, and your roles                                                                                      |
+
+#### Grants and roles
+
+Listing other people's grants needs `access.read`, and changing a role `role.write`.
+[Granting](/docs/reference/roles#granting) has the rules for grants.
+
+| Route                        | Input                                    | Returns                  | Action | Meaning                             |
+| ---------------------------- | ---------------------------------------- | ------------------------ | ------ | ----------------------------------- |
+| `GET /v1/access`             | Query: `object`, `subject`               | List of `Relationship`   | bearer | List the grants                     |
+| `POST /v1/access`            | `GrantRequest`                           | `Relationship`           | bearer | Give a role to someone on an object |
+| `POST /v1/access/revoke`     | `RevokeRequest`                          | Nothing, with status 204 | bearer | Take a role away                    |
+| `GET /v1/roles`              | Query: `owner`                           | List of `access::Role`   | bearer | List the roles                      |
+| `GET /v1/roles/NAME`         | Query: `owner`                           | `access::Role`           | bearer | Read a role                         |
+| `POST /v1/roles/NAME`        | `access::PutRoleRequest`; query: `owner` | `access::Role`           | bearer | Create or change a role             |
+| `POST /v1/roles/NAME/remove` | Query: `owner`                           | `access::Role`           | bearer | Remove a role                       |
+
+#### Sign-in
+
+[OIDC providers and sessions](/docs/reference/oidc) and [OAuth](/docs/reference/oauth) describe both ways to sign in.
+Your own sessions need no action, and other people's need `session.read` or `session.write`.
+
+| Route                                            | Input                         | Returns                                       | Action       | Meaning                                                                             |
+| ------------------------------------------------ | ----------------------------- | --------------------------------------------- | ------------ | ----------------------------------------------------------------------------------- |
+| `GET /v1/oidc-providers`                         |                               | List of `oidc::Provider`                      | `oidc.read`  | List the providers                                                                  |
+| `POST /v1/oidc-providers`                        | `oidc::ProviderSpec`          | `oidc::Provider`                              | `oidc.write` | Add a provider                                                                      |
+| `GET /v1/oidc-providers/TARGET`                  |                               | `oidc::Provider`                              | `oidc.read`  | Read a provider                                                                     |
+| `POST /v1/oidc-providers/TARGET`                 | `oidc::ProviderUpdate`        | `oidc::Provider`                              | `oidc.write` | Change a provider                                                                   |
+| `POST /v1/oidc-providers/TARGET/remove`          |                               | `oidc::Provider`                              | `oidc.write` | Remove a provider                                                                   |
+| `POST /v1/sign-in`                               | `oidc::SignInRequest`         | Two lines of JSON: the code, then the session | open         | Sign in with a device code                                                          |
+| `GET /v1/sessions`                               |                               | List of `oidc::Session`                       | bearer       | List the sessions                                                                   |
+| `POST /v1/sessions/TARGET/revoke`                |                               | `oidc::Session`                               | bearer       | End a session                                                                       |
+| `POST /v1/sessions/current/ssh-certificate`      | `oidc::SshCertificateRequest` | `ca::Signed`                                  | bearer       | Get a certificate for the [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh) |
+| `GET /oauth/authorize`                           | The parameters of OAuth       | A page                                        | open         | Start a sign-in in a browser                                                        |
+| `POST /oauth/provider`                           | A form                        | A page                                        | open         | Choose a provider, a step of the page                                               |
+| `GET /oauth/callback`                            | The provider's parameters     | A page                                        | open         | Take the provider's answer, a step of the page                                      |
+| `POST /oauth/consent`                            | A form                        | A redirect                                    | open         | Allow an app, a step of the page                                                    |
+| `POST /oauth/token`                              | A form                        | Tokens                                        | open         | Exchange a code or a refresh token                                                  |
+| `POST /oauth/revoke`                             | A form                        | Nothing                                       | open         | End a session                                                                       |
+| `POST /oauth/register`                           | `oauth::Registration`         | The registration                              | open         | Register an app                                                                     |
+| `GET /.well-known/oauth-authorization-server`    |                               | `oauth::ServerMetadata`                       | open         | Read the server's metadata                                                          |
+| `GET /.well-known/oauth-protected-resource`      |                               | `oauth::ResourceMetadata`                     | open         | Read the API's metadata                                                             |
+| `GET /.well-known/oauth-protected-resource/PATH` |                               | `oauth::ResourceMetadata`                     | open         | Read the metadata of one resource                                                   |
+
+#### Hooks and records
+
+`/v1/events` returns the kinds of events that you may read, and `/v1/activity` your own requests, or everyone's with `activity.read`.
+
+| Route                        | Input                                               | Returns                   | Action       | Meaning                                               |
+| ---------------------------- | --------------------------------------------------- | ------------------------- | ------------ | ----------------------------------------------------- |
+| `GET /v1/hooks`              |                                                     | List of `admission::Hook` | `hook.read`  | List the admission hooks                              |
+| `POST /v1/hooks/NAME`        | `admission::PutHookRequest`                         | `admission::Hook`         | `hook.write` | Create or change a hook                               |
+| `POST /v1/hooks/NAME/remove` |                                                     | `admission::Hook`         | `hook.write` | Remove a hook                                         |
+| `GET /v1/events`             | Query: `after`, `kinds`, `name`, `limit`, `wait_ms` | `Page`                    | bearer       | Read what changed, or wait for it                     |
+| `GET /v1/activity`           | Query: `token`, `since`, `limit`                    | List of `activity::Entry` | bearer       | Read who sent which requests                          |
+| `GET /v1/usage`              | Query: `from`, `to`, `by`, `tag`                    | List of `Total`           | `usage.read` | Add up what was used                                  |
+| `GET /v1/usage/export`       | Query: `after`                                      | `usage::Export`           | `usage.read` | Read the usage by the hour                            |
+| `GET /v1/project-metrics`    |                                                     | Prometheus text           | `usage.read` | Read the project's [metrics](/docs/reference/metrics) |
+
+#### MCP
+
+[Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp) shows how to use these.
+Each tool needs the actions of the routes that it calls.
+
+| Route                 | Input                    | Returns | Action | Meaning                                     |
+| --------------------- | ------------------------ | ------- | ------ | ------------------------------------------- |
+| `ANY /v1/mcp`         | MCP over streamable HTTP | MCP     | bearer | Serve the MCP tools in the bearer's project |
+| `ANY /v1/mcp/PROJECT` | MCP over streamable HTTP | MCP     | bearer | Serve the MCP tools in one project          |
+
+### Cluster
+
+#### Nodes
+
+| Route                                        | Input                                                | Returns                                                  | Action          | Meaning                                                               |
+| -------------------------------------------- | ---------------------------------------------------- | -------------------------------------------------------- | --------------- | --------------------------------------------------------------------- |
+| `GET /v1/health`                             |                                                      | `api::Health`                                            | open            | Read the API's version, whether the keyring is sealed, and the limits |
+| `GET /v1/cluster`                            |                                                      | `capsid_identity::cluster::Info`                         | bearer          | Read the cluster's ID, CA certificate, and controllers                |
+| `POST /v1/cluster`                           | `capsid_cluster_protocol::messages::InitRequest`     | `capsid_identity::cluster::Info`                         | `cluster.write` | Set up the cluster, as `capsid cluster init` does                     |
+| `GET /v1/cluster/nodes`                      |                                                      | List of `capsid_cluster_protocol::sessions::Node`        | `cluster.read`  | List the workers and proxies                                          |
+| `POST /v1/cluster/tokens`                    | `capsid_cluster_protocol::messages::TokenRequest`    | `capsid_cluster_protocol::messages::Grant`               | `cluster.write` | Create a token that lets a host join                                  |
+| `GET /v1/cluster/nodes/NODE/drain`           |                                                      | `drain::Inspection`                                      | `cluster.read`  | Read a drain                                                          |
+| `POST /v1/cluster/nodes/NODE/drain`          | `drain::DrainRequest`                                | `drain::Inspection`                                      | `cluster.write` | Move everything off a node                                            |
+| `POST /v1/cluster/nodes/NODE/resume`         | `IdempotentRequest`                                  | `drain::Inspection`                                      | `cluster.write` | End a drain                                                           |
+| `POST /v1/cluster/nodes/NODE/revoke`         |                                                      | `api::Revocation`                                        | `cluster.write` | Cut a node off from the cluster                                       |
+| `POST /v1/cluster/nodes/NODE/forget`         | `IdempotentRequest`                                  | `failure::LostWorker`                                    | `cluster.write` | Give up a lost worker's instances                                     |
+| `GET /v1/cluster/nodes/NODE/proxy-ownership` |                                                      | `capsid_proxy::routes::fencing::Ownership`               | `cluster.read`  | Read which addresses a proxy still holds                              |
+| `POST /v1/cluster/nodes/NODE/fence-proxy`    | `capsid_proxy::routes::fencing::FenceRequest`        | `capsid_proxy::routes::fencing::FenceReceipt`            | `cluster.write` | Revoke a proxy whose host is powered off                              |
+| `POST /v1/cluster/edges`                     | `edge::AllowEdge`                                    | `edge::AllowEdge`                                        | `cluster.write` | Allow a worker to serve routes, or stop that                          |
+| `POST /v1/cluster/gpus`                      | `gpu::Withdrawal`                                    | `gpu::Withdrawal`                                        | `cluster.write` | Take a GPU out of service, or return it                               |
+| `GET /v1/cluster/controllers`                |                                                      | `capsid_authority::status::ControllerStatus`             | `cluster.read`  | List the controllers                                                  |
+| `POST /v1/cluster/controllers/MEMBER/remove` |                                                      | `capsid_authority::status::ControllerStatus`             | `cluster.write` | Remove a controller                                                   |
+| `POST /v1/cluster/snapshots`                 |                                                      | The snapshot's bytes                                     | `cluster.write` | Take a snapshot of the controllers' state                             |
+| `GET /v1/cluster/peers`                      |                                                      | List of `capsid_cluster_protocol::binding::Binding`      | `cluster.read`  | List the peer IDs of the nodes                                        |
+| `POST /v1/cluster/peers/replace`             | `capsid_cluster_protocol::binding::ReplaceRequest`   | `capsid_cluster_protocol::binding::Binding`              | `cluster.write` | Bind a node to another peer ID                                        |
+| `GET /v1/cluster/relays`                     |                                                      | List of `capsid_cluster_registry::relay::Inspection`     | `cluster.read`  | List the relays                                                       |
+| `GET /v1/cluster/networking`                 |                                                      | `capsid_api::cluster::Networking`                        | `cluster.read`  | Read the controller's peer networking                                 |
+| `GET /v1/cluster/ssh-host-key`               |                                                      | `api::SshHostKey`                                        | bearer          | Read the SSH gateway's host key                                       |
+| `POST /v1/cluster/recover`                   | `capsid_cluster_protocol::messages::RecoveryRequest` | `capsid_cluster_protocol::messages::RecoveryCertificate` | socket          | Give a node a new certificate; for daemons                            |
+| `GET /v1/peer-data/NODE/PEER`                | Upgrade to `capsid-peer-data-v1`                     | The connection's bytes                                   | socket          | Connect to a peer through this daemon; for the CLI                    |
+
+#### Moves and storage
+
+| Route                     | Input                        | Returns                          | Action          | Meaning                                               |
+| ------------------------- | ---------------------------- | -------------------------------- | --------------- | ----------------------------------------------------- |
+| `GET /v1/relocations`     |                              | List of `relocation::Relocation` | `cluster.read`  | List the moves between workers                        |
+| `GET /v1/relocations/ID`  |                              | `relocation::Relocation`         | `cluster.read`  | Read a move                                           |
+| `GET /v1/cache`           |                              | `api::CacheUsage`                | `cluster.read`  | Read how much the artifact cache holds                |
+| `POST /v1/cache/prunes`   | `image::prune::PruneRequest` | `image::prune::PruneOperation`   | `cluster.write` | Delete what nothing uses from the cache               |
+| `GET /v1/cache/prunes/ID` |                              | `image::prune::PruneOperation`   | `cluster.read`  | Read a prune                                          |
+| `GET /v1/metrics`         |                              | Prometheus text                  | `metrics.read`  | Read the cluster's [metrics](/docs/reference/metrics) |
+
+#### Addresses and certificates
+
+| Route                                    | Input                                | Returns                                      | Action          | Meaning                              |
+| ---------------------------------------- | ------------------------------------ | -------------------------------------------- | --------------- | ------------------------------------ |
+| `GET /v1/cluster/addresses`              |                                      | List of `edge::addresses::AddressInspection` | `cluster.read`  | List the shared addresses            |
+| `GET /v1/cluster/addresses/NAME`         |                                      | `edge::addresses::AddressInspection`         | `cluster.read`  | Read a shared address                |
+| `POST /v1/cluster/addresses/NAME`        | `edge::addresses::PutAddressRequest` | `edge::addresses::SharedAddress`             | `cluster.write` | Create or change a shared address    |
+| `POST /v1/cluster/addresses/NAME/remove` |                                      | `edge::addresses::SharedAddress`             | `cluster.write` | Remove a shared address              |
+| `GET /v1/certificates`                   |                                      | List of `certificate::Certificate`           | `cluster.read`  | List the certificates of route hosts |
+| `GET /v1/certificates/HOST`              |                                      | `certificate::Certificate`                   | `cluster.read`  | Read a certificate's state           |
+| `GET /v1/certificates/acme`              |                                      | `certificate::AcmeAccount`                   | `cluster.read`  | Read the ACME account                |
+| `POST /v1/certificates/acme`             | `certificate::AcmeSpec`              | `certificate::AcmeAccount`                   | `cluster.write` | Set the ACME account                 |
+| `POST /v1/certificates/acme/remove`      |                                      | `certificate::AcmeAccount`                   | `cluster.write` | Remove the ACME account              |
+
+#### Keyring
+
+| Route                                        | Input                    | Returns           | Action          | Meaning                                                 |
+| -------------------------------------------- | ------------------------ | ----------------- | --------------- | ------------------------------------------------------- |
+| `GET /v1/cluster/keyring`                    |                          | `keyring::Status` | `cluster.read`  | Read whether the keyring is sealed, and its seals       |
+| `POST /v1/cluster/keyring/init`              | `keyring::SealRequest`   | `keyring::Added`  | `cluster.write` | Create the keyring                                      |
+| `POST /v1/cluster/keyring/unseal`            | `keyring::UnsealRequest` | `keyring::Status` | `cluster.write` | Give one share of a Shamir seal                         |
+| `POST /v1/cluster/keyring/seals`             | `keyring::SealRequest`   | `keyring::Added`  | `cluster.write` | Add a seal                                              |
+| `POST /v1/cluster/keyring/seals/KIND/remove` |                          | `keyring::Status` | `cluster.write` | Remove a seal                                           |
+| `POST /v1/cluster/keyring/rotate`            |                          | `keyring::Status` | `cluster.write` | Start a new term, and encrypt every project's key again |
+
+#### Workload identity
+
+| Route                                   | Input                      | Returns               | Action          | Meaning                                 |
+| --------------------------------------- | -------------------------- | --------------------- | --------------- | --------------------------------------- |
+| `GET /.well-known/openid-configuration` |                            | `identity::Discovery` | open            | Read the issuer's metadata              |
+| `GET /.well-known/jwks.json`            |                            | `identity::Jwks`      | open            | Read the keys that sign workload tokens |
+| `GET /v1/identity`                      |                            | `identity::Status`    | `cluster.read`  | Read the issuer's keys and settings     |
+| `POST /v1/identity/settings`            | `identity::SettingsUpdate` | `identity::Settings`  | `cluster.write` | Change the issuer or its lifetimes      |
+| `POST /v1/identity/rotate`              | `identity::RotateRequest`  | `identity::Status`    | `cluster.write` | Publish new signing keys                |
+
+#### Egress grants
+
+A grant is one attempt's permission to reach destinations.
+
+| Route                                 | Input               | Returns                                            | Action          | Meaning                                 |
+| ------------------------------------- | ------------------- | -------------------------------------------------- | --------------- | --------------------------------------- |
+| `GET /v1/egress/grants/ID`            |                     | `capsid_egress::grants::Grant`                     | `cluster.read`  | Read a grant                            |
+| `GET /v1/egress/grants/ID/inspection` |                     | `capsid_egress::grants::inspection::Inspection`    | `cluster.read`  | Read a grant with what it used          |
+| `GET /v1/egress/grants/ID/operations` |                     | `capsid_egress::grants::inspection::OperationPage` | `cluster.read`  | List a grant's connections and requests |
+| `POST /v1/egress/grants/ID/revoke`    | `IdempotentRequest` | `capsid_egress::grants::Grant`                     | `cluster.write` | Revoke a grant                          |

@@ -284,6 +284,10 @@ pub(crate) struct Routes {
     router: Router<ApiState>,
 
     rules: Rules,
+
+    // The handlers as they print themselves, which names their methods.
+    #[cfg(test)]
+    handlers: Vec<(&'static str, String)>,
 }
 
 impl Routes {
@@ -291,6 +295,8 @@ impl Routes {
         Self {
             router: Router::new(),
             rules: Rules::default(),
+            #[cfg(test)]
+            handlers: Vec::new(),
         }
     }
 
@@ -300,12 +306,16 @@ impl Routes {
         access: impl Into<Access>,
         handler: MethodRouter<ApiState>,
     ) -> Self {
+        #[cfg(test)]
+        self.handlers.push((pattern, format!("{handler:?}")));
         self.rules.0.insert(pattern, access.into());
         self.router = self.router.route(pattern, handler);
         self
     }
 
     pub(crate) fn merge(mut self, other: Self) -> Self {
+        #[cfg(test)]
+        self.handlers.extend(other.handlers);
         self.rules.0.extend(other.rules.0);
         self.router = self.router.merge(other.router);
         self

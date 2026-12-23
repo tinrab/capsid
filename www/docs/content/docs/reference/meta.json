@@ -42,6 +42,8 @@
     "guest-api-durables",
     "guest-api-ledgers",
     "guest-api-buckets",
+    "---HTTP API---",
+    "http-api",
     "---SDKs---",
     "python-sdk",
     "python-functions",

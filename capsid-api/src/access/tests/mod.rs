@@ -1,3 +1,5 @@
+mod page;
+
 use std::{collections::BTreeSet, sync::LazyLock};
 
 use axum::http::Method;
