@@ -332,9 +332,13 @@ pub fn named_entries<T: FromStr>(path: &Path, entries: Entries) -> Result<Vec<(T
 }
 
 // Whether the path was last modified at least `age` ago; a time in the future
-// counts as new.
+// counts as new, and a path that is gone, such as a temporary file since
+// renamed, has nothing left to sweep.
 pub fn older_than(path: &Path, age: Duration) -> io::Result<bool> {
-    let modified = fs::symlink_metadata(path)?.modified()?;
+    let Some(metadata) = fs::symlink_metadata(path).ignore_not_found()? else {
+        return Ok(false);
+    };
+    let modified = metadata.modified()?;
     Ok(SystemTime::now()
         .duration_since(modified)
         .is_ok_and(|elapsed| elapsed >= age))
@@ -405,6 +409,18 @@ mod tests {
     use capsid_core::{Category, io_category, testing::Result};
 
     use super::*;
+
+    #[test]
+    fn test_only_a_path_that_is_still_there_is_old() -> Result {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("staged");
+        fs::write(&path, b"staged")?;
+        assert!(older_than(&path, Duration::ZERO)?);
+        assert!(!older_than(&path, STAGING_GRACE)?);
+        fs::remove_file(&path)?;
+        assert!(!older_than(&path, Duration::ZERO)?);
+        Ok(())
+    }
 
     #[test]
     fn test_a_cloned_file_matches_its_source_keeps_holes_and_stays_independent() -> Result {
