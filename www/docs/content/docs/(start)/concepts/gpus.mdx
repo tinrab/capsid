@@ -3,4 +3,71 @@ title: GPUs
 description: How a sandbox gets a GPU, which runtimes can give it one, and how kinds are named.
 ---
 
-A sandbox can have GPUs of its own while it runs.
+A sandbox can have one or more NVIDIA GPUs of its host, and no other sandbox uses them while it runs.
+
+```sh
+capsid run --rm --runtime gvisor --gpu any \
+  docker.io/library/python:3.13-slim -- \
+  python3 -c 'import ctypes; print(ctypes.CDLL("libcuda.so.1").cuInit(0))'
+```
+
+A `0` means that CUDA works.
+The image doesn't need the driver's libraries, because Capsid adds those of the host.
+
+## Runtimes
+
+Only `gvisor` and `docker` can give a sandbox a GPU.
+A Firecracker VM can't have one, so name the runtime with `--runtime`.
+Python functions with `gpu=` and `capsid dev run --gpu` choose `gvisor` for you.
+
+- **`gvisor`** is for code you don't trust.
+  gVisor checks each call to NVIDIA's driver, but a hole in the driver could still let a program out.
+  Capsid therefore uses a GPU this way only if the driver has the security fixes that Capsid knows of, `runsc` supports that exact driver, and the driver clears a GPU's memory between two sandboxes.
+- **`docker`** is for images you trust.
+  A container shares the host's kernel, and Capsid doesn't check the driver.
+
+## Kinds
+
+A GPU's **kind** is its model and memory, such as `h100-80gb` or `rtx-4090-24gb`.
+`capsid node gpus` lists the GPUs of the cluster with their kinds, and says why one can't be used.
+
+| You write                      | You get                                |
+| ------------------------------ | -------------------------------------- |
+| `--gpu any`                    | One GPU of any kind                    |
+| `--gpu h100-80gb:2`            | Two of this kind                       |
+| `--gpu h100-80gb,a100-80gb`    | An H100, or an A100 if no H100 is free |
+| `--gpu any --gpu-memory 40GiB` | One with at least 40 GiB               |
+
+Several GPUs of one sandbox always have the same kind and are in the same host.
+You get whole GPUs: Capsid doesn't share one between sandboxes, and doesn't use GPUs that are split with MIG.
+
+## Waiting for a GPU
+
+If no GPU is free, the sandbox waits, and `capsid pending` says for what.
+A sandbox under gVisor gives its GPU back when it stops.
+A stopped Docker container keeps it until you remove the container.
+
+After a restart, a sandbox can get another GPU, and one of another kind if you allowed several.
+
+## When a GPU fails
+
+Capsid stops using a GPU that reports a fault.
+It replaces the service replicas, waiting pool sandboxes, and function sandboxes that were on it.
+Jobs and single sandboxes stay where they are, and you decide what to do with them.
+
+You can also take a GPU out of use with `capsid node withdraw-gpu`.
+Programs that already use it keep running, and no new ones start on it.
+
+## Who may use them
+
+The project `default` can use every GPU.
+A project that you create can't use any until its [profile](/docs/concepts/profiles) lists the kinds and how many it may have at a time.
+
+A sandbox with a GPU can't sleep, and you can't save it as a [checkpoint](/docs/concepts/checkpoints).
+
+## Next
+
+- [Use GPUs](/docs/guides/use-gpus)
+- [Serve a model from Python](/docs/guides/serve-a-model)
+- [`[resources.gpu]` in the manifest](/docs/reference/manifest#gpus)
+- [How the scheduler places GPU work](/docs/architecture/scheduling#gpus)

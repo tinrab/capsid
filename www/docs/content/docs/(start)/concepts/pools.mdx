@@ -4,3 +4,74 @@ description: What a pool of waiting sandboxes is for, and what happens when one 
 ---
 
 A pool keeps sandboxes started and waiting, so that a claim gets a running one instead of waiting for a start.
+Use one when you start many short-lived sandboxes from the same image, such as one for each request of an agent.
+
+```toml title="python.toml"
+name = "python"
+image = "docker.io/library/python:3.13-slim"
+argv = ["sleep", "infinity"]
+ready = 2
+max_total = 8
+```
+
+```sh
+capsid pull docker.io/library/python:3.13-slim
+capsid pool deploy python.toml
+capsid pool claim python
+```
+
+```txt
+lease ec8f230c-0cad-4e2d-9224-f3026484aeb5
+626aba9e-dcba-4793-b407-c134ad6a09f8
+```
+
+The second line is the ID of the sandbox that you got.
+You use it as any other, with `capsid exec`, `capsid cp`, and `capsid logs`.
+Meanwhile, the pool starts another, so that two are waiting again.
+
+## A claim has a lease
+
+You have the sandbox for a limited time, 15 minutes unless you or the pool set another.
+`capsid pool renew` starts the time again, and `capsid pool release` ends it early.
+
+When the lease ends, Capsid removes the sandbox and never gives it to somebody else.
+The next claim can't see your files, and a program that crashed can't keep a sandbox forever.
+
+The lease alone decides when the sandbox stops.
+`capsid stop`, `capsid start`, and `capsid rm` refuse a sandbox of a pool.
+
+## What a claim brings
+
+The waiting sandboxes are all the same, and the claim adds what belongs to your task: variables, secrets, small files, and labels.
+Commands that you run after the claim see the variables.
+The program that was already waiting doesn't, because a running program keeps its environment.
+
+## When none is waiting
+
+By default, the pool starts a sandbox for the claim, and the claim waits for it, for up to a minute.
+`on_empty` can make claims wait for the next one that the pool starts anyway, or fail at once.
+There are never more than `max_total` sandboxes, those that are claimed included.
+
+## When something fails
+
+- **A sandbox doesn't start.**
+  After 5 failures in a row, the pool stops trying, and `capsid pool inspect` shows why.
+  Deploy the file again or run `capsid pool resume` once you've fixed the cause.
+- **A worker is full.**
+  Waiting sandboxes give up their place to any other work, and the pool fills up again when there's room.
+- **A worker is lost.**
+  The pool starts other sandboxes, and claims on that worker end as `uncertain`, because nobody can tell what their programs did.
+
+## What a pool can't do
+
+A pool doesn't pull its image, so pull it first.
+Its sandboxes can't sleep, and they can read [datasets](/docs/concepts/datasets) but not write to them.
+
+A pool also doesn't run your code for you.
+[Functions](/docs/concepts/functions) keep sandboxes waiting too, with `warm=`, and send calls to them.
+
+## Next
+
+- [Keep sandboxes warm with a pool](/docs/guides/keep-sandboxes-warm)
+- [Every field of a pool file](/docs/reference/pool)
+- [Elasticity](/docs/architecture/elasticity): how pools, functions, and services grow and shrink

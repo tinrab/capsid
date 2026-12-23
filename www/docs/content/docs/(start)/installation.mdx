@@ -1,28 +1,27 @@
 ---
 title: Installation
-description: Install a Capsid release on a Linux server with capsid install, which sets up the host and starts the daemon.
+description: Install a Capsid release on a Linux host, check the host, upgrade it, and remove Capsid again.
 icon: Download
 ---
 
-On a Capsid server, a service called the daemon does the work, and you talk to it with the `capsid` command.
-A **release** has both, with Firecracker and the guest assets that every VM boots, in one archive.
-`capsid install` puts it on the server and starts the daemon.
+On each host, a service called the **daemon** runs your sandboxes, and you talk to it with the `capsid` command.
+A **release** is one archive with both of them, Firecracker, and what every VM boots.
+`capsid install` puts a release on the host and starts the daemon.
 
 ## Requirements
 
-- x86-64 Linux with KVM (`/dev/kvm`), systemd, and cgroup v2.
-  With `/dev/userfaultfd`, from Linux 6.1, a restore reads a checkpoint's memory from its encrypted file as the guest needs it; without it, the restore decrypts the memory to disk first.
-- Root. The daemon then starts each VM through Firecracker's jailer.
-  Without root, the daemon confines each VM itself; [Run without root](/docs/guides/run-capsid-without-root) lists what that needs.
-- At least 17 GiB of free disk space in `/var/lib`.
-  A pull sets 16 GiB aside until it knows how large the image is, and waits while there is less.
-  To use checkpoints, you need more than 20 GiB.
-- On Debian and Ubuntu, `capsid install` installs the packages Capsid uses.
-  On other distributions, install `ip`, `nft`, `conntrack`, `nsenter`, `unshare`, `dnsmasq`, and `sysctl` first; `capsid install` names the packages it misses.
+- An x86-64 machine with KVM (`/dev/kvm`).
+- Linux 6.1 or later, with `/dev/userfaultfd`, systemd, and cgroup v2.
+- Root.
+  You can also [run Capsid without root](/docs/guides/run-capsid-without-root), which you set up by hand.
+- 17 GiB of free disk space in `/var/lib`.
+- On distributions other than Debian and Ubuntu, these programs: `ip`, `nft`, `conntrack`, `nsenter`, `unshare`, `dnsmasq`, `sysctl`, and `mkfs.ext4`.
+  On Debian and Ubuntu, `capsid install` installs the packages they're in.
 
 ## Get a release
 
-Releases aren't published yet, so build one from a checkout, in the Nix shell, with Rust from [rustup](https://rustup.rs/) and [Nix](https://nixos.org/download/) with flakes:
+Releases aren't published yet, so you build one from a checkout.
+You need Rust from [rustup](https://rustup.rs/), and [Nix](https://nixos.org/download/) with flakes:
 
 ```sh
 git clone https://github.com/tinrab/capsid
@@ -32,26 +31,18 @@ nix develop
 just release
 ```
 
-This writes `dist/capsid-VERSION-x86_64-linux.tar.zst` and `dist/SHA256SUMS`.
-The archive holds a static `capsid`, so it runs on any of the distributions above:
+This writes `dist/capsid-VERSION-x86_64-linux.tar.zst` and `dist/SHA256SUMS`, where `VERSION` is the release's version.
 
-| Path                 | What it is                                                                          |
-| -------------------- | ----------------------------------------------------------------------------------- |
-| `bin/capsid`         | The command and the daemon                                                          |
-| `bin/firecracker`    | Firecracker 1.17.0, and `bin/jailer`, with its license files in `share/firecracker` |
-| `guest/builder.json` | The guest assets: the kernel and the programs that run inside every VM              |
-| `release.json`       | The digest of every file, and the formats the release reads and writes              |
+To [manage a host from your machine](/docs/guides/use-capsid-from-another-machine), you only need the command there:
 
-<Callout>
-
-On your laptop, you only need the command, to manage a server from there.
-Install it with `cargo install capsid --version 0.1.0-alpha.3 --locked`.
-
-</Callout>
+```sh
+cargo install capsid --version 0.1.0-alpha.3 --locked
+```
 
 ## Install
 
-Copy the archive to the server, unpack it, and run its `capsid install` as root:
+Copy the archive to the host.
+Unpack it, which needs the `zstd` program, and run its `capsid install`:
 
 ```sh
 tar --zstd -xf capsid-VERSION-x86_64-linux.tar.zst
@@ -62,58 +53,75 @@ sudo capsid-VERSION/bin/capsid install
 Capsid VERSION runs as capsid.service
 ```
 
-`tar --zstd` needs the `zstd` program; on Debian and Ubuntu it's in the `zstd` package.
+If the host lacks something, the command stops before it starts the daemon and names what's missing.
 
-`capsid install` checks every file against `release.json`, then:
+| Path                                 | What it is                                          |
+| ------------------------------------ | --------------------------------------------------- |
+| `/usr/local/bin/capsid`              | The command                                         |
+| `/opt/capsid`                        | The release, and the one before it after an upgrade |
+| `/var/lib/capsid`                    | The state: images, sandboxes, volumes, and records  |
+| `/etc/capsid/seal.key`               | The seal file, the key to the secrets you store     |
+| `/etc/systemd/system/capsid.service` | The daemon's service                                |
+| `/run/capsid/api.sock`               | The socket where the daemon answers                 |
 
-1. installs the missing packages with `apt-get` on Debian and Ubuntu, and turns on IPv4 forwarding;
-2. copies the release to `/opt/capsid/releases/VERSION`, points `/opt/capsid/current` at it, and links `/usr/local/bin/capsid` to its command;
-3. makes the **seal file**, `/etc/capsid/seal.key`, which holds the key that encrypts the secrets you store;
-4. runs `capsid doctor`, and stops with what it found if the host lacks something;
-5. writes `/etc/systemd/system/capsid.service`, which runs `capsid daemon` with the release's Firecracker and guest assets;
-6. starts the service, waits until the daemon answers, and records what it did in `/etc/capsid/host.json`.
+<Callout type="warn">
 
-The host is then a controller and a worker, with the API on the Unix socket `/run/capsid/api.sock` only.
-Its state is in `/var/lib/capsid`.
+Copy the seal file to a safe place, away from your backups.
+If you lose it, nobody can read the secrets, volumes, and checkpoints that Capsid encrypted on this host.
+[The keyring](/docs/concepts/secrets-and-identity#the-keyring) explains the other ways to open them.
 
-Make a copy of the seal file and keep it somewhere safe, but not next to your backups.
-Without it, you can't read your secrets anymore.
-[The keyring](/docs/concepts/secrets-and-identity#the-keyring) explains other ways to do this.
+</Callout>
 
-Only root can use the daemon, so run `capsid` with `sudo`, or in a root shell.
+Only root can use the daemon's socket, so run `capsid` with `sudo`, or in a root shell.
 The other pages leave out the `sudo`.
 
-### Check the host again
+To pass flags to the daemon, or to change them later, see [Change the daemon's flags](/docs/guides/change-the-daemons-flags).
+Firecracker is the only runtime at first; [Add gVisor or Docker](/docs/guides/add-a-runtime) adds the others.
+
+## Check the host
 
 ```sh
-sudo capsid doctor --storage-path /var/lib --guest-assets /opt/capsid/current/guest/builder.json
+sudo capsid doctor
 ```
 
-This checks that the host has everything, such as KVM and the right versions, and verifies the guest assets.
-It prints their fingerprint, which should be the same on every host.
-Run it as the user the daemon runs as: as root it checks the jailer, and as anyone else what a confined daemon needs.
+It prints a line for each requirement, `PASS` or `FAIL`, and says how to fix what failed.
+The `fingerprint` in the line `guest_assets` has to be the same on every host of a cluster.
 
-### Upgrade
+## Upgrade
 
-Unpack the new release on the server, and run its `capsid install`:
+Unpack the next release on the host, and run its `capsid install` with `--upgrade`:
 
 ```sh
-sudo capsid-NEW/bin/capsid install --upgrade
+sudo capsid-VERSION/bin/capsid install --upgrade
 ```
 
-The daemon restarts on the new release with the flags it had, and sandboxes keep running.
-Both releases must have the same formats, or the upgrade is refused.
-[Upgrade a cluster](/docs/guides/set-up-a-cluster#upgrade-it) lists what happens to images, checkpoints, and sleeping sandboxes; for a cluster, use `capsid cluster up --upgrade` there instead.
+The daemon restarts on that release with the flags it had, and sandboxes keep running.
+If the two releases store or send data in different formats, `capsid install` refuses the upgrade.
+[Upgrade a cluster](/docs/guides/set-up-a-cluster#upgrade-it) says what happens to images, checkpoints, and sleeping sandboxes, and how to upgrade several hosts.
 
-### Remove Capsid
+## Remove Capsid
 
 ```sh
 sudo capsid uninstall
 ```
 
-This stops the daemon and removes its service; sandboxes keep running, and the state, the seal file, and the releases stay.
-`sudo capsid uninstall --purge --yes` also stops every sandbox and removes `/var/lib/capsid`, `/etc/capsid`, `/opt/capsid`, and the link in `/usr/local/bin`.
+This stops the daemon and removes its service.
+Sandboxes keep running, and the state, the seal file, and the releases stay on the host.
+
+To stop every sandbox and remove all of that too, add `--purge --yes`:
+
+```sh
+sudo capsid uninstall --purge --yes
+```
+
+<Callout type="warn">
+
+`--purge` removes every volume, image, and checkpoint on the host, and the seal file.
+
+</Callout>
 
 ## Next
 
-Run your first VM in the [quickstart](/docs/quickstart).
+- [Run your first VM](/docs/quickstart)
+- [Set up a cluster](/docs/guides/set-up-a-cluster)
+- [Flags of `capsid install`](/docs/reference/cli/host#capsid-install)
