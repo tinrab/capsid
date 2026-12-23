@@ -28,7 +28,7 @@ pub use transfer::send_failure;
 
 pub const MAX_DEPTH: usize = 64;
 
-pub const MAX_METADATA: usize = bytes_usize(2 * MIB);
+const MAX_METADATA: usize = bytes_usize(2 * MIB);
 
 const MAX_MODE: u32 = 0o777;
 

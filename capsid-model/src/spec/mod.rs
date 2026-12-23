@@ -32,8 +32,8 @@ use crate::{
     registry::MAX_REFERENCE_BYTES,
     restart::Policy,
     runtime::Demand,
+    secrets::validate_secrets,
     standby::Standby,
-    validate_secrets,
     workload::{REPLICA_ENVIRONMENT, REPLICA_ORDINAL_ENVIRONMENT, WORKLOAD_ENVIRONMENT},
 };
 

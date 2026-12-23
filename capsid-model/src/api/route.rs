@@ -29,11 +29,6 @@ pub const EGRESS_LOCAL: &str = "/v1/egress/local";
 
 pub const EGRESS_CREDENTIAL: &str = "/v1/egress/credential";
 
-// Collection prefixes that clients match paths against; no route mounts them.
-pub const ARTIFACTS: &str = "/v1/artifacts";
-
-const IMAGE_ARCHIVES: &str = "/v1/image-archives";
-
 routes! {
     paths {
         HEALTH = "/v1/health";
@@ -391,12 +386,7 @@ pub fn image(name: impl Display) -> String {
 }
 
 pub fn image_archive(name: impl Display) -> String {
-    format!("{IMAGE_ARCHIVES}/{name}")
-}
-
-pub fn within(collection: &str, path: &str) -> bool {
-    path.strip_prefix(collection)
-        .is_some_and(|rest| rest.starts_with('/'))
+    format!("/v1/image-archives/{name}")
 }
 
 pub fn egress_policy(selector: &EgressSelector) -> String {
@@ -436,12 +426,5 @@ mod tests {
         );
         assert!("-web".parse::<EgressSelector>().is_err());
         Ok(())
-    }
-
-    #[test]
-    fn test_within_matches_only_items_of_a_collection() {
-        assert!(within(ARTIFACTS, &artifact("abc")));
-        assert!(!within(ARTIFACTS, ARTIFACTS));
-        assert!(!within(ARTIFACTS, "/v1/artifactsx/abc"));
     }
 }

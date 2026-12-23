@@ -62,8 +62,7 @@ pub const TCP_PROTOCOL: &str = "capsid-tcp-v1";
 pub const PEER_DATA_PROTOCOL: &str = "capsid-peer-data-v1";
 
 // How every failure reads, from the API, the CLI under `--json`, and the MCP
-// server alike. Some carry more fields, such as a ledger's `next` and `epoch`
-// on a refused write.
+// server alike.
 // no-slop-allow: require-deny-unknown-fields -- some failures carry more fields, such as a ledger's `next` and `epoch`
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

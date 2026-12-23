@@ -17,7 +17,7 @@ use crate::{
 };
 
 // Named secrets in the whole cluster.
-pub const MAX_SECRETS: u64 = 16_384;
+pub(crate) const MAX_SECRETS: u64 = 16_384;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -79,7 +79,10 @@ pub fn validate_secret_bindings(
     Ok(())
 }
 
-pub fn validate_secrets(secrets: &Delivery, ordinary: &BTreeMap<String, String>) -> Result<()> {
+pub(crate) fn validate_secrets(
+    secrets: &Delivery,
+    ordinary: &BTreeMap<String, String>,
+) -> Result<()> {
     secrets.validate()?;
     validate_secret_bindings(&secrets.environment, ordinary)?;
     let mut names = BTreeSet::new();

@@ -303,8 +303,8 @@ pub struct ServiceAddresses {
     pub holder: Option<Ipv4Addr>,
 }
 
-// Service addresses are the first and all but the last host of
-// `PRIVATE_SERVICES`, each number unique within its network.
+// Service addresses are the hosts of `PRIVATE_SERVICES`, each number unique
+// within its network.
 const SERVICE_ADDRESSES: u32 = 65534;
 
 pub fn service_address(number: u32) -> Option<Ipv4Addr> {

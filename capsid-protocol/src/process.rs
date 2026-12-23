@@ -354,7 +354,7 @@ impl Probe {
     }
 
     // A liveness check needs something to ask the running application.
-    pub fn validate_liveness(&self) -> Result<()> {
+    fn validate_liveness(&self) -> Result<()> {
         if matches!(self, Self::File { .. }) {
             return Err(Error::invalid(
                 "liveness checks are http, tcp, or command checks; a file only says the application started",

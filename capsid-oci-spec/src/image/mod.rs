@@ -17,7 +17,7 @@ use crate::{ValidationError, validation::timestamp};
 // The name of a manifest in the index of a layout.
 pub const ANNOTATION_REF_NAME: &str = "org.opencontainers.image.ref.name";
 
-pub const LAYOUT_VERSION: &str = "1.0.0";
+const LAYOUT_VERSION: &str = "1.0.0";
 
 pub const SCHEMA_VERSION: u32 = 2;
 

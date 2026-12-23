@@ -445,7 +445,7 @@ pub struct KeyGrant {
 
 impl KeyGrant {
     pub fn usable(&self, now: UnixMillis) -> bool {
-        self.expires_at.is_none_or(|expires| expires > now)
+        self.expires_at.is_none_or(|expires| now < expires)
     }
 
     pub fn opens(&self, route: &Name) -> bool {

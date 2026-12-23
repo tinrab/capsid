@@ -186,7 +186,7 @@ pub struct ActionPattern {
 capsid_core::text_serde!(ActionPattern);
 
 impl ActionPattern {
-    pub const ANY: Self = Self {
+    const ANY: Self = Self {
         kind: None,
         verb: None,
     };

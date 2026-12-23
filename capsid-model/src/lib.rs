@@ -105,10 +105,7 @@ pub use operation::{Operation, OperationKind, OperationSource, OperationState};
 pub use ports::PublishedPort;
 pub use registry::RegistryReference;
 pub use runtime::{ARCHITECTURE, OPERATING_SYSTEM, Resources, Runtime, RuntimeMode};
-pub use secrets::{
-    MAX_SECRETS, SecretBindings, SecretReference, restarts_on_change, validate_secret_bindings,
-    validate_secrets,
-};
+pub use secrets::{SecretBindings, SecretReference, restarts_on_change, validate_secret_bindings};
 pub use spec::{
     ChildBudget, InstanceSpec, Launch, NamedCreation, PullPolicy, RunSpec, WAKE_WAIT_MS,
     process_defaults,
