@@ -66,10 +66,9 @@ def main():
         action="store_true",
         help="also write the application tree as an OCI archive for the daemon",
     )
-    parser.add_argument(
-        "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
-    )
     args = parser.parse_args()
+    if not os.environ.get("CAPSID_GUEST_BUSYBOX"):
+        parser.error("enter nix develop to select the pinned guest tools")
     output = args.output.resolve()
     output.mkdir(parents=True)
     package = ["capsid-workspace"]
@@ -100,7 +99,7 @@ def main():
     if args.image:
         image_archive(tree, output)
     shutil.rmtree(tree)
-    prepared_application(output, args.assets)
+    prepared_application(output)
     print(output / "prepared.json")
 
 

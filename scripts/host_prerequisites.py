@@ -31,10 +31,6 @@ def user_manager():
     return result.returncode == 0 and bool(result.stdout.strip())
 
 
-class UnconfirmedTermination(RuntimeError):
-    """Owned disk files must remain until the corresponding VM is stopped."""
-
-
 def tools(*names):
     """What a suite that runs `names` is missing: the first that isn't on PATH."""
     for name in names:
@@ -120,6 +116,6 @@ def stop_unit(unit):
     try:
         wait_until(stopped, 5)
     except TimeoutError as error:
-        raise UnconfirmedTermination(
+        raise RuntimeError(
             f"cannot confirm {unit} is stopped; preserve its files for diagnosis"
         ) from error

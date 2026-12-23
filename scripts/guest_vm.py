@@ -17,7 +17,7 @@ from guest_images import (
     digest,
     make_disk,
 )
-from host_prerequisites import UnconfirmedTermination, jailed, stop_unit
+from host_prerequisites import jailed, stop_unit
 
 
 class Guest:
@@ -214,10 +214,7 @@ class Guest:
     def close(self):
         try:
             if self.jailed:
-                try:
-                    stop_unit(self.unit)
-                except Exception as error:
-                    raise UnconfirmedTermination(str(error)) from error
+                stop_unit(self.unit)
         finally:
             if self.process.poll() is None:
                 self.process.kill()

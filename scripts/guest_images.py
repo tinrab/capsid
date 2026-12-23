@@ -274,10 +274,11 @@ def artifact(path, mode=0o444):
     }
 
 
-def prepared_application(output, assets):
+def prepared_application(output):
     """Write `prepared.json` for the disk `application.ext4` in `output`, with
-    the kernel and the runtime disk of the guest asset bundle `assets`, the only
-    ones a worker boots."""
+    the kernel and the runtime disk of the guest asset bundle in `fixtures/`, the
+    only ones a worker boots."""
+    assets = REPO / "fixtures/builder/builder.json"
     bundle = json.loads(assets.read_text())["artifacts"]
     for name in ("vmlinux", "runtime.ext4"):
         shutil.copyfile(assets.parent / bundle[name]["path"], output / name)

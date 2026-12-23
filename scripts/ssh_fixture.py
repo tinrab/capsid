@@ -7,7 +7,6 @@ import signal
 import subprocess
 from pathlib import Path
 
-import scratch
 from acceptance_http import listening, unused_port
 from acceptance_process import descendants, kill, stop, wait_until
 from certificate_fixture import ssh_key
@@ -88,31 +87,3 @@ class SshFixture:
         self.host_key.with_suffix(".pub").unlink()
         ssh_key(self.host_key)
         self.start()
-
-
-if __name__ == "__main__":
-    with scratch.TemporaryDirectory(prefix="capsid-ssh-fixture-") as root:
-        fixture = SshFixture(Path(root) / "ssh")
-        try:
-            fixture.start()
-            result = subprocess.run(
-                [
-                    "ssh",
-                    "-F",
-                    str(fixture.client_config),
-                    "capsid-test",
-                    "printf fixture-ready",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            assert result.returncode == 0, (
-                result.stderr,
-                (fixture.root / "sshd.log").read_text(),
-            )
-            assert result.stdout == "fixture-ready", result
-            print("PASS: real rootless OpenSSH authentication and command execution")
-        finally:
-            fixture.stop()
