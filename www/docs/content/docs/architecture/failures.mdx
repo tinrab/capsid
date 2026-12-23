@@ -1,188 +1,246 @@
 ---
 title: When things fail
-description: What happens when a program, a supervisor, the daemon, a worker, or a controller dies, what you lose each time, and what you have to do.
+description: What keeps running and what stops when a program, daemon, worker, controller, edge, or network link fails, after how long, and what you do.
 ---
 
-Everything fails at some point.
-This page goes through the parts from small to large.
+Instances don't need the daemon or the controllers to keep running, so a failure in Capsid itself rarely stops your programs.
+What stops is whatever needs a decision, a key, or storage on several workers.
+The sections go from small parts to large ones.
 
-| What dies                | What happens                                       | What you do                            |
-| ------------------------ | -------------------------------------------------- | -------------------------------------- |
-| Your program             | It restarts, if its policy says so                 | Nothing                                |
-| A supervisor             | Its VM is stopped, then the policy applies         | Nothing                                |
-| The daemon               | Instances keep running                             | Start it again; systemd can do that    |
-| A worker's host          | Services can be replaced elsewhere; the rest waits | Bring it back, or forget it            |
-| An edge                  | Clients reach another, with a shared address       | Bring it back when convenient          |
-| One of three controllers | Another one leads within seconds                   | Replace it when convenient             |
-| Most controllers         | Nothing can change, and instances keep running     | Bring them back, or restore a snapshot |
+| What fails               | What keeps running                                   | What you do                                        |
+| ------------------------ | ---------------------------------------------------- | -------------------------------------------------- |
+| Your program             | Everything else                                      | Nothing, if its restart policy covers it           |
+| A supervisor             | Everything else; its VM is stopped                   | Nothing, if the restart policy is `unless_stopped` |
+| The daemon               | Its instances                                        | Start it again, if systemd doesn't                 |
+| A worker's host          | Other workers; some of its work moves there          | Bring it back, or forget it                        |
+| An edge                  | Replicas, and the other edges                        | Bring it back                                      |
+| One of three controllers | Everything; another one leads after 3 to 4 seconds   | Bring it back, or replace it                       |
+| Most controllers         | Instances, private calls, and routes, but no changes | Bring them back, or restore a snapshot             |
+| All controllers          | The same                                             | The same                                           |
 
 ## Your program, or its supervisor
 
-The [restart policy](/docs/architecture/workers#when-capsid-doesnt-know) decides.
+If a program ends, the [restart policy](/docs/architecture/workers#when-capsid-doesnt-know) decides whether it starts again.
 The instance keeps its files and starts as a new attempt, after a delay that grows with each failure.
+Its memory is gone, and so is what it hadn't written to disk.
 
-The memory is gone, and so is anything the program hadn't written to disk yet.
+If a supervisor dies, the worker stops its VM, since nothing watches the VM's lifetime and network rules any more.
+Nobody knows how the program ended, so the attempt ends as `unknown`.
+An instance with `unless_stopped` starts again, and one with `on_failure` doesn't.
 
 ## The daemon
 
-Nothing happens to your instances, because their supervisors are separate processes.
-The exception is a sandbox with `--standby always`, which is [paused](#leases) if the daemon of its worker is away for more than 20 seconds, and goes on when it is back.
-Their network rules stay, and so do the ports you published with `capsid run -p`.
+Instances keep running, because their supervisors are separate processes.
+Several other things are part of the daemon, or of `capsid worker`, and stop with it:
 
-The ports of a service are different.
-The process that holds them is part of the daemon's systemd service, so they close until the daemon is back.
-In a cluster, a [proxy](/docs/architecture/cluster-network#proxies-and-relays) on another host avoids that.
+| Part of the host                           | While the daemon is away                                                            |
+| ------------------------------------------ | ----------------------------------------------------------------------------------- |
+| Instances and their network rules          | Keep running                                                                        |
+| Ports from `capsid run -p`                 | Stay open                                                                           |
+| Ports of a service                         | Stay open if the daemon runs as root; otherwise they close                          |
+| `exec`, copies, and port forwards          | End                                                                                 |
+| The [guest API](/docs/reference/guest-api) | Refuses calls: child sandboxes, functions, ledgers, buckets, KMS keys, certificates |
+| Storage of durables                        | Can't load or commit                                                                |
+| Private calls to and from the host         | End, and new ones fail                                                              |
+| Connections through an egress policy       | End within about 3 seconds, and new ones fail                                       |
+| Shared workspaces                          | Can't be read or written                                                            |
+| An edge on the host                        | Stops serving                                                                       |
+| A sandbox with `--standby always`          | Is [paused](#leases) after 20 seconds, and resumes when the daemon is back          |
 
-You can't run commands until the daemon is back.
-Then it reads its records, finds its supervisors, and continues.
+When the daemon starts, it reads its records, finds its supervisors, and continues.
+
+A daemon that stays away looks to the leader like a [worker that disappeared](#a-worker-disappears).
+After the times given there, other workers take over what can move, although the instances on this host still run.
+In a cluster, use a [proxy](/docs/architecture/cluster-network#proxies-and-relays) or an [edge](/docs/architecture/edge) for ports that have to stay open while any one daemon is away.
 
 ## A host restarts
 
 All its VMs are gone.
-When the daemon or worker comes back, it sees that the machine has restarted since, so it knows that none of the old attempts can still be running.
+When the daemon or worker starts, it sees that the host has booted since, so it knows that none of the old attempts still runs.
 It cleans up and applies the restart policies.
-A sandbox with `--standby always` goes on from its last save, on this worker if it is back before another one takes over.
+A sandbox with `--standby always` resumes from its last save, on this worker if it's back before another one takes over.
 
 ## A worker disappears
 
-This is the hard one, because "broken" and "can't be reached" look the same from the outside.
-The host may have burned down, or someone may have unplugged a switch while its VMs run on happily.
+A worker that is broken and one that can't be reached look the same to the leader.
+The host may have lost power, or a switch may have failed while its VMs still run.
 
-After 10 seconds without a report, the worker is offline.
-After another 30, Capsid calls it unavailable.
-What happens then depends on what was running there:
+| Time since the last heartbeat | What the leader does                                                                                      |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------- |
+| 6 seconds                     | Makes another replica the sequencer of each ledger that the worker served                                 |
+| 10 seconds                    | Shows the worker as offline, and places nothing new there                                                 |
+| 20 seconds                    | Moves its shards of script durables, and starts its durable sandboxes with storage elsewhere              |
+| 40 seconds                    | Counts it as unavailable: replaces what may be replaced, wakes standbys, and resumes sandboxes from saves |
+| 1 minute                      | Gives its bucket objects another holder                                                                   |
 
-| On the worker                                | What Capsid does by itself                                                             |
-| -------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Services without volumes                     | Waits, or starts a replacement if the manifest says `failover = "replace_unreachable"` |
-| Anything with a volume                       | Waits                                                                                  |
-| Jobs and sandboxes                           | Waits                                                                                  |
-| Sleeping sandboxes with `--standby asleep`   | Wakes each on the worker that has its standby, at its next use                         |
-| Sandboxes with `--standby always`            | Goes on from each one's last save on the worker that has a copy                        |
-| Shards of script durable classes             | Moves them to a host on another worker after 20 seconds                                |
-| Durable sandboxes with storage and no volume | Starts each key on another worker after 20 seconds, or at its next request             |
-| The project's script host                    | Starts a replacement replica, since it has `failover = "replace_unreachable"`          |
+What happens to an instance depends on what it is:
 
-Waiting is the default because starting a second copy isn't always safe.
+| On the worker                                      | What Capsid does without you                                                                                      |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Replicas of services without volumes               | Waits, or starts replacements if the manifest says `failover = "replace_unreachable"`                             |
+| The project's script host                          | Starts a replacement replica, since it has that setting                                                           |
+| Anything with a volume                             | Waits                                                                                                             |
+| Jobs and sandboxes                                 | Waits                                                                                                             |
+| Sleeping sandboxes with `--standby asleep`         | Wakes each on the worker that has its [standby](/docs/architecture/moving-and-sleeping#standbys), at its next use |
+| Sandboxes with `--standby always`                  | Resumes each from its last save, on the worker that has a copy                                                    |
+| Durables of script classes                         | Moves their shards to script hosts on other workers                                                               |
+| Durable sandboxes with `storage_mib` and no volume | Starts each key on another worker, at once if a request keeps it awake, or else at its next request               |
+| Ledgers                                            | Moves their sequencers                                                                                            |
+
+Waiting is the default because the old copy may still run.
 With `replace_unreachable`, you may have more replicas than you asked for until the worker is back and removes its own.
-For a web server that's fine.
-For something that must run only once, it isn't.
+That's fine for a web server, and wrong for a program that must run only once.
 
-If the worker returns, it carries on, and nothing was lost.
+If the worker returns, it continues with what it has, and nothing was lost.
+
+### What you can lose
+
+Durables and ledgers keep their data on three workers, and answer a write once two of them have it.
+So no write that was answered is lost with one worker.
+What you can lose is a request that was in progress, and what it did outside its storage may happen a second time when it's sent again.
+A retry of a ledger's append with the same request ID gets the first one's answer.
+
+With replicas on only two workers, durables and ledgers wait until the worker returns or you forget it.
+The moves need most of the replicas to answer.
+[Durable storage](/docs/architecture/durable-storage) and [Ledgers](/docs/architecture/segment-log) describe them.
 
 ### Leases
 
-A sandbox with `--standby always` starts on another worker without anyone asking, so Capsid must know that the old one has stopped, on a host it can't reach.
+A sandbox with `--standby always` starts on another worker without anyone asking, so Capsid must know that the old one has stopped, on a host that it can't reach.
 It knows because the old one stops itself.
 
-1. A worker reports to the leader every 2 seconds. The leader stores that on a majority of controllers, and its answer names the attempts that may run on.
-2. The worker writes that down with a deadline, 20 seconds after it _sent_ the report. A lost or late answer can only make the time shorter.
-3. The supervisor of each such attempt is a process of its own, which watches the deadline and pauses the VM when it passes. It doesn't need the worker's daemon for that, which may be what died. A VM that doesn't stop within 2 seconds is killed.
-4. The leader counts a worker as unavailable when it has been offline for 30 seconds, which starts 10 seconds after the last report it received. Only then does the second worker start the sandbox.
+1. A worker reports to the leader every 2 seconds.
+   The leader stores that on a majority of controllers, and its answer names the attempts that may keep running.
+2. The worker writes that down with a deadline, 20 seconds after it _sent_ the report.
+   A lost or late answer can only make the time shorter.
+3. The supervisor of each such attempt watches the deadline, and pauses the VM when it passes.
+   It's a process of its own, so this works when the worker's daemon is what died.
+   A VM that doesn't pause within 2 seconds is killed.
+4. The leader counts a worker as unavailable 40 seconds after the last report it received.
+   Only then does the second worker start the sandbox.
 
-The 20 seconds between the two are for what can be late: clocks that don't run at quite the same speed, and a host so busy that the supervisor has to wait for its turn.
+The 20 seconds in between cover clocks that run at slightly different speeds, and a host so busy that the supervisor has to wait for its turn.
 All deadlines count time since a host's boot, so setting a clock doesn't move them.
 
-Once the leader misses a worker, it names no attempts for it, until it has taken note that the worker is back.
-It names attempts and not workers, so an old worker that returns after its sandbox went elsewhere doesn't get a new lease for the old attempt.
-A leader that was cut off from the other controllers can't store the report, and so can't give a lease either.
+A lease names an attempt and not a worker.
+So an old worker that returns after its sandbox went elsewhere gets no new lease for the old attempt.
+A leader that is cut off from the other controllers can't store the report, so it can't give a lease either.
 
 One gap is left.
-If a whole machine stands still for a minute, as a suspended laptop does, its VMs can run for a moment when it wakes, before the supervisor has looked at the clock.
+If a whole host is suspended for a minute, its VMs can run for a moment when it wakes, before the supervisor has looked at the clock.
 
-Don't restore the controllers from a [snapshot](/docs/guides/back-up-the-controllers) while a host that was cut off since still runs.
+<Callout type="warn">
+
+Don't restore the controllers from a [snapshot](/docs/guides/back-up-the-controllers) while a host that lost contact after the snapshot was taken is still running.
 A snapshot from before the sandbox changed workers knows only the old one, and would give it a lease again.
 
-### Durables
-
-A shard of a script-backed durable class keeps its storage on three workers, and a commit counts once two of them have it.
-The lost worker stops serving its shards 10 seconds after its last heartbeat, even if it's only cut off.
-After 20 seconds, the leader gives each shard it owned to a script host on another worker, at a newer generation, if two of the shard's three workers answer.
-The new owner copies the newest version of each object from them before it serves, so no commit that an object was told had succeeded is lost.
-
-What you can lose: a request the object was running when its worker went away, and anything it did outside its storage, which may run again.
-With two workers, the shards wait until the worker returns or you forget it.
-
-A durable sandbox of an image class with `storage_mib` and no volume fails over the same way, after the same 20 seconds: the leader starts the key on another worker at a newer generation, at once if a request keeps it up, otherwise at its next request, and the new sandbox loads the key's database from the replicas.
-With a volume instead, the key waits for its worker, as anything with a volume does.
-[Durable storage](/docs/architecture/durable-storage) has the details.
-
-### Ledgers
-
-A ledger keeps its entries on up to three workers, and an append is answered once two of them have it.
-Six seconds after the last heartbeat of its sequencer's worker, the leader makes another replica the sequencer, at a newer generation, if a majority of the replicas answer.
-The new sequencer finds every answered append before it serves, and calls pause for about as long as the move takes.
-
-What you can lose: the answer to an append that was in flight, which a retry with the same request ID gets.
-With two workers, the ledger waits until the worker returns or you forget it.
-[The segment log](/docs/architecture/segment-log) has the details.
+</Callout>
 
 ### When it isn't coming back
 
-Tell Capsid, with `capsid cluster forget NODE --yes`.
+Tell Capsid, with [`capsid cluster forget NODE --yes`](/docs/reference/cli/clusters#capsid-cluster-forget).
 
-**Make sure the host is really off first.**
-Capsid takes your word for it.
-The command can't stop VMs on a machine it can't reach, so if that machine is still running, you'll have two copies of everything.
+<Callout type="warn">
+
+Make sure that the host is off first.
+The command can't stop VMs on a host that it can't reach, so if the host is still running, you'll have two copies of everything.
+You lose what was written to a volume after its last backup, and the private disks of the instances that were there.
+A volume without a backup is lost.
+
+</Callout>
 
 After that:
 
 - services get new replicas on other workers;
 - jobs run again, if their retry policy allows it;
 - sandboxes with a restart policy start again elsewhere;
-- sandboxes with `--standby always` go on from their last save;
-- sleeping sandboxes go on sleeping at their [standby](/docs/architecture/moving-and-sleeping#standbys), and those without one lose their memory;
+- sandboxes with `--standby always` resume from their last save;
+- sleeping sandboxes stay asleep, on the worker that has their [standby](/docs/architecture/moving-and-sleeping#standbys), and those without one lose their memory;
 - volumes are restored from their newest backup, unless a standby brought them along;
-- the worker leaves the replicas of every durable shard, of script classes and of image classes with storage, and another worker gets a copy.
-- the worker leaves the replicas of every ledger, and another worker gets a copy.
+- other workers get copies of the replicas of durables and ledgers that were there.
 
-You lose what was written to a volume after its last backup, and the writable disks of the instances that were there.
-A volume without a backup is lost.
-
-If the old host does turn up again, it's refused.
+If the old host turns up again, it's refused.
 Wipe its state directory and join it as a new one.
 
 ## An edge dies
 
-Replicas go on, since only the way in is gone.
+Replicas keep running; only the way in is gone.
 
 What clients notice depends on how they found the edge.
-With a [shared address](/docs/reference/edge-address), they lose their connections to it, and the next ones reach another edge: at once if the daemon died, after the hold time of 9 seconds if the host did.
-Without one, they fail until the edge is back or DNS names another.
+With a [shared address](/docs/reference/edge-address), they lose their connections to it, and new ones reach another edge.
+That takes under a second if the daemon died.
+If the host died, it takes 9 seconds with BGP by default, a second with BFD, or 3 to 4 signs of life with a floating address.
+[Edge addresses](/docs/reference/edge-address#how-fast-it-moves) has the whole table.
+Without a shared address, clients fail until the edge is back or DNS names another.
 
-An edge gives up its address when it can't serve, and that's also true if it only hangs, or if a program it depends on dies.
+An edge gives up its address when it can't serve, also when it only hangs or when a program that it depends on dies.
 It keeps the address if it can't reach a replica or a controller.
-Such a fault may affect all edges in the same moment, and if they all gave up their address, clients would reach nothing at all.
+Such a fault may affect all edges in the same moment, and if they all gave up their address, clients would reach nothing.
 
 The leader writes a warning to its log when the last edge loses an address.
 
-## A controller dies
+## One controller dies
 
-With three controllers, the other two elect a leader in a second or two, well before any [lease](#leases) ends.
+With three controllers, the other two elect a leader in [3 to 4 seconds](/docs/architecture/replication#when-the-leader-dies), before any [lease](#leases) ends.
 Work that was in progress, such as an update or a drain, continues there.
+The ports of services that the old leader published close, and open on the new leader's host.
 
-With one controller, you're in the situation of the next section.
+If you have only one controller, the next section applies.
+Its own worker stops with it, as [The daemon](#the-daemon) describes.
 
-## Most controllers are gone
+## Most controllers, or all of them
 
-Instances keep running, and proxies and calls between private services keep working.
-The exception again is a sandbox with `--standby always`, which is [paused](#leases) after 20 seconds and goes on with the next leader.
-But nobody can make decisions: no deploys, no restarts on other workers, no scaling.
-Programs behind an egress policy can't open new connections either, because each one needs the controller's permission.
+Without a majority there's no leader, and nobody can make decisions.
+It makes no difference to the workers whether one controller of three is left or none.
+
+| What                                 | Without a leader                                                                               |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| Instances                            | Keep running, and restart only when a leader is back                                           |
+| Deploys, scaling, wakes, moves       | Stop; nothing new starts                                                                       |
+| Private calls                        | Work between running replicas; a call that has to wake something waits for a minute and fails  |
+| Routes at an edge                    | Work for running replicas; calls of functions and the route to the API fail                    |
+| Proxies                              | Keep forwarding to the replicas they know                                                      |
+| Ports that a controller publishes    | Close on a controller that still runs but can't reach a majority                               |
+| Connections through an egress policy | End within about 3 seconds, and new ones are refused, since each needs the leader's permission |
+| The guest API                        | Refuses what needs the leader: child sandboxes, functions, buckets, KMS keys, and certificates |
+| Durables with replicated storage     | Refuse requests and commits 10 seconds after their worker last reached a leader                |
+| Ledgers                              | Keep serving, but a sequencer that is lost isn't replaced                                      |
+| Sandboxes with `--standby always`    | Are [paused](#leases) after 20 seconds                                                         |
+| Identity tokens and certificates     | Stay valid until they expire, and aren't renewed                                               |
+
+All of this resumes with the next leader.
+Connections through an egress policy can take up to 30 seconds more, since the proxy asks less often the longer it gets no answer.
+Nobody can open a new command, copy, or port forward until then.
 
 Don't leave it like this for a day.
-Workers and proxies need a controller to renew their certificates, and stop working without a valid one.
-Their VMs go on, but you then have to recover each host by hand.
+Workers and proxies need a controller to renew their certificates, which are valid for 24 hours, and they stop working without a valid one.
+Their VMs keep running, but you then have to [recover](/docs/guides/recover-a-cluster) each host by hand.
 
-If enough controllers come back in time, everything continues by itself.
+If enough controllers come back in time, everything continues without you.
 If they don't, restore a [snapshot](/docs/guides/back-up-the-controllers) into a new controller.
-The workers connect to it, and it learns from them what's really running.
+The workers connect to it, and it learns from them what's running.
 
 Take snapshots regularly, and keep the seal file somewhere else.
 Without it, the secrets in a snapshot can't be opened.
 
+## The network splits
+
+Each side does what the sections above say about the hosts that it can't reach.
+
+- **A worker that can't reach the leader** has no leader, as in the table above, while the leader treats it as a worker that disappeared.
+  Its instances keep running, and may run twice if they have `replace_unreachable`.
+  Script durables and sandboxes with `--standby always` don't, because the old side has stopped before the new one starts.
+  A durable sandbox can run twice for a while, but only the new one can commit to its storage.
+  A ledger's old sequencer can't answer an append, since most replicas follow the new one.
+- **A leader that can't reach most controllers** stops leading, and the other side elects one.
+  Workers look for the new leader among the controllers that they can reach.
+- **An edge that can't reach the leader** keeps serving from the table on its disk.
+  A key that you revoke keeps working there until the edge has the next table.
+- **Two workers that can't reach each other** can't call each other's private services, and a call tries another replica if there is one.
+  A durable or a ledger keeps working as long as its worker reaches one of the two other replicas.
+
 ## How this is tested
 
-Capsid has test suites that do these things to real clusters.
+The repository has test suites that do these things to real clusters.
 They kill leaders in the middle of updates, switch off workers with volumes, and stop processes between two steps of a change.
-In the repository, look at `scripts/test_ha.py`, `scripts/test_worker_loss.py`, and `scripts/test_standby.py`.
+Look at `scripts/test_ha.py`, `scripts/test_worker_loss.py`, and `scripts/test_standby.py`.
