@@ -1,16 +1,17 @@
 ---
 title: Serve a model from Python
-description: Load a model once into a Capsid sandbox with a GPU, send it many calls, and let sandboxes come and go with the load.
+description: Load a model once into a sandbox with a GPU, send it many calls, stream its answers over HTTP, and free the GPU when nobody asks.
 ---
 
-A model takes longer to load than to answer.
-In this guide, you write a class that loads one when its sandbox starts, and then answers call after call.
+In this guide, you write a Python class that loads a language model when its sandbox starts, and then answers call after call.
+Programs reach it from Python, from the shell, and over HTTP.
 
-You need a worker with a [GPU](/docs/guides/use-gpus) and the `gvisor` runtime, and the [SDK](/docs/guides/deploy-python-functions#install-the-sdk).
+## Before you start
 
-## Get the model
-
-Follow [Share a model between sandboxes](/docs/guides/share-a-model) to put one into the dataset `smollm`.
+- A worker with a [GPU](/docs/guides/use-gpus) and the `gvisor` runtime.
+- The [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk) in Python 3.13, the version of the image below.
+- The model in the dataset `smollm`, which [Share a model between sandboxes](/docs/guides/share-a-model) downloads.
+- For the HTTP part, a daemon with an [edge](/docs/concepts/routes).
 
 ## Write the class
 
@@ -44,28 +45,6 @@ class Chat:
         result = self.pipe(messages, max_new_tokens=200)
         return result[0]["generated_text"][-1]["content"]
 
-
-if __name__ == "__main__":
-    with app.run():
-        print(Chat().answer.remote("What is a microVM?"))
-```
-
-Run it with the same Python version as the image:
-
-```sh
-python3.13 chat.py
-```
-
-The first run installs the packages, which can take several minutes.
-Later runs use the image that it made.
-
-While a call waits, the program prints the reason, such as a GPU that isn't free.
-
-## Show the answer while it's written
-
-A method that yields can be read while it runs:
-
-```python
     @capsid.method
     def tell(self, question):
         from threading import Thread
@@ -77,43 +56,138 @@ A method that yields can be read while it runs:
         options = {"max_new_tokens": 200, "streamer": streamer}
         Thread(target=self.pipe, args=(messages,), kwargs=options).start()
         yield from streamer
+
+
+if __name__ == "__main__":
+    with app.run():
+        for text in Chat().tell.stream("What is a virtual machine?"):
+            print(text, end="", flush=True)
+        print()
 ```
 
-```python
-for text in Chat().tell.stream("What is a microVM?"):
-    print(text, end="", flush=True)
-```
-
-## Keep it running
-
-Replace `app.run()` with `app.deploy()`.
-Any program can then call the class:
-
-```python
-chat = capsid.Class.lookup("chat", "Chat")()
-print(chat.answer.remote("What is a microVM?"))
-```
-
-Or from the shell:
+A sandbox runs `load` once, before its first call.
+`answer` returns the whole answer, and `tell` yields each piece as the model writes it.
 
 ```sh
-capsid function call chat-chat --method answer '"What is a microVM?"'
+python3.13 chat.py
 ```
 
-With no calls for 5 minutes, which is what `idle` says, the sandbox goes and gives back its GPU.
-The next call then waits for a new one.
-To always have one ready:
+The first run installs the packages into an image, which can take several minutes.
+Later runs use that image.
+
+While the call waits, the program prints the reason, such as a GPU that isn't free.
+
+## Deploy it
+
+`app.run()` removes the class when the program ends.
+To keep it, replace the last block with this and run the file again:
+
+```python
+if __name__ == "__main__":
+    app.deploy()
+```
+
+Any Python program can now call it:
+
+```python
+import capsid
+
+chat = capsid.Class.lookup("chat", "Chat")()
+print(chat.answer.remote("What is a virtual machine?"))
+```
+
+So can the shell:
+
+```sh
+capsid function call chat-chat --method answer '"What is a virtual machine?"'
+```
+
+After 5 minutes without a call, as `idle` says, Capsid removes the sandbox and frees its GPU.
+The next call waits for a new one.
+
+To keep one sandbox ready at all times:
 
 ```sh
 capsid function scale chat-chat --warm 1
 ```
 
-This holds until the next deploy, so also add `warm=1` to the class.
+That lasts until the next deploy, so also add `warm=1` to `@app.cls`.
 
-## Start faster
+## Call it over HTTP
 
-Loading the model takes most of a cold start.
-With `snapshot=True` on the class, a worker keeps a copy of the first sandbox after `load`, and starts the next ones from it:
+If your daemon has no edge yet, start one on the host.
+`capsid install` [replaces the daemon's flags](/docs/guides/change-the-daemons-flags), so repeat the ones you use:
+
+```sh
+sudo capsid install --edge 127.0.0.1:8000
+```
+
+Create a route to the class, and a key for it:
+
+```sh
+capsid route put ask --function chat-chat
+capsid key create ask-client --route ask
+export KEY=csk_…
+```
+
+`key create` prints the key in `secret`.
+
+The name of the method is the path of the address:
+
+```sh
+curl http://ask.localhost:8000/answer \
+  -H "Authorization: Bearer $KEY" \
+  -d '{"question": "What is a virtual machine?"}'
+```
+
+To get the answer while the model writes it, call `tell` and accept events:
+
+```sh
+curl -N http://ask.localhost:8000/tell \
+  -H "Authorization: Bearer $KEY" -H "Accept: text/event-stream" \
+  -d '{"question": "What is a virtual machine?"}'
+```
+
+If you already have a server that speaks OpenAI's API, such as vLLM, run it as a [service](/docs/guides/deploy-a-web-service#give-it-a-name-and-keys) with a route to its port.
+[`examples/chat`](https://github.com/tinrab/capsid/tree/main/examples/chat) does this with llama.cpp and [scales to zero](/docs/guides/scale-a-service#stop-it-when-nobody-uses-it).
+
+## Put a script in front
+
+The route sends the model's answers as they are.
+To check a question, change it, or keep the answers, put a [script](/docs/guides/run-javascript-handlers) in front.
+[`examples/scripts/assistant`](https://github.com/tinrab/capsid/tree/main/examples/scripts/assistant) calls `tell`, sends each piece as a server-sent event, and keeps the whole answer in a [bucket](/docs/concepts/buckets).
+
+It binds the function `chat-chat` and the bucket `answers`, which must exist before you deploy it:
+
+```sh
+git clone --depth 1 https://github.com/tinrab/capsid capsid-source
+capsid bucket create answers
+capsid script deploy capsid-source/examples/scripts/assistant
+capsid script fetch assistant / -X POST -d '{"question": "What is a virtual machine?"}'
+```
+
+```txt
+event: start
+data: {"id":"0c9d…"}
+
+event: text
+data: "A virtual "
+
+…
+```
+
+Use the `id` of the first event to read the answer again:
+
+```sh
+capsid script fetch assistant /0c9d…
+```
+
+If you press Ctrl-C while the model writes, Capsid cancels the script's stream and the call behind it, so the model stops too.
+
+## Shorten the start
+
+Most of a cold start is spent loading the model.
+With `snapshot=True`, a worker saves the first sandbox after `load`, with what's on the GPU, and starts the next ones from that copy:
 
 ```python
 @app.cls(gpu="any", snapshot=True, ...)
@@ -127,73 +201,16 @@ class Chat:
         ...
 ```
 
-The copy also has what `load` put on the GPU.
-Do things that a copy can't share in a second function with `after_snapshot=True`, such as opening a connection to a database.
+Connections don't survive in a copy, so open them in a function with `after_snapshot=True`.
 
-Give the sandbox enough `memory_mib` for what's on the GPU, because it's moved there before it's saved.
-This needs an NVIDIA driver of version 570 or later.
-If it doesn't work, `capsid logs function/chat-chat` says so, and the function starts as before.
-
-## Let others call it over HTTP
-
-Programs without the SDK can call the class through a [route](/docs/concepts/routes).
-The daemon needs an edge, such as with `--edge 127.0.0.1:8000`.
-
-```sh
-capsid route put chat --function chat-chat
-capsid key create website
-```
-
-The name of the method goes at the end of the address:
-
-```sh
-curl http://chat.localhost:8000/answer \
-  -H "Authorization: Bearer csk_…" \
-  -d '{"question": "What is a microVM?"}'
-```
-
-To read the answer while it's written, call `tell` and ask for events:
-
-```sh
-curl -N http://chat.localhost:8000/tell \
-  -H "Authorization: Bearer csk_…" -H "Accept: text/event-stream" \
-  -d '{"question": "What is a microVM?"}'
-```
-
-If you already have a server that speaks OpenAI's API, such as vLLM, run it as a [service](/docs/guides/deploy-a-web-service#give-it-a-name-keys-and-tls) and make a route to its port.
-[`examples/chat`](https://github.com/tinrab/capsid/tree/main/examples/chat) does this with llama.cpp, and has a GPU only while someone asks.
-
-## Put a script in front
-
-A route to the class sends its answers as they are.
-To check who asks, change the question, or keep the answers, put a [script](/docs/guides/run-javascript-handlers) in front.
-[`examples/scripts/assistant`](https://github.com/tinrab/capsid/tree/main/examples/scripts/assistant) calls `tell`, sends each piece of the answer as a server-sent event, and keeps the whole answer in a [bucket](/docs/concepts/buckets):
-
-```sh
-capsid bucket create answers
-capsid script deploy examples/scripts/assistant
-capsid script fetch assistant / -X POST -d '{"question": "What is a microVM?"}'
-```
-
-```text
-event: start
-data: {"id":"0c9d…"}
-
-event: text
-data: "A microVM "
-
-…
-```
-
-The `id` in the first event is the address of the answer afterwards:
-
-```sh
-capsid script fetch assistant /0c9d…
-```
-
-If you press Ctrl-C while the model writes, the script's stream is cancelled, which cancels the call, so the model stops too.
+Capsid moves the GPU's memory into the sandbox before it saves the copy, so `memory_mib` has to be large enough for both.
+The NVIDIA driver has to support this.
+If it doesn't work, `capsid logs function/chat-chat` says so, and sandboxes start without a copy.
 
 ## Offer several sizes
+
+A parameter lets callers choose the model.
+Here the dataset `smollm-all` has a folder for each size:
 
 ```python
 @app.cls(gpu="any", datasets={"/models": "smollm-all"})
@@ -202,29 +219,50 @@ class Chat:
 
     @capsid.enter
     def load(self):
-        self.model = load("/models/" + self.size)
+        from transformers import pipeline
+
+        self.pipe = pipeline("text-generation", model=f"/models/{self.size}", device="cuda")
 ```
 
 `Chat(size="360m")` gets sandboxes of its own.
-At most 8 sizes have sandboxes at the same time, unless you set `max_parameter_sets`.
+Up to 8 sizes can have sandboxes at the same time, or as many as `max_parameter_sets` says.
 
-## If loading fails
+## Find out why loading fails
 
 ```sh
 capsid function inspect chat-chat
 ```
 
 `blocked` has the end of the traceback.
-After 5 failures in a row, the calls that wait fail with it.
+After 5 failed starts in a row, the waiting calls fail with it.
 
-To look around yourself, open a shell in a sandbox that has the same image, files, and GPU:
+To look around, open a shell in a sandbox with the same image, files, and GPU:
 
 ```sh
 capsid function shell chat-chat
 ```
 
-A command after `--` runs instead of the shell, also from a script:
+A command after `--` runs instead of the shell:
 
 ```sh
 capsid function shell chat-chat -- python3 -c 'import torch; print(torch.cuda.is_available())'
 ```
+
+## Clean up
+
+```sh
+capsid script rm assistant
+capsid bucket rm answers --yes
+capsid key rm ask-client
+capsid route rm ask
+capsid function rm chat-chat
+```
+
+The dataset `smollm` stays for other sandboxes.
+`capsid dataset rm smollm --yes` removes it.
+
+## Next
+
+- [Python functions](/docs/reference/python-functions#classes) lists the options of classes.
+- [Use GPUs](/docs/guides/use-gpus) explains kinds, drivers, and limits.
+- [Run JavaScript handlers](/docs/guides/run-javascript-handlers) introduces scripts.

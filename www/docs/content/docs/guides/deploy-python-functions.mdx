@@ -1,20 +1,36 @@
 ---
 title: Deploy Python functions
-description: Deploy Python functions to a Capsid cluster, call them from any program, send work that outlives your script, and change the code while calls run.
+description: Deploy a Python function, call it from the shell and other programs, collect results later, and change its code while calls run.
 ---
 
-In this guide, you put a Python function on the cluster and call it from other programs.
-Each call runs in its own microVM.
+In this guide, you deploy a Python function to your daemon or cluster and call it from the shell and from other programs.
+Each call runs in a VM of its own, unless you let calls share one.
+
+## Before you start
+
+- Python 3.12 or later with `venv`, and `git`.
+- The `capsid` command, and a daemon that it can reach.
+  On the daemon's host, that means running it as root.
+  On another machine, you need a [context](/docs/guides/use-capsid-from-another-machine).
+
+A function runs in the `slim` Python image from Docker Hub with your Python's version, such as `python:3.13-slim`.
+Capsid pulls that image for the first call.
 
 ## Install the SDK
 
+The SDK isn't on PyPI, so install it from the repository, in a virtual environment:
+
 ```sh
+python3 -m venv venv
+. venv/bin/activate
 pip install "git+https://github.com/tinrab/capsid#subdirectory=sdk/python"
 ```
 
-It uses the `capsid` command, which has to be installed and able to reach your daemon.
+Debian and Ubuntu refuse `pip install` outside a virtual environment.
 
-## Deploy
+The SDK runs the `capsid` command to reach the daemon, so your programs need the same access as the command.
+
+## Deploy a function
 
 ```python title="texts.py"
 import capsid
@@ -38,16 +54,18 @@ capsid function ls
 ```
 
 ```txt
-NAME                REVISION  STATE   QUEUED  RUNNING  SANDBOXES  NOTE
-texts-count-words   1         active  0       0        0          -
+NAME               REVISION  STATE   QUEUED  RUNNING  SANDBOXES  NOTE
+texts-count-words  1         active  0       0        0          -
 ```
 
-The name is made of the app's and the function's.
-No sandbox runs, because nobody has called it yet.
+The name in the list comes from the names of the app and the function.
+No sandbox runs until somebody calls it.
+
+An attempt at a call may take 60 seconds, and a call that fails runs again up to twice.
 
 ## Call it
 
-From the shell, with arguments in JSON:
+From the shell, pass arguments as JSON:
 
 ```sh
 capsid function call texts-count-words '"one two three"'
@@ -57,7 +75,7 @@ capsid function call texts-count-words '"one two three"'
 3
 ```
 
-From another Python program, which doesn't need your file:
+A Python program needs only the names, and not the file with the code:
 
 ```python title="caller.py"
 import capsid
@@ -69,39 +87,40 @@ for count in count_words.map(["a", "b c", "d e f"]):
     print(count)
 ```
 
-`map` takes any number of inputs, and sends them as the function has room.
-Up to 20 run at the same time here, which is what `max_sandboxes` says.
-The results come in the order of the inputs, or as they finish with `order=False`.
+`map` takes any number of inputs and runs up to 20 calls at once, as `max_sandboxes` says.
+It returns the results in the order of the inputs, or as calls finish with `order=False`.
 
-If a call fails for good, its exception is raised in your program.
-In a `map`, that also cancels the calls that are left.
-With `return_exceptions=True`, you get the exception in the place of the result instead, and the others go on.
+If a call still fails after its retries, your program gets its exception.
+In a `map`, that also cancels the remaining calls.
+With `return_exceptions=True`, you get the exception in place of the result, and the other calls continue.
 
-## Start work and come back later
+## Start work and collect it later
+
+`spawn` starts a call and returns without waiting:
 
 ```python
 call = count_words.spawn("a very long text")
 print(call.id)
 ```
 
-Your program can end now.
-Later, in another one:
+The call continues when your program ends.
+Another program can get the result by the call's ID:
 
 ```python
 print(capsid.Call("CALL_ID", function="texts-count-words").get())
 ```
 
-Or in the shell:
+So can the shell:
 
 ```sh
 capsid function result CALL_ID
 ```
 
-The shell can print strings, numbers, lists, and dictionaries.
-Any other Python object needs Python to read it.
+The shell prints strings, numbers, lists, and dictionaries.
+Any other Python object can be read only from Python.
 
-The result stays for a day.
-To keep it longer, up to a week, give the function `keep=7 * 24 * 3600`.
+Capsid keeps the result for a day.
+`@app.function(keep=7 * 24 * 3600)` keeps it for a week, which is the longest.
 
 ## See what a call printed
 
@@ -113,11 +132,11 @@ capsid function logs CALL_ID
 counting 16 characters
 ```
 
-Add `-f` to follow a call that's still going.
-`capsid logs -f function/texts-count-words` follows all calls.
+Add `-f` to follow a call that still runs, or follow all calls of the function:
 
-If a sandbox runs several calls at the same time, Capsid tells their lines apart by the call that printed them.
-Lines from your own threads or from other programs belong to no call, so you see them with each.
+```sh
+capsid logs -f function/texts-count-words
+```
 
 `capsid function inspect texts-count-words` lists the latest calls with their IDs.
 
@@ -129,13 +148,18 @@ Edit the file and run it again:
 python3 texts.py
 ```
 
-New calls get the new code.
-Calls that were already sent finish with the old one.
+New calls get the new code, and calls that you already sent finish with the old code.
 
-## Make it faster
+To go back to the revision before, with its code and options:
 
-A new sandbox has to boot and import your code.
-If the calls are short, that takes longer than the work.
+```sh
+capsid function rollback texts-count-words
+```
+
+## Shorten the start
+
+A new sandbox has to boot and import your code, which can take longer than a short call.
+These options avoid some of that:
 
 ```python
 @app.function(reuse=True, calls_per_sandbox=8, warm=2)
@@ -143,25 +167,28 @@ def count_words(text):
     ...
 ```
 
-- `reuse=True` lets a sandbox take one call after another. Calls can then see what earlier ones left in memory and on disk, so don't use it for code that you don't trust.
-- `calls_per_sandbox=8` runs 8 calls at once in each, in threads, or in one event loop if the function is `async`. It helps when they mostly wait for something.
-- `warm=2` keeps 2 sandboxes waiting, so the first call doesn't wait for a boot.
-- `snapshot=True` starts sandboxes from a [copy](/docs/reference/function#snapshots) that has imported your code already.
+- `reuse=True` lets a sandbox take one call after another.
+- `calls_per_sandbox=8` also gives it 8 calls at the same time, in threads, or in one event loop if the function is `async`.
+  It helps when calls spend their time waiting for something.
+- `warm=2` keeps 2 sandboxes started, so that the first calls don't wait.
+- `snapshot=True` starts sandboxes from a [copy](/docs/reference/function#snapshots) that has already imported your code.
+
+<Callout type="warn">
+
+With `reuse`, a call can see what earlier calls left in memory and on disk.
+Don't use it for code that you don't trust.
+
+</Callout>
+
+When several calls share a sandbox, `capsid function logs` tells their lines apart.
+Lines from threads that your code started, or from other programs, belong to no call, so they show up in the logs of each.
 
 To load something once and use it for many calls, write a class, as in [Serve a model from Python](/docs/guides/serve-a-model).
-[`examples/batch`](https://github.com/tinrab/capsid/tree/main/examples/batch) sends a thousand texts through one, 64 at a time.
-
-## Go back to an earlier version
-
-```sh
-capsid function rollback texts-count-words
-```
-
-This deploys the revision before the current one again, with the code it had.
+[`examples/batch`](https://github.com/tinrab/capsid/tree/main/examples/batch) sends a thousand texts through a class, up to 64 at a time.
 
 ## Call one function from another
 
-Functions of the same app can call each other:
+Functions of one app can call each other:
 
 ```python
 @app.function()
@@ -172,30 +199,34 @@ def count_all(texts):
 To call a function of another app, name it in `calls`:
 
 ```python
-other = capsid.Function.lookup("texts", "count_words")
-app = capsid.App("reports", calls=[other])
+count_words = capsid.Function.lookup("texts", "count_words")
+app = capsid.App("essays", calls=[count_words])
 ```
 
-The sandbox gets no token.
-It can call these functions and no others.
+The sandbox can call these functions and no others, and it gets no token.
 
-## While you develop
+## Try a change without deploying it
 
-`app.run()` deploys the app only while the block runs, under names that don't clash with the deployed one:
+`app.run()` deploys the app under temporary names, only for as long as the block runs:
 
 ```python
 with app.run():
     print(count_words.remote("one two three"))
 ```
 
-If your program crashes, the functions are gone after 2 minutes.
+The deployed function isn't affected.
+If your program crashes, Capsid removes the temporary functions after 2 minutes.
 
-## Remove it
+## Clean up
 
 ```sh
 capsid function rm texts-count-words
 ```
 
-This also cancels the calls that haven't finished.
+This also cancels calls that haven't finished.
 
-To call a function at set times, see [Schedule cron jobs](/docs/guides/schedule-cron-jobs#from-python).
+## Next
+
+- [Schedule cron jobs](/docs/guides/schedule-cron-jobs#from-python) calls a function at set times.
+- [Run steps that survive restarts](/docs/guides/run-steps-that-survive-restarts) is for calls that wait for hours or days.
+- [Python functions](/docs/reference/python-functions) lists every option.

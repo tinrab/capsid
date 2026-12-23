@@ -1,9 +1,10 @@
 ---
 title: Schedule cron jobs
-description: Run an image on a cron schedule with Capsid, each time in a fresh microVM, with a time limit and retries.
+description: Run an image on a cron schedule with a time limit and retries, read what each run printed, and schedule a Python function.
 ---
 
-In this guide, you run a command every night at three.
+In this guide, you run a command every night at three, with a time limit and retries.
+Then you do the same with a Python function.
 
 ## Write the job
 
@@ -11,7 +12,7 @@ In this guide, you run a command every night at three.
 name = "nightly"
 kind = "job"
 image = "docker.io/library/alpine:3.22"
-argv = ["/bin/sh", "-c", "date; wget -qO- https://example.com | head -n 5"]
+argv = ["/bin/sh", "-c", "date; wget -O /dev/null https://example.com"]
 egress = "public"
 
 [resources]
@@ -27,13 +28,17 @@ max_attempts = 3
 backoff_ms = 5000
 ```
 
-Each run gets a fresh VM.
-It may take ten minutes, and if it fails, it's tried again up to two times, after at least five seconds.
+One attempt may take up to 10 minutes.
+If it fails, Capsid tries again, at most twice: after 5 seconds, and then after 10.
 
-If a run is still going when the next one is due, the next one is skipped.
-Set `concurrency` to `queue` to run it afterwards, or to `replace` to stop the old one.
+An attempt fails when the command exits with a status other than 0.
+A shell pipeline has the status of its last command, so `wget … | head` would succeed even if `wget` failed.
 
-For schedules with seconds, put one more field in front: `*/30 * * * * *` is every 30 seconds.
+`schedule` can have a field for seconds in front: `*/30 * * * * *` is every 30 seconds.
+Without `timezone`, the times are in UTC.
+
+If a run hasn't finished when the next one is due, Capsid skips the next one.
+Set `concurrency` in `[job]` to `queue` to start it afterwards, or to `replace` to stop the old run.
 
 ## Deploy it
 
@@ -41,8 +46,7 @@ For schedules with seconds, put one more field in front: `*/30 * * * * *` is eve
 capsid deploy nightly.toml
 ```
 
-This also runs the job once right away, so you see whether it works.
-Leave out `schedule`, and that's the only run.
+This also runs the job once immediately and waits for the result, so you see whether it works.
 
 ## See the runs
 
@@ -51,31 +55,51 @@ capsid workload runs nightly
 ```
 
 ```txt
-RUN                                   ATTEMPTS  STATE
-ff0750a8-0d08-4e07-a547-4de9f948baad  1         succeeded
+RUN        ATTEMPTS  STATE
+ff0750a8…  1         succeeded
 ```
 
-`capsid workload inspect nightly` shows the instance of the latest run.
-Pass its ID to `capsid logs` to read the output.
+All runs use one instance, whose ID you need to read their output:
 
-Run a failed job again with `capsid workload retry nightly`.
+```sh
+capsid workload inspect nightly --json | grep -o '"instance": *"[^"]*"' | sort -u
+capsid logs INSTANCE
+```
 
-To change the job, or to stop it, remove it:
+`capsid logs` prints the last attempt.
+For an earlier one, take its ID from `capsid attempts INSTANCE` and add `--attempt ATTEMPT`.
+
+Because the instance stays the same, files that one run writes are there in the next one.
+Don't remove the instance: without it, the job can't run until you remove and deploy it again.
+
+If a run failed after its last attempt, you can start another one before the next night:
+
+```sh
+capsid workload retry nightly
+```
+
+## Change the job
+
+You can't deploy a changed manifest over a job.
+Remove the job, and deploy the new file:
 
 ```sh
 capsid workload rm nightly
+capsid deploy nightly.toml
 ```
 
 ## From Python
 
-```python title="report.py"
+This part needs the [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk).
+
+```python title="site_report.py"
 import capsid
 
-app = capsid.App("reports")
+app = capsid.App("site-report")
 
 
-@app.function(schedule="0 3 * * *", timezone="Europe/Berlin", egress="public", timeout=600)
-def nightly():
+@app.function(schedule="0 3 * * *", timezone="Europe/Berlin", egress="public", timeout=600, retries=2)
+def check():
     import urllib.request
 
     with urllib.request.urlopen("https://example.com") as response:
@@ -86,12 +110,40 @@ if __name__ == "__main__":
     app.deploy()
 ```
 
-Run the file once to deploy it.
-From then on, Capsid calls the function every night, and your machine can be off.
+```sh
+python3 site_report.py
+```
+
+Capsid now calls the function every night, also when your machine is off.
+Deploying it doesn't call it, so call it once to test it:
 
 ```sh
-capsid function inspect reports-nightly
+capsid function call site-report-check
+```
+
+```txt
+null
+```
+
+The function returns nothing, which the shell shows as `null`.
+`inspect` lists the last calls with their IDs and shows when the next one is due, and `logs` prints what a call wrote:
+
+```sh
+capsid function inspect site-report-check
 capsid function logs CALL_ID
 ```
 
-The first command shows the latest calls and the next time, and the second what a call printed.
+A function starts each call in a new sandbox, so no files stay from one night to the next.
+
+## Clean up
+
+```sh
+capsid workload rm nightly
+capsid function rm site-report-check
+```
+
+## Next
+
+- [Jobs](/docs/concepts/jobs) explains retries and what happens when a worker is lost.
+- [Jobs in the manifest](/docs/reference/manifest#jobs) lists every setting with its limits.
+- [Run a batch of jobs](/docs/guides/run-a-batch-of-jobs) runs many jobs, a few at a time.
