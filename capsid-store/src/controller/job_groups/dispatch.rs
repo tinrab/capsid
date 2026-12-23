@@ -25,8 +25,8 @@ const UPDATE_RELEASED_SLOT: &str =
     "UPDATE job_group_members SET slot_run = NULL, slot_order = NULL WHERE workload = ?1";
 
 const UPDATE_OCCUPIED_SLOT: &str = "
-    UPDATE job_group_members SET slot_run = ?1, slot_order = ?2
-    WHERE workload = ?3 AND slot_run IS NULL";
+    UPDATE job_group_members SET slot_run = ?2, slot_order = ?3
+    WHERE workload = ?1 AND slot_run IS NULL";
 
 pub struct Observation {
     pub member: Membership,
@@ -179,7 +179,7 @@ fn dispatch(
         records::update(
             connection,
             UPDATE_OCCUPIED_SLOT,
-            params![run, last, member.workload],
+            params![member.workload, run, last],
             Resource::Workload,
             member.workload,
         )?;

@@ -33,10 +33,10 @@ pub use self::dispatch::Observation;
 const COUNT_JOB_RUNS_BY_WORKLOAD: &str = "SELECT COUNT(*) FROM job_runs WHERE workload = ?1";
 
 const UPDATE_JOB_GROUP_MEMBER_SLOT_RUN: &str =
-    "UPDATE job_group_members SET slot_run = ?1 WHERE workload = ?2";
+    "UPDATE job_group_members SET slot_run = ?2 WHERE workload = ?1";
 
 const UPDATE_JOB_GROUP_MEMBER_QUEUE_ORDER: &str =
-    "UPDATE job_group_members SET queue_order = ?1 WHERE workload = ?2";
+    "UPDATE job_group_members SET queue_order = ?2 WHERE workload = ?1";
 
 const LAST_QUEUE_ORDER: &str = "SELECT COALESCE(MAX(queue_order), 0) FROM job_group_members";
 
@@ -170,7 +170,7 @@ const LIST_WORKLOADS_TO_DISPATCH: &str = "
 const INSERT_JOB_GROUP: &str =
     "INSERT INTO job_groups (id, project, name, record) VALUES (?1, ?2, ?3, ?4)";
 
-const UPDATE_JOB_GROUP: &str = "UPDATE job_groups SET name = ?1, record = ?2 WHERE id = ?3";
+const UPDATE_JOB_GROUP: &str = "UPDATE job_groups SET name = ?2, record = ?3 WHERE id = ?1";
 
 const INSERT_JOB_GROUP_MEMBER: &str = "
     INSERT INTO job_group_members
@@ -262,9 +262,9 @@ fn update(connection: &Connection, group: &Group, now: UnixMillis) -> Result<()>
         connection,
         UPDATE_JOB_GROUP,
         params![
+            group.id,
             (group.state != State::Removed).then_some(&group.spec.name),
-            records::encode(group)?,
-            group.id
+            records::encode(group)?
         ],
         Resource::JobGroup,
         group.id,
@@ -370,7 +370,7 @@ pub(crate) fn retry_member(
     records::update(
         connection,
         UPDATE_JOB_GROUP_MEMBER_SLOT_RUN,
-        params![run, workload],
+        params![workload, run],
         Resource::Workload,
         workload,
     )
@@ -382,7 +382,7 @@ fn requeue(connection: &Connection, workload: WorkloadId) -> Result<u64> {
     records::update(
         connection,
         UPDATE_JOB_GROUP_MEMBER_QUEUE_ORDER,
-        params![order, workload],
+        params![workload, order],
         Resource::Workload,
         workload,
     )?;

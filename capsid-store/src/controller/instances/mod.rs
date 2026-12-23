@@ -81,7 +81,7 @@ const INSERT_OPERATION: &str = "
     INSERT INTO operations (id, request, instance, state, record)
     VALUES (?1, ?2, ?3, json_extract(?4, '$.state.kind'), ?4)";
 
-const UPDATE_RUN_INTENT: &str = "UPDATE run_intents SET name = ?1, record = ?2 WHERE request = ?3";
+const UPDATE_RUN_INTENT: &str = "UPDATE run_intents SET name = ?2, record = ?3 WHERE request = ?1";
 
 const UPDATE_OPERATION: &str =
     "UPDATE operations SET state = json_extract(?2, '$.state.kind'), record = ?2 WHERE id = ?1";
@@ -427,7 +427,7 @@ pub(crate) fn update_intent(
     records::update(
         connection,
         UPDATE_RUN_INTENT,
-        params![name, records::encode(intent)?, intent.request_id],
+        params![intent.request_id, name, records::encode(intent)?],
         Resource::Run,
         intent.request_id,
     )?;
