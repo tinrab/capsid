@@ -17,15 +17,15 @@ curl -s 'http://127.0.0.1:7377/v1/buckets/reports/objects?key=2026/report.txt'
 
 A key is the query parameter `key`, because it can contain `/`, `?`, and `..`.
 
-| Route                                   | Input                                                               | Returns                                                                           |
-| --------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `GET /v1/buckets`                       |                                                                     | The sandbox's buckets                                                             |
-| `PUT /v1/buckets/NAME/objects?key=K`    | The object's bytes, and the [headers](#headers) below               | The [object](#objects), once two of the three workers that keep it have its bytes |
-| `GET /v1/buckets/NAME/objects?key=K`    | Optionally the headers `range`, `if-match`, and `if-none-match`     | The object's bytes, with the headers of the object                                |
-| `GET /v1/buckets/NAME/head?key=K`       |                                                                     | The object, without its bytes                                                     |
-| `DELETE /v1/buckets/NAME/objects?key=K` | Optionally the header `if-match`, or `if_match` in the query        | The object it deleted. If there is none, a 404 whose body has the `key`           |
-| `POST /v1/buckets/NAME/copy`            | `copy`, optionally `request_id`                                     | The new object in the bucket `NAME`                                               |
-| `GET /v1/buckets/NAME/list`             | Optionally `prefix`, `delimiter`, `after`, and `limit`, up to 1,000 | `objects`, `prefixes`, and `next`, which you pass as `after` for more             |
+| Route                                   | Input                                                               | Returns                                                                      |
+| --------------------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `GET /v1/buckets`                       |                                                                     | The sandbox's buckets                                                        |
+| `PUT /v1/buckets/NAME/objects?key=K`    | The object's bytes, and the [headers](#headers) below               | The [object](#objects), once most of the workers that keep it have its bytes |
+| `GET /v1/buckets/NAME/objects?key=K`    | Optionally the headers `range`, `if-match`, and `if-none-match`     | The object's bytes, with the headers of the object                           |
+| `GET /v1/buckets/NAME/head?key=K`       |                                                                     | The object, without its bytes                                                |
+| `DELETE /v1/buckets/NAME/objects?key=K` | Optionally the header `if-match`, or `if_match` in the query        | The object it deleted. If there is none, a 404 whose body has the `key`      |
+| `POST /v1/buckets/NAME/copy`            | `copy`, optionally `request_id`                                     | The new object in the bucket `NAME`                                          |
+| `GET /v1/buckets/NAME/list`             | Optionally `prefix`, `delimiter`, `after`, and `limit`, up to 1,000 | `objects`, `prefixes`, and `next`, which you pass as `after` for more        |
 
 A bucket that the sandbox doesn't bind gets 403, and so does a write through a `read` binding.
 

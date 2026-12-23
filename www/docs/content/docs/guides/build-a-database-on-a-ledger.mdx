@@ -221,7 +221,7 @@ replica = capsid.Replica(capsid.Ledger("sql", client=ledgers.client("a")), state
 
 ## Limits of the examples
 
-- A transaction in `sql` can change at most 1 MiB of pages after compression, because they have to fit in one append.
+- A transaction in `sql` can change at most 1,020 KiB of pages after compression, because they have to fit in one entry.
 - A write that gets a 504 may be in the ledger.
   A client should read before it writes again.
 - The holder stores a snapshot every 1,000 entries, and trims the ledger to the oldest one it keeps.

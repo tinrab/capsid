@@ -117,6 +117,7 @@ capsid dev run -- jq .name package.json
 ```
 
 `capsid dev lock` runs Nix in a sandbox to find the packages, which takes a few minutes the first time.
+This sandbox is always a Firecracker VM, so it needs a host with KVM.
 You don't need Nix on your machine or on the host.
 
 ## Install dependencies once

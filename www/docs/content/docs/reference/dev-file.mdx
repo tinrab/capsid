@@ -26,7 +26,7 @@ exclude = ["dist/"]
 
 [services.db]
 image = "docker.io/library/postgres:17"
-environment = { POSTGRES_PASSWORD = "dev" }
+environment = { POSTGRES_PASSWORD = "dev", POSTGRES_INITDB_ARGS = "--auth-host=scram-sha-256" }
 exposed_ports = [5432]
 
 [dev]

@@ -105,7 +105,8 @@ capsid certificate inspect www.example.com
 ```
 
 For a certificate that is `failed`, both show the CA's error, such as a name whose DNS points elsewhere, and when the leader tries again.
-It waits a minute after the first failure, and twice as long after each further one, up to a day.
+The waits grow [from a minute to a day](/docs/reference/edge#orders-and-renewals).
+If the leader orders nothing at all, `capsid certificate acme inspect` shows [why](/docs/reference/edge#certificates) after `idle`.
 
 Capsid orders nothing for names under `localhost`, for IP addresses, and for names that an edge's `--edge-certificates` directory covers.
 

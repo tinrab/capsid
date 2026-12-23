@@ -115,7 +115,7 @@ The controller accepts one claim, so a schedule fires once however many replicas
 ## Durable objects
 
 The replicas also run the objects of the project's script-backed [durable classes](/docs/reference/durable-class).
-The leader gives each shard of a class to one ready replica, which runs every object of the shard, one event at a time.
+The leader gives each shard of a class to one ready replica, which runs every object of the shard.
 
 At the end of a turn, the replica sends the turn's writes to its worker as one commit.
 It holds back the turn's responses and socket messages until a majority of the shard's copies have the commit.
@@ -157,10 +157,7 @@ Through `/v1/scripts`, `/v1/script-versions`, and `/v1/script-meters`, the host 
 A host commits to and reads only the shards that it owns at their current generation.
 The worker answers 409 otherwise.
 
-A request to `/v1/durables` reaches the object with its path below the key, query, method, headers, and body, up to 32 MiB.
-The worker sends it to the host that owns the key's shard.
-While the shard has no owner or moves, the worker tries again for up to 10 seconds.
-If Capsid answers in place of the object, the response has an `x-capsid-durable-failure` header.
+Sandboxes use `/v1/durables` too, and [its reference](/docs/reference/guest-api-durables) has the limits and the errors.
 
 A host acts for one of its scripts by naming it in `x-capsid-script`.
 Requests for sandboxes, functions, buckets, ledgers, KMS keys, certificate authorities, and events then have the access that the script's active version binds.

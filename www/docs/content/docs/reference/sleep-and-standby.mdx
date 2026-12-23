@@ -125,7 +125,7 @@ The second worker needs the same CPU model, kernel, and Firecracker version.
 If the sandbox's [placement](/docs/reference/manifest#placement) spreads by a label, such as `zone`, Capsid prefers a worker with another value of it.
 
 - When the sandbox's worker has been unreachable for about 40 seconds, the next call wakes the sandbox at its standby. When the old worker returns, it deletes what it has.
-- If you [forget](/docs/guides/drain-or-replace-a-host#when-it-isnt-coming-back) the worker, the sandbox sleeps on at its standby, and gets a new one on a third worker.
+- If you [forget](/docs/guides/drain-or-replace-a-host#when-it-isnt-coming-back) the worker, the sandbox keeps sleeping at its standby, and gets a new one on a third worker.
 - The standby is removed as soon as the sandbox wakes, when its worker drains or is lost, and when another sandbox mounts one of the volumes.
 
 ## Saves of a running sandbox

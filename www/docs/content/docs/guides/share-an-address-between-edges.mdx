@@ -187,6 +187,8 @@ After the restart, `capsid cluster resume NODE` gives the edge its address back.
 | `the edge takes no connections at the address`             | The daemon hangs, or a firewall on the host drops connections from the host to itself                                                                                        |
 | `the keyring is sealed, so the edge has no password …`     | Open the [keyring](/docs/concepts/secrets-and-identity#the-keyring)                                                                                                          |
 | `… has the same address and selects this edge too`         | Two records name this edge for one address. Change the labels of one                                                                                                         |
+| `another record has other settings for the BGP peer …`     | Two records name one router. Give both the same BGP settings and password                                                                                                    |
+| `no network of this host has …`                            | Give an interface of the host an address in the shared address's network                                                                                                     |
 | `the host has no default gateway`                          | Add a default route, or name the router's address in `peers`                                                                                                                 |
 | `the host has no route to the BGP peer …`                  | Add a route, or set `multihop` for a router that is on none of the host's links                                                                                              |
 | `no BGP session is up`                                     | The router refuses the session or can't be reached: check both AS numbers, the password, and `multihop`. Some routers also refuse an edge for a minute after a session broke |
@@ -195,12 +197,7 @@ For an alert, `/v1/metrics` has [`capsid_edge_address_announced`](/docs/referenc
 
 ## Settings on the host
 
-Capsid doesn't change these, and you may have to:
-
-- With many connections, raise `net.netfilter.nf_conntrack_max`.
-  The kernel tracks each connection to a shared address, and drops new ones when its table is full.
-- If transfers hang for clients behind a tunnel or a VPN, set `net.ipv4.tcp_mtu_probing = 1`.
-  The message that a packet is too big can reach the wrong edge, because the router spreads it like any other packet.
+With many connections, or if transfers hang for clients behind a VPN, you may have to change [two settings](/docs/reference/edge-address#what-changes-on-the-host) that Capsid leaves to you.
 
 ## Clean up
 

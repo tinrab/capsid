@@ -111,9 +111,9 @@ The script host that owns a shard reads the index from its worker once for each 
 It keeps the earliest time of each object in memory.
 When an alarm is due, it opens the object and reads the alarm from the database, and does nothing if there isn't one any more.
 
-The turn that runs the alarm also clears it, in the same commit as its writes, unless the handler set a new one.
-If the turn fails, the script host tries again after 2, 4, 8, 16, 32, and 64 seconds, and then clears the alarm.
-If the object's storage doesn't open, it tries again every 2 seconds without counting.
+Once the handler and its `waitUntil` work are done, a commit of its own clears the alarm, unless the handler set a new one.
+So if the owner is lost between the handler's last commit and this one, the alarm runs again on the next owner.
+A handler that fails is [tried again](/docs/reference/durable-object#alarms) a few times.
 An alarm whose script host is lost runs on the next owner.
 
 For script classes, nothing on the leader watches alarms.
@@ -234,7 +234,7 @@ A worker then refuses a commit that would make an object bigger, before the comm
 ## What isn't protected
 
 - A side effect outside storage, such as a `fetch` to another service, can happen twice: once from the old owner, and again on the new one.
-- An alarm can run twice, if the old owner ran it but couldn't commit.
+- An alarm can run twice, if the old owner ran it but was lost before the commit that clears it.
 - An old owner that is cut off can answer reads from what it last held until its lease ends, up to 10 seconds.
 - A replica that is behind or new gets a whole object at a time, so an object of several hundred megabytes makes a claim longer.
 

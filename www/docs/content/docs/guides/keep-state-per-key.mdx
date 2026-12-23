@@ -176,7 +176,7 @@ backups = { schedule = "0 * * * *", keep = 24 }
 A backup is only as new as its schedule.
 For data that has to survive the loss of a worker, give a class `storage_mib` instead of a volume.
 Each key then gets a SQLite database that its sandbox uses through the [guest API](/docs/reference/guest-api-durables#storage-of-a-durable-sandbox).
-In a cluster, three workers have a copy, and a write is on two of them before the program gets its answer.
+In a cluster, up to three workers have a copy, and a write is on most of them before the program gets its answer.
 
 `notes.toml` in the repository is such a class.
 Its program keeps notes in a table, which it reads and writes with an HTTP request:
