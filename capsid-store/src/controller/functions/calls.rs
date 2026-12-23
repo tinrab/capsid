@@ -28,7 +28,7 @@ use crate::{
         metering::{Ledger, Owner},
         projects::{quota, terms_for},
     },
-    scope::{Scope, in_scope},
+    scope::{Scope, in_projects, in_scope},
 };
 
 // The runner ends a call at its timeout if it can, and takes only that call with
@@ -40,12 +40,15 @@ const RETRY: RetryPolicy = RetryPolicy {
     max_ms: 30_000,
 };
 
+// A call in scope: of a function there, or sent from there.
 const CALL_BY_ID: &str = concat!(
     "
     SELECT record FROM function_calls
     WHERE id = ?1
         AND (",
     in_scope!("?2"),
+    " OR ",
+    in_projects!("json_extract(record, '$.from')", "?2"),
     ")"
 );
 

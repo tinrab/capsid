@@ -570,7 +570,10 @@ impl Request for Authorize {
                             name: Some(target.clone()),
                         })?,
                         Param::Claim => store.resolve_claim(target)?,
-                        Param::Call => store.resolve_call(target)?,
+                        Param::Call => {
+                            require_call(store, &caller, check.action, target, now)?;
+                            return Ok(Authorized { caller, visible });
+                        }
                         Param::Callable => store.resolve_callable(target)?,
                         Param::Forkable => store.resolve_forkable(target)?,
                         Param::CustomObject => store.resolve_custom_object(target)?,
@@ -597,6 +600,27 @@ impl Request for Authorize {
         }
         Ok(Authorized { caller, visible })
     }
+}
+
+// A call needs the action on its function, or `function.act` from the caller
+// that sent it.
+fn require_call(
+    store: &ControllerStore,
+    caller: &Caller,
+    action: Action,
+    target: &str,
+    now: UnixMillis,
+) -> Result<()> {
+    let (resolved, call) = store.resolve_call(target)?;
+    let (object, project) = (&resolved.object, resolved.project);
+    let act = Action::new(ObjectKind::Function, Verb::Act);
+    if call.caller.as_ref() == Some(&caller.principal)
+        && caller.holds(store, act, object, project, now)?
+    {
+        return Ok(());
+    }
+
+    caller.require(store, action, object, project, now)
 }
 
 // The caller's project, when it is being purged and the check would write or

@@ -81,7 +81,7 @@ impl events::Evented for Function {
     }
 }
 
-fn find(connection: &Connection, id: FunctionId) -> Result<Function> {
+pub(crate) fn find(connection: &Connection, id: FunctionId) -> Result<Function> {
     named::find_id::<Function>(connection, &id)
 }
 

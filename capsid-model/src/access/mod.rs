@@ -376,7 +376,9 @@ impl Role {
         let operator = vec![
             ActionPattern::of(ObjectKind::Project),
             ActionPattern::of(ObjectKind::Token),
-            ActionPattern::of(ObjectKind::Oidc),
+            // A provider says who a person is, so whoever changes one of the
+            // cluster can sign in as a cluster admin.
+            ActionPattern::exact(ObjectKind::Oidc, Verb::Read),
             ActionPattern::of(ObjectKind::Session),
             ActionPattern::of(ObjectKind::Access),
             ActionPattern::exact(ObjectKind::Activity, Verb::Read),

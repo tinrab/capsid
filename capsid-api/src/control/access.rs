@@ -18,8 +18,8 @@ use crate::{
 const READ: Action = Action::new(ObjectKind::Access, Verb::Read);
 
 // Refuses unless the caller may grant `role` on the object: it needs
-// `access.write` there and every action of the role, or `access.write` on the
-// cluster.
+// `access.write` there and every action of the role. `access.write` on the
+// cluster is enough for a project and what is in it.
 pub(crate) fn granted(
     store: &ControllerStore,
     caller: &Caller,
@@ -223,6 +223,17 @@ impl Request for PutRole {
             actions: request.actions,
             built_in: false,
         };
+        let refused =
+            context
+                .store
+                .refused_role_change(self.caller.holder(), &role, context.wall)?;
+        if let Some(object) = refused {
+            return Err(Error::denied(format!(
+                "{} may not change {}, which is granted on {object}; changing it needs access.write there and every action the role grants",
+                self.caller.principal, role.name
+            )));
+        }
+
         Ok(context.store.put_role(owner, &role)?)
     }
 }

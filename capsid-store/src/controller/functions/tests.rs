@@ -4,7 +4,7 @@ use capsid_core::testing::Result;
 use capsid_model::{
     CallId, DesiredState, Instance, InstanceSpec, NamedCreation, NodeId, ObservedState,
     OperationKind, ProjectId, RequestId, RunSpec, TokenId, Valid,
-    access::Principal,
+    access::{Object, Principal},
     event::Kind,
     function::{
         Call, CallState, CallStateKind, Content, DEFAULT_KEEP_MS, DeployRequest, Format,
@@ -563,14 +563,22 @@ fn test_projects_below_call_what_a_project_shares_and_see_their_own_calls() -> R
     let call = one_call();
     store.set_scope(Scope::Project(shop));
     store.submit_calls("square", &call, now)?;
-    // It may be called, not read.
+    // It may be called, not read; the call is checked on the project it came
+    // from.
     assert!(store.inspect_function("square").is_err());
+    let id = call.calls[0].id;
+    let (resolved, sent) = store.resolve_call(&id.to_string())?;
+    assert_eq!(resolved.object, Object::project(shop));
+    assert_eq!((sent.id, sent.from), (id, shop));
     store.set_scope(Scope::Project(outside));
     assert!(store.submit_calls("square", &one_call(), now).is_err());
     assert!(store.submit_calls(function.id, &one_call(), now).is_err());
+    for project in [outside, other, customer] {
+        store.set_scope(Scope::Project(project));
+        assert!(store.resolve_call(&id.to_string()).is_err());
+    }
 
     store.set_scope(Scope::All);
-    let id = call.calls[0].id;
     let sent = store.find_call(id)?;
     assert_eq!((sent.project, sent.from), (provider, shop));
     let wanted = BTreeSet::from([id]);
