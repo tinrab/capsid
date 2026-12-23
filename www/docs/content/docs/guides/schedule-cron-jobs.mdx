@@ -133,7 +133,7 @@ capsid function inspect site-report-check
 capsid function logs CALL_ID
 ```
 
-A function starts each call in a new sandbox, so no files stay from one night to the next.
+A function starts each call in a new sandbox, unless it has `reuse=True`, so no files stay from one night to the next.
 
 ## Clean up
 

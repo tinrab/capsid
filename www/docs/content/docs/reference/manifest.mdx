@@ -53,6 +53,7 @@ A _DNS label_ has 1 to 63 lowercase letters, digits, or `-`, starts and ends wit
 - Once you declare a worker lost with `capsid cluster forget`, its replicas are replaced with `retain` too.
 - `ordering = "parallel"` needs `[volumes]`.
 - `seed` is for services, and can't be used with `[[mounts]]`.
+  The [seed's rules](/docs/guides/checkpoint-and-fork#seed-a-workload) say what the checkpoint and the service must have in common.
 - With `standby = "asleep"`, the copy is made [while the replica sleeps](/docs/guides/let-idle-sandboxes-sleep#survive-the-loss-of-its-host).
   With `always`, it's made [while the replica runs too](/docs/guides/survive-the-loss-of-a-host).
 - `standby_every_ms` needs `standby = "always"`.
@@ -572,6 +573,8 @@ A deploy that replaces replicas fails with `conflict` while an earlier update ru
 - Without a `source`, the service scales by connections, 8 for each replica.
 - `http` needs `exposed_ports`.
 - `cpu_percent` can't be used with a `queue` source.
+- A `queue` source needs a program that [reports the queue's length](/docs/guides/scale-workers-on-a-queue#write-the-program-that-reports).
+  It registers with `capsid workload autoscale queue control`, and again after a deploy with another `[autoscale]` table.
 - A service that scales by connections and has no published or provided port needs `cpu_percent`, and `min_replicas` of at least 1.
 
 With `min_replicas = 0`, the next connection, request, or report starts a replica.
@@ -590,6 +593,7 @@ It doesn't change while canaries wait for `capsid workload promote`, or after an
 
 `capsid scale` and `capsid workload rollback` pause autoscaling.
 A deploy with the same `[autoscale]` table keeps the pause and the current number of replicas.
+A deploy with another table, or without one, sets the number back to the file's `replicas`.
 
 `capsid workload inspect` shows the load, the number it asks for, and what blocks a change.
 
@@ -612,6 +616,10 @@ A deploy with the same `[autoscale]` table keeps the pause and the current numbe
 - `max_attempts` above 1 needs `retry = "on_failure"`.
 - `timezone` and `concurrency` need `schedule`.
 - A cron expression can have a field for seconds before the other five.
+- Deploying a job with a `schedule` also runs it once immediately.
+- Retries and scheduled runs start the same instance again, with the files it has.
+- If the job's worker is lost, `on_failure` starts the next attempt on another worker with an empty disk, so the program can run twice at once.
+  Without attempts left, or with a volume or a workspace that the job writes, the run is `unknown` until the worker returns or you run `capsid workload retry --allow-unknown`.
 - An attempt that Capsid refused to start isn't retried if the category is `permission_denied`, `invalid_input`, `conflict`, `not_found`, or `quota_exceeded`.
 
 If the controller was stopped for several scheduled times, it starts one run for all of them.
@@ -678,5 +686,6 @@ The roles [granted to the workload](/docs/reference/roles#workloads) let it use 
 | `standby` set                      | `placement.node`                                                                                                                                                                                   |
 | `[autoscale]`                      | `[volumes]`, `[[mounts]]`, `read_write` workspaces, `sleep_after_ms`, `standby`                                                                                                                    |
 
+A system workload runs on at most 256 workers.
 If no worker matches a system workload, its state is `no-workers`, and it starts when one does.
 A worker that matches but is full gets its replica when it has room.

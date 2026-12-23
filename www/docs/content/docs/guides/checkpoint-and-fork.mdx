@@ -163,7 +163,7 @@ Every new replica of `pages-copies` continues from the checkpoint.
 - Its [`[volumes]`](/docs/reference/manifest) have to be the checkpoint's, at the same paths and sizes. Each replica gets copies of them, under its own names.
 - Only a replica's first start uses the seed. A restart, or a replica that already has its volumes, boots as usual, so a seed never rolls data back.
 - The memory still holds the variables of the source, such as its `CAPSID_REPLICA_ORDINAL`.
-- Once you remove the checkpoint, new replicas boot.
+- Once you remove the checkpoint, new replicas boot. While no worker that can restore it is online, they wait.
 
 ## Share with projects below
 
@@ -172,6 +172,7 @@ capsid checkpoint share warm --with subtree
 ```
 
 The projects below can then fork the checkpoint and name it as a seed, by its name.
+Someone there who can't see this project needs `checkpoint.write` in the project that they fork into, which `member` has.
 `--with none` stops new forks.
 
 ## Fork from Python

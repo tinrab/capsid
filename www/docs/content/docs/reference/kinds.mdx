@@ -127,6 +127,8 @@ Use it only if the reconciler is gone or broken, since nothing cleans up what it
 It needs `kind.write` on the kind in the project that declares it, so a tenant who can write objects can't use it.
 
 `capsid project rm --purge --yes` asks to remove every object of the project, waits for their finalizers, and then removes the project's kinds and its scripts.
+That works for kinds with a script.
+The reconciler of a kind with a `workload` is removed along with the project's other workloads, so it may never release its objects: remove those with `capsid object rm` first.
 
 ## Owners
 
