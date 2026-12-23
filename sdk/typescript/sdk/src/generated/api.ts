@@ -678,7 +678,7 @@ export type Entry = {
   kind: EntryKind;
   lossy?: boolean;
   mode: number;
-  modified_ms: number;
+  modified_at: number;
   name: string;
   size: number;
   target?: string | null;
@@ -2579,8 +2579,8 @@ export type Template = {
 };
 
 export type Times = {
-  accessed_ms: number;
-  modified_ms: number;
+  accessed_at: number;
+  modified_at: number;
 };
 
 export type Token = {

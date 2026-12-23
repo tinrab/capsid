@@ -142,8 +142,8 @@ impl Sftp {
 
         let times = match (attrs.atime, attrs.mtime) {
             (Some(accessed), Some(modified)) => Some(Times {
-                accessed_ms: i64::from(accessed) * SECOND_MS.cast_signed(),
-                modified_ms: i64::from(modified) * SECOND_MS.cast_signed(),
+                accessed_at: i64::from(accessed) * SECOND_MS.cast_signed(),
+                modified_at: i64::from(modified) * SECOND_MS.cast_signed(),
             }),
             _ => None,
         };
@@ -523,7 +523,7 @@ fn attributes(entry: &Entry) -> FileAttributes {
         Kind::Symlink => TYPE_SYMLINK,
         Kind::Other => 0,
     };
-    let modified = u32::try_from(entry.modified_ms.div_euclid(SECOND_MS.cast_signed())).ok();
+    let modified = u32::try_from(entry.modified_at.div_euclid(SECOND_MS.cast_signed())).ok();
     FileAttributes {
         size: Some(entry.size),
         uid: Some(entry.uid),

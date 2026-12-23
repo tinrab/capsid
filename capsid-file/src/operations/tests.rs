@@ -192,13 +192,13 @@ fn test_a_set_changes_mode_size_and_times_through_links_inside_the_root() -> tes
     );
 
     let times = Times {
-        accessed_ms: 1_000,
-        modified_ms: 1_700_000_000_500,
+        accessed_at: 1_000,
+        modified_at: 1_700_000_000_500,
     };
     set(&root, "/link", Some(0o640), Some(4), Some(times))?;
     let changed = lstat(&root, "/data")?;
     assert_eq!((changed.mode, changed.size), (0o640, 4));
-    assert_eq!(changed.modified_ms, 1_700_000_000_500);
+    assert_eq!(changed.modified_at, 1_700_000_000_500);
     set(&root, "/data", None, Some(8), None)?;
     assert_eq!(read(&root, "/data", 0, 64)?.bytes, b"0123\0\0\0\0");
     assert_eq!(

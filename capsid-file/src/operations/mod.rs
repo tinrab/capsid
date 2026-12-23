@@ -232,8 +232,8 @@ pub fn set(
 
     if let Some(times) = times {
         let timestamps = fs::Timestamps {
-            last_access: timespec(times.accessed_ms),
-            last_modification: timespec(times.modified_ms),
+            last_access: timespec(times.accessed_at),
+            last_modification: timespec(times.modified_at),
         };
         fs::futimens(&file, &timestamps).map_err(|error| failed(error, path))?;
     }
@@ -412,12 +412,12 @@ fn entry(name: &CStr, stat: &fs::Stat, target: Option<String>) -> Entry {
         mode: stat.st_mode & 0o7777,
         uid: stat.st_uid,
         gid: stat.st_gid,
-        modified_ms: modified_ms(stat),
+        modified_at: modified_at(stat),
         target,
     }
 }
 
-fn modified_ms(stat: &fs::Stat) -> i64 {
+fn modified_at(stat: &fs::Stat) -> i64 {
     stat.st_mtime
         .saturating_mul(SECOND_MS.cast_signed())
         .saturating_add(stat.st_mtime_nsec.cast_signed() / (SECOND_NANOS / SECOND_MS).cast_signed())

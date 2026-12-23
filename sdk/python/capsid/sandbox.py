@@ -64,7 +64,7 @@ class Files:
 
     def stat(self, path: str, follow: bool = False) -> dict[str, Any]:
         """The entry at `path`: `name`, `kind`, `size`, `mode`, `uid`, `gid`,
-        `modified_ms`, and a symlink's `target`. A symlink there is described
+        `modified_at`, and a symlink's `target`. A symlink there is described
         itself unless `follow`."""
         operation = {"op": "stat", "path": self.sandbox._path(path), "follow": follow}
         return self._call(operation)["entry"]

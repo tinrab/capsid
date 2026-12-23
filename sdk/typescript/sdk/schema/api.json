@@ -3227,7 +3227,7 @@
           "minimum": 0,
           "type": "integer"
         },
-        "modified_ms": {
+        "modified_at": {
           "format": "int64",
           "type": "integer"
         },
@@ -3258,7 +3258,7 @@
         "mode",
         "uid",
         "gid",
-        "modified_ms"
+        "modified_at"
       ],
       "type": "object"
     },
@@ -12624,18 +12624,18 @@
     "Times": {
       "additionalProperties": false,
       "properties": {
-        "accessed_ms": {
+        "accessed_at": {
           "format": "int64",
           "type": "integer"
         },
-        "modified_ms": {
+        "modified_at": {
           "format": "int64",
           "type": "integer"
         }
       },
       "required": [
-        "accessed_ms",
-        "modified_ms"
+        "accessed_at",
+        "modified_at"
       ],
       "type": "object"
     },

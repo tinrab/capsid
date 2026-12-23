@@ -510,7 +510,7 @@ export class FakeDaemon {
         mode: data === undefined ? 0o755 : 0o644,
         uid: 0,
         gid: 0,
-        modified_ms: Date.now(),
+        modified_at: Date.now(),
       };
     };
     switch (operation.op) {

@@ -180,9 +180,9 @@ impl Operation {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Times {
-    pub accessed_ms: i64,
+    pub accessed_at: i64,
 
-    pub modified_ms: i64,
+    pub modified_at: i64,
 }
 
 named_enum! {
@@ -218,7 +218,8 @@ pub struct Entry {
 
     pub gid: u32,
 
-    pub modified_ms: i64,
+    // Milliseconds since the epoch; negative before it, as no `UnixMillis` is.
+    pub modified_at: i64,
 
     // Where a symlink points.
     #[serde(default, skip_serializing_if = "Option::is_none")]

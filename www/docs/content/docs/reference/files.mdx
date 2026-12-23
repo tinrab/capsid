@@ -32,7 +32,7 @@ capsid fs ls box /work
 With `--json`, `stat` and `ls` print entries, `cat` prints `{"kind": "read", "data": BASE64, "end": true}`, `write` prints `{"path": PATH, "bytes": COUNT}`, and the others print `{"kind": "done"}`.
 Without it, `cat` writes the raw bytes.
 
-An entry has `name`, `kind` (`file`, `directory`, `symlink`, or `other`), `size`, `mode`, `uid`, `gid`, `modified_ms`, and `target` for a symlink.
+An entry has `name`, `kind` (`file`, `directory`, `symlink`, or `other`), `size`, `mode`, `uid`, `gid`, `modified_at`, and `target` for a symlink.
 A name that isn't UTF-8 is shown with its unreadable bytes replaced and `"lossy": true`; such an entry can't be named in another operation.
 
 ## Paths
@@ -82,7 +82,7 @@ Each command is one request to `POST /v1/instances/SANDBOX/fs`, which callers wh
 | `list`   | `path`, and `after`, the `next` of the page before                                         | `{"kind": "listed", "entries": [...], "next": TEXT}` |
 | `read`   | `path`, `offset`, `length`                                                                 | `{"kind": "read", "data": BASE64, "end": BOOL}`      |
 | `write`  | `path`, `offset`, `data` in base64, `create`, `truncate`, and `mode` for a file it creates | `{"kind": "done"}`                                   |
-| `set`    | `path`, and any of `mode`, `size`, and `times` as `{"accessed_ms": MS, "modified_ms": MS}` | `{"kind": "done"}`                                   |
+| `set`    | `path`, and any of `mode`, `size`, and `times` as `{"accessed_at": MS, "modified_at": MS}` | `{"kind": "done"}`                                   |
 | `mkdir`  | `path`, `parents`                                                                          | `{"kind": "done"}`                                   |
 | `remove` | `path`, `recursive`, `missing_ok`                                                          | `{"kind": "done"}`                                   |
 | `rename` | `from`, `to`                                                                               | `{"kind": "done"}`                                   |

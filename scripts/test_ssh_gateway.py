@@ -241,7 +241,7 @@ def main():
         assert ssh.copy("-p", kept, "box@127.0.0.1:/kept.txt").returncode == 0
         stat = session.json("fs", "stat", "box", "/kept.txt")
         assert stat["mode"] & 0o7777 == 0o640, stat
-        assert stat["modified_ms"] == 1_700_000_000_000, stat
+        assert stat["modified_at"] == 1_700_000_000_000, stat
         report.check(
             "scp copies files and trees both ways and keeps their modes and times"
         )

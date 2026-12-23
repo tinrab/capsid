@@ -34,7 +34,7 @@ fn test_entries_carry_their_type_and_failures_their_status() {
         mode: 0o755,
         uid: 0,
         gid: 0,
-        modified_ms: 1_700_000_000_999,
+        modified_at: 1_700_000_000_999,
         target: None,
     };
     let attrs = attributes(&entry);
