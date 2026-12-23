@@ -130,7 +130,7 @@ In `(start)/concepts`, 300 to 800 words.
 
 ### Guides: how do I get this result?
 
-In `guides`, up to 1,200 words.
+In `guides`, as long as the result needs.
 The title starts with a verb and names the result: "Run a database that survives restarts".
 
 1. The result, in one or two sentences.
