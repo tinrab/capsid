@@ -186,5 +186,6 @@ The login name is `SANDBOX` for a sandbox in the session's project, or `PROJECT/
 | `session.read`  | List everyone's sessions                             |
 | `session.write` | Revoke anyone's session                              |
 
-The [roles](/docs/reference/roles) `admin`, `operator`, and `cluster-admin` have them all.
+The [roles](/docs/reference/roles) `admin` and `cluster-admin` have them all.
+`operator` has all but `oidc.write`.
 A provider of the cluster needs them on the cluster.

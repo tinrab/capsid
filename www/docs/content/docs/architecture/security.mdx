@@ -54,12 +54,16 @@ Some reach further than their list of actions suggests:
 - **`operator`** can reach everything in every project.
   Its own actions don't include what's in the projects, but it may grant any role on a project, also to itself.
   A provider's backend needs that, to give customers roles that it doesn't hold.
-- **A role with `role.write`** can become any role in its project, because its holder can add actions to a role that they already have.
+- **A role with `oidc.write` on the cluster** can become a cluster administrator.
+  By changing the claim that names people or lists their groups at an [OIDC provider](/docs/reference/oidc), its holder can sign in under the name of someone who holds `cluster-admin`.
+  Of the built-in roles, only `cluster-admin` has this action on the cluster's providers, unless you grant `admin` on the cluster.
 
-An `operator` can't grant a role on the cluster that has more than its own actions.
-It can still become a cluster administrator in one way, because it manages the cluster's [OIDC providers](/docs/reference/oidc).
-By changing the claim that names people or lists their groups, it can sign in under the name of someone who holds `cluster-admin`.
-So give `operator` on the cluster only to people and programs that you would trust with all of it.
+An `operator` can't give itself the role `cluster-admin`.
+On the cluster, it can grant only roles whose actions it holds, and it can't change roles or the cluster's OIDC providers.
+But it writes the profiles, so it can allow a project the host runtime, where nothing separates a program from the host.
+Give `operator` on the cluster only to people and programs that you would trust with all of it.
+
+A role with `role.write` can't raise its own rights, because changing a granted role needs what granting it would need.
 Grants, tokens, and changes to providers are in the activity log.
 
 ## A hostile worker
