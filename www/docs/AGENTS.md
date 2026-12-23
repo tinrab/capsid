@@ -8,3 +8,7 @@ This site is built with [Fumadocs](https://fumadocs.dev) on TanStack Start. The 
 - Changing the theme and colors: https://fumadocs.dev/docs/ui/theme.md
 - Upgrading Fumadocs: https://fumadocs.dev/docs/tanstack-start/upgrade.md
 - Other tasks: https://fumadocs.dev/llms.txt lists every docs page.
+
+# Writing pages
+
+Follow [assets/DOCS_STYLE_GUIDE.md](../../assets/DOCS_STYLE_GUIDE.md), check every fact against the code, and run `python3 scripts/check_docs.py` from the repository's root.

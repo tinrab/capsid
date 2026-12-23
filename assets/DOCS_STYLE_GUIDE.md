@@ -329,6 +329,7 @@ If the leader dies, the other two elect a new one in three to four seconds.
     - that the command reference matches the CLI;
     - that the indexes list the pages of the sidebar;
     - descriptions, code fences, section names, and the phrases that this guide replaces.
+      A phrase that has to stay gets `{/* docs-allow: PHRASE -- REASON */}` on the line before it.
 - `just docs-cli` writes the command reference again after a change to a command or its help.
   Don't edit those pages by hand; change the help text.
 - To add a page, create the file, add it to the folder's `meta.json`, and add a line to the tab's index.

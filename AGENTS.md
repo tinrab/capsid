@@ -41,7 +41,7 @@ Run Python through `uv`; the justfile does this for every script.
 | The API's JSON Schema for the TypeScript SDK, and the constants both SDKs share with the model            | `cargo xtask api-schema` (`--check`), then `pnpm --filter @capsidjs/sdk generate` |
 
 - `just --list` describes every recipe; the acceptance suites live in `scripts/test_*.py`.
-- `just lint` runs `scripts/dev.py` first, which checks formatting, the local links in every Markdown file (`scripts/check_docs.py`), and Ruff, then `cargo xtask no-slop`, then `cargo xtask api-schema --check`; when `pnpm` is on the path, it checks that the TypeScript SDK's generated types match the schema and runs the workspace's lint, typecheck, and format check; Clippy comes last.
+- `just lint` runs `scripts/dev.py` first, which checks formatting, the local links in every Markdown file and the style of the documentation's pages (`scripts/check_docs.py`), and Ruff, then `cargo xtask no-slop`, then `cargo xtask api-schema --check`; when `pnpm` is on the path, it checks that the TypeScript SDK's generated types match the schema and runs the workspace's lint, typecheck, and format check; Clippy comes last.
 - Acceptance suites start real VMs: they need KVM and the fixtures that `just fixtures` builds in `fixtures/`, which is gitignored.
   A fixture rebuilds when its inputs change, such as the guest agent; `just test-all` runs it first.
   The suites that need root run in the test VM with `just vm run test-all /results/all --root`.
@@ -249,7 +249,6 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   Node and pnpm come from the host.
   `www/docs` is the documentation site, built with Fumadocs on TanStack Start; its pages are MDX files in `www/docs/content/docs`, and `pnpm lint` (Oxlint), `pnpm format` (Oxfmt), and `pnpm typecheck` check it.
   It has tabs for getting started and concepts, guides, reference, and architecture; `www/docs/README.md` says what belongs in each and how to write it.
-  When a change alters a command, a manifest field, a limit, or how a part works, update its pages in the same change.
   `pnpm deploy:production` deploys it with Alchemy to a Cloudflare Worker at `capsid.rabzelj.com`, as `www/docs/README.md` describes.
 - `xtask`: the `no-slop` checker, and `api-schema`, which writes the JSON Schema of the API types that `capsid-model` and `capsid-protocol` derive behind their `schema` feature, and the constants that both SDKs share with them; it is a workspace member but not a default member, so plain cargo commands skip it.
 - Dependency versions are declared only in the root `[workspace.dependencies]`, and members use `x.workspace = true`; lints also live at the root.
@@ -329,6 +328,8 @@ Keep these out of commits:
 ## Constraints
 
 - **Style guide:** [assets/RUST_STYLE_GUIDE.md](assets/RUST_STYLE_GUIDE.md) is the source of truth for Rust engineering and style; read the relevant section before changing a crate.
+- **Documentation:** [assets/DOCS_STYLE_GUIDE.md](assets/DOCS_STYLE_GUIDE.md) is the source of truth for the pages in `www/docs`; read it before writing one.
+  A change to a command, a field, a limit, or what a part does updates the page that owns the fact in the same change, and the guide says which page that is.
 - **No documentation comments:** don't write `///` or `//!` comments.
   The code changes too often for written API documentation to stay true, and names and types carry the contract.
   When you change an item that has a documentation comment, delete the comment instead of updating it.
