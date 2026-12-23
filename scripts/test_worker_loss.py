@@ -137,7 +137,7 @@ def main():
             definition(
                 "batch",
                 "job",
-                "/bin/busybox sleep 20; echo finished",
+                "/bin/busybox sleep 45; echo finished",
                 '[job]\nretry = "on_failure"\nmax_attempts = 3\nbackoff_ms = 100\n',
             ),
             "-d",
