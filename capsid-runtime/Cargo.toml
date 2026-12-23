@@ -16,8 +16,8 @@ include.workspace = true
 testing = ["capsid-model/testing"]
 
 [dependencies]
-capsid-core.workspace = true
 bollard.workspace = true
+capsid-core.workspace = true
 capsid-host.workspace = true
 capsid-image.workspace = true
 capsid-model.workspace = true

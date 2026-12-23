@@ -13,11 +13,10 @@ categories = ["rust-patterns"]
 include.workspace = true
 
 [dependencies]
-capsid-core.workspace = true
-capsid-acme.workspace = true
-capsid-oidc.workspace = true
 axum.workspace = true
+capsid-acme.workspace = true
 capsid-client.workspace = true
+capsid-core.workspace = true
 capsid-database.workspace = true
 capsid-egress.workspace = true
 capsid-file.workspace = true
@@ -26,6 +25,7 @@ capsid-identity = { workspace = true, features = ["sql"] }
 capsid-image.workspace = true
 capsid-model = { workspace = true, features = ["sql"] }
 capsid-nix.workspace = true
+capsid-oidc.workspace = true
 capsid-p2p.workspace = true
 capsid-protocol.workspace = true
 capsid-raft.workspace = true

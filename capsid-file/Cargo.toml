@@ -13,8 +13,8 @@ categories = ["filesystem"]
 include.workspace = true
 
 [dependencies]
-capsid-core.workspace = true
 base64.workspace = true
+capsid-core.workspace = true
 capsid-protocol.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 serde.workspace = true

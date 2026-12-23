@@ -17,8 +17,8 @@ schema = ["dep:schemars", "capsid-core/schema"]
 sql = ["capsid-core/sql"]
 
 [dependencies]
-capsid-core.workspace = true
 base64.workspace = true
+capsid-core.workspace = true
 capsid-oci-spec.workspace = true
 jiff.workspace = true
 percent-encoding.workspace = true

@@ -21,8 +21,8 @@ testing = [
 ]
 
 [dependencies]
-capsid-core = { workspace = true, features = ["sql"] }
 capsid-authority.workspace = true
+capsid-core = { workspace = true, features = ["sql"] }
 capsid-database.workspace = true
 capsid-egress.workspace = true
 capsid-host.workspace = true
