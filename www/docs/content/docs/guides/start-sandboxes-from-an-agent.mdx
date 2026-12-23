@@ -1,17 +1,24 @@
 ---
 title: Let an agent start its own sandboxes
-description: Give a program in a Capsid sandbox a budget to start other sandboxes, so an agent can try code without access to your cluster.
+description: Give a program in a sandbox a budget to start other sandboxes, so an agent can try code without access to your cluster.
 ---
 
-An agent that writes code needs somewhere to run it.
-Its own sandbox isn't a good place, since broken code could take the agent down with it.
+In this guide, you run an agent in a sandbox, and the agent starts a sandbox for each program it wants to try.
+Code that crashes or fills its disk then does so in a sandbox of its own, away from the agent.
+The agent needs no token, and can't use more than the budget you give it.
 
-You can let the agent start sandboxes itself.
-You don't have to give it a token, and it can't use more than you allow.
+## Before you start
+
+- A host with Capsid, and a root shell on it.
+- `git`, to get the Python package that the agent uses.
 
 ## Write the agent
 
-This stand-in for an agent has three versions of a program, and tries each in a sandbox of its own:
+This stand-in for an agent has three versions of a program, and tries each in a sandbox:
+
+```sh
+mkdir agent
+```
 
 ```python title="agent/agent.py"
 import capsid
@@ -36,27 +43,31 @@ for name, child in children.items():
     child.remove()
 ```
 
-`capsid.spawn` starts a sandbox, and the three run at the same time.
+`capsid.spawn` starts a sandbox and returns at once, so the three run at the same time.
 
-The script needs the `capsid` package.
-Copy it next to the script from a checkout of the repository, and upload both as a bundle:
+The script imports the `capsid` package, which needs nothing but Python's standard library.
+Copy it next to the script, and upload the directory as a **bundle**, which is code that sandboxes mount:
 
 ```sh
-cp -r capsid/sdk/python/capsid agent/
+git clone --depth 1 https://github.com/tinrab/capsid capsid-source
+cp -r capsid-source/sdk/python/capsid agent/
 capsid bundle import agent
 ```
 
-The command prints the bundle's ID: the SHA-256 of the directory written as a tar with fixed owners and times, so the same files give the same ID on any machine.
-You could also install the package in an image.
+The last command prints the bundle's ID, `sha256:` and 64 hexadecimal digits.
+The same files give the same ID on any machine.
 
 ## Give it a budget
+
+Write the agent's manifest.
+Replace `BUNDLE_ID` with the whole line that the import printed, `sha256:` included:
 
 ```toml title="agent.toml"
 name = "planner"
 kind = "job"
 image = "docker.io/library/python:3.13-slim"
 argv = ["python3", "/app/agent.py"]
-bundles = [{ bundle = "sha256:BUNDLE_ID", target = "/app" }]
+bundles = [{ bundle = "BUNDLE_ID", target = "/app" }]
 
 [children]
 max = 3
@@ -65,21 +76,25 @@ memory_mib = 768
 images = ["docker.io/library/python:3.13-slim"]
 ```
 
-`[children]` is what makes it work.
+`[children]` is the budget.
 This agent can have 3 sandboxes at a time, with 3 vCPUs and 768 MiB together, from this one image.
-Without the table, it can't start any.
+A job without this table can't start any.
 
-Capsid sets the budget aside when the agent starts, so there's always room for the children.
+Capsid reserves the budget when the agent starts, so its sandboxes don't have to wait for room.
+A sandbox counts until the agent removes it, even when its program has ended.
 
 ## Run it
 
 ```sh
-capsid pull docker.io/library/python:3.13-slim
 capsid deploy agent.toml
-capsid logs INSTANCE
 ```
 
-`INSTANCE` is the ID after `instance` in the output of `capsid deploy`.
+`capsid deploy` waits until the job has ended, for up to five minutes.
+In its output, find the line that starts with `instance`, and use the ID after it as `INSTANCE`:
+
+```sh
+capsid logs INSTANCE
+```
 
 ```txt
 loop {'kind': 'code', 'value': 0} 5050
@@ -90,84 +105,70 @@ broken {'kind': 'code', 'value': 1} File "<string>", line 1
 SyntaxError: '(' was never closed
 ```
 
-The broken one failed on its own, and the agent could read why.
+The third program failed, and the agent got its error to read.
 
-## What children can do
+## What the agent's sandboxes can do
 
-A child never gets more than its parent.
-It has no network access unless you ask for it, and can't have any that the agent doesn't have.
+A sandbox that the agent starts is its **child**, and never gets more than the agent has:
 
-Children end when the agent ends, so nothing is left behind.
+- It has no network access unless the agent asks for it, and then no more than the agent's own.
+- It can't publish ports, receive secrets, or mount volumes.
+- It's removed when the agent ends.
 
-A child can run as a service too, with `kind="service"`, and take commands through `child.exec([...])`.
-With a budget of its own, it can start children as well, up to 4 levels deep.
+A child can also be a service that stays up: pass `kind="service"`, and run commands in it with `child.exec([...])`.
+With `children={...}`, it gets a part of the agent's budget and can start children too.
+The [guest API](/docs/reference/guest-api#child-sandboxes) has all the rules.
 
-## Without Python
+## Use another language
 
-It's an HTTP API, so any language works:
+`capsid.spawn` sends an HTTP request that any program in the agent's sandbox can send:
 
 ```sh
 curl -s http://127.0.0.1:7377/v1/children \
   -H "x-capsid-request-id: $(cat /proc/sys/kernel/random/uuid)" \
   -H 'content-type: application/json' \
-  -d '{"name": "try-1", "kind": "job", "image": "docker.io/library/alpine:3.22", "argv": ["echo", "hello"]}'
+  -d '{"name": "try-1", "kind": "job", "image": "docker.io/library/python:3.13-slim", "argv": ["python3", "-V"]}'
 ```
 
-The [guest API](/docs/reference/guest-api#child-sandboxes) has the rest.
+A script in the project's script host can have a budget as well, in [`[sandboxes]`](/docs/reference/script-bindings#sandboxes) of its `script.toml`.
 
-## From a script
+## Drive a sandbox from outside
 
-A [script](/docs/reference/script-bindings#sandboxes) can start sandboxes too, without a sandbox of its own to ask from.
-Give it a budget in `script.toml`:
-
-```toml title="script.toml"
-name = "agent"
-
-[sandboxes]
-max = 8
-vcpus = 8
-memory_mib = 4096
-images = ["docker.io/library/alpine:3.22"]
-```
-
-```js title="index.js"
-export default {
-  async fetch(request, env) {
-    const name = `try-${crypto.randomUUID().slice(0, 8)}`;
-    await env.SANDBOXES.create(name, {
-      kind: 'job',
-      image: 'docker.io/library/alpine:3.22',
-      argv: ['echo', 'hello'],
-    });
-    await env.SANDBOXES.get(name, { waitMs: 30000 });
-    const { text } = await env.SANDBOXES.logs(name);
-    await env.SANDBOXES.remove(name);
-    return new Response(text);
-  },
-};
-```
-
-The sandboxes belong to the script, so every replica of the script host sees them, and they stay when one restarts.
-
-## From an agent outside Capsid
-
-A coding agent on your machine can drive `capsid` itself.
-Start one sandbox for it, and let it write files, run commands, and read the results:
+An agent that runs on the host or on your machine doesn't need a budget, because it can run `capsid` itself.
+Start one sandbox for it, in which it writes files and runs commands:
 
 ```sh
-capsid run -d --name box --entrypoint /bin/sh docker.io/library/python:3.13-slim -- -c 'exec sleep infinity'
-capsid fs mkdir -p box /work
-printf 'print(sum(range(101)))\n' | capsid fs write box /work/main.py
-capsid exec box -- python3 /work/main.py
-capsid fs cat box /work/main.py
+capsid run -d --name workbench docker.io/library/python:3.13-slim -- sleep infinity
+capsid fs mkdir -p workbench /work
+printf 'print(sum(range(101)))\n' | capsid fs write workbench /work/main.py
+capsid exec workbench -- python3 /work/main.py
+capsid fs cat workbench /work/main.py
 ```
 
-[`capsid fs`](/docs/reference/files) works on one file at a time in a running sandbox, so the agent doesn't copy a directory to change one line.
+`capsid exec` prints `5050`.
+[`capsid fs`](/docs/reference/files) works on one file at a time, so the agent doesn't have to copy a directory to change a line.
 
-Give the agent `--json`.
-A failure then ends with one line on stderr, such as `{"failure": "not_found", "reason": "..."}`, and `capsid` exits with the category's code, 3 for `not_found`.
-The agent can tell a missing file from a full disk or a stopped sandbox without reading the message; [Failures and exit codes](/docs/reference/failures) lists every category.
+With `--json`, a command that fails prints one line on stderr that a program can read:
 
-An agent that speaks MCP can use the same operations as tools instead; see [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp).
+```sh
+capsid --json fs cat workbench /work/plan.txt
+```
 
-For a larger example, where a model plans the work and others do it, see [`examples/ledgers`](https://github.com/tinrab/capsid/tree/main/examples/ledgers).
+The line has a `failure`, here `not_found`, and a `reason`.
+The exit code also says which failure it was; [Failures and exit codes](/docs/reference/failures) lists them.
+
+## Clean up
+
+```sh
+capsid workload rm planner
+capsid bundle rm BUNDLE_ID
+capsid stop workbench
+capsid rm workbench
+rm -r agent agent.toml capsid-source
+```
+
+## Next
+
+- [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp): the same operations as tools
+- [Run untrusted code in a sandbox](/docs/guides/run-untrusted-code): start sandboxes from a Python program outside Capsid
+- [`examples/ledgers`](https://github.com/tinrab/capsid/tree/main/examples/ledgers): a model that plans work and gives it to others
