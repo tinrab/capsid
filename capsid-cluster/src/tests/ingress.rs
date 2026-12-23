@@ -7,12 +7,12 @@ use capsid_identity::{ControlTransport, Identity, ScopedGrant, SigningRequest, p
 use capsid_model::{
     AttemptId, ClusterId, InstanceId, NodeId, RevisionId, WorkloadId,
     cluster::{Endpoint, Role},
-    publication::PublicationTarget,
     time::UnixMillis,
     versions,
 };
 use capsid_placement::node::Ingress;
 use capsid_proxy::ingress::*;
+use capsid_store::testing::publication_target;
 
 use crate::testing::initialize;
 
@@ -73,11 +73,7 @@ fn fixture() -> Result<(tempfile::TempDir, Configuration)> {
         ControlTransport::Tcp,
     )?;
     let workload = WorkloadId::new();
-    let target = PublicationTarget {
-        revision: RevisionId::new(),
-        instance: InstanceId::new(),
-        attempt: AttemptId::new(),
-    };
+    let target = publication_target();
     let ports = vec!["127.0.0.1:18080:8080".parse()?];
     prepare(
         &state,

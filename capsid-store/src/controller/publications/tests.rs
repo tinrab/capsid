@@ -1,24 +1,16 @@
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
-use capsid_model::{AttemptId, InstanceId, ProjectId, RevisionId};
+use capsid_model::{ProjectId, testing::publication_target};
 
 use crate::controller::publications::*;
-
-fn target() -> PublicationTarget {
-    PublicationTarget {
-        revision: RevisionId::new(),
-        instance: InstanceId::new(),
-        attempt: AttemptId::new(),
-    }
-}
 
 #[test]
 fn test_route_generations_advance_only_on_change_and_continue_after_reopening() -> Result {
     let root = tempfile::tempdir()?;
     let path = StateRoot::new(root.path()).controller_db();
     let workload = WorkloadId::new();
-    let selected = vec![target()];
+    let selected = vec![publication_target()];
     let changed = {
         let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
         let tx = store.connection.write()?;

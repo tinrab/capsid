@@ -160,7 +160,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::{AttemptId, InstanceId, RevisionId, workload::MAX_REPLICAS};
+    use crate::{testing::publication_target, workload::MAX_REPLICAS};
 
     #[test]
     fn test_a_report_of_the_most_workers_fits_an_api_request() -> Result {
@@ -177,11 +177,7 @@ mod tests {
             oldest_waiting_ms: Some(u64::MAX),
             workers: (0..MAX_REPLICAS)
                 .map(|_| Activity {
-                    target: PublicationTarget {
-                        revision: RevisionId::new(),
-                        instance: InstanceId::new(),
-                        attempt: AttemptId::new(),
-                    },
+                    target: publication_target(),
                     active: u32::MAX,
                 })
                 .collect(),

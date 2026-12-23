@@ -3,21 +3,14 @@ use std::{collections::BTreeMap, fs::OpenOptions};
 use capsid_core::{files, testing::Result};
 use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{
-    AttemptId, InstanceId, RevisionId, WorkloadId,
+    WorkloadId,
     publication::{PublicationTarget, Route, SAMPLE_MAX_AGE_MS},
+    testing::publication_target,
     time::UnixMillis,
     versions,
 };
 
 use crate::{PublisherState, Snapshot, connection_sample, load_route};
-
-fn target() -> PublicationTarget {
-    PublicationTarget {
-        revision: RevisionId::new(),
-        instance: InstanceId::new(),
-        attempt: AttemptId::new(),
-    }
-}
 
 fn desired_route(root: &StateRoot, id: WorkloadId, targets: Vec<PublicationTarget>) -> Result<()> {
     let old = load_route(&root.publisher(id).route()).ok();
@@ -39,7 +32,7 @@ fn test_a_sample_comes_from_a_publisher_that_serves_and_counted_lately() -> Resu
     let state = StateRoot::new(root.path());
     let id = WorkloadId::new();
     files::private_directory(&state.publisher(id))?;
-    desired_route(&state, id, vec![target()])?;
+    desired_route(&state, id, vec![publication_target()])?;
     let route = load_route(&state.publisher(id).route())?;
     let now = UnixMillis::from_ms(1_000);
     let snapshot = Snapshot {

@@ -2,19 +2,11 @@ use std::{collections::BTreeMap, fs::OpenOptions, io};
 
 use capsid_core::{files, testing::Result};
 use capsid_host::{ProcessOnBoot, StateRoot};
-use capsid_model::{AttemptId, RevisionId, publication::Route, versions};
+use capsid_model::{publication::Route, versions};
 use capsid_publication::{Snapshot, load_route};
-use capsid_store::testing;
+use capsid_store::testing::{self, publication_target};
 
 use super::*;
-
-fn target() -> PublicationTarget {
-    PublicationTarget {
-        revision: RevisionId::new(),
-        instance: InstanceId::new(),
-        attempt: AttemptId::new(),
-    }
-}
 
 fn desired_route(root: &StateRoot, id: WorkloadId, targets: Vec<PublicationTarget>) -> Result<()> {
     let state = PublisherState::new(root, id);
@@ -38,7 +30,7 @@ fn test_acknowledgement_requires_current_generation_complete_membership_and_no_e
     let store = testing::store()?;
     let id = WorkloadId::new();
     files::private_directory(&state.publisher(id))?;
-    desired_route(&state, id, vec![target(), target()])?;
+    desired_route(&state, id, vec![publication_target(), publication_target()])?;
     let route = load_route(&state.publisher(id).route())?;
     let snapshot = Snapshot {
         collected_at: None,
@@ -89,7 +81,7 @@ fn test_withdrawal_can_acknowledge_an_unbound_recovering_publisher() -> Result {
     let state = StateRoot::new(root.path());
     let store = testing::store()?;
     let id = WorkloadId::new();
-    let removed = target();
+    let removed = publication_target();
     files::private_directory(&state.publisher(id))?;
     desired_route(&state, id, Vec::new())?;
     let route = load_route(&state.publisher(id).route())?;
@@ -127,7 +119,7 @@ fn test_dead_publisher_withdrawal_requires_a_safe_route_and_no_unpublished_owner
     let state = StateRoot::new(root.path());
     let store = testing::store()?;
     let id = WorkloadId::new();
-    let removed = target();
+    let removed = publication_target();
     files::private_directory(&state.publisher(id))?;
     desired_route(&state, id, vec![removed.clone()])?;
     assert!(withdrawn(&state, &store, id, &[removed.instance])?.is_none());

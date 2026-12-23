@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use capsid_protocol::ContentDigest;
 
 use crate::{
-    InstanceSpec, Name, Resources, Runtime,
+    AttemptId, InstanceId, InstanceSpec, Name, Resources, RevisionId, Runtime,
     gpu::{Gpu, Kind, State, Vendor},
+    publication::PublicationTarget,
     standby::Standby,
 };
 
@@ -58,6 +59,15 @@ pub fn instance_spec() -> InstanceSpec {
         preemptible: false,
         datasets: Vec::new(),
         tags: Default::default(),
+    }
+}
+
+// An attempt of a replica that nothing else names.
+pub fn publication_target() -> PublicationTarget {
+    PublicationTarget {
+        revision: RevisionId::new(),
+        instance: InstanceId::new(),
+        attempt: AttemptId::new(),
     }
 }
 

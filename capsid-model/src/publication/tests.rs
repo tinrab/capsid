@@ -4,14 +4,7 @@ use capsid_core::{
 };
 
 use super::*;
-
-fn target() -> PublicationTarget {
-    PublicationTarget {
-        revision: RevisionId::new(),
-        instance: InstanceId::new(),
-        attempt: AttemptId::new(),
-    }
-}
+use crate::testing::publication_target;
 
 #[test]
 fn test_a_route_to_the_most_replicas_fits_a_state_file() -> Result {
@@ -19,7 +12,9 @@ fn test_a_route_to_the_most_replicas_fits_a_state_file() -> Result {
     let route = Route {
         version: versions::STATE_RECORD,
         generation: u64::MAX,
-        targets: (0..MAX_ROUTED_ATTEMPTS).map(|_| target()).collect(),
+        targets: (0..MAX_ROUTED_ATTEMPTS)
+            .map(|_| publication_target())
+            .collect(),
         split: None,
     };
     assert!(route.valid());
@@ -32,7 +27,7 @@ fn test_route_generations_reject_backwards_and_same_generation_target_changes() 
     let current = Route {
         version: versions::STATE_RECORD,
         generation: 4,
-        targets: vec![target()],
+        targets: vec![publication_target()],
         split: None,
     };
     assert!(current.follows(Some(&current)));

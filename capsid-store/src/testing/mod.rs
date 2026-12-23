@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use capsid_authority::Authority;
 use capsid_core::{testing::Result, units::GIB};
 use capsid_host::secret::{Keyring, SealingKey};
-pub use capsid_model::testing::{image_id, valid_name};
+pub use capsid_model::testing::{image_id, publication_target, valid_name};
 use capsid_model::{
     Instance, InstanceSpec, NodeId, ProjectId, RequestId, Resources, Runtime, RuntimeMode,
     cluster::Labels,
