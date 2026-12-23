@@ -34,7 +34,8 @@ A development environment takes the fields in the `[dev]` table of its [`capsid.
 **Rules**
 
 - Without `sleep_after_ms`, a sandbox sleeps only when `capsid sleep` asks for it.
-- `standby = "asleep"` copies the sandbox while it sleeps. `always` does too, and also saves it while it runs.
+- `standby = "asleep"` copies the sandbox while it sleeps.
+  `always` does too, and also saves it while it runs.
 - `standby_every_ms` needs `standby = "always"`.
 - A [profile](/docs/reference/profiles) can limit `standby`, and raise a `standby_every_ms` that is shorter than it allows.
 - A service that sets `sleep_after_ms` or `standby` has at most one replica and no `[autoscale]`.
@@ -92,11 +93,16 @@ The [guest API](/docs/reference/guest-api#sleep-and-wake) has the same for other
 
 **Rules**
 
-- A command, file operation, or forward waits up to 2 minutes for the sandbox. If no worker has room by then, or a large volume is still being copied, it fails with the reason, the sandbox stays asleep, and the next call tries again.
+- A command, file operation, or forward waits up to 2 minutes for the sandbox.
+  If no worker has room by then, or a large volume is still being copied, it fails with the reason, the sandbox stays asleep, and the next call tries again.
 - A request through a route waits for up to the edge's `--wait-timeout`, and a private call for a minute.
-- The sandbox wakes on the worker where it slept. If that one is draining or has no room, the sandbox [moves](/docs/architecture/moving-and-sleeping#move) to another worker with the same CPU model and wakes there. One pinned with `--node` waits for its worker.
-- A wake counts against the project's [quota](/docs/reference/profiles#quota) as a start does. Without room in it, the call fails with `quota_exceeded`, and the sandbox stays asleep.
-- A wake starts a new attempt of the same instance, with the same name, files, memory, and volumes. Its clock is set again, and its kernel gets fresh random bytes.
+- The sandbox wakes on the worker where it slept.
+  If that one is draining or has no room, the sandbox [moves](/docs/architecture/moving-and-sleeping#move) to another worker with the same CPU model and wakes there.
+  One pinned with `--node` waits for its worker.
+- A wake counts against the project's [quota](/docs/reference/profiles#quota) as a start does.
+  Without room in it, the call fails with `quota_exceeded`, and the sandbox stays asleep.
+- A wake starts a new attempt of the same instance, with the same name, files, memory, and volumes.
+  Its clock is set again, and its kernel gets fresh random bytes.
 - Connections through a private network that were open when it fell asleep end.
 - If the saved memory can't be restored, the sandbox boots afresh, and `sleep_error` says why.
 
@@ -113,18 +119,21 @@ A service has no such gap, because its published ports aren't the replica's own.
 
 ## Stop, remove, and lifetime
 
-- `capsid stop` on a sleeping sandbox deletes its saved memory. Its files stay, and `capsid start` boots it afresh.
+- `capsid stop` on a sleeping sandbox deletes its saved memory.
+  Its files stay, and `capsid start` boots it afresh.
 - `capsid rm` removes a sleeping sandbox without a stop before it.
 - A new revision of a service starts a new replica, awake, and deletes the memory of the one that slept.
-- `--lifetime` counts from the start, asleep or awake, and a wake doesn't start it again. A sandbox whose lifetime ends while it sleeps stays stopped, and its saved memory is deleted.
+- `--lifetime` counts from the start, asleep or awake, and a wake doesn't start it again.
+  A sandbox whose lifetime ends while it sleeps stays stopped, and its saved memory is deleted.
 
 ## The standby of a sleeping sandbox
 
-Capsid copies the sandbox's checkpoint and volumes to a second worker once it has slept for a minute, so one that sleeps only briefly between calls is never copied.
+Capsid copies the sandbox's checkpoint and volumes to a second worker once it has slept for a minute.
 The second worker needs the same CPU model, kernel, and Firecracker version.
 If the sandbox's [placement](/docs/reference/manifest#placement) spreads by a label, such as `zone`, Capsid prefers a worker with another value of it.
 
-- When the sandbox's worker has been unreachable for about 40 seconds, the next call wakes the sandbox at its standby. When the old worker returns, it deletes what it has.
+- When the sandbox's worker has been unreachable for about 40 seconds, the next call wakes the sandbox at its standby.
+  When the old worker returns, it deletes what it has.
 - If you [forget](/docs/guides/drain-or-replace-a-host#when-it-isnt-coming-back) the worker, the sandbox keeps sleeping at its standby, and gets a new one on a third worker.
 - The standby is removed as soon as the sandbox wakes, when its worker drains or is lost, and when another sandbox mounts one of the volumes.
 
@@ -133,14 +142,20 @@ If the sandbox's [placement](/docs/reference/manifest#placement) spreads by a la
 With `standby = "always"`, the first save starts as soon as the sandbox is ready.
 A second worker keeps the newest one, with the same requirements as above.
 
-- The sandbox pauses while its memory is written and its disks are cloned. Connections stay open.
-- Files that share their blocks, on Btrfs and on XFS with reflinks, make the clone immediate. On other filesystems the disks are copied, and a sandbox that would have to copy more than 1 GiB isn't saved.
-- After a save that failed, the sandbox keeps running and the last save stays. The next try waits for the interval, then twice as long each time, up to 1 hour, or the interval if that's longer.
+- The sandbox pauses while its memory is written and its disks are cloned.
+  Connections stay open.
+- Files that share their blocks, on Btrfs and on XFS with reflinks, make the clone immediate.
+  On other filesystems the disks are copied, and a sandbox that would have to copy more than 1 GiB isn't saved.
+- After a save that failed, the sandbox keeps running and the last save stays.
+  The next try waits for the interval, then twice as long each time, up to 1 hour, or the interval if that's longer.
 - When the worker has been unreachable for about 40 seconds, the sandbox continues from its latest save on the second worker, with the same ID, files, and volumes.
 - When its worker restarts, or its VM dies, it continues from the latest save where it was.
-- A program that exits or fails isn't put back to a save. Its restart policy decides.
-- The same save is used once. If the sandbox ends again before it has a newer one, the restart policy decides.
-- The supervisor pauses the sandbox when its worker hasn't reached a controller for 20 seconds, so that it never runs twice. [When things fail](/docs/architecture/failures#leases) explains these times.
+- A program that exits or fails isn't put back to a save.
+  Its restart policy decides.
+- The same save is used once.
+  If the sandbox ends again before it has a newer one, the restart policy decides.
+- The supervisor pauses the sandbox when its worker hasn't reached a controller for 20 seconds, so that it never runs twice.
+  [When things fail](/docs/architecture/failures#leases) explains these times.
 
 ## What you see
 
@@ -173,6 +188,8 @@ A program in the sandbox gets [events](/docs/reference/guest-api#sleep-and-wake)
 
 ## Limits
 
-- A sleeping sandbox takes no memory or CPU of its project's quota, and its checkpoint counts under [`--snapshots`](/docs/reference/profiles#quota). A standby counts there on both workers, and so does every copy of a save.
-- A checkpoint needs disk for the sandbox's memory and the files it wrote. A worker sets aside a quarter of its disk for checkpoints unless its daemon has `--checkpoint-storage`.
+- A sleeping sandbox takes no memory or CPU of its project's quota, and its checkpoint counts under [`--snapshots`](/docs/reference/profiles#quota).
+  A standby counts there on both workers, and so does every copy of a save.
+- A checkpoint needs disk for the sandbox's memory and the files it wrote.
+  A worker sets aside a quarter of its disk for checkpoints unless its daemon has `--checkpoint-storage`.
 - During a save, both workers hold the latest one and the next.

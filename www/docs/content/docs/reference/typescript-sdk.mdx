@@ -22,7 +22,7 @@ await sandbox.remove();
 client.close();
 ```
 
-It is one of three packages:
+There are three packages, with these imports:
 
 | Import                   | For                                                                               |
 | ------------------------ | --------------------------------------------------------------------------------- |
@@ -67,16 +67,16 @@ It takes the first of these ways that applies:
    With `context`, it skips this step.
 5. Otherwise, it starts `capsid api`, which connects as the `capsid` command does.
 
-| Option        | Default                                              | Meaning                                                                     |
-| ------------- | ---------------------------------------------------- | --------------------------------------------------------------------------- |
-| `socket`      | none                                                 | The daemon's Unix socket                                                    |
-| `url`         | none                                                 | An HTTP or HTTPS address of the API                                         |
-| `token`       | none                                                 | The token for `url`                                                         |
-| `ca`          | Node's certificate authorities                       | The certificates that `url` is checked with, in PEM                         |
-| `credentials` | the variable `CAPSID_CREDENTIALS`                    | A credentials file for a [cluster](/docs/guides/build-a-platform)           |
-| `project`     | the context's or the token's                         | The project that requests act in, by name, path, or ID                      |
-| `binary`      | the variable `CAPSID`, then the `capsid` on the path | The program that is started as `capsid api`                                 |
-| `context`     | the active one                                       | The [context](/docs/reference/cli/clusters#capsid-context) for `capsid api` |
+| Option        | Default                                              | Meaning                                                                          |
+| ------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `socket`      | none                                                 | The daemon's Unix socket                                                         |
+| `url`         | none                                                 | An HTTP or HTTPS address of the API                                              |
+| `token`       | none                                                 | The token for `url`                                                              |
+| `ca`          | Node's certificate authorities                       | The certificates that `url` is checked with, in PEM                              |
+| `credentials` | the variable `CAPSID_CREDENTIALS`                    | A credentials file for a [cluster](/docs/guides/use-capsid-from-another-machine) |
+| `project`     | the context's or the token's                         | The project that requests act in, by name, path, or ID                           |
+| `binary`      | the variable `CAPSID`, then the `capsid` on the path | The program that is started as `capsid api`                                      |
+| `context`     | the active one                                       | The [context](/docs/reference/cli/clusters#capsid-context) for `capsid api`      |
 
 **Rules**
 
@@ -103,20 +103,20 @@ It takes the first of these ways that applies:
 `client.createSandbox(image, options)` starts a sandbox, and returns a `Sandbox` once it's running.
 The image has to have `/bin/sh`, which keeps the sandbox running in place of the image's own program.
 
-| Option of `CreateOptions` | Default         | Meaning                                                                                                               |
-| ------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `name`                    | `sandbox-…`     | The sandbox's name                                                                                                    |
-| `cpus`                    | 1               | Virtual CPUs                                                                                                          |
-| `memoryMib`               | 512             | Memory in MiB                                                                                                         |
-| `writableMib`             | 1,024           | Disk space for changed files, in MiB                                                                                  |
-| `runtime`                 | `'firecracker'` | The [runtime](/docs/reference/manifest#runtime)                                                                       |
-| `egress`                  | `'none'`        | `'none'`, `'public'`, or `{ restricted: { id, revision } }` for an [egress policy](/docs/reference/egress)            |
-| `env`                     | none            | Environment variables                                                                                                 |
-| `workdir`                 | the image's     | The directory that commands start in                                                                                  |
-| `lifetime`                | no limit        | Seconds until the sandbox is stopped, also if your program has ended                                                  |
-| `sleepAfter`              | never           | Idle seconds before the sandbox [sleeps](/docs/guides/let-idle-sandboxes-sleep)                                       |
-| `labels`                  | none            | Labels that the node must have                                                                                        |
-| `spec`                    | none            | Any other field of the run, with the API's names, such as `{ tags: { team: 'web' } }`. It overrides the options above |
+| Option of `CreateOptions` | Default         | Meaning                                                                                                                                                                                                              |
+| ------------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                    | `sandbox-…`     | The sandbox's name                                                                                                                                                                                                   |
+| `cpus`                    | 1               | Virtual CPUs                                                                                                                                                                                                         |
+| `memoryMib`               | 512             | Memory in MiB                                                                                                                                                                                                        |
+| `writableMib`             | 1,024           | Disk space for changed files, in MiB                                                                                                                                                                                 |
+| `runtime`                 | `'firecracker'` | The [runtime](/docs/reference/manifest#runtime)                                                                                                                                                                      |
+| `egress`                  | `'none'`        | `'none'`, `'public'`, or `{ restricted: { id, revision } }` for an [egress policy](/docs/reference/egress)                                                                                                           |
+| `env`                     | none            | Environment variables                                                                                                                                                                                                |
+| `workdir`                 | the image's     | The directory that commands start in                                                                                                                                                                                 |
+| `lifetime`                | no limit        | Seconds until the sandbox is stopped, also if your program has ended                                                                                                                                                 |
+| `sleepAfter`              | never           | Idle seconds before the sandbox [sleeps](/docs/guides/let-idle-sandboxes-sleep)                                                                                                                                      |
+| `labels`                  | none            | Labels that the node must have                                                                                                                                                                                       |
+| `spec`                    | none            | Any other field of the run, with the API's names, such as `{ tags: { team: 'web' } }`. A field here replaces the whole field that the options above set: `resources` replaces `cpus`, `memoryMib`, and `writableMib` |
 
 `client.sandbox(name)` returns a `Sandbox` by name or ID, without checking that it exists.
 `client.sandboxes()` yields an `Instance` for every sandbox and every other instance of the project.
@@ -126,8 +126,8 @@ import { Client } from '@capsidjs/sdk';
 
 const client = await Client.connect();
 const sandbox = await client.createSandbox('docker.io/library/python:3.13-slim', {
-    name: 'scratch',
-    workdir: '/root',
+  name: 'scratch',
+  workdir: '/root',
 });
 await sandbox.fs.write('/root/data.txt', 'hello');
 const [copy] = await sandbox.fork(['scratch-copy']);
@@ -137,7 +137,8 @@ await sandbox.remove();
 client.close();
 ```
 
-A `Sandbox` has `name`, [`fs`](#files), and these methods:
+A `Sandbox` has [`fs`](#files), `name`, and the methods below.
+`name` is the name or ID that it was made with, which is the ID for a fork.
 
 | Method                              | Meaning                                                                                                                |
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -206,7 +207,7 @@ const session = await client.sandbox('scratch').shell(['/bin/sh']);
 session.write('echo hello\n');
 session.end();
 for await (const output of session.events()) {
-    process.stdout.write(output.bytes);
+  process.stdout.write(output.bytes);
 }
 client.close();
 ```
@@ -312,7 +313,7 @@ import { Client } from '@capsidjs/sdk';
 const client = await Client.connect();
 await client.objects('counter').apply('one', { count: 3 });
 for await (const event of client.events({ kinds: ['object'] })) {
-    console.log(event.name, event.change);
+  console.log(event.name, event.change);
 }
 ```
 
@@ -350,6 +351,7 @@ It never ends, so leave the loop with `break`.
 **Rules**
 
 - An `object` or `on` has a `kind` and a `name`, such as `{ kind: 'bucket', name: 'uploads' }`.
+- The `ttl` of a token is in seconds, 90 days by default and at most 365 days.
 - A `subject` has the `kind` `token`, `script`, `workload`, `ssh`, `person`, or `group`, and a `name`.
 - `by` is `meter` by default, or `owner`, `function`, `gpu`, `tag`, `hour`, or `child`.
   With `by: 'tag'`, you have to pass the key of the `tag`.

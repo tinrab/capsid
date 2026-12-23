@@ -73,7 +73,8 @@ Outside a sandbox, they reach it through one `capsid api` process that the packa
 Inside a sandbox, they use the [guest API](/docs/reference/guest-api#the-project-api), without the `capsid` command.
 
 - A `Cli` that names a socket, a context, or credentials always connects there.
-- With `CAPSID_CREDENTIALS` set, everything connects to the cluster that the file names.
+- With `CAPSID_CREDENTIALS` set, these calls connect to the cluster that the file names.
+- A `Cli` with only a `project` doesn't change the project of these calls inside a sandbox.
 - The other methods of `Sandbox`, and `Dataset`, `Image`, and `App`, run the `capsid` command, also inside a sandbox.
 
 ## Errors

@@ -45,11 +45,13 @@ The other options are:
 
 **Rules**
 
-- Without `--host`, the host is the route's name in front of the project's domain, such as `chat.acme.example`.
-  In a project that can use any host, it's the route's name in front of `localhost`.
+- Without `--host`, the host is the route's name in front of the project's domain, such as `chat.acme.apps.example.com`.
+  With `capsid profile put PROFILE --hosts apps.example.com`, the project `acme` has the domain `acme.apps.example.com`, and the project `shop` below it has `shop.acme.apps.example.com`.
+- In a project that can use any host, the default is the route's name in front of `localhost`.
   The names of the projects below the top-level one go between them, as in `web.dev-ana.localhost`.
-- A project whose [profile](/docs/reference/profiles#policy) gives it no hosts can't have routes.
-  An operator allows a domain with `capsid profile put PROFILE --hosts DOMAIN`.
+- A project can also have a domain of its own, which the project above it sets with `capsid project set acme --domain acme.example`.
+  Routes use it with `--host`.
+- A project can't have routes if its [profile](/docs/reference/profiles#policy) gives it no hosts and it has no domain of its own.
 - `--host` takes a full name with at least one dot, in lowercase letters, digits, and hyphens, with up to 63 of them between dots.
 - A host belongs to one project.
   Routes of that project can share it if their paths differ, and the longest path that fits a request wins.
@@ -114,8 +116,8 @@ If the cluster has a [route to the API](#the-api) and the edge serves HTTPS, the
 After the sign-in it returns to the page with a pass for the person's new session.
 
 <Callout type="warn">
-    An edge without TLS sets the cookie without `Secure`, so use such an edge for people only on
-    your own machine.
+  An edge without TLS sets the cookie without `Secure`, so use such an edge for people only on your
+  own machine.
 </Callout>
 
 ## Keys
@@ -157,7 +159,7 @@ Requests arrive as HTTP/1.1, whichever version the client uses, with these heade
 
 - The edge removes the key, token, or pass that let the request in.
 - It removes any other header that starts with `capsid-` or `x-capsid-`, and `Forwarded` and `Expect`.
-  It replaces the client's own `X-Forwarded-*` headers.
+  It replaces the client's own `X-Forwarded-For`, `X-Forwarded-Host`, and `X-Forwarded-Proto`.
 - WebSockets, other upgrades, and server-sent events work.
   An upgrade to HTTP/2 or TLS gets a 400, since the edge couldn't check the requests inside it.
 - When a client leaves, the edge closes its connection to the replica, so a model can stop writing.
@@ -185,22 +187,23 @@ If the replica can't wake in that time, the client gets a 504.
 
 - The body is a JSON object with the keyword arguments, or empty.
   It can be as large as the route's `--body`, and never more than 100 MiB.
-- Every answer has the call's ID in the header `capsid-call`, and `Cache-Control: no-store`.
+- Every answer has `Cache-Control: no-store`.
+- A 200, 202, or 204 has the call's ID in the header `capsid-call`, and errors don't.
   A 202 also has it in the body, as `{"call": "ID"}`.
 - A caller can read and cancel only its own calls.
-  All callers of a public route count as one, so whoever has the ID can read the result.
+  Callers of a public route without a key or token count as one, so whoever has the ID can read the result.
 - Results stay for a day.
 - If a client leaves while it waits, its call is cancelled.
 - If the function raises an exception, the client gets a 500 without the details.
-  [`capsid function result CALL`](/docs/reference/cli/functions#capsid-function-result) shows them, with the ID from `capsid-call`.
-  You need `function.output` for it.
+  To see them, send the call with `Prefer: respond-async`, and pass the ID from the 202 to [`capsid function result`](/docs/reference/cli/functions#capsid-function-result), which needs `function.output`.
 - If a call fails after it sent values, a stream of events ends with an event named `error`, and a stream of JSON lines is cut.
 
 ## Scripts
 
 A route with `--script` sends the whole path to the `fetch` handler of a [script](/docs/reference/script) of the project.
 The project's [script host](/docs/reference/script#the-script-host) runs it, and `--concurrency` counts the requests of all scripts that one replica of the host runs.
-Until the project has the script and a replica of the host is ready, requests get a 503.
+Without the script or a script host in the project, requests get a 503.
+If no replica of the host is ready but one can start or wake, requests wait for it for up to the edge's `--wait-timeout`.
 
 ## Durables
 
@@ -216,7 +219,7 @@ The object's key is the first path segment below the route's path, which is `roo
 
 - The class has to be backed by a script.
   A route to one that an image backs is refused.
-- A key has 1 to 128 letters, digits, dots, hyphens, or underscores.
+- A key has 1 to 128 letters, digits, dots, hyphens, or underscores, and starts with a letter or digit.
   A request without a valid key, or with the key header twice, gets a 400.
 - `--key-header` can't start with `x-capsid-durable-`.
 - `--concurrency` and `--sticky-header` don't apply.
@@ -250,7 +253,7 @@ A route with `--api` puts the cluster's API at a host name, for clients that can
 ## Statuses
 
 When the edge answers a request itself, the body is `{"error": {"message": "…"}}`.
-On a route for people, a `GET` that accepts `text/html` gets a page instead.
+On a route for people, a browser gets a page instead for a missing pass and for a link that was used before or is too old.
 
 | Status | Meaning                                                                                                           |
 | ------ | ----------------------------------------------------------------------------------------------------------------- |
@@ -271,11 +274,11 @@ A 429 for a used-up budget doesn't have the header.
 
 ## Limits
 
-| Limit                                           | Value       |
-| ----------------------------------------------- | ----------- |
-| Routes in a cluster                             | 4,096       |
-| API keys in a cluster                           | 16,384      |
-| Routes and keys of a project and those below it | 512 KiB     |
-| Time to the first request on a connection       | 15 seconds  |
-| Time that a connection stays open without one   | 90 seconds  |
-| Headers of one request                          | 128, 32 KiB |
+| Limit                                                     | Value       |
+| --------------------------------------------------------- | ----------- |
+| Routes in a cluster                                       | 4,096       |
+| API keys in a cluster                                     | 16,384      |
+| Routes and keys of a top-level project and those below it | 512 KiB     |
+| Time to the first request on a connection                 | 15 seconds  |
+| Time that a connection stays open without one             | 90 seconds  |
+| Headers of one request                                    | 128, 32 KiB |

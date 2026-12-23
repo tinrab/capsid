@@ -59,11 +59,13 @@ An instance takes part in a network with these options, or with the same setting
 
 | Option                           | In a manifest | Meaning                                                           |
 | -------------------------------- | ------------- | ----------------------------------------------------------------- |
-| `--network NAME`                 | `network`     | The network to join. An instance joins one                        |
+| `--network NAME`                 | `network`     | The name or ID of the network to join. An instance joins one      |
 | `--private-service SERVICE:PORT` | `provide`     | A service and port that this instance answers                     |
 | `--allow-service SERVICE:PORT`   | `allow`       | A service and port that this instance may call                    |
 | `--allow-caller CALLER`          | `callers`     | Who may call this instance, as `workload/NAME` or `instance/NAME` |
 | `--http-rule RULE`               | `http`        | Which [HTTP requests](#http-rules) a port accepts                 |
+
+`callers` and `http` need a port that the instance provides.
 
 A call goes through if all of these hold:
 
@@ -196,7 +198,7 @@ A stopped instance still counts.
 
 ## Access
 
-Reading takes `network.read`, and creating, sharing, and removing take `network.write`, both on the project of the network.
+Reading needs `network.read`, and creating, sharing, and removing need `network.write`, both on the project of the network.
 The built-in role `member` has both.
 
 ## Limits

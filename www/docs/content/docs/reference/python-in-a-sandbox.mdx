@@ -44,7 +44,7 @@ Use a [`Client`](#client) for them.
 
 ### Client
 
-Every function and class on this page takes `client=`.
+Every function on this page takes `client=`, and so does every class that sends requests.
 Without it, they share one `Client`, which connects to the sandbox's guest API.
 
 `Client(socket_path=None, timeout=45, prefix="/v1")` sends requests to a Unix socket.
@@ -184,17 +184,17 @@ It claims the ledger when nobody holds it, so that one of several replicas write
 | `interval`       | 1.0          | Seconds between two attempts to claim, and before a failed step is tried again |
 | `client`         | the ledger's | The `Client` for lifecycle events                                              |
 
-| Name                            | Meaning                                                                                       |
-| ------------------------------- | --------------------------------------------------------------------------------------------- |
-| `start()`, `close()`            | Start and stop the replica's threads. `close()` releases the claim. A `with` block calls both |
-| `holding`                       | Whether this replica holds the claim                                                          |
-| `propose(*entries, timeout=30)` | Appends entries, waits until the state has applied them, and returns the last one's index     |
-| `writing()`                     | A `with` block for the holder that gives you a `ReplicaWriter`                                |
-| `wait_for(index, timeout=30)`   | Waits until the state has applied `index`                                                     |
-| `barrier(timeout=30)`           | Waits until the state has every entry that was acknowledged before the call                   |
-| `catch_up(wait=0, until=None)`  | Applies the next page of entries now, and returns the index that the state reached            |
-| `store_snapshot()`              | Stores a snapshot now, trims the ledger, and returns the snapshot's index                     |
-| `hand_over()`                   | Releases the claim for good, and calls `capsid.handed_over()`                                 |
+| Name                            | Meaning                                                                                                                |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `start()`, `close()`            | Start and stop the replica's threads. `close()` releases the claim. A `with` block calls both                          |
+| `holding`                       | Whether this replica holds the claim                                                                                   |
+| `propose(*entries, timeout=30)` | Appends entries, waits until the state has applied them, and returns the index that the state has reached              |
+| `writing()`                     | A `with` block for the holder that gives you a `ReplicaWriter`                                                         |
+| `wait_for(index, timeout=30)`   | Waits until the state has applied `index`, and returns the index that it has reached                                   |
+| `barrier(timeout=30)`           | Waits until the state has every entry that was acknowledged before the call, and returns the index that it has reached |
+| `catch_up(wait=0, until=None)`  | Applies the next page of entries now, and returns the index that the state reached                                     |
+| `store_snapshot()`              | Stores a snapshot now, trims the ledger, and returns the snapshot's index                                              |
+| `hand_over()`                   | Releases the claim for good, and calls `capsid.handed_over()`                                                          |
 
 In a `writing()` block, the state has applied every entry.
 `ReplicaWriter.append(*entries, request_id=None)` appends right after them, and `next` is the index that it uses next.

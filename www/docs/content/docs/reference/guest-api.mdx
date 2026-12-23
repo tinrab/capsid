@@ -126,7 +126,7 @@ A sandbox without that setting gets 403.
 
 The answer has the `events`, `next`, and `truncated`.
 If `truncated` is true, Capsid removed events after `after` before you read them.
-It keeps events for a day, and at most the newest 100,000.
+It keeps events for a day, and at most the newest 100,000 of the cluster and 25,000 of a top-level project with those below it.
 
 ## Sleep and wake
 

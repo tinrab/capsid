@@ -216,7 +216,8 @@ Greeter(language="de").greet.remote("Ada")
 - Each set of parameters has its own sandboxes.
   `max_parameter_sets`, 8 by default and 1 to 256, says how many sets have sandboxes at the same time.
 - `@app.cls` takes the arguments of `@app.function`, except `reuse`, which is always on, `schedule`, `timezone`, and `overlap`.
-- `__init__` gets no arguments.
+- `__init__` gets no arguments, and runs before the parameters are set.
+  Put code that needs them in a method with `@capsid.enter`.
 - `enter`, `exit`, and methods can be `async`.
 
 `capsid.Class.lookup(app, name, cli=None)` returns a deployed class.
@@ -455,4 +456,3 @@ It also takes the arguments of `@app.function` for its [sandboxes](#functions).
 
 After `app.run()` or `app.deploy()`, `hello.url` is the endpoint's address.
 Without an [edge](/docs/reference/edge), both raise `RuntimeError`.
-An endpoint can call the app's functions and the keys of its durable classes.

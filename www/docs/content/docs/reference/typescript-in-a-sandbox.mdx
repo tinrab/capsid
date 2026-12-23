@@ -59,7 +59,7 @@ The other error classes, such as `NotFound`, come from [`@capsidjs/sdk`](/docs/r
 
 - `after` is the `sequence` of the last event that you have, and `wait` is how many seconds one request waits, up to 30.
 - A `Service` has `name`, `address`, `ports`, `ready`, `wakes`, `ordinals`, `holder`, and `version`.
-- Methods that change something take a `requestId`, the one field of `Retried`.
+- Some methods that change something take a `requestId`, the one field of `Retried`.
   If you repeat a request with the same ID, it takes effect once.
 - `Guest` has no methods for secrets, KMS keys, certificate authorities, durables, and the storage and alarm of a durable sandbox.
   Send those requests to the [guest API](/docs/reference/guest-api) yourself.
@@ -73,9 +73,9 @@ The other error classes, such as `NotFound`, come from [`@capsidjs/sdk`](/docs/r
 import { guest } from '@capsidjs/sdk/guest';
 
 const child = await guest().spawn({
-    name: 'resize',
-    image: 'docker.io/library/alpine:3.22',
-    argv: ['echo', 'done'],
+  name: 'resize',
+  image: 'docker.io/library/alpine:3.22',
+  argv: ['echo', 'done'],
 });
 await child.wait();
 console.log((await child.logs()).text);
@@ -123,9 +123,9 @@ const orders = guest().ledger('orders');
 await orders.claim();
 const { start, end } = await orders.append(['first', 'second']);
 for await (const item of orders.follow({ from: start })) {
-    if ('snapshot' in item) continue;
-    console.log(item.index, item.data.toString());
-    if (item.index === end) break;
+  if ('snapshot' in item) continue;
+  console.log(item.index, item.data.toString());
+  if (item.index === end) break;
 }
 await orders.release();
 ```
@@ -178,34 +178,34 @@ import { setTimeout } from 'node:timers/promises';
 import { guest, type Entry, type Snapshot, type State } from '@capsidjs/sdk/guest';
 
 class Count implements State {
-    index = 0;
-    lines = 0;
+  index = 0;
+  lines = 0;
 
-    applied() {
-        return this.index;
-    }
+  applied() {
+    return this.index;
+  }
 
-    apply(entries: Entry[]) {
-        for (const entry of entries) {
-            if (entry.kind === 'data') this.lines += 1;
-            this.index = entry.index;
-        }
+  apply(entries: Entry[]) {
+    for (const entry of entries) {
+      if (entry.kind === 'data') this.lines += 1;
+      this.index = entry.index;
     }
+  }
 
-    snapshot() {
-        return Buffer.from(JSON.stringify([this.index, this.lines]));
-    }
+  snapshot() {
+    return Buffer.from(JSON.stringify([this.index, this.lines]));
+  }
 
-    restore(snapshot: Snapshot) {
-        [this.index, this.lines] = JSON.parse(snapshot.data.toString());
-    }
+  restore(snapshot: Snapshot) {
+    [this.index, this.lines] = JSON.parse(snapshot.data.toString());
+  }
 }
 
 const state = new Count();
 const replica = await guest().replica('orders', state).start();
 // Only one of the replicas gets the claim. The others wait here.
 while (!replica.holding) {
-    await setTimeout(100);
+  await setTimeout(100);
 }
 await replica.propose(['first']);
 console.log(state.lines);
@@ -218,20 +218,20 @@ await replica.close();
 | `claim`                    | `true`  | Whether to claim the ledger. Use `false` with a `read` binding                 |
 | `interval`                 | 1       | Seconds between two attempts to claim, and before a failed step is tried again |
 
-| Name                            | Meaning                                                                                   |
-| ------------------------------- | ----------------------------------------------------------------------------------------- |
-| `start()`                       | Starts to follow the ledger, and returns the replica                                      |
-| `close()`                       | Releases the claim, and stops the replica                                                 |
-| `holding`                       | Whether this replica holds the claim                                                      |
-| `propose(entries, { timeout })` | Appends entries, waits until the state has applied them, and returns the last one's index |
-| `writing(work)`                 | Calls the function `work` with a `ReplicaWriter`, and returns what it returns             |
-| `waitFor(index, { timeout })`   | Waits until the state has applied `index`                                                 |
-| `barrier({ timeout })`          | Waits until the state has every entry that was acknowledged before the call               |
-| `catchUp({ wait, until })`      | Applies the next page of entries now, and returns the index that the state reached        |
-| `storeSnapshot()`               | Stores a snapshot now, trims the ledger, and returns the snapshot's index                 |
-| `handOver()`                    | Releases the claim for good, and calls `guest().handedOver()`                             |
-| `currentHolder()`               | Returns the ledger's `Holder`, or `undefined` if there is none                            |
-| `ledger`, `state`               | The replica's `Ledger` and its state                                                      |
+| Name                            | Meaning                                                                                                                |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `start()`                       | Starts to follow the ledger, and returns the replica                                                                   |
+| `close()`                       | Releases the claim, and stops the replica                                                                              |
+| `holding`                       | Whether this replica holds the claim                                                                                   |
+| `propose(entries, { timeout })` | Appends entries, waits until the state has applied them, and returns the index that the state has reached              |
+| `writing(work)`                 | Calls the function `work` with a `ReplicaWriter`, and returns what it returns                                          |
+| `waitFor(index, { timeout })`   | Waits until the state has applied `index`, and returns the index that it has reached                                   |
+| `barrier({ timeout })`          | Waits until the state has every entry that was acknowledged before the call, and returns the index that it has reached |
+| `catchUp({ wait, until })`      | Applies the next page of entries now, and returns the index that the state reached                                     |
+| `storeSnapshot()`               | Stores a snapshot now, trims the ledger, and returns the snapshot's index                                              |
+| `handOver()`                    | Releases the claim for good, and calls `guest().handedOver()`                                                          |
+| `currentHolder()`               | Returns the ledger's `Holder`, or `undefined` if there is none                                                         |
+| `ledger`, `state`               | The replica's `Ledger` and its state                                                                                   |
 
 While `work` runs, the state has applied every entry, and no other write of the replica runs.
 `writer.append(entries, { requestId })` appends right after them.
@@ -277,7 +277,7 @@ import { guest } from '@capsidjs/sdk/guest';
 const reports = guest().bucket('reports');
 await reports.put('2026/report.txt', 'all is well', { contentType: 'text/plain' });
 for await (const found of reports.list({ prefix: '2026/' })) {
-    console.log(found.key, found.size, (await reports.get(found.key)).toString());
+  console.log(found.key, found.size, (await reports.get(found.key)).toString());
 }
 ```
 
@@ -309,12 +309,12 @@ It runs until the `signal` of its options aborts, and then waits for the runs th
 import { guest } from '@capsidjs/sdk/guest';
 
 await guest().operator('counter', (counter, ctx) => {
-    if (counter.removing_since !== null) {
-        ctx.release('counter');
-        return;
-    }
-    ctx.finalize('counter');
-    ctx.status({ ready: true, observed_generation: counter.generation });
+  if (counter.removing_since !== null) {
+    ctx.release('counter');
+    return;
+  }
+  ctx.finalize('counter');
+  ctx.status({ ready: true, observed_generation: counter.generation });
 });
 ```
 
