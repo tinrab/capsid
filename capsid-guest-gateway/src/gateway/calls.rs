@@ -163,14 +163,18 @@ pub(crate) async fn input_part(
     Path((call, index)): Path<(CallId, usize)>,
 ) -> Reply<Part> {
     let request = PartRequest { call, index };
-    function(&context, FunctionOperation::InputPart(request)).await
+    Ok(Json(
+        function(&context, FunctionOperation::InputPart(request)).await?,
+    ))
 }
 
 pub(crate) async fn read_step(
     State(context): State<Arc<Context>>,
     Path((call, name)): Path<(CallId, StepName)>,
 ) -> Reply<Option<Payload>> {
-    function(&context, FunctionOperation::Step { call, name }).await
+    Ok(Json(
+        function(&context, FunctionOperation::Step { call, name }).await?,
+    ))
 }
 
 pub(crate) async fn record_step(
@@ -195,7 +199,7 @@ pub(crate) async fn sleep(
         name,
         request,
     };
-    function(&context, operation).await
+    Ok(Json(function(&context, operation).await?))
 }
 
 pub(crate) async fn receive(
@@ -210,7 +214,7 @@ pub(crate) async fn receive(
         name,
         request,
     };
-    function(&context, operation).await
+    Ok(Json(function(&context, operation).await?))
 }
 
 pub(crate) async fn send_message(
@@ -248,7 +252,7 @@ async fn keep_part(context: &Context, name: Option<String>, body: Body) -> Reply
         function: name,
         part,
     };
-    function(context, operation).await
+    Ok(Json(function(context, operation).await?))
 }
 
 pub(crate) async fn result_part(
@@ -262,7 +266,7 @@ pub(crate) async fn result_part(
         function: id,
         request,
     };
-    function(&context, operation).await
+    Ok(Json(function(&context, operation).await?))
 }
 
 pub(crate) async fn read_stream(
@@ -305,7 +309,7 @@ pub(crate) async fn submit(
         function: name,
         request,
     };
-    function(&context, operation).await
+    Ok(Json(function(&context, operation).await?))
 }
 
 pub(crate) async fn answers(
@@ -373,10 +377,8 @@ pub(crate) async fn cancel(
 async fn function<T: TryFrom<GuestReply, Error = Error>>(
     context: &Context,
     operation: FunctionOperation,
-) -> Reply<T> {
-    Ok(Json(
-        ask(context, GuestOperation::Function(operation)).await?,
-    ))
+) -> Result<T> {
+    ask(context, GuestOperation::Function(operation)).await
 }
 
 // An operation that has no answer.

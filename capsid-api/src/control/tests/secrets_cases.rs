@@ -213,7 +213,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             &mut world.core,
         ),
     );
-    // Setting world.a hook of that name makes one in the world.caller's own project.
+    // Setting a hook of that name makes one in the caller's own project.
     let own = dispatch(
         hooks::Put {
             name: "policy".parse()?,

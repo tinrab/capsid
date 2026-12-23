@@ -80,7 +80,7 @@ pub(crate) async fn spawn(
         spec: Box::new(spec),
         owner,
     };
-    described(&context, operation).await.map(Json)
+    Ok(Json(child(&context, operation).await?))
 }
 
 pub(crate) async fn inspect(
@@ -90,14 +90,14 @@ pub(crate) async fn inspect(
 ) -> Reply<Child> {
     let deadline = deadline(parameters(query)?.wait_ms.unwrap_or(0));
     let context = &*context;
-    long_poll(
+    let inspected = long_poll(
         deadline,
         ATTACH_INTERVAL,
-        move |_| described(context, ChildOperation::Inspect { name: name.clone() }),
+        |_| child::<Child>(context, ChildOperation::Inspect { name: name.clone() }),
         Child::finished,
     )
-    .await
-    .map(Json)
+    .await?;
+    Ok(Json(inspected))
 }
 
 pub(crate) async fn remove(
@@ -106,9 +106,8 @@ pub(crate) async fn remove(
     headers: HeaderMap,
 ) -> Reply<Child> {
     let request = request_id(&headers)?;
-    described(&context, ChildOperation::Remove { request, name })
-        .await
-        .map(Json)
+    let operation = ChildOperation::Remove { request, name };
+    Ok(Json(child(&context, operation).await?))
 }
 
 pub(crate) async fn logs(
@@ -126,13 +125,15 @@ pub(crate) async fn logs(
     };
     // Follow: wait for output past `offset`, polling the child's VM gently.
     let deadline = deadline(query.wait_ms.unwrap_or(0));
-    let (context, operation) = (&*context, &operation);
-    let logs = move |_| child::<ChildLogs>(context, operation.clone());
-    long_poll(deadline, ATTACH_INTERVAL, logs, |logs| {
-        !logs.text.is_empty()
-    })
-    .await
-    .map(Json)
+    let context = &*context;
+    let logs = long_poll(
+        deadline,
+        ATTACH_INTERVAL,
+        |_| child::<ChildLogs>(context, operation.clone()),
+        |logs| !logs.text.is_empty(),
+    )
+    .await?;
+    Ok(Json(logs))
 }
 
 #[derive(Deserialize)]
@@ -181,7 +182,7 @@ pub(crate) async fn exec(
     }
 
     let deadline = deadline(wait_ms.unwrap_or_else(|| millis(READ_WAIT_TIMEOUT)));
-    let started = command_state(
+    let started = child(
         &context,
         ChildOperation::Exec {
             name: name.clone(),
@@ -202,7 +203,7 @@ pub(crate) async fn exec_status(
 ) -> Reply<CommandStatus> {
     let query = parameters(query)?;
     let deadline = deadline(query.wait_ms.unwrap_or(0));
-    let status = command_state(
+    let status = child(
         &context,
         ChildOperation::Exec {
             name: name.clone(),
@@ -251,7 +252,7 @@ async fn command_result(
                         request,
                         argv: None,
                     };
-                    command_state(context, operation).await
+                    child::<ChildCommand>(context, operation).await
                 }
             }
         },
@@ -269,12 +270,4 @@ async fn child<T: TryFrom<GuestReply, Error = Error>>(
     operation: ChildOperation,
 ) -> Result<T> {
     ask(context, GuestOperation::Child(operation)).await
-}
-
-async fn described(context: &Context, operation: ChildOperation) -> Result<Child> {
-    child(context, operation).await
-}
-
-async fn command_state(context: &Context, operation: ChildOperation) -> Result<ChildCommand> {
-    child(context, operation).await
 }

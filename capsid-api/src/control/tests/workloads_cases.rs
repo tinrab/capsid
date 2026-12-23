@@ -19,7 +19,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
             &mut world.core,
         ),
     );
-    // A plan sees only its own project, so A's world.service reads as world.a new one.
+    // A plan sees only its own project, so A's service reads as a new one.
     let planned = dispatch(
         workloads::Plan {
             request: PlanRequest {
@@ -31,7 +31,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     assert_eq!(planned.action, Action::Create);
     assert!(planned.generation.is_none());
     cases.covered.insert(route::WORKLOAD_PLANS);
-    // Project A's records changed, but B's world.caller reads only B's events.
+    // Project A's records changed, but B's caller reads only B's events.
     let events = dispatch(
         events::List {
             caller: world.caller.clone(),
