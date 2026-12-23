@@ -4,22 +4,25 @@ use axum::{
     Json,
     body::Body,
     extract::{Path, Query},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+    http::HeaderMap,
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
 use capsid_cluster_protocol::CHUNK_BYTES;
 use capsid_core::units::bytes_usize;
 use capsid_error::{Error, Result};
-use capsid_guest_gateway::blobs::{self, BlobReply, BlobStep, HolderRequest};
-use capsid_host::net::{self, read_body};
+use capsid_guest_gateway::{
+    blobs::{self, BlobReply, BlobStep, HolderRequest},
+    objects::{self, Answer},
+};
+use capsid_host::net::read_body;
 use capsid_model::{
     Validate as _,
     access::ObjectKind,
     api::route,
     bucket::{
         Bucket, Conditions, CopyRequest, CreateRequest, Inspection, KeyQuery, ListQuery, Listing,
-        METADATA_HEADER_PREFIX, Object, PIECE_BYTES, Piece, PutRequest, Range, Read,
+        METADATA_HEADER_PREFIX, Object, PIECE_BYTES, Piece, PutRequest,
     },
 };
 
@@ -142,36 +145,6 @@ async fn put_object(
         .await
 }
 
-fn conditions(headers: &HeaderMap, if_match: Option<&str>) -> Result<Conditions> {
-    let text = |name| net::header::<String>(headers, name, "condition");
-    let if_match = match if_match {
-        Some(value) => Some(value.to_owned()),
-        None => text(header::IF_MATCH)?,
-    };
-    Ok(Conditions::parse(
-        if_match.as_deref(),
-        text(header::IF_NONE_MATCH)?.as_deref(),
-    )?)
-}
-
-fn header_value(text: &str) -> Result<HeaderValue> {
-    HeaderValue::from_str(text)
-        .map_err(|error| Error::invalid("a header value is not valid").with_source(error))
-}
-
-fn described(object: &Object) -> Result<HeaderMap> {
-    let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, header_value(&object.content_type)?);
-    headers.insert(header::ETAG, header_value(&object.etag())?);
-    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    for (name, text) in &object.metadata {
-        let name = HeaderName::try_from(format!("{METADATA_HEADER_PREFIX}{name}"))
-            .map_err(|error| Error::invalid("a metadata name is not valid").with_source(error))?;
-        headers.insert(name, header_value(text)?);
-    }
-    Ok(headers)
-}
-
 // The object's bytes, or the range the request names, with its description
 // in the headers.
 async fn get_object(
@@ -190,37 +163,25 @@ async fn get_object(
             key: query.key,
         })
         .await?;
-    let mut answer = described(&object)?;
-    if conditions(&headers, query.if_match.as_deref())?.admit_read(&object)? == Read::NotModified {
-        return Ok((StatusCode::NOT_MODIFIED, answer).into_response());
-    }
+    let conditions = objects::conditions(&headers, query.if_match.as_deref())?;
+    let Answer {
+        status,
+        headers,
+        part,
+    } = objects::answer(&object, &headers, &conditions, METADATA_HEADER_PREFIX)?;
+    let Some(part) = part else {
+        return Ok((status, headers).into_response());
+    };
 
-    let range = net::header::<String>(&headers, header::RANGE, "range")?
-        .map(|text| Range::parse(&text))
-        .transpose()?
-        .flatten();
-    let (start, length) = match &range {
-        Some(range) => range.within(object.bytes)?,
-        None => (0, object.bytes),
-    };
-    answer.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
-    let status = if range.is_some() {
-        let end = start + length.saturating_sub(1);
-        let content_range = format!("bytes {start}-{end}/{}", object.bytes);
-        answer.insert(header::CONTENT_RANGE, header_value(&content_range)?);
-        StatusCode::PARTIAL_CONTENT
-    } else {
-        StatusCode::OK
-    };
     let body = blobs::body(
         state.cluster.blob_holders(),
         project,
         holders,
-        object.digest.clone(),
-        start,
-        start + length,
+        object.digest,
+        part.start,
+        part.end,
     );
-    Ok((status, answer, body).into_response())
+    Ok((status, headers, body).into_response())
 }
 
 async fn head_object(

@@ -6,6 +6,7 @@ pub mod children;
 pub mod durables;
 pub mod gateway;
 pub mod ledgers;
+pub mod objects;
 mod operation;
 mod reply;
 mod streams;

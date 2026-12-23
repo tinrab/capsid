@@ -4,7 +4,7 @@ use axum::{
     Json,
     body::Body,
     extract::{Path, State},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use capsid_cluster_protocol::CHUNK_BYTES;
@@ -18,7 +18,7 @@ use capsid_model::{
     Name, NodeId, RequestId, UploadId,
     bucket::{
         self, Access, Bucket, Conditions, CopyRequest, DEFAULT_CONTENT_TYPE, KeyQuery, ListQuery,
-        Listing, METADATA_HEADER_PREFIX, Object, Range, Read, Write,
+        Listing, METADATA_HEADER_PREFIX, Object, Write,
     },
 };
 use capsid_protocol::{ContentDigest, guest::REQUEST_HEADER};
@@ -32,6 +32,7 @@ use crate::{
         Context, ask,
         request::{Parameters, Reply, json_body, parameters},
     },
+    objects::{self, Answer},
 };
 
 // A copy names its source and target in JSON.
@@ -61,7 +62,7 @@ pub(crate) fn description(key: &str, headers: &HeaderMap, prefix: &str) -> Resul
         key: key.to_owned(),
         content_type: content_type(headers)?,
         metadata: metadata(headers, prefix)?,
-        conditions: conditions(headers)?,
+        conditions: objects::conditions(headers, None)?,
     };
     bucket::validate_key(&description.key)?;
     bucket::validate_metadata(&description.content_type, &description.metadata)?;
@@ -81,21 +82,6 @@ fn metadata(headers: &HeaderMap, prefix: &str) -> Result<BTreeMap<String, String
     Ok(metadata)
 }
 
-pub(crate) fn conditions(headers: &HeaderMap) -> Result<Conditions> {
-    let text = |name| net::header::<String>(headers, name, "condition");
-    Ok(Conditions::parse(
-        text(header::IF_MATCH)?.as_deref(),
-        text(header::IF_NONE_MATCH)?.as_deref(),
-    )?)
-}
-
-fn range(headers: &HeaderMap) -> Result<Option<Range>> {
-    Ok(net::header::<String>(headers, header::RANGE, "range")?
-        .map(|text| Range::parse(&text))
-        .transpose()?
-        .flatten())
-}
-
 fn content_type(headers: &HeaderMap) -> Result<String> {
     Ok(
         net::header::<String>(headers, header::CONTENT_TYPE, "content type")?
@@ -109,11 +95,6 @@ pub(crate) fn declared(headers: &HeaderMap) -> Result<Option<u64>> {
         header::CONTENT_LENGTH,
         "content length",
     )?)
-}
-
-pub(crate) fn header_value(text: &str) -> Result<HeaderValue> {
-    HeaderValue::from_str(text)
-        .map_err(|error| Error::invalid("a header value is not valid").with_source(error))
 }
 
 // The authority's answer to an operation on an object of `bucket`, as the
@@ -322,24 +303,6 @@ pub(crate) async fn write(
     commit(context, bucket, description, uploaded, request).await
 }
 
-// The headers that describe an object, its metadata under `prefix`.
-fn described(object: &Object, prefix: &str) -> Result<HeaderMap> {
-    let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, header_value(&object.content_type)?);
-    headers.insert(header::ETAG, header_value(&object.etag())?);
-    headers.insert(
-        header::LAST_MODIFIED,
-        header_value(&object.written_at.http_date())?,
-    );
-    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    for (name, text) in &object.metadata {
-        let name = HeaderName::try_from(format!("{prefix}{name}"))
-            .map_err(|error| Error::invalid("a metadata name is not valid").with_source(error))?;
-        headers.insert(name, header_value(text)?);
-    }
-    Ok(headers)
-}
-
 // An object's bytes, or the range the request names, with the headers that
 // describe it.
 pub(crate) async fn read(
@@ -350,25 +313,16 @@ pub(crate) async fn read(
     prefix: &str,
 ) -> Result<Response> {
     let object = head(context, &bucket, key).await?;
-    let mut answer = described(&object, prefix)?;
-    if conditions(headers)?.admit_read(&object)? == Read::NotModified {
-        return Ok((StatusCode::NOT_MODIFIED, answer).into_response());
-    }
+    let conditions = objects::conditions(headers, None)?;
+    let Answer {
+        status,
+        headers,
+        part,
+    } = objects::answer(&object, headers, &conditions, prefix)?;
+    let Some(part) = part else {
+        return Ok((status, headers).into_response());
+    };
 
-    let range = range(headers)?;
-    let (start, length) = match &range {
-        Some(range) => range.within(object.bytes)?,
-        None => (0, object.bytes),
-    };
-    answer.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
-    let status = if range.is_some() {
-        let end = start + length.saturating_sub(1);
-        let content_range = format!("bytes {start}-{end}/{}", object.bytes);
-        answer.insert(header::CONTENT_RANGE, header_value(&content_range)?);
-        StatusCode::PARTIAL_CONTENT
-    } else {
-        StatusCode::OK
-    };
     let digest = object.digest.clone();
     let admitted = admit(context, &bucket, Access::Read, Some(digest.clone()), None).await?;
     let body = blobs::body(
@@ -376,10 +330,10 @@ pub(crate) async fn read(
         admitted.project,
         admitted.holders,
         digest,
-        start,
-        start + length,
+        part.start,
+        part.end,
     );
-    Ok((status, answer, body).into_response())
+    Ok((status, headers, body).into_response())
 }
 
 pub(crate) async fn list_bound(State(context): State<Arc<Context>>) -> Reply<Vec<Bucket>> {
@@ -438,11 +392,7 @@ pub(crate) async fn delete_object(
     headers: HeaderMap,
 ) -> Result<Response> {
     let query = parameters(query)?;
-    let mut conditions = conditions(&headers)?;
-    if let Some(expected) = &query.if_match {
-        conditions.if_match = Some(bucket::parse_etag(expected)?);
-    }
-
+    let conditions = objects::conditions(&headers, query.if_match.as_deref())?;
     let operation = BucketOperation::Delete {
         key: query.key.clone(),
         conditions,

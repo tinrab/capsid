@@ -35,6 +35,7 @@ use crate::{
         Context, UNKNOWN_ENDPOINT,
         buckets::{self, Description, Uploaded},
     },
+    objects,
 };
 
 const NAMESPACE: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
@@ -303,7 +304,7 @@ fn with_etag(etag: &str) -> Result<Response> {
     let mut response = StatusCode::OK.into_response();
     response
         .headers_mut()
-        .insert(header::ETAG, buckets::header_value(etag)?);
+        .insert(header::ETAG, objects::header_value(etag)?);
     Ok(response)
 }
 
@@ -623,7 +624,7 @@ async fn delete_object(
     key: &str,
     headers: &HeaderMap,
 ) -> Result<Response> {
-    let mut conditions = buckets::conditions(headers)?;
+    let mut conditions = objects::conditions(headers, None)?;
     conditions.if_none_match = None;
     let operation = BucketOperation::Delete {
         key: key.to_owned(),
@@ -789,7 +790,7 @@ async fn complete_multipart(
             ))
         })?;
     let description = Description {
-        conditions: buckets::conditions(headers)?,
+        conditions: objects::conditions(headers, None)?,
         ..description
     };
     let total = parts.iter().map(|(_, bytes)| bytes).sum();
