@@ -63,7 +63,7 @@ capsid pending
 capsid node gpus
 ```
 
-`capsid pending` says which kinds each one waits for, and `capsid node gpus` lists the GPUs of the cluster, their kinds, and who has them.
+`capsid pending` says which kinds each instance waits for, and `capsid node gpus` lists the GPUs of the cluster, their kinds, and who has them.
 
 - If no worker has that kind of GPU, the instance waits forever.
 - `capsid project inspect PROJECT` lists the kinds that the project may use.
@@ -77,7 +77,7 @@ capsid: rollout failed: replica 0 failed: image acquisition [content_unavailable
 
 A 404 means that the name or the tag doesn't exist.
 Some registries also answer 404 or 401 if you're [not logged in](/docs/concepts/images#private-registries).
-`capsid pull IMAGE` tries it again without the rest.
+`capsid pull IMAGE` tries only the pull again.
 
 ## The image is from another release
 

@@ -20,13 +20,13 @@ Capsid can't undo the mail it sent, the row it wrote to a database elsewhere, or
 You need a [cluster](/docs/guides/set-up-a-cluster) with two workers that:
 
 - have the same CPU model, the same kernel, and the same Firecracker version;
-- keep `/var/lib/capsid` on Btrfs, or on XFS with reflinks, unless the sandbox's disks take less than 1 GiB together.
+- keep `/var/lib/capsid` on Btrfs, or on XFS with reflinks, unless the sandbox has less than 1 GiB on its writable disk and its volumes together.
 
 To try the loss of a host, you also need a controller that keeps running when you turn that host off, and `jq` where you run `capsid`.
 
 ## Start a sandbox
 
-This one counts seconds, so you can see how far it goes back:
+This sandbox counts seconds, so you can see how far it goes back:
 
 ```sh
 capsid run -d --name survivor --standby always --standby-every 1m \
@@ -59,7 +59,7 @@ capsid inspect survivor --json | jq .saves
 
 `latest` is the save that the sandbox would resume from, and `node` the worker that has a copy of it.
 `next` appears while a save is being taken or copied.
-If one fails, `error` says why, the sandbox keeps running, and Capsid tries again later.
+If a save fails, `error` says why, the sandbox keeps running, and Capsid tries again later.
 
 ## Lose the host
 
@@ -84,12 +84,12 @@ When the old host returns, it removes what it still has of the sandbox.
 
 ## Choose the interval
 
-The interval is the most work you're ready to lose.
-It counts from the end of one save to the start of the next, and is 5 minutes unless you set it, from 1 minute to 1 day.
+`--standby-every` sets how much work you're ready to lose, from 1 minute to 1 day.
+The default is 5 minutes, counted from the end of one save to the start of the next.
 
 Each save costs three things:
 
-- **A pause.** The sandbox is paused while its memory is written to disk. On Btrfs and on XFS with reflinks, its disks add nothing to that. On other filesystems they are copied, and Capsid refuses to save a sandbox that has to copy more than 1 GiB.
+- **A pause.** The sandbox is paused while its memory is written to disk. On Btrfs and on XFS with reflinks, its disks don't make the pause longer. On other filesystems, its disks are copied during the pause, and Capsid refuses to save a sandbox with more than 1 GiB to copy.
 - **Network.** The whole save goes to the second worker each time, except for memory and disk that hold only zeros. A sandbox with 4 GiB in use sends 4 GiB.
 - **Disk.** Both workers keep the latest save, and also the next one while it's made. The project's `--snapshots` [quota](/docs/reference/profiles#quota) counts each copy.
 
@@ -109,7 +109,8 @@ So does a development environment, in the `[dev]` table of its [`capsid.toml`](/
 ## Find out what was lost
 
 A program in the sandbox hears that it went back, with the time between the save and now.
-This one uses the [Python SDK](/docs/reference/python-in-a-sandbox), and your own `orders_since` and `remember`:
+This program uses the [Python SDK](/docs/reference/python-in-a-sandbox).
+`orders_since` and `remember` stand for functions of your own, which ask another system for its orders and store them:
 
 ```python
 import time
@@ -123,24 +124,24 @@ for event in capsid.lifecycle():
             remember(order)
 ```
 
-That's the moment to ask the systems it talks to what it already did.
-If they accept a key that makes a request safe to repeat, use one, and you don't have to ask.
+Use this event to ask other systems what your program already did.
+You don't have to ask a system that accepts a key with each request and ignores a repeated one.
 
 Connections from outside end when the sandbox resumes on another worker, since the host at their other end is gone.
 
 ## When the host is only cut off
 
 From outside, a host without power and one without network look the same.
-So that a sandbox never runs twice, its worker pauses it when it hasn't reached a controller for 20 seconds, and the second worker starts it no sooner than after 40.
+To keep a sandbox from running twice, a worker pauses it after 20 seconds without a controller, and the second worker starts it after 40 seconds at the earliest.
 
-If the connection returns in between, the sandbox continues, and has lost nothing but the time.
+If the connection returns before that, the sandbox continues where it was paused.
 The same pause happens when the worker's daemon is down for more than 20 seconds, so restart it quickly.
 A second worker that has never run the sandbox's image fetches it first, which adds to the 40 seconds.
 
 [When things fail](/docs/architecture/failures#leases) explains how these times fit together.
 
 When the host only restarts, or the VM crashes, the sandbox resumes from its latest save on the same worker.
-A program that exits isn't put back to a save: its [restart policy](/docs/reference/manifest) decides.
+If the program exits, Capsid follows its [restart policy](/docs/reference/manifest) and doesn't use a save.
 
 ## When something else fits better
 

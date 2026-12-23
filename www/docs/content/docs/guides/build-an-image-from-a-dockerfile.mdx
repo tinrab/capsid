@@ -56,9 +56,8 @@ capsid build greeting -t greeting --egress public --push registry.example.com/te
 ## What the build can reach and use
 
 - The folder travels to the sandbox as a [code bundle](/docs/concepts/images#code-bundles), so it holds at most 64 MiB in 4,096 entries, `.git` included. A `.dockerignore` leaves files out of the build, but not out of the bundle.
-- The build has no network unless you pass `--egress` or `--egress-policy`. A Dockerfile that starts `FROM scratch` needs none. One that pulls a base image or installs packages needs a policy that reaches them.
+- The build has no network unless you pass `--egress` or `--egress-policy`. One that pulls a base image or installs packages needs `--egress public`, or a policy that reaches them. One that starts `FROM scratch` may need none.
 - The sandbox has 2 vCPUs, 4 GiB of memory, and a 20 GiB disk. `--cpus`, `--memory-mib`, and `--writable-mib` change them.
-- BuildKit and runc come from the guest assets on the host, as the guest agent does, so a project can't change the program that builds.
 
 The sandbox is removed when the build ends, whether or not it succeeded.
 If the client disconnects first, the sandbox stops after an hour.

@@ -3,7 +3,7 @@ title: Use GPUs
 description: Give a Capsid sandbox an NVIDIA GPU under gVisor or Docker, choose its kind, allow GPUs in a project, and take a GPU out of service.
 ---
 
-A sandbox can have one or more NVIDIA GPUs of its worker, and has exclusive use of them until it stops.
+A sandbox can have one or more NVIDIA GPUs of its worker, and no other sandbox uses them until it stops.
 In this guide, you check which GPUs your cluster has, run a program on one, and let another project use them.
 
 ## Before you start
@@ -34,7 +34,8 @@ capsid run --rm --runtime gvisor --gpu any --memory-mib 8192 \
 A `0` means that CUDA works.
 The image doesn't need the driver's libraries, because Capsid adds those of the worker.
 
-Name the kinds you want, the best one first, and a number for more than one:
+To choose a kind, name the ones you accept, the best one first.
+`:2` asks for two GPUs:
 
 ```sh
 capsid run --rm --runtime gvisor --gpu h100-80gb,a100-80gb:2 --memory-mib 8192 \
@@ -46,8 +47,8 @@ If no GPU is free, the run waits, and `capsid pending` says what it's waiting fo
 
 ## Choose a runtime
 
-With `gvisor`, the program doesn't talk to the host's kernel, except for the calls to NVIDIA's driver, which gVisor checks and passes on.
-A hole in the driver can still let a program out.
+With `gvisor`, the program's calls don't reach the host's kernel, except for those to NVIDIA's driver, which gVisor checks and passes on.
+A security hole in the driver can still let a program out of the sandbox.
 Capsid therefore gives a GPU to a gVisor sandbox only if all of this is true:
 
 - The driver has the fixes of NVIDIA's latest security bulletin that this version of Capsid knows.
@@ -58,7 +59,7 @@ If you only run code that you trust, `--accept-gpu-driver VERSION` on the [daemo
 `--gpu-driver-list FILE` replaces the list of fixed drivers.
 
 With `docker`, there are no such checks, because a container shares the host's kernel anyway.
-A stopped Docker container keeps its GPU until you remove it, and one under gVisor gives it back when it stops.
+A stopped Docker sandbox keeps its GPU until you remove it, and a gVisor sandbox gives it back when it stops.
 
 ## Let a project use them
 
@@ -90,8 +91,8 @@ A GPU that fails is taken out of service [automatically](/docs/architecture/sche
 
 ## Tested hardware
 
-GPUs have been tested on a host with one, under gVisor and Docker, on a worker that didn't run as root.
-Sandboxes with several GPUs, and GPUs in jailed sandboxes, which a worker that runs as root starts, haven't been tried on real hardware yet.
+GPUs have been tested under gVisor and Docker, on a host with one GPU and a worker that doesn't run as root.
+Two cases haven't been tested on real hardware: a sandbox with several GPUs, and a worker that runs as root, as `capsid install` sets it up.
 
 ## Clean up
 

@@ -10,7 +10,8 @@ Then you open a server in your box in a browser, and copy your instance to try t
 
 - The `bookshop` repository from [Set up a development environment](/docs/guides/set-up-a-development-environment), with its database.
   That guide's clean-up removed the instance, which this one needs: an instance that exists can't get new shared services.
-- A role that can write in the team's project.
+- The roles `member`, for what the team shares, and `developer`, for your instance, on the team's project.
+  `admin` covers both.
   In these commands, the team's project is the current one, such as `default` in a root shell on the host.
   For another one, add `--project TEAM` to each command.
 - 9 vCPUs, 9 GiB of memory, and 40 GiB of disk free, for an instance and two copies of it.
@@ -57,7 +58,7 @@ printf 'test-key-123' | capsid secret put shipping-key
 capsid secret share shipping-key --with subtree
 ```
 
-Whoever can run code in a project below can read it.
+Anyone who can run code in a project below can read the secret.
 
 ## Use them in the environment
 
@@ -79,7 +80,7 @@ forward = [3000]
 The next two sections use `prebuild` and `forward`.
 
 An instance takes a secret of that name from its own project if it has one, and otherwise from the nearest project above that shares one.
-It imports the service from the nearest network above that is called `shared` and shares it.
+It imports the service from the nearest project above that shares it on a network called `shared`.
 A build step doesn't get these variables.
 It can have `secrets` of its own, but what it writes to disk is in the image that everyone shares.
 
@@ -105,7 +106,7 @@ capsid dev exec -- ls dist
 price.js
 ```
 
-You never built in this box; `dist/` came with it.
+The saved box already had `dist/`, so you didn't have to build.
 
 Check the shared service and the secret too:
 
@@ -121,8 +122,8 @@ test-key-123
 A prebuild fits only the image, settings, and commands that it was made with.
 After you change one of them, run `capsid dev prebuild` again, such as from CI on the main branch.
 
-It replaces the older one only if none of them changed.
-Otherwise the old one stays until you remove it, so run `capsid dev prebuild --rm` before you edit the file, or find it later with `capsid checkpoint ls`.
+If you changed one of them, the old prebuild stays until you remove it.
+Run `capsid dev prebuild --rm` before you edit the file, or find the old one later with `capsid checkpoint ls`.
 
 ## Open it in a browser
 
@@ -186,7 +187,8 @@ capsid dev exec --instance dev-ana/fork-2 -- npm test
 ```
 
 It prints the path of each copy, such as `default/dev-ana/fork-1`.
-The copies are projects below your instance; replace `dev-ana` with the name of yours, which `capsid dev ls` shows.
+The copies are projects below your instance.
+Replace `dev-ana` with the name of your instance, which `capsid dev ls` shows.
 
 Each copy starts with your `/work` as it was, uncommitted changes included, and `capsid dev diff --instance dev-ana/fork-2` shows what's different there.
 Your instance keeps running, but Capsid pauses the box and each service while it saves them, one after another.

@@ -13,7 +13,7 @@ You build its image, start it, and create a workspace in it.
 
 You need:
 
-- a [host with Capsid](/docs/installation), since workspaces only work between Firecracker sandboxes;
+- a [host with Capsid](/docs/installation) that runs Firecracker, the only runtime with workspaces;
 - a checkout of Capsid at the version that the host runs, with Nix and Rust as in [Get a release](/docs/installation#get-a-release), because no release has the image of the storage sandbox yet.
 
 For large data that doesn't change, use a [dataset](/docs/guides/share-a-model).
@@ -48,7 +48,7 @@ capsid build workspace-storage -t workspace-storage --egress public
 
 ## Start the storage sandbox
 
-It keeps the files on a volume with quotas, which limit how much each workspace holds:
+The storage sandbox keeps the files on a volume with quotas, which limit how much each workspace holds:
 
 ```sh
 capsid volume create shared-files --size 1GiB --filesystem ext4_quota
@@ -66,12 +66,11 @@ capsid workspace create handbook --storage file-store --size-mib 64
 capsid workspace ls
 ```
 
-It's `creating` at first.
-Wait until the list shows it as `ready`.
+Wait until the list shows the workspace as `ready` instead of `creating`.
 
 ## Mount it in two sandboxes
 
-One gets it for writing, with `mode=rw`, and the other for reading, which is the default:
+`scribe` may write to the workspace, with `mode=rw`, and `reader` may only read, which is the default:
 
 ```sh
 capsid run -d --name scribe --workspace workspace=handbook,target=/workspaces/handbook,mode=rw \
@@ -121,7 +120,7 @@ capsid run -d --name editor --workspace workspace=handbook,target=/workspaces/ha
   docker.io/library/alpine:3.22 -- sleep infinity
 ```
 
-If the refusal is still there right after `capsid rm`, the storage sandbox hasn't confirmed yet that the old writer is cut off.
+If `editor` is refused too, the storage sandbox hasn't confirmed yet that the old writer is cut off.
 Try again after a few seconds.
 
 ## Limits

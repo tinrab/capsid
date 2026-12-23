@@ -103,7 +103,7 @@ Each line is one operation:
 
 ## Find the holder
 
-Most faults are interesting for one of two replicas: the **holder**, which holds the ledger's claim and writes, or a **follower**.
+The faults below hit either the **holder**, the replica that has the ledger's claim and writes, or a **follower**, one of the others.
 In the second terminal, set `K0`, `K1`, and `K2` as above, and ask each replica:
 
 ```sh
@@ -194,13 +194,10 @@ python3 scripts/history.py history.jsonl
 The checker looks for an order of the operations in which each read returns the value of the write before it.
 If a key has none, it names the key and exits with 1.
 
-It tries many orders, so its time grows with the operations that overlap.
-If it takes too long, run the clients for less time, with fewer faults.
+If the check takes too long, run the clients for less time, with fewer faults.
 
 None of these faults loses a write that `kv` acknowledged, because the ledger acknowledges an entry only once most of its copies have it.
 A store that also writes to a volume can lose more: a kill loses what the VM hadn't written to its disk yet.
-
-The repository runs these faults as a test, in `scripts/test_faults.py`.
 
 ## Clean up
 

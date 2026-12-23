@@ -4,7 +4,7 @@ description: Run an existing Docker image in a Firecracker microVM without chang
 ---
 
 Containers on a host share its kernel.
-In a microVM, the same image gets a kernel of its own, so a program that breaks out of its container isn't on your host yet.
+In a microVM, the same image gets a kernel of its own, so a program that takes over that kernel still isn't on your host.
 You don't have to change the image.
 
 ## Before you start
@@ -21,7 +21,7 @@ capsid run --rm docker.io/library/redis:8-alpine -- redis-server --version
 As with `docker run`, the image's `ENTRYPOINT` stays, and what you write after `--` replaces its `CMD`.
 
 The first run of an image takes longer, because Capsid pulls it and makes a disk from it.
-You can do that ahead of time:
+To do that ahead of time, pull the image:
 
 ```sh
 capsid pull docker.io/library/postgres:18
@@ -53,7 +53,7 @@ Without Docker, [`capsid build`](/docs/guides/build-an-image-from-a-dockerfile) 
 
 ## From docker to capsid
 
-Most of it is the same:
+Most commands and flags are the same:
 
 | Docker                                     | Capsid                                              |
 | ------------------------------------------ | --------------------------------------------------- |
@@ -92,7 +92,7 @@ capsid run --rm py-requests -- python3 -c "import requests; print(requests.__ver
 ```
 
 The sandbox pauses for a moment while its files are read.
-The new image has the sandbox's command, directory, and user, but not the variables you set with `-e`, so they can't leak that way.
+The new image has the sandbox's command, directory, and user, but not the variables you set with `-e`.
 The changed files may take 4 GiB at most.
 [Images](/docs/concepts/images#images-from-a-sandbox) has the rest of the rules.
 
@@ -110,7 +110,8 @@ capsid registry login registry.example.com --username ci --secret registry-passw
 capsid image push py-requests registry.example.com/team/py-requests:1
 ```
 
-If the commit or the export fails because the base image's source was cleaned from the cache, pull the base image again.
+A commit or an export needs the base image as it came from the registry.
+If it fails because that is no longer in the cache, pull the base image again.
 
 ## Run the image in a container instead
 
@@ -136,6 +137,13 @@ capsid rm requests-setup
 
 The images `listing` and `py-requests` stay.
 `capsid image prune --all` removes every image that nothing uses, these two and all others.
+
+If you logged in to a registry only for this guide, forget the login and its password:
+
+```sh
+capsid registry logout registry.example.com
+capsid secret rm registry-password
+```
 
 ## Next
 

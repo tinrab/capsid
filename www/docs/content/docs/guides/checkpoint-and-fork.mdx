@@ -9,7 +9,9 @@ That helps when an agent has set up a project, for example, and you want to try 
 
 ## Before you start
 
-You need a host with more than 20 GiB of free disk space in `/var/lib`, because checkpoints may take a quarter of the host's disk at most.
+You need a host with 40 GiB of free disk space in `/var/lib`.
+All checkpoints together may take a quarter of that filesystem, and Capsid reserves about twice a sandbox's memory and disks while it saves them.
+
 The sandbox has to run in Firecracker, which is the default.
 
 ## Start a sandbox
@@ -47,8 +49,7 @@ capsid checkpoint fork tally-ready --name tally-copy
 capsid exec tally-copy -- cat /root/n
 ```
 
-The counter in `tally-copy` continued from the number it had in the checkpoint.
-It didn't start again at 1.
+The counter in `tally-copy` continued from the number it had in the checkpoint, and didn't start again at 1.
 
 To start several at once, say how many:
 
@@ -59,8 +60,8 @@ capsid checkpoint fork tally-ready --name idea --count 3
 This starts `idea-1`, `idea-2`, and `idea-3`.
 If there isn't room for all of them, or one fails to start, none is left.
 
-They start on the worker that keeps the checkpoint, where they share the memory they haven't changed.
-None of them sees what another one does.
+The copies start on the worker that keeps the checkpoint, where they share the memory they haven't changed.
+What one of them writes, the others don't see.
 `--anywhere` lets them start on any worker that can restore the checkpoint.
 
 ## Go back
@@ -92,16 +93,17 @@ capsid checkpoint fork writer-ready --name writer-copy
 `writer-copy` mounts a new volume, `writer-copy-drafts`, which starts as `drafts` was at the checkpoint.
 What `writer-copy` writes stays in its own volume, which is also still there after you remove `writer-copy`.
 
-The checkpoint takes the volumes' size on disk too.
-On XFS or Btrfs, the copies share their blocks until one side writes.
-On ext4, each is a full copy, and the sandbox stays paused while it's made.
+A volume also makes the checkpoint larger and the pause longer.
+If `/var/lib` is on Btrfs, or on XFS with reflinks, Capsid clones the volume at once.
+On ext4, it copies the whole volume while the sandbox is paused.
 
 ## Copy a sandbox on a private network
 
 A fork of a sandbox on a [private network](/docs/guides/connect-services) joins the same network and can call the services the original could.
 It provides none of them, so callers keep reaching the original.
 
-To run a fork in the original's place, give it a network made like the original's, here `app`:
+To run a fork in the original's place, give it a network made like the original's.
+Here, `CHECKPOINT` is a checkpoint of a sandbox that provides a service on the network `app`:
 
 ```sh
 capsid network create trial --like app
@@ -109,11 +111,12 @@ capsid checkpoint fork CHECKPOINT --name trial-api --network trial
 ```
 
 `trial` has the same services as `app`, at the same addresses, and `trial-api` provides there what the original provides in `app`.
-Connections through the network that were open at the checkpoint end in the copy, and a program connects again by name.
+Connections through the network that were open at the checkpoint end in the copy, so its programs have to connect again.
 
 ## Seed a workload
 
-New replicas of a [service](/docs/guides/deploy-a-web-service) can start from a checkpoint instead of booting, which saves a long start-up.
+New replicas of a [service](/docs/guides/deploy-a-web-service) can start from a checkpoint, the **seed**, instead of booting.
+That helps if the program takes long to start.
 Deploy a service to take the checkpoint from:
 
 ```toml title="pages.toml"
@@ -137,14 +140,14 @@ capsid deploy pages.toml
 capsid ps
 ```
 
-`INSTANCE` is the name of its replica, which starts with `wl-` in `capsid ps`.
-A replica can be checkpointed only with `--keep-running`, so its service never sees it stop:
+Take the name of its replica from `capsid ps`, where it starts with `wl-`, and use it as `INSTANCE`.
+A replica can be checkpointed only with `--keep-running`:
 
 ```sh
 capsid checkpoint create INSTANCE --name warm --keep-running
 ```
 
-Copy the file to `pages-copies.toml`, and begin it with another name and the seed:
+Copy the file to `pages-copies.toml`, and replace its first two lines with these:
 
 ```toml
 name = "pages-copies"
@@ -159,11 +162,11 @@ capsid deploy pages-copies.toml
 
 Every new replica of `pages-copies` continues from the checkpoint.
 
-- The service has to run what the checkpoint ran, with the same image, command, environment, resources, and secrets, or the deploy fails with the first field that differs.
+- The service has to run what the checkpoint ran, with the same image, command, environment, resources, and secrets, or the deploy fails and names the first field that differs.
 - Its [`[volumes]`](/docs/reference/manifest) have to be the checkpoint's, at the same paths and sizes. Each replica gets copies of them, under its own names.
 - Only a replica's first start uses the seed. A restart, or a replica that already has its volumes, boots as usual, so a seed never rolls data back.
-- The memory still holds the variables of the source, such as its `CAPSID_REPLICA_ORDINAL`.
-- Once you remove the checkpoint, new replicas boot. While no worker that can restore it is online, they wait.
+- The program still has the environment of the replica that was saved, such as its `CAPSID_REPLICA_ORDINAL`.
+- Once you remove the checkpoint, new replicas boot. If the checkpoint exists but no worker that can restore it is online, they wait.
 
 ## Share with projects below
 
@@ -171,8 +174,8 @@ Every new replica of `pages-copies` continues from the checkpoint.
 capsid checkpoint share warm --with subtree
 ```
 
-The projects below can then fork the checkpoint and name it as a seed, by its name.
-Someone there who can't see this project needs `checkpoint.write` in the project that they fork into, which `member` has.
+The projects below can then use the name `warm` in `capsid checkpoint fork` and as a `seed`.
+To fork it, a person there needs `checkpoint.write` in their own project, which `member` has.
 `--with none` stops new forks.
 
 ## Fork from Python
@@ -202,7 +205,7 @@ with capsid.Sandbox.create(IMAGE) as original:
 - Connections to other machines break in a copy and after a restore, and the program has to connect again.
 - Copies start with the same memory, so anything random that your program generated before is the same in each.
 - A checkpoint contains secrets that were in memory. Its files are encrypted, and forks and restores wait while the [keyring](/docs/architecture/security#checkpoints-and-setup-snapshots) is sealed.
-- It works only with the same CPU model, kernel, and Firecracker version. To keep files for longer, use `capsid commit` or a volume.
+- A checkpoint works only with the same CPU model, kernel, and Firecracker version. To keep files for longer, use `capsid commit` or a volume.
 - Sandboxes that were started with `--rm`, have shared workspaces or issued database credentials, or write a new dataset version can't be checkpointed.
 
 ## Clean up

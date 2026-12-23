@@ -4,7 +4,7 @@ description: Keep a few Capsid sandboxes started and waiting, so that the next u
 ---
 
 A new sandbox has to boot first.
-If someone is waiting for it, start a few ahead of time, in a **pool**, and hand them out when they're needed.
+If someone waits for that, keep a few started ahead of time in a **pool**, and take one when you need it.
 
 ## Before you start
 
@@ -36,8 +36,8 @@ writable_mib = 512
 capsid pool deploy pool.toml
 ```
 
-Capsid now keeps 2 sandboxes waiting, on different workers if it can.
-There are never more than 4, including the ones in use.
+Capsid keeps 2 sandboxes waiting (`ready`), on different workers if it can.
+There are never more than 4 (`max_total`), including the ones in use.
 
 ## Take a sandbox
 
@@ -51,7 +51,7 @@ lease ec8f230c-0cad-4e2d-9224-f3026484aeb5
 ```
 
 The first line is the lease, on standard error, and the second is the sandbox's ID, on standard output.
-In the commands below, write them for `LEASE` and `SANDBOX`.
+Use them as `LEASE` and `SANDBOX` in the commands below.
 
 Use the sandbox like any other:
 
@@ -59,13 +59,13 @@ Use the sandbox like any other:
 capsid exec SANDBOX -- python3 -c 'print("hello")'
 ```
 
-It's yours for 10 minutes, which is what `lease_ms` says.
-For another time, add `--lease 30m`.
-Meanwhile, the pool starts a new one to have 2 waiting again.
+It's yours for 10 minutes, the `lease_ms` of the pool.
+For another time, add `--lease 30m` to the claim.
+Meanwhile, the pool starts another sandbox, so that 2 are waiting again.
 
-If none is ready, the pool starts one for you, and the command waits for it, up to a minute.
-`--wait 10s` sets another limit, and `--wait 0s` fails at once.
-When a claim fails, it says why, for example that the pool has its maximum of 4 members.
+If no sandbox is ready, the pool starts one for you, and the command waits for it, up to a minute.
+`--wait 10s` sets another limit, and with `--wait 0s` the claim fails at once.
+A claim that fails says why, for example that the pool has its maximum of 4 sandboxes.
 
 ## Keep it longer
 
@@ -73,7 +73,7 @@ When a claim fails, it says why, for example that the pool has its maximum of 4 
 capsid pool renew LEASE
 ```
 
-The time starts again from now.
+The lease starts again from now, with the same length.
 A program that may run for hours can take a short lease and renew it, so that a crash doesn't keep the sandbox for long.
 
 ## Give it back
@@ -82,13 +82,13 @@ A program that may run for hours can take a short lease and renew it, so that a 
 capsid pool release LEASE
 ```
 
-The sandbox is deleted, not used again, so the next user never sees your files.
+The sandbox is removed and never used again, so the next user doesn't see your files.
 The same happens when the lease ends, even if your program has crashed.
 
-## Bring your own settings
+## Give a claim its own settings
 
 The waiting sandboxes are all the same.
-What's special about your task comes with the claim, here a variable, a secret, a file, and a label:
+What your task needs comes with the claim, here a variable, a secret, a file, and a label:
 
 ```sh
 printf '%s' 'an-api-key' | capsid secret put pool-demo-key
@@ -98,13 +98,18 @@ capsid pool claim python \
   --secret-env API_KEY=pool-demo-key \
   --file /work/task.json=task.json \
   --label user=ada
+```
+
+With the sandbox's ID that this claim printed:
+
+```sh
 capsid exec SANDBOX -- sh -c 'echo $TASK; cat /work/task.json'
 ```
 
 The commands that you run there see the variables and the secret.
-The program that was already waiting doesn't, since a running program keeps its environment.
+The pool's own program, here `sleep`, doesn't, because it was already running.
 
-`--file` is for small text files, 32 KiB together with the variables.
+`--file` is for small text files. Together with the variables, they can have 32 KiB.
 Copy larger ones with `capsid cp`.
 `capsid pool inspect` shows the labels, so you can tell who has which sandbox.
 If your task shouldn't reach the network that the pool allows, add `--no-egress`.
@@ -121,7 +126,6 @@ capsid pool claim python --request-id "$id"
 ```
 
 Both commands print the same sandbox.
-That also works when another controller has taken over in between.
 
 ## Change the pool
 
@@ -131,8 +135,8 @@ Edit the file and deploy it again:
 capsid pool deploy pool.toml
 ```
 
-If the sandboxes would run something else now, such as another image, the waiting ones are replaced one at a time.
-With `--recreate`, they're all replaced at once, which also helps when the image's files are the same but the sandboxes went stale.
+If the change affects what the sandboxes run, such as another image, the waiting ones are replaced one at a time.
+`--recreate` replaces all of them at once, even if the file hasn't changed.
 Sandboxes that are in use stay as they are.
 
 You can also change the size alone, or stop the pool from starting new sandboxes for a while:
@@ -151,12 +155,12 @@ For a pool that grows with its use, set [`buffer_percent`](/docs/reference/pool#
 capsid pool inspect python
 ```
 
-`target` is how many should be waiting, and `obstacle` says what's in the way.
+`target` is how many should be waiting, and `obstacle` says why fewer are ready.
 If 5 sandboxes in a row fail to start, the pool stops trying.
 Fix the cause and deploy the file again, or run `capsid pool resume`.
 
 Other work has priority.
-When a worker is full, waiting sandboxes give up their place to anything else that has to start, and the pool fills up again once there's room.
+When a worker is full, waiting sandboxes are stopped to make room for any work that isn't a pool's, and the pool fills up again once there's room.
 
 ## Clean up
 

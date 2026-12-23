@@ -12,7 +12,7 @@ You need a [host with Capsid](/docs/installation), and on it:
 
 - for the Python parts, Python 3.12 or later with `venv`, and `git`;
 - for the TypeScript part, Node 22.18 or later, pnpm, and a checkout of Capsid;
-- for the copies at the end, more than 20 GiB of free disk space in `/var/lib`, where checkpoints go.
+- for the copies at the end, 25 GiB of free disk space in `/var/lib`, where checkpoints are stored.
 
 ## Run it from the CLI
 
@@ -23,7 +23,7 @@ capsid run -d --name session-1 --lifetime 10m --cpus 1 --memory-mib 512 \
   docker.io/library/python:3.13-slim -- sleep infinity
 ```
 
-It stops after that time even if your own program has crashed and forgotten about it.
+It stops after that time even if the program that started it has crashed.
 
 Copy the code in and run it:
 
@@ -41,7 +41,7 @@ echo $?
 
 You get the output and the exit status.
 `timeout` ends the command after 30 seconds, with status 124.
-With `-i`, the command can read your standard input.
+Add `-i` to let the command read your standard input.
 
 Remove the sandbox:
 
@@ -120,7 +120,7 @@ node sandbox.mts
 ## Install packages without giving the code network access
 
 The code may need `pandas`, but you don't want it on the internet.
-Install the packages once, in a sandbox of your own, and save that as an image:
+Install the packages once, in a sandbox with a network, and save its files as an image:
 
 ```sh
 capsid run -d --name pandas-setup --egress public docker.io/library/python:3.13-slim -- sleep infinity
@@ -158,7 +158,7 @@ with capsid.Sandbox.create("pandas", memory_mib=256, writable_mib=512) as sandbo
 ```
 
 Each copy has the memory, programs, and files of the original.
-An agent can try a different idea in each, and keep the one that worked.
+An agent can try a different idea in each one.
 [Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork) has the limits.
 
 ## Clean up

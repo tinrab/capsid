@@ -60,7 +60,7 @@ The same files give the same ID on any machine.
 ## Give it a budget
 
 Write the agent's manifest.
-Replace `BUNDLE_ID` with the whole line that the import printed, `sha256:` included:
+Replace `BUNDLE_ID` with the ID that the import printed, `sha256:` included:
 
 ```toml title="agent.toml"
 name = "planner"
@@ -130,7 +130,7 @@ curl -s http://127.0.0.1:7377/v1/children \
   -d '{"name": "try-1", "kind": "job", "image": "docker.io/library/python:3.13-slim", "argv": ["python3", "-V"]}'
 ```
 
-A script in the project's script host can have a budget as well, in [`[sandboxes]`](/docs/reference/script-bindings#sandboxes) of its `script.toml`.
+A [script](/docs/concepts/scripts) can have a budget as well, in [`[sandboxes]`](/docs/reference/script-bindings#sandboxes) of its `script.toml`.
 
 ## Drive a sandbox from outside
 
@@ -155,7 +155,7 @@ capsid --json fs cat workbench /work/plan.txt
 ```
 
 The line has a `failure`, here `not_found`, and a `reason`.
-The exit code also says which failure it was; [Failures and exit codes](/docs/reference/failures) lists them.
+The exit code also says which failure it was. [Failures and exit codes](/docs/reference/failures) lists them.
 
 ## Clean up
 

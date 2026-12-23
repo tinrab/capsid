@@ -79,7 +79,7 @@ capsid dev lock
 ```
 
 The image needs no driver.
-Capsid adds the driver's libraries of the worker to a sandbox with a GPU, among them `libcuda.so.1`.
+Capsid adds the worker's driver libraries, such as `libcuda.so.1`, to a sandbox with a GPU.
 
 ## Run the test once
 
@@ -92,7 +92,7 @@ Look for the GPU's name in the output, after `running 1 test`.
 
 `--gpu any` takes any kind.
 To choose one, write its kind from `capsid node gpus` and how many you need, such as `--gpu h100-80gb:1`.
-If none is free, the run waits, and `capsid pending` in another terminal says what for.
+If none is free, the run waits, and `capsid pending` in another terminal says what it's waiting for.
 
 Each run starts from a clean snapshot of your files, so it compiles everything again.
 
@@ -107,9 +107,8 @@ capsid dev exec -- cargo test -- --nocapture
 ```
 
 The second `cargo test` compiles nothing.
-The box keeps `/work` on a volume, with `target/` in it.
-Each `capsid dev exec` first sends the files you changed.
-`target/` is excluded in `[sync]`, so nothing touches it.
+Each `capsid dev exec` sends the files you changed, and the box keeps `/work` on a volume, with `target/` in it.
+Because `[sync]` excludes `target/`, sending files doesn't change it.
 
 The box holds the GPU until you stop it, since a sandbox with a GPU can't sleep:
 

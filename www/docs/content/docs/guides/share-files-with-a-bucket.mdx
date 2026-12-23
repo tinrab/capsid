@@ -16,10 +16,10 @@ printf 'home\nabout\npricing\nblog\ndocs\ncareers\n' | capsid bucket object put 
 
 ## Start the swarm
 
-Each worker reads the list, and for every page tries to write `claims/PAGE` with `if-none-match: *`.
-Only one write of a key can succeed; the others get 412 and try the next page.
+Each sandbox runs this script, which reads the list, and for every page tries to write `claims/PAGE` with `if-none-match: *`.
+Only one sandbox can write each key. The others get the status 412 and try the next page.
 
-```sh title="worker.sh"
+```sh title="claim.sh"
 api=http://127.0.0.1:7377/v1/buckets/crawl
 for page in $(curl -sf "$api/objects?key=pages.txt"); do
   status=$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
@@ -34,7 +34,7 @@ done
 
 ```sh
 for i in $(seq 1 5); do
-  capsid run -d --rm --memory-mib 256 --bucket crawl docker.io/curlimages/curl:8.11.1 -- sh -c "$(cat worker.sh)"
+  capsid run -d --rm --memory-mib 256 --bucket crawl docker.io/curlimages/curl:8.11.1 -- sh -c "$(cat claim.sh)"
 done
 ```
 
@@ -43,7 +43,7 @@ A sandbox can't reach a bucket that its launch doesn't name.
 
 ## Read the results
 
-Wait until `capsid ps` no longer lists the workers, which are removed when they finish.
+Wait until `capsid ps` no longer lists the five sandboxes, which are removed when they finish.
 Then look at what they wrote:
 
 ```sh
@@ -153,7 +153,7 @@ capsid bucket rm crawl --yes
 ```
 
 `capsid bucket rm` removes the bucket with its objects.
-It's refused while a sandbox or a script still names the bucket, so remove those first.
+Capsid refuses that while a sandbox or a script still names the bucket.
 The image `python-buckets` stays until `capsid image prune --all`, which removes every image that nothing uses.
 
 ## Next

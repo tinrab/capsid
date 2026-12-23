@@ -3,13 +3,13 @@ title: Let idle sandboxes sleep
 description: Make a Capsid sandbox give its memory back after it sits idle, and wake it with the next command, file operation, SSH session, or connection.
 ---
 
-A sandbox that waits between an agent's tool calls holds all its memory on a worker even while it waits.
+A sandbox holds all its memory on a worker, even while it only waits for an agent's next tool call.
 With `--sleep-after`, it **sleeps** once it has been idle that long: Capsid saves it with its memory and programs, and stops its VM.
-The next command wakes it where it was, so the caller only sees a slower first call.
+The next command wakes it, and its programs continue where they were.
 
 ## Before you start
 
-You need a host with more than 20 GiB of free disk space in `/var/lib`, because a sleeping sandbox is a checkpoint on its disk.
+You need a host with 25 GiB of free disk space in `/var/lib`, because a sleeping sandbox is a [checkpoint](/docs/concepts/checkpoints) on its disk.
 For the part on losing a host, you need a [cluster](/docs/guides/set-up-a-cluster) with two workers that have the same CPU model, kernel, and Firecracker version.
 
 ## Start a sandbox that sleeps
@@ -41,7 +41,7 @@ NAME    STATE     RUNTIME      PORTS  ID        ATTEMPT
 napper  sleeping  firecracker         INSTANCE  ATTEMPT
 ```
 
-`capsid inspect napper` shows under `sleep` since when it sleeps, and whether it was `idle` or you `requested` it.
+`capsid inspect napper` shows under `sleep` when it fell asleep, and the reason: `idle`, or `requested` by `capsid sleep`.
 
 A program that uses the CPU doesn't keep its sandbox awake, but a running `capsid exec` does.
 [Sleep and standby](/docs/reference/sleep-and-standby#what-counts-as-idle) has the rules, and shows how a program holds its sandbox awake.
@@ -60,7 +60,7 @@ still running
 ```
 
 Copying files, `capsid forward`, SSH, and connections to its published ports wake it as well.
-The call waits up to 2 minutes for the sandbox to run.
+A command or a copy waits up to 2 minutes for the sandbox to run.
 If its worker has no memory free, the sandbox wakes on another worker of the cluster, with its files and volumes.
 
 ## Know when it slept
@@ -107,15 +107,15 @@ curl http://127.0.0.1:8088
 About a minute after the `curl`, `capsid ps` shows the replica as `sleeping`, under a name that starts with `wl-`.
 The next `curl` wakes it, and waits until it answers.
 
-Anyone who uses the service wakes it: a request through a [route](/docs/reference/route), a connection to a published port, or a call on a [private network](/docs/guides/connect-services).
-A client with a short timeout of its own may have to try again.
+Any use of the service wakes it: a request through a [route](/docs/reference/route), a connection to a published port, or a call on a [private network](/docs/guides/connect-services).
+A client that gives up sooner than that has to try again.
 
 The replica keeps its volumes and its place in the service while it sleeps, and nothing starts another one for it.
 To stop a stateless service that nobody calls, without keeping its memory, [scale it to zero](/docs/guides/scale-a-service#stop-it-when-nobody-uses-it) instead.
 
 ## Survive the loss of its host
 
-A sleeping sandbox is a set of files on one worker, so while that worker is down, nobody can wake it.
+A sleeping sandbox is a set of files on one worker, so nobody can wake it while that worker is down.
 With `--standby asleep`, a second worker keeps a copy of those files, a **standby**:
 
 ```sh

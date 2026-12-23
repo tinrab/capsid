@@ -90,9 +90,9 @@ if __name__ == "__main__":
     app.deploy()
 ```
 
-`research` has no `egress`, so it can't reach the internet; it can only call `visit`.
-If you put a language model in here and a page tricks it, the model can visit more pages, but nothing else.
-That still lets it put data into a URL, so don't give the agent secrets.
+`research` has no `egress`, so it can't reach the internet. It can only call `visit`.
+If you add a language model here and a page tricks it, all the model can do is visit more pages.
+It could still send data out as part of a URL, so don't give the agent secrets.
 
 With `return_exceptions=True`, a page that fails three times doesn't stop the others.
 
@@ -154,8 +154,9 @@ capsid function result CALL_ID
 `max_sandboxes` is the most browsers at one time, up to 256.
 If your hosts don't have room for all of them, the rest wait, and `capsid pending` lists them.
 
-To get more room, [add workers](/docs/guides/add-workers); the code stays the same.
-If a worker fails, its pages are visited again on another one after about half a minute.
+To get more room, [add workers](/docs/guides/add-workers).
+The code stays the same.
+If a worker fails, its pages are visited again on another one after about 40 seconds.
 
 [`examples/crawler`](https://github.com/tinrab/capsid/tree/main/examples/crawler) in the repository is a longer version, which parses the links properly and lists the pages that failed.
 

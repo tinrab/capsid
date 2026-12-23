@@ -36,7 +36,7 @@ exclude = ["renders/", "*.blend1"]
 ```
 
 `packages` takes Blender from nixpkgs.
-`exclude` keeps old renders and Blender's backups on your machine.
+`exclude` leaves old renders and Blender's backups out of what Capsid uploads.
 
 ```sh
 capsid dev lock
@@ -88,7 +88,7 @@ capsid dev run --each 'scenes/*.blend' --out renders/ \
 In the command, `{}` stands for the file's path, and `{stem}` for its name without `.blend`.
 Your files are in `/work` there.
 
-The command prints how the jobs do:
+The command prints the progress of the jobs:
 
 ```txt
 3 jobs in group dev-art-3f2c9a1e, 3 at once; snapshot 2
@@ -115,7 +115,7 @@ If two jobs write the same file with different contents, the command fails and n
   Without it, up to 256 do, as the workers and the project's quota have room.
 - `--retries 2` runs a failed job up to two more times.
 
-Capsid may stop these jobs and start them again later when something more urgent needs the room, such as a teammate's single `capsid dev run`.
+If something more urgent needs the room, such as a teammate's single `capsid dev run`, Capsid may stop these jobs and start them again later.
 
 ## Leave it running
 

@@ -3,7 +3,7 @@ title: Run an image on this machine
 description: Run an image in a Firecracker VM on your own machine with capsid run --local, without root or a daemon to manage, or as a plain process.
 ---
 
-With `capsid run --local`, an image runs right where you are, in a Firecracker VM of its own.
+`capsid run --local` runs an image on the machine where you type it, in a Firecracker VM of its own.
 A CI runner, or an agent on your machine, can use it to run code it doesn't trust, without root.
 
 ## Before you start
@@ -12,7 +12,7 @@ You need an x86-64 Linux machine with KVM that is set up for VMs without root.
 Follow [Run Capsid without root](/docs/guides/run-capsid-without-root) up to and including "Unpack the release", and stop before you start the daemon.
 That installs `pasta` for the network, lets your user open `/dev/kvm` and make user namespaces, and puts the release into `~/capsid`.
 
-`capsid doctor` checks all of it:
+Check the setup:
 
 ```sh
 capsid doctor --storage-path ~ --guest-assets ~/capsid/guest/builder.json
@@ -37,7 +37,7 @@ Its files are deleted when it ends, unless you add `--keep`.
 
 Images are kept in `~/.local/state/capsid`, so the next run doesn't pull them again.
 Set `CAPSID_LOCAL_STATE` to use another directory.
-Only one run at a time can use it, so give a second one a directory of its own, with a short path.
+Only one run at a time can use the directory, so give a second run another one, with a short path.
 
 ## Run an image you built
 
@@ -55,8 +55,7 @@ If Docker answers that its driver doesn't support the OCI exporter, run `docker 
 
 A local run gives the program public egress by default, and blocks your machine's own addresses and private ranges.
 `--egress none` takes the network away.
-Since you aren't root, Capsid confines the VM itself instead of using Firecracker's jailer.
-[Runtimes](/docs/architecture/runtimes#firecracker) compares both.
+Without root, Capsid confines the VM itself instead of using Firecracker's jailer. [Runtimes](/docs/architecture/runtimes#firecracker) compares both.
 
 ## Run it as a plain process
 

@@ -6,8 +6,8 @@ description: Copy a database on a ledger as it was at some write, with capsid le
 In this guide, you copy a database that uses a [ledger](/docs/concepts/ledgers), and run the copy as a service of its own.
 You can then try a migration or a bad query on it, and the original doesn't change.
 
-All that such a database stores is in its ledger, as entries and snapshots.
-A **fork** is a new ledger with the entries up to an index, so it's the database as it was after that write.
+Everything that such a database stores is in its ledger, as entries and snapshots.
+A **fork** is a new ledger with the entries up to an index, so a service that follows it has the database as it was after that write.
 
 ## Before you start
 

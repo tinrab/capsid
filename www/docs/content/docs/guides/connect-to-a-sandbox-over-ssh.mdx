@@ -54,7 +54,7 @@ capsid ca sign crew --public-key id_ed25519.pub --principal alice > id_ed25519-c
 ```
 
 Alice saves the certificate as `~/.ssh/id_ed25519-cert.pub`, next to her key.
-It lives 8 hours unless you pass `--lifetime`, and a day at most.
+It's valid for 8 hours, or for as long as `--lifetime` says, up to a day.
 
 ## Let the principal in
 
@@ -107,7 +107,7 @@ ssh studio@acme 'python3 --version'
 | `TERM`, `LANG`, and `LC_*` | Set in the command's environment; other variables are dropped               |
 | A signal                   | `HUP`, `INT`, `QUIT`, and `TERM` reach the command; others are dropped      |
 
-It runs as the sandbox's user, in its working directory.
+The shell or command runs as the sandbox's user, in its working directory.
 `ssh` exits with the command's status.
 When the client disconnects first, the command gets `SIGHUP`.
 
@@ -144,7 +144,7 @@ Agent forwarding, X11 forwarding, and remote forwarding (`ssh -R`) are refused t
 
 `Permission denied (publickey)` with exit status 255 means that the gateway refused the certificate: it has expired, no authority of the cluster signed it, or `ssh` offered only the key.
 
-A certificate that signs in but can't use the sandbox gets the reason, and `ssh` exits with the same status as `capsid` would:
+If the certificate is valid but can't use the sandbox, you see the reason, and `ssh` exits with the same status as `capsid` would:
 
 ```txt
 capsid: no principal of the certificate (alice) of crew may instance.exec on instance studio
@@ -159,7 +159,7 @@ capsid: no principal of the certificate (alice) of crew may instance.exec on ins
 [Failures](/docs/reference/failures) lists every status.
 
 Grants are checked again for each shell, command, file transfer, and forward.
-A revoked grant stops the next one, and one that's already running continues until it ends.
+After you revoke a grant, the next one is refused, and those already running continue until they end.
 
 ## Clean up
 

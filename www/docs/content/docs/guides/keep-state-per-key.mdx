@@ -5,7 +5,7 @@ description: Give every room, user, or document its own sandbox with its own dat
 
 In this guide, you build a counter with a separate count for each room.
 Each room gets a VM and a disk of its own, and its VM runs only while someone uses it.
-Then you keep the data on several workers instead, and write the same kind of thing as a Python class.
+Then you keep data on several workers instead, and write a durable as a Python class.
 
 A room here is a [durable](/docs/concepts/durables): the one place in the cluster that runs a certain key.
 
@@ -14,8 +14,8 @@ A room here is a [durable](/docs/concepts/durables): the one place in the cluste
 The counter needs only a host with Capsid.
 Two later sections need more:
 
-- [Keep the data on several workers](#keep-the-data-on-several-workers) has a use in a cluster with [three workers](/docs/guides/add-workers) or more.
-  On fewer, the steps work, but the loss of a worker isn't covered.
+- [Keep the data on several workers](#keep-the-data-on-several-workers) needs a cluster with [three workers](/docs/guides/add-workers) or more to survive the loss of one.
+  The steps work on fewer.
 - [Write the class in Python](#write-the-class-in-python) needs the [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk).
 
 ## Write the class
@@ -176,7 +176,7 @@ backups = { schedule = "0 * * * *", keep = 24 }
 A backup is only as new as its schedule.
 For data that has to survive the loss of a worker, give a class `storage_mib` instead of a volume.
 Each key then gets a SQLite database that its sandbox uses through the [guest API](/docs/reference/guest-api-durables#storage-of-a-durable-sandbox).
-In a cluster, up to three workers have a copy, and a write is on most of them before the program gets its answer.
+In a cluster, up to three workers have a copy, and a write is on a majority of them before the program gets its answer.
 
 `notes.toml` in the repository is such a class.
 Its program keeps notes in a table, which it reads and writes with an HTTP request:
@@ -209,7 +209,7 @@ capsid durable fetch notes/kitchen /notes
 The first request prints the number of notes, `1`, and the second the notes, `milk`.
 
 If the worker that runs `kitchen` is lost, the key can start on another one 20 seconds after the worker's last report.
-It starts at once if a request keeps it running, and otherwise at its next request, with every write that was answered.
+It starts there at its next request, or at once if it was still handling one, and has every write that was answered.
 
 Such a sandbox can also set an [alarm](/docs/reference/guest-api-durables#the-alarm), a time at which Capsid starts it if necessary and sends it a request.
 With `serial = true`, it gets one request at a time.

@@ -48,7 +48,7 @@ export class Room {
 ```
 
 `fetch` gets every request for the room.
-It accepts a WebSocket with an attachment, here the client's name, which the room can read even after it left memory:
+It accepts a WebSocket with an attachment, here the client's name, which stays available after the room has left memory:
 
 ```js
   async fetch(request) {
@@ -108,7 +108,7 @@ When it's due, `alarm` removes the messages older than `KEEP_SECONDS`, and sets 
 ```
 
 Before it stores a message, the room asks `env.LIMITS` whether the sender may send one.
-That's the second class in the file, `RateLimit`, with an object for each API key.
+`LIMITS` is the second class in the file, `RateLimit`, with an object for each API key.
 
 `chat/script.toml` gives the script both classes and two settings:
 
@@ -228,8 +228,6 @@ Capsid loads the room again from its database, the room reads Ana's name from th
 {"id":3,"name":"ana","text":"still here","at":1796984231387}
 ```
 
-`awake` is then `true` again.
-
 ## Read the history
 
 A client can also read and send messages with plain HTTP requests:
@@ -272,7 +270,7 @@ done
 ```
 
 How many get through depends on what Ana sent in the last minute.
-The limit counts her messages in every room, and doesn't affect Bob.
+The limit counts all messages sent with Ana's key, in every room, and doesn't affect Bob.
 
 ## See the old messages removed
 
@@ -295,7 +293,7 @@ The alarm is stored with the messages, so it also runs when the room isn't in me
 
 ## Count the messages in Python
 
-`digest.py` deploys a Python function that reads a room's messages, and a Python durable, `chat-digest`, that keeps count of them after the room removed them.
+`digest.py` deploys a Python function that reads a room's messages, and a Python durable, `chat-digest`, that still counts them after the room has removed them.
 Send a message first if the room is empty, then run it:
 
 ```sh

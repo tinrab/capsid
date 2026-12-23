@@ -56,7 +56,8 @@ return self.reply(200, {"index": write.index})
 ```
 
 The holder of the claim runs the transaction, and appends the pages of the file that it changed as one entry.
-The transaction counts once the ledger has the entry; if the append fails, the file goes back to what it was.
+The transaction is committed once the ledger has the entry.
+If the append fails, the file goes back to what it was.
 The other replicas write the same pages into their files, so all copies are the same, even after `random()`.
 
 ## Create the ledgers and the network
@@ -69,8 +70,8 @@ capsid network create store \
   --service sql:8080 --ordinals sql=3 --holder sql=sql
 ```
 
-Only the holder can write, so a replica that gets a write and isn't the holder forwards it.
-`--holder` makes a name for that, `holder.kv` and `holder.sql`, which [leads to the replica with the claim](/docs/reference/private-network#reach-the-replica-that-writes).
+Only the holder can write, so the other replicas forward the writes they get.
+`--holder` gives them the names `holder.kv` and `holder.sql` for that, each of which [leads to the replica with the claim](/docs/reference/private-network#reach-the-replica-that-writes).
 
 ## Build the image
 
@@ -201,7 +202,8 @@ capsid scale sql --replicas 2
 
 A replica that Capsid stops hands over first.
 With `handover_ms`, Capsid tells it that it's about to stop, and waits up to 30 seconds for its answer.
-The replica releases the claim, if it has it, and answers, and Capsid stops it right away.
+The replica releases the claim, if it has it, and answers.
+Capsid then stops it right away.
 
 With `ledger = "sql"`, Capsid stops the holder last, so an update of all replicas moves the claim only once.
 

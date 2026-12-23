@@ -11,7 +11,7 @@ You add packages and a build step, take a box of your own that stays between com
 - The `capsid` command on the machine that has the repository, [connected to a host](/docs/guides/use-capsid-from-another-machine).
   The host itself works too.
 - `git`, and a repository.
-  The steps use a small Node.js project that you make first; nothing in them is specific to Node.
+  The steps use a small Node.js project that you make first, but they work for any language.
 - 6 vCPUs, 7 GiB of memory, and 20 GiB of disk free on the host, for the box, the database, and a second instance.
 
 ## Make a small project
@@ -92,7 +92,7 @@ To leave out more, list patterns in [`[sync] exclude`](/docs/reference/dev-file#
 
 The first `capsid dev` command makes your **instance**: a project of your own below the current one.
 It's named `dev-` and your name, such as `dev-ana`, or `dev-root` in a root shell on the host.
-Your snapshots, runs, and everything below go there, so you don't change anything for others in the project above.
+Your snapshots, your runs, and what you start in the next steps go there, so you don't change anything for others in the project above.
 
 In a team's project, you need a role that may create projects, such as [`developer`](/docs/reference/roles#projects-you-create).
 
@@ -123,8 +123,8 @@ You don't need Nix on your machine or on the host.
 ## Install dependencies once
 
 The project's dependency, `pg`, isn't installed yet.
-Work that should happen once, and not in every run, goes in a **step**.
-Add it to the end of the file:
+Install it in a **step**, which runs once and not in every run.
+Add the step to the end of `capsid.toml`:
 
 ```toml
 [[environment.steps]]
@@ -141,12 +141,11 @@ ls dist
 The first run builds the image with the step, and later runs reuse it.
 A step runs again only when its script or a file in `inputs` changes.
 
-The script starts in a copy of its inputs that isn't kept, and your tree covers `/work`.
-Install to a place outside both, such as `/node_modules`, where Node looks for packages too.
+The script starts in a temporary copy of its inputs, and in a run, your tree covers `/work`.
+So install to another place, such as `/node_modules`, where Node looks for packages too.
 If the repository has a `package-lock.json`, name both files in `inputs`, and use `npm ci` instead of `npm install`.
 
-What a run writes is lost when it ends, except for the directory that `--out` names.
-Capsid downloads that one into your tree.
+What a run writes is lost when it ends, except for the directory that `--out` names, which Capsid downloads into your tree.
 
 ## Work in a box
 
@@ -159,11 +158,10 @@ capsid dev exec -- npm test
 ```
 
 `capsid dev up` prints the instance's path, such as `default/dev-ana`.
-It copies your files only when it makes the box.
-After that, `capsid dev exec` sends what you changed or deleted since the last time, then runs the command in the box.
+`capsid dev exec` first sends what you changed or deleted since the last time, then runs the command in the box.
 
 For a file that you changed in both places, your machine's version wins.
-Paths that the snapshot leaves out, such as `dist/`, belong to the box, and nothing removes them there.
+Paths that the snapshot leaves out, such as `dist/`, stay in the box as they are.
 
 - `capsid dev shell` opens a shell in the box.
 - `capsid dev sync --watch` sends every change as you save it.
@@ -217,6 +215,7 @@ capsid dev exec -- npm test
 ```
 
 `capsid dev up` starts what's new or changed, and keeps `/work`.
+
 The box and the service share a private network, on which the service's name is its host name.
 Commands of `capsid dev run` aren't on it.
 

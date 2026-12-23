@@ -22,7 +22,7 @@ There are two ways to connect:
 
 ## Make a project for the agent
 
-On the host, create a project, and pull an image into it so that the agent's first sandbox starts fast:
+On the host, create a project, and pull an image into it so that the agent's first sandbox doesn't wait for it:
 
 ```sh
 capsid project create coding-agent
@@ -43,7 +43,7 @@ It can't see other projects or manage tokens.
 `assistant.json` holds the token.
 Move it to the machine where the client runs, to a file that only your user can read.
 
-A [profile](/docs/reference/profiles) on the project limits how many sandboxes, CPUs, and how much memory the agent can use at once.
+To limit how many sandboxes and how much CPU and memory the agent can use at once, give the project a [profile](/docs/reference/profiles).
 
 ## Add the server to the client
 
@@ -79,7 +79,7 @@ printf '%s\n' \
 ```
 
 It answers each request with one line of JSON.
-The second one has every tool with its description and its input schema, which is what the model sees.
+The second line has every tool with its description and its input schema, which is what the model sees.
 
 Now ask your agent for something that needs a sandbox, such as "Run `python3 -V` in a new sandbox".
 On the host, you can see the sandbox that it started:
@@ -104,7 +104,7 @@ capsid --project coding-agent access grant member --to person/corp/alice@example
 ```
 
 The project is the last part of the server's URL: `https://capsid.example.com/v1/mcp/coding-agent`.
-Without it, the tools act in the token's own project, or in the default project for a person who signed in.
+Without that part, the tools act in the token's own project, or in the default project for a person who signed in.
 
 | Client      | Add the server                                                                                                  |
 | ----------- | --------------------------------------------------------------------------------------------------------------- |
@@ -154,7 +154,7 @@ Every process in the sandbox can use these roles.
 - These sandboxes have no network access, and no tool gives it to them.
   Put what the agent needs, such as a compiler or packages, [into an image](/docs/guides/build-an-image-from-a-dockerfile) in its project.
 - `sandbox_exec` waits up to 60 seconds, or up to 600 with `timeout_ms`.
-  A command that still runs then gets SIGTERM, and the result says `timed_out`.
+  Capsid then sends SIGTERM to a command that still runs, and the result says `timed_out`.
 - `sandbox_exec` returns the last 64 KiB of stdout and of stderr, with the number of bytes cut before them.
 - `fs_read` returns up to 1 MiB, as text if the bytes are UTF-8 and as base64 otherwise, and says whether the file ends there.
 - `fs_write` takes text, or base64 with `"encoding": "base64"`.
@@ -168,7 +168,7 @@ A failed call is a tool error with the body that `capsid --json` prints:
 { "failure": "not_found", "reason": "/work/plan.txt doesn't exist" }
 ```
 
-By `failure`, the model can tell a missing file from a stopped sandbox or a full disk.
+From `failure`, the model can tell a missing file from a stopped sandbox or a full disk.
 [Failures and exit codes](/docs/reference/failures) lists the categories.
 
 ## Clean up
