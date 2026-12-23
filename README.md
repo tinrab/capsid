@@ -14,99 +14,100 @@
 🚧 WORK IN PROGRESS 🚧
 </div>
 
-## Crates
+<p align="center">
+    <a href="https://capsid.rabzelj.com/docs">Documentation</a>
+</p>
 
-### Shared definitions
+Capsid runs services, jobs, functions, databases, and sandboxes for AI agents, on one server or a cluster.
 
-- [capsid-core](./capsid-core): Macros, errors, and small utilities that every Capsid crate shares, the guest programs included.
-- [capsid-protocol](./capsid-protocol): Versioned, size-bounded messages between the Capsid host and its guest agent.
-- [capsid-model](./capsid-model): Types that Capsid's CLI, host, and manifests share: IDs, instance specs, lifecycle states, and API messages, with validation.
-- [capsid-oci-spec](./capsid-oci-spec): OCI image and distribution data models, with validation.
-- [capsid-image](./capsid-image): OCI image selection, validation, and layer unpacking, shared by the Capsid host and its image builder.
-- [capsid-registry](./capsid-registry): An OCI registry client for Capsid that pulls and pushes images, anonymous or with credentials.
-- [capsid-nix](./capsid-nix): Nix store paths, binary cache metadata, signatures, and archives, read without Nix.
-- [capsid-file](./capsid-file): Bounded file snapshots and descriptor-rooted writes behind capsid cp.
-- [capsid-raft](./capsid-raft): A replicated command log on openraft and SQLite, for Capsid controllers.
-- [capsid-p2p](./capsid-p2p): Peer networking between Capsid hosts over libp2p, with relays for hosts behind firewalls.
-- [capsid-relay](./capsid-relay): Thread-based TCP relays and a connection pool that carry forwarded streams over Capsid guest channels.
+Programs start from OCI images and run in Firecracker microVMs, or in gVisor or Docker if you prefer.
+A running VM can be saved with its memory, forked, put to sleep, and moved to another host.
 
-### Guest programs
+Storage, networking, secrets, and access control are built in.
+Projects nest, each with its own quotas and permissions, so you can build a platform on Capsid and let your customers run their code on it.
 
-- [capsid-guest](./capsid-guest): Code that the Capsid guest programs share: boot configuration, the host channel, and the guest error type.
-- [capsid-durable-sqlite](./capsid-durable-sqlite): The SQLite database of one Capsid durable in a guest: write-ahead log capture of each commit's pages, the runtime's hidden tables, and limits.
-- [capsid-agent](./capsid-agent): The init process and application supervisor that runs as PID 1 in every Capsid guest.
-- [capsid-builder](./capsid-builder): Unpacks OCI images into root filesystem disks inside a Capsid builder VM.
-- [capsid-workspace](./capsid-workspace): The guest service that stores Capsid's shared workspaces and serves them over confined SFTP sessions.
-- [capsid-isolate](./capsid-isolate): The guest program that runs a project's scripts in V8 isolates.
+## Install
 
-### Host primitives
+You need x86-64 Linux 6.1 or later with KVM and systemd.
+There are no published releases yet, so build one with [Rust](https://rustup.rs/) and [Nix](https://nixos.org/download/):
 
-- [capsid-host](./capsid-host): Linux host primitives that the Capsid crates share: durable files, the state layout, processes, systemd units, and stream relays.
-- [capsid-identity](./capsid-identity): Cluster and workload identity for Capsid: a certificate authority, member and grant certificates, TLS configurations, and signed workload tokens and certificates.
-- [capsid-kms](./capsid-kms): Keys that never leave Capsid's leader: encryption, signatures, and data keys for a project's KMS keys.
-- [capsid-acme](./capsid-acme): Certificates from an ACME CA for the hosts that Capsid edges serve: the account, orders answered through TLS-ALPN-01, and renewal information.
-- [capsid-oidc](./capsid-oidc): Sign-in for people through an OpenID Connect provider: discovery, the provider's keys, the device and authorization code grants, client metadata documents, and ID token verification.
-- [capsid-runtime](./capsid-runtime): Runs Capsid instances as Firecracker microVMs, as gVisor sandboxes, as Docker containers, or as host processes in a user namespace.
-- [capsid-task](./capsid-task): The command line with which the Capsid binary re-executes itself as a supervisor, preparer, or network helper.
-- [capsid-client](./capsid-client): The HTTP client for the Capsid daemon API, over its Unix socket, HTTPS, or SSH.
-- [capsid-egress](./capsid-egress): Controls what Capsid guests reach on the network: access policies, grants, the egress gateway, and a pinning DNS resolver.
-- [capsid-issuer](./capsid-issuer): Database credentials that a Capsid controller creates for one attempt and revokes when it ends.
+```sh
+git clone https://github.com/tinrab/capsid
+cd capsid
+rustup target add x86_64-unknown-linux-musl
+nix develop --command just release
+```
 
-### Storage and errors
+Install it on the server:
 
-- [capsid-database](./capsid-database): The schema version check, record encoding, errors, targets, and transaction helpers that Capsid's SQLite databases share.
-- [capsid-placement](./capsid-placement): Chooses the worker for a Capsid instance from node capacity, reservations, and labels.
-- [capsid-authority](./capsid-authority): The Capsid controller's SQLite database, replicated between controllers over Raft.
-- [capsid-image-catalog](./capsid-image-catalog): The catalog of a Capsid host's prepared images, with journals of registry pulls and cache prunes.
-- [capsid-worker-journal](./capsid-worker-journal): A Capsid worker's journal: its membership, the attempts it runs and their history, and deliveries from controllers.
-- [capsid-store](./capsid-store): The Capsid controller's records in its replicated database, with request receipts and the recovery database.
-- [capsid-error](./capsid-error): The error type of the Capsid host crates, whose category sets the HTTP status of a reply.
-- [capsid-fault](./capsid-fault): Fault-injection points for Capsid's acceptance suites, compiled out unless their feature is on.
+```sh
+tar --zstd -xf dist/capsid-VERSION-x86_64-linux.tar.zst
+sudo capsid-VERSION/bin/capsid install
+```
 
-### Node runtime
+## Usage
 
-- [capsid-attempt](./capsid-attempt): The records of one Capsid instance attempt that the worker and the VM supervisor share.
-- [capsid-artifact](./capsid-artifact): The content-addressed cache where a Capsid host keeps prepared images and other artifacts.
-- [capsid-bundle](./capsid-bundle): Content-addressed code bundles that Capsid stages into guests before launch.
-- [capsid-dataset](./capsid-dataset): Versioned datasets that Capsid keeps by content, copies between hosts, and mounts into sandboxes.
-- [capsid-disk](./capsid-disk): Instance and volume disks for Capsid: sparse backing files, ext4 formatting, and the leases that guard them.
-- [capsid-quorum](./capsid-quorum): What Capsid's replicated storage shares: the generations that fence replicas, majorities, claims, requests to every replica, and each worker's table of stores.
-- [capsid-durable-storage](./capsid-durable-storage): Keeps the storage of Capsid durables on workers: each object's database file, written from the pages of its commits and replicated to a majority of a shard's workers.
-- [capsid-segment-log](./capsid-segment-log): Replicated logs on Capsid workers: a sequencer per generation, replicas that fsync every entry, claims that fence older generations, and catch-up by index range.
-- [capsid-ledger-storage](./capsid-ledger-storage): Ledgers on Capsid workers: the sequencer of each ledger, its claims, epochs, retries, and snapshots, over the segment log's replicas.
-- [capsid-network](./capsid-network): Network namespaces for Capsid guests, with uplinks and nftables egress and protection rules.
-- [capsid-publication](./capsid-publication): Publishes Capsid guest ports on the host, with TCP forwarders into the guest.
-- [capsid-checkpoint](./capsid-checkpoint): Captures and restores Firecracker VM state for Capsid checkpoints, forks, and moves.
-- [capsid-transfer](./capsid-transfer): Moves Capsid disk images between hosts in resumable, verified extents.
-- [capsid-volume](./capsid-volume): Named Capsid volumes: provisioning, backups, and moves between hosts.
-- [capsid-supervisor](./capsid-supervisor): The Capsid VM supervisor, a process that boots one instance attempt, monitors it, and handles its boot snapshot.
-- [capsid-preparation](./capsid-preparation): Turns OCI images into bootable Capsid disks: registry pulls, the builder VM, and cache pruning.
+Run the commands as root.
 
-### Cluster
+```sh
+# Run a command in a VM
+capsid run --rm docker.io/library/alpine:3.22 -- echo hello
 
-- [capsid-cluster-protocol](./capsid-cluster-protocol): The wire protocol between Capsid nodes: routes, size limits, and enrollment, renewal, and session messages.
-- [capsid-membership](./capsid-membership): A Capsid node's side of cluster membership: enrollment, certificate renewal and recovery, and peer networking.
-- [capsid-cluster-registry](./capsid-cluster-registry): The Capsid controller's records of cluster members: enrollment tokens, certificates, sessions, and relays.
-- [capsid-egress-authority](./capsid-egress-authority): The local service that a Capsid worker's egress gateway asks for grants, accounting, and credentials.
-- [capsid-attachment](./capsid-attachment): Connects Capsid clients to a process, port, or workspace on any worker, through brokered tickets or direct grants.
-- [capsid-proxy](./capsid-proxy): Capsid service proxies, which carry connections to guest ports on workers along routes a controller assigns.
-- [capsid-edge](./capsid-edge): The HTTP entrance of Capsid, with host names, TLS, API keys, and routing to replicas.
-- [capsid-announce](./capsid-announce): Addresses that several Capsid edges share: announcing them by BGP, holding them by VRRP, and passing packets on to the edge that knows a connection.
+# Start a sandbox and open a shell in it
+capsid run -d --name box docker.io/library/python:3.13-slim -- sleep infinity
+capsid exec -it box -- bash
 
-### Worker and controllers
+# Save it with its memory, and start three copies
+capsid checkpoint create box --name ready --keep-running
+capsid checkpoint fork ready --name idea --count 3
+```
 
-- [capsid-worker](./capsid-worker): A Capsid worker, which admits instances against host capacity, launches them through VM supervisors, and reconciles them.
-- [capsid-controller](./capsid-controller): The Capsid control actor's request framework: the context requests run against, the channel that queues them, and the replies they wait on.
-- [capsid-recovery](./capsid-recovery): Checks a Capsid node's state after a restart and inventories what a lost worker left behind.
-- [capsid-job](./capsid-job): Capsid jobs, job groups, and function runs: placing them on workers and recording how they finish.
-- [capsid-relocation](./capsid-relocation): Moves Capsid sandboxes between workers and restarts them after a worker fails, with checkpoints.
-- [capsid-workload](./capsid-workload): Capsid workloads and sandbox pools: revisions, rolling updates, autoscaling, and published services.
-- [capsid-workspace-host](./capsid-workspace-host): The host side of Capsid's shared workspaces: storage, mounts, and the gateway that guests reach them through.
-- [capsid-guest-gateway](./capsid-guest-gateway): Handles the calls a Capsid guest makes to its host, such as starting child sandboxes and opening attachments.
-- [capsid-cluster](./capsid-cluster): The Capsid controller's server for cluster members, and the agent every enrolled worker runs.
-- [capsid-api](./capsid-api): The Capsid daemon's HTTP API on a Unix socket and over TLS, with API tokens, roles, and authorization.
+Services are described in a file:
 
-### Binaries
+```toml
+# web.toml
+name = "web"
+kind = "service"
+image = "docker.io/library/nginx:1.29-alpine"
+replicas = 2
+published_ports = ["8080:80"]
 
-- [capsid-daemon](./capsid-daemon): Wires the Capsid host service together: the daemon, its periodic work, helper processes, and doctor checks.
-- [capsid](./capsid): Universal workload orchestrator.
+[resources]
+vcpus = 1
+memory_mib = 256
+
+[readiness]
+kind = "http"
+port = 80
+path = "/"
+```
+
+```sh
+capsid deploy web.toml
+curl http://127.0.0.1:8080
+```
+
+## Cluster
+
+```toml
+# cluster.toml
+name = "prod"
+
+[[host]]
+name = "c1"
+ssh = "root@203.0.113.10"
+address = "10.0.0.10"
+role = "controller"
+
+[[host]]
+name = "w1"
+ssh = "root@203.0.113.21"
+address = "10.0.0.21"
+role = "worker"
+```
+
+This installs Capsid on every host over SSH and joins them:
+
+```sh
+capsid cluster up cluster.toml --release dist/capsid-VERSION-x86_64-linux.tar.zst
+```
