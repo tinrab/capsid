@@ -1,9 +1,65 @@
 ---
 title: Test on a GPU you don't have
-description: Run a repository's CUDA tests on a datacenter GPU of the cluster with capsid dev run --gpu, and keep the build warm in an instance for the edit and test loop.
+description: Run a repository's GPU tests on a GPU of your cluster with capsid dev run --gpu, and keep the build between runs.
 ---
 
-In this guide, you run a Rust crate's CUDA tests on an H100 of the cluster from a laptop without one, first as a single run, then in an instance that keeps the build between runs.
+In this guide, you write a Rust test that needs an NVIDIA GPU, and run it on a worker's GPU from a machine without one.
+First you run it once, and then in a box that keeps the build, so that the next test starts sooner.
+
+## Before you start
+
+- A worker with an NVIDIA GPU that gVisor can use, as [Use GPUs](/docs/guides/use-gpus) sets up.
+  `capsid node gpus` lists the GPUs, their kinds, and the reasons why one can't be used.
+- A project that may use GPUs.
+  `default` may; another one needs [a profile with GPU kinds](/docs/guides/use-gpus#let-a-project-use-them).
+- The `capsid` command on the machine with your code, [connected to the host](/docs/guides/use-capsid-from-another-machine).
+
+## Write a test that needs a GPU
+
+This crate asks NVIDIA's driver for the name of the first GPU:
+
+```sh
+mkdir -p kernels/src
+cd kernels
+```
+
+```toml title="Cargo.toml"
+[package]
+name = "kernels"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+libloading = "0.8"
+```
+
+```txt title="src/lib.rs"
+use std::ffi::{CStr, c_char, c_int, c_uint};
+
+use libloading::{Library, Symbol};
+
+pub fn gpu_name() -> Result<String, libloading::Error> {
+    let mut device = 0;
+    let mut name = [0 as c_char; 256];
+    unsafe {
+        let cuda = Library::new("libcuda.so.1")?;
+        let init: Symbol<unsafe extern "C" fn(c_uint) -> c_int> = cuda.get(b"cuInit")?;
+        let get: Symbol<unsafe extern "C" fn(*mut c_int, c_int) -> c_int> =
+            cuda.get(b"cuDeviceGet")?;
+        let read: Symbol<unsafe extern "C" fn(*mut c_char, c_int, c_int) -> c_int> =
+            cuda.get(b"cuDeviceGetName")?;
+        assert_eq!(init(0), 0, "cuInit failed");
+        assert_eq!(get(&mut device, 0), 0, "no GPU");
+        assert_eq!(read(name.as_mut_ptr(), 256, device), 0, "no name");
+        Ok(CStr::from_ptr(name.as_ptr()).to_string_lossy().into_owned())
+    }
+}
+
+#[test]
+fn finds_a_gpu() {
+    println!("{}", gpu_name().unwrap());
+}
+```
 
 ## Describe the environment
 
@@ -11,51 +67,94 @@ In this guide, you run a Rust crate's CUDA tests on an H100 of the cluster from 
 [environment]
 name = "kernels"
 image = "docker.io/library/rust:1.92-bookworm"
-packages = ["cudaPackages.cudatoolkit"]
-vcpus = 16
-memory_mib = 65536
-
-[environment.nix]
-allow_unfree = true
-caches = [{ url = "https://cuda.cache.example", key = "cuda.cache.example-1:Bs3B2Hb0dTgUuR9jI7cHjI2n4m2zPpB6hWc0O8U7nVY=" }]
+vcpus = 4
+memory_mib = 8192
 
 [sync]
 exclude = ["target/"]
 ```
 
-The CUDA toolkit is unfree, so `cache.nixos.org` doesn't have it.
-Put the URL of a cache that has it, such as the NixOS community's CUDA cache or your team's own, in `caches`, with the public key its `.narinfo` files are signed by; the values above are placeholders.
-The GPU's driver is the worker's, as for any [GPU sandbox](/docs/guides/use-gpus).
-
 ```sh
 capsid dev lock
 ```
 
-## Run the tests once
+The image needs no driver.
+Capsid adds the driver's libraries of the worker to a sandbox with a GPU, among them `libcuda.so.1`.
+
+## Run the test once
 
 ```sh
-capsid dev run --gpu h100-80gb:1 -- cargo test --release -p kernels
+capsid dev run --gpu any -- cargo test -- --nocapture
 ```
 
-The run goes to gVisor, since Firecracker takes no GPU, and waits while no H100 is free; `capsid pending` says for what.
-Its output streams to your terminal, and its exit status is `cargo`'s.
-Each run starts from a clean snapshot, so it builds `target/` from scratch.
+Look for the GPU's name in the output, after `running 1 test`.
+`capsid dev run` exits with the status of `cargo`, so CI can use it too.
 
-## Keep the build warm
+`--gpu any` takes any kind.
+To choose one, write its kind from `capsid node gpus` and how many you need, such as `--gpu h100-80gb:1`.
+If none is free, the run waits, and `capsid pending` in another terminal says what for.
 
-For the loop of edit, build, and test, take an instance with the GPU:
+Each run starts from a clean snapshot of your files, so it compiles everything again.
+
+## Keep the build
+
+For the loop of edit, build, and test, start a box with the GPU:
 
 ```sh
-capsid dev up --gpu h100-80gb:1
-capsid dev exec -- cargo test --release -p kernels
+capsid dev up --gpu any
+capsid dev exec -- cargo test -- --nocapture
+capsid dev exec -- cargo test -- --nocapture
 ```
 
-The instance's box keeps `/work` on a volume, so `target/` survives between commands.
-Each `dev exec` first sends the files that changed since the last one, and removes the ones you deleted; `target/` is excluded, so a push never touches it.
-The box holds the GPU until you stop it:
+The second `cargo test` compiles nothing.
+The box keeps `/work` on a volume, with `target/` in it.
+Each `capsid dev exec` first sends the files you changed.
+`target/` is excluded in `[sync]`, so nothing touches it.
+
+The box holds the GPU until you stop it, since a sandbox with a GPU can't sleep:
 
 ```sh
 capsid dev down
 ```
 
-`dev down` keeps the volume, so the next `dev up` finds `target/` where it was.
+`capsid dev down` keeps the volume, and the next `capsid dev up --gpu any` finds `target/` as it was.
+
+## Compile CUDA code
+
+A crate that compiles CUDA code needs `nvcc`, which is in the CUDA toolkit in nixpkgs.
+The toolkit isn't free software, so `cache.nixos.org` doesn't have it.
+You need another Nix binary cache that does, such as one of your team, with its URL and the public key that signs it:
+
+```toml title="capsid.toml"
+[environment]
+name = "kernels"
+image = "docker.io/library/rust:1.92-bookworm"
+packages = ["cudaPackages.cudatoolkit"]
+vcpus = 4
+memory_mib = 8192
+
+[environment.nix]
+allow_unfree = true
+caches = [{ url = "CACHE_URL", key = "CACHE_KEY" }]
+
+[sync]
+exclude = ["target/"]
+```
+
+`CACHE_KEY` has the form `NAME:BASE64`, as the cache's owner publishes it.
+Run `capsid dev lock` again after you add the packages.
+
+## Clean up
+
+```sh
+capsid dev down --purge --yes
+```
+
+This removes your instance with its snapshots, its image, and the volume.
+Then delete the `kernels` directory.
+
+## Next
+
+- [Use GPUs](/docs/guides/use-gpus): GPUs in other sandboxes, and taking one out of service
+- [Set up a development environment](/docs/guides/set-up-a-development-environment): packages, build steps, and services
+- [`capsid.toml`](/docs/reference/dev-file#environmentnix): Nix packages and caches
