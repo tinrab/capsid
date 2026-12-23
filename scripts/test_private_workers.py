@@ -373,7 +373,6 @@ def wake(lab):
             *("exec", name, "--", "/bin/busybox", "wget", "-q", *options),
             *("-O", "-", f"http://web:8080/{path}"),
             expected=expected,
-            timeout=90,
         )
 
     deploy("v1")

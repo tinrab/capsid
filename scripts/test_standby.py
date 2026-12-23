@@ -26,12 +26,12 @@ from cluster_fixture import Cluster
 from service_programs import WATCH
 
 # A minute between saves, and the time that one takes.
-SAVE_WAIT = 240
+SAVE_TIMEOUT = 240
 
 # A worker is missed for forty seconds before anything moves.
-TAKE_OVER_WAIT = 180
+TAKE_OVER_TIMEOUT = 180
 
-COMMAND_WAIT = 180
+EXEC_TIMEOUT = 180
 
 # Counts in memory, and checks that the volume still has the number before.
 COUNT = """
@@ -99,12 +99,11 @@ class Saved:
                 "-c",
                 command,
                 expected=frozenset([0, EXIT_CODES["busy"]]),
-                timeout=COMMAND_WAIT,
             )
             return result if result.returncode == 0 else None
 
         return self.session.wait(
-            answered, COMMAND_WAIT, 1, description=f"an exec in {self.name}"
+            answered, EXEC_TIMEOUT, 1, description=f"an exec in {self.name}"
         ).stdout
 
     def identify(self):
@@ -126,7 +125,7 @@ class Saved:
             return latest if latest["taken_at"] > (after or 0) else None
 
         return self.session.wait(
-            taken, SAVE_WAIT, 1, description=f"a save of {self.name}"
+            taken, SAVE_TIMEOUT, 1, description=f"a save of {self.name}"
         )
 
     def unchanged(self):
@@ -135,9 +134,7 @@ class Saved:
 
 class Counter(Saved):
     def __init__(self, session, name, image, node):
-        session.command(
-            "volume", "create", "work", "--node", node, "--size", "64MiB", timeout=120
-        )
+        session.command("volume", "create", "work", "--node", node, "--size", "64MiB")
         session.command(
             "run", "-d", "--name", name, "--memory-mib", "256", "-w", "/root",
             "--standby", "always", "--standby-every", "1m",
@@ -149,7 +146,6 @@ class Counter(Saved):
             session.command(
                 "exec", name, "--", "sh", "-c",
                 f"setsid python3 /root/{path}.py </dev/null >/dev/null 2>&1 &",
-                timeout=COMMAND_WAIT,
             )  # fmt: skip
         super().__init__(session, name)
         session.wait(
@@ -212,7 +208,7 @@ def killed(session, report, workers, counter):
     workers.kill(old)
     session.wait(
         lambda: counter.runs_on(save["node"]),
-        TAKE_OVER_WAIT,
+        TAKE_OVER_TIMEOUT,
         0.5,
         description="the sandbox running on its standby",
     )
@@ -270,14 +266,14 @@ def cut_off(session, report, workers, counter):
     try:
         session.wait(
             lambda: counter.inspect()["attempt"] != record["attempt"],
-            TAKE_OVER_WAIT,
+            TAKE_OVER_TIMEOUT,
             0.1,
             description="the take-over",
         )
         taken = time.monotonic()
         session.wait(
             lambda: counter.runs_on(save["node"]),
-            TAKE_OVER_WAIT,
+            TAKE_OVER_TIMEOUT,
             0.5,
             description="the sandbox running on its standby",
         )
@@ -342,7 +338,7 @@ def died_in_a_save(session, report, workers, counter):
     old = workers.nodes.index(record["worker"])
     session.wait(
         lambda: counter.inspect()["saves"].get("next"),
-        SAVE_WAIT,
+        SAVE_TIMEOUT,
         0.1,
         description="a save under way",
     )
@@ -385,7 +381,7 @@ def service_taken_over(session, report, workers, web):
     workers.kill(old)
     session.wait(
         lambda: web.runs_on(save["node"]),
-        TAKE_OVER_WAIT,
+        TAKE_OVER_TIMEOUT,
         0.5,
         description="the replica running on its standby",
     )
@@ -415,9 +411,7 @@ def box(session, report, image):
     saved.save()
     report.check("a box from a capsid.toml is saved while it runs")
     with contextlib.chdir(tree):
-        session.command(
-            "dev", "down", "--instance", "box", "--purge", "--yes", timeout=300
-        )
+        session.command("dev", "down", "--instance", "box", "--purge", "--yes")
 
 
 def main():
@@ -442,13 +436,13 @@ def main():
         service_taken_over(session, report, workers, web)
         box(session, report, args.image)
 
-        session.command("workload", "rm", "web", timeout=COMMAND_WAIT)
-        session.command("stop", "counter", timeout=COMMAND_WAIT)
+        session.command("workload", "rm", "web")
+        session.command("stop", "counter")
         report.check(
             "a stop drops the saves", "latest" not in counter.inspect().get("saves", {})
         )
-        session.command("rm", "counter", timeout=COMMAND_WAIT)
-        session.command("volume", "rm", "work", "--yes", timeout=COMMAND_WAIT)
+        session.command("rm", "counter")
+        session.command("volume", "rm", "work", "--yes")
         session.wait(lambda: session.json("--all-projects", "ps") == [], 120)
         for worker in workers.workers:
             session.wait(lambda root=worker.root: terminal(root), 60)

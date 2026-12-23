@@ -304,8 +304,9 @@ def main():
                 if entry["replica"]["state"]["kind"] == "bound"
             )
 
-        # Both replicas asleep; one that still settles a wake answers busy.
         def put_to_sleep():
+            """Put both replicas to sleep; one that still settles a wake answers
+            busy."""
             for name in ("box", "kv"):
                 target = replica(name)["id"]
                 developer.wait(

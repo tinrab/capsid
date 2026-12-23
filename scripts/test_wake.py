@@ -92,12 +92,12 @@ DATABASE_PROGRAM = (
     "echo {value} > /data/value; " + SERVER
 )
 
-SLEEP_AFTER = 60
+SLEEP_AFTER_SECONDS = 60
 
 # The idle time, the worker's two-second reports, and the capture.
-SLEEP_WAIT = 180
+SLEEP_TIMEOUT = 180
 
-WAKE_WAIT = 150
+WAKE_TIMEOUT = 150
 
 
 def main():
@@ -133,12 +133,12 @@ def main():
         manifest.write_text(
             SERVICE.format(
                 program=json.dumps(UPGRADING),
-                sleep_after_ms=SLEEP_AFTER * 1000,
+                sleep_after_ms=SLEEP_AFTER_SECONDS * 1000,
                 published=published,
                 network=network["id"],
             )
         )
-        session.command("deploy", manifest, timeout=WAKE_WAIT)
+        session.command("deploy", manifest)
         session.command(
             "route",
             "put",
@@ -183,7 +183,7 @@ def main():
         def deploy_database(value):
             program = json.dumps(DATABASE_PROGRAM.replace("{value}", value))
             database.write_text(DATABASE.format(program=program))
-            session.command(*team, "deploy", database, timeout=WAKE_WAIT)
+            session.command(*team, "deploy", database)
             return replica("db", *team)
 
         def in_database(command, expected=0):
@@ -196,13 +196,12 @@ def main():
                 "-c",
                 command,
                 expected=expected,
-                timeout=WAKE_WAIT,
             )
 
         before = deploy_database("one")
         database_idle = time.monotonic()
 
-        def get(port, host, timeout=WAKE_WAIT):
+        def get(port, host, timeout=WAKE_TIMEOUT):
             client = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
             try:
                 client.request("GET", "/data", headers={"Host": host})
@@ -218,14 +217,12 @@ def main():
                 and instance["observed"]["kind"] == "stopped"
             )
 
-        # Returns the attempt that fell asleep.
         def put_to_sleep(service="web", *scope):
+            """Put a replica to sleep and return the attempt that fell asleep."""
             instance = replica(service, *scope)["id"]
             attempt = session.wait(
                 lambda: (
-                    session.execute(
-                        *scope, "sleep", instance, expected=None, timeout=WAKE_WAIT
-                    ).returncode
+                    session.execute(*scope, "sleep", instance, expected=None).returncode
                     == 0
                     and replica(service, *scope)["attempt"]
                 ),
@@ -234,12 +231,15 @@ def main():
                 description="a sleep request",
             )
             session.wait(
-                lambda: asleep(service, *scope), SLEEP_WAIT, 0.5, description="a sleep"
+                lambda: asleep(service, *scope),
+                SLEEP_TIMEOUT,
+                0.5,
+                description="a sleep",
             )
             return attempt
 
-        # Whether one wake brought the replica back since `slept`.
         def woke_once(slept):
+            """Whether one wake brought the replica back since `slept`."""
             current = replica()
             return (
                 current["id"] == first["id"]
@@ -264,7 +264,6 @@ def main():
             "--",
             "-c",
             "exec /bin/busybox sleep 86400",
-            timeout=WAKE_WAIT,
         )
 
         def call(name):
@@ -281,7 +280,6 @@ def main():
                 "-",
                 f"http://{name}:8080/data",
                 expected=None,
-                timeout=WAKE_WAIT,
             ).stdout
 
         session.wait(
@@ -298,7 +296,7 @@ def main():
         slept = put_to_sleep()
         started = time.monotonic()
         requests = [pool.submit(get, edge, "web.localhost") for _ in range(10)]
-        answers = [request.result(timeout=WAKE_WAIT) for request in requests]
+        answers = [request.result(timeout=WAKE_TIMEOUT) for request in requests]
         report["edge_wake_seconds"] = round(time.monotonic() - started, 3)
         report["edge_answers"] = answers
         report.check(
@@ -338,7 +336,7 @@ def main():
             while reply.readline().strip():
                 pass
             opened = time.monotonic()
-            while time.monotonic() - opened < SLEEP_AFTER + 20:
+            while time.monotonic() - opened < SLEEP_AFTER_SECONDS + 20:
                 assert replica()["desired"] == "running", replica()
                 time.sleep(2)
             upgraded.sendall(b"still here\n")
@@ -348,13 +346,13 @@ def main():
             b" 101 " in status and heard == b"still here\n",
         )
         closed = time.monotonic()
-        session.wait(asleep, SLEEP_WAIT, 1, description="a sleep after the socket")
+        session.wait(asleep, SLEEP_TIMEOUT, 1, description="a sleep after the socket")
         report["sleep_after_socket_seconds"] = round(time.monotonic() - closed, 3)
         report.check("the service sleeps again once the socket is closed")
 
         session.wait(
             lambda: asleep("db", *team),
-            SLEEP_WAIT,
+            SLEEP_TIMEOUT,
             1,
             description="the database's idle sleep",
         )
@@ -387,7 +385,6 @@ def main():
             "--",
             "-c",
             "exec /bin/busybox sleep 86400",
-            timeout=WAKE_WAIT,
         )
         refused = in_database("true", expected=None)
         report["quota_refusal"] = refused.stderr
@@ -397,8 +394,8 @@ def main():
             and "memory" in refused.stderr
             and asleep("db", *team),
         )
-        session.command(*team, "stop", "tenant", timeout=WAKE_WAIT)
-        session.command(*team, "rm", "tenant", timeout=WAKE_WAIT)
+        session.command(*team, "stop", "tenant")
+        session.command(*team, "rm", "tenant")
         read = session.wait(
             lambda: (
                 (result := in_database("/bin/busybox cat /tmp/starts", None)).returncode
@@ -431,9 +428,8 @@ def main():
             "--",
             "-c",
             "echo changed > /data/value",
-            timeout=WAKE_WAIT,
         )
-        session.command(*team, "rm", "writer", timeout=WAKE_WAIT)
+        session.command(*team, "rm", "writer")
         read = in_database("/bin/busybox cat /tmp/starts")
         report.check(
             "a replica boots afresh when its volume was written to while it slept",
@@ -448,9 +444,7 @@ def main():
             and in_database("/bin/busybox cat /data/value").stdout == "two\n",
         )
         put_to_sleep("db", *team)
-        session.command(
-            *team, "workload", "rm", "db", "--volumes", "--yes", timeout=WAKE_WAIT
-        )
+        session.command(*team, "workload", "rm", "db", "--volumes", "--yes")
         session.wait(
             lambda: session.json(*team, "workload", "ls") == [],
             120,
@@ -479,7 +473,6 @@ def main():
             "--",
             "-c",
             SERVER,
-            timeout=WAKE_WAIT,
         )
         session.wait(
             lambda: (
@@ -500,7 +493,7 @@ def main():
             )
 
         def put_box_to_sleep():
-            session.command("sleep", "box", timeout=WAKE_WAIT)
+            session.command("sleep", "box")
 
             def asleep():
                 sandbox = session.json("inspect", "box")
@@ -511,7 +504,7 @@ def main():
                 )
 
             return session.wait(
-                asleep, SLEEP_WAIT, 0.5, description="the sandbox's sleep"
+                asleep, SLEEP_TIMEOUT, 0.5, description="the sandbox's sleep"
             )
 
         def box_woke_once(slept):
@@ -524,7 +517,7 @@ def main():
         slept = put_box_to_sleep()
         started = time.monotonic()
         requests = [pool.submit(get, box_port, "127.0.0.1") for _ in range(5)]
-        answers = [request.result(timeout=WAKE_WAIT) for request in requests]
+        answers = [request.result(timeout=WAKE_TIMEOUT) for request in requests]
         report["box_wake_seconds"] = round(time.monotonic() - started, 3)
         report["box_answers"] = answers
         report.check(
@@ -547,15 +540,15 @@ def main():
             call("box") == "box\n" and box_woke_once(slept),
         )
         put_box_to_sleep()
-        session.command("rm", "box", timeout=WAKE_WAIT)
+        session.command("rm", "box")
         report.check(
             "a sandbox removed in its sleep gives its port up",
             session.wait(lambda: not accepts(box_port), 30, 0.5) is True,
         )
 
-        session.command("workload", "rm", "web", timeout=WAKE_WAIT)
-        session.command("stop", "caller", timeout=WAKE_WAIT)
-        session.command("rm", "caller", timeout=WAKE_WAIT)
+        session.command("workload", "rm", "web")
+        session.command("stop", "caller")
+        session.command("rm", "caller")
         session.wait(lambda: session.json("ps") == [], 120)
         report.succeed()
 

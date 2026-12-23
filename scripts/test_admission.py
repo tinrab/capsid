@@ -113,12 +113,11 @@ def main():
             return session.execute(
                 *("--project", TEAM, "deploy", *extra, path),
                 expected=expected,
-                timeout=300,
             )
 
         def policy_calls(request_id):
             lines = session.command(
-                "--project", PLATFORM, "script", "logs", "policy", timeout=60
+                "--project", PLATFORM, "script", "logs", "policy"
             ).splitlines()
             return sum(f"policy {request_id}" in line for line in lines)
 
@@ -192,7 +191,7 @@ def main():
             policy_calls(request_id) == 1,
         )
 
-        session.command("--project", PLATFORM, "stop", host(PLATFORM), timeout=120)
+        session.command("--project", PLATFORM, "stop", host(PLATFORM))
         unreachable = deploy(manifest("late", args.image), expected=FAILURE)
         assert (
             "admission hook order of project platform refused" in unreachable.stderr

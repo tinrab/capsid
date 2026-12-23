@@ -103,7 +103,7 @@ def storage_checks(session, report, root, image, pool):
 
     def fetch(target, path, *arguments):
         result = session.execute(
-            "durable", "fetch", target, path, *arguments, expected=None, timeout=240
+            "durable", "fetch", target, path, *arguments, expected=None
         )
         return result.stdout.strip() if result.returncode == 0 else None
 
@@ -332,7 +332,7 @@ def main():
 
         def fetch(key, path="/count", *, class_name="counter"):
             return session.command(
-                "durable", "fetch", f"{class_name}/{key}", path, timeout=240
+                "durable", "fetch", f"{class_name}/{key}", path
             ).strip()
 
         def inspect(key, *, class_name="counter"):

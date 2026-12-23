@@ -162,7 +162,7 @@ kind = "tcp"
 port = 8080
 """
         )
-        session.command("--project", "acme", "deploy", manifest, timeout=150)
+        session.command("--project", "acme", "deploy", manifest)
         for name in ("web", "bad", "own"):
             session.command(
                 *("--project", "acme", "route", "put", name),
@@ -269,7 +269,7 @@ port = 8080
         )
 
         session.start()
-        session.command("--project", "acme", "workload", "rm", "web", timeout=90)
+        session.command("--project", "acme", "workload", "rm", "web")
         cluster.close()
         report.succeed()
 

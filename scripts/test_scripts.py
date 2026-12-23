@@ -282,7 +282,7 @@ def operator(report, session, script, deploy, known, fetch, args):
     known("watcher")
     session.command(
         "run", "--rm", "--name", "pinged", "--memory-mib", "256", "python", "--",
-        "python3", "-c", "print('ping')", timeout=300,
+        "python3", "-c", "print('ping')",
     )  # fmt: skip
 
     def seen():
@@ -483,7 +483,7 @@ def workload_caller(report, session, root):
     """A workload's sandboxes call the project API with the workload's roles."""
     manifest = root / "api-caller.toml"
     manifest.write_text(CALLER)
-    session.command("deploy", manifest, timeout=300)
+    session.command("deploy", manifest)
 
     def replica():
         replicas = session.json("workload", "inspect", "api-caller")["replicas"]
@@ -498,9 +498,7 @@ def workload_caller(report, session, root):
 
     def call(method, path, body=None):
         argv = ["exec", instance, "--", "python3", "-c", CALL, method, path]
-        lines = session.command(*argv, *([body] if body else []), timeout=60).split(
-            "\n", 1
-        )
+        lines = session.command(*argv, *([body] if body else [])).split("\n", 1)
         return int(lines[0]), lines[1] if len(lines) > 1 else ""
 
     def create(path):
@@ -520,7 +518,7 @@ def workload_caller(report, session, root):
         and after in (200, 201),
     )
 
-    session.command("workload", "rm", "api-caller", timeout=300)
+    session.command("workload", "rm", "api-caller")
     grants = session.json("access", "ls")
     report.check(
         "a workload's grants go with the workload",
@@ -567,7 +565,7 @@ def python_operator(report, session, root):
         "[resources]\nvcpus = 1\nmemory_mib = 256\nwritable_mib = 64\n\n"
         f'[[bundles]]\nbundle = "{sdk}"\ntarget = "/opt/sdk"\n'
     )
-    session.command("deploy", manifest, timeout=300)
+    session.command("deploy", manifest)
     kind = root / "pycounter.toml"
     kind.write_text(PYTHON_COUNTER_KIND)
     session.command("kind", "deploy", kind)
@@ -596,7 +594,7 @@ def python_operator(report, session, root):
         found["finalizers"] == ["counter"] and gone,
     )
     session.command("kind", "rm", "pycounter")
-    session.command("workload", "rm", "counter-operator", timeout=300)
+    session.command("workload", "rm", "counter-operator")
 
 
 KEEPER = """export default {
@@ -770,7 +768,7 @@ def streams(report, session, script, deploy, known, edge, api_key):
     session.wait(left, timeout=15)
 
     def recorded():
-        lines = session.command("script", "logs", "assistant", timeout=60).splitlines()
+        lines = session.command("script", "logs", "assistant").splitlines()
         return "cancelled" in {json.loads(line)["outcome"] for line in lines if line}
 
     session.wait(recorded, timeout=15)
@@ -826,9 +824,7 @@ def main():
 
         def host(project=None, *settings):
             """The project's script host, after changing `settings`."""
-            return session.json(
-                *scoped(project), "script", "host", *settings, timeout=60
-            )
+            return session.json(*scoped(project), "script", "host", *settings)
 
         def serving(project=None, count=1, node=None):
             """The host's serving instances, once there are `count`."""
@@ -874,7 +870,6 @@ def main():
                 name,
                 path,
                 expected=expected,
-                timeout=60,
             )
 
         def known(name, project=None):
@@ -899,7 +894,7 @@ def main():
                 return error.code, error.read().decode()
 
         def records(name):
-            lines = session.command("script", "logs", name, timeout=60).splitlines()
+            lines = session.command("script", "logs", name).splitlines()
             return [json.loads(line) for line in lines if line.strip()]
 
         session.start()
@@ -930,7 +925,7 @@ def main():
         report.check("capsid script host raises the host's replicas", len(hosts) == 2)
         api_key = session.json("key", "create", "scripts-app")["secret"]
 
-        session.json("secret", "put", "script-token", input="secret-value", timeout=30)
+        session.json("secret", "put", "script-token", input="secret-value")
         settings = patched(
             EXAMPLE.joinpath("script.toml").read_text(),
             {"[vars]": '[secrets]\nTOKEN = "script-token"\n\n[vars]'},
@@ -985,7 +980,7 @@ def main():
         )
         report.check("a secret reaches env", fetch("hello", "/token").stdout == "true")
         exposed = [
-            session.command("script", "logs", "hello", timeout=60),
+            session.command("script", "logs", "hello"),
             json.dumps(session.json("script", "inspect", "hello")),
             json.dumps(session.json("inspect", hosts[0]["id"])),
         ]
@@ -999,7 +994,6 @@ def main():
             "hello",
             "/upstream?url=http://192.0.2.1/",
             expected=None,
-            timeout=120,
         )
         report.check(
             "fetch follows the host's egress policy",
@@ -1310,7 +1304,7 @@ def main():
         (packaged / "data.json").write_text('{"n": 7}\n')
         pushed_version = json.loads(deploy(packaged).stdout)
         reference = f"{registry.authority}/scripts/packaged:v1"
-        pushed = session.json("script", "push", "packaged", reference, timeout=120)
+        pushed = session.json("script", "push", "packaged", reference)
         manifest = json.loads(registry.blobs[pushed["manifest"]])
         report["script_manifest"] = manifest
         pulled_version = json.loads(deploy(reference, project="other").stdout)

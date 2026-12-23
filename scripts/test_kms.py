@@ -156,14 +156,13 @@ def sandboxes(report, session, root, args, ciphertext):
     packages.mkdir()
     shutil.copytree(REPO / "sdk/python/capsid", packages / "capsid")
     session.command("dataset", "create", "packages")
-    session.command("dataset", "put", "packages", packages, timeout=300)
+    session.command("dataset", "put", "packages", packages)
 
     def python(script, *launch, argv=()):
         result = session.execute(
             "run", "--rm", "--runtime", "gvisor", "--memory-mib", "512",
             "--dataset", "packages=/packages", "--env", "PYTHONPATH=/packages",
             *launch, "python", "--", "python3", "-c", script, *argv,
-            timeout=300,
         )  # fmt: skip
         return json.loads(result.stdout)
 

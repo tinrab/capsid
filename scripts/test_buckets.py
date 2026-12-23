@@ -219,7 +219,7 @@ def raw(session, *argv, input=None, expected=0):
 
 
 def fails(session, *argv, input=None):
-    result = session.execute(*argv, expected=None, timeout=300, input=input)
+    result = session.execute(*argv, expected=None, input=input)
     assert result.returncode != 0, f"capsid {' '.join(map(str, argv))} succeeded"
     return result.stderr
 
@@ -290,9 +290,7 @@ def objects_and_cli(report, session, root):
         json.loads(written.stdout)["digest"] == f"sha256:{digest(big)}",
     )
 
-    session.command(
-        "bucket", "object", "get", "reports", "data/big", root / "big.out", timeout=120
-    )
+    session.command("bucket", "object", "get", "reports", "data/big", root / "big.out")
     whole = raw(session, "bucket", "object", "get", "reports", "data/small", "-").stdout
     ranged = raw(
         session,
@@ -441,7 +439,7 @@ def python_and_packages(session, root, args):
     shutil.copytree(S3_CLIENTS, packages, symlinks=True)
     shutil.copytree(REPO / "sdk/python/capsid", packages / "capsid")
     session.command("dataset", "create", "packages")
-    session.command("dataset", "put", "packages", packages, timeout=300)
+    session.command("dataset", "put", "packages", packages)
 
 
 def sandboxes(report, session, root, args):
@@ -453,7 +451,7 @@ def sandboxes(report, session, root, args):
             "run", "--rm", "--runtime", "gvisor", "--memory-mib", "512",
             "--writable-mib", "256", "--dataset", "packages=/packages",
             "--env", "PYTHONPATH=/packages", *binding, "python", "--",
-            "python3", "-c", script, expected=expected, timeout=300,
+            "python3", "-c", script, expected=expected,
         )  # fmt: skip
 
     written = json.loads(python(WRITER, "--bucket", "reports").stdout)
@@ -492,8 +490,8 @@ def sandboxes(report, session, root, args):
         "--bucket", "held", "python", "--", "sleep", "600",
     )  # fmt: skip
     bound = fails(session, "bucket", "rm", "held", "--yes")
-    session.command("stop", "holder", timeout=120)
-    session.command("rm", "holder", timeout=120)
+    session.command("stop", "holder")
+    session.command("rm", "holder")
     session.command("bucket", "rm", "held", "--yes")
     report.check(
         "a bucket that a retained sandbox binds is not removed",
@@ -510,7 +508,7 @@ def single(args):
         objects_and_cli(report, session, root)
         sandboxes(report, session, root, args)
 
-        session.command("project", "rm", "beta", "--purge", "--yes", timeout=120)
+        session.command("project", "rm", "beta", "--purge", "--yes")
         report.check(
             "a project purge removes its buckets",
             all(bucket["name"] != "limited" for bucket in session.json("bucket", "ls")),
@@ -565,7 +563,7 @@ def cluster(args):
 
         def uploader(session, script, *argv):
             output = session.command(
-                "exec", "uploader", "--", "python3", "-c", script, *argv, timeout=300
+                "exec", "uploader", "--", "python3", "-c", script, *argv
             )
             return json.loads(output.strip().splitlines()[-1])
 

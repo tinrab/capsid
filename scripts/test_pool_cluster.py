@@ -78,7 +78,7 @@ def main():
             }
 
         def claim(*options, name="warm"):
-            return session.json("pool", "claim", name, *options, timeout=120)
+            return session.json("pool", "claim", name, *options)
 
         def shell(claimed, command):
             sandbox = claimed["state"]["selection"]["instance"]
@@ -90,11 +90,10 @@ def main():
             *("run", "-d", "--name", "source", "--memory-mib", "128"),
             *("--writable-mib", "32", "--entrypoint", "/bin/sh", "base"),
             *("--", "-c", "sleep 3600"),
-            timeout=120,
         )
         commit(session, "source", "prepared")
-        session.command("stop", "source", timeout=60)
-        session.command("rm", "source", timeout=60)
+        session.command("stop", "source")
+        session.command("rm", "source")
 
         session.json("pool", "deploy", definition())
         first = settled(2)
@@ -190,7 +189,6 @@ def main():
                 *("run", "-d", "--name", f"work-{index}", "--memory-mib", "128"),
                 *("--writable-mib", "32", "--entrypoint", "/bin/sh", "base"),
                 *("--", "-c", "sleep 3600"),
-                timeout=120,
             )
         running = [
             entry
@@ -213,8 +211,8 @@ def main():
         )
         report.check("other work takes the room of waiting members")
         for index in range(2 * CPUS):
-            session.command("stop", f"work-{index}", timeout=60)
-            session.command("rm", f"work-{index}", timeout=60)
+            session.command("stop", f"work-{index}")
+            session.command("rm", f"work-{index}")
         settled(4)
         report.check("the pool fills again once there is room")
 

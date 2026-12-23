@@ -40,9 +40,7 @@ def main():
             return session.json("deploy", "--plan", manifest)
 
         def deploy(expect):
-            return session.json(
-                "deploy", "-d", "--expect", expect, manifest, timeout=300
-            )
+            return session.json("deploy", "-d", "--expect", expect, manifest)
 
         nodes = cluster.up(ingress=False, arguments=("--control-only",))
         session.import_image(args.layout, "base")
@@ -121,7 +119,7 @@ def main():
 
         session.wait(serving, 300)
         report.check("a smaller revision places the replicas and clears the reason")
-        session.command("workload", "rm", "web", timeout=300)
+        session.command("workload", "rm", "web")
         session.wait(lambda: session.json("ps") == [], 120)
         report.succeed()
 

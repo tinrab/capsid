@@ -216,21 +216,19 @@ def main():
         beta.refused("job-group", "inspect", "batch", contains="not found")
         beta.refused("job-group", "inspect", group, contains="not found")
         backup = record_id(
-            alpha.json(
-                "volume", "backup", "create", "data", "--name", "nightly", timeout=300
-            )
+            alpha.json("volume", "backup", "create", "data", "--name", "nightly")
         )
         beta.refused("volume", "backup", "inspect", backup, contains="not found")
         run(alpha, "source", node=executor)
         checkpoint = record_id(
-            alpha.json("checkpoint", "create", "source", "--name", "saved", timeout=300)
+            alpha.json("checkpoint", "create", "source", "--name", "saved")
         )
         beta.refused("checkpoint", "inspect", "saved", contains="not found")
         beta.refused("checkpoint", "inspect", checkpoint, contains="not found")
         beta.refused(
             "checkpoint", "fork", checkpoint, "--name", "taken", contains="not found"
         )
-        alpha.command("stop", "source", timeout=120)
+        alpha.command("stop", "source")
         # Pools and durable classes have no entrypoint of their own, so they
         # run an image committed from a sandbox whose command is the shell
         # rather than the imported image's echo.
@@ -250,15 +248,14 @@ def main():
             "--",
             "-c",
             "sleep 3600",
-            timeout=300,
         )
         session.wait(
             lambda: alpha.json("inspect", "shell")["observed"]["kind"] == "running",
             120,
         )
         commit(alpha, "shell", "base")
-        alpha.command("stop", "shell", timeout=120)
-        alpha.command("rm", "shell", timeout=120)
+        alpha.command("stop", "shell")
+        alpha.command("rm", "shell")
         beta.refused("image", "inspect", "base", contains="image is not imported")
         pool_file = root / "pool.toml"
         pool_file.write_text(
@@ -279,7 +276,7 @@ def main():
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 64\n"
         )
         alpha.json("durable", "class", "create", durable_file)
-        alpha.json("durable", "activate", "rooms/r1", timeout=300)
+        alpha.json("durable", "activate", "rooms/r1")
         beta.refused("durable", "class", "inspect", "rooms", contains="not found")
         beta.refused("durable", "inspect", "rooms/r1", contains="not found")
         beta.refused("durable", "activate", "rooms/r1", contains="not found")
@@ -444,7 +441,7 @@ def main():
             entry["preparation"]["id"] for entry in alpha.json("image", "ls")
         } - before
         assert pulled, "alpha has no image after its pull"
-        anonymous = beta.execute("pull", image, expected=None, timeout=120)
+        anonymous = beta.execute("pull", image, expected=None)
         assert anonymous.returncode != 0, anonymous
         assert not pulled & {
             entry["preparation"]["id"] for entry in beta.json("image", "ls")
@@ -658,7 +655,7 @@ def main():
             if item["limit"] == "vcpus"
         )
         session.command("profile", "put", "alpha-plan", "--vcpus", used + 1)
-        alpha.json("deploy", service(1), timeout=300)
+        alpha.json("deploy", service(1))
         alpha.command("deploy", "-d", service(2))
         blocked = session.wait(
             lambda: next(
@@ -904,9 +901,7 @@ def main():
         # alpha now holds a record of nearly every kind. A plain removal names
         # what is left, even an unnamed record; a purge removes it all, then
         # the project, its tokens, and its role grants, and leaves beta alone.
-        unnamed = record_id(
-            alpha.json("volume", "backup", "create", "data", timeout=300)
-        )
+        unnamed = record_id(alpha.json("volume", "backup", "create", "data"))
         held = session.refused("project", "rm", "alpha", contains="still holds")
         assert unnamed in held, held
         session.command("project", "rm", "alpha", "--purge", "--yes", timeout=900)

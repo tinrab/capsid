@@ -64,7 +64,6 @@ class Writer:
                 "--epoch",
                 self.epoch,
                 expected=None,
-                timeout=90,
             )
             if result.returncode == 0:
                 start = json.loads(result.stdout)["start"]
@@ -100,7 +99,7 @@ def single(args):
         session.start()
 
         def ledger(*argv, input=None):
-            return session.json("ledger", *argv, input=input, timeout=90)
+            return session.json("ledger", *argv, input=input)
 
         def entries(*argv):
             output = session.command("--json", "ledger", "read", "events", *argv)
@@ -302,7 +301,6 @@ def single(args):
                 "append",
                 *argv,
                 expected=None,
-                timeout=90,
                 input=input,
             )
 
@@ -392,7 +390,7 @@ def cluster_suite(args):
         cluster = Cluster(report, session, 3, cpus=None)
 
         def ledger(*argv):
-            return session.json("ledger", *argv, timeout=90)
+            return session.json("ledger", *argv)
 
         report.diagnose(session, {"ledger": ("ledger", "inspect", "events")})
 
@@ -520,7 +518,7 @@ def cluster_suite(args):
         )
 
         # Without --limit, a read pages on to the ledger's end.
-        page = session.command("--json", "ledger", "read", "events", timeout=90)
+        page = session.command("--json", "ledger", "read", "events")
         lines = [json.loads(line) for line in page.splitlines() if line.strip()]
         entries = [line for line in lines if "index" in line]
         written = [entry.get("data") for entry in entries if entry["kind"] == "data"]
@@ -567,7 +565,7 @@ def cluster_suite(args):
 
 def read_all(session, name):
     """Every line of `ledger read NAME --json`: a snapshot line, then entries."""
-    page = session.command("--json", "ledger", "read", name, timeout=90)
+    page = session.command("--json", "ledger", "read", name)
     return [json.loads(line) for line in page.splitlines() if line.strip()]
 
 

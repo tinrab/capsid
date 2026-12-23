@@ -128,7 +128,7 @@ port = 8080
 {autoscale}"""
             )
             detach = ["-d"] if autoscale else []
-            session.command("--project", project, "deploy", path, *detach, timeout=150)
+            session.command("--project", project, "deploy", path, *detach)
 
         def route(project, name, *arguments, expected=0):
             return session.execute(

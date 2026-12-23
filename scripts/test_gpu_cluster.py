@@ -21,7 +21,7 @@ from host_prerequisites import runsc
 from pretended_gpus import A100, H100, listing, pretend
 
 # The worker believes an answer for 90 seconds.
-SILENCE = 150
+SILENCE_SECONDS = 150
 
 
 def main():
@@ -56,7 +56,6 @@ def main():
                 "run", "-d", "--name", name, "--runtime", "gvisor", "--cpus", "1",
                 "--memory-mib", "128", "--writable-mib", "32", *argv,
                 "--entrypoint", "/bin/busybox", "base", "--", "sleep", "3600",
-                timeout=120,
             )  # fmt: skip
             return session.wait(lambda: running(name), timeout=60)["worker"]
 
@@ -77,8 +76,8 @@ def main():
 
         def remove(*names):
             for name in names:
-                session.command("stop", name, timeout=60)
-                session.command("rm", name, timeout=60)
+                session.command("stop", name)
+                session.command("rm", name)
 
         def held():
             return Counter(
@@ -163,7 +162,7 @@ def main():
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
             '[resources.gpu]\nkinds = ["h100-80gb"]\n[update]\ndrain_timeout_ms = 1000\n'
         )
-        session.command("deploy", service, timeout=120)
+        session.command("deploy", service)
 
         def replica():
             for entry in session.json("workload", "inspect", "model")["replicas"]:
@@ -208,7 +207,7 @@ def main():
             for event in listed
         ), listed
         report.check("a replica on a failed gpu is replaced")
-        session.command("workload", "rm", "model", timeout=120)
+        session.command("workload", "rm", "model")
         session.wait(lambda: not held(), timeout=60)
 
         pretend_on(1, listing(1, [H100]))
@@ -222,7 +221,7 @@ def main():
         session.wait(lambda: states()["GPU-1-1"] == "ready", timeout=60)
         assert run("steady", "--gpu", "h100-80gb") == small
         pretend_on(1, "hang")
-        session.wait(lambda: states()["GPU-1-0"] == "unknown", timeout=SILENCE)
+        session.wait(lambda: states()["GPU-1-0"] == "unknown", timeout=SILENCE_SECONDS)
         assert running("steady"), "a silent driver stopped what ran"
         assert run("elsewhere", "--gpu", "h100-80gb") == big
         pretend_on(1, listing(1, [H100] * 2))

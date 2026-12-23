@@ -63,8 +63,8 @@ def main():
         def inspect(name):
             return session.json("workload", "inspect", name)
 
-        # The live replicas by ordinal.
         def replicas(name):
+            """The live replicas by ordinal."""
             return {
                 entry["replica"]["ordinal"]: entry
                 for entry in inspect(name)["replicas"]
@@ -96,7 +96,7 @@ def main():
             }
 
         session.start()
-        session.json("deploy", "-d", manifest("db", delay=6), timeout=300)
+        session.json("deploy", "-d", manifest("db", delay=6))
 
         def waiting():
             live = replicas("db")
@@ -149,7 +149,7 @@ def main():
             read(live[1], "/data/marker") == "kept",
         )
 
-        updated = session.json("deploy", manifest("db", value="two"), timeout=300)
+        updated = session.json("deploy", manifest("db", value="two"))
         revision = updated["workload"]["revision"]
         events = session.json("events", "--kind", "workload", "--name", "db")
         preparing = [
@@ -167,18 +167,18 @@ def main():
             read(live[1], "/data/marker") == "kept",
         )
 
-        session.command("workload", "rm", "db", timeout=300)
+        session.command("workload", "rm", "db")
         assert {v["state"]["kind"] for v in volumes().values()} == {"ready"}
-        session.json("deploy", manifest("db"), timeout=300)
+        session.json("deploy", manifest("db"))
         live = ready("db", 2)
         assert read(live[1], "/data/marker") == "kept"
-        session.command("workload", "rm", "db", "--volumes", "--yes", timeout=300)
+        session.command("workload", "rm", "db", "--volumes", "--yes")
         session.wait(lambda: not volumes(), 60)
         report.check("workload rm keeps the volumes and a redeploy adopts them")
 
         session.command("volume", "create", "web-data-0", "--size", "32MiB")
         refused = session.execute(
-            "deploy", manifest("web", replicas=1), expected=FAILURE, timeout=300
+            "deploy", manifest("web", replicas=1), expected=FAILURE
         )
         assert "is not this workload's" in refused.stderr, refused.stderr
         session.command("volume", "rm", "web-data-0", "--yes")
@@ -186,14 +186,12 @@ def main():
 
         # A replica's checkpoint seeds another workload: each new replica
         # starts from it, with a copy of its volume.
-        session.json("deploy", manifest("src", replicas=1), timeout=300)
+        session.json("deploy", manifest("src", replicas=1))
         source = ready("src", 1)[0]["instance"]["id"]
         session.command(
             "exec", source, "--", "/bin/sh", "-c", "echo warm > /data/marker"
         )
-        refused = session.execute(
-            "checkpoint", "create", source, expected=FAILURE, timeout=300
-        )
+        refused = session.execute("checkpoint", "create", source, expected=FAILURE)
         assert "keep_running" in refused.stderr, refused.stderr
         session.json(
             "checkpoint",
@@ -202,9 +200,8 @@ def main():
             "--name",
             "warm",
             "--keep-running",
-            timeout=300,
         )
-        session.json("deploy", manifest("copy", seed="warm"), timeout=300)
+        session.json("deploy", manifest("copy", seed="warm"))
         live = ready("copy", 2)
         owned = volumes()
         assert {"copy-data-0", "copy-data-1"} <= set(owned), owned
@@ -216,8 +213,8 @@ def main():
             replicas("src")[0]["instance"]["id"] == source,
         )
 
-        session.command("workload", "rm", "copy", "--volumes", "--yes", timeout=300)
-        session.command("checkpoint", "rm", "warm", timeout=300)
+        session.command("workload", "rm", "copy", "--volumes", "--yes")
+        session.command("checkpoint", "rm", "warm")
         session.wait(
             lambda: all(
                 record.get("name") != "warm" or record["state"]["kind"] == "deleted"
@@ -225,7 +222,7 @@ def main():
             ),
             120,
         )
-        session.command("workload", "rm", "src", "--volumes", "--yes", timeout=300)
+        session.command("workload", "rm", "src", "--volumes", "--yes")
 
         report.succeed()
 

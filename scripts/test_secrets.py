@@ -82,7 +82,6 @@ def main():
             "/bin/sh",
             "-c",
             PROGRAM,
-            timeout=300,
         )
         session.wait(lambda: running("app"), 120)
         assert read("app", "/tmp/env") == "first first"
@@ -103,8 +102,8 @@ def main():
 
         token = put("token", "second", expect=token)
         assert read("app", "/tmp/env") == "first first"
-        session.command("stop", "app", timeout=120)
-        session.command("start", "app", timeout=120)
+        session.command("stop", "app")
+        session.command("start", "app")
         # The writable disk keeps /ready and /tmp/env from the first attempt.
         session.wait(
             lambda: running("app") and read("app", "/tmp/env") == "second first", 120
@@ -143,7 +142,6 @@ def main():
         session.command(
             *below, "run", "-d", "--name", "heir", "fixture", *APP_READINESS, *sizes,
             "--secret-env", "TOKEN=token", "--", "/bin/sh", "-c", PROGRAM,
-            timeout=300,
         )  # fmt: skip
         session.wait(
             lambda: (
@@ -160,7 +158,7 @@ def main():
         session.refused(
             "secret", "share", "token", "--with", "none", contains="still used below"
         )
-        session.command(*below, "stop", "heir", timeout=120)
+        session.command(*below, "stop", "heir")
         session.command(*below, "rm", "heir")
         session.command("secret", "share", "token", "--with", "none")
         session.command("project", "rm", "default/below")
@@ -175,7 +173,7 @@ def main():
             "[resources]\nmemory_mib = 128\nwritable_mib = 64\n"
             '[secrets.environment]\nTOKEN = "token:restart"\n'
         )
-        session.json("deploy", manifest, timeout=300)
+        session.json("deploy", manifest)
 
         def replica():
             replicas = [
@@ -205,9 +203,7 @@ def main():
         assert len(session.json("workload", "revisions", "web")) == 2
         report.check("a service that restarts on change replaces its replica")
 
-        saved = session.json(
-            "checkpoint", "create", "app", "--name", "saved", timeout=300
-        )
+        saved = session.json("checkpoint", "create", "app", "--name", "saved")
         session.stop_daemon()
         session.daemon_args = ()
         session.start()
@@ -235,8 +231,8 @@ def main():
         (report.directory / "forked.json").write_text(
             json.dumps(session.json("inspect", "forked"))
         )
-        session.command("stop", "forked", timeout=120)
-        session.command("checkpoint", "rm", "saved", timeout=120)
+        session.command("stop", "forked")
+        session.command("checkpoint", "rm", "saved")
         report.check("the fork starts from the checkpoint once the keyring is unsealed")
         report.succeed()
 

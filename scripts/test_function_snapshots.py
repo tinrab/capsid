@@ -163,9 +163,7 @@ def main():
             ).strip()
 
         def result(call, expected=0):
-            answer = session.execute(
-                "function", "result", call, timeout=180, expected=expected
-            )
+            answer = session.execute("function", "result", call, expected=expected)
             return json.loads(answer.stdout) if expected == 0 else answer.stderr
 
         def uses():

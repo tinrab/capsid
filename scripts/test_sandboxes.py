@@ -184,7 +184,6 @@ def connections_live_through_captures(session, cli, image, report):
         "run", "-d", "--name", "talker", "--memory-mib", "256", "--egress", "none",
         "-p", f"127.0.0.1:{published}:{ECHO_PORT}", "--ledger", "notes", image, "--",
         "python3", "-c", ECHO,
-        timeout=300,
     )  # fmt: skip
     box = capsid.Sandbox.attach("talker", workdir="/root", cli=cli)
     boot = "/proc/sys/kernel/random/boot_id"

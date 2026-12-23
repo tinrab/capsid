@@ -39,7 +39,7 @@ TICK = "n=0; while :; do n=$((n+1)); echo $n > /tmp/ticks; sleep 1; done"
 MAX_ELECTIONS = 10
 # How long a leader whose followers stand still may take to exit: a write
 # waits 30 seconds for them, and stopping takes the rest.
-GIVE_UP_WAIT = 100
+GIVE_UP_TIMEOUT = 100
 # What a controller exits with after a write that went without an answer.
 TEMPORARY_FAILURE = 75
 WEB = (
@@ -297,7 +297,7 @@ def main():
         [node] = cluster.up()
         current.wait(lambda: node_epoch(current), 60)
         # Warm the worker's image cache so the paused run below is the only one.
-        current.command("deploy", definition("job", COUNTER), timeout=300)
+        current.command("deploy", definition("job", COUNTER))
         # A paused leader stops serving artifacts, so followers must hold the
         # image before the pause or the new leader has nothing to dispatch.
         current.wait(
@@ -324,7 +324,7 @@ def main():
             "a token created before the leader died works against the new leader",
             "after-failover" in projects(current),
         )
-        result = current.json("workload", "wait", "dispatch", timeout=300)
+        result = current.json("workload", "wait", "dispatch")
         assert result["attempts"] == 1, result
         assert result["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
         logs = current.command("logs", inspect(current, "dispatch")["instance"]["id"])
@@ -461,9 +461,8 @@ def main():
         current.command(
             "deploy",
             definition("artifacts-after", "cat /tmp/bundle/value", tables=mount),
-            timeout=300,
         )
-        result = current.json("workload", "wait", "artifacts-after", timeout=300)
+        result = current.json("workload", "wait", "artifacts-after")
         assert result["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
         logs = current.command(
             "logs", inspect(current, "artifacts-after")["instance"]["id"]
@@ -500,11 +499,10 @@ def main():
             "--",
             "-c",
             "sleep 600",
-            timeout=300,
         )
         commit(current, "source", "prepared")
-        current.command("stop", "source", timeout=120)
-        current.command("rm", "source", timeout=120)
+        current.command("stop", "source")
+        current.command("rm", "source")
         rooms = root / "rooms.toml"
         rooms.write_text(
             'name = "rooms"\nimage = "prepared"\nport = 8080\nidle_ms = 15000\n'
@@ -519,7 +517,7 @@ def main():
             'argv = ["/bin/sh", "-c", "sleep 600"]\n'
             "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
         )
-        first = current.json("durable", "activate", "rooms/r1", timeout=300)
+        first = current.json("durable", "activate", "rooms/r1")
         prepared = current.json("image", "inspect", "prepared")["preparation"]
         digest = prepared["state"]["image"]["id"].removeprefix("sha256:")
         current.wait(
@@ -539,7 +537,7 @@ def main():
         current.wait(lambda: {"base", "prepared"} <= named(), 30)
         current.command("pool", "deploy", warm)
         report.check("an image committed on the old leader has its name on the new one")
-        again = current.json("durable", "activate", "rooms/r1", timeout=300)
+        again = current.json("durable", "activate", "rooms/r1")
         assert again["instance"]["id"] == first["instance"]["id"], (first, again)
         current.wait(
             lambda: (
@@ -575,7 +573,7 @@ def main():
         assert reserved["state"]["kind"] == "reserved", reserved
         old, current = fail_over()
         unreported.unlink()
-        claimed = current.json(*claim, timeout=120)
+        claimed = current.json(*claim)
         assert claimed["id"] == reserved["id"], (reserved, claimed)
         assert claimed["state"]["selection"] == reserved["state"]["selection"]
         rejoin(old, current)
@@ -585,7 +583,7 @@ def main():
         sandbox = claimed["state"]["selection"]["instance"]
         current.command("exec", sandbox, "--", "/bin/sh", "-c", "echo mine > /tmp/mark")
         old, current = fail_over()
-        assert current.json(*claim, timeout=120)["state"] == claimed["state"]
+        assert current.json(*claim)["state"] == claimed["state"]
         mark = current.command("exec", sandbox, "--", "/bin/sh", "-c", "cat /tmp/mark")
         assert mark.strip() == "mine", mark
         current.json("pool", "renew", request)
@@ -617,7 +615,6 @@ def main():
             "--",
             "-c",
             "echo checkpointed > /saved; sleep 600",
-            timeout=300,
         )
         current.wait(
             lambda: (
@@ -626,9 +623,7 @@ def main():
             ),
             120,
         )
-        saved = current.json(
-            "checkpoint", "create", "saved", "--name", "saved", timeout=300
-        )
+        saved = current.json("checkpoint", "create", "saved", "--name", "saved")
         current.json("checkpoint", "export", "saved", timeout=600)
         held = [controller for controller in controllers if controller is not current]
         current.wait(
@@ -651,26 +646,21 @@ def main():
             "forked",
             "--node",
             node,
-            timeout=300,
         )
-        forked = current.command(
-            "exec", "forked", "--", "/bin/sh", "-c", "cat /saved", timeout=60
-        )
+        forked = current.command("exec", "forked", "--", "/bin/sh", "-c", "cat /saved")
         assert forked.split() == ["checkpointed"], forked
         for name in ("forked", "saved"):
-            current.command("stop", name, timeout=120)
-        current.command("rm", "forked", timeout=120)
-        current.command("checkpoint", "rm", "saved", timeout=120)
-        current.command("rm", "saved", timeout=120)
+            current.command("stop", name)
+        current.command("rm", "forked")
+        current.command("checkpoint", "rm", "saved")
+        current.command("rm", "saved")
         rejoin(old, current)
         report.check("an exported checkpoint forks from the new leader")
 
         # A volume backup that reached every controller restores from the
         # next leader.
         current = leader()
-        current.command(
-            "volume", "create", "kept", "--node", node, "--size", "32MiB", timeout=300
-        )
+        current.command("volume", "create", "kept", "--node", node, "--size", "32MiB")
         current.command(
             "run",
             "-d",
@@ -694,7 +684,6 @@ def main():
             "--",
             "-c",
             "sleep 600",
-            timeout=300,
         )
 
         def writer_running():
@@ -710,11 +699,10 @@ def main():
                 "/bin/sh",
                 "-c",
                 f"echo {text} > /data/marker",
-                timeout=60,
             )
 
         write("backed-up")
-        backup = current.json("volume", "backup", "create", "kept", timeout=300)
+        backup = current.json("volume", "backup", "create", "kept")
         held = [controller for controller in controllers if controller is not current]
         current.wait(
             lambda: all(
@@ -727,23 +715,21 @@ def main():
         )
         current = leader()
         write("changed")
-        current.command("stop", "writer", timeout=120)
+        current.command("stop", "writer")
         old = current
         old.crash_daemon()
         current = leader(excluding=old)
-        current.command(
-            "volume", "restore", "kept", "--backup", backup["id"], timeout=300
-        )
-        current.command("start", "writer", timeout=300)
+        current.command("volume", "restore", "kept", "--backup", backup["id"])
+        current.command("start", "writer")
         current.wait(lambda: writer_running() or None, 120)
         restored = current.command(
-            "exec", "writer", "--", "/bin/sh", "-c", "cat /data/marker", timeout=60
+            "exec", "writer", "--", "/bin/sh", "-c", "cat /data/marker"
         )
         assert restored.split() == ["backed-up"], restored
-        current.command("stop", "writer", timeout=120)
-        current.command("rm", "writer", timeout=120)
-        current.command("volume", "rm", "kept", "--yes", timeout=300)
-        current.command("volume", "backup", "rm", backup["id"], timeout=120)
+        current.command("stop", "writer")
+        current.command("rm", "writer")
+        current.command("volume", "rm", "kept", "--yes")
+        current.command("volume", "backup", "rm", backup["id"])
         rejoin(old, current)
         report.check("a volume backup restores from the new leader")
 
@@ -770,7 +756,6 @@ def main():
             "--",
             "-c",
             "sleep 600",
-            timeout=300,
         )
         current.wait(
             lambda: (
@@ -818,7 +803,6 @@ def main():
             "--",
             "-c",
             TICK,
-            timeout=300,
         )
 
         def resident(controller):
@@ -857,8 +841,8 @@ def main():
         assert current is host, "the host's controller never led again"
         host.wait(lambda: counting(host, after), 120, ignored=(AssertionError,))
         assert resident(host)["attempt"] == placed["attempt"]
-        host.command("stop", "resident", timeout=120)
-        host.command("rm", "resident", timeout=120)
+        host.command("stop", "resident")
+        host.command("rm", "resident")
         host.processes_gone(60)
         report.check(
             "a sandbox on a controller's host runs on while it loses and regains the lead"
@@ -875,7 +859,7 @@ def main():
                 tables=READINESS,
             )
 
-        current.command("deploy", web("one"), timeout=300)
+        current.command("deploy", web("one"))
         report.defer(stop, serve_proxy(current, root, report.directory, public), 30)
         current.wait(lambda: fetch_ready(public) == b"one\n", 120)
         old = leader()
@@ -887,7 +871,7 @@ def main():
         # Every controller here shares one host, so the old leader's
         # publisher holds the declared port until it rejoins and withdraws.
         rejoin(old, current)
-        current.command("deploy", web("two"), timeout=300)
+        current.command("deploy", web("two"))
         current.wait(lambda: fetch_ready(public) == b"two\n", 120)
         report.check(
             "published service keeps serving and proxy follows the new leader",
@@ -901,7 +885,7 @@ def main():
         for other in others:
             other.daemon.send_signal(signal.SIGSTOP)
         try:
-            exited = old.daemon.wait(timeout=GIVE_UP_WAIT)
+            exited = old.daemon.wait(timeout=GIVE_UP_TIMEOUT)
         finally:
             for other in others:
                 other.daemon.send_signal(signal.SIGCONT)

@@ -40,8 +40,8 @@ def main():
             )
             return session.inspect(name)
 
-        # Inspecting and restoring a snapshot run on this host, without a daemon.
         def offline(*argv, expected=0):
+            """Inspect or restore a snapshot on this host, without a daemon."""
             result = subprocess.run(
                 [capsid, "--json", *map(str, argv)],
                 capture_output=True,

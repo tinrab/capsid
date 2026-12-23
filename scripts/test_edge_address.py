@@ -317,7 +317,7 @@ port = 8080
 drain_timeout_ms = 300000
 """
         )
-        self.session.command("deploy", path, timeout=150)
+        self.session.command("deploy", path)
 
     def start_edge(self, index, **options):
         return self.cluster.start(

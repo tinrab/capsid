@@ -107,8 +107,8 @@ def main():
         # A class has no entrypoint of its own, so it runs an image committed
         # from a sandbox whose command is busybox rather than the base's echo.
         commit(session, "source", "busybox")
-        session.command("stop", "source", timeout=120)
-        session.command("rm", "source", timeout=120)
+        session.command("stop", "source")
+        session.command("rm", "source")
         rooms = root / "rooms.toml"
         rooms.write_text(
             'name = "rooms"\nimage = "busybox"\nport = 8080\nidle_ms = 600000\n'
@@ -118,16 +118,16 @@ def main():
             '[volume]\nsize_mib = 32\npath = "/data"\n'
         )
         session.json("durable", "class", "create", rooms)
-        durable = session.json("durable", "activate", "rooms/r1", timeout=300)
+        durable = session.json("durable", "activate", "rooms/r1")
         sandbox = durable["durable"]["instance_name"]
         shell(sandbox, "echo durable > /data/marker; /bin/busybox sync")
-        session.json("volume", "backup", "create", sandbox, timeout=300)
+        session.json("volume", "backup", "create", sandbox)
         shell("held", "echo before > /data/marker; /bin/busybox sync")
         shell(
             service["instance"]["id"], "echo service > /data/marker; /bin/busybox sync"
         )
         backups = {
-            volume: session.json("volume", "backup", "create", volume, timeout=300)
+            volume: session.json("volume", "backup", "create", volume)
             for volume in ("data", "state")
         }
         # Data written after the newest backup does not come back.
@@ -224,7 +224,7 @@ def main():
         assert state_volume["restored_from"]["id"] == backups["state"]["id"]
         report.check("a service with a volume comes back on a remapped revision")
 
-        result = session.json("workload", "wait", "batch", timeout=300)
+        result = session.json("workload", "wait", "batch")
         assert workload("batch")["instance"]["worker"] == nodes[1], result
         report.check("a running job retries on the other worker and finishes")
 

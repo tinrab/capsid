@@ -141,14 +141,14 @@ def main():
         session.command(
             "run", "-d", "--name", "reader", "--runtime", "gvisor", "--memory-mib", "128",
             "--writable-mib", "64", "--dataset", "weights:1=/m", "--entrypoint", "/bin/busybox",
-            "base", "--", "sleep", "3600", timeout=120,
+            "base", "--", "sleep", "3600",
         )  # fmt: skip
         session.refused("dataset", "rm", "weights", "--yes", contains="reader")
         session.refused(
             "dataset", "rm", "weights", "--yes", "--version", "1", contains="reader"
         )
-        session.command("stop", "reader", timeout=60)
-        session.command("rm", "reader", timeout=60)
+        session.command("stop", "reader")
+        session.command("rm", "reader")
         report.check("a version in use is kept")
 
         session.command("project", "create", "team")
@@ -167,9 +167,7 @@ def main():
                 "--project", project, "dataset", "inspect", "shared", expected=None
             )
             assert found.returncode != 0, (project, found)
-            outcome = session.execute(
-                "--project", project, *mount, expected=None, timeout=120
-            )
+            outcome = session.execute("--project", project, *mount, expected=None)
             told = "shared" in outcome.stderr and "dataset" in outcome.stderr
             assert told != allowed, (project, outcome)
         report.check("only projects below mount a shared dataset")
@@ -181,7 +179,6 @@ def main():
             "cat /in/weights; ! touch /in/x 2>/dev/null && set -- $(ls -ln /in/weights) && echo $3"
             " && mkdir /out/vm && echo third weights > /out/vm/weights"
             " && /bin/busybox ln -s vm/weights /out/weights",
-            timeout=300,
         )  # fmt: skip
         assert vm.stdout == "second weights\n0\n", vm
         session.wait(lambda: newest("weights") == 3, timeout=60)
@@ -221,7 +218,7 @@ def main():
                 digest.update(block)
                 file.write(block)
         session.command("dataset", "create", "large")
-        session.command("dataset", "put", "large", large, timeout=300)
+        session.command("dataset", "put", "large", large)
         with ThreadPoolExecutor(1) as pool:
             summed = pool.submit(
                 run, "--node", second, "--dataset", "large=/m",

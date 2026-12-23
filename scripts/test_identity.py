@@ -97,7 +97,6 @@ def main():
             "--identity-token",
             f"aws={AUDIENCE}",
             "--identity-certificate",
-            timeout=300,
         )
         session.wait(
             lambda: session.json("inspect", "app")["observed"]["kind"] == "running",
@@ -143,7 +142,7 @@ def main():
         report.check("a rotation keeps earlier tokens verifiable")
 
         last = read("aws.jwt")
-        session.command("stop", "app", timeout=120)
+        session.command("stop", "app")
         expires = json.loads(verify(last).stdout)["exp"]
         # Verifiers allow a minute of clock skew past the expiry.
         time.sleep(max(0, expires + 61 - time.time()))

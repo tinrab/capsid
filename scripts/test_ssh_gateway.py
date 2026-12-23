@@ -114,7 +114,6 @@ def main():
             "-c",
             "mkdir -p /srv && echo forwarded > /srv/index.html"
             " && /bin/busybox httpd -p 8080 -h /srv && exec sleep 3600",
-            timeout=300,
         )
         session.wait(
             lambda: session.json("inspect", "box")["observed"]["kind"] == "running",
@@ -291,7 +290,7 @@ def main():
 
         missing = ssh.run("nowhere", "true")
         assert missing.returncode == EXIT_CODES["not_found"], missing
-        session.command("stop", "box", timeout=120)
+        session.command("stop", "box")
         stopped = ssh.run("box", "true")
         assert stopped.returncode == EXIT_CODES["conflict"], stopped
         assert stopped.stderr.startswith("capsid: "), stopped.stderr

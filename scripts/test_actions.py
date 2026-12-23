@@ -76,9 +76,7 @@ def main():
 
         session.start()
         session.initialize_cluster()
-        listed = session.command(
-            "deploy", manifest(root / "web.toml", image), timeout=300
-        )
+        listed = session.command("deploy", manifest(root / "web.toml", image))
         assert "actions\tfail,greet" in listed, listed
         deployed = session.json("workload", "inspect", "web")
         assert deployed["revision"]["spec"]["actions"].keys() == {"greet", "fail"}

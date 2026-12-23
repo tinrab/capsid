@@ -149,7 +149,6 @@ def main():
             *shop, "run", "-d", "--name", "box", "--memory-mib", "128",
             "--writable-mib", "64", "--entrypoint", "/bin/sh", "base",
             "--", "-c", "exec sleep 3600",
-            timeout=300,
         )  # fmt: skip
         session.wait(
             lambda: (
@@ -310,8 +309,8 @@ def main():
         assert session.json(*shop, "session", "ls") == []
         report.check("removing the provider removes its grants and sessions")
 
-        session.command(*shop, "stop", "box", timeout=120)
-        session.command(*shop, "rm", "box", timeout=120)
+        session.command(*shop, "stop", "box")
+        session.command(*shop, "rm", "box")
         report.succeed()
 
 

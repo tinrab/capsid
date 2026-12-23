@@ -519,7 +519,6 @@ def main():
         agent.command(
             "run", "-d", "--name", "box", "--memory-mib", "128", "--writable-mib", "64",
             "--entrypoint", "/bin/busybox", "base", "--", "nc", "-lk", "-p", str(ECHO_PORT), "-e", "/bin/busybox", "cat",
-            timeout=300,
         )  # fmt: skip
 
         def observed():

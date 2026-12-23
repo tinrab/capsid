@@ -50,9 +50,10 @@ def main():
         def inspect():
             return session.json("workload", "inspect", "agent")
 
-        # The workers of the running replicas on the current revision, once they
-        # are exactly `expected`.
         def running(expected):
+            """The workers of the running replicas on the current revision, once they
+            are exactly `expected`."""
+
             def placed():
                 inspection = inspect()
                 revision = inspection["workload"]["revision"]
@@ -89,7 +90,7 @@ def main():
         assert planned == sorted(nodes[:2]), plan
         report.check("a plan names each covered worker")
 
-        session.command("deploy", manifest(root / "agent.toml"), timeout=300)
+        session.command("deploy", manifest(root / "agent.toml"))
         inspection = session.wait(running(nodes[:2]), timeout=300)
         assert inspection["workload"]["desired_replicas"] == 2, inspection["workload"]
         report.check("a replica runs on each worker with the labels")
@@ -144,7 +145,7 @@ def main():
         session.wait(running([nodes[0], nodes[2]]), timeout=300)
         report.check("a worker that loses the labels loses its replica")
 
-        session.command("workload", "rm", "agent", timeout=300)
+        session.command("workload", "rm", "agent")
         session.wait(lambda: not session.json("workload", "ls"), timeout=120)
         report.succeed()
 

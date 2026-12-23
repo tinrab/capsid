@@ -181,7 +181,6 @@ def main():
             "create",
             "store",
             *("--service", "kv:8080", "--ordinals", "kv=3", "--holder", "kv=kv"),
-            timeout=300,
         )
         manifest = (REPO / "examples/databases/kv.toml").read_text()
         path = report.root / "kv.toml"
@@ -189,7 +188,7 @@ def main():
             patched(manifest, {UNSET_NETWORK: network["id"]})
             + '\n[environment]\nKV_SNAPSHOT_EVERY = "20"\n'
         )
-        session.command("deploy", path, "-d", timeout=300)
+        session.command("deploy", path, "-d")
         store = Store(session)
         session.wait(store.running, timeout=600, description="three kv replicas")
         session.wait(store.holder, timeout=120, description="a kv holder")
@@ -209,7 +208,7 @@ def main():
         session.wait(settled, timeout=120, description="three ledger replicas")
 
         def fault(*argv):
-            created = session.json("fault", *argv, timeout=120)
+            created = session.json("fault", *argv)
             return created["id"]
 
         def ended(fault_id):
@@ -320,7 +319,7 @@ def main():
 
         # A clock step moves the guest's time, and back at the end.
         def skew(instance):
-            result = session.execute("exec", instance, "--", "date", "+%s", timeout=60)
+            result = session.execute("exec", instance, "--", "date", "+%s")
             return int(result.stdout.strip()) - time.time()
 
         stepped = store.instance(0)
@@ -385,7 +384,7 @@ def main():
             and all(f["state"]["kind"] == "ended" for f in faults)
             and not any(instance.get("fault") for instance in instances),
         )
-        session.command("workload", "rm", "kv", timeout=300)
+        session.command("workload", "rm", "kv")
         report.succeed()
 
 

@@ -51,9 +51,9 @@ def main():
         def inspect():
             return session.json("workload", "inspect", "db")
 
-        # The running replicas on the workload's revision by ordinal, once there
-        # are two of them.
         def running(inspection=None):
+            """The running replicas on the workload's revision by ordinal, once there
+            are two of them."""
             inspection = inspection or inspect()
             revision = inspection["workload"]["revision"]
             live = {}
@@ -85,8 +85,9 @@ def main():
                 and move["state"]["kind"] not in ("moved", "failed")
             ]
 
-        # A replica runs until its move has found a worker with room.
         def disrupting():
+            """The moves that stopped a replica, which runs until its move has found
+            a worker with room."""
             return [
                 move for move in active_moves() if move["state"]["kind"] != "placing"
             ]
@@ -105,7 +106,7 @@ def main():
 
         # Both replicas start on the first worker while the second drains.
         session.json("cluster", "drain", nodes[1], "--timeout", "60s", "-d")
-        session.command("deploy", manifest(root / "db.toml", 1), timeout=300)
+        session.command("deploy", manifest(root / "db.toml", 1))
         session.wait(on(nodes[0]), timeout=300)
         session.command("cluster", "resume", nodes[1])
         disruption = inspect()["disruption"]
@@ -134,7 +135,7 @@ def main():
         plan = session.json("deploy", "--plan", strict)
         assert plan["action"] == "scale", plan
         assert any("keeps all 2 replicas" in w for w in plan["warnings"]), plan
-        session.command("deploy", strict, timeout=300)
+        session.command("deploy", strict)
         refused = session.execute("workload", "move", "db", "-d", expected=FAILURE)
         assert BUDGET_REASON in refused.stderr, refused.stderr
         session.json("workload", "move", "db", "--force", "-d")
@@ -160,7 +161,7 @@ def main():
         session.wait(updated, timeout=600)
         report.check("a stop first update waits on the budget until it is loosened")
 
-        session.command("workload", "rm", "db", "--volumes", "--yes", timeout=300)
+        session.command("workload", "rm", "db", "--volumes", "--yes")
         session.wait(
             lambda: all(
                 v["state"]["kind"] == "removed" for v in session.json("volume", "ls")

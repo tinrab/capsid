@@ -239,7 +239,7 @@ def cluster_suite(args):
         directory.mkdir()
         (directory / "script.toml").write_text(SETTINGS)
         (directory / "index.js").write_text(SOURCE)
-        session.json("script", "host", "--replicas", 2, timeout=60)
+        session.json("script", "host", "--replicas", 2)
         deployed = session.json(
             "script", "deploy", directory, "--timeout", "300s", timeout=360
         )
@@ -432,9 +432,7 @@ def main():
 
         def fetch_text(path):
             """What the script answers, or None when the request failed."""
-            result = session.execute(
-                "script", "fetch", "counter", path, expected=None, timeout=60
-            )
+            result = session.execute("script", "fetch", "counter", path, expected=None)
             return result.stdout.strip() if result.returncode == 0 else None
 
         def fetch(path):
@@ -464,14 +462,14 @@ def main():
         def durable_fetch(target, *arguments):
             """The count `capsid durable fetch` prints, or None."""
             result = session.execute(
-                "durable", "fetch", target, *arguments, expected=None, timeout=60
+                "durable", "fetch", target, *arguments, expected=None
             )
             text = result.stdout.strip()
             return int(text) if result.returncode == 0 and text.isdigit() else None
 
         def hosts(*settings):
             """The script host's serving replicas, after changing `settings`."""
-            status = session.json("script", "host", *settings, timeout=60)
+            status = session.json("script", "host", *settings)
             return [
                 instance
                 for instance in status.get("instances", [])
@@ -861,7 +859,7 @@ def main():
 
         session.command("route", "rm", "counters")
         session.command("route", "rm", "counters-by-header")
-        session.command("script", "rm", "counter", timeout=60)
+        session.command("script", "rm", "counter")
         session.wait(lambda: session.json("ps") == [], timeout=180)
         report.check(
             "the host goes with the project's last script and script class",

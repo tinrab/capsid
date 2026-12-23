@@ -44,8 +44,8 @@ def main():
                 "exec", name, "--", "/bin/busybox", "sh", "-c", command
             )
 
-        # Says that the guest still runs, rather than booted again.
         def boot(name):
+            """What says that the guest still runs, rather than booted again."""
             return shell(name, "/bin/busybox cat /proc/sys/kernel/random/boot_id")
 
         def definition(name, kind="service", port=None, host=None, volume=None):
@@ -267,9 +267,7 @@ def main():
         assert back["id"] not in (volume["id"], moved_volume["id"])
         session.command("stop", "held")
         session.command("rm", "held")
-        detached = session.json(
-            "volume", "move", "data", "--node", nodes[1], timeout=300
-        )
+        detached = session.json("volume", "move", "data", "--node", nodes[1])
         assert detached["worker"] == nodes[1]
         session.command("volume", "rm", "data", "--yes")
         session.command("workload", "rm", "web")
@@ -295,7 +293,7 @@ def main():
         direct("napper", label=True)
         shell("napper", "echo private-data > /private")
         napper_boot = boot("napper")
-        session.command("sleep", "napper", timeout=120)
+        session.command("sleep", "napper")
         if session.json("inspect", "napper")["worker"] != nodes[0]:
             session.command("move", "napper", "--node", nodes[0], timeout=700)
         napper = session.json("inspect", "napper")
@@ -324,8 +322,8 @@ def main():
         assert "private-data" in shell("napper", "/bin/busybox cat /private")
         assert boot("napper") == napper_boot
         assert session.json("inspect", "napper")["id"] == napper["id"]
-        session.command("stop", "napper", timeout=120)
-        session.command("rm", "napper", timeout=120)
+        session.command("stop", "napper")
+        session.command("rm", "napper")
         report.check("a drain moves a sleeping sandbox without waking it")
         session.command("workload", "move", "stateful", "--node", nodes[0], timeout=700)
         third = session.wait(
@@ -347,8 +345,8 @@ def main():
         # from a sandbox whose command is busybox rather than the base's echo.
         direct("source")
         commit(session, "source", "busybox")
-        session.command("stop", "source", timeout=120)
-        session.command("rm", "source", timeout=120)
+        session.command("stop", "source")
+        session.command("rm", "source")
         rooms = root / "rooms.toml"
         rooms.write_text(
             'name = "rooms"\nimage = "busybox"\nport = 8080\nidle_ms = 600000\n'
@@ -358,7 +356,7 @@ def main():
             '[volume]\nsize_mib = 32\npath = "/data"\n'
         )
         session.json("durable", "class", "create", rooms)
-        before = session.json("durable", "activate", "rooms/r1", timeout=300)
+        before = session.json("durable", "activate", "rooms/r1")
         source = before["instance"]["worker"]
         target = next(node for node in nodes if node != source)
         sandbox = before["durable"]["instance_name"]
@@ -384,7 +382,7 @@ def main():
         assert after["durable"]["generation"] == before["durable"]["generation"]
         assert boot(sandbox) == sandbox_boot
         assert "durable-data" in shell(sandbox, "/bin/busybox cat /data/marker")
-        again = session.json("durable", "activate", "rooms/r1", timeout=300)
+        again = session.json("durable", "activate", "rooms/r1")
         assert again["instance"]["id"] == after["instance"]["id"], again
         session.wait(lambda: status(source)["phase"] == "drained", timeout=120)
         session.command("cluster", "resume", source)

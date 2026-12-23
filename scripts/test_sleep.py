@@ -75,9 +75,9 @@ HOLD = (
 )
 
 # An idle minute, the worker's two-second reports, and the capture.
-SLEEP_WAIT = 180
+SLEEP_TIMEOUT = 180
 
-WAKE_WAIT = 180
+WAKE_TIMEOUT = 180
 
 
 class Sleeper:
@@ -100,7 +100,6 @@ class Sleeper:
             "--",
             "sleep",
             "infinity",
-            timeout=300,
         )
         self.shell(f"echo left in memory > /root/note; {BACKGROUND}")
         if volume:
@@ -118,7 +117,6 @@ class Sleeper:
             "sh",
             "-c",
             command,
-            timeout=WAKE_WAIT,
         )
 
     def inspect(self):
@@ -142,17 +140,14 @@ class Sleeper:
         """Put it to sleep, once its last wake has settled."""
         self.session.wait(
             lambda: (
-                self.session.execute(
-                    "sleep", self.name, expected=None, timeout=WAKE_WAIT
-                ).returncode
-                == 0
+                self.session.execute("sleep", self.name, expected=None).returncode == 0
             ),
             60,
             1,
             description=f"a request for {self.name} to sleep",
         )
         self.session.wait(
-            self.asleep, SLEEP_WAIT, 0.5, description=f"{self.name} sleeping"
+            self.asleep, SLEEP_TIMEOUT, 0.5, description=f"{self.name} sleeping"
         )
 
     def whole_standby(self):
@@ -162,7 +157,7 @@ class Sleeper:
             sleep = self.inspect()["sleep"]
             return (sleep.get("standby") or {}).get("whole_since") is not None and sleep
 
-        return self.session.wait(whole, SLEEP_WAIT, 1, description="a whole standby")
+        return self.session.wait(whole, SLEEP_TIMEOUT, 1, description="a whole standby")
 
     def unchanged(self):
         """Whether it is the instance it was, with its memory and its files."""
@@ -179,9 +174,7 @@ def cluster(session, report, image):
     session.initialize_cluster()
     nodes = [workers.join(index) for index in range(2)]
     workers.start(0)
-    session.command(
-        "volume", "create", "work", "--node", nodes[0], "--size", "64MiB", timeout=120
-    )
+    session.command("volume", "create", "work", "--node", nodes[0], "--size", "64MiB")
     port = unused_port()
     plain = Sleeper(session, "plain", image, "-p", f"127.0.0.1:{port}:{GUEST_PORT}")
     plain.sleep()
@@ -219,16 +212,16 @@ def cluster(session, report, image):
         and stateful.inspect()["worker"] == volume["worker"] == nodes[1],
     )
 
-    session.command("stop", "occupant", timeout=WAKE_WAIT)
+    session.command("stop", "occupant")
     plain.shell("true")
     report.check(
         "a sandbox wakes again on a worker it once left",
         plain.inspect()["worker"] == nodes[0] and plain.unchanged(),
     )
 
-    session.command("stop", "stateful", timeout=WAKE_WAIT)
+    session.command("stop", "stateful")
     plain.sleep()
-    session.command("move", "plain", "--node", nodes[1], timeout=300)
+    session.command("move", "plain", "--node", nodes[1])
     moved = plain.inspect()
     report.check(
         "a sandbox moves asleep",
@@ -236,7 +229,7 @@ def cluster(session, report, image):
     )
     answer = session.wait(
         lambda: fetch(port, "/note"),
-        WAKE_WAIT,
+        WAKE_TIMEOUT,
         0.5,
         ignored=(OSError,),
         description="a connection to the port of a sandbox that moved asleep",
@@ -247,18 +240,16 @@ def cluster(session, report, image):
         and plain.inspect()["worker"] == nodes[1]
         and plain.unchanged(),
     )
-    session.command("stop", "plain", timeout=WAKE_WAIT)
+    session.command("stop", "plain")
     for name in ("plain", "stateful", "occupant"):
-        session.command("rm", name, timeout=WAKE_WAIT)
+        session.command("rm", name)
     standby(session, report, image, workers)
 
 
 def standby(session, report, image, workers):
     """Lose the workers of sandboxes that sleep, with a copy on the other one."""
     nodes = workers.nodes
-    session.command(
-        "volume", "create", "kept", "--node", nodes[0], "--size", "64MiB", timeout=120
-    )
+    session.command("volume", "create", "kept", "--node", nodes[0], "--size", "64MiB")
     guarded = Sleeper(
         session,
         "guarded",
@@ -320,24 +311,24 @@ def standby(session, report, image, workers):
     def save():
         return saved.inspect().get("saves", {}).get("latest")
 
-    session.wait(save, SLEEP_WAIT, 1, description="a save of the running sandbox")
+    session.wait(save, SLEEP_TIMEOUT, 1, description="a save of the running sandbox")
     saved.sleep()
     saved.whole_standby()
     session.wait(
-        lambda: not save(), SLEEP_WAIT, 1, description="the removal of the save"
+        lambda: not save(), SLEEP_TIMEOUT, 1, description="the removal of the save"
     )
     report.check(
         "a sandbox with saves has a standby instead once it sleeps", saved.unchanged()
     )
-    session.command("stop", saved.id, timeout=60)
-    session.command("rm", saved.id, timeout=60)
+    session.command("stop", saved.id)
+    session.command("rm", saved.id)
 
     guarded.sleep()
     guarded.whole_standby()
     single = Sleeper(session, "single", image, "--node", nodes[1])
     single.sleep()
     workers.kill(1)
-    session.command("cluster", "forget", nodes[1], "--yes", timeout=60)
+    session.command("cluster", "forget", nodes[1], "--yes")
     session.wait(
         lambda: guarded.inspect()["worker"] == nodes[0] and guarded.asleep(),
         60,
@@ -403,22 +394,15 @@ def main():
         # A sandbox that is still waking answers busy until the wake settles.
         def put_to_sleep():
             session.wait(
-                lambda: (
-                    session.execute(
-                        "sleep", NAME, expected=None, timeout=WAKE_WAIT
-                    ).returncode
-                    == 0
-                ),
+                lambda: session.execute("sleep", NAME, expected=None).returncode == 0,
                 60,
                 1,
                 description="a sleep request",
             )
-            return session.wait(asleep, SLEEP_WAIT, 0.5, description="a sleep")
+            return session.wait(asleep, SLEEP_TIMEOUT, 0.5, description="a sleep")
 
         def remembers():
-            woke = session.execute(
-                "exec", NAME, "--", "sh", "-c", ALIVE, timeout=WAKE_WAIT
-            )
+            woke = session.execute("exec", NAME, "--", "sh", "-c", ALIVE)
             return woke.stdout == "left in memory\n"
 
         session.refused(
@@ -460,7 +444,6 @@ def main():
             "--",
             "sleep",
             "infinity",
-            timeout=300,
         )
         session.command(
             "exec",
@@ -481,7 +464,7 @@ def main():
         )
         first = inspect()["attempt"]
         started = time.monotonic()
-        session.wait(asleep, SLEEP_WAIT, 1, description="an idle sleep")
+        session.wait(asleep, SLEEP_TIMEOUT, 1, description="an idle sleep")
         report["idle_sleep_seconds"] = round(time.monotonic() - started, 3)
         slept = inspect()["sleep"]
         report.check(
@@ -534,17 +517,17 @@ def main():
             "capsid sleep puts a sandbox to sleep at once",
             inspect()["sleep"]["reason"] == "requested",
         )
-        session.command("start", NAME, timeout=WAKE_WAIT)
+        session.command("start", NAME)
         session.wait(
             lambda: inspect()["observed"]["kind"] == "running",
-            WAKE_WAIT,
+            WAKE_TIMEOUT,
             0.5,
             description="a start waking the sandbox",
         )
         report.check("start wakes a sleeping sandbox", remembers())
 
         put_to_sleep()
-        read = session.command("fs", "cat", NAME, "/root/note", timeout=WAKE_WAIT)
+        read = session.command("fs", "cat", NAME, "/root/note")
         report.check(
             "capsid fs wakes a sleeping sandbox",
             read == "left in memory\n" and not asleep(),
@@ -574,7 +557,7 @@ def main():
                     return response.read().decode()
 
             answer = session.wait(
-                served, WAKE_WAIT, 0.5, ignored=(OSError,), description="a forward"
+                served, WAKE_TIMEOUT, 0.5, ignored=(OSError,), description="a forward"
             )
         finally:
             stop(forward, 30)
@@ -596,20 +579,17 @@ def main():
             "--",
             "sleep",
             "infinity",
-            timeout=300,
         )
         brief_started = time.monotonic()
         session.wait(
             lambda: session.inspect("brief")["observed"]["kind"] == "running",
-            WAKE_WAIT,
+            WAKE_TIMEOUT,
             0.5,
             description="a sandbox with a lifetime starting",
         )
-        session.command("sleep", "brief", timeout=WAKE_WAIT)
+        session.command("sleep", "brief")
 
-        held = session.command(
-            "exec", "-d", NAME, "--", "sleep", "100", timeout=WAKE_WAIT
-        ).strip()
+        held = session.command("exec", "-d", NAME, "--", "sleep", "100").strip()
         report["held_request"] = held
         time.sleep(80)
         awake = inspect()
@@ -643,7 +623,7 @@ def main():
             "a sandbox whose lifetime ends while it sleeps stays stopped, without its checkpoint",
             time.monotonic() - brief_started >= 100,
         )
-        session.command("rm", "brief", timeout=WAKE_WAIT)
+        session.command("rm", "brief")
 
         # A sandbox on a private network sleeps, and wakes into an attempt
         # with fresh routes to the service it provides.
@@ -667,7 +647,6 @@ def main():
             "--",
             "sleep",
             "infinity",
-            timeout=300,
         )
         session.command(
             "exec",
@@ -692,29 +671,27 @@ def main():
             1,
             description="the private service",
         )
-        session.command("sleep", "networked", timeout=WAKE_WAIT)
+        session.command("sleep", "networked")
         session.wait(
             lambda: (
                 session.inspect("networked").get("sleep") is not None
                 and session.inspect("networked")["observed"]["kind"] == "stopped"
             ),
-            SLEEP_WAIT,
+            SLEEP_TIMEOUT,
             0.5,
             description="a sleep on a private network",
         )
-        woke = session.execute(
-            "exec", "networked", "--", "python3", "-c", call, timeout=WAKE_WAIT
-        )
+        woke = session.execute("exec", "networked", "--", "python3", "-c", call)
         report.check(
             "a sandbox on a private network sleeps and wakes serving its service",
             woke.stdout == "left in memory\n",
         )
-        session.command("stop", "networked", timeout=WAKE_WAIT)
-        session.command("rm", "networked", timeout=WAKE_WAIT)
+        session.command("stop", "networked")
+        session.command("rm", "networked")
 
         put_to_sleep()
         checkpoint = inspect()["sleep"]["checkpoint"]
-        session.command("stop", NAME, timeout=WAKE_WAIT)
+        session.command("stop", NAME)
         stopped = inspect()
         report.check(
             "stop discards the checkpoint a sandbox sleeps in",
@@ -724,10 +701,10 @@ def main():
                 for record in session.json("checkpoint", "ls")
             ),
         )
-        session.command("start", NAME, timeout=WAKE_WAIT)
+        session.command("start", NAME)
         session.wait(
             lambda: inspect()["observed"]["kind"] == "running",
-            WAKE_WAIT,
+            WAKE_TIMEOUT,
             0.5,
             description="a fresh boot",
         )
@@ -790,32 +767,31 @@ def main():
             "--",
             "sleep",
             "infinity",
-            timeout=300,
         )
         session.wait(
             lambda: session.inspect("roomy")["observed"]["kind"] == "running",
-            WAKE_WAIT,
+            WAKE_TIMEOUT,
             0.5,
             description="a sandbox with a gibibyte",
         )
         session.command("fs", "write", "roomy", "/root/allocate.py", input=ALLOCATE)
         report["booted_balloon"] = gives_back("roomy")
         report.check("a booted guest gives freed memory back to the host")
-        session.command("sleep", "roomy", timeout=WAKE_WAIT)
+        session.command("sleep", "roomy")
         session.wait(
             lambda: session.inspect("roomy")["observed"]["kind"] == "stopped",
-            SLEEP_WAIT,
+            SLEEP_TIMEOUT,
             0.5,
             description="the sandbox with a gibibyte sleeping",
         )
-        session.command("exec", "roomy", "--", "true", timeout=WAKE_WAIT)
+        session.command("exec", "roomy", "--", "true")
         report["woken_balloon"] = gives_back("roomy")
         report.check("a woken guest gives freed memory back to the host")
-        session.command("stop", "roomy", timeout=WAKE_WAIT)
-        session.command("rm", "roomy", timeout=WAKE_WAIT)
+        session.command("stop", "roomy")
+        session.command("rm", "roomy")
 
         put_to_sleep()
-        session.command("rm", NAME, timeout=WAKE_WAIT)
+        session.command("rm", NAME)
         session.wait(lambda: session.json("ps") == [], 120)
         session.wait(lambda: terminal(root), 60)
         report.check(

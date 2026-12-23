@@ -76,8 +76,8 @@ def main():
             return observed["kind"] == "running"
 
         def remove(name):
-            session.command("stop", name, timeout=120)
-            session.command("rm", name, timeout=120)
+            session.command("stop", name)
+            session.command("rm", name)
 
         def put_admin(value, expect=None):
             options = ["--expect", expect] if expect else []
@@ -96,7 +96,6 @@ def main():
             # TCP logins need their password, loopback included.
             "-e", "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256",
             "--entrypoint", "/bin/sh", "postgres", "--", "-c", START_POSTGRES,
-            timeout=300,
         )  # fmt: skip
         # The image's first start runs a server on a socket only; TCP answers
         # once the real one is up.
@@ -122,7 +121,6 @@ def main():
             "run", "-d", "--name", "app", "--memory-mib", 128, "--writable-mib", 32,
             "--egress", "none", "--credential", "db=orders",
             "--entrypoint", "/bin/sh", "postgres", "--", "-c", "sleep infinity",
-            timeout=300,
         )  # fmt: skip
         session.wait(lambda: running("app"), 120)
         [first] = credentials("app")
@@ -145,9 +143,9 @@ def main():
         assert "permission denied" in refused.stderr, refused.stderr
         report.check("an attempt logs in as its own user with only its role's grants")
 
-        session.command("stop", "app", timeout=120)
+        session.command("stop", "app")
         session.wait(lambda: username not in users(), 60)
-        session.command("start", "app", timeout=300)
+        session.command("start", "app")
         session.wait(lambda: running("app"), 120)
         replacement = read("app", "username")
         assert replacement != username
@@ -160,7 +158,7 @@ def main():
         report.check("a new attempt gets a new user and the old one is dropped")
 
         reference = put_admin(admin.replace(ADMIN_PASSWORD, "wrong"), reference)
-        session.command("stop", "app", timeout=120)
+        session.command("stop", "app")
 
         def failing():
             [credential] = [
@@ -182,7 +180,7 @@ def main():
         session.wait(lambda: replacement not in users(), 90)
         report.check("a refused revocation shows on the instance and is retried")
 
-        session.command("start", "app", timeout=300)
+        session.command("start", "app")
         session.wait(lambda: running("app"), 120)
         last = read("app", "username")
         session.refused("issuer", "rm", "orders", contains="still used by")

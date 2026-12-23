@@ -58,8 +58,8 @@ def main():
             },
         )
 
-        # The running replicas by ordinal, once there are `count` of them.
         def running(count):
+            """The running replicas by ordinal, once there are `count` of them."""
             live = {}
             for entry in session.json("workload", "inspect", "db")["replicas"]:
                 instance = entry.get("instance") or {}
@@ -91,7 +91,7 @@ def main():
             '[volumes.data]\nsize_mib = 32\npath = "/data"\n'
             "[update]\nready_timeout_ms = 120000\n"
         )
-        session.command("deploy", manifest, timeout=300)
+        session.command("deploy", manifest)
         live = session.wait(lambda: running(2), timeout=300)
         assert {instance["worker"] for instance in live.values()} == set(nodes), live
         for ordinal, instance in live.items():
@@ -138,7 +138,7 @@ def main():
 
         # The drained worker's replica moved beside the other, which leaves
         # no vCPU for another workload.
-        session.command("workload", "rm", "db", "--volumes", "--yes", timeout=300)
+        session.command("workload", "rm", "db", "--volumes", "--yes")
         session.wait(
             lambda: all(
                 v["state"]["kind"] == "removed" for v in session.json("volume", "ls")
@@ -155,7 +155,7 @@ def main():
             '[placement.labels]\npool = "compute"\n'
             f"[disruption]\nhandover_ms = {HANDOVER_MS}\n"
         )
-        session.command("deploy", manifest, timeout=300)
+        session.command("deploy", manifest)
 
         def kv():
             replicas = session.json("workload", "inspect", "kv")["replicas"]
@@ -180,7 +180,7 @@ def main():
         assert time.monotonic() - started < HANDOVER_MS / 1000, told
         report.check("a replica hears stopping and its answer lets the stop go on")
 
-        session.command("workload", "rm", "kv", timeout=300)
+        session.command("workload", "rm", "kv")
         report.succeed()
 
 

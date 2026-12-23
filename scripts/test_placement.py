@@ -121,13 +121,13 @@ def main():
         def deploy(name, replicas, placement, priority=None):
             path = root / f"{name}.toml"
             path.write_text(manifest(name, replicas, placement, priority))
-            session.command("deploy", "-d", path, timeout=300)
+            session.command("deploy", "-d", path)
 
         def replicas(name):
             return session.json("workload", "inspect", name)["replicas"]
 
-        # The workers of the running replicas, once there are `count` of them.
         def running(name, count):
+            """The workers of the running replicas, once there are `count` of them."""
             live = []
             for entry in replicas(name):
                 instance = entry.get("instance") or {}
@@ -138,8 +138,8 @@ def main():
                     live.append(instance["worker"])
             return live if len(live) == count else None
 
-        # The reasons pending replicas give, once one does.
         def blocked(name):
+            """The reasons pending replicas give, once one does."""
             reasons = [
                 entry["replica"]["blocked"]["reason"]
                 for entry in replicas(name)
@@ -148,7 +148,7 @@ def main():
             return reasons or None
 
         def remove(name):
-            session.command("workload", "rm", name, timeout=300)
+            session.command("workload", "rm", name)
             session.wait(
                 lambda: name not in {w["name"] for w in session.json("workload", "ls")},
                 timeout=120,
