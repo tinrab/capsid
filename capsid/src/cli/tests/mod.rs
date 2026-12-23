@@ -1,3 +1,4 @@
+mod docs;
 mod reference;
 
 use std::iter;
