@@ -1,7 +1,7 @@
 [package]
 name = "capsid-oidc"
 description = "Sign-in for people through an OpenID Connect provider: discovery, the provider's keys, the device and authorization code grants, client metadata documents, and ID token verification."
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
