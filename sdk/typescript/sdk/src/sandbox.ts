@@ -44,7 +44,7 @@ const SIGTERM = 15;
 // How long an attach waits for the command's earlier attachment to let go.
 const ATTACH_TIMEOUT = 5;
 
-const ATTACH_PAUSE = 0.05;
+const ATTACH_INTERVAL = 0.05;
 
 // How long one read of a followed log waits for output.
 const LOG_WAIT = 2;
@@ -172,7 +172,7 @@ export class Process {
         if (!(error instanceof Conflict) || Date.now() > end) {
           throw error;
         }
-        await sleep(ATTACH_PAUSE);
+        await sleep(ATTACH_INTERVAL);
       }
     }
   }
@@ -219,8 +219,7 @@ async function collect(session: Session, timeout?: number): Promise<ExecResult> 
   }
 }
 
-// The files of a running sandbox; paths are absolute or relative to the
-// working directory of its main process.
+// The files of a running sandbox, by absolute path.
 export class Files {
   private readonly transport: Transport;
 

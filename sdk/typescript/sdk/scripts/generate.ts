@@ -172,6 +172,7 @@ const outputs = {
     "the SDK's scripts/generate.ts from its schema/api.json",
   ),
 };
+
 // With `--check`, fails when the written types differ from the schema.
 const check = process.argv.includes('--check');
 for (const [path, text] of Object.entries(outputs)) {

@@ -1,7 +1,7 @@
 import { CapsidError } from './errors.ts';
 import { deadline, sleep } from './time.ts';
 
-const INTERVAL = 0.5;
+const RETRY_INTERVAL = 0.5;
 
 // Whether a request got no answer, or one of `statuses`, so that the same
 // request may work later.
@@ -25,6 +25,6 @@ export async function retried<T>(
         throw error;
       }
     }
-    await sleep(INTERVAL);
+    await sleep(RETRY_INTERVAL);
   }
 }

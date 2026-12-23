@@ -17,7 +17,7 @@ export interface ChildDefinition {
   argv?: string[];
   kind?: 'job' | 'service';
   replicas?: number;
-  environment?: Record<string, string>;
+  env?: Record<string, string>;
   resources?: Record<string, number>;
   egress?: string;
   // This sandbox's ledgers by binding name, with `read` or `append`.
@@ -25,7 +25,7 @@ export interface ChildDefinition {
   restart?: string;
   children?: Record<string, unknown>;
   bundles?: { bundle: string; target: string }[];
-  working_directory?: string;
+  workdir?: string;
   job?: Record<string, unknown>;
 }
 

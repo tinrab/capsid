@@ -35,12 +35,12 @@ export type Reconcile = (
 ) => void | Reconciled | Promise<void | Reconciled>;
 
 // The first wait after a failure and the longest.
-const RETRY = 1;
+const RETRY_DELAY = 1;
 
-const MOST_RETRY = 300;
+const MAX_RETRY_DELAY = 300;
 
 // How much longer than its wait an ask for work may take.
-const ANSWER_TIME = 30;
+const ANSWER_MARGIN = 30;
 
 // How long a sandbox that doesn't hold the kind waits before it asks again.
 const STANDBY_WAIT = 5;
@@ -148,7 +148,7 @@ class Runs {
       again = await this.reconcile(object);
     } catch (error) {
       console.error(`capsid: reconciling ${object.kind_name}/${object.name} failed: ${error}`);
-      again = Math.min(RETRY * 2 ** failures, MOST_RETRY);
+      again = Math.min(RETRY_DELAY * 2 ** failures, MAX_RETRY_DELAY);
       failed = failures + 1;
     }
     // A change that arrived meanwhile runs at once.
@@ -200,7 +200,7 @@ export async function operator(
     const everything = resyncAt <= Date.now();
     const asked = transport.call<Work>('POST', route, {
       body: { after, all: everything, wait_ms: more ? 0 : MAX_WORK_WAIT_MS },
-      timeout: MAX_WORK_WAIT_MS / 1000 + ANSWER_TIME,
+      timeout: MAX_WORK_WAIT_MS / 1000 + ANSWER_MARGIN,
       signal,
     });
     let work: Work;

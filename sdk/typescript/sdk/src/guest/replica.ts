@@ -55,7 +55,7 @@ export class NotHolder extends Conflict {
   readonly holder: Holder | undefined;
 
   constructor(holder: Holder | undefined) {
-    super("this replica doesn't hold the ledger's claim", { status: 409 });
+    super("this replica doesn't hold the ledger's claim");
     this.holder = holder;
   }
 }

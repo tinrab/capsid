@@ -165,14 +165,15 @@ export class Guest {
   // Starts a child within this sandbox's children budget; the same `requestId`
   // returns the child the first request started.
   async spawn(definition: ChildDefinition, options: Retried = {}): Promise<Child> {
-    const { ledgers, kind = 'job', replicas, ...rest } = definition;
+    const { env, ledgers, kind = 'job', replicas, workdir, ...rest } = definition;
     await this.transport.call('POST', '/children', {
       body: {
         ...rest,
         kind,
         replicas: kind === 'service' ? (replicas ?? 1) : undefined,
         egress: definition.egress ?? 'none',
-        environment: definition.environment ?? {},
+        environment: env ?? {},
+        working_directory: workdir,
         ledgers: Object.entries(ledgers ?? {}).map(([name, access]) => ({ name, access })),
       },
       headers: requestHeaders(options),

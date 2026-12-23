@@ -89,7 +89,7 @@ await sandbox.remove();
 `exec` takes `input`, written to standard input which then ends; `env`, `workdir`, and `user`; `tty`, a terminal's `rows` and `columns`; and `timeout` in seconds, after which the command gets SIGTERM and `exec` throws `TimedOut`.
 A command keeps running when the caller detaches or its connection drops.
 
-`fs` works on one path at a time: `stat(path, { follow })`, `list(path)`, which yields the entries of a directory, `read(path, { offset, length })`, `write(path, data, { append, mode })`, `chmod(path, mode)`, `mkdir(path, { parents })`, `remove(path, { recursive, missingOk })`, and `rename(from, to)`.
+`fs` works on one absolute path at a time: `stat(path, { follow })`, `list(path)`, which yields the entries of a directory, `read(path, { offset, length })`, `write(path, data, { append, mode })`, `chmod(path, mode)`, `mkdir(path, { parents })`, `remove(path, { recursive, missingOk })`, and `rename(from, to)`.
 Files move in pieces of 1 MiB, each a request of its own, so `write` with `append` stats the file first, or what a link leads to.
 
 A `Session` speaks the `capsid-exec-v1` protocol over one connection: `write(data)`, `end()`, `resize(size)`, and `signal(number)` go to the command, and `events()` yields its output as `{ stderr, bytes }` and returns how it exited.

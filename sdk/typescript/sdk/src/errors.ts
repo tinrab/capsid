@@ -136,6 +136,7 @@ const STATUSES: Record<number, Category> = {
   501: 'unsupported',
   503: 'busy',
   504: 'timed_out',
+  507: 'storage_full',
 };
 
 export function failure(category: string, reason: string, options?: FailureOptions): CapsidError {
