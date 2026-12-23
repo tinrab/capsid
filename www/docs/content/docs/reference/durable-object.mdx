@@ -7,34 +7,34 @@ A durable **object** is an instance of a JavaScript class that a [script](/docs/
 
 ```js title="index.js"
 export class Room {
-  constructor(ctx, env) {
-    this.ctx = ctx;
-  }
-
-  async fetch(request) {
-    const name = new URL(request.url).searchParams.get('name');
-    const { socket, response } = this.ctx.sockets.accept(request, {
-      tags: ['member'],
-      attachment: { name },
-    });
-    this.ctx.alarm.set(Date.now() + 60_000);
-    return response;
-  }
-
-  socketMessage(socket, data) {
-    this.ctx.storage.put('count', this.count() + 1);
-    for (const other of this.ctx.sockets.list('member')) {
-      other.send(`${socket.attachment.name}: ${data}`);
+    constructor(ctx, env) {
+        this.ctx = ctx;
     }
-  }
 
-  async alarm(info) {
-    this.ctx.storage.put('last-alarm', info.scheduledTime);
-  }
+    async fetch(request) {
+        const name = new URL(request.url).searchParams.get('name');
+        const { socket, response } = this.ctx.sockets.accept(request, {
+            tags: ['member'],
+            attachment: { name },
+        });
+        this.ctx.alarm.set(Date.now() + 60_000);
+        return response;
+    }
 
-  count() {
-    return this.ctx.storage.get('count') ?? 0;
-  }
+    socketMessage(socket, data) {
+        this.ctx.storage.put('count', this.count() + 1);
+        for (const other of this.ctx.sockets.list('member')) {
+            other.send(`${socket.attachment.name}: ${data}`);
+        }
+    }
+
+    async alarm(info) {
+        this.ctx.storage.put('last-alarm', info.scheduledTime);
+    }
+
+    count() {
+        return this.ctx.storage.get('count') ?? 0;
+    }
 }
 ```
 

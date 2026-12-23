@@ -60,13 +60,13 @@ A copy writes an object of one bucket to a key of the bucket in the route, witho
 
 ```json
 {
-  "request_id": "REQUEST_ID",
-  "copy": {
-    "source_bucket": "uploads",
-    "source_key": "report.txt",
-    "key": "2026/report.txt",
-    "conditions": { "if_none_match": { "kind": "any" } }
-  }
+    "request_id": "REQUEST_ID",
+    "copy": {
+        "source_bucket": "uploads",
+        "source_key": "report.txt",
+        "key": "2026/report.txt",
+        "conditions": { "if_none_match": { "kind": "any" } }
+    }
 }
 ```
 

@@ -12,18 +12,18 @@ curl https://capsid.example.com/.well-known/oauth-authorization-server
 
 ```json
 {
-  "issuer": "https://capsid.example.com",
-  "authorization_endpoint": "https://capsid.example.com/oauth/authorize",
-  "token_endpoint": "https://capsid.example.com/oauth/token",
-  "revocation_endpoint": "https://capsid.example.com/oauth/revoke",
-  "registration_endpoint": "https://capsid.example.com/oauth/register",
-  "response_types_supported": ["code"],
-  "grant_types_supported": ["authorization_code", "refresh_token"],
-  "code_challenge_methods_supported": ["S256"],
-  "token_endpoint_auth_methods_supported": ["none"],
-  "scopes_supported": ["capsid"],
-  "client_id_metadata_document_supported": true,
-  "authorization_response_iss_parameter_supported": true
+    "issuer": "https://capsid.example.com",
+    "authorization_endpoint": "https://capsid.example.com/oauth/authorize",
+    "token_endpoint": "https://capsid.example.com/oauth/token",
+    "revocation_endpoint": "https://capsid.example.com/oauth/revoke",
+    "registration_endpoint": "https://capsid.example.com/oauth/register",
+    "response_types_supported": ["code"],
+    "grant_types_supported": ["authorization_code", "refresh_token"],
+    "code_challenge_methods_supported": ["S256"],
+    "token_endpoint_auth_methods_supported": ["none"],
+    "scopes_supported": ["capsid"],
+    "client_id_metadata_document_supported": true,
+    "authorization_response_iss_parameter_supported": true
 }
 ```
 
@@ -98,15 +98,15 @@ An app without a name, or with one over 128 bytes, is shown as "An unnamed clien
 
 1. The app opens `/oauth/authorize` in the browser with these parameters:
 
-   | Parameter               | Default            | Meaning                               |
-   | ----------------------- | ------------------ | ------------------------------------- |
-   | `response_type`         | required           | `code`                                |
-   | `client_id`             | required           | The app                               |
-   | `redirect_uri`          | the app's only one | Where the browser returns to          |
-   | `code_challenge`        | required           | The PKCE challenge                    |
-   | `code_challenge_method` | required           | `S256`                                |
-   | `state`                 | none               | A value that Capsid returns unchanged |
-   | `resource`              | the API            | The API's URL or a path below it      |
+    | Parameter               | Default            | Meaning                               |
+    | ----------------------- | ------------------ | ------------------------------------- |
+    | `response_type`         | required           | `code`                                |
+    | `client_id`             | required           | The app                               |
+    | `redirect_uri`          | the app's only one | Where the browser returns to          |
+    | `code_challenge`        | required           | The PKCE challenge                    |
+    | `code_challenge_method` | required           | `S256`                                |
+    | `state`                 | none               | A value that Capsid returns unchanged |
+    | `resource`              | the API            | The API's URL or a path below it      |
 
 2. The person picks a provider and signs in there.
    With only one provider, the browser opens it at once.

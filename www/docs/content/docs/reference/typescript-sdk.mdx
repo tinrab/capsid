@@ -126,8 +126,8 @@ import { Client } from '@capsidjs/sdk';
 
 const client = await Client.connect();
 const sandbox = await client.createSandbox('docker.io/library/python:3.13-slim', {
-  name: 'scratch',
-  workdir: '/root',
+    name: 'scratch',
+    workdir: '/root',
 });
 await sandbox.fs.write('/root/data.txt', 'hello');
 const [copy] = await sandbox.fork(['scratch-copy']);
@@ -206,7 +206,7 @@ const session = await client.sandbox('scratch').shell(['/bin/sh']);
 session.write('echo hello\n');
 session.end();
 for await (const output of session.events()) {
-  process.stdout.write(output.bytes);
+    process.stdout.write(output.bytes);
 }
 client.close();
 ```
@@ -312,7 +312,7 @@ import { Client } from '@capsidjs/sdk';
 const client = await Client.connect();
 await client.objects('counter').apply('one', { count: 3 });
 for await (const event of client.events({ kinds: ['object'] })) {
-  console.log(event.name, event.change);
+    console.log(event.name, event.change);
 }
 ```
 

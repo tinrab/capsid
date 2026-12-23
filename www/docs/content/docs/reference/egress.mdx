@@ -9,22 +9,22 @@ An **egress policy** lists the hosts that a sandbox may reach, and a **broker ro
 
 ```json title="pypi.json"
 {
-  "kind": "policy",
-  "spec": {
-    "permissions": [
-      {
-        "destination": { "host": "pypi.org", "port": 443 },
-        "operation": "connect"
-      }
-    ],
-    "limits": {
-      "concurrent": 16,
-      "requests": 1000,
-      "bytes": 1073741824,
-      "lifetime_ms": 600000,
-      "idle_ms": 60000
+    "kind": "policy",
+    "spec": {
+        "permissions": [
+            {
+                "destination": { "host": "pypi.org", "port": 443 },
+                "operation": "connect"
+            }
+        ],
+        "limits": {
+            "concurrent": 16,
+            "requests": 1000,
+            "bytes": 1073741824,
+            "lifetime_ms": 600000,
+            "idle_ms": 60000
+        }
     }
-  }
 }
 ```
 
@@ -49,9 +49,9 @@ capsid run --egress-policy pypi docker.io/library/python:3.13-slim -- pip downlo
 - In place of `NAME`, you can write `ID:REVISION`.
 - A manifest names a policy by the ID and revision that `capsid egress inspect NAME` prints:
 
-  ```toml
-  egress = { restricted = { id = "POLICY_ID", revision = 1 } }
-  ```
+    ```toml
+    egress = { restricted = { id = "POLICY_ID", revision = 1 } }
+    ```
 
 - `brokered` ignores the policy's `permissions`, since the sandbox reaches the public internet without the policy.
 - A sandbox keeps the revision that it was created with.
@@ -85,23 +85,23 @@ Each entry of `permissions` has these fields:
 
 ```json title="anthropic.json"
 {
-  "kind": "broker",
-  "spec": {
-    "upstream": { "host": "api.anthropic.com", "port": 443 },
-    "methods": ["POST"],
-    "paths": ["/v1/messages"],
-    "secret": { "id": "SECRET_ID", "revision": 1 },
-    "credential_header": "x-api-key",
-    "credential_prefix": "",
-    "request_headers": ["anthropic-version"],
-    "limits": {
-      "concurrent": 4,
-      "requests": 1000,
-      "bytes": 1073741824,
-      "lifetime_ms": 600000,
-      "idle_ms": 60000
+    "kind": "broker",
+    "spec": {
+        "upstream": { "host": "api.anthropic.com", "port": 443 },
+        "methods": ["POST"],
+        "paths": ["/v1/messages"],
+        "secret": { "id": "SECRET_ID", "revision": 1 },
+        "credential_header": "x-api-key",
+        "credential_prefix": "",
+        "request_headers": ["anthropic-version"],
+        "limits": {
+            "concurrent": 4,
+            "requests": 1000,
+            "bytes": 1073741824,
+            "lifetime_ms": 600000,
+            "idle_ms": 60000
+        }
     }
-  }
 }
 ```
 

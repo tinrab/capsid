@@ -12,7 +12,7 @@ import { Client } from '@capsidjs/sdk';
 import { FakeDaemon } from '@capsidjs/testing';
 
 const daemon = await FakeDaemon.start({
-  functions: { add: (args) => Number(args[0]) + Number(args[1]) },
+    functions: { add: (args) => Number(args[0]) + Number(args[1]) },
 });
 const client = await Client.connect({ socket: daemon.socket });
 console.log(await client.function('add').call([2, 3]));
@@ -71,19 +71,19 @@ import { Client } from '@capsidjs/sdk';
 import { FakeDaemon, defaultCommand } from '@capsidjs/testing';
 
 test('the report is written', async () => {
-  const daemon = await FakeDaemon.start({
-    exec: (argv, stdin, files) => {
-      if (argv[0] !== 'report') return defaultCommand(argv, stdin, files);
-      files.set('/out.txt', Buffer.from('all is well'));
-      return { stdout: 'written\n' };
-    },
-  });
-  const client = await Client.connect({ socket: daemon.socket });
-  const sandbox = await client.createSandbox('registry.example/report:1');
-  await sandbox.exec(['report']);
-  assert.equal((await sandbox.fs.read('/out.txt')).toString(), 'all is well');
-  client.close();
-  await daemon.close();
+    const daemon = await FakeDaemon.start({
+        exec: (argv, stdin, files) => {
+            if (argv[0] !== 'report') return defaultCommand(argv, stdin, files);
+            files.set('/out.txt', Buffer.from('all is well'));
+            return { stdout: 'written\n' };
+        },
+    });
+    const client = await Client.connect({ socket: daemon.socket });
+    const sandbox = await client.createSandbox('registry.example/report:1');
+    await sandbox.exec(['report']);
+    assert.equal((await sandbox.fs.read('/out.txt')).toString(), 'all is well');
+    client.close();
+    await daemon.close();
 });
 ```
 

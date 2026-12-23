@@ -43,7 +43,7 @@ max_total = 50
 
 - A pool can't write a dataset, so `version = "new"` is refused.
 - A `"newest"` dataset is the newest version at the time of the deploy.
-- `spread` and `max_per_worker` of `[placement]` count the replicas of a workload, so they have no effect here.
+- `spread` and `max_per_worker` of `[placement]` count the pool's sandboxes on each worker.
 
 ## Size
 

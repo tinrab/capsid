@@ -9,16 +9,16 @@ The `@capsidjs/script` package has the types for a [script](/docs/reference/scri
 import type { Bucket, CapsidEnv, Script } from '@capsidjs/script';
 
 interface Env extends CapsidEnv {
-  GREETING: string;
-  FILES: Bucket;
+    GREETING: string;
+    FILES: Bucket;
 }
 
 export default {
-  async fetch(request, env) {
-    const name = new URL(request.url).pathname.slice(1);
-    await env.FILES.put('latest.txt', name);
-    return new Response(`${env.GREETING}, ${name}`);
-  },
+    async fetch(request, env) {
+        const name = new URL(request.url).pathname.slice(1);
+        await env.FILES.put('latest.txt', name);
+        return new Response(`${env.GREETING}, ${name}`);
+    },
 } satisfies Script<Env>;
 ```
 
@@ -41,18 +41,18 @@ These compiler options fit the script host:
 
 ```json title="tsconfig.json"
 {
-  "include": ["src"],
-  "compilerOptions": {
-    "strict": true,
-    "module": "ES2022",
-    "moduleResolution": "Bundler",
-    "target": "ES2023",
-    "lib": ["ES2023", "DOM"],
-    "types": [],
-    "verbatimModuleSyntax": true,
-    "outDir": "dist",
-    "rootDir": "src"
-  }
+    "include": ["src"],
+    "compilerOptions": {
+        "strict": true,
+        "module": "ES2022",
+        "moduleResolution": "Bundler",
+        "target": "ES2023",
+        "lib": ["ES2023", "DOM"],
+        "types": [],
+        "verbatimModuleSyntax": true,
+        "outDir": "dist",
+        "rootDir": "src"
+    }
 }
 ```
 
@@ -116,17 +116,17 @@ A class of [durable objects](/docs/reference/durable-object) implements `Durable
 import type { DurableContext, DurableObject } from '@capsidjs/script';
 
 export class Counter implements DurableObject {
-  private readonly ctx: DurableContext;
+    private readonly ctx: DurableContext;
 
-  constructor(ctx: DurableContext) {
-    this.ctx = ctx;
-  }
+    constructor(ctx: DurableContext) {
+        this.ctx = ctx;
+    }
 
-  async fetch() {
-    const count = (this.ctx.storage.get<number>('count') ?? 0) + 1;
-    this.ctx.storage.put('count', count);
-    return Response.json({ count });
-  }
+    async fetch() {
+        const count = (this.ctx.storage.get<number>('count') ?? 0) + 1;
+        this.ctx.storage.put('count', count);
+        return Response.json({ count });
+    }
 }
 ```
 

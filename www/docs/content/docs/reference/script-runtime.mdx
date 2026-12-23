@@ -7,22 +7,22 @@ The main module of a [script](/docs/reference/script) exports an object of handl
 
 ```js title="index.js"
 export default {
-  async fetch(request, env, ctx) {
-    ctx.waitUntil(report(env));
-    return new Response(`${env.GREETING} from ${new URL(request.url).pathname}`);
-  },
+    async fetch(request, env, ctx) {
+        ctx.waitUntil(report(env));
+        return new Response(`${env.GREETING} from ${new URL(request.url).pathname}`);
+    },
 
-  async scheduled(event, env, ctx) {
-    console.log(`${event.cron} at ${new Date(event.scheduledTime).toISOString()}`);
-  },
+    async scheduled(event, env, ctx) {
+        console.log(`${event.cron} at ${new Date(event.scheduledTime).toISOString()}`);
+    },
 
-  async event(event, env, ctx) {
-    console.log(`${event.kind} ${event.name} is ${event.state}`);
-  },
+    async event(event, env, ctx) {
+        console.log(`${event.kind} ${event.name} is ${event.state}`);
+    },
 };
 
 async function report(env) {
-  await fetch('https://metrics.example.com/hits', { method: 'POST', body: env.GREETING });
+    await fetch('https://metrics.example.com/hits', { method: 'POST', body: env.GREETING });
 }
 ```
 
@@ -116,17 +116,17 @@ The body of a request or a response is a stream, which a script can read, change
 
 ```js title="index.js"
 export default {
-  async fetch(request) {
-    const upstream = await fetch('https://api.example.com/lines', { signal: request.signal });
-    const upper = new TransformStream({
-      transform: (text, controller) => controller.enqueue(text.toUpperCase()),
-    });
-    const body = upstream.body
-      .pipeThrough(new TextDecoderStream())
-      .pipeThrough(upper)
-      .pipeThrough(new TextEncoderStream());
-    return new Response(body, { status: upstream.status });
-  },
+    async fetch(request) {
+        const upstream = await fetch('https://api.example.com/lines', { signal: request.signal });
+        const upper = new TransformStream({
+            transform: (text, controller) => controller.enqueue(text.toUpperCase()),
+        });
+        const body = upstream.body
+            .pipeThrough(new TextDecoderStream())
+            .pipeThrough(upper)
+            .pipeThrough(new TextEncoderStream());
+        return new Response(body, { status: upstream.status });
+    },
 };
 ```
 
@@ -163,11 +163,11 @@ It starts with the events that happen after its first version with `events` beco
 
 ```js title="index.js"
 export default {
-  async event(event, env) {
-    if (event.kind === 'instance' && event.state === 'failed') {
-      await env.ALERTS.put(`failed/${event.object}`, JSON.stringify(event));
-    }
-  },
+    async event(event, env) {
+        if (event.kind === 'instance' && event.state === 'failed') {
+            await env.ALERTS.put(`failed/${event.object}`, JSON.stringify(event));
+        }
+    },
 };
 ```
 
@@ -208,17 +208,17 @@ A [kind](/docs/reference/kinds) names the script that reconciles its objects, an
 
 ```js title="index.js"
 export default {
-  async reconcile(object, env, ctx) {
-    if (object.removing_since !== null) {
-      await env.SANDBOXES.remove(`counter-${object.name}`).catch(() => {});
-      ctx.release('counter');
-      return;
-    }
-    ctx.finalize('counter');
-    // Start or change what the object's spec asks for here.
-    ctx.status({ ready: true, observed_generation: object.generation });
-    return { after_ms: 60000 };
-  },
+    async reconcile(object, env, ctx) {
+        if (object.removing_since !== null) {
+            await env.SANDBOXES.remove(`counter-${object.name}`).catch(() => {});
+            ctx.release('counter');
+            return;
+        }
+        ctx.finalize('counter');
+        // Start or change what the object's spec asks for here.
+        ctx.status({ ready: true, observed_generation: object.generation });
+        return { after_ms: 60000 };
+    },
 };
 ```
 

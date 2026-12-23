@@ -373,7 +373,7 @@ An image's name, such as `docker.io/library/alpine:3.22`, goes into the path as 
 | `POST /v1/functions/TARGET/parts`    | `Part`                      | `KeptPart`                  | `function.act`   | Upload a part of an input that is too large for one request |
 | `POST /v1/functions/TARGET/result`   | `PartRequest`               | `Part`                      | `function.act`   | Read a part of a large result                               |
 | `POST /v1/functions/TARGET/stream`   | `function::StreamRequest`   | `function::StreamPage`      | `function.act`   | Read what a call yielded                                    |
-| `GET /v1/calls/TARGET`               |                             | `Call`                      | `function.read`  | Read a call                                                 |
+| `GET /v1/calls/TARGET`               |                             | `Call`                      | `function.read`  | Read a call; `function.act` is enough for one's own calls   |
 
 ### Durables
 
