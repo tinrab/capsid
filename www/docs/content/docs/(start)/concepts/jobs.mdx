@@ -55,7 +55,8 @@ Deploying it also runs the job once immediately, so you see whether it works.
 - Every run uses the same instance, so files stay from one run to the next.
   If you remove the instance, the job can't run until you remove and deploy it again.
 
-`capsid workload runs report` lists the runs, and `capsid logs` shows what the instance printed.
+`capsid workload runs report` lists the runs.
+`capsid workload inspect report` shows the ID of the instance, and `capsid logs` prints its output.
 
 ## When its worker is lost
 

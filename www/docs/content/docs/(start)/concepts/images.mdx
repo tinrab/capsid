@@ -1,32 +1,34 @@
 ---
 title: Images
-description: Where Capsid gets images from, why the first run of an image is slow, how to make an image from a running sandbox, and how code bundles travel through registries.
+description: Where Capsid gets images from, why the first run of one is slow, and how to make an image from a sandbox or a file.
 ---
 
-Capsid uses the same images as Docker.
-If it's in a registry, you can run it:
+An image holds the files and settings that a sandbox starts from, and Capsid uses the same ones as Docker.
 
 ```sh
 capsid run --rm docker.io/library/alpine:3.22 -- echo hello
 ```
 
-A name without a registry, such as `alpine`, comes from Docker Hub, unless your project has an image with that name.
+If your project has no image with the name you give, Capsid pulls it from its registry.
+A name without a registry, such as `alpine`, comes from Docker Hub.
 
 ## The first run is slow
 
 A VM needs a disk, and an image is a stack of compressed layers.
-So the first time you use an image, Capsid downloads it and builds a disk from it.
-After that, the disk is there and instances start from it right away.
-The VM boots that disk with the kernel and guest agent that came with Capsid on the host; an image can't bring its own.
+The first time you use an image on a host, Capsid pulls it and builds a disk from it.
+Later instances start from that disk.
 
-To do it ahead of time, use `capsid pull`:
+To do this ahead of time, use `capsid pull`:
 
 ```sh
 capsid pull docker.io/library/python:3.13-slim
 ```
 
-Tags can change, but an instance can't: it keeps the exact image it was created with.
+An instance keeps the exact image it was created with, even if the tag points to another one later.
 A workload does too, until you deploy it again.
+
+The kernel and the guest agent of a VM come from Capsid.
+An image can't bring its own.
 
 ## Private registries
 
@@ -37,12 +39,11 @@ printf '%s' "$PASSWORD" | capsid secret put registry
 capsid registry login registry.example.com --username ci --secret registry
 ```
 
-All pulls in the project then log in.
-A project keeps up to 64 registry logins.
+All pulls of the project from that registry then use this login.
 
 ## Images from a file
 
-You can run an image you built yourself without pushing it anywhere.
+You can run an image that you built yourself without pushing it anywhere.
 Export it as an OCI archive, then import it:
 
 ```sh
@@ -50,11 +51,11 @@ docker buildx build --output type=oci,dest=app.tar .
 capsid image import --name app app.tar
 ```
 
-Without Docker, `capsid build` builds the Dockerfile in a sandbox of your project and imports the result; [Build an image from a Dockerfile](/docs/guides/build-an-image-from-a-dockerfile) shows how.
+Without Docker, `capsid build` [builds a Dockerfile](/docs/guides/build-an-image-from-a-dockerfile) in a sandbox and imports the result.
 
 ## Images from a sandbox
 
-Set up a sandbox by hand, then save it:
+Set up a sandbox by hand, then save it while it's running:
 
 ```sh
 capsid run -d --name setup --egress public docker.io/library/python:3.13-slim -- sleep infinity
@@ -63,18 +64,20 @@ capsid commit setup my-numpy
 capsid run --rm my-numpy -- python3 -c 'import numpy; print(numpy.__version__)'
 ```
 
-The new image has the files you changed.
-It runs the sandbox's command, working directory, and user; `--base-process` keeps the base image's instead.
-It works for sandboxes of the `firecracker` and `gvisor` runtimes.
-The image is prepared for the same runtime, unless you name another with `--runtime`.
+The image has the files you changed, and runs the sandbox's command as the same user in the same directory.
+Variables that you gave the sandbox aren't in it.
+This works for Firecracker and gVisor sandboxes.
 
-Secrets that Capsid put in `/run/capsid` stay out of the image.
-If your program copied one to another file, it's in there.
+<Callout type="warn">
+
+Capsid leaves the secrets in `/run/capsid` out of the image.
+If a program copied a secret to another file, the image contains it.
+
+</Callout>
 
 ## Images from steps
 
-`capsid image build-steps` runs shell scripts one after another on a base image and saves each result as an image.
-List the steps in a TOML file:
+`capsid image build-steps` runs shell scripts one after another on a base image, and saves the result of each as an image:
 
 ```toml title="steps.toml"
 [[steps]]
@@ -83,46 +86,45 @@ run = "apt-get update && apt-get install -y ffmpeg"
 [[steps]]
 run = "pip install -r requirements.txt"
 inputs = ["requirements.txt"]
-secrets = { PIP_INDEX_URL = "pypi-mirror" }
 ```
 
 ```sh
 capsid image build-steps --base docker.io/library/python:3.13-slim --steps steps.toml
 ```
 
-The command prints the name of the last step's image, `step-` and a SHA-256.
-That key comes from the key of the step before (the base image's manifest for the first), the script, and the contents of the step's `inputs`.
-A step whose image exists in your project, or one above it that [shares it](#sharing-with-other-projects), doesn't run again, so changing one step runs only that step and the ones after it.
-Resources, egress, and secrets aren't in the key.
+The command prints the name of the last image, `step-` and a SHA-256.
+The name depends on the base image, the scripts so far, and the contents of their `inputs`.
+If your project already has an image with that name, the step doesn't run again, so a change to one step runs only that step and the ones after it.
 
-Each step runs with `/bin/sh -ec` in a Firecracker sandbox of the image before, unless `--runtime` names another.
-`inputs` are paths and globs relative to the file; they're copied in, the script starts in their directory, and they're removed before the commit.
-A step has public egress unless `egress = "none"`, and its `secrets` map environment variables to secrets of the project.
-It also takes `vcpus` (2), `memory_mib` (2048), `writable_mib` (16384), `gpu`, and `timeout_ms` (1800000).
-Its output goes to standard error; a failed step stops the build and leaves no image.
-The images keep the base image's command, working directory, user, and environment.
+A step that fails stops the build and leaves no image.
+The other fields of a step are those of [`[[environment.steps]]`](/docs/reference/dev-file#environmentsteps).
 
 ## Code bundles
 
-A bundle is a folder of code that Capsid copies into a sandbox before its process starts, without building an image:
+A bundle is a folder of code that Capsid copies into a sandbox before its program starts, so you don't build an image for each change:
 
 ```sh
 capsid bundle import ./app
-capsid run --bundle sha256:BUNDLE_ID:/app docker.io/library/python:3.13-slim -- python3 /app/main.py
+capsid run --bundle BUNDLE_ID:/app docker.io/library/python:3.13-slim -- python3 /app/main.py
 ```
 
-`capsid bundle import` prints the bundle's ID, the SHA-256 of the folder written as a tar with sorted names, owner 0, and modification time 0.
-So the same files give the same ID on every machine.
-A bundle holds at most 64 MiB in 4,096 entries; data belongs in a [volume](/docs/concepts/storage).
+`BUNDLE_ID` is what `capsid bundle import` prints, a digest of the folder's names and contents.
+The same files have the same ID on every machine.
 
-`capsid bundle push ID REF` pushes a bundle to a registry as an OCI artifact of type `application/vnd.capsid.bundle.v1`, whose one layer is that tar.
-`capsid bundle pull REF` brings it into a project, under the same ID.
-Any OCI tool can copy the artifact between registries; Capsid takes back only a layer it would have written itself.
+A bundle holds at most 64 MiB in 4,096 entries.
+Put data in a [volume](/docs/concepts/storage) or a [dataset](/docs/concepts/datasets).
+
+`capsid bundle push` stores a bundle in a registry, and `capsid bundle pull` gets it into another project under the same ID.
 
 ## Sharing with other projects
 
 An image name belongs to its project.
-`capsid image share NAME --with subtree` also lets the projects below use it.
-A cluster admin can share with everyone, using `--with cluster`.
+`capsid image share NAME --with subtree` lets the projects below use it too, and a cluster admin can share it with every project, with `--with cluster`.
 
-When you use a name, Capsid looks in your project first, then in the ones above it, then in what's shared with the whole cluster.
+When you use a name, Capsid looks in your project first, then in the projects above it, and then in what is shared with the cluster.
+
+## Next
+
+- [Build an image from a Dockerfile](/docs/guides/build-an-image-from-a-dockerfile)
+- [Commands for images](/docs/reference/cli/images)
+- [How an image becomes a disk](/docs/architecture/images)

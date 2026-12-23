@@ -1,10 +1,10 @@
 ---
 title: Workloads
-description: Services, jobs, and system workloads, what Capsid does when you deploy a new version, and how to limit what's down at once.
+description: What services, jobs, and system workloads are, what a deploy replaces, and how to limit what is stopped at once.
 ---
 
-A workload is something you describe in a file and hand over.
-Capsid then starts the instances, replaces them when they fail, and updates them when you change the file.
+A workload is a program that you describe in a file, its **manifest**, and that Capsid runs for you.
+Capsid starts its instances, replaces them when they fail, and updates them when you deploy a changed file.
 
 ```toml title="web.toml"
 name = "web"
@@ -19,35 +19,34 @@ published_ports = ["8080:8080"]
 capsid deploy web.toml
 ```
 
-To see what a deploy would change before you do it, add `--plan`.
+`capsid deploy --plan web.toml` shows what a deploy would change, without doing it.
 
-Capsid makes up names for the instances of a workload.
-`capsid workload inspect web` lists their IDs, which you can use with `capsid logs` and `capsid exec`.
+Capsid chooses the names of a workload's instances.
+`capsid workload inspect web` lists their IDs, which you can pass to `capsid logs` and `capsid exec`.
 
 ## Services
 
 A service runs a number of identical instances, its **replicas**, and keeps them running.
-Traffic to a published port goes to the ones that are ready.
+Traffic to a published port goes to the replicas that are ready.
 
-When you deploy a new version, Capsid replaces the replicas one at a time.
-The new one has to be ready before the old one goes.
-If it doesn't get ready, the update stops, and the old version still serves.
+When you deploy a change, Capsid replaces one replica at a time.
+It starts the replacement, waits until that is ready, and then stops the old replica.
+If the replacement isn't ready after 1 minute, the update stops, and the old replica keeps serving.
 
-You can go back with `capsid workload rollback`, or try a version on a few replicas first with a canary.
+`capsid workload rollback` deploys an earlier version again.
+With a **canary**, the update pauses after a few replicas, until you promote it.
+
+If a worker stops answering, its replicas stay assigned to it, and Capsid waits for it to return.
+Set `failover = "replace_unreachable"` to start replacements on other workers instead.
 
 ## Jobs
 
-A job runs until it's done.
-It can retry when it fails, have a time limit, and run on a schedule.
-
-You can't change a job by deploying it again.
-Remove it first, or use another name.
-
-A **job group** runs many jobs as one batch.
+A [job](/docs/concepts/jobs) runs until it's done, once or on a schedule.
+It uses the same kind of file, with `kind = "job"`.
 
 ## Services with their own data
 
-Databases and the like need more than identical copies: each replica has its own data, and a fixed place in the group.
+In a database with several replicas, each replica has its own data and its own place in the group.
 Give the service a `[volumes]` table, and it becomes **stateful**:
 
 ```toml
@@ -56,22 +55,22 @@ size_mib = 1024
 path = "/data"
 ```
 
-Each replica then has a number, starting at 0, and a volume that belongs to it, such as `db-data-0`.
-The program finds its number in `CAPSID_REPLICA_ORDINAL`.
+Each replica then has a number, starting at 0, which its program finds in `CAPSID_REPLICA_ORDINAL`.
+It also has a volume, named after the service, the table, and the number, such as `db-data-0`.
 
-- Replicas start in order, each when the one before is ready. Set `ordering = "parallel"` to start them together.
+- Replicas start in order, each when the one before is ready.
+  `ordering = "parallel"` starts them together.
 - Updates and scaling down begin with the highest number.
-- An update stops the old replica before it starts the new one, because a volume has one user at a time.
+- An update stops the old replica before it starts the replacement, because only one instance can use a volume at a time.
 
 Volumes outlive replicas.
 If you scale down and up again, the replica gets its old volume back.
-Even `capsid workload rm` keeps them, unless you add `--volumes --yes`.
-The size of a volume can't be changed later.
+`capsid workload rm` keeps the volumes too, unless you add `--volumes --yes`.
 
-## One on every worker
+## One replica on every worker
 
-A workload with `kind = "system"` runs one replica on each worker, for things like log collectors.
-New workers get one when they join.
+A workload with `kind = "system"` runs one replica on each worker, for programs such as log collectors.
+A worker that joins later gets one too.
 
 ```toml
 kind = "system"
@@ -80,31 +79,27 @@ kind = "system"
 role = "edge"
 ```
 
-With labels, it covers only the workers that have them.
-It can cover up to 64 workers.
-It has no published ports, volumes, or number of replicas.
-A drain leaves these replicas where they are.
+With labels, the workload covers only the workers that have them.
+It has no published ports, volumes, or number of replicas, and draining a worker leaves its replica there.
 
-## Keeping enough replicas up
+## Keeping enough replicas ready
 
-A **disruption budget** tells Capsid how many replicas it may take down on purpose:
+A **disruption budget** tells Capsid how many replicas it may stop on purpose:
 
 ```toml
 [disruption]
 min_ready = 2 # or: max_unavailable = 1
 ```
 
-It applies to draining a worker, to making room for more important work, and to updates that stop a replica first.
-A replica that's down for another reason counts too, so Capsid waits while the service is already short.
+The budget applies when Capsid drains a worker, makes room for more important work, or runs an update that stops a replica first.
+A replica that isn't ready for another reason counts too, so Capsid waits while the service already has too few.
 
-It doesn't apply to your own commands, such as `capsid stop` and `capsid scale`.
-Moving a replica yourself is refused if it would break the budget, unless you add `--force`.
-
-`capsid workload inspect` shows how many replicas can go right now.
+Your own commands, such as `capsid stop` and `capsid scale`, ignore the budget.
+`capsid move` refuses to break it, unless you add `--force`.
 
 ## Handing over before a stop
 
-A replica that leads something, such as the one that holds a [ledger's](/docs/concepts/ledgers) claim, does better when it hears that it's about to stop:
+A replica that leads the others, such as the one that holds the claim of a [ledger](/docs/concepts/ledgers), can pass on its work before Capsid stops it:
 
 ```toml
 [disruption]
@@ -112,14 +107,16 @@ handover_ms = 30000
 ledger = "kv"
 ```
 
-With `handover_ms`, a replica that Capsid stops for a scale-down, a preemption, an update, a drain, or a move first gets a `stopping` event from the [guest API](/docs/reference/guest-api#sleep-and-wake).
-It keeps running and serving while it hands its work over, then answers with `POST /v1/self/stop`, and the stop goes on; without an answer, it goes on after `handover_ms`.
-With `ledger`, the replica that holds the ledger's claim stops after the others, so a rolling update moves the claim once.
-Crashes, failed checks, a worker that's gone, and `capsid stop` don't wait.
+The replica gets a `stopping` event from the [guest API](/docs/reference/guest-api#handing-over-before-a-stop) and keeps serving while it hands over its work.
+It then calls `POST /v1/self/stop`, and Capsid stops it.
+If it never calls, Capsid stops it after `handover_ms`.
+
+With `ledger`, the replica that holds the ledger's claim is stopped last, so an update moves the claim once.
+Crashes, failed checks, lost workers, and `capsid stop` don't wait for a handover.
 
 ## Actions
 
-An action is a command with a name that people can run in a replica:
+An action is a named command that people can run in a replica:
 
 ```toml
 [actions.flush]
@@ -130,10 +127,12 @@ argv = ["/usr/local/bin/flush-cache"]
 capsid workload action web flush
 ```
 
-It runs in the ready replica with the lowest number.
-Use `--replica 2` to pick one, or `--all` for all of them.
+It runs in the ready replica with the lowest number, or in the ones that you choose with `--replica` or `--all`.
+Somebody who may run actions doesn't need the right to open a shell: the permission is `workload.act`, and `capsid exec` needs `instance.exec`.
 
-You can let someone run actions without giving them a shell: the permission is `workload.act`, not `instance.exec`.
-Each run shows up in `capsid events`.
+## Next
 
-All fields are in the [manifest reference](/docs/reference/manifest).
+- [Deploy a web service](/docs/guides/deploy-a-web-service)
+- [Run a database](/docs/guides/run-a-database)
+- [Every field of a manifest](/docs/reference/manifest)
+- [Scheduling](/docs/architecture/scheduling): how Capsid chooses a worker
