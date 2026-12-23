@@ -127,7 +127,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                         hook.name,
                         joined(on),
                         hook.spec.mode,
-                        span(hook.spec.timeout_ms),
+                        span(hook.spec.timeout_ms.into()),
                         hook.spec.failure,
                     ),
                 );

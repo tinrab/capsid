@@ -74,8 +74,8 @@ impl Fixture {
         })
     }
 
-    fn poll(&self) -> RoutePoll {
-        RoutePoll {
+    fn poll(&self) -> Result<RoutePoll> {
+        Ok(RoutePoll {
             version: versions::CLUSTER_PROTOCOL,
             agent: tag(1)?,
             sequence: NonZeroU64::MIN,
@@ -83,7 +83,7 @@ impl Fixture {
             service: self.workload.to_string(),
             ports: self.ports.clone(),
             observation: Observation::Pending,
-        }
+        })
     }
 
     fn send(&mut self, poll: &RoutePoll) -> error::Result<RouteAssignment> {
@@ -138,7 +138,7 @@ impl Fixture {
 #[test]
 fn test_proxy_ownership_fences_route_changes_and_retains_captured_connection_counts() -> Result {
     let mut fixture = Fixture::create()?;
-    let mut poll = fixture.poll();
+    let mut poll = fixture.poll()?;
     fixture.send(&poll)?;
     assert!(!fixture.publication()?.bound);
     assert!(!stopped(
@@ -203,7 +203,7 @@ fn test_proxy_ownership_fences_route_changes_and_retains_captured_connection_cou
 fn test_proxy_and_controller_incarnations_reject_stale_messages_without_releasing_ownership()
 -> Result {
     let mut fixture = Fixture::create()?;
-    let mut first = fixture.poll();
+    let mut first = fixture.poll()?;
     fixture.send(&first)?;
     let mut next: RoutePoll = serde_json::from_slice(&serde_json::to_vec(&first)?)?;
     next.agent = tag(2)?;
@@ -256,7 +256,7 @@ fn test_proxy_and_controller_incarnations_reject_stale_messages_without_releasin
 #[test]
 fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_proof() -> Result {
     let mut fixture = Fixture::create()?;
-    let poll = fixture.poll();
+    let poll = fixture.poll()?;
     fixture.send(&poll)?;
     fixture
         .store
@@ -279,7 +279,7 @@ fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_p
     );
     fixture.close(&poll)?;
     fixture.close(&poll)?;
-    let mut never_started = fixture.poll();
+    let mut never_started = fixture.poll()?;
     never_started.agent.generation = NonZeroU64::new(2).ok_or("generation")?;
     fixture.close(&never_started)?;
     assert!(publishers::stopped(
@@ -293,7 +293,7 @@ fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_p
 #[test]
 fn test_proxy_bindings_and_guest_ports_cannot_change_an_accepted_assignment() -> Result {
     let mut fixture = Fixture::create()?;
-    let mut poll = fixture.poll();
+    let mut poll = fixture.poll()?;
     poll.ports = vec!["127.0.0.1:9000:8081".parse()?];
     assert_eq!(
         fixture
@@ -323,7 +323,7 @@ fn test_proxy_bindings_and_guest_ports_cannot_change_an_accepted_assignment() ->
 #[test]
 fn test_a_lost_initial_reply_can_release_only_the_same_nodes_accepted_actor() -> Result {
     let mut fixture = Fixture::create()?;
-    let poll = fixture.poll();
+    let poll = fixture.poll()?;
     // The server commits ownership; the client never publishes the returned workload ID.
     let _ = fixture.send(&poll)?;
     let mut registry = fixture.cluster.registry()?;
@@ -371,9 +371,9 @@ fn test_a_lost_initial_reply_can_release_only_the_same_nodes_accepted_actor() ->
 fn test_a_newer_stopped_actor_can_release_older_ownership_but_cannot_reopen_its_close_receipt()
 -> Result {
     let mut fixture = Fixture::create()?;
-    let first = fixture.poll();
+    let first = fixture.poll()?;
     fixture.send(&first)?;
-    let mut restarted = fixture.poll();
+    let mut restarted = fixture.poll()?;
     restarted.agent.generation = NonZeroU64::new(2).ok_or("generation")?;
     // Startup can publish a new local actor and crash before its first upstream request.
     fixture.close(&restarted)?;
@@ -412,7 +412,7 @@ fn test_external_fencing_releases_only_the_inspected_actor_and_persists_exact_re
     let mut fixture = Fixture::create()?;
     let identity: Identity =
         private_read(&StateRoot::new(fixture.cluster.path()).cluster().identity())?;
-    let mut poll = fixture.poll();
+    let mut poll = fixture.poll()?;
     fixture.send(&poll)?;
     let mut registry = Registry::open(&fixture.cluster.authority, identity.clone())?;
     let old = fencing::inspect(&mut registry, fixture.node)?;
@@ -485,7 +485,7 @@ fn test_external_fencing_validation_and_failed_receipt_commit_leave_authority_an
     let mut fixture = Fixture::create()?;
     let identity: Identity =
         private_read(&StateRoot::new(fixture.cluster.path()).cluster().identity())?;
-    let poll = fixture.poll();
+    let poll = fixture.poll()?;
     fixture.send(&poll)?;
     let mut registry = Registry::open(&fixture.cluster.authority, identity.clone())?;
     let before = fencing::inspect(&mut registry, fixture.node)?;
@@ -566,7 +566,7 @@ fn test_external_fencing_never_releases_workers_unassigned_proxies_or_already_cl
         private_read(&StateRoot::new(fixture.cluster.path()).cluster().identity())?;
     let mut registry = Registry::open(&fixture.cluster.authority, identity.clone())?;
     assert!(fencing::inspect(&mut registry, fixture.node).is_err());
-    let poll = fixture.poll();
+    let poll = fixture.poll()?;
     fixture.send(&poll)?;
     let snapshot = fencing::inspect(&mut registry, fixture.node)?;
     registry.connection.execute_unreplicated(
@@ -610,7 +610,7 @@ fn test_a_proxy_identity_cannot_change_between_service_and_attachment_relay_assi
     let relay = relay::RelayPoll {
         version: versions::CLUSTER_PROTOCOL,
         workers: BTreeMap::new(),
-        agent: fixture.poll().agent,
+        agent: fixture.poll()?.agent,
         sequence: NonZeroU64::MIN,
         last_controller_epoch: 0,
         destination: NodeAddress::Tcp {
@@ -619,9 +619,9 @@ fn test_a_proxy_identity_cannot_change_between_service_and_attachment_relay_assi
     };
     registry.poll_relay(&fixture.peer, fixture.epoch, relay.clone(), Moment::now()?)?;
     drop(registry);
-    assert!(fixture.send(&fixture.poll()).is_err());
+    assert!(fixture.send(&fixture.poll()?).is_err());
     let mut fixture = Fixture::create()?;
-    fixture.send(&fixture.poll())?;
+    fixture.send(&fixture.poll()?)?;
     let mut registry = fixture.cluster.registry()?;
     assert!(
         registry

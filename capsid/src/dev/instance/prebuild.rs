@@ -24,7 +24,7 @@ use crate::{
     dev::{
         Found, build,
         instance::{
-            Boxed, Start, Target, awake_replica, box_spec, deploy, ensure_project,
+            Boxed, Start, Target, UP, awake_replica, box_spec, deploy, ensure_project,
             network::{find_network, like_network},
             no_project, share_sources, target,
         },
