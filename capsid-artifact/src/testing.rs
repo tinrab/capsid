@@ -1,4 +1,4 @@
-use capsid_core::{files, testing::Result};
+use capsid_core::{files, len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{TransferId, image::ObjectSpec};
 use capsid_protocol::ContentDigest;
@@ -45,7 +45,7 @@ pub fn publish_image(
 ) -> Result<(ContentDigest, ObjectSpec)> {
     let object = ObjectSpec {
         digest: ContentDigest::of(content),
-        bytes: capsid_core::len_u64(content.len()),
+        bytes: len_u64(content.len()),
     };
     let bytes = manifest(object.digest.hex(), &object.digest, object.bytes, argv)?;
     let id = ContentDigest::of(&bytes);

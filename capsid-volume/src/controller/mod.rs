@@ -180,18 +180,15 @@ impl Controller {
             return Ok(());
         }
 
-        // The delivery task imports a moved volume's or a backup's data and
-        // publishes it.
-        if volume.source.is_some() {
-            if let Some(state) = self.outcome(volume)? {
-                journal.observe_worker_volume(volume.id, state)?;
-            }
-            return Ok(());
-        }
-
         if let Some(state) = self.outcome(volume)? {
             journal.observe_worker_volume(volume.id, state)?;
             self.launches.remove(&volume.id);
+            return Ok(());
+        }
+
+        // The delivery task imports a moved volume's or a backup's data and
+        // publishes it.
+        if volume.source.is_some() {
             return Ok(());
         }
 

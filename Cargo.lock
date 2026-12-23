@@ -855,7 +855,6 @@ dependencies = [
  "capsid-runtime",
  "futures-util",
  "hyper",
- "rustix 1.1.5",
  "serde",
  "serde_json",
  "tempfile",
@@ -2141,7 +2140,6 @@ name = "capsid-volume"
 version = "0.1.0-alpha.3"
 dependencies = [
  "capsid-attempt",
- "capsid-authority",
  "capsid-core",
  "capsid-disk",
  "capsid-error",

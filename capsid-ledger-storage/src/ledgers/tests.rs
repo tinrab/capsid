@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fmt::Debug, fs, sync::Mutex};
 use capsid_core::{Category, testing::Result};
 use capsid_host::secret::SealingKey;
 use capsid_model::{
-    AttemptId, InstanceId, RequestId,
+    AttemptId, FaultId, InstanceId, ProjectId, RequestId,
     ledger::{
         Answer, Appended, Claimed, DEFAULT_APPEND_RATE, EntryHeader, EntryKind, PageHeader, Trimmed,
     },
@@ -109,7 +109,7 @@ impl Fixture {
         let ledger = LedgerId::new();
         let route = LedgerRoute {
             ledger,
-            project: capsid_model::ProjectId::DEFAULT,
+            project: ProjectId::DEFAULT,
             generation: 1,
             sequencer: nodes[0],
             replicas: nodes.iter().copied().take(3).collect(),
@@ -825,7 +825,7 @@ async fn test_a_replica_fault_keeps_sends_from_its_worker_until_it_ends() -> Res
     let ledgers = fixture.ledgers(fixture.nodes[0])?;
     let faulted = |ends_at| LedgerRoute {
         faults: vec![ReplicaFault {
-            fault: capsid_model::FaultId::new(),
+            fault: FaultId::new(),
             ends_at,
             node: cut,
             delay_ms: None,

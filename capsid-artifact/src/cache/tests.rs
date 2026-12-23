@@ -1,6 +1,6 @@
 use std::slice;
 
-use capsid_core::{Category, files, testing::Result};
+use capsid_core::{Category, files, len_u64, testing::Result};
 use capsid_host::StateRoot;
 
 use super::*;
@@ -42,7 +42,7 @@ fn test_registry_batch_reserves_every_object_and_keeps_upload_limits() -> Result
             let bytes = format!("source-object-{index}");
             Ok(ObjectSpec {
                 digest: ContentDigest::read(bytes.as_bytes())?,
-                bytes: capsid_core::len_u64(bytes.len()),
+                bytes: len_u64(bytes.len()),
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
@@ -288,10 +288,7 @@ fn test_room_comes_from_the_images_unused_for_the_longest() -> Result {
     let root = StateRoot::new(directory.path());
     let cache = configure(&root, Some(8 * 4096))?;
     let store = |content: &[u8], age: u64| -> Result<(ContentDigest, ContentDigest)> {
-        let (digest, length) = (
-            ContentDigest::of(content),
-            capsid_core::len_u64(content.len()),
-        );
+        let (digest, length) = (ContentDigest::of(content), len_u64(content.len()));
         fs::write(root.artifact(&digest), content)?;
         let manifest = testing::manifest(digest.hex(), &digest, length, "/bin/true")?;
         let id = ContentDigest::of(&manifest);
