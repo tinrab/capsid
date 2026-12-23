@@ -78,7 +78,9 @@ pub(crate) enum Command {
     )]
     Prebuild(prebuild::PrebuildArgs),
 
-    #[command(about = "Stop an instance's box and services; --purge removes its project")]
+    #[command(
+        about = "Remove every workload in an instance's project, its box and services among them; --purge removes the project too"
+    )]
     Down(instance::DownArgs),
 
     #[command(about = "List the instances below the current project")]
@@ -96,7 +98,7 @@ pub(crate) enum Command {
     #[command(about = "Copy a path from an instance's box into the working tree")]
     Pull(commands::PullArgs),
 
-    #[command(about = "Show the box's changes to tracked files, as a patch")]
+    #[command(about = "Show the box's changes as a patch, with new files that Git doesn't ignore")]
     Diff(instance::InstanceArgs),
 
     #[command(about = "Forward ports of an instance's box to this machine's loopback")]

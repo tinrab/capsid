@@ -192,7 +192,7 @@ fn restore(
     output.line(
         &header,
         format_args!(
-            "restored entry {} into {}; start `capsid daemon` there, then join other controllers",
+            "restored entry {} into {}; start `capsid up` there, then join other controllers",
             header.index,
             state_dir.display()
         ),

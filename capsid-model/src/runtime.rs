@@ -61,7 +61,7 @@ impl Runtime {
             }
             Self::Docker if demand.datasets.iter().any(dataset::Mount::writes) => {
                 return Err(Error::unsupported(
-                    "only the gvisor runtime writes new versions of datasets",
+                    "the docker runtime does not write new versions of datasets; the firecracker and gvisor runtimes do",
                 ));
             }
             Self::Gvisor | Self::Docker if demand.workspaces => Some("workspaces"),
