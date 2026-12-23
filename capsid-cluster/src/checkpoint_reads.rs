@@ -24,6 +24,10 @@ use crate::{
 
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
+// How many times a reader asks for one part. A sandbox may already run from a
+// copy that still arrives, so one lost connection must not end the copy.
+const ATTEMPTS: usize = 3;
+
 // A manifest of at most 1 MiB, or an extent and its marker.
 const MAX_MESSAGE_BYTES: u64 = 2 * (EXTENT_BYTES as u64 + 1);
 
@@ -124,8 +128,8 @@ where
     .await
 }
 
-// Reads one checkpoint from the worker that holds it, over one connection, on
-// which the holder keeps the files open.
+// Reads one checkpoint from the worker that holds it, over one connection at a
+// time, on which the holder keeps the files open.
 pub(crate) struct HolderReads {
     root: StateRoot,
 
@@ -152,32 +156,42 @@ impl HolderReads {
             part,
             offset,
         })?;
-        let bytes = len_u64(request.len()) + MAX_MESSAGE_BYTES;
-        with_deadline(READ_TIMEOUT, "checkpoint read", async {
-            // A long copy takes more than one connection, and what was asked on
-            // one that broke is asked again on a new one.
-            if let Some(connection) = &self.connection
-                && connection.reserve(bytes)
-            {
-                let read = connection.call(request.clone(), MAX_MESSAGE_BYTES).await;
-                if read.is_ok() || !connection.closed() {
-                    return read;
-                }
+        let mut attempt = 1;
+        loop {
+            let read = with_deadline(READ_TIMEOUT, "checkpoint read", self.exchange(&request))
+                .await
+                .map_err(Error::from)
+                .flatten();
+            // A holder that answered would answer the same again.
+            if read.is_ok() || self.connection.is_some() || attempt == ATTEMPTS {
+                return read;
             }
 
-            let connection = Connection::connect(
-                &self.root,
-                self.holder,
-                WorkerProtocol::Checkpoint,
-                MAX_MESSAGE_BYTES,
-            )
-            .await?;
-            connection.reserve(bytes);
-            self.connection
-                .insert(connection)
-                .call(request, MAX_MESSAGE_BYTES)
-                .await
-        })
-        .await?
+            attempt += 1;
+        }
+    }
+
+    // Keeps the connection only if the holder answered on it.
+    async fn exchange(&mut self, request: &[u8]) -> Result<Vec<u8>> {
+        let bytes = len_u64(request.len()) + MAX_MESSAGE_BYTES;
+        let connection = match self.connection.take() {
+            Some(connection) if connection.reserve(bytes) => connection,
+            _ => {
+                let connection = Connection::connect(
+                    &self.root,
+                    self.holder,
+                    WorkerProtocol::Checkpoint,
+                    MAX_MESSAGE_BYTES,
+                )
+                .await?;
+                connection.reserve(bytes);
+                connection
+            }
+        };
+        let read = connection.call(request.to_vec(), MAX_MESSAGE_BYTES).await;
+        if !connection.closed() {
+            self.connection = Some(connection);
+        }
+        read
     }
 }
