@@ -5,7 +5,6 @@ mod blobs;
 mod bootstrap;
 mod checkpoint_reads;
 mod controllers;
-mod conversion;
 mod delivery;
 mod dispatch;
 mod durables;

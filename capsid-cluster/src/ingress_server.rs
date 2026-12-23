@@ -271,14 +271,14 @@ where
     }
 
     let certificate = peer_certificate(stream.get_ref().1, "a published port")?;
-    let (grant, expires) = IngressGrant::read(certificate)?;
+    let (grant, expires_at) = IngressGrant::read(certificate)?;
     if grant.cluster != membership.cluster.id || grant.node != membership.node() {
         return Err(Error::denied(
             "ingress grant belongs to another worker or cluster",
         ));
     }
 
-    if !grant_live(expires, UnixMillis::now(), GRANT_TTL) {
+    if !grant_live(expires_at, UnixMillis::now(), GRANT_TTL) {
         return Err(Error::denied("ingress grant lifetime is invalid"));
     }
 

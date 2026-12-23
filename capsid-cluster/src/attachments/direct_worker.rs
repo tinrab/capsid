@@ -76,12 +76,12 @@ async fn admit<T: Stream>(
         .ok_or_else(|| Error::busy("worker attachment session is not connected"))?;
     let member = load_membership(root, Role::Worker)?;
     let certificate = peer_certificate(stream.get_ref().1, "an attachment")?;
-    let (grant, expires) = DirectGrant::read_from(origin, certificate)?;
+    let (grant, expires_at) = DirectGrant::read_from(origin, certificate)?;
     let fingerprint = PeerDigest::of(certificate);
     if grant.cluster != member.cluster.id
         || grant.node != member.node()
         || grant.node != session.node
-        || !grant_live(expires, UnixMillis::now(), GRANT_TTL)
+        || !grant_live(expires_at, UnixMillis::now(), GRANT_TTL)
     {
         return Err(Error::denied(
             "attachment certificate differs from this worker or its admission lifetime",
