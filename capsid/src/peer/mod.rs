@@ -57,7 +57,7 @@ pub(crate) enum Command {
         #[command(flatten)]
         state: StateDirArgs,
 
-        #[arg(long)]
+        #[arg(long, help = "The file that sets the peer's networking")]
         config: PathBuf,
 
         #[command(flatten)]
@@ -76,10 +76,10 @@ pub(crate) enum Command {
 
         protocol: String,
 
-        #[arg(long)]
+        #[arg(long, help = "The file to send")]
         input: PathBuf,
 
-        #[arg(long = "output")]
+        #[arg(long = "output", help = "The file to write")]
         file: PathBuf,
     },
 
@@ -100,7 +100,7 @@ pub(crate) enum Command {
 
         topic: String,
 
-        #[arg(long)]
+        #[arg(long, help = "The file to send")]
         input: PathBuf,
     },
 
@@ -131,7 +131,7 @@ pub(crate) enum Command {
 
         digest: String,
 
-        #[arg(long = "output")]
+        #[arg(long = "output", help = "The file to write")]
         file: PathBuf,
     },
 

@@ -27,7 +27,10 @@ const VOLUME_TIMEOUT: Duration = Duration::from_secs(200);
 pub(crate) struct CreateArgs {
     name: Name,
 
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "The worker to keep the volume on; Capsid picks one without it"
+    )]
     node: Option<NodeId>,
 
     #[arg(
@@ -38,25 +41,49 @@ pub(crate) struct CreateArgs {
     )]
     size: Option<u64>,
 
-    #[arg(long, conflicts_with = "size")]
+    #[arg(
+        long,
+        conflicts_with = "size",
+        help = "Fill the volume from this backup"
+    )]
     from_backup: Option<Selector>,
 
-    #[arg(long, requires = "backup_keep")]
+    #[arg(
+        long,
+        requires = "backup_keep",
+        help = "A cron pattern to back the volume up by"
+    )]
     backup_schedule: Option<String>,
 
-    #[arg(long, requires = "backup_schedule")]
+    #[arg(
+        long,
+        requires = "backup_schedule",
+        help = "How many of the schedule's backups to keep"
+    )]
     backup_keep: Option<u16>,
 
-    #[arg(long, default_value_t = 0)]
+    #[arg(
+        long,
+        default_value_t = 0,
+        help = "The user that owns the volume's root directory"
+    )]
     uid: u32,
 
-    #[arg(long, default_value_t = 0)]
+    #[arg(
+        long,
+        default_value_t = 0,
+        help = "The group that owns the volume's root directory"
+    )]
     gid: u32,
 
-    #[arg(long, default_value = "ext4")]
+    #[arg(long, default_value = "ext4", help = "How the volume is formatted")]
     filesystem: Filesystem,
 
-    #[arg(long, default_value = "firecracker")]
+    #[arg(
+        long,
+        default_value = "firecracker",
+        help = "The runtime of the instances that mount it"
+    )]
     runtime: Runtime,
 
     #[command(flatten)]
@@ -70,10 +97,13 @@ pub(crate) struct CreateArgs {
 pub(crate) struct RestoreArgs {
     target: Selector,
 
-    #[arg(long)]
+    #[arg(long, help = "The backup whose data to take")]
     backup: Selector,
 
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "The worker to keep the volume on; Capsid picks one without it"
+    )]
     node: Option<NodeId>,
 
     #[command(flatten)]
@@ -112,7 +142,7 @@ pub(crate) enum Command {
     Move {
         target: Selector,
 
-        #[arg(long)]
+        #[arg(long, help = "The worker to move to; Capsid picks one without it")]
         node: Option<NodeId>,
 
         #[command(flatten)]
@@ -137,7 +167,7 @@ pub(crate) enum BackupCommand {
     Create {
         volume: Selector,
 
-        #[arg(long)]
+        #[arg(long, help = "A name to call the backup by")]
         name: Option<String>,
 
         #[command(flatten)]
@@ -165,13 +195,26 @@ pub(crate) enum BackupCommand {
     Schedule {
         volume: Selector,
 
-        #[arg(long, requires = "keep", conflicts_with = "off")]
+        #[arg(
+            long,
+            requires = "keep",
+            conflicts_with = "off",
+            help = "A cron pattern to back the volume up by"
+        )]
         schedule: Option<String>,
 
-        #[arg(long, requires = "schedule")]
+        #[arg(
+            long,
+            requires = "schedule",
+            help = "How many of the schedule's backups to keep"
+        )]
         keep: Option<u16>,
 
-        #[arg(long, required_unless_present = "schedule")]
+        #[arg(
+            long,
+            required_unless_present = "schedule",
+            help = "Stop the scheduled backups"
+        )]
         off: bool,
     },
 }

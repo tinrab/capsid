@@ -36,16 +36,16 @@ pub(crate) struct LogsArgs {
     #[arg(help = "An instance, or function/NAME or service/NAME for all of its sandboxes")]
     target: Target,
 
-    #[arg(long)]
+    #[arg(long, help = "Print this attempt's output; the last one's by default")]
     attempt: Option<AttemptId>,
 
     #[arg(short = 'f', long, help = "Keep printing the output as it is written")]
     follow: bool,
 
-    #[arg(long, default_value_t = 0)]
+    #[arg(long, default_value_t = 0, help = "Start at this byte")]
     offset: u64,
 
-    #[arg(long)]
+    #[arg(long, help = "Print the VM's serial console instead")]
     serial: bool,
 }
 

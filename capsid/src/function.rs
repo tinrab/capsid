@@ -81,7 +81,7 @@ pub(crate) enum Command {
     Rollback {
         target: Selector,
 
-        #[arg(long)]
+        #[arg(long, help = "The revision to deploy again")]
         revision: Option<u32>,
 
         #[command(flatten)]

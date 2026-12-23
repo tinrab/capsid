@@ -174,7 +174,7 @@ fn check(file: &ClusterFile, probes: &[Probe], upgrade: bool) -> Result<bool> {
             .or_else(|| probe.record.as_ref().map(|record| record.setup.role));
         if let Some(role) = role.filter(|role| *role != host.role) {
             problem(format!(
-                "it has another role now, {role}; put that back in the file, take the host out with capsid cluster down FILE --host {} --yes, and then add it as a {}",
+                "it has another role now, {role}; put that back in the file, take the host out with `capsid cluster down FILE --host {} --yes`, and then add it as a {}",
                 host.name, host.role
             ));
         } else if probe.has_controller_state
@@ -207,7 +207,7 @@ fn keeps_release(probe: &Probe, upgrade: bool) -> Option<String> {
         .filter(|_| probe.runs_another_release())?;
     if probe.joined.is_none() {
         return Some(format!(
-            "it has Capsid {current} and isn't in the cluster; upgrade it there first with capsid install --upgrade, from the release {VERSION}"
+            "it has Capsid {current} and isn't in the cluster; upgrade it there first with `capsid install --upgrade`, from the release {VERSION}"
         ));
     }
 

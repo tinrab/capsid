@@ -83,7 +83,11 @@ pub(crate) enum Command {
     Share {
         target: Selector,
 
-        #[arg(long, value_enum)]
+        #[arg(
+            long,
+            value_enum,
+            help = "Who may read the dataset beside its own project"
+        )]
         with: Audience,
     },
 
@@ -91,7 +95,7 @@ pub(crate) enum Command {
     Rm {
         target: Selector,
 
-        #[arg(long)]
+        #[arg(long, help = "Remove only this version")]
         version: Option<u32>,
 
         #[command(flatten)]

@@ -10,7 +10,6 @@ use capsid_client::Client;
 use capsid_cluster::{self as cluster, agent};
 use capsid_cluster_protocol::sessions::Node;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
 use capsid_identity::private_read;
 use capsid_membership::peers;
 use capsid_model::{
@@ -67,7 +66,11 @@ pub(crate) enum DaemonCommand {
         #[arg(help = "The UUID that `capsid node gpus` lists")]
         uuid: String,
 
-        #[arg(long, default_value = "withdrawn by an operator")]
+        #[arg(
+            long,
+            default_value = "withdrawn by an operator",
+            help = "The reason to record"
+        )]
         reason: String,
     },
 
@@ -90,43 +93,55 @@ pub(crate) enum HostCommand {
 
     #[command(about = "Show this host's peer networking")]
     Networking {
-        #[arg(long)]
-        state_dir: StateRoot,
+        #[command(flatten)]
+        state: StateDirArgs,
 
-        #[arg(long, default_value = "worker")]
+        #[arg(
+            long,
+            default_value = "worker",
+            help = "What this host is in the cluster"
+        )]
         role: Role,
     },
 
     #[command(about = "Set this host's peer networking from a file")]
     ConfigurePeer {
-        #[arg(long)]
-        state_dir: StateRoot,
+        #[command(flatten)]
+        state: StateDirArgs,
 
-        #[arg(long)]
+        #[arg(long, help = "The file that sets this host's peer networking")]
         config: PathBuf,
     },
 
     #[command(about = "Use the peer identity that replaced this host's old one")]
     ActivatePeer {
-        #[arg(long)]
-        state_dir: StateRoot,
+        #[command(flatten)]
+        state: StateDirArgs,
 
-        #[arg(long)]
+        #[arg(long, help = "The state directory of the new peer identity")]
         peer_state_dir: PathBuf,
 
-        #[arg(long)]
+        #[arg(long, help = "The peer identity this host has now")]
         expected: PeerId,
 
-        #[arg(long, default_value = "worker")]
+        #[arg(
+            long,
+            default_value = "worker",
+            help = "What this host is in the cluster"
+        )]
         role: Role,
     },
 
     #[command(about = "Bind this host's peer identity to its membership")]
     BindPeer {
-        #[arg(long)]
-        state_dir: StateRoot,
+        #[command(flatten)]
+        state: StateDirArgs,
 
-        #[arg(long, default_value = "worker")]
+        #[arg(
+            long,
+            default_value = "worker",
+            help = "What this host is in the cluster"
+        )]
         role: Role,
     },
 
@@ -134,13 +149,17 @@ pub(crate) enum HostCommand {
         about = "Print the proof that a new peer identity belongs to this host, for `capsid cluster replace-peer`"
     )]
     PeerProof {
-        #[arg(long)]
-        state_dir: StateRoot,
+        #[command(flatten)]
+        state: StateDirArgs,
 
-        #[arg(long)]
+        #[arg(long, help = "The state directory of the new peer identity")]
         peer_state_dir: PathBuf,
 
-        #[arg(long, default_value = "worker")]
+        #[arg(
+            long,
+            default_value = "worker",
+            help = "What this host is in the cluster"
+        )]
         role: Role,
     },
 
@@ -148,13 +167,13 @@ pub(crate) enum HostCommand {
         about = "Join a cluster as another controller, with the file `capsid cluster token` wrote"
     )]
     JoinController {
-        #[arg(long)]
-        state_dir: StateRoot,
+        #[command(flatten)]
+        state: StateDirArgs,
 
-        #[arg(long)]
+        #[arg(long, help = "The file `capsid cluster token` wrote")]
         enrollment_file: PathBuf,
 
-        #[arg(long)]
+        #[arg(long, help = "The address where other hosts reach this controller")]
         address: SocketAddr,
 
         #[arg(
@@ -302,7 +321,7 @@ fn report(nodes: Vec<Node>, wanted: Option<NodeId>) -> Result<Option<Report>> {
     };
     if workers.next().is_some() {
         return Err(Error::invalid(
-            "the cluster has several workers; name one that capsid cluster nodes lists",
+            "the cluster has several workers; name one that `capsid cluster nodes` lists",
         ));
     }
     Ok(worker.report)
@@ -313,48 +332,48 @@ async fn host(command: HostCommand, output: Output) -> Result<ExitCode> {
         HostCommand::Status(args) => {
             output.describe(&agent::status(&args.state_dir)?)?;
         }
-        HostCommand::Networking { state_dir, role } => {
-            output.describe(&peers::inspect(&state_dir, role).await?)?;
+        HostCommand::Networking { state, role } => {
+            output.describe(&peers::inspect(&state.state_dir, role).await?)?;
         }
-        HostCommand::BindPeer { state_dir, role } => {
-            output.describe(&peers::bind(&state_dir, role).await?)?;
+        HostCommand::BindPeer { state, role } => {
+            output.describe(&peers::bind(&state.state_dir, role).await?)?;
         }
-        HostCommand::ConfigurePeer { state_dir, config } => {
+        HostCommand::ConfigurePeer { state, config } => {
             let config = peer::profile(&config).await?;
-            output.describe(&peers::configure_profile(&state_dir, &config)?)?;
+            output.describe(&peers::configure_profile(&state.state_dir, &config)?)?;
         }
         HostCommand::ActivatePeer {
-            state_dir,
+            state,
             peer_state_dir,
             expected,
             role,
         } => {
             output.describe(&peers::activate(
-                &state_dir,
+                &state.state_dir,
                 expected,
                 &peer_state_dir,
                 role,
             )?)?;
         }
         HostCommand::PeerProof {
-            state_dir,
+            state,
             peer_state_dir,
             role,
         } => {
             output.describe(&peers::replacement_proof(
-                &state_dir,
+                &state.state_dir,
                 &peer_state_dir,
                 role,
             )?)?;
         }
         HostCommand::JoinController {
-            state_dir,
+            state,
             enrollment_file,
             address,
             api_listen,
         } => {
             let member = cluster::join_controller(
-                &state_dir,
+                &state.state_dir,
                 &private_read(&enrollment_file)?,
                 address,
                 api_listen,

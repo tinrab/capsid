@@ -82,7 +82,11 @@ pub(crate) enum Command {
     Set {
         target: ProjectTarget,
 
-        #[arg(long, conflicts_with = "no_profile")]
+        #[arg(
+            long,
+            conflicts_with = "no_profile",
+            help = "The profile whose terms apply to the project"
+        )]
         profile: Option<Name>,
 
         #[arg(
@@ -91,10 +95,14 @@ pub(crate) enum Command {
         )]
         no_profile: bool,
 
-        #[arg(long, conflicts_with = "no_kind")]
+        #[arg(
+            long,
+            conflicts_with = "no_kind",
+            help = "What the project stands for in the platform that makes it, such as `customer` or `team`"
+        )]
         kind: Option<Name>,
 
-        #[arg(long)]
+        #[arg(long, help = "Drop the project's kind")]
         no_kind: bool,
 
         #[arg(
@@ -109,10 +117,14 @@ pub(crate) enum Command {
         )]
         removed_domains: Vec<String>,
 
-        #[arg(long = "label", value_parser = parse::label)]
+        #[arg(long = "label", value_parser = parse::label, value_name = "KEY=VALUE", help = "Set a label; repeat for several")]
         labels: Vec<(String, String)>,
 
-        #[arg(long = "unlabel")]
+        #[arg(
+            long = "unlabel",
+            value_name = "KEY",
+            help = "Remove a label by its key; repeat for several"
+        )]
         unlabels: Vec<String>,
     },
 
@@ -143,7 +155,7 @@ pub(crate) enum Command {
     Rm {
         target: ProjectTarget,
 
-        #[arg(long)]
+        #[arg(long, help = "Remove everything in the project first")]
         purge: bool,
 
         #[command(flatten)]

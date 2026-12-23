@@ -312,7 +312,7 @@ impl Actor {
         report("issued credentials", issuers.poll(&mut context));
         report("edge certificates", certificates.poll(&mut context));
         if durables.due() {
-            report("worker contacts", place_storage(&mut context, contacts));
+            report("storage placement", place_storage(&mut context, contacts));
             report("faults", end_faults(&mut context));
             report(
                 "sleeping sandboxes",

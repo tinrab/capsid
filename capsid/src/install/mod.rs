@@ -186,7 +186,7 @@ impl InstallArgs {
             Some(Role::Worker) => HostRole::Worker,
             Some(Role::Proxy) => {
                 return Err(Error::invalid(
-                    "the enrollment file is for a proxy, which capsid proxy join takes",
+                    "the enrollment file is for a proxy, which `capsid proxy join` takes",
                 ));
             }
         };
@@ -291,7 +291,7 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
     {
         if !request.upgrade {
             return Err(Error::conflict(format!(
-                "Capsid {current} is installed on this host; capsid install --upgrade replaces it with {}",
+                "Capsid {current} is installed on this host; `capsid install --upgrade` replaces it with {}",
                 release.version
             )));
         }

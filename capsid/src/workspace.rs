@@ -8,7 +8,7 @@ use capsid_model::{
     api::route,
     workspace::{
         Access, AttachRequest, Attachment, CreateRequest, DetachMode, DetachRequest, Inspection,
-        Quota, State, Workspace,
+        Quota, StateKind, Workspace,
     },
 };
 use capsid_protocol::workspace::validate_target;
@@ -25,13 +25,17 @@ pub(crate) enum Command {
     Create {
         name: Name,
 
-        #[arg(long)]
+        #[arg(long, help = "The instance that stores the workspace")]
         storage: Selector,
 
-        #[arg(long, default_value_t = 4)]
+        #[arg(long, default_value_t = 4, help = "The most the workspace may hold")]
         size_mib: u64,
 
-        #[arg(long, default_value_t = 1024)]
+        #[arg(
+            long,
+            default_value_t = 1024,
+            help = "The most files the workspace may hold"
+        )]
         inodes: u64,
 
         #[command(flatten)]
@@ -48,16 +52,16 @@ pub(crate) enum Command {
     Attach {
         workspace: Selector,
 
-        #[arg(long)]
+        #[arg(long, help = "The instance to attach it to")]
         instance: Selector,
 
-        #[arg(long)]
+        #[arg(long, help = "The attempt to attach it to")]
         attempt: AttemptId,
 
-        #[arg(long)]
+        #[arg(long, help = "Where the guest sees it, as an absolute path")]
         target: String,
 
-        #[arg(long)]
+        #[arg(long, help = "Let the instance write to it")]
         write: bool,
 
         #[command(flatten)]
@@ -71,7 +75,10 @@ pub(crate) enum Command {
     Detach {
         id: WorkspaceAttachmentId,
 
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Detach at once, also while the instance uses the workspace"
+        )]
         revoke: bool,
 
         #[command(flatten)]
@@ -193,11 +200,8 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
 }
 
 fn state(workspace: &Workspace) -> &'static str {
-    match workspace.state {
-        State::Creating if workspace.blocked.is_some() => "blocked",
-        State::Creating => "creating",
-        State::Ready => "ready",
-        State::Deleting { .. } => "deleting",
-        State::Removed { .. } => "removed",
+    match workspace.state.kind() {
+        StateKind::Creating if workspace.blocked.is_some() => "blocked",
+        kind => kind.as_str(),
     }
 }

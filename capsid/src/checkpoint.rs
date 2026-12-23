@@ -68,7 +68,11 @@ pub(crate) enum CheckpointCommand {
     Share {
         target: Selector,
 
-        #[arg(long, value_enum)]
+        #[arg(
+            long,
+            value_enum,
+            help = "Who may use the checkpoint beside its own project"
+        )]
         with: Audience,
     },
 
@@ -88,7 +92,7 @@ pub(crate) enum CheckpointCommand {
 pub(crate) struct CreateArgs {
     instance: Selector,
 
-    #[arg(long)]
+    #[arg(long, help = "A name to call the checkpoint by")]
     name: Option<String>,
 
     #[arg(

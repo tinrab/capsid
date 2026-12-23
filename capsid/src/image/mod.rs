@@ -76,7 +76,11 @@ pub(crate) struct CommitArgs {
 pub(crate) struct PullArgs {
     image: RegistryReference,
 
-    #[arg(long, default_value = "firecracker")]
+    #[arg(
+        long,
+        default_value = "firecracker",
+        help = "The runtime to prepare the image for"
+    )]
     runtime: Runtime,
 
     #[command(flatten)]
@@ -90,13 +94,17 @@ pub(crate) struct PullArgs {
 pub(crate) struct ImportArgs {
     archive: PathBuf,
 
-    #[arg(long)]
+    #[arg(long, help = "The name to import the image under")]
     name: String,
 
-    #[arg(long)]
+    #[arg(long, help = "The image to take from an archive with several")]
     reference: Option<String>,
 
-    #[arg(long, default_value = "firecracker")]
+    #[arg(
+        long,
+        default_value = "firecracker",
+        help = "The runtime to prepare the image for"
+    )]
     runtime: Runtime,
 
     #[command(flatten)]
@@ -137,7 +145,7 @@ pub(crate) enum ImageCommand {
     Share {
         name: ImageName,
 
-        #[arg(long, default_value = "subtree")]
+        #[arg(long, default_value = "subtree", help = "Who may use the name")]
         with: Share,
     },
 
@@ -151,7 +159,7 @@ pub(crate) enum ImageCommand {
 
     #[command(about = "Remove the images that nothing uses and no name points to")]
     Prune {
-        #[arg(long)]
+        #[arg(long, help = "Remove the named images that nothing uses too")]
         all: bool,
 
         #[command(flatten)]

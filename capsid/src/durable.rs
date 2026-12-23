@@ -107,10 +107,10 @@ pub(crate) enum Command {
         #[arg(default_value = "/")]
         path: String,
 
-        #[arg(long, short = 'X', default_value = "GET")]
+        #[arg(long, short = 'X', default_value = "GET", help = "The HTTP method")]
         method: String,
 
-        #[arg(long, short = 'd')]
+        #[arg(long, short = 'd', help = "The body to send")]
         data: Option<String>,
     },
 }

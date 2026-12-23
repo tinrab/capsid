@@ -12,7 +12,7 @@ use crate::{
 
 #[derive(Args)]
 pub(crate) struct ActivityArgs {
-    #[arg(long)]
+    #[arg(long, help = "Only the requests of this token")]
     token: Option<TokenId>,
 
     #[arg(
@@ -22,7 +22,7 @@ pub(crate) struct ActivityArgs {
     )]
     since: Option<Duration>,
 
-    #[arg(long)]
+    #[arg(long, help = "The most requests to list")]
     limit: Option<u32>,
 }
 

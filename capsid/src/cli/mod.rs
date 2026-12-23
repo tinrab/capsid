@@ -44,13 +44,22 @@ Commands are listed by concept:
     after_help = CONCEPTS
 )]
 pub(crate) struct Cli {
-    #[arg(long, global = true, conflicts_with = "context")]
+    #[arg(
+        long,
+        global = true,
+        conflicts_with = "context",
+        help = "The socket of a daemon on this machine"
+    )]
     pub(crate) socket: Option<PathBuf>,
 
-    #[arg(long, global = true)]
+    #[arg(
+        long,
+        global = true,
+        help = "The context to use, from `capsid context ls`, instead of the active one"
+    )]
     pub(crate) context: Option<String>,
 
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help = "Print JSON, and errors as JSON too")]
     pub(crate) json: bool,
 
     #[arg(

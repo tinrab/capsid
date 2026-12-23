@@ -24,7 +24,7 @@ pub(crate) enum Command {
     Create {
         name: DnsLabel,
 
-        #[arg(long = "service", required_unless_present_any = ["like", "imports"])]
+        #[arg(long = "service", required_unless_present_any = ["like", "imports"], value_name = "NAME:PORT", help = "A service that members may provide; repeat for several")]
         services: Vec<ServicePort>,
 
         #[arg(
@@ -72,10 +72,14 @@ pub(crate) enum Command {
     Share {
         target: Selector,
 
-        #[arg(long)]
+        #[arg(long, help = "The service to share")]
         service: DnsLabel,
 
-        #[arg(long, value_enum)]
+        #[arg(
+            long,
+            value_enum,
+            help = "Who may import the service beside its own project"
+        )]
         with: Audience,
     },
 }

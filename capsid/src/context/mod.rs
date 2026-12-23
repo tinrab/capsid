@@ -108,7 +108,8 @@ pub(crate) enum Command {
         #[arg(
             long,
             required_unless_present = "credentials",
-            conflicts_with = "credentials"
+            conflicts_with = "credentials",
+            help = "The SSH destination of a daemon's host, as ssh://USER@HOST"
         )]
         endpoint: Option<String>,
         #[arg(
@@ -116,11 +117,15 @@ pub(crate) enum Command {
             help = "A credentials file from `capsid token create --credentials`; the context keeps a private copy"
         )]
         credentials: Option<PathBuf>,
-        #[arg(long, default_value = DEFAULT_SOCKET)]
+        #[arg(long, default_value = DEFAULT_SOCKET, help = "The daemon's socket on that host")]
         remote_socket: PathBuf,
-        #[arg(long, default_value = "capsid")]
+        #[arg(
+            long,
+            default_value = "capsid",
+            help = "The capsid command on that host"
+        )]
         remote_capsid: String,
-        #[arg(long)]
+        #[arg(long, help = "An OpenSSH configuration file to use")]
         ssh_config: Option<PathBuf>,
         #[arg(
             long,
@@ -601,7 +606,7 @@ pub(crate) fn sign_in_credentials(
     let selected = select(explicit, None)?;
     let Endpoint::Https { credentials: path } = selected.endpoint else {
         return Err(Error::invalid(format!(
-            "context {} has no sign-in; sign in with capsid login FILE",
+            "context {} has no sign-in; sign in with `capsid login FILE`",
             selected.name
         )));
     };

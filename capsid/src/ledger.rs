@@ -91,13 +91,13 @@ pub(crate) enum Command {
 
         data: Option<String>,
 
-        #[arg(long)]
+        #[arg(long, help = "Append each line as an entry of its own")]
         lines: bool,
 
-        #[arg(long)]
+        #[arg(long, help = "Append only if the first entry gets this index")]
         expect_next: Option<u64>,
 
-        #[arg(long)]
+        #[arg(long, help = "The epoch of your claim, if you hold one")]
         epoch: Option<u64>,
 
         #[command(flatten)]
@@ -108,10 +108,10 @@ pub(crate) enum Command {
     Read {
         target: Target,
 
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = 1, help = "The index to start at")]
         from: u64,
 
-        #[arg(long)]
+        #[arg(long, help = "The most entries to print")]
         limit: Option<usize>,
 
         #[arg(short = 'f', long, help = "Keep printing entries as they are written")]
@@ -122,7 +122,10 @@ pub(crate) enum Command {
     Tail {
         target: Target,
 
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Ask a majority of the replicas first, so no acknowledged entry is missing"
+        )]
         linearizable: bool,
     },
 
@@ -130,7 +133,7 @@ pub(crate) enum Command {
     Claim {
         target: Target,
 
-        #[arg(long)]
+        #[arg(long, help = "Claim only if the next entry gets this index")]
         expect_next: Option<u64>,
 
         #[command(flatten)]
@@ -141,7 +144,7 @@ pub(crate) enum Command {
     Release {
         target: Target,
 
-        #[arg(long)]
+        #[arg(long, help = "The epoch of your claim")]
         epoch: u64,
 
         #[command(flatten)]
@@ -152,10 +155,10 @@ pub(crate) enum Command {
     Trim {
         target: Target,
 
-        #[arg(long)]
+        #[arg(long, help = "The last index to drop")]
         through: u64,
 
-        #[arg(long)]
+        #[arg(long, help = "The epoch of your claim, if you hold one")]
         epoch: Option<u64>,
 
         #[command(flatten)]
@@ -170,7 +173,7 @@ pub(crate) enum Command {
 
         name: Name,
 
-        #[arg(long)]
+        #[arg(long, help = "The last index the new ledger takes")]
         at: Option<u64>,
 
         #[command(flatten)]
@@ -190,12 +193,12 @@ pub(crate) enum SnapshotCommand {
     Put {
         target: Target,
 
-        #[arg(long)]
+        #[arg(long, help = "The last index the snapshot covers")]
         index: u64,
 
         file: PathBuf,
 
-        #[arg(long)]
+        #[arg(long, help = "The epoch of your claim, if you hold one")]
         epoch: Option<u64>,
 
         #[arg(
@@ -217,10 +220,10 @@ pub(crate) enum SnapshotCommand {
     Get {
         target: Target,
 
-        #[arg(long)]
+        #[arg(long, help = "The snapshot at this index; the latest by default")]
         index: Option<u64>,
 
-        #[arg(long, short)]
+        #[arg(long, short, help = "The file to write; standard output without it")]
         output: Option<PathBuf>,
     },
 }

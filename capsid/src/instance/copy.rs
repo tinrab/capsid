@@ -19,7 +19,7 @@ pub(crate) struct CopyArgs {
 
     destination: OsString,
 
-    #[arg(long)]
+    #[arg(long, help = "Copy only while this attempt runs")]
     attempt: Option<AttemptId>,
 
     #[command(flatten)]

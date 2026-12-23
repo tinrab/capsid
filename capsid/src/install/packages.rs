@@ -67,7 +67,7 @@ pub(crate) fn install_missing() -> Result<Vec<&'static str>> {
 
     if !debian_like(&fs::read_to_string(OS_RELEASE).unwrap_or_default()) {
         return Err(Error::unsupported(format!(
-            "install these packages, or your distribution's names for them, then run capsid install again: {}",
+            "install these packages, or your distribution's names for them, then run `capsid install` again: {}",
             missing.join(" ")
         )));
     }

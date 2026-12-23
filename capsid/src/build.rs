@@ -50,7 +50,11 @@ pub(crate) struct BuildArgs {
     #[arg(long, help = "The Dockerfile stage to build")]
     target: Option<String>,
 
-    #[arg(long = "build-arg", value_name = "NAME=VALUE")]
+    #[arg(
+        long = "build-arg",
+        value_name = "NAME=VALUE",
+        help = "A build argument of the Dockerfile; repeat for several"
+    )]
     build_args: Vec<String>,
 
     #[arg(long, help = "Also push the built image to this registry reference")]
@@ -62,13 +66,17 @@ pub(crate) struct BuildArgs {
     )]
     egress: Option<EgressPolicy>,
 
-    #[arg(long, conflicts_with = "egress")]
+    #[arg(
+        long,
+        conflicts_with = "egress",
+        help = "The egress policy of the build, by name or ID:REVISION"
+    )]
     egress_policy: Option<String>,
 
-    #[arg(long, default_value_t = 2)]
+    #[arg(long, default_value_t = 2, help = "The virtual CPUs of the build")]
     cpus: u8,
 
-    #[arg(long, default_value_t = 4096)]
+    #[arg(long, default_value_t = 4096, help = "The memory of the build")]
     memory_mib: u32,
 
     #[arg(long, default_value_t = 20 * 1024, help = "The sandbox's writable disk")]

@@ -184,7 +184,7 @@ struct SpendArgs {
     )]
     budgets: Vec<Budget>,
 
-    #[arg(long, conflicts_with = "budgets")]
+    #[arg(long, conflicts_with = "budgets", help = "Remove every budget")]
     clear_budgets: bool,
 
     #[arg(long, value_parser = parse::rate, help = "API requests a minute each daemon serves the project, or `none`")]
@@ -231,7 +231,10 @@ pub(crate) struct PolicyArgs {
     #[arg(long, help = "An inclusive range such as 20000-20999, or `none`")]
     host_ports: Option<String>,
 
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Whether instances may publish on addresses other than loopback"
+    )]
     public_bind: Option<bool>,
 
     #[arg(
@@ -243,7 +246,7 @@ pub(crate) struct PolicyArgs {
     #[arg(long, help = "Whether a route may be open to callers without a key")]
     public_routes: Option<bool>,
 
-    #[arg(long)]
+    #[arg(long, help = "The most egress that instances may have")]
     egress: Option<EgressMode>,
 
     #[arg(
@@ -269,7 +272,7 @@ pub(crate) struct PolicyArgs {
     #[arg(long = "placement", value_parser = parse::label, help = "Labels every placement in a project must match")]
     placement: Vec<(String, String)>,
 
-    #[arg(long)]
+    #[arg(long, help = "Remove the placement rules")]
     clear_placement: bool,
 
     #[arg(
@@ -284,7 +287,11 @@ pub(crate) struct PolicyArgs {
     )]
     destinations: Vec<String>,
 
-    #[arg(long, conflicts_with = "destinations")]
+    #[arg(
+        long,
+        conflicts_with = "destinations",
+        help = "Remove every destination"
+    )]
     clear_destinations: bool,
 }
 

@@ -65,7 +65,7 @@ pub(crate) enum Command {
 
         reference: RegistryReference,
 
-        #[arg(long)]
+        #[arg(long, help = "The version's number")]
         version: Option<u64>,
     },
 
@@ -81,7 +81,7 @@ pub(crate) enum Command {
     Rollback {
         target: Selector,
 
-        #[arg(long)]
+        #[arg(long, help = "The version's number")]
         version: Option<u64>,
 
         #[command(flatten)]
@@ -98,13 +98,18 @@ pub(crate) enum Command {
         #[arg(default_value = "/")]
         path: String,
 
-        #[arg(short = 'X', long, default_value = "GET")]
+        #[arg(short = 'X', long, default_value = "GET", help = "The HTTP method")]
         method: String,
 
-        #[arg(short = 'd', long)]
+        #[arg(short = 'd', long, help = "The body to send")]
         data: Option<String>,
 
-        #[arg(short = 'H', long = "header")]
+        #[arg(
+            short = 'H',
+            long = "header",
+            value_name = "NAME: VALUE",
+            help = "A header to send; repeat for several"
+        )]
         headers: Vec<String>,
     },
 
@@ -156,7 +161,7 @@ pub(crate) struct HostArgs {
     )]
     egress_policy: Option<String>,
 
-    #[arg(long)]
+    #[arg(long, help = "The runtime of the script host")]
     runtime: Option<Runtime>,
 }
 

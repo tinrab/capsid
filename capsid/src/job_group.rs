@@ -26,7 +26,7 @@ pub(crate) enum Command {
     Create {
         name: Name,
 
-        #[arg(long)]
+        #[arg(long, help = "How many jobs run at once")]
         concurrency: NonZeroU16,
 
         #[command(flatten)]

@@ -34,16 +34,20 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) struct ExecArgs {
     target: Selector,
 
-    #[arg(long)]
+    #[arg(long, help = "Run only while this attempt runs")]
     attempt: Option<AttemptId>,
 
-    #[arg(short = 'i', long)]
+    #[arg(short = 'i', long, help = "Pass standard input on to the command")]
     interactive: bool,
 
-    #[arg(short = 't', long)]
+    #[arg(short = 't', long, help = "Give the command a terminal")]
     tty: bool,
 
-    #[arg(long, default_value_t = 0)]
+    #[arg(
+        long,
+        default_value_t = 0,
+        help = "Skip this many bytes of the command's output"
+    )]
     output_offset: u64,
 
     #[arg(
@@ -54,7 +58,7 @@ pub(crate) struct ExecArgs {
     )]
     detach: bool,
 
-    #[arg(long, value_name = "REQUEST_ID", conflicts_with_all = ["interactive", "tty", "bundles"])]
+    #[arg(long, value_name = "REQUEST_ID", conflicts_with_all = ["interactive", "tty", "bundles"], help = "Go back to the command that this request started")]
     attach: Option<RequestId>,
 
     #[arg(
@@ -64,10 +68,15 @@ pub(crate) struct ExecArgs {
     )]
     signal: Option<Signal>,
 
-    #[arg(short = 'w', long = "workdir")]
+    #[arg(
+        short = 'w',
+        long = "workdir",
+        value_name = "PATH",
+        help = "The directory the command starts in"
+    )]
     working_directory: Option<String>,
 
-    #[arg(short = 'u', long)]
+    #[arg(short = 'u', long, help = "The user the command runs as")]
     user: Option<String>,
 
     #[arg(
@@ -78,7 +87,7 @@ pub(crate) struct ExecArgs {
     )]
     environment: Vec<String>,
 
-    #[arg(long = "bundle", conflicts_with_all = ["interactive", "tty"])]
+    #[arg(long = "bundle", conflicts_with_all = ["interactive", "tty"], value_name = "ID:/TARGET", help = "Give the command this bundle first; repeat for several")]
     bundles: Vec<bundle::Mount>,
 
     #[command(flatten)]

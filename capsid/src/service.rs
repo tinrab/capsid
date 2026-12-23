@@ -40,7 +40,7 @@ pub(crate) struct UpArgs {
     #[arg(long, help = "The user's service manager instead of the system's")]
     user: bool,
 
-    #[arg(long)]
+    #[arg(long, help = "The unit to start; capsid.service by default")]
     unit: Option<String>,
 }
 
@@ -86,7 +86,7 @@ pub(crate) async fn start(user: bool, unit: &str, socket: Option<&Path>) -> Resu
     .await?;
     if String::from_utf8_lossy(&show.stdout).trim() != "loaded" {
         return Err(Error::not_found(format!(
-            "{manager} service {unit} is not installed; write a unit that runs capsid daemon, or pass --user, --unit NAME.service, and --socket /absolute/api.sock for an existing one"
+            "{manager} service {unit} is not installed; write a unit that runs `capsid daemon`, or pass --user, --unit NAME.service, and --socket /absolute/api.sock for an existing one"
         )));
     }
 

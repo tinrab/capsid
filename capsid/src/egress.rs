@@ -30,7 +30,10 @@ pub(crate) enum Command {
     Grant {
         id: EgressGrantId,
 
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Show the policy, what is left, and the open operations too"
+        )]
         details: bool,
     },
 
@@ -38,10 +41,15 @@ pub(crate) enum Command {
     Operations {
         id: EgressGrantId,
 
-        #[arg(long)]
+        #[arg(long, help = "Go on after this operation, for the next page")]
         after: Option<RequestId>,
 
-        #[arg(long, default_value = "all", value_name = "all|open|closed|uncertain")]
+        #[arg(
+            long,
+            default_value = "all",
+            value_name = "all|open|closed|uncertain",
+            help = "Only the operations in this state"
+        )]
         state: OperationFilter,
     },
 
@@ -60,7 +68,7 @@ pub(crate) enum Command {
         #[arg(long, help = "A policy or a broker route in JSON")]
         file: PathBuf,
 
-        #[arg(long)]
+        #[arg(long, help = "Change the entry only while it is at this revision")]
         expect: Option<PolicyReference>,
 
         #[command(flatten)]

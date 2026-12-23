@@ -23,7 +23,7 @@ pub(crate) enum Command {
     Put {
         name: SecretName,
 
-        #[arg(long)]
+        #[arg(long, help = "Change the secret only while it is at this revision")]
         expect: Option<SecretReference>,
 
         #[command(flatten)]
@@ -45,7 +45,11 @@ pub(crate) enum Command {
     Share {
         name: SecretName,
 
-        #[arg(long, value_enum)]
+        #[arg(
+            long,
+            value_enum,
+            help = "Who may bind the secret beside its own project"
+        )]
         with: Audience,
     },
 }
@@ -60,7 +64,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let health: Health = client.get(route::HEALTH).await?;
             if health.keyring_sealed {
                 return Err(Error::busy(
-                    "the cluster's keyring is sealed; see capsid keyring",
+                    "the cluster's keyring is sealed; see `capsid keyring`",
                 ));
             }
 

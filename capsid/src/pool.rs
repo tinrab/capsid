@@ -70,10 +70,13 @@ pub(crate) enum Command {
     Resize {
         target: Selector,
 
-        #[arg(long)]
+        #[arg(long, help = "How many sandboxes wait for a claim")]
         ready: u16,
 
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "How many sandboxes the pool may have, claimed ones included"
+        )]
         max_total: u16,
 
         #[command(flatten)]
@@ -84,7 +87,7 @@ pub(crate) enum Command {
     Rm {
         target: Selector,
 
-        #[arg(long)]
+        #[arg(long, help = "Stop the claimed sandboxes too")]
         force: bool,
 
         #[command(flatten)]
@@ -136,7 +139,10 @@ pub(crate) enum Command {
     Release {
         lease: RequestId,
 
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Release only while the claim's sandbox runs this attempt"
+        )]
         expected_attempt: Option<AttemptId>,
     },
 

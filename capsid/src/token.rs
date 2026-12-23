@@ -32,10 +32,10 @@ pub(crate) enum Command {
     Create {
         name: Name,
 
-        #[arg(long, default_value = MEMBER)]
+        #[arg(long, default_value = MEMBER, help = "The role the token holds")]
         role: Name,
 
-        #[arg(long)]
+        #[arg(long, help = "What the role is on; the selected project by default")]
         on: Option<ObjectTarget>,
 
         #[arg(

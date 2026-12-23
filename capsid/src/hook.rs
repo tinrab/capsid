@@ -46,7 +46,7 @@ pub(crate) enum Command {
         )]
         operations: Vec<Operation>,
 
-        #[arg(long, default_value_t = Mode::Validate)]
+        #[arg(long, default_value_t = Mode::Validate, help = "Whether the hook only refuses requests, or may also change them")]
         mode: Mode,
 
         #[arg(

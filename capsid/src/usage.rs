@@ -22,7 +22,11 @@ pub(crate) struct UsageArgs {
     )]
     since: Option<Duration>,
 
-    #[arg(long, default_value = "meter")]
+    #[arg(
+        long,
+        default_value = "meter",
+        help = "What to add amounts up by: meter, owner, function, gpu, tag, hour, or child"
+    )]
     by: Grouping,
 
     #[arg(
@@ -46,10 +50,10 @@ pub(crate) struct UsageArgs {
 #[derive(Subcommand)]
 enum UsageCommand {
     #[command(
-        about = "Closed hours of the project and those below it after a cursor, for a billing system; pass the reply's `next` as --after to read on"
+        about = "Print the closed hours of the project and those below it after a cursor, for a billing system; pass the reply's `next` as --after to read on"
     )]
     Export {
-        #[arg(long)]
+        #[arg(long, help = "The cursor to read on from")]
         after: Option<u64>,
     },
 }

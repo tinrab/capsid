@@ -16,7 +16,7 @@ use crate::{cli::Scope, output::Output, piped, session};
 pub(crate) enum Command {
     #[command(about = "Write a new seal file on this machine, for `capsid daemon --seal-file`")]
     Keygen {
-        #[arg(long = "output")]
+        #[arg(long = "output", help = "The file to write")]
         file: PathBuf,
     },
 
@@ -65,10 +65,10 @@ pub(crate) enum SealCommand {
 
 #[derive(Args)]
 pub(crate) struct Split {
-    #[arg(long)]
+    #[arg(long, help = "How many shares to make")]
     shares: u8,
 
-    #[arg(long)]
+    #[arg(long, help = "How many shares open the root key together")]
     threshold: u8,
 }
 

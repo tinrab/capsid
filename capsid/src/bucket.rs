@@ -99,7 +99,7 @@ pub(crate) enum ObjectCommand {
         #[arg(default_value = STANDARD)]
         file: PathBuf,
 
-        #[arg(long)]
+        #[arg(long, help = "The object's media type")]
         content_type: Option<String>,
 
         #[arg(
@@ -170,7 +170,7 @@ pub(crate) enum ObjectCommand {
     Ls {
         bucket: Selector,
 
-        #[arg(long, default_value = "")]
+        #[arg(long, default_value = "", help = "Only the keys that start with this")]
         prefix: String,
 
         #[arg(long, help = "Group keys up to this text after the prefix, such as /")]

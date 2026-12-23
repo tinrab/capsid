@@ -76,10 +76,10 @@ pub(crate) enum Command {
     Set {
         target: Selector,
 
-        #[arg(long, value_parser = parse::duration)]
+        #[arg(long, value_parser = parse::duration, help = "How long a certificate lives unless it asks otherwise, such as 24h")]
         default_lifetime: Option<Duration>,
 
-        #[arg(long, value_parser = parse::duration)]
+        #[arg(long, value_parser = parse::duration, help = "The longest a certificate may live, such as 30d")]
         max_lifetime: Option<Duration>,
 
         #[arg(
@@ -115,7 +115,7 @@ pub(crate) enum Command {
         )]
         csr: Option<PathBuf>,
 
-        #[arg(long, value_parser = parse::duration)]
+        #[arg(long, value_parser = parse::duration, help = "How long the certificate lives, such as 8h; the authority's default without it")]
         lifetime: Option<Duration>,
 
         #[arg(
@@ -139,7 +139,7 @@ pub(crate) enum Command {
         )]
         principals: Vec<String>,
 
-        #[arg(long, value_parser = parse::duration)]
+        #[arg(long, value_parser = parse::duration, help = "How long the certificate lives, such as 8h; the authority's default without it")]
         lifetime: Option<Duration>,
     },
 
@@ -256,7 +256,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .post(&route::authority_issue(&target), &request)
                 .await?;
             match output_dir {
-                Some(directory) => write_files(&directory, &issued)?,
+                Some(directory) => {
+                    write_files(&directory, &issued)?;
+                    output.written("certificate", &directory)?;
+                }
                 None => output.show(&issued, |out| {
                     out.write_all(issued.certificate.as_bytes())?;
                     match &issued.key {

@@ -2,7 +2,6 @@ use std::{path::PathBuf, process::ExitCode};
 
 use capsid_cluster_protocol::RecoveryCertificate;
 use capsid_error::Result;
-use capsid_host::StateRoot;
 use capsid_identity::private_read;
 use capsid_membership::credential_recovery::{self, PendingRequest};
 use capsid_model::cluster::Role;
@@ -18,13 +17,13 @@ use crate::{
 pub(crate) enum Command {
     #[command(about = "Join a cluster with the file `capsid cluster token` wrote")]
     Join {
-        #[arg(long)]
-        state_dir: StateRoot,
+        #[command(flatten)]
+        state: StateDirArgs,
 
-        #[arg(long)]
+        #[arg(long, help = "The file `capsid cluster token` wrote")]
         enrollment_file: PathBuf,
 
-        #[arg(long)]
+        #[arg(long, help = "The file that sets this host's peer networking")]
         peer_config: Option<PathBuf>,
     },
 
@@ -36,22 +35,22 @@ pub(crate) enum Command {
 
     #[command(about = "Write a request for a new certificate, once the old one expired")]
     RecoveryRequest {
-        #[arg(long)]
-        state_dir: StateRoot,
+        #[command(flatten)]
+        state: StateDirArgs,
 
-        #[arg(long = "output")]
+        #[arg(long = "output", help = "The file to write")]
         file: PathBuf,
 
-        #[arg(long)]
+        #[arg(long, help = "Make a new request, instead of the one that still waits")]
         replace_pending: bool,
     },
 
     #[command(about = "Take the certificate `capsid cluster recover` wrote")]
     Recover {
-        #[arg(long)]
-        state_dir: StateRoot,
+        #[command(flatten)]
+        state: StateDirArgs,
 
-        #[arg(long)]
+        #[arg(long, help = "The file `capsid cluster recover` wrote")]
         certificate: PathBuf,
     },
 }
@@ -59,7 +58,7 @@ pub(crate) enum Command {
 pub(crate) async fn run(command: Command, role: Role, output: Output) -> Result<ExitCode> {
     let info = match command {
         Command::Join {
-            state_dir,
+            state,
             enrollment_file,
             peer_config,
         } => {
@@ -68,7 +67,7 @@ pub(crate) async fn run(command: Command, role: Role, output: Output) -> Result<
                 None => None,
             };
             capsid_membership::join(
-                &state_dir,
+                &state.state_dir,
                 private_read(&enrollment_file)?,
                 config.as_ref(),
                 role,
@@ -78,7 +77,7 @@ pub(crate) async fn run(command: Command, role: Role, output: Output) -> Result<
         Command::Probe(args) => capsid_membership::probe(&args.state_dir, role).await?,
         Command::Renew(args) => capsid_membership::renew(&args.state_dir, role).await?,
         Command::RecoveryRequest {
-            state_dir,
+            state,
             file: path,
             replace_pending,
         } => {
@@ -88,17 +87,14 @@ pub(crate) async fn run(command: Command, role: Role, output: Output) -> Result<
             } else {
                 PendingRequest::Resume
             };
-            let request = credential_recovery::recovery_request(&state_dir, pending, role)?;
+            let request = credential_recovery::recovery_request(&state.state_dir, pending, role)?;
             file.publish(&request)?;
             output.written("recovery request", &path)?;
             return Ok(ExitCode::SUCCESS);
         }
-        Command::Recover {
-            state_dir,
-            certificate,
-        } => {
+        Command::Recover { state, certificate } => {
             let certificate: RecoveryCertificate = private_read(&certificate)?;
-            credential_recovery::recover(&state_dir, certificate, role).await?
+            credential_recovery::recover(&state.state_dir, certificate, role).await?
         }
     };
     output.describe(&info)?;

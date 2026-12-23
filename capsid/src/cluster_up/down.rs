@@ -108,7 +108,7 @@ pub(crate) async fn down(args: DownArgs, output: Output) -> Result<ExitCode> {
         (None, true) => writeln!(out, "removed Capsid from every host"),
         (None, false) => writeln!(
             out,
-            "stopped the daemons; sandboxes keep running, and capsid cluster up starts the daemons again"
+            "stopped the daemons; sandboxes keep running, and `capsid cluster up` starts the daemons again"
         ),
     })?;
     Ok(ExitCode::SUCCESS)
@@ -163,7 +163,7 @@ async fn remove(hosts: &Hosts, name: &str, timeout: Duration, output: Output) ->
                 .and_then(|record| record.node)
                 .ok_or_else(|| {
                     Error::precondition_failed(format!(
-                        "{name} has no record of its node; run capsid cluster up first"
+                        "{name} has no record of its node; run `capsid cluster up` first"
                     ))
                 })?;
             let leader = controllers.leader().await?;
@@ -177,7 +177,7 @@ async fn remove(hosts: &Hosts, name: &str, timeout: Duration, output: Output) ->
             let status = controllers.status(name).await?;
             if status.voters == [status.member] {
                 return Err(Error::conflict(format!(
-                    "{name} is the cluster's only controller; capsid cluster down FILE --purge --yes removes the cluster"
+                    "{name} is the cluster's only controller; `capsid cluster down FILE --purge --yes` removes the cluster"
                 )));
             }
 
@@ -226,7 +226,7 @@ async fn drain(leader: &Client, node: NodeId, timeout: Duration) -> Result<()> {
         return Ok(());
     }
     Err(Error::precondition_failed(format!(
-        "work is still on the host; capsid cluster drain-status {node} says what, and capsid cluster resume {node} lets it take work again"
+        "work is still on the host; `capsid cluster drain-status {node}` says what, and `capsid cluster resume {node}` lets it take work again"
     )))
 }
 

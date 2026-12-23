@@ -49,7 +49,7 @@ const NAME_DIGITS: usize = 8;
 
 #[derive(Args)]
 pub(crate) struct RunArgs {
-    #[arg(long)]
+    #[arg(long, help = "A name to call the instance by")]
     pub(crate) name: Option<Name>,
 
     #[arg(
@@ -83,10 +83,14 @@ pub(crate) struct RunArgs {
 
     pub(crate) image: String,
 
-    #[arg(long = "pull", default_value = "missing")]
+    #[arg(
+        long = "pull",
+        default_value = "missing",
+        help = "Whether to pull an image that isn't here"
+    )]
     pull_policy: PullPolicy,
 
-    #[arg(long)]
+    #[arg(long, help = "Replace the image's entrypoint")]
     entrypoint: Option<String>,
 
     #[arg(
@@ -118,7 +122,10 @@ pub(crate) struct RunArgs {
     )]
     credentials: Vec<String>,
 
-    #[arg(long = "ledger")]
+    #[arg(
+        long = "ledger",
+        help = "A ledger the sandbox reads and writes, as NAME, or NAME:read to only read it"
+    )]
     ledgers: Vec<Binding>,
 
     #[arg(
@@ -139,22 +146,40 @@ pub(crate) struct RunArgs {
     )]
     ca: Vec<ca::Binding>,
 
-    #[arg(short = 'w', long = "workdir")]
+    #[arg(
+        short = 'w',
+        long = "workdir",
+        value_name = "PATH",
+        help = "The directory the command starts in"
+    )]
     working_directory: Option<String>,
 
-    #[arg(short = 'u', long)]
+    #[arg(short = 'u', long, help = "The user the command runs as")]
     user: Option<String>,
 
-    #[arg(long)]
+    #[arg(long, help = "The signal that stops the program, such as TERM or 15")]
     stop_signal: Option<Signal>,
 
-    #[arg(long, conflicts_with = "readiness_file")]
+    #[arg(
+        long,
+        conflicts_with = "readiness_file",
+        help = "Ready once this answers, as PORT:/path"
+    )]
     readiness_http: Option<String>,
 
-    #[arg(long, conflicts_with = "readiness_http")]
+    #[arg(
+        long,
+        conflicts_with = "readiness_http",
+        help = "Ready once this file exists"
+    )]
     readiness_file: Option<String>,
 
-    #[arg(short = 'p', long = "publish")]
+    #[arg(
+        short = 'p',
+        long = "publish",
+        value_name = "[IPv4:]HOST_PORT:GUEST_PORT",
+        help = "Publish a port of the instance; repeat for several"
+    )]
     published_ports: Vec<PublishedPort>,
 
     #[arg(
@@ -178,10 +203,18 @@ pub(crate) struct RunArgs {
     )]
     durables: Vec<Name>,
 
-    #[arg(long = "mount")]
+    #[arg(
+        long = "mount",
+        value_name = "volume=NAME,target=/PATH[,mode=ro]",
+        help = "Mount a volume; repeat for several"
+    )]
     mounts: Vec<VolumeMountRequest>,
 
-    #[arg(long = "bundle")]
+    #[arg(
+        long = "bundle",
+        value_name = "ID:/TARGET",
+        help = "Mount a bundle; repeat for several"
+    )]
     bundles: Vec<bundle::Mount>,
 
     #[arg(
@@ -191,16 +224,30 @@ pub(crate) struct RunArgs {
     )]
     datasets: Vec<dataset::Mount>,
 
-    #[arg(long = "workspace")]
+    #[arg(
+        long = "workspace",
+        value_name = "workspace=NAME,target=/PATH[,mode=rw]",
+        help = "Mount a shared workspace; repeat for several"
+    )]
     workspaces: Vec<WorkspaceMountRequest>,
 
-    #[arg(long)]
+    #[arg(long, help = "The private network to join")]
     network: Option<Selector>,
 
-    #[arg(long = "private-service", requires = "network")]
+    #[arg(
+        long = "private-service",
+        requires = "network",
+        value_name = "NAME:PORT",
+        help = "A service of the network that the instance provides; repeat for several"
+    )]
     private_services: Vec<ServicePort>,
 
-    #[arg(long = "allow-service", requires = "network")]
+    #[arg(
+        long = "allow-service",
+        requires = "network",
+        value_name = "NAME:PORT",
+        help = "A service of the network that the instance may call; repeat for several"
+    )]
     allowed_services: Vec<ServicePort>,
 
     #[arg(
@@ -225,7 +272,11 @@ pub(crate) struct RunArgs {
     )]
     pub(crate) egress: Option<EgressPolicy>,
 
-    #[arg(long, conflicts_with = "egress")]
+    #[arg(
+        long,
+        conflicts_with = "egress",
+        help = "The egress policy of the instance, by name or ID:REVISION"
+    )]
     egress_policy: Option<String>,
 
     #[arg(
@@ -235,10 +286,14 @@ pub(crate) struct RunArgs {
     )]
     detach: bool,
 
-    #[arg(long = "rm")]
+    #[arg(long = "rm", help = "Remove the instance when it ends")]
     pub(crate) auto_remove: bool,
 
-    #[arg(long, default_value = "never")]
+    #[arg(
+        long,
+        default_value = "never",
+        help = "When to start the instance again after it ends"
+    )]
     restart: Policy,
 
     #[arg(
@@ -318,13 +373,17 @@ pub(crate) struct RunArgs {
     #[command(flatten)]
     request: RequestArgs,
 
-    #[arg(long, default_value_t = 512)]
+    #[arg(long, default_value_t = 512, help = "The instance's memory")]
     memory_mib: u32,
 
-    #[arg(long, default_value_t = 2048)]
+    #[arg(
+        long,
+        default_value_t = 2048,
+        help = "The size of the disk that takes the instance's writes"
+    )]
     writable_mib: u32,
 
-    #[arg(long, default_value_t = 1)]
+    #[arg(long, default_value_t = 1, help = "The instance's virtual CPUs")]
     cpus: u8,
 
     #[arg(
@@ -362,7 +421,10 @@ pub(crate) struct RunArgs {
     )]
     priority: Priority,
 
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Let an instance with a higher priority stop this one to take its room"
+    )]
     preemptible: bool,
 
     #[arg(

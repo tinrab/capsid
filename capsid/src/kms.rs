@@ -93,7 +93,7 @@ pub(crate) enum Command {
         #[command(flatten)]
         data: DataArgs,
 
-        #[arg(long)]
+        #[arg(long, help = "The signature to check")]
         signature: String,
     },
 
@@ -105,7 +105,7 @@ pub(crate) enum Command {
 pub(crate) struct SetArgs {
     target: Selector,
 
-    #[arg(long, value_parser = parse::duration, conflicts_with = "manual_rotation")]
+    #[arg(long, value_parser = parse::duration, conflicts_with = "manual_rotation", help = "Rotate the key on this period, such as 90d")]
     rotate_every: Option<Duration>,
 
     #[arg(long, help = "Stop rotating on a period")]

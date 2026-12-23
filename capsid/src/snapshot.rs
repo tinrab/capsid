@@ -43,10 +43,10 @@ pub(crate) enum HostCommand {
     Restore {
         file: PathBuf,
 
-        #[arg(long)]
+        #[arg(long, help = "The new state directory")]
         state_dir: StateRoot,
 
-        #[arg(long)]
+        #[arg(long, help = "The seal file that opens the snapshot")]
         seal_file: Option<PathBuf>,
     },
 }
@@ -192,7 +192,7 @@ fn restore(
     output.line(
         &header,
         format_args!(
-            "restored entry {} into {}; start capsid daemon there, then join other controllers",
+            "restored entry {} into {}; start `capsid daemon` there, then join other controllers",
             header.index,
             state_dir.display()
         ),

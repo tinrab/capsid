@@ -78,7 +78,7 @@ enum Command {
         #[arg(long, help = "The issuer URL, exactly as the provider names itself")]
         issuer: String,
 
-        #[arg(long)]
+        #[arg(long, help = "The client's ID at the provider")]
         client_id: String,
 
         #[arg(
@@ -103,10 +103,10 @@ enum Command {
     Set {
         target: Selector,
 
-        #[arg(long)]
+        #[arg(long, help = "The client's ID at the provider")]
         client_id: Option<String>,
 
-        #[arg(long)]
+        #[arg(long, help = "A file with the client's secret")]
         client_secret_file: Option<PathBuf>,
 
         #[arg(

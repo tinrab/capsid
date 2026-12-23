@@ -28,7 +28,11 @@ pub(crate) enum Command {
     Grant {
         role: Name,
 
-        #[arg(long, default_value = "project")]
+        #[arg(
+            long,
+            default_value = "project",
+            help = "What the role is on: `cluster`, `project`, `project/NAME`, or `KIND/NAME`"
+        )]
         on: ObjectTarget,
 
         #[arg(long, help = "The subject, such as `token/ci` or `ssh/ops/alice`")]
@@ -49,10 +53,14 @@ pub(crate) enum Command {
     Revoke {
         role: Name,
 
-        #[arg(long, default_value = "project")]
+        #[arg(
+            long,
+            default_value = "project",
+            help = "What the role is on: `cluster`, `project`, `project/NAME`, or `KIND/NAME`"
+        )]
         on: ObjectTarget,
 
-        #[arg(long)]
+        #[arg(long, help = "Who loses the role")]
         from: SubjectTarget,
     },
 
@@ -60,10 +68,14 @@ pub(crate) enum Command {
         about = "List the relationships on one object, held by one subject, or else in the selected project"
     )]
     Ls {
-        #[arg(long, conflicts_with = "subject")]
+        #[arg(
+            long,
+            conflicts_with = "subject",
+            help = "What the role is on: `cluster`, `project`, `project/NAME`, or `KIND/NAME`"
+        )]
         on: Option<ObjectTarget>,
 
-        #[arg(long)]
+        #[arg(long, help = "Only the relationships this subject holds")]
         subject: Option<SubjectTarget>,
     },
 }
@@ -89,7 +101,12 @@ enum RoleCommand {
     Put {
         name: Name,
 
-        #[arg(long = "action", required = true)]
+        #[arg(
+            long = "action",
+            required = true,
+            value_name = "PATTERN",
+            help = "An action the role allows, such as `instance.read`; repeat for several"
+        )]
         actions: Vec<ActionPattern>,
     },
 

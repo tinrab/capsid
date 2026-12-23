@@ -51,10 +51,10 @@ pub(crate) enum Command {
     Inspect {
         target: Selector,
 
-        #[arg(long, conflicts_with = "request")]
+        #[arg(long, conflicts_with = "request", help = "Show this attempt")]
         attempt: Option<AttemptId>,
 
-        #[arg(long)]
+        #[arg(long, help = "Show the run request that TARGET names by its ID")]
         request: bool,
 
         #[arg(
@@ -75,7 +75,10 @@ pub(crate) enum Command {
     Result {
         target: Selector,
 
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "The attempt whose result to print; the last one by default"
+        )]
         attempt: Option<AttemptId>,
     },
 
@@ -97,7 +100,7 @@ pub(crate) enum Command {
 
     #[command(about = "Start a stopped instance, or wake a sleeping one")]
     Start {
-        #[arg(short = 'a', long)]
+        #[arg(short = 'a', long, help = "Follow the output until the attempt ends")]
         attach: bool,
 
         #[command(flatten)]

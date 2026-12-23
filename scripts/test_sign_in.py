@@ -276,7 +276,7 @@ def main():
 
         session.command(*shop, "session", "revoke", opened["id"])
         stopped = alice.execute("ps", expected=EXIT_CODES["unauthenticated"])
-        assert "; run capsid login" in stopped.stderr, stopped.stderr
+        assert "; run `capsid login`" in stopped.stderr, stopped.stderr
         after = ssh(alice, "127.0.0.1", "box", "true", config)
         assert after.returncode != 0, after
         report.check("a revoked session stops requests and SSH with a hint to sign in")
@@ -297,7 +297,7 @@ def main():
         left = (bob_session["expires_at"] - time.time() * 1000) / 1000
         time.sleep(max(left, 0) + 2)
         expired = bob.execute("ps", expected=EXIT_CODES["unauthenticated"])
-        assert "; run capsid login" in expired.stderr, expired.stderr
+        assert "; run `capsid login`" in expired.stderr, expired.stderr
         report.check("an expired session fails with a hint to sign in")
 
         session.command(*shop, "oidc", "rm", "corp")

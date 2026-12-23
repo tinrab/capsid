@@ -43,7 +43,12 @@ pub(crate) enum Command {
         about = "List the prices that apply to a project: its own first, then those above it, then the cluster's"
     )]
     Ls {
-        #[arg(id = "for", long = "for", value_name = "PROJECT")]
+        #[arg(
+            id = "for",
+            long = "for",
+            value_name = "PROJECT",
+            help = "The project whose prices to list"
+        )]
         project: Option<ProjectTarget>,
     },
 }

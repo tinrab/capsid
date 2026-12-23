@@ -17,10 +17,13 @@ pub(crate) enum Command {
     Login {
         registry: String,
 
-        #[arg(long)]
+        #[arg(long, help = "The username at the registry")]
         username: String,
 
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "The secret of the project that holds the password or token"
+        )]
         secret: SecretName,
     },
 

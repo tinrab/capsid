@@ -32,7 +32,7 @@ pub(crate) enum Command {
         about = "Publish a new key of each kind, which signs once verifiers have had the publish delay to fetch it"
     )]
     Rotate {
-        #[arg(long)]
+        #[arg(long, help = "Only this kind of key; both by default")]
         kind: Option<KeyKind>,
 
         #[arg(long, help = "Sign with the new key at once, for a key that leaked")]
@@ -49,7 +49,7 @@ pub(crate) enum Command {
         about = "Check a token, given or read from stdin, against the published keys, and print its claims"
     )]
     Verify {
-        #[arg(long)]
+        #[arg(long, help = "The audience the token has to name")]
         audience: Option<String>,
 
         token: Option<String>,
@@ -64,7 +64,7 @@ pub(crate) struct Set {
     )]
     issuer: Option<String>,
 
-    #[arg(long)]
+    #[arg(long, help = "The trust domain of SPIFFE IDs")]
     trust_domain: Option<String>,
 
     #[arg(

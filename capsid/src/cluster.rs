@@ -101,10 +101,10 @@ pub(crate) enum DaemonCommand {
         about = "Bind a member to a new peer identity, from the proof `capsid node peer-proof` prints"
     )]
     ReplacePeer {
-        #[arg(long)]
+        #[arg(long, help = "The peer identity the member has now")]
         expected: PeerId,
 
-        #[arg(long)]
+        #[arg(long, help = "The file with the new identity's proof")]
         proof: PathBuf,
     },
 
@@ -171,13 +171,19 @@ pub(crate) struct SshHostKeyArgs {
 
 #[derive(Args)]
 pub(crate) struct InitArgs {
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "The private address and port where other hosts reach this controller"
+    )]
     endpoint: Endpoint,
 
-    #[arg(long)]
+    #[arg(long, help = "The file that sets the controller's peer networking")]
     peer_config: Option<PathBuf>,
 
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "How members reach the controllers; libp2p with --peer-config, and else TCP"
+    )]
     control_transport: Option<ControlTransport>,
 
     #[arg(
@@ -189,10 +195,10 @@ pub(crate) struct InitArgs {
 
 #[derive(Args)]
 pub(crate) struct TokenArgs {
-    #[arg(long = "output")]
+    #[arg(long = "output", help = "The file to write")]
     file: PathBuf,
 
-    #[arg(long, default_value = "worker")]
+    #[arg(long, default_value = "worker", help = "What the host joins as")]
     role: Role,
 
     #[arg(
@@ -208,10 +214,13 @@ pub(crate) struct TokenArgs {
 pub(crate) struct FenceArgs {
     node: NodeId,
 
-    #[arg(long)]
+    #[arg(long, help = "The digest `capsid cluster proxy-ownership` shows")]
     expected_sha256: ContentDigest,
 
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "How you know that the proxy's host stopped, for the record"
+    )]
     evidence: String,
 }
 
@@ -238,10 +247,10 @@ pub(crate) struct DrainArgs {
 pub(crate) struct RecoverArgs {
     node: NodeId,
 
-    #[arg(long)]
+    #[arg(long, help = "The file `capsid node recovery-request` wrote")]
     request: PathBuf,
 
-    #[arg(long = "output")]
+    #[arg(long = "output", help = "The file to write")]
     file: PathBuf,
 }
 

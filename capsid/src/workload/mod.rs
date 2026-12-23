@@ -45,7 +45,10 @@ pub(crate) enum Command {
 pub(crate) struct DeployArgs {
     file: PathBuf,
 
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "The egress policy to use instead of the manifest's, by name or ID:REVISION"
+    )]
     egress_policy: Option<String>,
 
     #[command(flatten)]
@@ -95,7 +98,7 @@ pub(crate) enum WorkloadCommand {
     Wait {
         target: Selector,
 
-        #[arg(long)]
+        #[arg(long, help = "The run to wait for; the last one by default")]
         run: Option<JobRunId>,
 
         #[command(flatten)]
@@ -106,7 +109,10 @@ pub(crate) enum WorkloadCommand {
     Retry {
         target: Selector,
 
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Run the job again even if the lost worker may still be running it"
+        )]
         allow_unknown: bool,
 
         #[command(flatten)]

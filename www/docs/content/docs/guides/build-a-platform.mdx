@@ -22,10 +22,11 @@ That needs `--api-listen` on the daemon, and a cluster, even if it's just one ho
 
 ```sh
 capsid install --api-listen 203.0.113.10:7443
-capsid cluster init --endpoint 203.0.113.10:7000
+capsid cluster init --endpoint 127.0.0.1:7000
 ```
 
-Use the host's IP address here, not a name.
+Use the host's IP address in `--api-listen`, not a name.
+`--endpoint` is where other hosts reach this one, and takes a private or loopback address; if you plan to [add workers](/docs/guides/add-workers), give it the host's private address.
 
 ## Create a token for your backend
 

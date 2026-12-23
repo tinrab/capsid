@@ -50,7 +50,7 @@ enum FsCommand {
 
         path: String,
 
-        #[arg(long, default_value_t = 0)]
+        #[arg(long, default_value_t = 0, help = "Start at this byte")]
         offset: u64,
 
         #[arg(
@@ -66,7 +66,7 @@ enum FsCommand {
 
         path: String,
 
-        #[arg(long)]
+        #[arg(long, help = "Add to the end of the file")]
         append: bool,
     },
 

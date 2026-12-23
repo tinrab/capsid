@@ -8,10 +8,14 @@ use crate::output::Output;
 
 #[derive(Args)]
 pub(crate) struct DoctorArgs {
-    #[arg(long, default_value = ".")]
+    #[arg(
+        long,
+        default_value = ".",
+        help = "The directory a daemon would keep its state in"
+    )]
     storage_path: PathBuf,
 
-    #[arg(long)]
+    #[arg(long, help = "The Docker socket to check")]
     docker_socket: Option<PathBuf>,
 
     #[arg(

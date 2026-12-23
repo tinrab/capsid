@@ -51,7 +51,11 @@ pub(crate) struct BuildStepsArgs {
     )]
     steps: PathBuf,
 
-    #[arg(long, default_value = "firecracker")]
+    #[arg(
+        long,
+        default_value = "firecracker",
+        help = "The runtime to prepare the images for"
+    )]
     runtime: Runtime,
 }
 

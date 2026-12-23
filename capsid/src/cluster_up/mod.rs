@@ -222,7 +222,7 @@ fn report(report: Report<'_>, output: Output) -> Result<ExitCode> {
         for node in &report.unlisted {
             writeln!(
                 out,
-                "node {node} is in the cluster and not in the file; capsid cluster drain and capsid cluster forget remove it"
+                "node {node} is in the cluster and not in the file; `capsid cluster drain` and `capsid cluster forget` remove it"
             )?;
         }
 
@@ -563,7 +563,7 @@ async fn install(remote: &Remote, request: &Request) -> Result<Installed> {
         .await?;
     serde_json::from_slice(&answer).map_err(|error| {
         Error::invalid(format!(
-            "{}: can't read the answer of capsid install",
+            "{}: can't read the answer of `capsid install`",
             remote.name
         ))
         .with_source(error)

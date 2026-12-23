@@ -50,14 +50,13 @@ pub(crate) struct PutArgs {
         long,
         requires = "port",
         conflicts_with_all = ["function", "script", "durable", "api"],
-        required_unless_present_any = ["function", "script", "durable", "api"]
-    )]
+        required_unless_present_any = ["function", "script", "durable", "api"], help = "The service the route leads to")]
     service: Option<Name>,
 
     #[arg(long, help = "One of the service's `exposed_ports`")]
     port: Option<NonZeroU16>,
 
-    #[arg(long, conflicts_with_all = ["port", "script", "durable", "api"])]
+    #[arg(long, conflicts_with_all = ["port", "script", "durable", "api"], help = "The function the route calls")]
     function: Option<Name>,
 
     #[arg(
