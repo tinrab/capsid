@@ -1,88 +1,113 @@
 ---
 title: Access
-description: People who sign in, API tokens, roles, and hooks that can check or change every deploy.
+description: How people and programs prove who they are, what roles let them do, and how a hook checks every deploy.
 ---
 
-On the daemon's host, root can do everything.
-Everyone else signs in through an identity provider, or uses a **token**.
+Everyone who uses Capsid holds roles, which say what they may do and where.
+The exception is root on the daemon's host, which needs no role and can do everything.
 
-## People
+```sh
+capsid --project shop token create ci --credentials ci.json
+capsid access grant viewer --on project/shop --to token/support
+```
+
+The first command makes a token that can work in the project `shop`.
+The second gives another token a role there.
+
+## Who can hold a role
+
+| Who                                                         | Named in a grant                 | How they prove it                                             |
+| ----------------------------------------------------------- | -------------------------------- | ------------------------------------------------------------- |
+| A person                                                    | `person/corp/alice@acme.example` | A sign-in through your identity provider                      |
+| A group of people                                           | `group/corp/devs`                | The same                                                      |
+| A program outside Capsid                                    | `token/ci`                       | A token                                                       |
+| A service or a job                                          | `workload/deployer`              | Nothing: its sandboxes act as the workload                    |
+| A [script](/docs/reference/script-bindings#the-project-api) | `script/backend`                 | Nothing: its code acts as the script                          |
+| Someone with a certificate from a project's SSH authority   | `ssh/ops/alice`                  | [The certificate](/docs/guides/connect-to-a-sandbox-over-ssh) |
+
+### People
+
+A project or the cluster can trust an OpenID Connect provider, such as Okta or Keycloak.
+People sign in with the accounts they have there:
 
 ```sh
 capsid login corp.json
 ```
 
-A project or the cluster can trust an OpenID Connect provider, such as Okta or Keycloak.
-People sign in with the accounts they have there, and act as themselves until their session ends, 12 hours later by default.
-With a route to the API, they can sign in in a browser too, and let an app act for them with their roles.
-Roles go to a person, `person/corp/alice@acme.example`, or to a group the provider puts them in, `group/corp/devs`.
+You make `corp.json` with `capsid oidc sign-in-file corp`.
+It says where the cluster and the provider are, and holds no secret, so you can put it on a wiki page.
 
-[Sign in with your identity provider](/docs/guides/sign-in-with-your-identity-provider) sets one up.
+A session lasts 12 hours, unless the provider's `--session-ttl` says otherwise.
+With a [route to the API](/docs/reference/route#the-api), people can also use a browser to sign in, and let an app act for them with their roles.
 
-## Tokens
+### Tokens
 
-```sh
-capsid --project shop token create ci
-```
+A token belongs to a project, and has the role `member` there unless you say otherwise with `--role` and `--on`.
+It lasts 90 days, or what `--ttl` says, up to a year.
+Capsid shows it once, and whoever has it can use it, so treat its file like a password.
 
-A token belongs to a project.
-It lasts 90 days unless you say otherwise.
+### Workloads
 
-See [Use Capsid from another machine](/docs/installation#use-capsid-from-another-machine) for the setup.
-
-## Workloads
-
-A service or a job can hold roles too, so that its sandboxes use Capsid without a token:
+The sandboxes of a service or a job can use Capsid without a token:
 
 ```sh
 capsid access grant developer --to workload/deployer
 ```
 
-Inside those sandboxes, `capsid` and the Python SDK act as the workload through the [guest API](/docs/reference/guest-api#the-project-api).
+Inside them, `capsid` and the SDKs act as the workload through the [guest API](/docs/reference/guest-api#the-project-api).
+Every process in the sandbox can do that, so don't run code there that you don't trust.
 
 ## Roles
 
-What a person or a token can do depends on its **role**:
+| Role            | In short                                                                    |
+| --------------- | --------------------------------------------------------------------------- |
+| `caller`        | Calls functions and durables, and reads or cancels its own calls            |
+| `viewer`        | Sees everything in a project but logs and other output                      |
+| `developer`     | What `viewer` can do, and creates projects below, which it then administers |
+| `member`        | Runs and changes everything in a project                                    |
+| `admin`         | Also manages tokens, access, and the projects below                         |
+| `operator`      | Manages projects, profiles, and access, without seeing what's in them       |
+| `cluster-admin` | Everything                                                                  |
 
-| Role            | In short                                               |
-| --------------- | ------------------------------------------------------ |
-| `caller`        | Can call functions, and nothing else                   |
-| `viewer`        | Can look, but not at logs                              |
-| `developer`     | Can look, and create projects below that it then runs  |
-| `member`        | Can run and change things. The default for a new token |
-| `admin`         | Can also manage tokens and the projects below          |
-| `operator`      | Manages projects without seeing what's in them         |
-| `cluster-admin` | Can do everything                                      |
-
-You can give a role for the whole cluster, for a project, or for a single thing:
+A role applies to the object you grant it on, and to what's below it: the whole cluster, a project with its projects below, or a single thing.
 
 ```sh
-capsid access grant viewer --on project/shop --to token/support
 capsid access grant member --on instance/web --to token/ci --ttl 7d
+capsid access revoke member --on instance/web --from token/ci
 ```
 
-To take it back: `capsid access revoke viewer --on project/shop --from token/support`.
+If none of these fit, make [your own role](/docs/reference/roles#your-own-roles) from single actions.
 
-If none of these fit, make your own role from single permissions.
-The [role reference](/docs/reference/roles) lists them.
-
-Nobody can give away more than they have.
+You can't give away more than you have.
+The exception is whoever manages access for the whole cluster, such as an `operator`, who can grant any role on a project.
+On the cluster itself, they can grant only what they hold.
 
 ## Hooks
 
 Sometimes you need a rule that roles and profiles can't express, such as "only images from our registry".
-An **admission hook** is a script, or a web server of yours, that Capsid asks before each deploy or run.
-It can say no, or change the request.
+An **admission hook** is a script, or a web server of yours, that Capsid asks before it accepts a request:
 
 ```sh
-capsid hook put policy --script policy --on deploy,run
+capsid hook put policy --script policy --on deploy,create,run
 ```
 
-A hook applies to its project and all projects below it.
-Those projects can't see it, change it, or get around it.
+It can refuse the request, or change it with `--mode mutate`.
+Without `--on`, a hook sees every deploy, create, and run, every function and pool that someone deploys, and every [object](/docs/concepts/kinds) that someone applies.
 
-[Check every deploy with an admission hook](/docs/guides/check-deploys-with-a-hook) builds one.
+A hook has 2 seconds to answer, and no answer means no.
+`--timeout` and `--failure allow` change that.
+
+It applies to its project and all projects below, which can't see it, change it, or get around it.
 
 ## Who did what
 
-`capsid activity` lists the requests that changed something, and who sent them.
+`capsid activity` lists the requests that changed something, with who sent them and whether they succeeded.
+Capsid keeps them for 30 days, and at most the last 100,000.
+
+## Next
+
+- [Sign in with your identity provider](/docs/guides/sign-in-with-your-identity-provider) sets up a provider and groups.
+- [Use Capsid from another machine](/docs/guides/use-capsid-from-another-machine) uses SSH or a token.
+- [Check every deploy with an admission hook](/docs/guides/check-deploys-with-a-hook) builds a hook.
+- The [role reference](/docs/reference/roles) lists every action, and where a grant applies.
+- [Security](/docs/architecture/security) explains what protects the API and the hosts.

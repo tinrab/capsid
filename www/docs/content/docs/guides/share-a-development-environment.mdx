@@ -1,0 +1,217 @@
+---
+title: Share a development environment with a team
+description: Run a service once for the whole team, start boxes with the build done, open a box in a browser, and copy an instance, with capsid dev.
+---
+
+In this guide, a team's project gets a service, a secret, and a prebuilt box that the instances of its members use.
+Then you open a server in your box in a browser, and copy your instance to try two ideas at once.
+
+## Before you start
+
+- The `bookshop` repository from [Set up a development environment](/docs/guides/set-up-a-development-environment), with its database.
+  That guide's clean-up removed the instance, which this one needs: an instance that exists can't get new shared services.
+- A role that can write in the team's project.
+  In these commands, the team's project is the current one, such as `default` in a root shell on the host.
+  For another one, add `--project TEAM` to each command.
+- 9 vCPUs, 9 GiB of memory, and 40 GiB of disk free, for an instance and two copies of it.
+- For [Open a server in a browser](#open-it-in-a-browser), an edge.
+  On one host, [add the flag](/docs/guides/change-the-daemons-flags) `--edge 127.0.0.1:8000`.
+
+## Share a service and a secret
+
+A service that everybody only reads can run once, in the team's project.
+Here, nginx stands in for a server of product pictures:
+
+```toml title="pictures.toml"
+name = "pictures"
+kind = "service"
+image = "docker.io/library/nginx:1.29-alpine"
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 256
+
+[private_network]
+network = "shared"
+provide = ["pictures:80"]
+
+[readiness]
+kind = "http"
+port = 80
+path = "/"
+```
+
+```sh
+capsid network create shared --service pictures:80
+capsid deploy pictures.toml
+capsid network share shared --service pictures --with subtree
+```
+
+`--with subtree` lets every project below the team's import the service.
+
+Share a secret the same way, such as a key for a test account:
+
+```sh
+printf 'test-key-123' | capsid secret put shipping-key
+capsid secret share shipping-key --with subtree
+```
+
+Whoever can run code in a project below can read it.
+
+## Use them in the environment
+
+Add the secret to `[environment]` in `capsid.toml`, as the value of a variable:
+
+```toml
+secrets = { SHIPPING_KEY = "shipping-key" }
+```
+
+Add a `[dev]` table with the service, as `NETWORK/SERVICE`:
+
+```toml
+[dev]
+import = ["shared/pictures"]
+prebuild = ["npm run build"]
+forward = [3000]
+```
+
+The next two sections use `prebuild` and `forward`.
+
+An instance takes a secret of that name from its own project if it has one, and otherwise from the nearest project above that shares one.
+It imports the service from the nearest network above that is called `shared` and shares it.
+A build step doesn't get these variables.
+It can have `secrets` of its own, but what it writes to disk is in the image that everyone shares.
+
+## Prepare boxes ahead of time
+
+`capsid dev prebuild` starts a box in the team's project, runs the commands in `prebuild`, saves the box with its memory, and removes it:
+
+```sh
+capsid dev prebuild
+```
+
+It prints the name of what it saved, `prebuild-KEY-SNAPSHOT`.
+
+Every new box below the team's project then starts from the saved one, with the build done, and gets the files that differ in your tree.
+Start your instance:
+
+```sh
+capsid dev up
+capsid dev exec -- ls dist
+```
+
+```txt
+price.js
+```
+
+You never built in this box; `dist/` came with it.
+
+Check the shared service and the secret too:
+
+```sh
+capsid dev exec -- sh -c 'curl -sI http://pictures/ | head -1; echo $SHIPPING_KEY'
+```
+
+```txt
+HTTP/1.1 200 OK
+test-key-123
+```
+
+A prebuild fits only the image, settings, and commands that it was made with.
+After you change one of them, run `capsid dev prebuild` again, such as from CI on the main branch.
+
+It replaces the older one only if none of them changed.
+Otherwise the old one stays until you remove it, so run `capsid dev prebuild --rm` before you edit the file, or find it later with `capsid checkpoint ls`.
+
+## Open it in a browser
+
+Add a server to the repository:
+
+```js title="server.js"
+import http from 'node:http';
+import { price } from './price.js';
+
+http.createServer((request, response) => response.end(price(1999))).listen(3000);
+```
+
+Start it in the box, and leave it running:
+
+```sh
+capsid dev exec -- node server.js
+```
+
+In a second terminal in the same directory, open it:
+
+```sh
+capsid dev open
+```
+
+`capsid dev up` made a URL for each port in `forward`, and printed them below the instance's path:
+
+```txt
+default/dev-ana
+http://box-3000.dev-ana.localhost:8000
+```
+
+`capsid dev open` opens the first one in your browser.
+On a host without a browser, `capsid dev open --print` prints the link.
+
+The link works once, within a minute, and lets your browser in for 12 hours.
+A teammate who opens the plain URL is told to run `capsid open` with it, which needs the role `developer` on the team's project.
+A request wakes a box that sleeps.
+
+### If there's no URL
+
+- `capsid dev up` prints none if no edge runs.
+- It says `up: the box has no URLs` if the project may not have routes, as in a project that you created, until it has [a domain or a profile with hosts](/docs/concepts/routes#names).
+- Without an edge, `capsid dev forward` connects the ports in `forward` to the same ports on your machine until you stop it.
+
+### Use a domain
+
+- The project's domain replaces `localhost`: `https://box-3000.dev-ana.acme.example`.
+- Dev servers often refuse host names that they don't know.
+  In Vite, add `server: { allowedHosts: ['.acme.example'] }` to the configuration.
+- A wildcard certificate covers one level: `*.acme.example` fits `chat.acme.example`, and not this URL.
+- With [`--edge-acme`](/docs/reference/edge#certificates), each port of each instance gets a certificate, and Let's Encrypt issues 50 a week for a domain.
+  A larger team can put a wildcard for each instance in `--edge-certificates`.
+
+## Copy an instance
+
+`capsid dev fork` copies a running instance, with its box, its services, and their data:
+
+```sh
+capsid dev fork --count 2
+capsid dev exec --instance dev-ana/fork-2 -- npm test
+```
+
+It prints the path of each copy, such as `default/dev-ana/fork-1`.
+The copies are projects below your instance; replace `dev-ana` with the name of yours, which `capsid dev ls` shows.
+
+Each copy starts with your `/work` as it was, uncommitted changes included, and `capsid dev diff --instance dev-ana/fork-2` shows what's different there.
+Your instance keeps running, but Capsid pauses the box and each service while it saves them, one after another.
+What the database holds in a copy can therefore be a little older than the files in its box.
+
+`capsid dev fork idea-a idea-b` gives the copies names, and `--from NAME` copies another instance.
+
+## Clean up
+
+Stop the server with Ctrl+C.
+Removing your instance removes its copies too, and has to come before the shared network:
+
+```sh
+capsid dev down --purge --yes
+capsid dev prebuild --rm
+capsid workload rm pictures
+capsid network rm shared
+capsid secret rm shipping-key
+```
+
+Boxes that started from a prebuild keep running without it.
+
+## Next
+
+- [`capsid.toml`](/docs/reference/dev-file): every field, with the limits of `import`, `prebuild`, and `forward`
+- [`capsid dev`](/docs/reference/dev-commands): what each command does
+- [Share with projects below](/docs/reference/private-network#share-with-projects-below): the rules for shared services
+- [Projects](/docs/concepts/projects): quotas for a team and its instances

@@ -1,0 +1,99 @@
+---
+title: Profiles
+description: What a profile lets a project use and do, and what the profiles default and unrestricted allow.
+---
+
+A **profile** is a set of limits with a name, which says how much a project may use and what its sandboxes may do.
+Think of it as a plan that you give to a team or a customer.
+
+```sh
+capsid profile put small --vcpus 4 --memory 8GiB --instances 10
+capsid project create acme --profile small
+```
+
+Every project at the top of the [tree](/docs/concepts/projects#a-tree-of-projects) has a profile.
+A project that you create there without `--profile` gets the one named `default`.
+
+## What a profile sets
+
+- Quotas: how much the project has at one time, such as vCPUs, memory, disk, and instances.
+- Ceilings: the largest single thing, such as the vCPUs of one instance.
+- Defaults: values for what a job, a script, a durable class, or a ledger leaves out.
+- Policy: the runtimes, GPUs, published ports, network access, and route hosts that are allowed.
+- Budgets: the most the project uses in a [day or a month](/docs/concepts/usage-and-budgets#budgets).
+
+A quota or a budget counts the project and everything below it together.
+
+## The profiles that come with Capsid
+
+The `default` profile is safe for people you don't know well.
+The `unrestricted` profile is for the people who run the hosts, and the project `default` always has it.
+Since you're in the project `default` until you name another, a command that works there can be refused in the first project you create.
+
+| What a project may do                                                                        | `default`               | `unrestricted`                     |
+| -------------------------------------------------------------------------------------------- | ----------------------- | ---------------------------------- |
+| Runtimes                                                                                     | `firecracker`, `gvisor` | `firecracker`, `gvisor`, `docker`  |
+| GPUs                                                                                         | None                    | All kinds, in `gvisor` or `docker` |
+| [Published ports](/docs/concepts/networking#in)                                              | None                    | All, on any address                |
+| [Route hosts](/docs/concepts/routes#names)                                                   | None                    | Any                                |
+| Routes without a key                                                                         | Yes                     | Yes                                |
+| [Outbound access](/docs/concepts/networking#out)                                             | Up to `--egress public` | Up to `--egress public`            |
+| Network speed of an instance                                                                 | 8 MiB/s each way        | 1 GiB/s each way                   |
+| Where Capsid connects for [database users](/docs/guides/connect-to-a-database) and log sinks | Nowhere                 | Any address                        |
+| Taints its instances tolerate                                                                | None                    | Any                                |
+| [Priority](/docs/concepts/clusters#when-its-full) of an instance                             | Up to 50                | Up to 100                          |
+
+Neither has a budget, or a quota on vCPUs, memory, or disk.
+Neither allows the `host` runtime, which runs a program without isolation; you allow that with `--runtimes` in a profile of your own.
+The numbers of some records, such as sessions and ledgers, are limited in every project but `default`.
+
+## When something isn't allowed
+
+A refusal names the profile and the command that would change it:
+
+```sh
+capsid project create shop
+capsid --project shop run -d --name web -p 8080:80 docker.io/library/nginx:1.29
+```
+
+```txt
+capsid: project shop's profile default does not allow published host ports; the provider can change this with `capsid profile put default --host-ports 20000-20999` or give the project another profile
+```
+
+You can do either:
+
+```sh
+capsid profile put web-team --host-ports 20000-20999 --hosts apps.example
+capsid project set shop --profile web-team
+```
+
+A profile that you create starts from what `default` allows as Capsid ships it, and you name what differs.
+A change to a profile applies at once to every project that has it.
+
+You can change `default`, but not remove it.
+You can't change or remove `unrestricted`, but you can give it to a project that you trust as much as yourself.
+A profile that a project still has can't be removed.
+
+## In a tree
+
+Every level on the way to a project counts.
+The lowest limit applies, and something is allowed only if all levels allow it.
+
+A project below another needs no profile, and is then limited only by what's above it.
+So a project below the project `default` isn't restricted, while one at the top is.
+A profile for a project below belongs to the project above, and can't give more than that project has:
+
+```sh
+capsid profile put trial --owner acme --vcpus 1
+capsid project create acme/shop --profile trial
+```
+
+A project's own admins can lower its limits with `capsid project restrict`.
+They can't raise them.
+
+## Next
+
+- [Build a platform](/docs/guides/build-a-platform) gives each customer a project with a profile.
+- The [profile reference](/docs/reference/profiles) lists every setting with its range.
+- [Projects and access commands](/docs/reference/cli/projects-and-access#capsid-profile-put) has the options of `capsid profile put`.
+- [Security](/docs/architecture/security) explains what each runtime protects the host from.

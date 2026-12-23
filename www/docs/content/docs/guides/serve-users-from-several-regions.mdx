@@ -1,51 +1,68 @@
 ---
 title: Serve users from several regions
-description: Run Capsid edges and replicas in several regions behind one address, so each user reaches the closest, and another region takes over when one fails.
+description: Run Capsid edges and replicas in two regions behind one address, so that users reach a close one, and the other when it fails.
 ---
 
-With edges in two regions and one address announced from both, the internet brings each client to the region that's closest for it.
-The edge there uses replicas in its own region, and goes to the other region only when its own has no room.
+In this guide, edges in Europe and in the US announce the same address, and the networks in between bring each client to one of them, usually the closer one.
+The edge uses replicas in its own region, and those in the other region when its own have no room.
+
+## Before you start
 
 You need:
 
-- workers with edges in both regions, set up as in [Share an address between edges](/docs/guides/share-an-address-between-edges);
+- one cluster with a worker in each region, set up with an edge that takes shared addresses, as in [Share an address between edges](/docs/guides/share-an-address-between-edges);
+- a VPN such as WireGuard between all hosts.
+  Workers and controllers reach each other only at [private addresses](/docs/guides/add-workers);
 - a prefix of your own, at least an IPv4 `/24` or an IPv6 `/48`, and a provider in each region that takes it by BGP;
-- a way for workers to reach each other: a VPN such as WireGuard, or [ingress over libp2p](/docs/architecture/cluster-network).
+- the role [`cluster-admin`](/docs/reference/roles#built-in-roles), which root on a controller always has.
+
+Put all controllers in one region.
+They agree on every write, and expect answers from each other within a fraction of a second.
+If the connection between the regions breaks, the other region keeps serving, and only changes wait, such as new replicas.
 
 ## Say where each worker is
 
-The label `region` does it.
-No other label or setting counts:
+Capsid reads a worker's region from its `region` label.
+[Change the daemon's flags](/docs/guides/change-the-daemons-flags) on the worker in Europe, with the other flags that it has:
 
 ```sh
-sudo capsid worker --label region=eu --edge [::]:443 --edge-acme --edge-shared …
-sudo capsid worker --label region=us --edge [::]:443 --edge-acme --edge-shared …
+sudo capsid install --ingress-endpoint 10.0.0.21:7001 \
+  --edge '[::]:443' --edge-acme --label region=eu -- --edge-shared
 ```
 
-An edge tries replicas in this order:
+And on the one in the US:
 
-1. When a [canary update](/docs/reference/manifest) runs, the new or the old ones, by its share of requests.
-2. Those in its own region.
-3. The one that a conversation belongs to, if the route has a `--sticky-header`.
-4. Those with the fewest of its requests.
+```sh
+sudo capsid install --ingress-endpoint 10.0.1.21:7001 \
+  --edge '[::]:443' --edge-acme --label region=us -- --edge-shared
+```
 
 A worker without the label counts as near for every edge.
-An edge gives a worker in another region 3 seconds to connect, and one in its own region 750 milliseconds.
 
 ## Put a replica in each region
 
-```toml title="web.toml"
-name = "web"
+```toml title="news.toml"
+name = "news"
 kind = "service"
-image = "web"
+image = "docker.io/library/nginx:1.29-alpine"
 replicas = 2
+exposed_ports = [80]
+
+[readiness]
+kind = "http"
+port = 80
+path = "/"
 
 [placement]
 spread = "region"
 ```
 
-`spread` puts each new replica in the region that has the fewest, so with as many replicas as regions, each gets one.
-With four replicas, each of two regions gets two.
+`spread` puts each new replica in the region that has the fewest, so with two replicas and two regions, each region gets one.
+
+```sh
+capsid deploy news.toml
+capsid route put news --service news --port 80 --host news.example.com
+```
 
 To keep a service in one region, for example beside its database, select the region instead:
 
@@ -54,13 +71,13 @@ To keep a service in one region, for example beside its database, select the reg
 labels = { region = "eu" }
 ```
 
-Edges elsewhere then pass its requests to that region.
+Edges in the other region then pass its requests there.
 
 ## Announce the address from both
 
-Each region has its own router, so each gets a record of its own, with the same address and the same prefix:
+Each region has its own router, so each gets a record of its own, with the same address and prefix:
 
-```toml title="eu.toml"
+```toml title="news-eu.toml"
 address = "203.0.113.10"
 edges = { region = "eu" }
 
@@ -70,7 +87,7 @@ announce = "203.0.113.0/24"
 peers = [{ address = "198.51.100.1", asn = 64510 }]
 ```
 
-```toml title="us.toml"
+```toml title="news-us.toml"
 address = "203.0.113.10"
 edges = { region = "us" }
 
@@ -81,26 +98,51 @@ peers = [{ address = "198.51.100.129", asn = 64511 }]
 ```
 
 ```sh
-capsid cluster address put web-eu eu.toml
-capsid cluster address put web-us us.toml
+capsid cluster address put news-eu news-eu.toml
+capsid cluster address put news-us news-us.toml
+capsid cluster address inspect news-eu
 ```
 
-When the last edge of a region stops or dies, its route goes, and its clients reach the other region.
-How long that takes depends on the networks in between; expect seconds to a few minutes.
+The edge of the region is `announced` when its router has the address.
+Point the DNS record of `news.example.com` at `203.0.113.10`.
 
-## Keep the controllers together
+When the last edge of a region stops or dies, its router withdraws the route, and clients reach the other region.
+How long that takes depends on the networks in between: expect seconds to a few minutes.
 
-Put all three controllers in one region.
-They agree on every write, and count on answers within a fraction of a second.
-Edges and replicas in the other region go on without them if the connection between the regions breaks: requests are still served, and only changes, such as new replicas, wait.
+## How an edge picks a replica
+
+An edge tries replicas in this order:
+
+1. When a [canary update](/docs/reference/manifest#updates) runs, the new or the old ones, by its share of requests.
+2. Those in its own region.
+3. The one that a conversation belongs to, if the route has a `--sticky-header`.
+4. Those with the fewest of its requests.
+
+It waits up to 3 seconds for a connection to a worker in another region, and up to 750 milliseconds in its own.
 
 ## What a client sees
 
-- **The internet picks the region**, by the paths between networks.
-  That's mostly the closest one, and sometimes it isn't.
-  Many providers let you steer it with `communities`.
-- **A client can move in the middle of a connection**, when a path changes.
-  Its connection is reset, and it connects again to the other region.
-  Edges in two regions share no link, so they can't pass packets on to each other as edges at one site do.
-- **A conversation with a sticky header stays at one replica within a region.**
-  If the client moves, it gets another replica there, so keep what must not be lost in a [durable](/docs/concepts/durables) or a database.
+- The networks between the client and your providers pick the region.
+  It's mostly the closest one, but not always, and many providers let you steer it with `communities`.
+- A client can move to the other region while it's connected, when a path changes.
+  Its connection is reset, and it connects again.
+  Edges in two regions share no network, so they can't pass on packets as edges at one site do.
+- A conversation with a sticky header stays at one replica within a region.
+  A client that moves gets another replica, so keep what must not be lost in a [durable](/docs/concepts/durables) or a database.
+
+## Clean up
+
+```sh
+capsid cluster address rm news-eu
+capsid cluster address rm news-us
+capsid route rm news
+capsid workload rm news
+```
+
+Then install the workers again with the flags that they had before.
+
+## Next
+
+- [Shared addresses](/docs/reference/edge-address): every field, and how fast an address moves
+- [Placement](/docs/reference/manifest#placement): the other ways to choose workers
+- [The edge](/docs/architecture/edge): how requests travel from it to a replica

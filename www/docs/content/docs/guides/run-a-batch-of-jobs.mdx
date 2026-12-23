@@ -1,32 +1,35 @@
 ---
 title: Run a batch of jobs
-description: Run many jobs with Capsid, a few at a time, and wait until all of them are done.
+description: Put many jobs in a group that runs a few of them at a time, wait until all are done, and collect their results.
 ---
 
-When you have a hundred files to convert, you don't want a hundred VMs at once.
-A job group runs a few at a time and tells you when everything is done.
+In this guide, you create a job group that runs two jobs at a time, wait until all of them are done, and read their results.
+Use a group when you have a hundred files to convert and don't want a hundred VMs at once.
 
 ## Create a group
 
 ```sh
-capsid job-group create pages --concurrency 2
+capsid job-group create thumbnails --concurrency 2
 ```
 
-At most 2 of its jobs run at the same time.
-You can go up to 256.
+At most 2 jobs of the group run at the same time.
+The limit can be up to 256.
 
 ## Add jobs
 
-Each job is a manifest with its own name:
+Each job needs its own name, so write a template and fill in a number:
 
-```toml title="page.toml"
-name = "page-NUMBER"
+```toml title="thumbnail.toml"
+name = "thumbnail-NUMBER"
 kind = "job"
 image = "docker.io/library/alpine:3.22"
-argv = ["/bin/sh", "-c", "echo page $PAGE; sleep 2"]
+argv = [
+  "/bin/sh", "-c",
+  "echo converting $FILE; sleep 2; wget -qO /dev/null --post-data \"done with $FILE\" http://127.0.0.1:7377/v1/result",
+]
 
 [environment]
-PAGE = "NUMBER"
+FILE = "photo-NUMBER.jpg"
 
 [resources]
 vcpus = 1
@@ -39,78 +42,96 @@ retry = "on_failure"
 max_attempts = 3
 ```
 
-Make one file for each page from this, and submit them:
+The `wget` posts the job's result to the [guest API](/docs/reference/guest-api#results), which every sandbox can reach without network access.
+
+Submit three jobs:
 
 ```sh
 for n in 1 2 3; do
-  sed "s/NUMBER/$n/" page.toml > "page-$n.toml"
-  capsid job-group submit pages "page-$n.toml"
+  sed "s/NUMBER/$n/" thumbnail.toml > "thumbnail-$n.toml"
+  capsid job-group submit thumbnails "thumbnail-$n.toml"
 done
 ```
 
-They start in the order you submit them.
-A group can have 512 jobs that haven't finished, and 2,048 in all until you remove some.
-
-In a cluster, Capsid spreads them over the workers.
-If a worker is lost, its jobs start again on another one after about 30 seconds, as long as they have attempts left.
-The lost worker may still be running them, so a job with `retry = "on_failure"` can run twice at the same time.
-Without it, a job on a lost worker waits until the worker is back, or until you decide with `capsid workload retry --allow-unknown`.
+They start in the order in which you submit them.
+A group holds up to 512 jobs that haven't finished, and 2,048 in all.
+When it's full, remove finished jobs with `capsid workload rm`.
 
 ## Wait for them
 
 ```sh
-capsid job-group wait pages
+capsid job-group wait thumbnails
 ```
 
 ```txt
-pages succeeded: 0/2 occupied, 0 queued, 3 members
+thumbnails succeeded: 0/2 occupied, 0 queued, 3 members
 ```
 
-If a job failed after all its attempts, it says `failed`.
+The command waits up to 5 minutes, or as long as `--timeout` says, at most `1d`.
+When it times out, the jobs keep running, and you can wait again.
 
-`capsid job-group inspect pages` shows each job, with the `instance` that ran it.
-Use that ID to read the output:
+If a job failed after all its attempts, the line says `failed`, and the command exits with status 1.
+
+## Collect the results
+
+`capsid job-group inspect thumbnails` shows each job with the ID of the `instance` that ran it.
+With that ID, you can read the result and the output:
 
 ```sh
+capsid result INSTANCE
 capsid logs INSTANCE
 ```
 
-## Get results back
-
-Reading results from logs is awkward.
-A job can post a result instead, up to 1 MiB of anything:
-
-```sh
-curl -s --data-binary @out.json http://127.0.0.1:7377/v1/result
+```txt
+done with photo-1.jpg
+converting photo-1.jpg
 ```
 
-Outside, `capsid result INSTANCE` prints it.
+A result can be up to 1 MiB of any data.
+For more, let the job write to a [bucket](/docs/concepts/buckets) or to storage of your own.
 
-For more data, let the job upload it to your storage.
+## Plan for lost workers
 
-## Cancel and clean up
+In a cluster, Capsid spreads the jobs over the workers.
+If a worker is lost, its jobs start again on another one after about 30 seconds, as long as they have attempts left.
+The lost worker may still be running them, so a job with `retry = "on_failure"` can run twice at the same time.
+
+A job without retries waits until the worker is back.
+If you know that it won't return, run the job again with `capsid workload retry --allow-unknown`.
+
+## Clean up
 
 ```sh
-capsid job-group cancel pages
-capsid job-group rm pages
+capsid job-group rm thumbnails
 ```
 
-`cancel` stops what's running and drops what's waiting.
-`rm` removes the group with its jobs and their output.
+This removes the group with its jobs, their results, and their output.
 
-## In Python
+Capsid refuses to remove a group that still has jobs to run.
+To stop early, cancel the group and wait for the running jobs to end:
 
-If your work is a Python function, this is shorter:
+```sh
+capsid job-group cancel thumbnails
+capsid job-group wait thumbnails
+capsid job-group rm thumbnails
+```
 
-```python
+`wait` exits with status 130 here, because the group was cancelled.
+
+## Do the same in Python
+
+If the work is a Python function, `map` replaces the group, the manifests, and the results.
+It needs the [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk).
+
+```python title="thumbnails.py"
 import capsid
 
-app = capsid.App("pages")
+app = capsid.App("thumbnails")
 
 
 @app.function(timeout=60, retries=2, max_sandboxes=2)
-def convert(page):
-    return f"page {page}"
+def convert(number):
+    return f"done with photo-{number}.jpg"
 
 
 if __name__ == "__main__":
@@ -119,6 +140,11 @@ if __name__ == "__main__":
             print(result)
 ```
 
-Each call gets a fresh sandbox, and the return values come back to you.
-`map` takes as many inputs as you have.
-[Deploy Python functions](/docs/guides/deploy-python-functions) has more on this.
+Each call runs in a sandbox of its own, and `map` takes any number of inputs.
+Nothing stays deployed when the program ends.
+
+## Next
+
+- [Jobs](/docs/concepts/jobs) explains retries, and what `unknown` means.
+- [Deploy Python functions](/docs/guides/deploy-python-functions) keeps a function deployed for other programs.
+- [Scale workers on a queue](/docs/guides/scale-workers-on-a-queue) is for work that never ends.

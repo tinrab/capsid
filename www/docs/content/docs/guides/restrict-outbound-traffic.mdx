@@ -3,15 +3,17 @@ title: Restrict outbound traffic
 description: Let a Capsid sandbox reach only the hosts you list, and let it use an API without giving it the key.
 ---
 
-A sandbox can't reach anything by default, and `--egress public` opens the whole internet.
-Often you want something in between.
+A sandbox can't reach anything by default, and `--egress public` lets it reach the whole internet.
+In this guide, you start one sandbox that can install Python packages and reach nothing else.
+Then you start another that calls Anthropic's API with a key that it can't read.
 
-In this guide, you allow a sandbox to install Python packages and nothing else.
-Then you let it call an API with a key that it never sees.
+## Before you start
 
-## Allow some hosts
+The second part needs a key for the [Anthropic API](https://platform.claude.com/) in the variable `ANTHROPIC_API_KEY`, and `jq`.
 
-Write a policy:
+## Allow two hosts
+
+An **egress policy** lists the hosts that a sandbox may reach:
 
 ```json title="pypi.json"
 {
@@ -32,51 +34,65 @@ Write a policy:
 }
 ```
 
-List each host by its exact name.
-`connect` is for HTTPS, and `http` for plain HTTP.
-
-The limits are for the sandbox as a whole: here it can make 1,000 connections and transfer 1 GiB.
+- `host` is an exact name on the internet.
+  Wildcards, IP addresses, and names that lead to a private address don't work.
+- `operation` is `connect` for HTTPS and `http` for plain HTTP.
+- `limits` apply to the whole sandbox until it restarts: here 1,000 connections and 1 GiB in total.
 
 Store the policy, and start a sandbox with it:
 
 ```sh
 capsid egress put pypi --file pypi.json
-capsid run -d --name box --egress-policy pypi docker.io/library/python:3.13-slim -- sleep infinity
+capsid run -d --name installer --egress-policy pypi \
+  docker.io/library/python:3.13-slim -- sleep infinity
 ```
 
-This works:
+The sandbox can install a package:
 
 ```sh
-capsid exec box -- pip install requests
+capsid exec installer -- pip install requests
 ```
 
-And this fails:
+It can't open another site:
 
 ```sh
-capsid exec box -- python3 -c "import urllib.request; urllib.request.urlopen('https://example.com')"
+capsid exec installer -- python3 -c \
+  "import urllib.request; urllib.request.urlopen('https://example.com')"
 ```
 
-Capsid sets `HTTP_PROXY` and `HTTPS_PROXY` in the sandbox, and the proxy checks each connection.
+The last line of the error names the refusal:
+
+```txt
+urllib.error.URLError: <urlopen error Tunnel connection failed: 403 Forbidden>
+```
+
+Capsid sets `HTTP_PROXY` and `HTTPS_PROXY` in the sandbox, and the proxy at that address checks each connection.
 Most programs use these variables.
-One that doesn't can't connect at all.
+A program that ignores them can't connect at all.
 
-To see what's left of the limits, run `capsid egress status box`.
+To see what's left of the limits:
+
+```sh
+capsid egress status installer --json | jq .remaining
+```
 
 ## Keep API keys out of the sandbox
 
-An agent that calls a model needs an API key.
-If the key is in the sandbox, the code in there can read it, and so can anyone who talks the agent into printing it.
+Any code in a sandbox can read a key that you put there.
+With a **broker route**, the key stays outside: the sandbox sends its requests to a local address, and Capsid adds the key and passes them to the API.
 
-With a **broker route**, the key stays on the host.
-The sandbox sends its requests to a local address, and Capsid adds the key and passes them on.
-
-First store the key as a secret, and note its ID:
+Store the key as a secret.
+The command prints the reference that the route needs:
 
 ```sh
-capsid secret put anthropic-key --json < api-key.txt | jq -c .reference
+printf '%s' "$ANTHROPIC_API_KEY" | capsid secret put anthropic-key --json | jq -c .reference
 ```
 
-Then write the route, with that ID:
+```txt
+{"id":"8e385b12-fe4a-43af-876b-8789278328e8","revision":1}
+```
+
+Write the route, with your secret's ID in place of `SECRET_ID`:
 
 ```json title="anthropic.json"
 {
@@ -100,14 +116,16 @@ Then write the route, with that ID:
 }
 ```
 
+Store it, which prints a reference in the same form:
+
 ```sh
 capsid egress put anthropic --file anthropic.json --json | jq -c .reference
 ```
 
-Next, put the route into a policy.
-The name `model` is what the sandbox will use:
+Put the route into a policy, with its ID in place of `ROUTE_ID`.
+The sandbox will use the name `model`:
 
-```json title="agent.json"
+```json title="asker.json"
 {
   "kind": "policy",
   "spec": {
@@ -125,25 +143,61 @@ The name `model` is what the sandbox will use:
 ```
 
 ```sh
-capsid egress put agent --file agent.json
-capsid run -d --name agent --egress-policy agent docker.io/library/python:3.13-slim -- sleep infinity
+capsid egress put asker --file asker.json
+capsid run -d --name asker --egress-policy asker \
+  docker.io/library/python:3.13-slim -- sleep infinity
 ```
 
-In the sandbox, use the address from `CAPSID_BROKER_URL`, and any text as the key:
+This program asks the model a question.
+It finds the route at `CAPSID_BROKER_URL`, followed by the route's name, and sends no key:
 
-```python
+```python title="ask.py"
+import json
 import os
-from anthropic import Anthropic
+import urllib.request
 
-client = Anthropic(base_url=f"{os.environ['CAPSID_BROKER_URL']}/model", api_key="unused")
+request = urllib.request.Request(
+    f"{os.environ['CAPSID_BROKER_URL']}/model/v1/messages",
+    data=json.dumps(
+        {
+            "model": "claude-haiku-5-5",
+            "max_tokens": 100,
+            "messages": [{"role": "user", "content": "Name one planet."}],
+        }
+    ).encode(),
+    headers={"content-type": "application/json", "anthropic-version": "2023-06-01"},
+)
+with urllib.request.urlopen(request) as response:
+    print(json.load(response)["content"][0]["text"])
 ```
 
-Only `POST /v1/messages` gets through.
-The agent can use up your limit, but it can't take the key home.
+```sh
+capsid exec -i asker -- python3 - < ask.py
+```
 
-If the sandbox should also reach the internet, start it with `--egress-policy brokered:agent`.
+The answer to the question appears.
+Only `POST /v1/messages` gets through, and every other method or path gets a 403.
+Code in the sandbox can use up your limits, but it can't read the key.
+
+An SDK works the same way: set its base URL to `$CAPSID_BROKER_URL/model`, and its key to any text.
+
+If the sandbox should also reach the internet, start it with `--egress-policy brokered:asker`.
+
+## Clean up
+
+`capsid egress rm` takes the ID and revision of an entry, so that you don't remove one that somebody else has changed:
+
+```sh
+capsid stop installer && capsid rm installer
+capsid stop asker && capsid rm asker
+for name in pypi asker anthropic; do
+  capsid egress rm "$(capsid egress inspect $name --json | jq -r '.reference | "\(.id):\(.revision)"')"
+done
+capsid secret rm anthropic-key
+```
 
 ## Next
 
-- The [policy reference](/docs/reference/egress-policy) has every field and limit.
-- [The egress gateway](/docs/architecture/egress-gateway) explains how it's enforced.
+- [Egress policy](/docs/reference/egress): every field and limit
+- [The egress gateway](/docs/architecture/egress-gateway): how the limits are enforced
+- [Pass secrets to a sandbox](/docs/guides/pass-secrets): for a program that needs the value itself

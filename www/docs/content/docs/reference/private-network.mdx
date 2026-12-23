@@ -1,0 +1,214 @@
+---
+title: Private networks
+description: How services on a private network are named, who may call them, which HTTP requests they accept, and which projects can use them.
+---
+
+A private network lets instances call each other by service name, also when they run on different hosts.
+You create one with [`capsid network create`](/docs/reference/cli/network-and-secrets#capsid-network-create), and instances join it with options of `capsid run` or with `[private_network]` in a [manifest](/docs/reference/manifest#private_network).
+[Connect services on a private network](/docs/guides/connect-services) shows one in use.
+
+```sh
+capsid network create store --service kv:8080 --service kv:9090 --ordinals kv=3 --holder kv=kv-log
+```
+
+This network has one service, `kv`, on two ports.
+Its services, names, and imports can't change after that.
+To change them, create another network.
+
+## Names
+
+| Name        | Leads to                                                            |
+| ----------- | ------------------------------------------------------------------- |
+| `kv`        | Any ready instance that provides the service                        |
+| `0.kv`      | The replica with that number, for a service with ordinal names      |
+| `holder.kv` | The replica that holds a ledger's claim, for one with a holder name |
+
+**Rules**
+
+- A network's or a service's name is a DNS label, such as `kv` or `user-api`.
+  It can't be a number or `localhost`.
+- Only an instance that allows a service can look up its names.
+- A name's address comes from `198.19.0.0/16` and belongs to no host.
+  Two networks can give the same address to different services.
+
+### Reach one replica
+
+The replicas of a database often need to reach a certain other replica.
+`--ordinals kv=3` gives the service three numbered names, `0.kv`, `1.kv`, and `2.kv`.
+Each leads to the replica of the workload with that number.
+If that replica [sleeps](/docs/reference/sleep-and-standby), a call to its name wakes it.
+
+A program can also look the names up in DNS, with an SRV query for `_kv._tcp.kv`, or wait for changes with the [guest API](/docs/reference/guest-api#private-services).
+
+### Reach the replica that writes
+
+When the replicas of a store follow a [ledger](/docs/concepts/ledgers), only the one that holds its claim takes writes.
+`--holder kv=kv-log` gives the service a name for that replica.
+The ledger `kv-log` has to exist when you create the network.
+
+`holder.kv` leads to the replica whose attempt holds the claim on `kv-log`.
+While no ready replica holds it, the name leads to none, and a call doesn't wake one.
+
+When another replica claims the ledger, the name follows it a few seconds later, because the ledger's worker reports its holder every 2 seconds.
+Until then a write can reach the old holder.
+The ledger refuses that write, so the old holder should answer with an error that the client retries.
+
+## Who may call
+
+An instance takes part in a network with these options, or with the same settings in a manifest:
+
+| Option                           | In a manifest | Meaning                                                           |
+| -------------------------------- | ------------- | ----------------------------------------------------------------- |
+| `--network NAME`                 | `network`     | The network to join. An instance joins one                        |
+| `--private-service SERVICE:PORT` | `provide`     | A service and port that this instance answers                     |
+| `--allow-service SERVICE:PORT`   | `allow`       | A service and port that this instance may call                    |
+| `--allow-caller CALLER`          | `callers`     | Who may call this instance, as `workload/NAME` or `instance/NAME` |
+| `--http-rule RULE`               | `http`        | Which [HTTP requests](#http-rules) a port accepts                 |
+
+A call goes through if all of these hold:
+
+1. The caller allows the service and port.
+2. An instance that provides them is ready, or can wake or start.
+3. That instance has no list of callers, or the list has the caller.
+4. The caller's [egress](#egress-of-the-two-sides) is at least that of the instance.
+
+Each connection goes to one of the instances that meet all this.
+If none is running but the service can wake or start one, the call waits for it for up to a minute.
+
+### Egress of the two sides
+
+A service that can reach more than its caller could carry the caller's data out, so Capsid refuses the call.
+
+| The caller's egress | Services it may call                                                        |
+| ------------------- | --------------------------------------------------------------------------- |
+| `public`            | Any                                                                         |
+| `brokered`          | Those with `none` or `public`, or with the same policy at the same revision |
+| `restricted`        | Those with `none`, or `restricted` to the same policy at the same revision  |
+| `none`              | Those with `none`                                                           |
+
+## HTTP rules
+
+A port with at least one rule serves HTTP/1.x only, and refuses each request that no rule allows:
+
+```toml
+[[private_network.http]]
+service = "kv:8080"
+path = "/v1/*"
+methods = ["GET", "PUT"]
+
+[[private_network.http]]
+service = "kv:8080"
+path = "/admin/*"
+callers = ["workload/ops"]
+```
+
+Everyone who may call `kv` can use `/v1/`, and only the workload `ops` can use `/admin/`.
+
+| Field     | Default  | Range                                | Meaning                                                    |
+| --------- | -------- | ------------------------------------ | ---------------------------------------------------------- |
+| `service` | required | a service and port that you provide  | The port that the rule is for                              |
+| `path`    | required | up to 256 bytes                      | An exact path, or a prefix that ends in `/*`               |
+| `methods` | any      | up to 8, in uppercase, not `CONNECT` | The methods it allows                                      |
+| `callers` | any      | `workload/NAME`, `instance/NAME`     | The callers it is for, of those who may call the instance  |
+| `headers` | none     | up to 8, with lowercase names        | Headers that a request must have. `*` stands for any value |
+| `upgrade` | `false`  | `true`, `false`                      | Whether a request may switch protocols, as WebSockets do   |
+
+**Rules**
+
+- `/v1/*` also covers `/v1`.
+- Paths are compared without the query.
+- A path that a backend could read in two ways is refused with 400: one with `.` or `..` as a segment, `//`, an encoded slash, or a backslash.
+  So is one longer than 8 KiB.
+- A request that no rule allows gets 403.
+- A request to an instance that doesn't answer gets 502.
+- The instance finds the caller in the `capsid-caller` header, as `workload/NAME` or `instance/NAME`.
+  Capsid replaces a header of that name that the caller sent.
+
+On the command line, a rule is `SERVICE:PORT [METHOD,…] PATH [CALLER,…]`, such as `--http-rule 'kv:8080 GET,PUT /v1/*'`.
+`headers` and `upgrade` need a manifest.
+
+## Share with projects below
+
+A team can run a service once and let the projects below its own call it.
+Share the service from the team's network:
+
+```sh
+capsid --project team network share store --service kv --with subtree
+```
+
+A network in a project below imports it when you create it:
+
+```sh
+capsid --project team/ana network create dev --import store/kv
+```
+
+Capsid looks for a network called `store` that shares `kv` in the projects above, the nearest first.
+The import has the ports, the ordinal names, and the holder name of its source, and its own address.
+
+**Rules**
+
+- Members of `dev` allow the service like any other, with `--allow-service kv:8080`, and call it as `kv`.
+  They can't provide it.
+- The `callers` of an instance apply only to its own network.
+  For callers from other networks, only the [egress](#egress-of-the-two-sides) of both sides and the HTTP rules count.
+- An imported service can't be shared again.
+- `--with none` stops the sharing.
+  The import stays, and leads nowhere until you share the service again.
+
+## Copy a network
+
+`--like` creates a network with the services, ordinal names, and addresses of another:
+
+```sh
+capsid network create store-test --like store
+```
+
+Instances that you restore from [checkpoints](/docs/concepts/checkpoints) of the first network's members find the same addresses in the second.
+Holder names aren't copied.
+
+## Inspect a network
+
+`capsid network inspect NAME` prints the network and its members.
+Each member has:
+
+| Field         | Meaning                                                                                                      |
+| ------------- | ------------------------------------------------------------------------------------------------------------ |
+| `instance`    | The instance's ID, with its `name`, `attempt`, `worker`, and, for a replica of a workload, `ordinal`         |
+| `attachment`  | What it provides, allows, and accepts                                                                        |
+| `active`      | Whether it can make calls                                                                                    |
+| `ready`       | Whether it can get calls                                                                                     |
+| `connections` | For each service that it allows, the `destination`, the `ready_backends` it can call, and otherwise `denial` |
+| `denial`      | Why it can't call anything                                                                                   |
+
+| `denial`                | Meaning                                                                             |
+| ----------------------- | ----------------------------------------------------------------------------------- |
+| `caller_inactive`       | The member doesn't run                                                              |
+| `no_service_permission` | The member allows no service                                                        |
+| `no_ready_backend`      | No instance that provides the service is ready                                      |
+| `not_a_caller`          | The instances that provide the service don't list the member as a caller            |
+| `broader_egress`        | The instances that provide the service have more [egress](#egress-of-the-two-sides) |
+| `not_shared`            | The service is imported, and its source doesn't share it                            |
+
+## Remove a network
+
+`capsid network rm NAME` works only after every instance, workload, and pending run on the network is removed, and every network that imports from it.
+A stopped instance still counts.
+
+## Access
+
+Reading takes `network.read`, and creating, sharing, and removing take `network.write`, both on the project of the network.
+The built-in role `member` has both.
+
+## Limits
+
+| Limit                                                            | Value |
+| ---------------------------------------------------------------- | ----- |
+| Networks in a cluster                                            | 128   |
+| Service ports in a network                                       | 64    |
+| Imported services in a network                                   | 16    |
+| Ordinal names of a service                                       | 16    |
+| Service ports that an instance provides                          | 16    |
+| Service ports that an instance allows                            | 16    |
+| Callers that an instance lists                                   | 16    |
+| HTTP rules of an instance                                        | 32    |
+| Ports that an instance provides, publishes, or exposes, together | 16    |

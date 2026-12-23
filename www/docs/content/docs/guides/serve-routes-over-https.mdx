@@ -3,32 +3,40 @@ title: Serve routes over HTTPS
 description: Let Capsid get certificates from Let's Encrypt or another ACME CA for the hosts of your routes, and renew them on its own.
 ---
 
-An edge serves HTTPS with the certificates you put in its `--edge-certificates` directory, or with certificates that Capsid gets from an ACME CA such as Let's Encrypt.
-In this guide, the leader gets one for `web.example.com`, and the edge serves it.
+In this guide, you put a web service behind `https://www.example.com`.
+The leader gets the certificate from Let's Encrypt and renews it, and an **edge**, which accepts the requests, serves it.
+
+To use certificates that you have already, start the edge with [`--edge-certificates`](/docs/reference/edge#daemon-options) instead.
+
+## Before you start
 
 You need:
 
-- a daemon whose edge can listen on port 443 of a public address;
-- a DNS record that points `web.example.com` at that address;
-- a project whose [profile](/docs/reference/profiles) allows the host.
+- a host with a public address, where port 443 is free and open to the internet;
+- a DNS record that points `www.example.com` at that address;
+- the daemon's [seal file](/docs/installation#install) or an open [keyring](/docs/concepts/secrets-and-identity#the-keyring), because certificates are stored encrypted;
+- the role [`cluster-admin`](/docs/reference/roles#built-in-roles), which root on a controller always has, for the account at the CA.
 
-The CA checks that you control the name by connecting to port 443 of it, with the TLS-ALPN-01 challenge.
-A load balancer that ends TLS in front of the edge would answer instead, so this doesn't work with `--edge-behind-tls`.
+In a project other than `default`, the project's [profile](/docs/concepts/profiles) also has to allow the host name.
 
-With [a cluster file](/docs/guides/set-up-a-cluster#put-the-api-at-an-edge), `edge = true` on a host and `[acme]` do the next two steps.
+The CA checks that the name is yours by connecting to port 443 of it.
+If a load balancer ends TLS in front of the edge, the CA reaches the load balancer instead, so this guide doesn't work there.
 
 ## Start the edge
+
+[Change the daemon's flags](/docs/guides/change-the-daemons-flags) to add an edge that takes certificates from the leader.
+Pass the daemon's other flags too, because `capsid install` replaces them all:
 
 ```sh
 sudo capsid install --edge 0.0.0.0:443 --edge-acme
 ```
 
-`capsid install` [replaces the flags](/docs/installation#change-the-daemons-flags) the daemon had, so pass the others too.
-A worker's edge needs `capsid node allow-edge` first; the daemon's own edge doesn't.
+An edge on a worker also needs permission, with [`capsid node allow-edge`](/docs/reference/edge#daemon-options).
+With a [cluster file](/docs/guides/set-up-a-cluster#put-the-api-at-an-edge), `edge = true` on a host and an `[acme]` table do this step and the next.
 
 ## Set the account
 
-Try the CA's staging directory first.
+Begin with the CA's staging directory.
 Browsers don't trust its certificates, but its limits are far higher, so a mistake doesn't use up the real ones:
 
 ```sh
@@ -38,24 +46,47 @@ capsid certificate acme put \
 capsid certificate acme inspect
 ```
 
-The account is registered when the leader first needs it.
-If `idle` appears, the leader orders nothing, and says why: the keyring is sealed, or no allowed edge was started with `--edge-acme`.
+The leader registers the account when it orders the first certificate.
+If the output has `idle`, the leader orders nothing, and `idle` says why: the keyring is sealed, or no allowed edge has `--edge-acme`.
 
-## Put the route
+## Deploy a service with a route
 
-```sh
-capsid route put web --service web --port 80 --host web.example.com
-capsid route ls
+```toml title="landing.toml"
+name = "landing"
+kind = "service"
+image = "docker.io/library/nginx:1.29-alpine"
+replicas = 1
+exposed_ports = [80]
+
+[readiness]
+kind = "http"
+port = 80
+path = "/"
 ```
 
-The CERTIFICATE column says `pending` until the CA has issued it, then `ready`.
-
 ```sh
-curl --insecure https://web.example.com -H "Authorization: Bearer csk_…"
+capsid deploy landing.toml
+capsid route put landing --service landing --port 80 --host www.example.com
+capsid key create landing-client --route landing
 ```
 
-Staging certificates need `--insecure`.
-When that works, switch to the real directory:
+`capsid key create` prints the key in `secret`, and only this once.
+
+`capsid route ls` shows the certificate's state in the column CERTIFICATE.
+It's `pending` until the CA has issued the certificate, and then `ready`.
+Call the route, with your key in place of `KEY`:
+
+```sh
+curl --insecure -s https://www.example.com -H "Authorization: Bearer KEY" | grep title
+```
+
+```txt
+<title>Welcome to nginx!</title>
+```
+
+`--insecure` is for the staging certificate.
+
+## Switch to real certificates
 
 ```sh
 capsid certificate acme put \
@@ -63,40 +94,56 @@ capsid certificate acme put \
   --contact ops@example.com --agree-terms
 ```
 
-The leader orders a new certificate for every host at once, and edges serve the staging ones until those arrive.
+The leader orders a new certificate for every host at once, and edges serve the old ones until those arrive.
+After that, the same request works without `--insecure`.
 
 ## When it fails
 
 ```sh
 capsid certificate ls
-capsid certificate inspect web.example.com
+capsid certificate inspect www.example.com
 ```
 
-A `failed` certificate shows the CA's error, such as a name whose DNS points elsewhere, and when the leader tries again.
-The wait starts at a minute and doubles up to a day, so fix the cause and the next try picks it up.
+For a certificate that is `failed`, both show the CA's error, such as a name whose DNS points elsewhere, and when the leader tries again.
+The waits grow [from a minute to a day](/docs/reference/edge#orders-and-renewals).
+If the leader orders nothing at all, `capsid certificate acme inspect` shows [why](/docs/reference/edge#certificates) after `idle`.
 
-A name your `--edge-certificates` directory covers keeps its certificate from there, and Capsid orders nothing for it.
-Names under `localhost` and IP addresses never get one.
+Capsid orders nothing for names under `localhost`, for IP addresses, and for names that an edge's `--edge-certificates` directory covers.
 
 ## Several edges
 
-Every edge started with `--edge-acme` serves the same certificates: the leader orders each one once, and edges fetch it from the leader.
-Point the name's DNS at any of them; the CA's check can reach whichever it lands on.
-An edge keeps what it fetched on disk, so it serves after a restart while no controller answers.
+Every edge with `--edge-acme` serves the same certificates.
+The leader orders each one once, and the CA's check works at any of the edges, so point the name's DNS at one or more of them.
+An edge keeps the certificates on disk, and serves them after a restart even if no controller answers.
 
-A client still reaches one edge, the one that its DNS answer named, and fails if that host dies.
-To have it reach another one, [share an address between the edges](/docs/guides/share-an-address-between-edges).
+If the host of an edge dies, its clients fail until DNS sends them to another one.
+To avoid that, [share an address between the edges](/docs/guides/share-an-address-between-edges).
 
 ## CAs that need an account binding
 
-Some CAs, such as ZeroSSL, give you a key ID and an HMAC key for an external account binding:
+Some CAs, such as ZeroSSL, give you a key ID and an HMAC key for your account:
 
 ```sh
-export CAPSID_EAB_HMAC_KEY=…
+export CAPSID_EAB_HMAC_KEY=HMAC_KEY
 capsid certificate acme put --directory https://acme.zerossl.com/v2/DV90 \
   --contact ops@example.com --agree-terms --eab-key-id KEY_ID
 ```
 
-For a private CA, such as step-ca, add `--roots ca.pem` with the root that its directory's HTTPS certificate chains to.
+For a private CA, such as step-ca, add `--roots ca.pem` with the root certificate that its own HTTPS address chains to.
 
-The [route reference](/docs/reference/route#certificates) lists the limits and when renewals happen.
+## Clean up
+
+```sh
+capsid key rm landing-client
+capsid route rm landing
+capsid workload rm landing
+capsid certificate acme rm
+```
+
+Then install the daemon again without `--edge` and `--edge-acme`.
+
+## Next
+
+- [Edges](/docs/reference/edge#certificates): when certificates are renewed, and the limits
+- [Route](/docs/reference/route): keys, public routes, paths, and timeouts
+- [Serve users from several regions](/docs/guides/serve-users-from-several-regions)

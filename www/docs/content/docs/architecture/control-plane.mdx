@@ -4,90 +4,107 @@ description: How one thread makes every decision in Capsid, what it does on each
 ---
 
 The control plane is the part of the daemon that decides what should run.
-Almost all of it happens on one thread, which we call the control loop.
+It's one thread, the control loop: it answers requests one at a time, and every 50 milliseconds it moves unfinished work one step further.
+Whatever it decides, it writes to a database before anything acts on it.
 
-## One thread, one request at a time
+## One request at a time
 
-The API server can talk to many clients at once.
+The API server talks to many clients at once.
 When a request needs a decision, the server puts it in a queue, and the control loop takes requests from the queue one by one.
 
-That's slower than doing everything in parallel, and much easier to get right.
-When the loop checks that there's room for an instance and then records it, nothing else can take the room in between.
+One thread is slower than several, but its decisions can't conflict.
+When the loop checks that there's room for an instance and then records the instance, nothing else can take the room in between.
 
 The queue holds 128 requests.
-When it's full, new ones get a "busy" error straight away instead of waiting.
+When it's full, a new request fails at once with a "busy" error.
 
-Slow work never happens on this thread.
-Pulling an image, formatting a disk, and booting a VM run on other threads or in other processes, and the loop checks on them later.
+The loop never waits for slow work.
+Pulling an image, formatting a disk, and booting a VM happen on other threads or in other processes, and the loop checks on them on a later pass.
 
 ## What happens on each pass
 
-Every 50 milliseconds, the loop first answers the requests that are waiting, and then moves its own work along.
-In rough order:
+A pass starts 50 milliseconds after the previous one ended.
+Requests that wait in the queue come first, for up to 250 milliseconds.
+Then the loop takes these steps, in this order:
 
-1. Move image pulls and conversions along.
-2. Try to start runs that are waiting for an image, and those waiting for room if some may have become free.
-3. Move deploys, jobs, checkpoints, and sandbox moves one step further.
-4. Look at autoscaling, restarts, usage, and budgets.
+1. It moves image pulls and conversions forward.
+2. It starts runs whose image is ready, and runs that waited for room if some may have become free.
+3. It moves deploys, jobs, checkpoints, and sandbox moves one step further.
+4. It fills pools and starts sandboxes for function calls.
+5. It looks at autoscaling, restarts, usage, budgets, and certificates.
 
-Every 250 milliseconds, it also gives durable shards and [ledgers](/docs/architecture/segment-log) their workers, and moves them off workers that have gone silent or are draining.
+Some work has its own interval:
 
-A cluster can have thousands of workloads, and most of them just run.
-So a pass only looks at the ones that something happened to.
-After each write to the database, the loop knows which rows changed, and from them which workloads are concerned.
+| Every            | What the loop does                                                                                                                                                                        |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 250 milliseconds | It picks workers for durables, [ledgers](/docs/architecture/segment-log), and the bytes of [buckets](/docs/architecture/buckets), and moves them off workers that are silent or draining. |
+| 250 milliseconds | It puts idle sandboxes to [sleep](/docs/architecture/moving-and-sleeping#sleep), wakes the ones that callers wait for, and ends injected faults at their time.                            |
+| 1 second         | It goes through every workload, checks which workers still report, and continues with projects that are being removed.                                                                    |
+| 1 minute         | It deletes the records of what was removed more than a day ago.                                                                                                                           |
 
-Some things happen without a write: a deadline passes, or a worker stops reporting.
-For those, the loop goes through everything once a second.
+A cluster can have thousands of workloads, and most of them don't change from one pass to the next.
+So a pass looks only at the workloads that a write to the database concerned since the pass before.
+The check of every workload once a second is for what happens without a write, such as a deadline that passes or a worker that stops reporting.
 
-The loop never starts or stops an instance itself.
-It writes down what should run, and the [workers](/docs/architecture/workers) ask for that and report back, the one in this daemon included.
+The loop doesn't start or stop instances itself.
+It records what should run, and the [workers](/docs/architecture/workers) ask for that and report back, including the one in this daemon.
 
-Each item is a small step, not a long procedure.
-A rolling update, for example, isn't a function that runs for ten minutes.
-It's a record that says which phase the update is in, and each pass asks: can this move to the next phase yet?
+## Why each step is small
 
-That's why a restart in the middle of an update is harmless.
-The next pass reads the record and continues.
+A rolling update can take ten minutes, and no function in Capsid runs that long.
+The update is a record that says which phase it's in, and each pass checks whether it can move to the next phase.
 
-If one item fails, the loop logs the error and goes on with the next.
-One broken workload doesn't hold up the others.
+If the daemon restarts in the middle of an update, the next pass reads the record and continues from there.
 
-## Where the state lives
+If a step fails, the loop logs the error and continues with the next step.
+One broken workload doesn't stop the others.
 
-The daemon keeps its records in SQLite: projects, instances, workloads, volumes, tokens, and everything else you can list.
-Secret values are in there too, encrypted.
+## Where the state is
 
-A change and its side records are written in one transaction, so an instance and the event that says it was created either both exist or neither does.
+The daemon keeps its records in SQLite: projects, instances, workloads, volumes, tokens, and everything else that you can list.
+Secret values are there too, encrypted.
 
-Files that describe one attempt, such as its logs and its supervisor's status, stay outside the database, in a directory of their own on the worker.
-The supervisor writes those, and the worker reads them.
+A change and the records that belong to it are written in one transaction.
+An instance and the event that says it was created either both exist or both don't.
 
-Even on a single host, changes go through the same replicated log that a cluster uses, with one member.
-[Replication](/docs/architecture/replication) explains how that works, and why adding a second controller doesn't need a migration.
+Files about one attempt, such as its logs and its supervisor's status, aren't in the database.
+They're in a directory of their own on the worker, where the supervisor writes them and the worker reads them.
 
-## Doing things once
+Every change passes through the replicated log that a cluster uses, even on a single host, where the log has one member.
+That's why you can add a second controller without converting anything.
+[Replication](/docs/architecture/replication) explains the log.
 
-Say you run `capsid deploy`, and the connection drops before you get an answer.
-Did it work?
+## If the control plane stops
 
-Each command that changes something carries a request ID.
+Instances keep running while no control loop does, because their supervisors don't need it.
+Nothing starts, scales, restarts, or moves until a daemon leads again.
+
+In a cluster with several controllers, only the leader's loop does the work above.
+When the leader fails, the controller that takes over reads the same records and continues with them.
+
+## How a request is done once
+
+If the connection drops before `capsid deploy` gets its answer, you can't tell whether the deploy happened.
+
+For this, each command that changes something carries a request ID.
 The control loop saves the result of the request under that ID, in the same transaction as the change.
-If the ID shows up again, you get the saved result and nothing happens twice.
+A second request with the same ID gets the saved result, and nothing happens twice.
 
 ```sh
 capsid deploy --request-id 8ae6abd4-65a7-4342-b554-d58f94547fdf web.toml
 ```
 
-If the same ID arrives with a different request, Capsid refuses it, since one of the two must be a mistake.
+If the same ID arrives with a different request, Capsid refuses it, because one of the two must be a mistake.
 
-Saved results are kept for 24 hours.
+Capsid keeps saved results for 24 hours.
 
 ## Where the code is
 
-| Crate                                                | What it holds                               |
-| ---------------------------------------------------- | ------------------------------------------- |
-| `capsid-api`                                         | The HTTP API, tokens, and permissions       |
-| `capsid-controller`                                  | The queue and the tools each request gets   |
-| `capsid-daemon`                                      | The loop itself, in `src/actor.rs`          |
-| `capsid-store`                                       | Every record, and the rules for changing it |
-| `capsid-workload`, `capsid-job`, `capsid-relocation` | The steps for deploys, jobs, and moves      |
+| Crate                                                | What it holds                                  |
+| ---------------------------------------------------- | ---------------------------------------------- |
+| `capsid-api`                                         | The HTTP API, tokens, and permissions          |
+| `capsid-controller`                                  | The queue, and what each request can work with |
+| `capsid-daemon`                                      | The loop itself, in `src/actor.rs`             |
+| `capsid-store`                                       | Every record, and the rules for changing it    |
+| `capsid-authority`                                   | The database, and its replicated log           |
+| `capsid-workload`, `capsid-job`, `capsid-relocation` | The steps of deploys, jobs, and moves          |

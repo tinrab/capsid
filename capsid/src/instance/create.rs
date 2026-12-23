@@ -317,7 +317,7 @@ pub(crate) struct RunArgs {
         hide_default_value = true,
         value_name = "WHEN",
         conflicts_with = "auto_remove",
-        help = "Keep a copy of the sandbox on a second worker, where it resumes if its own is gone: `asleep` while it sleeps, or `always`, which also saves it while it runs; it then goes back to its last save"
+        help = "Keep a copy of the sandbox on a second worker, where it continues if its own is gone: `asleep` while it sleeps, or `always`, which also saves it while it runs and continues from the last save"
     )]
     standby: Standby,
 

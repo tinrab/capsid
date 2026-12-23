@@ -1,0 +1,178 @@
+---
+title: Sleep and standby
+description: The fields that let a sandbox sleep and keep a copy on a second worker, what counts as idle, what wakes it, and what can't sleep.
+---
+
+`sleep_after_ms`, `standby`, and `standby_every_ms` say when a sandbox sleeps and when a second worker keeps a copy of it.
+`capsid run` takes them as flags, and a service in its [manifest](/docs/reference/manifest).
+
+```toml title="notebook.toml"
+name = "notebook"
+kind = "service"
+image = "docker.io/library/python:3.13-slim"
+argv = ["python3", "-m", "http.server", "8000"]
+published_ports = ["8000:8000"]
+sleep_after_ms = 600000
+standby = "always"
+standby_every_ms = 300000
+
+[readiness]
+kind = "http"
+port = 8000
+path = "/"
+```
+
+| Field              | Default             | Range                                         | Meaning                                          |
+| ------------------ | ------------------- | --------------------------------------------- | ------------------------------------------------ |
+| `sleep_after_ms`   | none                | 60,000 to 2,592,000,000 (1 minute to 30 days) | How long the sandbox is idle before it sleeps    |
+| `standby`          | `none`              | `none`, `asleep`, `always`                    | When a second worker keeps a copy of the sandbox |
+| `standby_every_ms` | 300,000 (5 minutes) | 60,000 to 86,400,000 (1 minute to 1 day)      | The time from the end of one save to the next    |
+
+The flags of `capsid run` are `--sleep-after 10m`, `--standby asleep`, and `--standby-every 5m`.
+A development environment takes the fields in the `[dev]` table of its [`capsid.toml`](/docs/reference/dev-file#dev), where the box sleeps after 30 minutes by default.
+
+**Rules**
+
+- Without `sleep_after_ms`, a sandbox sleeps only when `capsid sleep` asks for it.
+- `standby = "asleep"` copies the sandbox while it sleeps. `always` does too, and also saves it while it runs.
+- `standby_every_ms` needs `standby = "always"`.
+- A [profile](/docs/reference/profiles) can limit `standby`, and raise a `standby_every_ms` that is shorter than it allows.
+- A service that sets `sleep_after_ms` or `standby` has at most one replica and no `[autoscale]`.
+- `standby = "always"` excludes `failover = "replace_unreachable"`.
+
+## What can sleep
+
+A sandbox can sleep, and have a standby, if it runs in Firecracker and stands alone or is a service's one replica.
+These can't:
+
+- a sandbox with a GPU, since Firecracker takes none;
+- one that a pool or a job started;
+- one started with `--rm`;
+- one with [shared workspaces](/docs/guides/share-a-directory-between-sandboxes), or with database credentials that Capsid issues;
+- one that writes a new version of a [dataset](/docs/concepts/datasets).
+
+One pinned to a worker with `--node` can sleep, but it can't have a standby.
+
+Volumes sleep with the sandbox.
+If another sandbox wrote to one of them meanwhile, the memory no longer matches the disk, so the sandbox boots afresh instead of waking.
+
+## What counts as idle
+
+A sandbox is busy while any of these is true:
+
+- a command runs in it, including one started with `capsid exec -d`, and an SSH shell;
+- a TCP connection from outside into one of its ports is open, such as one from `capsid forward`, SSH port forwarding, a published port, a route, or a [private service](/docs/guides/connect-services);
+- a program in it holds it awake.
+
+`sleep_after_ms` counts from the end of the last of these, or from the start or the wake of the sandbox if that came later.
+Its worker checks every 2 seconds.
+
+The sandbox's main program doesn't count, however much CPU it uses.
+Neither do health checks, nor connections between the sandbox's own programs.
+To keep a background job awake, run it with `capsid exec -d`, or hold the sandbox awake from inside:
+
+```python
+import capsid
+
+capsid.hold(600)  # ten minutes; call again before they run out
+```
+
+A hold lasts at most an hour, and `capsid.hold(0)` ends it.
+The [guest API](/docs/reference/guest-api#sleep-and-wake) has the same for other languages.
+
+## What wakes it
+
+- `capsid exec`, `capsid fs`, `capsid cp`, `capsid forward`, and `capsid start`;
+- a shell, a file transfer, or a forwarded port through the [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh);
+- a connection to a port it published with `-p`;
+- a call to a [private service](/docs/guides/connect-services) it provides;
+- for a service, a request through a [route](/docs/reference/route) or a connection to a published port of the service.
+
+`capsid logs` and `capsid inspect` don't wake it.
+
+**Rules**
+
+- A command, file operation, or forward waits up to 2 minutes for the sandbox. If no worker has room by then, or a large volume is still being copied, it fails with the reason, the sandbox stays asleep, and the next call tries again.
+- A request through a route waits for up to the edge's `--wait-timeout`, and a private call for a minute.
+- The sandbox wakes on the worker where it slept. If that one is draining or has no room, the sandbox [moves](/docs/architecture/moving-and-sleeping#move) to another worker with the same CPU model and wakes there. One pinned with `--node` waits for its worker.
+- A wake counts against the project's [quota](/docs/reference/profiles#quota) as a start does. Without room in it, the call fails with `quota_exceeded`, and the sandbox stays asleep.
+- A wake starts a new attempt of the same instance, with the same name, files, memory, and volumes. Its clock is set again, and its kernel gets fresh random bytes.
+- Connections through a private network that were open when it fell asleep end.
+- If the saved memory can't be restored, the sandbox boots afresh, and `sleep_error` says why.
+
+### Published ports
+
+While a sandbox sleeps, its worker listens on the ports it published with `-p`.
+It accepts up to 32 connections, wakes the sandbox, and passes them on once the sandbox is ready, with everything they sent in the meantime.
+A connection that has waited for a minute is closed.
+If the sandbox wakes on another worker, its ports open there, and the connections to the old worker end.
+
+Once the wake starts, the worker gives the ports back, and the sandbox takes them when it runs again.
+A connection that arrives between the two is refused, so a client should try again.
+A service has no such gap, because its published ports aren't the replica's own.
+
+## Stop, remove, and lifetime
+
+- `capsid stop` on a sleeping sandbox deletes its saved memory. Its files stay, and `capsid start` boots it afresh.
+- `capsid rm` removes a sleeping sandbox without a stop before it.
+- A new revision of a service starts a new replica, awake, and deletes the memory of the one that slept.
+- `--lifetime` counts from the start, asleep or awake, and a wake doesn't start it again. A sandbox whose lifetime ends while it sleeps stays stopped, and its saved memory is deleted.
+
+## The standby of a sleeping sandbox
+
+Capsid copies the sandbox's checkpoint and volumes to a second worker once it has slept for a minute, so one that sleeps only briefly between calls is never copied.
+The second worker needs the same CPU model, kernel, and Firecracker version.
+If the sandbox's [placement](/docs/reference/manifest#placement) spreads by a label, such as `zone`, Capsid prefers a worker with another value of it.
+
+- When the sandbox's worker has been unreachable for about 40 seconds, the next call wakes the sandbox at its standby. When the old worker returns, it deletes what it has.
+- If you [forget](/docs/guides/drain-or-replace-a-host#when-it-isnt-coming-back) the worker, the sandbox keeps sleeping at its standby, and gets a new one on a third worker.
+- The standby is removed as soon as the sandbox wakes, when its worker drains or is lost, and when another sandbox mounts one of the volumes.
+
+## Saves of a running sandbox
+
+With `standby = "always"`, the first save starts as soon as the sandbox is ready.
+A second worker keeps the newest one, with the same requirements as above.
+
+- The sandbox pauses while its memory is written and its disks are cloned. Connections stay open.
+- Files that share their blocks, on Btrfs and on XFS with reflinks, make the clone immediate. On other filesystems the disks are copied, and a sandbox that would have to copy more than 1 GiB isn't saved.
+- After a save that failed, the sandbox keeps running and the last save stays. The next try waits for the interval, then twice as long each time, up to 1 hour, or the interval if that's longer.
+- When the worker has been unreachable for about 40 seconds, the sandbox continues from its latest save on the second worker, with the same ID, files, and volumes.
+- When its worker restarts, or its VM dies, it continues from the latest save where it was.
+- A program that exits or fails isn't put back to a save. Its restart policy decides.
+- The same save is used once. If the sandbox ends again before it has a newer one, the restart policy decides.
+- The supervisor pauses the sandbox when its worker hasn't reached a controller for 20 seconds, so that it never runs twice. [When things fail](/docs/architecture/failures#leases) explains these times.
+
+## What you see
+
+`capsid ps` shows the state `sleeping`.
+`capsid inspect` shows these fields, which are absent when they don't apply:
+
+| Field                           | Meaning                                                                           |
+| ------------------------------- | --------------------------------------------------------------------------------- |
+| `sleep.checkpoint`              | The checkpoint that holds its memory                                              |
+| `sleep.since`                   | When it fell asleep, in milliseconds since the Unix epoch                         |
+| `sleep.reason`                  | `idle`, `requested` by `capsid sleep`, or `moving` to another worker              |
+| `sleep.standby.node`            | The worker that keeps the copy                                                    |
+| `sleep.standby.volumes`         | The copies of its volumes there                                                   |
+| `sleep.standby.whole_since`     | Since when all of the copy is there. It's used only from then on                  |
+| `sleep.standby_error`           | Why it has no standby. Capsid keeps trying                                        |
+| `sleep_error`                   | Why the last sleep or wake failed                                                 |
+| `saves.latest`                  | The save it would continue from, with its `checkpoint`, second `node`, `taken_at` |
+| `saves.next`                    | The save that is being taken or copied                                            |
+| `saves.due_at`                  | When the next save may start                                                      |
+| `saves.error`, `saves.failures` | Why the last try failed, and how many have failed since the last save             |
+| `saves.resuming`                | `true` while it's put back to `latest`                                            |
+| `saves.restored`                | The checkpoint it last continued from                                             |
+
+`capsid moves` lists a sandbox that continued on its second worker, with `save` and its age under `RESTORED FROM`.
+A program in the sandbox gets [events](/docs/reference/guest-api#sleep-and-wake) when it wakes and when it returned to a save.
+
+## Access
+
+`capsid sleep` needs `instance.write` on the sandbox, and a command, file operation, or forward that wakes it needs `instance.exec`.
+
+## Limits
+
+- A sleeping sandbox takes no memory or CPU of its project's quota, and its checkpoint counts under [`--snapshots`](/docs/reference/profiles#quota). A standby counts there on both workers, and so does every copy of a save.
+- A checkpoint needs disk for the sandbox's memory and the files it wrote. A worker sets aside a quarter of its disk for checkpoints unless its daemon has `--checkpoint-storage`.
+- During a save, both workers hold the latest one and the next.

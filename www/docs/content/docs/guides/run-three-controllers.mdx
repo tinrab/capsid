@@ -1,43 +1,70 @@
 ---
 title: Run three controllers
-description: Add two controllers to a Capsid cluster, so that it keeps working when one of them fails.
+description: Add two controllers to a Capsid cluster, so that it keeps working when one of them fails, and replace one that's gone.
 ---
 
-With one controller, nobody can deploy or restart anything while it's down.
-With three, the other two take over within seconds.
+In this guide, you add two controllers to a cluster that has one.
+With one, nobody can deploy or restart anything while it's down.
+With three, the other two choose another leader within seconds.
 
-[`capsid cluster up`](/docs/guides/set-up-a-cluster) adds controllers over SSH when you name three in its file; this guide does it by hand.
+You do each step by hand.
+[`capsid cluster up`](/docs/guides/set-up-a-cluster) does the same over SSH if you name three controllers in its file.
 
-This guide starts from a cluster with one controller and [at least one worker](/docs/guides/add-workers).
-The controllers are `10.0.0.10`, `10.0.0.12`, and `10.0.0.13`, and they need to reach each other on port 7000.
-Their clocks should agree to within a second or so, which NTP takes care of on most systems.
+## Before you start
 
-Your commands and manifests stay the same, and what's running keeps running.
-The new controllers' hosts become workers as well, so they also get instances.
-To keep them free, pass `--no-worker` to `capsid install`.
+- You need a cluster whose first controller is [open to other hosts](/docs/guides/add-workers#open-the-first-host-to-others), here at `10.0.0.10:7000`.
+- You need two more hosts that meet the [requirements](/docs/installation#requirements), here `10.0.0.12` and `10.0.0.13`, with the same release unpacked on them.
+  A worker can't become a controller unless you remove Capsid from it first.
+- The controllers must reach each other on port 7000, and you must reach them on port 7443.
+- Their clocks must agree to within a second or so, which NTP does on most systems.
+
+The hosts of the two controllers become workers as well.
+To keep instances off them, add `--no-worker` where the steps run `capsid install`.
+
+## Serve the API on the first controller
+
+Clients find the leader through the controllers' network API, so each controller needs an address for it.
+Run `capsid install` with [the flags that the daemon has](/docs/guides/change-the-daemons-flags#see-the-flags-it-has) and `--api-listen`, and store the address in the cluster:
+
+```sh
+sudo capsid install --api-listen 10.0.0.10:7443
+sudo capsid cluster init --endpoint 10.0.0.10:7000
+```
+
+The endpoint must be the one that the cluster already has.
 
 ## Add a controller
 
-Do this for each of the two new hosts, one after the other.
+Do this for `10.0.0.12`, and when it's done, for `10.0.0.13`.
 
-On the first controller:
+All controllers need the same seal file.
+On the host that joins, make the directory for it:
+
+```sh
+sudo install -d -m 700 /etc/capsid
+```
+
+On the first controller, write an enrollment file, and copy it and the seal file:
 
 ```sh
 sudo capsid cluster token --role controller --output /root/controller-2.json
 sudo scp /root/controller-2.json root@10.0.0.12:/root/
+sudo scp /etc/capsid/seal.key root@10.0.0.12:/etc/capsid/
 ```
 
-Copy the seal file from the first controller to `/etc/capsid/seal.key` on the new host, readable only by root.
-A controller can also get the key from another one that's running, but after a power cut there may be none.
-
-On the new host, unpack the same release as on the first one, and install it with the enrollment file:
+On the host that joins, install Capsid with them:
 
 ```sh
+sudo chmod 600 /etc/capsid/seal.key
 sudo capsid-VERSION/bin/capsid install --join /root/controller-2.json \
   --endpoint 10.0.0.12:7000 --api-listen 10.0.0.12:7443
 ```
 
-`capsid install` joins the cluster, starts `capsid.service`, and waits until the daemon answers.
+```txt
+Capsid VERSION runs as capsid.service
+```
+
+The enrollment file works once, in the 15 minutes after you wrote it, so write another one for the next host.
 
 ## Check it
 
@@ -52,28 +79,37 @@ MEMBER  ROLE    TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT
 1       leader  2     1       1,2,3   -         1136  1136     898
 ```
 
-One of them is the leader, and makes all changes.
-If you run a command that changes something or uses images on another controller, it's refused, and the message names the leader.
+One of them is the leader, which makes all changes.
+Another one refuses a command that changes something, and names the leader.
 
-To not have to care, use a token.
-With `--server`, its credentials file lists all controllers, and the CLI finds the leader by itself:
+With a token, the CLI finds the leader for you:
 
 ```sh
-sudo capsid token create me --role cluster-admin --on cluster --credentials me.json \
-  --server NODE_1=10.0.0.10:7443 --server NODE_2=10.0.0.12:7443 --server NODE_3=10.0.0.13:7443
-capsid context add prod --credentials me.json
-capsid context use prod
+sudo capsid token create trio-admin --role cluster-admin --on cluster --credentials trio.json
 ```
 
-`NODE_1` is what `capsid whoami` prints as `controller` on that host.
-The first controller needs `capsid install --api-listen 10.0.0.10:7443` for this.
+Copy `trio.json` to your machine, and make a context from it:
+
+```sh
+capsid context add trio --credentials trio.json
+capsid context use trio
+capsid cluster nodes
+```
+
+The file has the addresses of all controllers that have joined.
 
 ## Try it
 
-Stop the leader, and ask another controller:
+Stop the daemon on the leader:
 
 ```sh
 sudo systemctl stop capsid
+```
+
+On another controller, look who leads:
+
+```sh
+sudo capsid cluster controllers
 ```
 
 ```txt
@@ -81,49 +117,52 @@ MEMBER  ROLE    TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT
 2       leader  3     2       1,2,3   -         1169  1169     898
 ```
 
-The workers find the new leader, and instances don't notice.
-Start the old one again, and it follows.
+Instances keep running, and your context reaches the other leader without a change.
+Start the daemon again with `sudo capsid up`, and it follows.
 
-The new leader knows the names of all images, and workers still have the files that they need to start them.
-The original archives stay on the controller that pulled or imported them, though.
-If `capsid commit`, `capsid image export`, or `capsid image push` says that the archive is missing, pull or import the image again.
-
-## Give services a fixed address
-
-A service's published port is open on the leader's host, so after a failover it's on another one.
-For HTTP, run [edges](/docs/reference/route#edges) on two or more workers, and point your DNS records at them.
-They serve all routes, and keep going while the controllers elect a leader:
-
-```sh
-sudo capsid worker --state-dir /var/lib/capsid-worker --ingress-endpoint 10.0.0.21:7443 \
-  --edge 0.0.0.0:443 --edge-certificates /etc/capsid/certificates
-```
-
-Allow each one with `capsid node allow-edge NODE`.
-
-For other protocols, run a proxy on a separate host.
-
-On the leader, write an enrollment file with `--role proxy`, and copy it to the proxy's host.
-There:
-
-```sh
-sudo capsid proxy join --state-dir /var/lib/capsid-proxy --enrollment-file /root/proxy.json
-sudo capsid proxy serve --state-dir /var/lib/capsid-proxy --service web --publish 0.0.0.0:80:8080
-```
-
-This sends port 80 of the proxy to port 8080 of the service `web`.
-The proxy connects to the workers directly, so it keeps going while the controllers elect a leader.
-The workers need an `--ingress-endpoint`.
+An image that you imported or built has its archive only on the controller that took it.
+If `capsid image push`, `capsid image export`, or `capsid commit` says that the archive is missing, pull or import the image again.
 
 ## Replace a controller
 
-If a controller is gone for good, remove it, then add a new one as above:
+If you lose one of three controllers, replace it on the same day.
+Two still work, but if one of those stops too, the cluster has no leader.
+
+On another controller, remove it by its number, and give up the worker on its host.
+`NODE` is that worker's ID in `capsid cluster nodes`:
 
 ```sh
 sudo capsid cluster controller-remove 3
+sudo capsid cluster forget NODE --yes
 ```
 
-Do it soon.
-Two controllers work, but if you lose one of those, the cluster stops.
+Leave out the second command if the host was installed with `--no-worker`.
 
-[Replication](/docs/architecture/replication) explains how the controllers agree with each other.
+<Callout type="warn">
+
+`capsid cluster forget` declares everything on that host lost, including volumes without a backup.
+If the host still runs, [drain it](/docs/guides/drain-or-replace-a-host) first, and run `sudo capsid uninstall --purge --yes` on it between the two commands.
+
+</Callout>
+
+Then [add another controller](#add-a-controller).
+A host that had Capsid before must be uninstalled with `--purge` to join again.
+
+If two of three are gone, see [Recover a cluster](/docs/guides/recover-a-cluster#start-enough-controllers).
+
+## Clean up
+
+Remove the enrollment files and the copy of the credentials:
+
+```sh
+sudo rm /root/controller-*.json trio.json
+```
+
+To go back to one controller, replace neither: drain the host of controller 3, remove it as above, and do the same with controller 2.
+
+## Next
+
+- [Back up the controllers](/docs/guides/back-up-the-controllers), because three copies don't help against a mistake.
+- [Serve routes over HTTPS](/docs/guides/serve-routes-over-https), and [share an address between edges](/docs/guides/share-an-address-between-edges), so that the way in also survives the loss of a host.
+  A service that isn't HTTP can use [a proxy](/docs/guides/publish-a-tcp-service-through-a-proxy).
+- [Replication](/docs/architecture/replication) explains how the controllers agree.

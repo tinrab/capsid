@@ -1,11 +1,11 @@
 ---
 title: Private services
-description: How one Capsid instance calls another by name across hosts, why that works while the controllers are down, and where HTTP rules are checked.
+description: How one Capsid instance calls another by name across hosts, why that works without a controller, and where HTTP rules are checked.
 ---
 
-On a private network, an instance calls another by name, such as `http://db:5432`, and Capsid finds a ready replica on whichever host it's on.
-There's no shared network behind this.
-The two guests never exchange a packet.
+On a private network, an instance calls another by name, such as `http://db:5432`, and Capsid finds a ready replica on whichever worker it runs.
+The two guests share no network and never exchange a packet: their workers pass the connection on, over mutual TLS.
+Both workers decide from tables on their disks, so calls work without a controller.
 
 ## Following one call
 
@@ -18,82 +18,82 @@ flowchart LR
 ```
 
 1. The caller looks up `db`.
-   The DNS server in its network namespace answers with an address from `198.19.0.0/16`, which stands for the service and belongs to no machine.
-   Each network numbers its services on its own, so two networks can give the same address to different services, and a network created with `--like` gives each service the address it has in the other network.
-   A service the caller may not use has no name here at all.
+   The DNS server in its network namespace answers with an address from `198.19.0.0/16`, which stands for the service and belongs to no host.
+   A service that the caller may not use has no name here.
 2. The caller connects to that address.
    A firewall rule sends the connection to a gateway process in the same namespace.
 3. The gateway passes it to the worker, with the original address and the caller's identity.
-   The identity comes from the namespace the connection was made in, so the caller can't pretend to be someone else.
+   The identity comes from the namespace that the connection was made in, so the caller can't pretend to be another instance.
 4. The worker picks a ready backend at random and connects to its worker.
-   If that one doesn't answer within 750 milliseconds, it tries the next.
+   During a canary update, the new replicas get the share of calls that `canary_traffic` sets.
+   If there are several backends and one doesn't answer within 750 milliseconds, the worker tries the next.
 5. The backend's worker checks for itself that this caller may call this service, and passes the connection into the guest.
 
-## No controller in the path
+Each network numbers its services separately, so two networks can give the same address to different services.
+A network created with `--like` gives each service the address that it has in the other network.
 
-The controller isn't asked about any of this.
-It works out ahead of time who may call whom and where the ready replicas are, and sends each worker the part it needs.
-Workers keep that table on disk and decide from it.
+## Without a controller
 
-So calls between services go on while the controllers are down, or while a new leader is being elected.
-The table just stops changing until they're back.
+The leader works out ahead of time who may call whom and where the ready replicas are, and sends each worker the part that it needs.
+Workers keep that table on disk, so calls between services keep working while there's no leader.
+The table doesn't change until there is one.
 
-A change reaches the workers within moments, not instantly.
-Because both ends check, taking away access works as soon as either worker knows about it.
+A change takes a moment to reach the workers.
+Because both ends check, taking away access works as soon as either worker has the new table.
 
 ## When there's no replica
 
-A service can have no replicas because nobody has used it, or a replica that [sleeps](/docs/architecture/elasticity#a-replica-that-sleeps).
+A service can have no replicas because nobody has used it, or have one that [sleeps](/docs/architecture/elasticity#a-replica-that-sleeps).
 For such a service, the table says that a call can wake it.
 The numbered name of a replica that sleeps wakes it too; a service at zero has no replica that such a name could mean.
-
-A standalone sandbox that sleeps, or may sleep, wakes the same way for the services it provides.
+A standalone sandbox that sleeps, or may sleep, wakes the same way for the services that it provides.
 
 The caller's worker then keeps the connection and tells the leader that a call is waiting.
-The leader starts or wakes one, sends out the new table, and the worker connects.
-The caller notices only that its first answer takes longer, for up to a minute.
+The leader starts or wakes a replica, sends out the new table, and the worker connects.
+The caller waits for up to a minute, and then the call fails.
 
-Whether this caller may call the service is usually the service's own rule, and there's no replica to ask.
+Whether this caller may call the service is usually a rule of the service, and there's no replica to ask.
 The leader takes the rule from the manifest instead, so someone without access can't wake anything.
 
 A worker holds up to 32 calls for one service, and 256 in all.
-This part does need a leader: calls to running replicas go on without one, but nothing can be started.
+This part needs a leader: calls to running replicas work without one, but nothing can be started.
 
 ## Stopping a replica
 
 Before a replica stops, it's taken out of the table, and its calls get time to finish.
 Its own worker counts them.
-The worker also says when it has the new table, because only then can't another call come in.
+The worker also reports when it has the new table, since after that no new call can arrive.
 
 ## Rules for HTTP
 
 A service can allow a caller only certain requests, such as `GET /orders/*`.
 Then the backend's worker reads the HTTP requests and checks each one.
+It answers 400 to a path that two programs could read differently, such as one with an encoded slash.
+The caller's worker doesn't do it, so a worker that is taken over can't skip the rules for services that run elsewhere.
 
-It's the backend's worker, and not the caller's, so that a compromised worker can't skip the rules for services that run elsewhere.
-
-On such a port, the worker also tells the backend who's calling, in a `capsid-caller` header.
+On such a port, the backend's worker also names the caller to the backend, in a `capsid-caller` header.
 It replaces any header of that name that the caller sent.
 
 ## Imported services
 
-A network in a project below can [import](/docs/guides/connect-services#share-with-projects-below) a service that a network above shares.
+A network in a project below can [import](/docs/reference/private-network#share-with-projects-below) a service that a network above shares.
 The controller resolves the import once, when the network is created, and records the source network on the service.
 The import has its own address, which the caller's DNS server and firewall rule handle like any other.
 
 The workers match a call to a backend by the service's ID, so the controller gives the caller's route the source service's ID and the source network's ready replicas.
-The backend's worker admits a caller from another network on the network access rule alone; the backend's `callers` list is for its own network.
+The backend's worker admits a caller from another network on the network's access rule alone; the backend's `callers` list is for its own network.
 When the source stops sharing, the route keeps its address and lists no backends.
 
 ## On one host
 
-A single daemon is the worker at both ends.
-A new connection then needs the daemon to be up.
+A single daemon is the worker at both ends, so calls stop when the daemon does.
 
 ## Where the code is
 
-| Crate            | What it holds                                                    |
-| ---------------- | ---------------------------------------------------------------- |
-| `capsid-cluster` | The table and both workers' halves, in `src/private_services.rs` |
-| `capsid-daemon`  | The gateway process in the namespace                             |
-| `capsid-host`    | Checking HTTP rules, in `src/net/`                               |
+| Crate            | What it holds                                                                                                                      |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid-cluster` | The table and both workers' halves in `src/private_services.rs`, and calls that wait, with their limits, in `src/private_calls.rs` |
+| `capsid-store`   | Who may call whom, in `src/controller/private_network/`                                                                            |
+| `capsid-daemon`  | The gateway and the DNS server in the caller's namespace, in `src/helper_process/`                                                 |
+| `capsid-network` | The firewall rule that sends connections to the gateway, in `rules/private.nft`                                                    |
+| `capsid-host`    | Checking HTTP rules, in `src/net/`                                                                                                 |

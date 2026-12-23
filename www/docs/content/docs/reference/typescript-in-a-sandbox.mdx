@@ -1,0 +1,346 @@
+---
+title: 'TypeScript SDK: inside a sandbox'
+description: What a Node program in a sandbox can use, from its identity and result to child sandboxes, ledgers, buckets, and operators.
+---
+
+A Node program in a sandbox uses the [guest API](/docs/reference/guest-api) through the `guest()` function of `@capsidjs/sdk/guest`.
+The program needs the [package](/docs/reference/typescript-sdk), but neither the `capsid` command nor a token.
+
+```ts
+import { guest } from '@capsidjs/sdk/guest';
+
+const me = await guest().identity();
+console.log(me.name, me.node);
+await guest().result(JSON.stringify({ rows: 128 }));
+```
+
+What a sandbox can use depends on its [settings](/docs/reference/manifest#access-to-capsid-from-inside).
+A name that the settings don't list throws `NotFound` or `PermissionDenied`.
+Durations are in seconds, except in names that end in `_ms`.
+
+## Every name
+
+| Names                                                                                                                                        | Section                                           |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `guest`, `Guest`, `GuestEventsOptions`, `Service`, `Retried`                                                                                 | [The guest API](#the-guest-api)                   |
+| `Child`, `ChildDefinition`                                                                                                                   | [Child sandboxes](#child-sandboxes)               |
+| `Ledger`, `Appended`, `Page`, `Entry`, `Tail`, `Claimed`, `Trimmed`, `Writer`, `Snapshot`, `SnapshotRef`, `SnapshotObject`, `UnknownOutcome` | [Ledgers](#ledgers)                               |
+| `Replica`, `ReplicaOptions`, `ReplicaWriter`, `NotHolder`, `Holder`                                                                          | [Replicas](#replicas)                             |
+| `State`                                                                                                                                      | [The state of a replica](#the-state-of-a-replica) |
+| `Bucket`, `BucketObject`, `Listing`                                                                                                          | [Buckets](#buckets)                               |
+| `OperatorOptions`, `Reconcile`, `ReconcileContext`, `Reconciled`, `CustomObject`                                                             | [Operators](#operators)                           |
+
+The other error classes, such as `NotFound`, come from [`@capsidjs/sdk`](/docs/reference/typescript-sdk#errors).
+
+## The guest API
+
+`guest()` returns the `Guest` of the sandbox, always the same one.
+
+| Method of `Guest`                      | Meaning                                                                                                             |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `identity()`                           | Returns [who the sandbox is](/docs/reference/guest-api#identity)                                                    |
+| `token(audience, { lifetime })`        | Returns a signed token for another service                                                                          |
+| `certificate()`                        | Returns a certificate of the sandbox's identity, with its key                                                       |
+| `result(data)`                         | Posts up to 1 MiB of bytes or text as the result                                                                    |
+| `broker(name)`                         | Returns the URL of a [broker route](/docs/reference/egress#broker-route)                                            |
+| `brokers()`                            | Returns the sandbox's broker routes                                                                                 |
+| `events({ kinds, name, after, wait })` | Yields the [events](/docs/reference/guest-api#events) of the project, forever                                       |
+| `lifecycle({ after, wait })`           | Yields the sandbox's own [events](/docs/reference/guest-api#sleep-and-wake), such as `woke` and `restored`, forever |
+| `hold(seconds)`                        | Keeps the sandbox awake for up to 3,600 seconds (1 hour). `hold(0)` ends the hold                                   |
+| `handedOver()`                         | Tells Capsid, after a `stopping` event, that it can stop the sandbox                                                |
+| `service(name)`                        | Returns a [private service](/docs/reference/guest-api#private-services) that the sandbox may call, as a `Service`   |
+| `followService(service)`               | Yields the service each time that its ready backends change, forever                                                |
+| `spawn(definition, { requestId })`     | Starts a [child sandbox](#child-sandboxes), and returns a `Child`                                                   |
+| `children()`, `child(name)`            | Return the current children's records, or a `Child` by name                                                         |
+| `ledger(name)`                         | Returns a [`Ledger`](#ledgers)                                                                                      |
+| `replica(name, state, options)`        | Returns a [`Replica`](#replicas) of the ledger with this name                                                       |
+| `bucket(name)`, `buckets()`            | Return a [`Bucket`](#buckets), or the names of the sandbox's buckets                                                |
+| `operator(kind, reconcile, options)`   | [Reconciles](#operators) the objects of a kind                                                                      |
+
+- `after` is the `sequence` of the last event that you have, and `wait` is how many seconds one request waits, up to 30.
+- A `Service` has `name`, `address`, `ports`, `ready`, `wakes`, `ordinals`, `holder`, and `version`.
+- Methods that change something take a `requestId`, the one field of `Retried`.
+  If you repeat a request with the same ID, it takes effect once.
+- `Guest` has no methods for secrets, KMS keys, certificate authorities, durables, and the storage and alarm of a durable sandbox.
+  Send those requests to the [guest API](/docs/reference/guest-api) yourself.
+- For functions, sandboxes, and the rest of the project API, use [`Client.connect()`](/docs/reference/typescript-sdk#connection), which also works in a sandbox.
+
+## Child sandboxes
+
+`guest().spawn(definition)` starts a sandbox within the sandbox's [children budget](/docs/reference/guest-api#child-sandboxes).
+
+```ts
+import { guest } from '@capsidjs/sdk/guest';
+
+const child = await guest().spawn({
+  name: 'resize',
+  image: 'docker.io/library/alpine:3.22',
+  argv: ['echo', 'done'],
+});
+await child.wait();
+console.log((await child.logs()).text);
+await child.remove();
+```
+
+| Field of `ChildDefinition` | Default     | Meaning                                                                               |
+| -------------------------- | ----------- | ------------------------------------------------------------------------------------- |
+| `name`                     | required    | The child's name                                                                      |
+| `image`                    | required    | One of the images in the budget                                                       |
+| `argv`                     | the image's | The program and its arguments                                                         |
+| `kind`                     | `'job'`     | `'job'` or `'service'`                                                                |
+| `replicas`                 | 1           | The replicas of a service                                                             |
+| `env`                      | none        | Environment variables                                                                 |
+| `resources`                | none        | The [`[resources]`](/docs/reference/manifest#resources) of the manifest               |
+| `egress`                   | `'none'`    | `'public'` for internet access, if the parent has it                                  |
+| `ledgers`                  | none        | Ledgers of the parent, each with `'read'` or `'append'`, such as `{ orders: 'read' }` |
+| `restart`                  | none        | `'on_failure'` or `'unless_stopped'`                                                  |
+| `children`                 | none        | A budget for the child's own children: `max`, `vcpus`, `memory_mib`, and `images`     |
+| `bundles`                  | none        | Bundles of the parent, such as `[{ bundle: 'BUNDLE_ID', target: '/app' }]`            |
+| `workdir`                  | the image's | The working directory                                                                 |
+| `job`                      | none        | The [`[job]`](/docs/reference/manifest#jobs) settings of the manifest                 |
+
+A `Child` has its `name` and these methods.
+`replica` is the number of a replica, 0 by default.
+
+| Method                                     | Meaning                                                                                                                                 |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `inspect({ wait })`                        | Returns the child's record. For a job, it waits up to `wait` seconds for the end                                                        |
+| `wait()`                                   | Waits for the end of a job, and returns its record                                                                                      |
+| `logs({ replica, attempt, offset, wait })` | Returns a part of the output as `text`, and `next`, the `offset` of the next part                                                       |
+| `follow({ replica, offset })`              | Yields the output as text as it arrives, forever                                                                                        |
+| `exec(argv, { replica, wait, requestId })` | Runs a command, and returns its [state](/docs/reference/guest-api#child-sandboxes) once it exits or after `wait` seconds, 30 by default |
+| `result({ replica, attempt })`             | Returns the bytes that the child posted with `result`, or throws `NotFound`                                                             |
+| `remove({ requestId })`                    | Removes the child                                                                                                                       |
+
+## Ledgers
+
+`guest().ledger(name)` returns a `Ledger`, a [ledger](/docs/reference/guest-api-ledgers) of the sandbox.
+
+```ts
+import { guest } from '@capsidjs/sdk/guest';
+
+const orders = guest().ledger('orders');
+await orders.claim();
+const { start, end } = await orders.append(['first', 'second']);
+for await (const item of orders.follow({ from: start })) {
+  if ('snapshot' in item) continue;
+  console.log(item.index, item.data.toString());
+  if (item.index === end) break;
+}
+await orders.release();
+```
+
+| Name                                 | Meaning                                                                                                                                          |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `append(entries, { expectNext })`    | Appends an array of bytes or text as one batch, and returns an `Appended`                                                                        |
+| `read({ from, limit, wait })`        | Returns a `Page` of entries, from index 1 by default. `wait` is how many seconds to wait for one, up to 30                                       |
+| `follow({ from })`                   | Yields each `Entry`, forever. If `from` was trimmed, `{ snapshot }` with a `SnapshotRef` comes first                                             |
+| `tail({ linearizable })`             | Returns a `Tail`                                                                                                                                 |
+| `claim({ expectNext })`              | Claims the ledger, and returns a `Claimed`                                                                                                       |
+| `release()`                          | Releases the claim, and returns a `Claimed`                                                                                                      |
+| `putSnapshot(index, data)`           | Stores bytes as the application's state through `index`, and returns a `SnapshotRef`                                                             |
+| `putSnapshotObjects(index, objects)` | Stores an array of `SnapshotObject`, which name [bucket objects](/docs/reference/guest-api-ledgers#snapshots-of-bucket-objects), as the snapshot |
+| `snapshots()`                        | Returns the `SnapshotRef` of each snapshot that the ledger keeps, oldest first                                                                   |
+| `snapshot(index)`                    | Returns a `Snapshot`, the latest by default                                                                                                      |
+| `trim(through)`                      | Deletes entries through `through`, or through the oldest snapshot that the ledger keeps, if that is earlier. Returns a `Trimmed`                 |
+| `name`                               | The ledger's name                                                                                                                                |
+| `epoch`                              | The epoch of this object's claim, or `undefined`. The ledger sends it with every write                                                           |
+
+| Type             | Fields                                                                                        |
+| ---------------- | --------------------------------------------------------------------------------------------- |
+| `Appended`       | `start`, `end`, `tail`, `epoch`                                                               |
+| `Page`           | `entries`, `next`, `tail`, and `snapshot`, which is `null` unless `from` was trimmed          |
+| `Entry`          | `data`, a `Buffer`, and the [fields of its header](/docs/reference/guest-api-ledgers#entries) |
+| `Writer`         | `kind`, and for an attempt its `instance` and `attempt`                                       |
+| `Tail`           | `first`, `next`, `epoch`, `holder`, `snapshot`                                                |
+| `Claimed`        | `epoch`, and the `index` of the claim's or release's entry                                    |
+| `SnapshotRef`    | `index`, `size_bytes`, `digest`, `epoch`, `holder`, `objects`                                 |
+| `SnapshotObject` | `bucket`, `key`, `etag`                                                                       |
+| `Snapshot`       | `index`, `digest`, `data`, `objects`                                                          |
+| `Trimmed`        | `first`, the first index left                                                                 |
+
+**Rules**
+
+- A write is sent again for 30 seconds after a 503, a 504, or a lost connection.
+  Then it throws `UnknownOutcome`, a `TimedOut`, and the entries may or may not be in the ledger.
+- Every method that writes takes `requestId`.
+  To repeat a write from another process, such as a restarted sandbox, pass the ID of the first try within 60 seconds.
+- A wrong `expectNext` or an old epoch throws `Conflict`, with the ledger's `next` and `epoch` in `details`.
+
+### Replicas
+
+A `Replica` follows a ledger and keeps an application's state up to date with it.
+It claims the ledger when nobody holds it, so that one of several replicas writes.
+
+```ts
+import { setTimeout } from 'node:timers/promises';
+
+import { guest, type Entry, type Snapshot, type State } from '@capsidjs/sdk/guest';
+
+class Count implements State {
+  index = 0;
+  lines = 0;
+
+  applied() {
+    return this.index;
+  }
+
+  apply(entries: Entry[]) {
+    for (const entry of entries) {
+      if (entry.kind === 'data') this.lines += 1;
+      this.index = entry.index;
+    }
+  }
+
+  snapshot() {
+    return Buffer.from(JSON.stringify([this.index, this.lines]));
+  }
+
+  restore(snapshot: Snapshot) {
+    [this.index, this.lines] = JSON.parse(snapshot.data.toString());
+  }
+}
+
+const state = new Count();
+const replica = await guest().replica('orders', state).start();
+// Only one of the replicas gets the claim. The others wait here.
+while (!replica.holding) {
+  await setTimeout(100);
+}
+await replica.propose(['first']);
+console.log(state.lines);
+await replica.close();
+```
+
+| Option of `ReplicaOptions` | Default | Meaning                                                                        |
+| -------------------------- | ------- | ------------------------------------------------------------------------------ |
+| `snapshotEvery`            | 1,000   | How many entries the holder applies between two snapshots                      |
+| `claim`                    | `true`  | Whether to claim the ledger. Use `false` with a `read` binding                 |
+| `interval`                 | 1       | Seconds between two attempts to claim, and before a failed step is tried again |
+
+| Name                            | Meaning                                                                                   |
+| ------------------------------- | ----------------------------------------------------------------------------------------- |
+| `start()`                       | Starts to follow the ledger, and returns the replica                                      |
+| `close()`                       | Releases the claim, and stops the replica                                                 |
+| `holding`                       | Whether this replica holds the claim                                                      |
+| `propose(entries, { timeout })` | Appends entries, waits until the state has applied them, and returns the last one's index |
+| `writing(work)`                 | Calls the function `work` with a `ReplicaWriter`, and returns what it returns             |
+| `waitFor(index, { timeout })`   | Waits until the state has applied `index`                                                 |
+| `barrier({ timeout })`          | Waits until the state has every entry that was acknowledged before the call               |
+| `catchUp({ wait, until })`      | Applies the next page of entries now, and returns the index that the state reached        |
+| `storeSnapshot()`               | Stores a snapshot now, trims the ledger, and returns the snapshot's index                 |
+| `handOver()`                    | Releases the claim for good, and calls `guest().handedOver()`                             |
+| `currentHolder()`               | Returns the ledger's `Holder`, or `undefined` if there is none                            |
+| `ledger`, `state`               | The replica's `Ledger` and its state                                                      |
+
+While `work` runs, the state has applied every entry, and no other write of the replica runs.
+`writer.append(entries, { requestId })` appends right after them.
+
+A `Holder` has the `writer` that claimed the ledger, and its `state`: `running`, `stopped`, or `unknown`.
+
+**Rules**
+
+- A replica doesn't hold the claim right after `start()`.
+  The first attempt to claim comes after `interval` seconds.
+- A write on a replica without the claim throws `NotHolder`, a `Conflict` whose `holder` is the one that has it.
+  A server then forwards the request to the [holder name](/docs/reference/private-network#reach-the-replica-that-writes) of its service.
+- `propose`, `waitFor`, and `barrier` throw `TimedOut` after `timeout` seconds, 30 by default.
+- The holder stores a snapshot every `snapshotEvery` entries, and trims the ledger to the oldest snapshot that it keeps.
+- On `stopping`, a replica calls `handOver()`.
+  After `woke`, `forked`, and `restored`, it checks whether it still holds the claim.
+- After `start()`, SIGTERM makes the replica release its claim, and ends the process with status 143.
+- A failure in the background, such as one that the state throws, is printed to standard error and tried again.
+
+### The state of a replica
+
+The state is an object with the four methods of the interface `State`.
+Each can return a promise.
+
+| Method              | Meaning                                                                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied()`         | Returns the index of the last entry that the state has applied. A state that is only in memory starts at 0                            |
+| `apply(entries)`    | Applies the entries, and records the index of the last one in the same step. If it can't, applying an entry twice must change nothing |
+| `snapshot()`        | Returns the state as of `applied()`, as bytes or as an array of `SnapshotObject`                                                      |
+| `restore(snapshot)` | Replaces the state with a `Snapshot`                                                                                                  |
+
+`apply` also gets the entries of claims and releases, which have no data.
+
+[`FakeLedgers`](/docs/reference/typescript-testing#fakeledgers) runs a replica in a test without Capsid.
+
+## Buckets
+
+`guest().bucket(name)` returns a `Bucket`, a [bucket](/docs/reference/guest-api-buckets) of the sandbox.
+
+```ts
+import { guest } from '@capsidjs/sdk/guest';
+
+const reports = guest().bucket('reports');
+await reports.put('2026/report.txt', 'all is well', { contentType: 'text/plain' });
+for await (const found of reports.list({ prefix: '2026/' })) {
+  console.log(found.key, found.size, (await reports.get(found.key)).toString());
+}
+```
+
+| Method                                                                    | Meaning                                                                                                                 |
+| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `put(key, data, { contentType, metadata, ifMatch, ifAbsent, requestId })` | Writes bytes or text as the object, and returns its `BucketObject`                                                      |
+| `get(key, { range, ifMatch })`                                            | Returns the bytes as a `Buffer`. `range: [0, 99]` returns the first 100                                                 |
+| `head(key)`                                                               | Returns the `BucketObject` without the bytes                                                                            |
+| `copy(source, key, { sourceBucket, ifAbsent })`                           | Writes the object `source` under `key`, and returns its `BucketObject`. `sourceBucket` is another bucket of the sandbox |
+| `remove(key, { ifMatch })`                                                | Removes the object, and returns its `BucketObject`, or `null` if there was none                                         |
+| `list({ prefix, delimiter })`                                             | Yields the `BucketObject` of every object under the prefix. With a `delimiter`, it leaves out the objects below it      |
+| `page({ prefix, delimiter, after, limit })`                               | Returns a `Listing`: one page of `objects`, the `prefixes` up to a `delimiter`, and `next`, which you pass as `after`   |
+
+A `Bucket` also has its `name`.
+A `BucketObject` has `key`, `etag`, `size`, `content_type`, `written_at`, and `metadata`.
+
+`ifMatch` is the ETag that the object must have, and `ifAbsent: true` writes only if the key has no object.
+If the condition fails, the method throws `PreconditionFailed`.
+
+If the answer of a `put` was lost, repeat it with the same `requestId`.
+The second one succeeds even if its condition fails by now, because the object is the first one's.
+
+## Operators
+
+`guest().operator(kind, reconcile, options)` reconciles the objects of a [kind](/docs/reference/kinds#a-workload-as-the-reconciler) that names the sandbox's workload.
+It runs until the `signal` of its options aborts, and then waits for the runs that have started.
+
+```ts
+import { guest } from '@capsidjs/sdk/guest';
+
+await guest().operator('counter', (counter, ctx) => {
+  if (counter.removing_since !== null) {
+    ctx.release('counter');
+    return;
+  }
+  ctx.finalize('counter');
+  ctx.status({ ready: true, observed_generation: counter.generation });
+});
+```
+
+| Option of `OperatorOptions` | Default | Meaning                                 |
+| --------------------------- | ------- | --------------------------------------- |
+| `workers`                   | 8       | How many objects are reconciled at once |
+| `signal`                    | none    | An `AbortSignal` that ends the operator |
+
+`reconcile`, a function of the type `Reconcile`, gets the object, a `CustomObject` with its [fields](/docs/reference/kinds#an-objects-fields), and a `ReconcileContext`.
+It returns nothing, or a `Reconciled`, which is `{ after_ms }` with the milliseconds after which to run again.
+It can also return a promise.
+
+| Method of `ReconcileContext` | Meaning                                             |
+| ---------------------------- | --------------------------------------------------- |
+| `status(value)`              | Sets the object's status                            |
+| `finalize(name)`             | Adds a finalizer, which delays the object's removal |
+| `release(name)`              | Removes a finalizer                                 |
+
+**Rules**
+
+- `reconcile` runs after an object changes, and for every object when the sandbox starts to hold the kind and every `resync_every_ms`.
+- It runs once at a time for each object, and for up to `workers` objects at once.
+- What the context got is written after `reconcile` returns.
+  If `reconcile` throws, nothing is written, and it runs again after 1 second.
+  The wait doubles with each failure, up to 5 minutes.
+- One sandbox holds the kind at a time.
+  The others ask for it every 5 seconds.
+
+[Run an operator in a sandbox](/docs/guides/run-an-operator-in-a-sandbox) deploys one.

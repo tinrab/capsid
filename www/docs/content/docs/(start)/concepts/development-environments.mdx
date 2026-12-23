@@ -1,10 +1,10 @@
 ---
 title: Development environments
-description: How capsid dev runs a repository's code on a cluster from one file, capsid.toml, with packages from nixpkgs, snapshots of the working tree, fanned-out runs, and instances of your own.
+description: What capsid dev makes of a repository's capsid.toml, and how runs, snapshots, and instances of your own work.
 ---
 
-A development environment is what a repository's code needs to run, written down in `capsid.toml` at the repository's root: a base image, packages from nixpkgs, build steps, variables, resources, and the services the code talks to.
-`capsid dev` runs the code from that file on the cluster, so a laptop can use workers with more cores, GPUs it lacks, or a database of its own, without an image built by hand.
+A development environment is what a repository's code needs to run, described in the file `capsid.toml`.
+`capsid dev` runs the code from that file on Capsid's hosts, so you can use more cores, GPUs, or a database of your own without building an image by hand.
 
 ```toml title="capsid.toml"
 [environment]
@@ -25,47 +25,64 @@ capsid dev run -- blender --version
 
 ## The file and the lock
 
-`capsid dev lock` pins what can move: the base image's manifest, the nixpkgs commit, and every store path the packages need, each with the hash its binary cache signed.
-It writes them to `capsid.lock`, which you commit with the file, so the same lock gives the same environment on any cluster.
-The other `dev` commands refuse a lock that no longer matches the file.
+`capsid dev lock` writes `capsid.lock`, which you commit with the file.
+It pins the base image, the nixpkgs commit, and every package with its hash, so the same lock gives the same environment on any cluster.
+`capsid dev build`, `run`, `up`, and `prebuild` refuse a lock that doesn't match the file.
 
-Packages come from nixpkgs without Nix on your machine or the workers.
-Nix runs once, in a sandbox, when you lock, to turn names such as `blender` into store paths.
-After that Capsid fetches the archives from the caches, checks their signatures and hashes, and unpacks them into one layer under `/nix/store`.
+Packages come from nixpkgs, without Nix on your machine or the hosts.
+Nix runs once, in a sandbox, when you lock.
+Capsid then fetches the packages from their binary caches and checks their signatures.
 
 ## The environment's image
 
-The environment is an ordinary image, built on the cluster in three parts: the base image, one layer with the packages, and each step in `[[environment.steps]]` committed on top.
-Every part is named by the digest of its inputs, so it is built once in a project and shared with the projects below it.
-A team that builds an environment in its own project, with `capsid dev prebuild`, builds it once for all its members' instances.
-
-## Snapshots
-
-Each run sees one snapshot of the working tree: a new version of the dataset `dev-src-NAME` in the instance's project, without `.git` and what `.gitignore` and `[sync] exclude` leave out.
-Only files the dataset doesn't have yet travel, so 30 GB of scenes upload once and a changed file uploads alone.
-A run mounts the snapshot at `/work` with writes going to an overlay, so a run can write beside its inputs without changing the snapshot.
+The environment is an ordinary image that Capsid builds from three parts: the base image, one layer with the packages, and the steps in `[[environment.steps]]`.
+It builds each part once in a project, and shares it with the projects below.
+`capsid dev prebuild` in a team's project therefore builds the environment for everybody in the team.
 
 ## Runs
 
-`capsid dev run -- COMMAND` runs a command once and streams its output, and its exit status is the command's.
-`--each GLOB` and `--count N` run it many times as a [job group](/docs/guides/run-a-batch-of-jobs), one job per matching file, across as many workers as the project's quota allows.
-`--out DIR` collects what the runs wrote under `DIR` and downloads it into your tree.
-`--gpu` asks for GPUs, and the run goes to gVisor, since Firecracker takes none.
+`capsid dev run -- COMMAND` runs a command in a fresh sandbox, streams its output, and exits as the command does.
+
+Each run sees a **snapshot** of your working tree at `/work`, without `.git` and what `.gitignore` and `[sync] exclude` leave out.
+Capsid uploads only the files that changed since earlier snapshots.
+A run can write beside its inputs without changing the snapshot, and `--out DIR` copies what it wrote under `DIR` back into your tree.
+
+- `--each GLOB` and `--count N` run the command many times, as a [group of jobs](/docs/concepts/jobs#many-jobs-at-once).
+- `--gpu` asks for [GPUs](/docs/concepts/gpus) and runs the command in gVisor, unless the file names a runtime.
 
 ## Instances
 
-An instance is a project of your own below the current one, `dev-PERSON` by default, with the file's services and a box: a sandbox of the environment with `/work` on a volume.
-Every `dev` command that writes, runs included, works in an instance, so a developer needs only to be able to create projects in the team's project, which the `developer` role gives, and administers the instances they create.
-`capsid dev exec -- COMMAND` sends what changed in your tree to the box, then runs the command there, so build caches such as `target/` or `node_modules/` stay warm between commands.
-The services and the box share the instance's private network, so the box reaches `db:5432` by name.
-After 30 minutes without use, the box and the services [sleep](/docs/guides/let-idle-sandboxes-sleep), and the next command or push wakes them where they were.
-An agent gets an instance of its own the same way, and `capsid dev diff` gives its work back as a patch.
+An **instance** of an environment is a project of your own, `dev-PERSON` by default.
+It's a different thing from an [instance](/docs/concepts/instances) in `capsid ps`.
+It has the file's services, and a **box**: a sandbox that stays, with `/work` on a volume.
 
-## How a team lays it out
+```sh
+capsid dev exec -- cargo test
+```
 
-The project tree is the organization: a team's project holds its environments, prebuilds, and shared infrastructure, and each developer's instances sit below it.
-Limits add up through the tree, so instances share the team's quota, and `capsid usage --by child` splits the bill by instance.
-An instance's services are its own; infrastructure a whole team shares, such as a staging database, runs in the team's project, which shares the service and its secrets with the projects below, and the file's `[dev] import` and `[environment] secrets` reach them.
+This sends what changed in your tree to the box, then runs the command there.
+Build caches, such as `target/` or `node_modules/`, stay in the box between commands.
+The box reaches the services by name, such as `db:5432`.
 
-The [reference](/docs/reference/dev-file) has every field, option, and limit.
-[Set up a development environment](/docs/guides/set-up-a-development-environment) walks through it from the first file, and two more guides cover [rendering many files](/docs/guides/render-many-files-on-a-cluster) and [testing on a GPU you don't have](/docs/guides/test-on-a-gpu-you-dont-have).
+After 30 minutes without use, the box and the services [sleep](/docs/concepts/instances#sleeping), and the next command wakes them.
+
+An agent can have an instance of its own.
+`capsid dev diff` prints its changes as a patch.
+
+## In a team
+
+A team's project holds what everybody uses, such as prebuilt environments, a staging database, and secrets.
+Each person's instance is a project below it.
+
+You need the `developer` role in the team's project, which lets you create projects there.
+You administer the instances that you create, and all commands except `capsid dev prebuild` work in them.
+
+The instances share the team's quota.
+`capsid usage --by child` shows what each of them used.
+
+## Next
+
+- [Set up a development environment](/docs/guides/set-up-a-development-environment)
+- [Share a development environment](/docs/guides/share-a-development-environment)
+- [Render many files on a cluster](/docs/guides/render-many-files-on-a-cluster), and [test on a GPU you don't have](/docs/guides/test-on-a-gpu-you-dont-have)
+- [Every field of `capsid.toml`](/docs/reference/dev-file), and [the commands](/docs/reference/dev-commands)

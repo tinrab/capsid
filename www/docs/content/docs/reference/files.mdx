@@ -1,10 +1,10 @@
 ---
 title: Files in a sandbox
-description: The operations of capsid fs and its API route, their limits, and the failures they return.
+description: The rules and limits of capsid fs, the failures it returns, and the operations of its API route.
 ---
 
-`capsid fs` reads and changes the files of a running sandbox one at a time, without copying a tree in or out.
-It is meant for programs and agents that work on a few files between commands; `capsid cp` is still the way to move directories, and the only way into a stopped sandbox.
+`capsid fs` reads and changes the files of a running sandbox one at a time, for programs and agents that work on a few files between commands.
+To copy a directory, or to reach a stopped sandbox, use [`capsid cp`](/docs/reference/cli/files#capsid-cp).
 
 ```sh
 capsid fs mkdir -p box /work
@@ -14,47 +14,57 @@ capsid fs cat box /work/main.py
 capsid fs ls box /work
 ```
 
-## Commands
+[`capsid fs`](/docs/reference/cli/files#capsid-fs) has eight commands: `stat`, `ls`, `cat`, `write`, `chmod`, `mkdir`, `rm`, and `mv`.
+The Python SDK has the same operations in [`sandbox.fs`](/docs/reference/python-sandboxes#files).
 
-| Command                             | Does                                                                                            |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `capsid fs stat SANDBOX PATH`       | Describes a file, directory, or symlink; `-L` follows a final symlink                           |
-| `capsid fs chmod SANDBOX MODE PATH` | Sets the permission bits, in octal such as `640`, following a final symlink                     |
-| `capsid fs ls SANDBOX PATH`         | Lists a directory's entries in name order                                                       |
-| `capsid fs cat SANDBOX PATH`        | Prints the file's bytes; `--offset` and `--length` print a range                                |
-| `capsid fs write SANDBOX PATH`      | Writes standard input to the file, making it or replacing it; `--append` adds to its end        |
-| `capsid fs mkdir SANDBOX PATH`      | Makes a directory; `-p` makes missing parents and accepts a directory that is there             |
-| `capsid fs rm SANDBOX PATH`         | Removes a file, a symlink, or an empty directory; `-r` removes a tree, `-f` accepts a gone path |
-| `capsid fs mv SANDBOX FROM TO`      | Renames a file or directory, replacing a file at `TO`                                           |
+## Output
 
-`--attempt ID` makes a command act only while that attempt of the sandbox runs, so a restart in between fails it with `conflict` instead of touching the new attempt.
+With `--json`, the commands print these objects:
 
-With `--json`, `stat` and `ls` print entries, `cat` prints `{"kind": "read", "data": BASE64, "end": true}`, `write` prints `{"path": PATH, "bytes": COUNT}`, and the others print `{"kind": "done"}`.
-Without it, `cat` writes the raw bytes.
+| Command                      | Prints                                          |
+| ---------------------------- | ----------------------------------------------- |
+| `stat`                       | An entry                                        |
+| `ls`                         | A list of entries                               |
+| `cat`                        | `{"kind": "read", "data": BASE64, "end": true}` |
+| `write`                      | `{"path": PATH, "bytes": COUNT}`                |
+| `chmod`, `mkdir`, `rm`, `mv` | `{"kind": "done"}`                              |
 
-An entry has `name`, `kind` (`file`, `directory`, `symlink`, or `other`), `size`, `mode`, `uid`, `gid`, `modified_at`, and `target` for a symlink.
-A name that isn't UTF-8 is shown with its unreadable bytes replaced and `"lossy": true`; such an entry can't be named in another operation.
+An entry has these fields:
+
+| Field         | Meaning                                                                                      |
+| ------------- | -------------------------------------------------------------------------------------------- |
+| `name`        | The name in its directory                                                                    |
+| `kind`        | `file`, `directory`, `symlink`, or `other`                                                   |
+| `size`        | The size in bytes                                                                            |
+| `mode`        | The permission bits                                                                          |
+| `uid`, `gid`  | Who owns it                                                                                  |
+| `modified_at` | When it last changed, in milliseconds since the Unix epoch                                   |
+| `target`      | Where a symlink points                                                                       |
+| `lossy`       | `true` if the name isn't UTF-8, so its other bytes are replaced and no operation can name it |
 
 ## Paths
 
-Paths are absolute and may not contain `..`.
-They resolve inside the sandbox's root filesystem: a symlink is followed as the sandbox would see it, and one that points above `/` stays at `/`.
-`/` can't be removed or renamed.
+- A path is absolute, has up to 4,096 bytes, and has no `..`.
+- Symlinks are followed as the sandbox would follow them, and one that points above `/` stays at `/`.
+- `/` can't be removed or renamed, and nothing can be renamed to it.
+- Files and directories that `capsid fs` makes belong to the sandbox's user, as those that `capsid cp` copies in do.
 
-Files and directories that `fs` makes belong to the sandbox's user, as files that `capsid cp` copies in do.
+`--attempt ID` runs a command only while that attempt of the sandbox runs.
+After a restart, the command fails with `conflict`.
 
 ## Retries
 
-There is no request ID.
-Each operation is safe to send again by what it does: a write lands the same bytes at the same offset, `mkdir -p` accepts the directory it made, and `rm -f` accepts the path it removed.
-Only a retried `mv` whose first try worked fails, with `not_found` for its source.
+You can send every operation again, so there is no request ID.
+A `write` puts the same bytes at the same offset, `mkdir -p` accepts the directory that it made, and `rm -f` accepts a path that is missing.
+Only a second `mv` fails after the first one worked, with `not_found` for its source.
 
 ## Limits
 
-One operation reads or writes at most 1 MiB.
-`cat` and `write` split larger files into 1 MiB pieces, so a file that changes in between can mix old and new bytes.
-A listing page holds up to 48 KiB of entries; `ls` reads every page.
-An operation that takes longer than 60 seconds fails with `timed_out`.
+- One operation reads or writes at most 1 MiB.
+  `cat` and `write` split larger files into pieces of 1 MiB, so a file that changes in between can mix old and new bytes.
+- A page of a listing holds up to 48 KiB of entries, and `ls` reads every page.
+- An operation that takes longer than 60 seconds fails with `timed_out`.
+- The body of an API request has up to 2 MiB.
 
 ## Failures
 
@@ -62,35 +72,40 @@ An operation that takes longer than 60 seconds fails with `timed_out`.
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `not_found`         | The sandbox or the path doesn't exist                                                                                             |
 | `conflict`          | The sandbox isn't running or runs another attempt than `--attempt`, the path exists already, or a directory to remove isn't empty |
-| `invalid_input`     | A relative path, `..`, a directory, a pipe, or a device where a file belongs, or the root as a target                             |
+| `invalid_input`     | The path is relative, has `..`, or is the root, or it's a directory, a pipe, or a device where the operation needs a file         |
 | `permission_denied` | The sandbox's user can't change the path, or its filesystem is read-only                                                          |
 | `storage_full`      | The sandbox's disk is full                                                                                                        |
+| `timed_out`         | The operation took longer than 60 seconds                                                                                         |
 
-The CLI exits with each failure's code, listed in [Failures and exit codes](/docs/reference/failures).
+[Failures and exit codes](/docs/reference/failures) has the exit code of each.
 
 ## The API
 
-Each command is one request to `POST /v1/instances/SANDBOX/fs`, which callers who may run `capsid cp` on the sandbox may use:
+Each operation is one request to `POST /v1/instances/SANDBOX/fs`, which needs the same access as `capsid cp`:
 
 ```json
 { "operation": { "op": "read", "path": "/work/main.py", "offset": 0, "length": 1048576 } }
 ```
 
-| `op`     | Fields                                                                                     | Reply                                                |
-| -------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------- |
-| `stat`   | `path`, and `follow` to follow a final symlink                                             | `{"kind": "stat", "entry": ENTRY}`                   |
-| `list`   | `path`, and `after`, the `next` of the page before                                         | `{"kind": "listed", "entries": [...], "next": TEXT}` |
-| `read`   | `path`, `offset`, `length`                                                                 | `{"kind": "read", "data": BASE64, "end": BOOL}`      |
-| `write`  | `path`, `offset`, `data` in base64, `create`, `truncate`, and `mode` for a file it creates | `{"kind": "done"}`                                   |
-| `set`    | `path`, and any of `mode`, `size`, and `times` as `{"accessed_at": MS, "modified_at": MS}` | `{"kind": "done"}`                                   |
-| `mkdir`  | `path`, `parents`                                                                          | `{"kind": "done"}`                                   |
-| `remove` | `path`, `recursive`, `missing_ok`                                                          | `{"kind": "done"}`                                   |
-| `rename` | `from`, `to`                                                                               | `{"kind": "done"}`                                   |
+An optional `expected_attempt` beside `operation` does what `--attempt` does.
 
-`expected_attempt` beside `operation` does what `--attempt` does.
-`next` is opaque text, and the last page of a listing has none.
-A read's `end` says that the file ends with `data`.
-`set` follows a final symlink, cuts or extends the file to `size`, and needs one of its fields; a `mode` is at most `0o7777`.
-The body of a request may be at most 2 MiB.
+| `op`     | Input                                                                           | Returns                                              |
+| -------- | ------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `stat`   | `path`, and optionally `follow`                                                 | `{"kind": "stat", "entry": ENTRY}`                   |
+| `list`   | `path`, and optionally `after`                                                  | `{"kind": "listed", "entries": [...], "next": TEXT}` |
+| `read`   | `path`, `offset`, `length`                                                      | `{"kind": "read", "data": BASE64, "end": BOOL}`      |
+| `write`  | `path`, `offset`, `data` in base64, `create`, `truncate`, and optionally `mode` | `{"kind": "done"}`                                   |
+| `set`    | `path`, and at least one of `mode`, `size`, and `times`                         | `{"kind": "done"}`                                   |
+| `mkdir`  | `path`, `parents`                                                               | `{"kind": "done"}`                                   |
+| `remove` | `path`, `recursive`, `missing_ok`                                               | `{"kind": "done"}`                                   |
+| `rename` | `from`, `to`                                                                    | `{"kind": "done"}`                                   |
 
-The Python SDK's [`sandbox.fs`](/docs/reference/python-sdk#files) makes the same requests.
+**Rules**
+
+- Every field that isn't optional is required, also the booleans `create`, `truncate`, `parents`, `recursive`, and `missing_ok`.
+- `follow`, `false` by default, follows a symlink at the end of the path.
+- `next` is what to send as `after` for the next page, and the last page has none.
+- `end` says that the file ends with `data`.
+- `mode` is a number up to 4,095 (`0o7777`), and `write` uses it only for a file that it creates.
+- `set` follows a symlink at the end of the path, and `size` cuts or extends the file.
+- `times` is `{"accessed_at": MS, "modified_at": MS}`.

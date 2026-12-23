@@ -710,9 +710,9 @@ export class FakeDaemon {
       body.if_revision !== revision
     ) {
       throw new Failure(
-        'precondition_failed',
-        412,
-        `object ${key(name)} is at revision ${revision}`,
+        'conflict',
+        409,
+        `${key(name)} is at revision ${revision}, not ${body.if_revision}`,
       );
     }
     const object = {

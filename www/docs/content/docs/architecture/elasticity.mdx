@@ -4,15 +4,12 @@ description: How Capsid keeps sandboxes waiting in a pool, hands each one to a s
 ---
 
 Capsid changes how much runs in three ways: pools start sandboxes before anyone asks, autoscaling gives a service as many replicas as it needs, and functions get a sandbox for each call.
-
-Starting a sandbox takes time, and a caller may not want to wait.
-With a pool, it's already there.
-That raises two questions: how does a waiting sandbox get exactly one owner, and who pays for the room it takes?
+The leader decides all of it, from records in the database and from load reports that it keeps in memory.
 
 ## Handing one out
 
-The leader knows which sandboxes are ready, but the sandbox runs somewhere else.
-Both sides have to agree on who owns it.
+With a [pool](/docs/concepts/pools), a caller claims a sandbox that already runs.
+The leader knows which sandboxes are ready, but the sandbox is on a worker, and both have to agree on its one owner.
 
 ```mermaid
 sequenceDiagram
@@ -31,14 +28,14 @@ sequenceDiagram
     L-->>C: the sandbox
 ```
 
-The reservation is a commit, so a new leader finds it and sends the same request to the worker.
+The reservation is a commit in the database, so a new leader finds it and sends the same request to the worker.
 The request travels with the instance's other commands, which are numbered and can be repeated without harm.
 The worker writes the claim to its journal before it answers.
 It gives a repeat the same answer, and it never holds one sandbox for two claims.
 
 If the worker doesn't answer within 30 seconds, the leader picks another sandbox for the claim.
 It deletes the first one, because the worker may have handed it over by then.
-A sandbox that may have had an owner never goes back to the pool.
+A sandbox that may have had an owner never returns to the pool.
 
 The caller's request ID names the claim.
 A caller that lost its connection asks again with the same ID, and gets the same sandbox.
@@ -46,10 +43,9 @@ A caller that lost its connection asks again with the same ID, and gets the same
 ## Ending a lease
 
 The worker counts the lease, on a clock that nobody can set.
-When it's over, the worker stops the sandbox, even if it can't reach any controller.
-The leader hears of it later.
+When the lease ends, the worker stops the sandbox, even if it can't reach a controller.
 
-If the worker's own process is down at that moment, the sandbox keeps running until the process is back, which then stops it first.
+If the worker's own process isn't running at that moment, the sandbox keeps running until the process is back, which then stops it first.
 
 A renewal is another numbered request.
 The caller gets its answer after the worker has started the lease again.
@@ -61,8 +57,8 @@ Waiting sandboxes must not know any caller's secrets, so a claim's settings go t
 The command names the secrets, but doesn't contain them.
 The agent asks for the values over the guest API, as it does when a sandbox starts, and the leader hands them out only to the sandbox that the claim holds.
 
-`--no-egress` comes first.
-The supervisor takes the link to the host down, and nothing of the claim enters the sandbox before that has happened.
+With `--no-egress`, the supervisor first takes down the sandbox's link to the host.
+Nothing of the claim enters the sandbox before that has happened.
 
 ## How many wait
 
@@ -70,14 +66,13 @@ On each pass, the leader compares the sandboxes that wait with the number that s
 That number is `ready`, or a share of the claimed ones with `buffer_percent`, plus one for each caller who's waiting.
 It starts at most 4 at a time, so that a large pool doesn't use up a worker's disk and CPU at once.
 
-The same write that finds a sandbox to be one too many also marks it for removal, so nobody can claim it in between.
+The write that decides that a sandbox is surplus also marks it for removal, so nobody can claim it in between.
 
 ## Giving way
 
-A waiting sandbox holds memory and CPU that it doesn't use yet.
-So any other work may have its place, whatever the priority.
+A waiting sandbox holds memory and CPU that it doesn't use yet, so any other work may take its place, whatever the priority.
 When an instance doesn't fit, the [scheduler](/docs/architecture/scheduling) looks for waiting sandboxes to remove before it considers anything that's in use.
-It then holds the worker for that instance, so the pool can't fill the gap first.
+It then keeps the room on that worker for the instance, so the pool can't fill it first.
 
 The pool's next sandbox waits for room like any other run.
 It keeps its place in the queue, and the pool doesn't add more behind it.
@@ -89,57 +84,54 @@ A claim does the opposite and takes from the worker that has the most.
 
 A service can have its connections accepted in several places: by the leader's host, by each `capsid proxy serve`, and by each [edge](/docs/architecture/edge).
 Whoever accepts a connection counts it, and reports its totals to the leader a few times a second.
-Totals are safer than changes: if a report is lost, the next one makes up for it.
+It reports totals and not changes, so if a report is lost, the next one makes up for it.
 
 [Private calls](/docs/architecture/private-services) and requests through routes are counted by workers: the caller's or the edge's while one waits for a replica, and the replica's own once it's connected.
 
-The leader keeps the reports in memory and stores only its decisions.
-A new leader starts without any, so it has to be careful with what it doesn't know.
-
-That's the main rule: the reports are a lower bound.
+The leader keeps the reports in memory and stores only its decisions, so a new leader starts without any.
+That's why it treats the reports as a lower bound.
 If one proxy alone carries enough for 5 replicas, the service needs at least 5, whatever the others say.
 To remove a replica, the leader must have heard from everyone, without a gap, for the whole window.
 So a proxy that's cut off, or a change of leader, can delay scaling down but never cause it.
 
-A proxy that's gone for good doesn't block this forever.
-Its credentials for the replicas last 5 minutes, and after that it can't open a connection, so nobody waits for its report.
+A proxy that's lost blocks this for 5 minutes.
+That's how long its credentials for the replicas last, and after that it can't open a connection, so nobody waits for its report.
 
 ## How fast
 
 The target is the load divided by what one replica takes.
 A policy with a CPU share also counts the replicas' CPU use: when it's above the share, the target is at least the use divided by the share, so 150% against 70% asks for 3.
-The larger of the two counts wins.
+The target is the larger of the two counts.
 The project's [script host](/docs/architecture/scripts#requests) scales this way, on 64 edge requests a replica and 70% CPU, when its `--max-replicas` is above `--replicas`.
-The count goes there directly, with two limits in every 15 seconds: up to double, or 4 more if that's more, and down to half.
+The count changes to the target directly, with two limits for every 15 seconds: up to double, or 4 more if that's more, and down to half.
 From 1 replica to 16 takes about half a minute.
 
 Scaling up uses the lowest target of its window, and scaling down the highest of its own.
 A short peak starts nothing, and a short pause stops nothing.
 
-When a replica can't find a worker, the target doesn't rise further, since more waiting replicas wouldn't help.
+When a replica finds no worker with room, the target doesn't rise further, since more waiting replicas wouldn't help.
 
 ## To zero and back
 
 A service with `min_replicas = 0` loses its last replica in two steps.
-First its route is withdrawn, so nothing new gets to the replica.
+First its route is withdrawn, so nothing new reaches the replica.
 Then the replica finishes what it has, and stops.
 
 A request that comes after the first step finds no replica.
 Whoever accepted it, the leader's host, a proxy, or an edge, holds it and reports it as waiting, and the leader starts a new replica.
-So there's no moment at which a request can fall through, but one that comes just too late waits for a fresh start.
+So no request is refused in between, but one that comes after the first step waits for a new replica.
 
-An edge reads the headers of a request, to know where it goes.
-Everything else stays in the socket until there's a replica to send it to.
+An edge reads the headers of a request, to know where it leads.
+The body stays in the socket until there's a replica to send it to, so a body of several gigabytes isn't taken in for a service that may never start.
 
 Requests can be held without a leader, and the next leader finds them in the first reports.
-They only run out of time if that takes more than a minute.
+A connection to a service or a private call waits for up to a minute, and a request at an edge for the route's `--wait-timeout`, 5 minutes by default.
 
 ## A replica that sleeps
 
-A service with `sleep_after_ms` keeps its one replica, and its memory, in a [checkpoint](/docs/architecture/checkpoints#sleep) while nobody uses it.
-Its callers are held in the same places as those of a service at zero.
-The leader adds up who waits, from the workers, the edges, its own host, and the proxies, and as soon as anyone does, it restores the replica.
-However many wait, they share that one restore.
+A service with `sleep_after_ms` keeps its one replica, and its memory, in a [checkpoint](/docs/architecture/moving-and-sleeping#sleep) while nobody uses it.
+Its callers are held in the same places as those of a service at zero, and the leader restores the replica as soon as anyone waits.
+All who wait share [that one restore](/docs/architecture/moving-and-sleeping#how-a-sandbox-wakes).
 
 When the restore can't start, because the project's quota is used up, the replica keeps sleeping, with the reason in `sleep_error` of `capsid inspect`.
 The leader tries again for as long as someone waits.
@@ -147,7 +139,7 @@ The leader tries again for as long as someone waits.
 ## Calls of a function
 
 A pool hands out a sandbox, and the caller works in it.
-With a [function](/docs/concepts/functions), it's the other way around: the caller leaves the work in the store, and a sandbox comes to get it.
+With a [function](/docs/concepts/functions), the caller leaves the work with the leader, and a sandbox fetches it.
 
 ```mermaid
 sequenceDiagram
@@ -174,7 +166,7 @@ If the connection breaks, it sends the same call again, and nothing runs twice f
 
 A call belongs to one sandbox at a time.
 When the leader gives up on a sandbox, the call goes back to the queue, and a late result from the first one is refused.
-So a call may run twice, but it has one result.
+A call may therefore run twice, but it has one result.
 
 A call can also record [steps](/docs/reference/function#steps) on the controllers, beside the call.
 A call that sleeps or waits for a message ends its attempt with the verdict `suspended`, and the leader puts it back in the queue with the time it may run again, so it holds no sandbox meanwhile.
@@ -188,4 +180,14 @@ Nothing is measured and there's no window, because the queue already says how mu
 The leader starts at most 16 for a function at a time, and the rest of the queue goes to sandboxes as they become free.
 
 When sandboxes don't start, the leader waits longer after each failure, and after 5 in a row it fails the calls that wait.
-A caller then gets the reason instead of waiting for something that won't happen.
+A caller then gets the reason instead of waiting any longer.
+
+## Where the code is
+
+| Crate              | What it holds                                                                                                                                         |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid-workload`  | Pools in `src/pool.rs`, targets in `src/autoscale/`, the sandboxes of functions in `src/functions/`, and what waits for a sleeping one in `src/wake/` |
+| `capsid-store`     | The records of pools and claims, functions and their calls, and scaling, in `src/controller/pools/`, `functions/`, and `autoscale/`                   |
+| `capsid-authority` | The load reports in the leader's memory, in `src/load.rs`                                                                                             |
+| `capsid-worker`    | Claims and leases on the worker, in `src/reconcile/claims.rs`                                                                                         |
+| `capsid-edge`      | Requests that wait at an edge                                                                                                                         |

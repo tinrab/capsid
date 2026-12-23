@@ -1,3 +1,6 @@
+mod docs;
+mod reference;
+
 use std::iter;
 
 use capsid_core::testing::Result;

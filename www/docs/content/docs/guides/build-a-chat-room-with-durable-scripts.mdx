@@ -1,20 +1,36 @@
 ---
 title: Build a chat room with durable scripts
-description: Deploy a JavaScript class whose objects are chat rooms, with WebSockets through an edge route, messages kept in SQLite, rooms that sleep and wake, and an alarm that deletes old messages.
+description: Deploy a JavaScript class whose objects are chat rooms, with WebSockets, messages in SQLite, and an alarm that removes old ones.
 ---
 
-In this guide, you deploy chat rooms in which each room is one JavaScript object: a [durable](/docs/concepts/durables) of a script-backed class.
-Two clients join a room over WebSockets, the room keeps their messages in its own SQLite database, leaves memory when it's quiet while their sockets stay open, and deletes messages after two minutes with an alarm.
+In this guide, you deploy chat rooms, each of which is one JavaScript object.
+Two clients join a room over WebSockets.
+The room keeps their messages in a SQLite database of its own, leaves memory when it's quiet while their connections stay open, and removes messages after two minutes.
 
-The files are in `examples/rooms` in the Capsid repository.
-You need a daemon with an edge, such as `sudo capsid daemon --edge 127.0.0.1:8000`, and a WebSocket client; this guide uses [websocat](https://github.com/vi/websocat).
+Such an object is a [durable](/docs/concepts/durables) of a class that a script backs.
+
+## Before you start
+
+- An edge on the host, which takes the clients' requests.
+  [Add the flag](/docs/guides/change-the-daemons-flags) `--edge 127.0.0.1:8000`.
+- [websocat](https://github.com/vi/websocat), a WebSocket client, and `curl` and `jq`, on the host.
+- The example from the repository:
+
+  ```sh
+  git clone --depth 1 https://github.com/tinrab/capsid capsid-source
+  cd capsid-source/examples/rooms
+  ```
+
+- For [the last step](#count-the-messages-in-python), the [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk).
+
+Run the commands in this directory.
 
 ## Look at the room
 
 `chat/index.js` exports the class `Room`.
-Its constructor creates the table, which is a no-op after the first time:
+Its constructor runs each time the object is loaded, and creates the table the first time:
 
-```js title="examples/rooms/chat/index.js"
+```js title="chat/index.js"
 export class Room {
   constructor(ctx, env) {
     this.ctx = ctx;
@@ -32,7 +48,7 @@ export class Room {
 ```
 
 `fetch` gets every request for the room.
-A WebSocket upgrade becomes a socket that the room accepts, with the client's name as its attachment, which the room can read even after it slept:
+It accepts a WebSocket with an attachment, here the client's name, which the room can read even after it left memory:
 
 ```js
   async fetch(request) {
@@ -62,8 +78,9 @@ A WebSocket upgrade becomes a socket that the room accepts, with the client's na
   }
 ```
 
-Each message is a row, written in the same turn that sends it to the room's sockets.
-The first message sets the alarm, and the alarm deletes what's older than `KEEP_SECONDS` and sets itself for the oldest message left:
+`#post` stores each message and sends it to the room's sockets.
+The first message sets an alarm.
+When it's due, `alarm` removes the messages older than `KEEP_SECONDS`, and sets the alarm again for the oldest one left:
 
 ```js
   async #post(name, caller, text) {
@@ -90,12 +107,12 @@ The first message sets the alarm, and the alarm deletes what's older than `KEEP_
   }
 ```
 
-Before it stores a message, the room asks `env.LIMITS` for a token from the object of the sender's API key.
-That's the second class, `RateLimit`, a token bucket in the same file.
+Before it stores a message, the room asks `env.LIMITS` whether the sender may send one.
+That's the second class in the file, `RateLimit`, with an object for each API key.
 
-`chat/script.toml` binds both classes in `env`, and sets the two numbers:
+`chat/script.toml` gives the script both classes and two settings:
 
-```toml title="examples/rooms/chat/script.toml"
+```toml title="chat/script.toml"
 name = "chat"
 main = "index.js"
 
@@ -108,9 +125,9 @@ ROOMS = "rooms"
 LIMITS = "limits"
 ```
 
-Each class has a file that names the script and the export:
+Each class has a file that names the script and the class it exports:
 
-```toml title="examples/rooms/rooms.toml"
+```toml title="rooms.toml"
 name = "rooms"
 script = "chat"
 export = "Room"
@@ -122,53 +139,54 @@ storage_mib = 64
 
 ## Deploy it
 
-Create the classes first, so that the script's first version can bind them:
+Create the classes first, because the script names them:
 
 ```sh
-capsid durable class create examples/rooms/rooms.toml
-capsid durable class create examples/rooms/limits.toml
-capsid script deploy examples/rooms/chat
+capsid durable class create rooms.toml
+capsid durable class create limits.toml
+capsid script deploy chat
 ```
 
 ```txt
 chat version 1 ready
 ```
 
-The first class starts the project's [script host](/docs/reference/script#the-script-host), which runs the objects, so there's nothing to start yourself.
+Capsid starts a sandbox that runs the project's scripts, the [script host](/docs/reference/script#the-script-host).
 
-Put a route to the class, and make a key for each person:
+Make a route to the class, and look at its URL:
 
 ```sh
 capsid route put chat --durable rooms
-capsid key create ana --route chat
-capsid key create bob --route chat
+capsid route inspect chat
 ```
 
-```txt
-host: chat.localhost
-...
-url: http://chat.localhost:8000
-```
+The output has the line `url: http://chat.localhost:8000`.
+The first part of the path is the room, so `/lobby` and `/lobby/history` both reach the object `lobby`.
 
-The route takes the room from the first segment of the path, so `/lobby` and `/lobby/history` both reach the object of the key `lobby`.
-`key create` prints each key's `secret`; put Ana's in `ANA_KEY` and Bob's in `BOB_KEY`.
+The route lets in only clients with an API key.
+Make one for each person, and keep the secrets in files, since Capsid prints them only once:
+
+```sh
+capsid key create ana --route chat --json | jq -r .secret > ana.key
+capsid key create bob --route chat --json | jq -r .secret > bob.key
+```
 
 ## Join the room twice
 
 In one terminal, join as Ana:
 
 ```sh
-websocat "ws://chat.localhost:8000/lobby?name=ana" -H "Authorization: Bearer $ANA_KEY"
+websocat "ws://chat.localhost:8000/lobby?name=ana" -H "Authorization: Bearer $(cat ana.key)"
 ```
 
-In another, join as Bob:
+In a second one, in the same directory, join as Bob:
 
 ```sh
-websocat "ws://chat.localhost:8000/lobby?name=bob" -H "Authorization: Bearer $BOB_KEY"
+websocat "ws://chat.localhost:8000/lobby?name=bob" -H "Authorization: Bearer $(cat bob.key)"
 ```
 
 Type `hi` in Ana's terminal and `hello, ana` in Bob's.
-Both see the same lines, and Ana also saw Bob join:
+Both get each message, and Ana also saw Bob join:
 
 ```txt
 {"joined":"ana"}
@@ -177,43 +195,47 @@ Both see the same lines, and Ana also saw Bob join:
 {"id":2,"name":"bob","text":"hello, ana","at":1796984218599}
 ```
 
-## Let the room sleep
+## Let the room leave memory
 
-After 10 seconds without a message, the room leaves memory, and its sockets stay open:
+Leave both running, wait 10 seconds without a message, and ask for the room's state in a third terminal:
 
 ```sh
 capsid durable inspect rooms/lobby
 ```
 
 ```txt
-alarm: 1796984337598
+alarm_at: 1796984337598
 awake: false
+class: 4c1f0b8e-6d0a-4f2b-9a57-2f1f7f0c9b13
 generation: 1
 key: lobby
 shard: 5
 sockets: 2
 stored:
-  alarm: 1796984337598
+  alarm_at: 1796984337598
   bytes: 24576
   generation: 1
   sequence: 8
 ```
 
-The alarm is two minutes after Ana's first message.
-Type `still here` in Ana's terminal: the host builds a new `Room` from storage, reads her name from the socket's attachment, and Bob gets the message:
+`awake` is `false`, but both `sockets` are still open.
+The alarm is two minutes after the first message.
+
+Type `still here` in Ana's terminal.
+Capsid loads the room again from its database, the room reads Ana's name from the socket's attachment, and Bob gets the message:
 
 ```txt
 {"id":3,"name":"ana","text":"still here","at":1796984231387}
 ```
 
-`capsid durable inspect rooms/lobby` shows `awake: true` again.
+`awake` is then `true` again.
 
 ## Read the history
 
-The history comes from the room's database, wherever the room runs:
+A client can also read and send messages with plain HTTP requests:
 
 ```sh
-curl -H "Authorization: Bearer $ANA_KEY" http://chat.localhost:8000/lobby/history
+curl -H "Authorization: Bearer $(cat ana.key)" http://chat.localhost:8000/lobby/history
 ```
 
 ```json
@@ -224,74 +246,94 @@ curl -H "Authorization: Bearer $ANA_KEY" http://chat.localhost:8000/lobby/histor
 ]
 ```
 
-Without a socket, a client can send a message over HTTP too:
-
 ```sh
-curl -H "Authorization: Bearer $ANA_KEY" "http://chat.localhost:8000/lobby/messages?name=ana" -d 'over HTTP'
+curl -H "Authorization: Bearer $(cat ana.key)" \
+  "http://chat.localhost:8000/lobby/messages?name=ana" -d 'over HTTP'
 ```
 
 ```json
 { "id": 4, "name": "ana", "text": "over HTTP", "at": 1796984238431 }
 ```
 
-## Hit the rate limit
+## Reach the rate limit
 
-Ana's key gets 10 messages a minute, refilled at one every 6 seconds, so her earlier messages have left it about 9:
+Each key may send 10 messages a minute, and gets one back every 6 seconds.
+Send more than that at once:
 
 ```sh
-for i in $(seq 1 10); do
-  curl -s -o /dev/null -w '%{http_code} ' -H "Authorization: Bearer $ANA_KEY" \
-    "http://chat.localhost:8000/lobby/messages?name=ana" -d "spam $i"
+for i in $(seq 1 12); do
+  curl -s -o /dev/null -w '%{http_code} ' -H "Authorization: Bearer $(cat ana.key)" \
+    "http://chat.localhost:8000/lobby/messages?name=ana" -d "again $i"
 done
 ```
 
 ```txt
-200 200 200 200 200 200 200 200 200 429
+200 200 200 200 200 200 200 200 200 429 429 429
 ```
 
-The tenth gets a 429 with `{"error":"too many messages","retry_ms":5625}`.
-The limit is per key, not per room: the `limits` object of `ana` counts her messages in every room, and Bob's key still sends.
+How many get through depends on what Ana sent in the last minute.
+The limit counts her messages in every room, and doesn't affect Bob.
 
-## Watch old messages go
+## See the old messages removed
 
-Two minutes after Ana's first message, the alarm runs, wakes the room if it sleeps, and deletes the messages older than that:
+Wait until two minutes after Ana's first message, and read the history again:
 
 ```sh
-curl -s -H "Authorization: Bearer $ANA_KEY" http://chat.localhost:8000/lobby/history | jq -c '.[] | [.id, .name, .text]'
+curl -s -H "Authorization: Bearer $(cat ana.key)" http://chat.localhost:8000/lobby/history \
+  | jq -c '.[] | [.id, .name, .text]'
 ```
 
 ```txt
 [3,"ana","still here"]
 [4,"ana","over HTTP"]
-[5,"ana","spam 1"]
+[5,"ana","again 1"]
 ...
-[13,"ana","spam 9"]
 ```
 
-`capsid durable inspect rooms/lobby` shows the next alarm, two minutes after `still here`.
-The alarm is stored with the room's database, so it runs even if the room's shard moves to another host in the meantime.
+The alarm removed the first two, and the rest follow when they're two minutes old.
+The alarm is stored with the messages, so it also runs when the room isn't in memory or has moved to another worker.
 
 ## Count the messages in Python
 
-`examples/rooms/digest.py` deploys a Python app whose function reads a room's history with `capsid.Durable("rooms", room).history.remote()`.
-It counts each person's messages in a Python durable, `chat-digest`, which keeps the counts after the room has deleted the messages:
+`digest.py` deploys a Python function that reads a room's messages, and a Python durable, `chat-digest`, that keeps count of them after the room removed them.
+Send a message first if the room is empty, then run it:
 
 ```sh
-python3 examples/rooms/digest.py lobby
+python3 digest.py lobby
 ```
 
-The [README](https://github.com/tinrab/capsid/tree/main/examples/rooms) of the example says more, and [Keep state per key](/docs/guides/keep-state-per-key#write-the-class-in-python) explains Python durables.
+```txt
+{"ana": 11}
+```
+
+The number is how many messages of each person it has counted so far.
+[Keep state per key](/docs/guides/keep-state-per-key#write-the-class-in-python) explains Python durables.
 
 ## Clean up
+
+Stop both `websocat` commands with Ctrl+C.
+The script can be removed only after the classes that it backs:
 
 ```sh
 capsid route rm chat
 capsid key rm ana
 capsid key rm bob
+capsid function rm chat-summarize
+capsid durable rm chat-digest/lobby --yes
+capsid durable class rm chat-digest
 capsid durable class rm rooms
 capsid durable class rm limits
 capsid script rm chat
 ```
 
-Removing a class deletes every room's storage, and the script host goes with the last script.
-The [script reference](/docs/reference/script#durable-objects) lists everything an object can do, and the [class reference](/docs/reference/durable-class) every field.
+Removing a class removes the messages of every room.
+If a command says that `chat-digest` still holds sandboxes, wait a few seconds and run it again.
+The script host stops with the project's last script.
+
+Then delete the `capsid-source` directory.
+
+## Next
+
+- [Durable object](/docs/reference/durable-object): everything an object can do
+- [Durable class](/docs/reference/durable-class): shards, storage limits, and what happens when a worker is lost
+- [Run JavaScript handlers](/docs/guides/run-javascript-handlers): scripts without durables

@@ -1,7 +1,7 @@
 """Sell GPUs to two customers, one of whom sells them on.
 
-    capsid daemon ... --api-listen 203.0.113.10:7443
-    capsid cluster init --endpoint 203.0.113.10:7000
+    sudo capsid install --api-listen 10.0.0.1:7443
+    capsid cluster init --endpoint 10.0.0.1:7000
     capsid pull --runtime gvisor docker.io/library/python:3.14-slim
     python3 provider.py h100-80gb a100-80gb
 

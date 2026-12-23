@@ -3,97 +3,153 @@ title: Connect to a database
 description: Let Capsid create a separate PostgreSQL user for each sandbox, and remove it when the sandbox stops.
 ---
 
-Usually, all copies of a program share one database password, and nobody ever changes it.
+When all replicas of a program share one database password, a leak of it lasts until somebody changes it everywhere.
+In this guide, Capsid creates a PostgreSQL user for each sandbox, renews it while the sandbox runs, and drops it when the sandbox stops.
 
-Capsid can create a PostgreSQL user for each sandbox instead.
-The user exists while the sandbox runs.
-If its password leaks, it's soon worth nothing, and the database's logs show which sandbox did what.
+## Before you start
 
-The daemon needs a [seal file](/docs/installation#install), or an open keyring, to store the admin password.
+You need `openssl`, and a daemon with its [seal file](/docs/installation#install) or an open [keyring](/docs/concepts/secrets-and-identity#the-keyring), because Capsid stores the database's admin password.
+
+The PostgreSQL server of this guide runs in Capsid, on a [private network](/docs/guides/connect-services).
+With a server of your own, start at [Prepare the database](#prepare-the-database).
+A sandbox can't reach private addresses outside Capsid, so such a server needs a public address, and the sandbox needs `--egress public`.
+
+## Start a database
+
+```sh
+capsid network create bookings --service bookings-db:5432
+openssl rand -hex 24 | tr -d '\n' | capsid secret put bookings-superuser
+capsid run -d --name bookings-db \
+  --network bookings --private-service bookings-db:5432 -p 127.0.0.1:15432:5432 \
+  --secret-env POSTGRES_PASSWORD=bookings-superuser -e POSTGRES_DB=bookings \
+  -e POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 \
+  docker.io/library/postgres:18
+until capsid exec bookings-db -- pg_isready -h 127.0.0.1; do sleep 1; done
+```
+
+- `--private-service` lets other sandboxes on the network reach the server.
+- `-p` opens a port on the host, for the controller, which creates the users.
+- `POSTGRES_INITDB_ARGS` makes the server ask for a password on every TCP connection.
+
+<Callout type="warn">
+
+Without that last setting, this image trusts connections from `127.0.0.1`.
+Capsid delivers calls from other sandboxes from that address, so they could sign in as any user without a password.
+
+</Callout>
 
 ## Prepare the database
 
-Create a role with the permissions your sandboxes need, and an admin who can hand it out:
+Create a table, a role with the permissions that your sandboxes need, and an admin who can give out the role:
 
-```sql
-CREATE ROLE capsid_admin LOGIN CREATEROLE PASSWORD 'change-me';
-CREATE ROLE orders_reader NOLOGIN;
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO orders_reader;
-GRANT orders_reader TO capsid_admin WITH ADMIN OPTION;
+```sql title="prepare.sql"
+CREATE TABLE bookings (id serial PRIMARY KEY, guest text);
+INSERT INTO bookings (guest) VALUES ('Ada');
+
+CREATE ROLE bookings_reader NOLOGIN;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO bookings_reader;
+
+CREATE ROLE capsid_admin LOGIN CREATEROLE PASSWORD :'password';
+GRANT bookings_reader TO capsid_admin WITH ADMIN OPTION;
+ALTER ROLE capsid_admin SET createrole_self_grant = 'set, inherit';
+```
+
+The last line needs PostgreSQL 16 or later.
+It lets the admin close the connections of the users that it created, and drop what they own.
+
+```sh
+ADMIN_PASSWORD=$(openssl rand -hex 24)
+capsid exec -i bookings-db -- psql -U postgres -v password="$ADMIN_PASSWORD" bookings < prepare.sql
 ```
 
 ## Create an issuer
 
-An **issuer** tells Capsid how to create users in this database:
+An **issuer** tells Capsid how to create users in a database.
+It gets the admin's address and password from a secret:
 
 ```sh
-printf '%s' 'postgres://capsid_admin:change-me@db.internal:5432/orders' | capsid secret put orders-admin
-capsid issuer put orders --admin-secret orders-admin --role orders_reader
+printf 'postgres://capsid_admin:%s@127.0.0.1:15432/bookings' "$ADMIN_PASSWORD" \
+  | capsid secret put bookings-admin
+capsid issuer put bookings --admin-secret bookings-admin --role bookings_reader \
+  --guest-address bookings-db:5432
 ```
 
-It's the controller that connects to this address, not the sandbox.
-The connection isn't encrypted, so use a network you trust.
-Passwords of new users are never sent over it in readable form.
+The controller connects to the address in the secret, and sandboxes connect to the one in `--guest-address`.
+The controller's connection isn't encrypted, so for a server on another host, use a network that you trust.
+The passwords of new users never travel over it in readable form.
 
-In the project `default`, you can use any address.
-For other projects, allow it in their profile:
-
-```sh
-capsid profile put team --destination db.internal:5432
-```
+In a project other than `default`, the project's [profile](/docs/concepts/profiles) also has to allow the address in the secret, with `--destination HOST:PORT`.
 
 ## Use it
 
+`--credential` asks for a user, here under the name `db`:
+
 ```sh
-capsid run -d --name report --credential db=orders IMAGE
-capsid exec report -- cat /run/capsid/credentials/db/url
+capsid run -d --name bookings-report \
+  --network bookings --allow-service bookings-db:5432 --credential db=bookings \
+  docker.io/library/postgres:18 -- sleep infinity
+capsid exec bookings-report -- sh -c \
+  'psql "$(cat /run/capsid/credentials/db/url)" -c "SELECT current_user, guest FROM bookings"'
 ```
 
-The directory has three files, `username`, `password`, and `url`, and they're there before your program starts.
+```txt
+        current_user         | guest
+-----------------------------+-------
+ capsid_5b0e6c1f9a7d42e8b3c4 | Ada
+(1 row)
+```
 
-The sandbox also has to reach the database over the network.
-If it uses another address than the controller, set that with `capsid issuer put orders --guest-address db:5432`.
+`/run/capsid/credentials/db/` has three files, `username`, `password`, and `url`, before your program starts.
 
-In a manifest, you can have variables as well:
+In a manifest, your program can get them as variables too:
 
 ```toml
 [secrets.credentials.db]
-issuer = "orders"
+issuer = "bookings"
 environment = { DATABASE_URL = "url" }
 ```
 
 Each replica has its own user, and gets a new one when it restarts.
 
-## See the users
+To list the users of a sandbox, with an error if the database refused something:
 
 ```sh
-capsid inspect report --credentials
+capsid inspect bookings-report --credentials
 ```
 
-This lists the users of the sandbox, and an error if the database refused something.
-Capsid tries again until it works, and a new sandbox waits for its user until then.
+If the database can't be reached, Capsid tries again, and a new sandbox waits for its user until then.
 
-## If something crashes
+## Know when a user ends
 
-Each user has an end date, an hour away, and Capsid moves it forward while the sandbox runs.
-So if a whole host is lost, its users can't log in anymore after an hour.
-You can change that with `--lease 30m`, from five minutes to a day.
+- When the sandbox stops, Capsid closes the user's connections, drops everything that the user owns, and drops the user.
+  Don't let these users create tables that you want to keep.
+- While the sandbox runs, Capsid moves the user's end date forward.
+  It's an hour away by default, and `--lease` sets it from 5 minutes to a day.
+- When a whole host is lost, its users can't sign in after that time.
+  A connection that is already open doesn't end with it.
 
-When Capsid removes a user, it also closes the user's connections and deletes the objects it owns.
-Don't let these users create tables that you want to keep.
-
-## Limits
-
-An issuer has at most 100 users at a time, which you can change with `--max-live`.
-A sandbox can use four issuers.
-It can't be checkpointed or moved, because the copy would have a password that's about to be removed.
+An issuer has at most 100 users at a time, which you can change with `--max-live`, and a sandbox can use four issuers.
+A sandbox with a user can't be checkpointed or moved.
 
 ## Clean up
 
 ```sh
-capsid stop report && capsid rm report
-capsid issuer rm orders
-capsid secret rm orders-admin
+capsid stop bookings-report && capsid rm bookings-report
+capsid issuer rm bookings
 ```
 
-Capsid keeps the issuer until its last user is gone, so you may have to try that again.
+The issuer stays until its last user is dropped.
+If the second command says that it still has users to revoke, run it again after a few seconds.
+
+```sh
+capsid secret rm bookings-admin
+capsid stop bookings-db && capsid rm bookings-db
+capsid secret rm bookings-superuser
+capsid network rm bookings
+```
+
+## Next
+
+- [Run a database](/docs/guides/run-a-database): keep the data on a volume, with backups
+- [Pass secrets to a sandbox](/docs/guides/pass-secrets): for a password that you manage yourself
+- [Commands for issuers](/docs/reference/cli/network-and-secrets#capsid-issuer)

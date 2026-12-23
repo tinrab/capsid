@@ -1,6 +1,6 @@
 """Ask a model that only has a GPU while someone asks.
 
-The daemon needs an edge, such as with `capsid daemon --edge 127.0.0.1:8000`.
+The host needs an edge, such as with `sudo capsid install --edge 127.0.0.1:8000`.
 Get the model and the server, and deploy it:
 
     hf download HuggingFaceTB/SmolLM2-360M-Instruct-GGUF --local-dir model

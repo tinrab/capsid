@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""Check local Markdown destinations and heading fragments in project documents."""
+"""Check the links and anchors of the project's Markdown files, and what a script can
+check of `assets/DOCS_STYLE_GUIDE.md` in the pages of the documentation site.
 
+With paths, only problems in those files and folders are printed.
+"""
+
+import argparse
 import os
 import re
+import urllib.request
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+import docs_rules
 from repository import REPO
 
 # Directories that hold build output, private notes, or third-party specifications.
@@ -26,6 +33,9 @@ LINK = re.compile(r"\]\(<([^>\n]+)>\)|\]\(([^\s)<]+)\)|^\[[^\]\n]+\]:\s*([^\s]+)
 HREF = re.compile(r"\bhref=\"([^\"]+)\"")
 SITE = REPO / "www/docs/content/docs"
 SITE_ROUTE = "/docs"
+# The tabs whose index lists the pages of the sidebar.
+INDEXED = ("architecture", "guides", "reference")
+EXTERNAL_TIMEOUT = 20
 
 
 def documents():
@@ -69,48 +79,98 @@ def headings(path):
     return anchors
 
 
+def link_errors(source, pages):
+    text = prose(source)
+    targets = [match[1] or match[2] or match[3] for match in LINK.finditer(text)]
+    if source.suffix == ".mdx":
+        targets += HREF.findall(text)
+    for target in targets:
+        parts = urlsplit(target)
+        if source.suffix == ".mdx" and not parts.netloc and parts.path.startswith("/"):
+            page = pages.get(parts.path.rstrip("/"))
+            if page is None:
+                yield f"missing page {target}"
+            elif parts.fragment and unquote(parts.fragment) not in headings(page):
+                yield f"missing heading {target}"
+            continue
+        if parts.scheme or parts.netloc or parts.path.startswith("/"):
+            continue
+        path = (source.parent / unquote(parts.path)).resolve() if parts.path else source
+        if ".artifacts" in path.parts:
+            continue
+        if not path.exists():
+            yield f"missing {target}"
+        elif (
+            parts.fragment
+            and path.suffix in {".md", ".mdx"}
+            and unquote(parts.fragment) not in headings(path)
+        ):
+            yield f"missing heading {target}"
+
+
+def title(path):
+    found = re.search(r"^title: *(.+)$", path.read_text(), re.M)
+    return found[1].strip("'\"") if found else None
+
+
+def site_errors(pages):
+    """Yield the file and the message of each broken rule of the style guide."""
+    for path in sorted(pages.values()):
+        name = path.relative_to(SITE).as_posix()
+        for line, message in docs_rules.page_errors(path, name):
+            yield path, f"{line}: {message}"
+    titles = {route: title(path) for route, path in pages.items()}
+    for tab in INDEXED:
+        folder = SITE / tab
+        for message in docs_rules.index_errors(folder, f"{SITE_ROUTE}/{tab}", titles):
+            yield folder / "index.mdx", message
+    for meta in sorted(SITE.rglob("meta.json")):
+        if meta.parent != SITE:
+            for message in docs_rules.unlisted(meta.parent):
+                yield meta, message
+
+
+def external_errors(sources):
+    """Fetch every external link of the site's pages, which needs a network."""
+    found = {}
+    for source in sources:
+        for match in LINK.finditer(prose(source)):
+            target = match[1] or match[2] or match[3]
+            if urlsplit(target).scheme == "https":
+                found.setdefault(target, source)
+    for target, source in sorted(found.items()):
+        request = urllib.request.Request(target, headers={"User-Agent": "Mozilla/5.0"})
+        try:
+            urllib.request.urlopen(request, timeout=EXTERNAL_TIMEOUT).close()
+        except OSError as error:
+            yield source, f"{target}: {error}"
+
+
 def main():
-    errors = []
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("paths", nargs="*", type=Path, help="files or folders")
+    parser.add_argument(
+        "--external", action="store_true", help="also fetch external links"
+    )
+    args = parser.parse_args()
     pages = site_pages()
-    for source in sorted(documents()):
-        text = prose(source)
-        targets = [match[1] or match[2] or match[3] for match in LINK.finditer(text)]
-        if source.suffix == ".mdx":
-            targets += HREF.findall(text)
-        for target in targets:
-            parts = urlsplit(target)
-            if (
-                source.suffix == ".mdx"
-                and not parts.netloc
-                and parts.path.startswith("/")
-            ):
-                page = pages.get(parts.path.rstrip("/"))
-                if page is None:
-                    errors.append(f"{source.relative_to(REPO)}: missing page {target}")
-                elif parts.fragment and unquote(parts.fragment) not in headings(page):
-                    errors.append(
-                        f"{source.relative_to(REPO)}: missing heading {target}"
-                    )
-                continue
-            if parts.scheme or parts.netloc or parts.path.startswith("/"):
-                continue
-            path = (
-                (source.parent / unquote(parts.path)).resolve()
-                if parts.path
-                else source
-            )
-            if ".artifacts" in path.parts:
-                continue
-            if not path.exists():
-                errors.append(f"{source.relative_to(REPO)}: missing {target}")
-            elif (
-                parts.fragment
-                and path.suffix in {".md", ".mdx"}
-                and unquote(parts.fragment) not in headings(path)
-            ):
-                errors.append(f"{source.relative_to(REPO)}: missing heading {target}")
-    for error in errors:
-        print(error)
+    errors = [
+        (source, message)
+        for source in sorted(documents())
+        for message in link_errors(source, pages)
+    ]
+    errors += site_errors(pages)
+    if args.external:
+        errors += external_errors(sorted(pages.values()))
+    chosen = [path.resolve() for path in args.paths]
+    errors = [
+        (source, message)
+        for source, message in errors
+        if not chosen
+        or any(path == source or path in source.parents for path in chosen)
+    ]
+    for source, message in errors:
+        print(f"{source.relative_to(REPO)}: {message}")
     return 1 if errors else 0
 
 

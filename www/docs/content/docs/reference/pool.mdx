@@ -1,10 +1,10 @@
 ---
 title: Pool
-description: Every field of a pool file, how large the pool gets, and what happens to its sandboxes when they're claimed, replaced, or lose their host.
+description: Every field of a pool file, how many sandboxes the pool keeps, and what happens to them when they're claimed, replaced, or lost.
 ---
 
-A pool keeps [sandboxes waiting](/docs/guides/keep-sandboxes-warm).
-`capsid pool deploy FILE` creates it, or changes the one with the same name.
+A pool file describes sandboxes that a [pool](/docs/guides/keep-sandboxes-warm) keeps started for the next claim.
+[`capsid pool deploy FILE`](/docs/reference/cli/services#capsid-pool-deploy) creates the pool, or changes the one with the same name.
 
 ```toml title="pool.toml"
 name = "python"
@@ -16,90 +16,116 @@ buffer_percent = 25
 max_total = 50
 ```
 
-| Field              | Default          | Meaning                                                                                  |
-| ------------------ | ---------------- | ---------------------------------------------------------------------------------------- |
-| `name`             | required         | The pool's name in its project                                                           |
-| `image`            | required         | An image that's already here. A pool never pulls                                         |
-| `ready`            | 1                | Sandboxes to keep waiting                                                                |
-| `buffer_percent`   | 0                | Keeps this share of the claimed sandboxes waiting, if it's more than `ready`. Up to 1000 |
-| `ready_max`        | `max_total`      | The most to keep waiting because of `buffer_percent`                                     |
-| `max_total`        | 2                | The most at one time, up to 256, with those that are claimed or stopping                 |
-| `on_empty`         | `start`          | What a claim does when none is ready: `start`, `wait`, or `fail`                         |
-| `lease_ms`         | 900,000          | How long a claim lasts                                                                   |
-| `max_lease_ms`     | 3,600,000        | The longest that a claim or a renewal can ask for, up to a day                           |
-| `ready_timeout_ms` | 60,000           | How long a sandbox may take to start, 100 to 300,000                                     |
-| `argv`             | the image's      | The command                                                                              |
-| `environment`      | empty            | A table of variables                                                                     |
-| `egress`           | `none`           | As in a [manifest](/docs/reference/manifest#network)                                     |
-| `runtime`          | `firecracker`    | `firecracker`, `gvisor`, or `docker`                                                     |
-| `[resources]`      | as in a manifest | `vcpus`, `memory_mib`, and `writable_mib`                                                |
-| `[readiness]`      | none             | A [check](/docs/reference/manifest#checks)                                               |
-| `[placement]`      | any worker       | As in a [manifest](/docs/reference/manifest#placement)                                   |
+## Fields
 
-A cluster can have 32 pools, and 4,096 sandboxes in all of them together.
+| Field              | Default              | Range                                                | Meaning                                                                                              |
+| ------------------ | -------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `name`             | required             | 1 to 63 letters, digits, `-`, or `_`                 | The pool's name in its project, which starts with a letter or digit                                  |
+| `image`            | required             |                                                      | An image that's prepared already, because a pool never pulls                                         |
+| `ready`            | 1                    | 0 to `max_total`                                     | How many sandboxes to keep waiting                                                                   |
+| `ready_max`        | `max_total`          | `ready` to `max_total`                               | The most sandboxes to keep waiting because of `buffer_percent`                                       |
+| `buffer_percent`   | 0                    | 0 to 1,000                                           | How many sandboxes to keep waiting, as a percentage of the claimed ones, if that's more than `ready` |
+| `max_total`        | 2                    | 1 to 256                                             | The most sandboxes at one time, with those that are claimed or stopping                              |
+| `on_empty`         | `"start"`            | `start`, `wait`, `fail`                              | What a [claim](#claims) does when no sandbox is ready                                                |
+| `lease_ms`         | 900,000 (15 minutes) | 1 to `max_lease_ms`                                  | How long a claim lasts                                                                               |
+| `max_lease_ms`     | 3,600,000 (1 hour)   | 1 to 86,400,000 (1 day)                              | The longest lease that a claim or a renewal can ask for                                              |
+| `ready_timeout_ms` | 60,000 (1 minute)    | 100 to 300,000 (5 minutes)                           | How long a sandbox may take to get ready                                                             |
+| `runtime`          | `"firecracker"`      | `firecracker`, `gvisor`, `docker`, `host`            | The [runtime](/docs/reference/manifest#runtime) of the sandboxes                                     |
+| `resources`        | the manifest's       | a table                                              | The [resources](/docs/reference/manifest#resources) of each sandbox, with every field of a manifest  |
+| `egress`           | `"none"`             | as in a [manifest](/docs/reference/manifest#network) | What the sandboxes can reach outside                                                                 |
+| `argv`             | the image's          | up to 128 arguments, each up to 4,096 bytes          | The arguments that follow the image's entrypoint                                                     |
+| `environment`      | empty                | up to 128 variables                                  | Variables to add to the image's                                                                      |
+| `readiness`        | none                 | a [check](/docs/reference/manifest#checks)           | What must pass before a claim can take the sandbox                                                   |
+| `placement`        | none                 | a table                                              | The [workers](/docs/reference/manifest#placement) that may run the sandboxes                         |
+| `datasets`         | none                 | up to 8 tables                                       | The [datasets](/docs/reference/manifest#datasets) to mount                                           |
+
+**Rules**
+
+- A pool can't write a dataset, so `version = "new"` is refused.
+- A `"newest"` dataset is the newest version at the time of the deploy.
+- `spread` and `max_per_worker` of `[placement]` count the replicas of a workload, so they have no effect here.
 
 ## Size
 
-With the file above and nothing claimed, 2 sandboxes wait.
-With 20 claimed, a quarter of them is 5, so 5 wait.
-With 45 claimed it would be 12, but `ready_max` stops at 10, and `max_total` leaves room for only 5.
+`ready_max` and `max_total` limit what `buffer_percent` asks for.
+With the file above:
+
+| Claimed | A quarter of them | Waiting | Why                             |
+| ------- | ----------------- | ------- | ------------------------------- |
+| 0       | 0                 | 2       | `ready` is higher               |
+| 20      | 5                 | 5       |                                 |
+| 45      | 12                | 5       | `max_total` has room for 5 more |
 
 At most 4 sandboxes of a pool start at the same time.
+After 5 failed starts in a row, the pool starts no more until you run `capsid pool resume` or deploy it again.
+`capsid pool inspect` shows the reason as `blocked`.
+
+`capsid pool resize` changes `ready` and `max_total` without a new revision.
 
 ## Claims
 
-`on_empty` decides what happens when no sandbox is ready:
+A claim takes one waiting sandbox under a lease.
+It takes one of the newest revision first, and then the oldest sandbox on the worker that has the most of them.
 
-- `start` starts one for each claim that waits, on top of those the pool keeps waiting.
-- `wait` waits for one that the pool starts anyway.
-- `fail` fails at once.
+| `on_empty` | When no sandbox is ready                                                   |
+| ---------- | -------------------------------------------------------------------------- |
+| `start`    | Starts one for the claim, in addition to those that the pool keeps waiting |
+| `wait`     | Waits for one that the pool starts to fill up again                        |
+| `fail`     | Fails at once with `busy`                                                  |
 
-A claim waits for a minute, or for what `--wait` says, up to 5 minutes.
-It takes the newest revision first, and then the oldest sandbox on the worker that has the most of them.
+The options of [`capsid pool claim`](/docs/reference/cli/services#capsid-pool-claim) give the sandbox variables, secrets, files, an identity, and database users, and set how long the claim waits and lasts.
 
-A claim can bring:
+**Rules**
 
-| Option                                       | What the sandbox gets                                                             |
-| -------------------------------------------- | --------------------------------------------------------------------------------- |
-| `--env`                                      | Variables for the commands that start there                                       |
-| `--secret-env`, `--secret-file`              | [Secrets](/docs/guides/pass-secrets), as variables or under `/run/capsid/secrets` |
-| `--identity-token`, `--identity-certificate` | A workload identity under `/run/capsid/identity`                                  |
-| `--credential`                               | A database user made for the claim, under `/run/capsid/credentials`               |
-| `--file`                                     | Up to 32 text files                                                               |
-| `--no-egress`                                | No network, whatever `egress` says. A private network isn't affected              |
-| `--label`                                    | Nothing. Labels are for `capsid pool inspect`                                     |
-
-Variables and files take at most 32 KiB together.
+- A claim waits for 1 minute unless `--wait` sets another time, up to 5 minutes.
+- `--lease` is at most `max_lease_ms`.
+- A claim brings up to 32 files, and its files and variables have at most 32 KiB together.
+- `--no-egress` cuts the sandbox off from the network outside, but not from a private network.
 
 ## Updates
 
-A change to what the sandboxes run makes a new revision: the image, `argv`, `environment`, `egress`, `[resources]`, `[readiness]`, or `[placement]`.
-Waiting sandboxes of the old revision are replaced one at a time, and the new one has to be ready before an old one goes.
-If the pool already has `max_total` sandboxes, the old one goes first.
-When the new revision doesn't start, the rest of the old ones stay.
-
+A new revision replaces the waiting sandboxes.
+A deploy makes one when it changes the image, `argv`, `environment`, `egress`, `runtime`, `[resources]`, `[readiness]`, `[placement]`, or `[[datasets]]`.
+That includes a newer version of a `"newest"` dataset, or a tag that now names another image.
 Any other change applies at once.
+
+Waiting sandboxes are replaced one at a time, each once the new one is ready.
+If the pool already has `max_total` sandboxes, the old one is stopped first.
+If the new revision doesn't start, the rest of the old ones stay.
+`capsid pool deploy --recreate` makes a new revision in any case, and replaces every waiting sandbox at once.
+
+A claimed sandbox keeps its revision until the claim ends.
 
 ## When a worker fills up, drains, or is lost
 
-Waiting sandboxes give up their place to any other work, whatever its priority or project.
-They never take the place of another pool's.
+Waiting sandboxes make room for any other work, whatever its priority or project, but not for another pool's sandboxes.
 
-A drain deletes waiting sandboxes at once, and the pool starts others elsewhere.
+A drain deletes the waiting sandboxes of a worker at once, and the pool starts others elsewhere.
 A claimed one may finish its lease.
 
-When a worker has been away for longer than its grace period, its sandboxes are replaced.
-Claims on it end as `uncertain`, because nobody can tell what the program did.
+Once a worker has been silent for 40 seconds, its sandboxes are replaced.
+Claims on it end as `uncertain`, because the controller can't tell what the program did.
 
 ## How a claim ends
 
-| Reason        | Meaning                                                        |
-| ------------- | -------------------------------------------------------------- |
-| `released`    | You gave the sandbox back                                      |
-| `expired`     | The lease was over                                             |
-| `exited`      | The sandbox's program ended                                    |
-| `uncertain`   | The sandbox or its worker was lost                             |
-| `removed`     | The pool was removed with `--force`                            |
-| `cancelled`   | The caller went away while it waited                           |
-| `timed_out`   | No sandbox was ready in time. `detail` says why                |
-| `unavailable` | The pool was paused, or the sandbox couldn't take the settings |
+| Reason        | Meaning                                                                 |
+| ------------- | ----------------------------------------------------------------------- |
+| `released`    | You released it                                                         |
+| `expired`     | The lease ended                                                         |
+| `exited`      | The sandbox's program ended                                             |
+| `uncertain`   | The sandbox or its worker was lost                                      |
+| `removed`     | The pool was removed with `--force`                                     |
+| `cancelled`   | The caller disconnected or cancelled while the claim waited             |
+| `timed_out`   | No sandbox was ready in time, for the reason in `detail`                |
+| `unavailable` | The pool was paused, or the sandbox couldn't take what the claim brings |
+
+## Limits
+
+| What                            | Limit                                      |
+| ------------------------------- | ------------------------------------------ |
+| Pools in a cluster              | 32                                         |
+| Sandboxes in all pools together | 4,096                                      |
+| Claims that wait at one time    | 64 in a cluster, 16 of them in one project |
+
+The project named `default` can use all 64.
+The next claim fails with `busy`.

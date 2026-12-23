@@ -1,0 +1,215 @@
+---
+title: Recover an expired host or a lost cluster
+description: Bring back a worker whose certificate expired, and a cluster that lost most or all of its controllers.
+---
+
+In this guide, you bring back a worker that the cluster refuses, and a cluster that has no leader.
+Sandboxes keep running through both, so take the time to find out which one you have.
+
+| What you see                                                               | What to do                                                                 |
+| -------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| One worker is `offline`, and the daemon on it stops and starts             | [Bring back the worker](#bring-back-a-worker)                              |
+| `capsid cluster controllers` shows no leader, and some controllers are off | [Start enough of them](#start-enough-controllers)                          |
+| Most controllers are gone for good                                         | [Restore a snapshot](#restore-a-snapshot)                                  |
+| One of three controllers is gone                                           | [Replace it](/docs/guides/run-three-controllers#replace-a-controller)      |
+| A worker is gone for good                                                  | [Forget it](/docs/guides/drain-or-replace-a-host#when-it-isnt-coming-back) |
+
+## Before you start
+
+- You need root on the controllers and on the workers that are affected.
+- To restore a cluster, you need a [snapshot, the seal file, and a copy of `worker.db`](/docs/guides/back-up-the-controllers).
+
+The examples use a controller at `10.0.0.10` and a worker at `10.0.0.11`.
+
+## Bring back a worker
+
+A worker's certificate is valid for 24 hours, and the worker renews it an hour before it ends.
+A worker that is off or cut off from the controllers at that time comes back with an expired one.
+After you restore a snapshot, a worker can also have a certificate that the controller doesn't know.
+
+In both cases the worker's daemon ends with an error, and systemd starts it again every five seconds.
+On the worker, look at the reason:
+
+```sh
+journalctl -u capsid-worker -n 5 --no-pager -o cat
+```
+
+```txt
+capsid: node certificate expired; recover credentials with the operator before restarting
+```
+
+The reason can also be "worker identity is unknown, expired, or revoked".
+
+The ID of the worker is `node` in the output of this command:
+
+```sh
+sudo capsid node status --state-dir /var/lib/capsid-worker
+```
+
+Stop the daemon, and write a request for another certificate:
+
+```sh
+sudo systemctl stop capsid-worker
+sudo capsid node recovery-request --state-dir /var/lib/capsid-worker --output /root/request.json
+sudo scp /root/request.json root@10.0.0.10:/root/
+```
+
+```txt
+recovery request written to /root/request.json
+```
+
+The private key stays on the worker, and the request has only the public one.
+
+On the leader, certify it.
+Here `NODE` is the worker's ID:
+
+```sh
+sudo capsid cluster recover NODE --request /root/request.json --output /root/certificate.json
+sudo scp /root/certificate.json root@10.0.0.11:/root/
+```
+
+```txt
+recovery certificate written to /root/certificate.json
+```
+
+This works only for a worker that the cluster knows and that nobody revoked, so check that the request comes from your host.
+
+Back on the worker, take the certificate and start the daemon:
+
+```sh
+sudo capsid node recover --state-dir /var/lib/capsid-worker --certificate /root/certificate.json
+sudo systemctl start capsid-worker
+```
+
+```txt
+certificate_sha256: 5f0c…
+cluster: 4231a86a-da3c-4c29-82f1-578fce9dd3d3
+expires_at: 1796117400000
+node: ea4b271b-5a42-4229-b6c5-76d5bd588640
+role: worker
+```
+
+The worker is `online` again in `capsid cluster nodes`, with the sandboxes that it had.
+If you wrote a request but don't use it, the daemon doesn't start until you finish or make a request again.
+
+The worker on a controller's host gets its certificate from the controller, so it never needs this.
+For the host of a proxy, use [`capsid proxy recovery-request`](/docs/reference/cli/clusters#capsid-proxy-recovery-request) and `capsid proxy recover`.
+
+## Start enough controllers
+
+Three controllers need two that run, and five need three.
+With fewer, there's no leader, and nobody can deploy or start anything.
+On a controller that still runs:
+
+```sh
+sudo capsid cluster controllers
+```
+
+```txt
+MEMBER  ROLE       TERM  LEADER  VOTERS  LEARNERS  LOG   APPLIED  SNAPSHOT
+2       candidate  41    -       1,2,3   -         1169  1169     898
+```
+
+If a controller's disk is intact, bring that host back with the same address, and start its daemon:
+
+```sh
+sudo capsid up
+```
+
+As soon as enough of them run, they elect a leader within seconds, and nothing is lost.
+Try hard to get there before you restore a snapshot, because a snapshot loses everything after it.
+
+After an outage of more than an hour, some workers may need the [steps above](#bring-back-a-worker).
+
+## Restore a snapshot
+
+If too few controllers can come back, make one controller from the last snapshot, and add the others to it again.
+
+First stop the daemons of all other controllers that still run, so that they can't disturb the restored one:
+
+```sh
+sudo systemctl disable --now capsid
+```
+
+A snapshot goes back to the controller that made it.
+Find its ID, and compare it with the `node` in each controller's records:
+
+```sh
+capsid cluster snapshot inspect capsid.snapshot
+sudo capsid node status --state-dir /var/lib/capsid
+```
+
+If that host still has its disk, follow [Restore on the same host](/docs/guides/back-up-the-controllers#restore-on-the-same-host).
+If not, follow [Restore on another host](/docs/guides/back-up-the-controllers#restore-on-another-host), with the copy of `worker.db` from the controller that made the snapshot.
+
+The controller is the leader at once.
+See which workers found it:
+
+```sh
+sudo capsid cluster nodes
+```
+
+Workers whose certificate is older than the snapshot connect without help.
+[Bring back](#bring-back-a-worker) each of the others that stays `offline`.
+
+A worker that joined after the snapshot is unknown, and `capsid cluster recover` answers:
+
+```txt
+capsid: recovery requires an existing nonrevoked node
+```
+
+Empty that host with `sudo capsid uninstall --purge --yes`, which removes its sandboxes and volumes, and [join it again](/docs/guides/add-workers).
+
+## Add the other controllers again
+
+The hosts of the other controllers belong to the cluster from before the restore, and it doesn't take them back as they are.
+Their workers show as `offline`.
+
+<Callout type="warn">
+
+These steps remove the sandboxes and volumes on those hosts.
+A volume comes back from its newest backup, and one without a backup is lost.
+
+</Callout>
+
+On each of these hosts:
+
+```sh
+sudo capsid uninstall --purge --yes
+```
+
+On the restored controller, give up the host's old worker.
+Capsid then starts its services on other workers, and restores its volumes:
+
+```sh
+sudo capsid cluster forget NODE --yes
+```
+
+Then [add the host as a controller](/docs/guides/run-three-controllers#add-a-controller), as you did the first time.
+
+## Check it
+
+```sh
+sudo capsid cluster controllers
+sudo capsid cluster nodes
+sudo capsid workload ls
+```
+
+All controllers are in `VOTERS`, all workers are `online`, and workloads have their replicas.
+Deploy again what you changed after the snapshot.
+
+## Clean up
+
+Remove the files that you copied between hosts:
+
+```sh
+sudo rm /root/request.json /root/certificate.json
+```
+
+Make a [snapshot](/docs/guides/back-up-the-controllers#save-a-snapshot) of the recovered cluster.
+
+## Next
+
+- [When things fail](/docs/architecture/failures) says what works without a leader, and what each failure loses.
+- [Back up and restore the controllers](/docs/guides/back-up-the-controllers)
+- [Run three controllers](/docs/guides/run-three-controllers)

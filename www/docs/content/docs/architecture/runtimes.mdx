@@ -1,114 +1,162 @@
 ---
 title: Runtimes and isolation
-description: What separates a Capsid instance from the host in a Firecracker microVM, in a gVisor sandbox, in a Docker container, and in the host runtime.
+description: What separates a Capsid instance from the host in a Firecracker VM, in a gVisor sandbox, in a Docker container, and in the host runtime.
 ---
 
-Capsid can run the same image in different ways.
-They differ in what stands between your program and the host.
+Capsid can run an image in four ways, and they differ in what separates your program from the host.
+Firecracker gives it a kernel of its own, gVisor puts a second kernel in front of the host's, and Docker and the host runtime let it use the host's kernel directly.
 
-| You ask for                          | Your program talks to          | To reach the host, it has to break    |
-| ------------------------------------ | ------------------------------ | ------------------------------------- |
-| `--runtime firecracker`, the default | its own Linux kernel           | KVM or Firecracker, and then the jail |
-| `--runtime gvisor`                   | gVisor's kernel, in user space | gVisor, and then its sandbox          |
-| `--runtime docker`                   | the host's kernel              | the host's kernel                     |
-| `--runtime host`                     | the host's kernel              | nothing much                          |
+| You ask for                          | Your program talks to          | To reach the host, it has to break     |
+| ------------------------------------ | ------------------------------ | -------------------------------------- |
+| `--runtime firecracker`, the default | its own Linux kernel           | KVM or Firecracker, and then the jail  |
+| `--runtime gvisor`                   | gVisor's kernel, in user space | gVisor, and then its sandbox           |
+| `--runtime docker`                   | the host's kernel              | the host's kernel                      |
+| `--runtime host`                     | the host's kernel              | nothing: this runtime isn't a boundary |
+
+[The security model](/docs/architecture/security) says which of them to use for code you don't trust.
 
 ## Firecracker
 
-Firecracker is a small program that runs a VM.
-It was made for this job and leaves out most of what a desktop VM has: no graphics, no USB, just disks, a network card, and vsock.
-Less code means fewer places to attack.
+Firecracker is a program that runs a VM with little virtual hardware: disks, a network card, vsock, and a balloon.
+It has no graphics and no USB, which leaves less code to attack.
 
-How Capsid contains the Firecracker process depends on whether its daemon runs as root.
+How Capsid confines the Firecracker process depends on the user that its daemon runs as.
 `capsid cluster nodes` shows each worker's mode.
 
-**Jailed**, when the daemon is root: Capsid starts Firecracker through the **jailer**, which comes with Firecracker.
-The jailer moves the process into a directory that holds only this VM's files, puts it under the limits of the supervisor's systemd service, and gives up root to run as `nobody`.
-If someone breaks out of the VM and into Firecracker, they're an unprivileged user in an almost empty directory.
+### Jailed, when the daemon runs as root
 
-**Confined**, when it isn't: Capsid starts Firecracker through its own `capsid internal confine`.
-It makes a user namespace and a mount namespace, mounts this VM's directory as the root with only `/dev/kvm`, `/dev/null`, `/dev/urandom`, and, when the VM needs them, `/dev/net/tun` and `/dev/userfaultfd`, drops every capability, sets `no_new_privs`, and runs Firecracker.
-The supervisor runs as a unit of the user's systemd manager, with the same memory, CPU, and task limits as a jailed one.
-Someone who breaks out of the VM is the daemon's user, with no capabilities, in an almost empty directory.
-That user still owns the daemon's files, which `nobody` doesn't, so a server should run jailed.
+Capsid starts Firecracker through the **jailer**, a program that comes with Firecracker.
+The jailer does three things before Firecracker runs:
 
-In both modes Firecracker keeps its own seccomp filters, and sees its files at the same paths, so a checkpoint taken in one mode restores in the other.
+1. It moves the process into a directory that holds only this VM's files.
+2. It puts the process under the limits of the supervisor's systemd service.
+3. It gives up root and continues as `nobody`.
 
-A VM sees these disks:
+Someone who breaks out of the VM and into Firecracker is an unprivileged user in an almost empty directory.
 
-| Disk        | Contents                         | Writable                 |
-| ----------- | -------------------------------- | ------------------------ |
-| Runtime     | The guest agent                  | no                       |
-| Application | Your image's files               | no                       |
-| Private     | Everything this instance changed | yes                      |
-| Volumes     | One for each volume you mount    | unless mounted read-only |
+### Confined, when the daemon runs as another user
 
-The agent puts the private disk on top of the application disk, so your program sees one normal filesystem.
+Capsid starts Firecracker through a helper of its own, which makes a user namespace and a mount namespace.
 
-Every VM also has a **balloon** device with free page reporting.
-The guest kernel tells Firecracker which pages it freed, and Firecracker drops them, so the host gets that memory back while the guest still sees all of its memory.
-The balloon never inflates: the guest keeps its whole `memory_mib`, a worker still reserves all of it, and a guest that runs short takes pages back from the balloon.
-A restore that the page server fills keeps working when the balloon drops pages it already placed: a later fault there gets a page of zeros.
+1. It mounts this VM's directory as the root.
+   Only these devices are there: `/dev/kvm`, `/dev/null`, `/dev/urandom`, `/dev/userfaultfd` if the host has it, and `/dev/net/tun` if the VM has a network.
+2. It drops every capability, and forbids the process to gain any.
+3. It starts Firecracker.
+
+The supervisor runs as a service of the user's systemd manager, with the same memory, CPU, and task limits as a jailed one.
+
+Someone who breaks out of the VM has the daemon's user ID, no capabilities, and an almost empty directory.
+The daemon's files belong to that same user, though, while `nobody` owns none of them.
+Run workers for code you don't trust jailed.
+
+In both modes, Firecracker keeps its own seccomp filters.
+A checkpoint restores only on a worker in the same mode whose daemon runs as the same user; [What a checkpoint has to match](/docs/architecture/checkpoints#what-a-checkpoint-has-to-match) has the full list.
+
+### The disks of a VM
+
+| Disk        | Contents                                                  | Writable                 |
+| ----------- | --------------------------------------------------------- | ------------------------ |
+| Runtime     | The guest agent                                           | no                       |
+| Application | Your image's files                                        | no                       |
+| Private     | Everything this instance changed                          | yes                      |
+| Volumes     | One disk for each volume you mount                        | unless mounted read-only |
+| Datasets    | One disk for each dataset version that the instance reads | no                       |
+
+The agent lays the private disk over the application disk, so your program sees one filesystem.
+
+### Memory that the guest frees
+
+Every VM has a **balloon** device through which the guest reports the memory it freed.
+Firecracker returns that memory to the host, and the guest still sees all of its memory.
+
+This changes nothing about what the instance may use.
+Capsid never inflates the balloon to take memory from the guest, the worker still reserves everything you asked for, and the guest takes memory back when it needs it.
 
 ## gVisor
 
 gVisor is a kernel written in Go that runs as an ordinary process.
-Your program's system calls go to it, and the host's kernel sees only the few calls that gVisor makes itself.
+Your program's system calls reach gVisor, and the host's kernel sees only the calls that gVisor makes itself.
 
 Capsid runs gVisor's `runsc` directly, without Docker.
 The supervisor starts a **launcher** in namespaces of its own.
 The launcher mounts the image's files read-only, puts the instance's writable files on top, and starts `runsc` there.
-When the launcher or the supervisor dies, the sandbox ends with it.
+If the launcher or the supervisor dies, the sandbox ends too.
 
-Jailed workers use a private disk, as for a VM, so `writable_mib` is a hard limit and volumes work.
-A systemd unit limits the sandbox's memory, CPUs, and processes: the system's on a jailed worker, and the user's on a confined one that has a user manager.
-Confined workers keep the writable files in a directory.
-That has no size limit, and volumes don't work there.
+Where the writable files are depends on the worker's mode:
 
-`/proc/meminfo` in a sandbox shows the host's memory.
-A program that sizes itself by it has to be told its limit.
+|                                 | Jailed worker                                  | Confined worker                                               |
+| ------------------------------- | ---------------------------------------------- | ------------------------------------------------------------- |
+| Writable files                  | A private disk, as for a VM                    | A directory                                                   |
+| `writable_mib`                  | A hard limit                                   | Not enforced                                                  |
+| Volumes                         | Work                                           | Refused                                                       |
+| Memory, CPU, and process limits | From a service of the system's systemd manager | From a service of the user's systemd manager, if there is one |
 
-### GPUs
+`/proc/meminfo` in a gVisor sandbox shows the host's memory.
+If a program sizes itself by that file, tell it its limit another way.
+
+### GPUs under gVisor
 
 For a sandbox with a GPU, the launcher adds the GPU's device files and the driver's libraries, and turns on gVisor's `nvproxy`.
-`nvproxy` knows the calls of each driver version, and passes on those that compute needs.
-The driver itself runs in the host's kernel, so its bugs are within reach of the sandbox.
-That's why a worker checks the driver's version before it [offers a GPU](/docs/guides/use-gpus#choose-a-runtime) to this runtime.
+`nvproxy` knows the calls of each driver version and passes on those that compute needs.
 
-The worker picks the GPUs and writes them to its journal before the sandbox starts, so no two sandboxes get the same one, even if the daemon restarts in between.
+The driver itself runs in the host's kernel, so a sandbox can reach bugs in it.
+A worker therefore checks the driver's version before it [offers a GPU](/docs/guides/use-gpus#choose-a-runtime) to this runtime.
+
+The worker picks the GPUs and writes them to its journal before the sandbox starts.
+No two sandboxes get the same GPU, even if the daemon restarts in between.
 
 ## Docker
 
-Here Capsid asks the Docker Engine to run a container.
+Capsid asks the Docker Engine to run a container.
 The agent is the container's entrypoint and starts your program, as in a VM.
 
-The container gets the CPU and memory limits you asked for, no new privileges, and no raw network access.
-It doesn't use Docker's networking: it either has no network, or gets the one Capsid builds for VMs.
+The container has the CPU and memory limits you asked for.
+It can't gain privileges, and it can't send raw packets.
+It doesn't use Docker's networks: it has no network at all, or the one that Capsid builds for a VM.
 
-Every system call goes to the host's kernel, so a kernel bug can be enough to get out.
-Containers also run without a user namespace today, so root in the container is root to the host's kernel, with Docker's default set of privileges.
-Use it for images you trust.
+Every system call reaches the host's kernel, so one bug in that kernel can be enough to break out.
+The container has no user namespace, so root in it is root to the host's kernel, with Docker's default capabilities apart from the one for raw packets.
+Use this runtime for images you trust.
 
 ## The host runtime
 
-This runs your image as a normal process.
-It gets its own view of the filesystem and its own process list, through a user namespace.
+The host runtime runs your image as a normal process.
+Through a user namespace, the process has its own filesystem and its own process list.
 It runs as the daemon's user and uses the host's network.
 
-That's convenient for trusted tools on a laptop, and no protection at all against a hostile program.
+It suits tools you trust on your own machine, and it doesn't protect the host from a hostile program.
 A worker offers it only if you start its daemon with `--allow-host-runtime`.
-Until one does, a run that asks for it waits, and says why.
+If no worker offers it, a run that asks for it waits and says why.
 
-## One interface
+## What works in which runtime
 
-The rest of Capsid doesn't care which runtime you picked.
-The supervisor prepares it, starts it, waits for it, and kills it, and everything in between goes through the guest agent.
+The supervisor prepares, starts, waits for, and kills an instance in the same way for every runtime, and everything else happens through the guest agent.
+Some features still need a particular runtime:
 
-Some features do depend on the runtime.
-Checkpoints and forks need Firecracker, and shared workspaces do too.
-GPUs need gVisor or Docker.
+| Feature                                | `firecracker` | `gvisor`           | `docker` | `host` |
+| -------------------------------------- | ------------- | ------------------ | -------- | ------ |
+| Checkpoints, forks, sleep, and standby | yes           | no                 | no       | no     |
+| Shared workspaces                      | yes           | no                 | no       | no     |
+| GPUs                                   | no            | yes                | yes      | no     |
+| Volumes                                | yes           | on a jailed worker | yes      | no     |
+| Reading datasets                       | yes           | yes                | yes      | no     |
+| Writing new dataset versions           | yes           | yes                | no       | no     |
+| Egress policies and private networks   | yes           | yes                | yes      | no     |
+| More than 32 vCPUs                     | no            | yes                | yes      | yes    |
+
+## If a runtime is missing
+
+A worker finds out which runtimes its host can offer when it starts, and reports them to the controller.
+The scheduler places an instance only on a worker that offers its runtime.
+`capsid doctor` checks the same things and says what is missing.
 
 ## Where the code is
 
-`capsid-runtime` has one module for each runtime: `firecracker`, `gvisor`, `docker`, and `host`.
-`capsid doctor` checks that the host can run them.
+| Crate               | What it holds                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------ |
+| `capsid-runtime`    | One module for each runtime: `firecracker`, with `confine` in it, `gvisor`, `docker`, and `host` |
+| `capsid-supervisor` | The boot of each runtime, the gVisor launcher, and the unpacking of gVisor images                |
+| `capsid-host`       | The services of systemd and their limits                                                         |
+| `capsid-agent`      | The first process in all four                                                                    |
+| `capsid-model`      | What each runtime can't do, in `runtime.rs`                                                      |
+| `capsid-daemon`     | `capsid doctor`                                                                                  |

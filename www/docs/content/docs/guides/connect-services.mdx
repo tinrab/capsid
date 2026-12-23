@@ -3,171 +3,151 @@ title: Connect services on a private network
 description: Let Capsid sandboxes call each other by name without publishing ports, and choose who may call what.
 ---
 
-Sandboxes can't reach each other, not even on the same host.
-In this guide, you put two of them on a private network, so that `api` can call `db` and nobody else can.
-
-It needs a daemon that runs as root, like the one from [Installation](/docs/installation).
+Sandboxes can't reach each other by default, even on the same host.
+In this guide, you put two of them on a private network, so that `storefront` can call `catalog` by name.
+Then you choose who may call it, and with which requests.
 
 ## Create the network
 
 A network has a list of services, each with a name and a port:
 
 ```sh
-capsid network create app --service db:5432
+capsid network create retail --service catalog:8080
 ```
+
+You can't add a service to a network later, so list all of them here.
 
 ## Add the two sides
 
-To keep it short, `db` is just a web server on port 5432:
+The catalog is a Python web server in this guide:
 
 ```sh
-capsid run -d --name db --network app --private-service db:5432 \
-  docker.io/library/python:3.13-slim -- python3 -m http.server 5432
-capsid run -d --name api --network app --allow-service db:5432 \
+capsid run -d --name catalog --network retail --private-service catalog:8080 \
+  docker.io/library/python:3.13-slim -- python3 -m http.server 8080
+capsid run -d --name storefront --network retail --allow-service catalog:8080 \
   docker.io/library/python:3.13-slim -- sleep infinity
 ```
 
-`--private-service` says "I am this service", and `--allow-service` says "I want to call it".
+`--private-service` makes a sandbox provide a service, and `--allow-service` lets it call one.
 
-Now call it by name:
+Call the catalog by its name:
 
 ```sh
-capsid exec api -- python3 -c \
-  'import urllib.request; print(urllib.request.urlopen("http://db:5432").status)'
+capsid exec storefront -- python3 -c \
+  'import urllib.request; print(urllib.request.urlopen("http://catalog:8080").status)'
 ```
 
 ```txt
 200
 ```
 
-A sandbox on the same network without `--allow-service` doesn't even find the name.
+The web server needs a moment to start.
+If the call fails, run it again.
+
+A sandbox on the network without `--allow-service` can't resolve the name.
 
 ## Say who may call
 
-By default, `db` accepts everyone on the network who asks for it.
-To accept only `api`, start it with:
+The catalog accepts every sandbox on the network that has `--allow-service` for it.
+To accept only `storefront`, start the catalog again with `--allow-caller`:
 
 ```sh
---allow-caller instance/api
+capsid stop catalog && capsid rm catalog
+capsid run -d --name catalog --network retail --private-service catalog:8080 \
+  --allow-caller instance/storefront \
+  docker.io/library/python:3.13-slim -- python3 -m http.server 8080
 ```
 
-For the replicas of a service, write `workload/NAME`.
-
-## In a manifest
-
-A manifest needs the network's ID, which `capsid network create` and `capsid network ls` print:
-
-```toml
-[private_network]
-network = "96e84b14-ac05-4168-87af-5adfffdb17be"
-provide = ["api:8080"]
-allow = ["db:5432"]
-callers = ["workload/web"]
-```
-
-When a service has several replicas, each connection goes to one that's ready.
-
-A service that runs only when it's needed works here too.
-With `min_replicas = 0` under `[autoscale]`, the first call starts a replica, and the caller just waits a little longer for its connection.
-[Deploy a web service](/docs/guides/deploy-a-web-service#stop-it-when-nobody-uses-it) shows the settings.
-
-A database can't start from nothing each time, but it can sleep: with `sleep_after_ms`, its replica stops when idle with its memory saved, and the next call [wakes it](/docs/guides/let-idle-sandboxes-sleep#services).
+A sandbox that you start with `capsid run` is `instance/NAME`.
+The replicas of a service are `workload/NAME`.
 
 ## Allow only some requests
 
-If the service speaks HTTP, you can decide by method and path:
+If a service speaks HTTP, you can also choose the methods and paths:
 
-```toml
+```sh
+capsid stop catalog && capsid rm catalog
+capsid run -d --name catalog --network retail --private-service catalog:8080 \
+  --allow-caller instance/storefront --http-rule 'catalog:8080 GET /' \
+  docker.io/library/python:3.13-slim -- python3 -m http.server 8080
+```
+
+`GET /` still answers with 200, and every other request gets a 403 without reaching the program:
+
+```sh
+capsid exec storefront -- python3 -c \
+  'import urllib.request; urllib.request.urlopen("http://catalog:8080/etc/")'
+```
+
+```txt
+urllib.error.HTTPError: HTTP Error 403: Forbidden
+```
+
+With rules on a port, the program learns who calls from the `capsid-caller` header, here `instance/storefront`.
+Callers can't fake it.
+
+## Write it in a manifest
+
+A service that you deploy has the same settings in `[private_network]`:
+
+```toml title="pricing.toml"
+name = "pricing"
+kind = "service"
+image = "docker.io/library/python:3.13-slim"
+argv = ["python3", "-m", "http.server", "8080"]
+replicas = 2
+
+[private_network]
+network = "retail"
+provide = ["catalog:8080"]
+callers = ["instance/storefront"]
+
 [[private_network.http]]
-service = "api:8080"
-path = "/v1/*"
-methods = ["GET", "POST"]
-
-[[private_network.http]]
-service = "api:8080"
-path = "/admin/*"
-callers = ["workload/ops"]
+service = "catalog:8080"
+path = "/"
+methods = ["GET"]
 ```
 
-Here, everyone can use `/v1/`, and only `ops` can use `/admin/`.
-Anything else gets a 403, and never reaches your program.
-
-With rules on a port, your program also learns who's calling, from the `capsid-caller` header.
-It says `workload/web`, for example, and callers can't fake it.
-
-The port then takes only HTTP/1.1.
-The path is cleaned up before it's compared, so `/v1/../admin` doesn't get around a rule.
-For WebSockets, add `upgrade = true` to the rule.
-
-With `capsid run`, a rule looks like this: `--http-rule 'api:8080 GET,POST /v1/*'`.
-
-## Reach one replica
-
-The replicas of a database often need to talk to a certain other replica.
-Give the service numbered names:
+Deploy it, and remove the sandbox that provided the catalog until now:
 
 ```sh
-capsid network create store --service kv:8080 --ordinals kv=3
+capsid deploy pricing.toml
+capsid stop catalog && capsid rm catalog
 ```
 
-Then `0.kv`, `1.kv`, and `2.kv` each lead to one replica, and `kv` to any of them.
-A service can have up to 16 of these.
-
-A program can also look them up in DNS, with an SRV query for `_kv._tcp.kv`, or wait for changes with the [guest API](/docs/reference/guest-api#private-services).
-
-## Reach the replica that writes
-
-When the replicas of a store follow a [ledger](/docs/concepts/ledgers), only the one that holds its claim takes writes.
-Give the service a holder name for that ledger:
-
-```sh
-capsid network create store --service kv:8080 --ordinals kv=3 --holder kv=kv-log
-```
-
-Then `holder.kv` leads to the replica whose attempt holds the claim on `kv-log`, and to none while nobody holds it or the holder isn't ready.
-When another replica claims the ledger, the name follows it a few seconds later, once the ledger's worker reports the new holder, which it does every 2 seconds.
-In that time a write can still reach the old holder, and the ledger refuses it there, so the old holder should answer with an error the client retries.
-
-## Share with projects below
-
-A team can run a service once and let the projects below its own reach it.
-Share the service by name from the team's network:
-
-```sh
-capsid network share app --service db --with subtree
-```
-
-A network in a project below then imports it when it's created:
-
-```sh
-capsid --project team/ana network create dev --import app/db
-```
-
-Capsid looks for a network called `app` that shares `db` in the projects above, starting with the nearest.
-The import gets the source's ports and numbered names, and an address of its own in `dev`.
-Members of `dev` allow it like any other service, with `--allow-service db:5432`, and call it as `db`.
-They can't provide it; the replicas stay in the team's network.
-
-The backend's `callers` list applies only to callers in its own network.
-A caller from below still has to meet the network access rule.
-
-`--with none` stops sharing.
-The import stays, and reaches nothing until the service is shared again; `capsid network inspect` gives the reason as not shared.
-The team can't remove its network while a network below imports from it.
+Each connection to `catalog:8080` now goes to a replica that's ready.
+If the replicas [sleep](/docs/guides/let-idle-sandboxes-sleep#services) or the service [has none while idle](/docs/guides/scale-a-service#stop-it-when-nobody-uses-it), a call starts one and waits up to a minute for it.
 
 ## When a call doesn't work
 
 ```sh
-capsid network inspect app
+capsid network inspect retail
 ```
 
-This lists every member, what it can reach right now, and the reason if it can't.
-These are the usual ones:
+For each member, `connections` lists the services it may call.
+If a call isn't possible, `denial` says why:
 
-- The caller has no `--allow-service`.
-- The service isn't ready yet, or has stopped.
-- The service has more network access than the caller. A sandbox without internet can't call one that has it, because that would be a way around its own limits.
+| Reason                  | What it means                                                                           |
+| ----------------------- | --------------------------------------------------------------------------------------- |
+| `no_service_permission` | The caller has no `--allow-service`                                                     |
+| `not_a_caller`          | The service's callers don't include this one                                            |
+| `no_ready_backend`      | No sandbox that provides the service is ready                                           |
+| `broader_egress`        | The service can reach more of the internet than the caller, who could use it to get out |
 
-To remove a network, first remove everything on it.
+For `broader_egress`, give the caller at least the [egress](/docs/reference/private-network#egress-of-the-two-sides) of the service.
 
-[Private services](/docs/architecture/private-services) explains how the connections travel between hosts.
+## Clean up
+
+A network can be removed after everything on it:
+
+```sh
+capsid workload rm pricing
+capsid stop storefront && capsid rm storefront
+capsid network rm retail
+```
+
+## Next
+
+- [Private networks](/docs/reference/private-network): names for one replica, sharing with other projects, rules, and limits
+- [Networking](/docs/concepts/networking): the other ways in and out of a sandbox
+- [Private services](/docs/architecture/private-services): how connections travel between hosts

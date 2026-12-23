@@ -1,0 +1,320 @@
+---
+title: Durables and ledgers
+description: Commands for durable classes, their objects, and replicated logs.
+---
+
+Use these commands to keep state by key in durables, and ordered entries in ledgers.
+
+## capsid durable
+
+Durables: sandboxes or script objects by key, each with storage of its own.
+
+### capsid durable class
+
+Durable classes: what runs for a key, and how its storage is kept.
+
+#### capsid durable class create
+
+Create a class from a file.
+
+```txt
+capsid durable class create [OPTIONS] <FILE>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--node NODE`             | The worker it runs on, from `capsid cluster nodes`                   |
+| `--label KEY=VALUE`       | Only a worker with this label; repeat for several                    |
+| `--tolerate KEY=VALUE`    | A worker taint that the instance tolerates; repeat for several       |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+#### capsid durable class set
+
+Apply a changed definition; a change to what the sandboxes run makes a new revision, which each sandbox moves to the next time it starts.
+
+```txt
+capsid durable class set [OPTIONS] <TARGET> <FILE>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+#### capsid durable class ls
+
+List the classes.
+
+```txt
+capsid durable class ls [OPTIONS]
+```
+
+#### capsid durable class inspect
+
+Show a class.
+
+```txt
+capsid durable class inspect [OPTIONS] <TARGET>
+```
+
+#### capsid durable class rm
+
+Remove a class.
+
+```txt
+capsid durable class rm [OPTIONS] <TARGET>
+```
+
+### capsid durable ls
+
+List the sandboxes of a class.
+
+```txt
+capsid durable ls [OPTIONS] <CLASS>
+```
+
+### capsid durable shards
+
+List the shards of a class with storage, with their owners and replicas.
+
+```txt
+capsid durable shards [OPTIONS] <CLASS>
+```
+
+### capsid durable inspect
+
+Show the durable of a key.
+
+```txt
+capsid durable inspect [OPTIONS] <TARGET>
+```
+
+### capsid durable activate
+
+Start the sandbox for a key, creating it on first use, and wait until it is ready.
+
+```txt
+capsid durable activate [OPTIONS] <TARGET>
+```
+
+### capsid durable restart
+
+Replace the sandbox's instance; its volume stays.
+
+```txt
+capsid durable restart [OPTIONS] <TARGET>
+```
+
+### capsid durable rm
+
+Remove the sandbox with its instance and volume, or delete a script durable's storage.
+
+```txt
+capsid durable rm [OPTIONS] <TARGET>
+```
+
+| Option  | Meaning                      |
+| ------- | ---------------------------- |
+| `--yes` | Confirm what can't be undone |
+
+### capsid durable forward
+
+Forward a local port to the class port of the sandbox, keeping it up while connections are open.
+
+```txt
+capsid durable forward [OPTIONS] <TARGET> [LOCAL_PORT]
+```
+
+### capsid durable fetch
+
+Send one HTTP request to the durable and print the response body: to the class port of a sandbox, which starts for it, or to the object of a script class.
+
+```txt
+capsid durable fetch [OPTIONS] <TARGET> [PATH]
+```
+
+| Option                  | Default | Meaning          |
+| ----------------------- | ------- | ---------------- |
+| `-X`, `--method METHOD` | `GET`   | The HTTP method  |
+| `-d`, `--data DATA`     | none    | The body to send |
+
+## capsid ledger
+
+Replicated logs with one writer at a time.
+
+### capsid ledger create
+
+Create a ledger.
+
+```txt
+capsid ledger create [OPTIONS] <NAME>
+```
+
+| Option                            | Meaning                                                                                          |
+| --------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `--max-size MAX_SIZE`             | What the ledger may store, snapshots included, such as 1GiB                                      |
+| `--spread SPREAD`                 | A worker label key whose values the replicas spread over                                         |
+| `--keep-snapshots KEEP_SNAPSHOTS` | The snapshots the ledger keeps, 1 to 16, with the entries since the oldest of them; 1 when unset |
+| `--request-id REQUEST_ID`         | Give the request this ID, which a retry repeats to have it done once                             |
+
+### capsid ledger ls
+
+List the ledgers.
+
+```txt
+capsid ledger ls [OPTIONS]
+```
+
+### capsid ledger inspect
+
+Show a ledger with its replicas.
+
+```txt
+capsid ledger inspect [OPTIONS] <TARGET>
+```
+
+### capsid ledger rm
+
+Remove a ledger with its entries and snapshots, which needs `--yes`.
+
+```txt
+capsid ledger rm [OPTIONS] <TARGET>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--yes`                   | Confirm what can't be undone                                         |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid ledger append
+
+Append the data, or standard input, as one entry; with `--lines`, each line as an entry of one batch.
+
+```txt
+capsid ledger append [OPTIONS] <TARGET> [DATA]
+```
+
+| Option                      | Meaning                                                              |
+| --------------------------- | -------------------------------------------------------------------- |
+| `--lines`                   | Append each line as an entry of its own                              |
+| `--expect-next EXPECT_NEXT` | Append only if the first entry gets this index                       |
+| `--epoch EPOCH`             | The epoch of your claim, if you hold one                             |
+| `--request-id REQUEST_ID`   | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid ledger read
+
+Print each entry's data on a line, or with `--json` its header too.
+
+```txt
+capsid ledger read [OPTIONS] <TARGET>
+```
+
+| Option           | Default | Meaning                                   |
+| ---------------- | ------- | ----------------------------------------- |
+| `--from FROM`    | `1`     | The index to start at                     |
+| `--limit LIMIT`  | none    | The most entries to print                 |
+| `-f`, `--follow` | none    | Keep printing entries as they are written |
+
+### capsid ledger tail
+
+Show where the ledger ends and who holds its claim.
+
+```txt
+capsid ledger tail [OPTIONS] <TARGET>
+```
+
+| Option           | Meaning                                                                   |
+| ---------------- | ------------------------------------------------------------------------- |
+| `--linearizable` | Ask a majority of the replicas first, so no acknowledged entry is missing |
+
+### capsid ledger claim
+
+Become the only writer, at the next epoch.
+
+```txt
+capsid ledger claim [OPTIONS] <TARGET>
+```
+
+| Option                      | Meaning                                                              |
+| --------------------------- | -------------------------------------------------------------------- |
+| `--expect-next EXPECT_NEXT` | Claim only if the next entry gets this index                         |
+| `--request-id REQUEST_ID`   | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid ledger release
+
+Give up the claim; until the next claim the ledger takes no writes.
+
+```txt
+capsid ledger release [OPTIONS] --epoch <EPOCH> <TARGET>
+```
+
+| Option                    | Default  | Meaning                                                              |
+| ------------------------- | -------- | -------------------------------------------------------------------- |
+| `--epoch EPOCH`           | required | The epoch of your claim                                              |
+| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid ledger trim
+
+Drop the entries through an index that a snapshot holds.
+
+```txt
+capsid ledger trim [OPTIONS] --through <THROUGH> <TARGET>
+```
+
+| Option                    | Default  | Meaning                                                              |
+| ------------------------- | -------- | -------------------------------------------------------------------- |
+| `--through THROUGH`       | required | The last index to drop                                               |
+| `--epoch EPOCH`           | none     | The epoch of your claim, if you hold one                             |
+| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid ledger fork
+
+Make a new ledger with what a ledger held through an index, its tail by default, at the same indexes, then a release, so its first writer claims it.
+
+```txt
+capsid ledger fork [OPTIONS] <SOURCE> <NAME>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--at AT`                 | The last index the new ledger takes                                  |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid ledger snapshot
+
+Snapshots, which let a ledger drop the entries before them.
+
+#### capsid ledger snapshot put
+
+Store a file as the snapshot at an index.
+
+```txt
+capsid ledger snapshot put [OPTIONS] --index <INDEX> <TARGET> <FILE>
+```
+
+| Option                    | Default  | Meaning                                                                                                                                                              |
+| ------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--index INDEX`           | required | The last index the snapshot covers                                                                                                                                   |
+| `--epoch EPOCH`           | none     | The epoch of your claim, if you hold one                                                                                                                             |
+| `--objects`               | none     | The file is a JSON list of bucket objects, each with its bucket, key, and etag, which the ledger keeps from being overwritten or deleted while it keeps the snapshot |
+| `--request-id REQUEST_ID` | none     | Give the request this ID, which a retry repeats to have it done once                                                                                                 |
+
+#### capsid ledger snapshot ls
+
+List the snapshots the ledger keeps, oldest first.
+
+```txt
+capsid ledger snapshot ls [OPTIONS] <TARGET>
+```
+
+#### capsid ledger snapshot get
+
+Write the latest snapshot, or the one at `--index`, to a file or standard output.
+
+```txt
+capsid ledger snapshot get [OPTIONS] <TARGET>
+```
+
+| Option                  | Meaning                                           |
+| ----------------------- | ------------------------------------------------- |
+| `--index INDEX`         | The snapshot at this index; the latest by default |
+| `-o`, `--output OUTPUT` | The file to write; standard output without it     |

@@ -1,22 +1,38 @@
 ---
 title: Projects
-description: How projects separate teams or customers, how profiles limit them, and how to suspend or remove one.
+description: How projects separate teams or customers, what a new project may do, and how to suspend or remove one.
 ---
 
-A project is a space of its own.
+A project is a space of its own, for a team, a customer, or one of your applications.
 It has its own instances, volumes, secrets, and names, so two projects can both have a service called `web`.
 
 ```sh
 capsid project create shop
+capsid --project shop run -d --name box docker.io/library/alpine:3.22 -- sleep infinity
 capsid --project shop ps
 ```
 
-If you don't name one, you're in the project `default`.
+If you don't name a project, you're in the one named `default`.
 Set `CAPSID_PROJECT` to work in another one for a while.
+
+## What a new project may do
+
+The project `default` may do almost everything, and a new project may not.
+It gets the [profile](/docs/concepts/profiles) `default`, which allows no published ports, no GPUs, no `docker` runtime, and no host names for routes.
+Its sandboxes can still reach the internet with `--egress public`.
+
+To allow more, give the project another profile:
+
+```sh
+capsid profile put web-team --host-ports 20000-20999 --hosts apps.example
+capsid project set shop --profile web-team
+```
+
+A profile can also limit how much the project uses, and set a budget for a day or a month.
 
 ## A tree of projects
 
-A project can have projects below it, up to 5 levels.
+A project can have projects below it, up to 5 levels with the first one.
 That way, a customer of yours can have projects for teams, or for customers of their own.
 
 ```sh
@@ -25,46 +41,37 @@ capsid project create acme/shop
 capsid project ls
 ```
 
-Whoever has access to a project can also see the ones below, but nothing above or next to it.
+Whoever has access to a project also has it in the ones below, but sees nothing above or next to it.
 For them, the tree begins at their own project.
-A project can share some things with the projects below it: [datasets](/docs/concepts/datasets), functions, [secrets](/docs/guides/pass-secrets#share-with-projects-below), [private services](/docs/guides/connect-services#share-with-projects-below), and [checkpoints](/docs/guides/checkpoint-and-fork#share-with-projects-below), which they can fork or start a workload from.
 
 A project is created, changed, and removed from the one above it.
 So nobody can raise their own limits.
+Limits add up through the tree: if `acme` may use 4 vCPUs, that's for `acme` and everything below it together.
+A project below another gets no profile unless you name one, and is then limited only by what's above it.
 
-Someone with the `developer` role on a project creates projects below it without being able to change it, and administers only the projects they create.
-Those take the terms of the project above, as described under [projects you create](/docs/reference/roles#projects-you-create).
+Someone with the role `developer` on a project can create projects below it, and administers only those.
+[Projects you create](/docs/reference/roles#projects-you-create) has the rules.
 
-## Profiles
+### Sharing with projects below
 
-A **profile** says how much a project may use and what it may do.
-Think of it as a plan:
+A project can let the ones below use some of what it has, without a copy:
 
-```sh
-capsid profile put small --vcpus 4 --memory 8GiB --instances 10
-capsid project set acme --profile small
-```
+| What                                                                          | What a project below can do with it           |
+| ----------------------------------------------------------------------------- | --------------------------------------------- |
+| [Images](/docs/concepts/images)                                               | Start sandboxes from them                     |
+| [Datasets](/docs/concepts/datasets)                                           | Mount them                                    |
+| [Checkpoints](/docs/guides/checkpoint-and-fork#share-with-projects-below)     | Fork them, or start a workload from them      |
+| [Functions](/docs/reference/function#shared-functions)                        | Call them                                     |
+| [Secrets](/docs/guides/pass-secrets#share-with-projects-below)                | Use the value, which their code can then read |
+| [Private services](/docs/reference/private-network#share-with-projects-below) | Connect to them                               |
 
-It can set:
+## Sharing the hosts fairly
 
-- how much the project can have at one time, such as vCPUs and disk;
-- how big a single instance can be;
-- which runtimes, ports, and network access are allowed;
-- a budget for a day or a month.
+Some queues are shared by all projects, such as image downloads and waiting runs.
+A project other than `default` fills at most a quarter of such a queue, and downloads take turns between projects.
 
-If you change a profile, all its projects change with it.
-
-Limits add up through the tree.
-If `acme` may use 4 vCPUs, that's for `acme` and everything below it together.
-
-A project's own admins can make its limits tighter, with `capsid project restrict`, but not looser.
-
-The [profile reference](/docs/reference/profiles) lists every setting.
-
-## Sharing fairly
-
-Some queues are shared by everyone, such as image downloads and waiting runs.
-One project can fill at most a quarter of such a queue, and downloads take turns between projects.
+Some records are limited for the whole cluster, such as ledgers and buckets.
+A project other than `default` gets an eighth of that limit if its profile doesn't set another number.
 
 ## Suspending
 
@@ -73,18 +80,31 @@ capsid project suspend acme
 capsid project resume acme
 ```
 
-Suspending stops everything in the project and below it, and refuses new work.
+Suspending stops everything that runs in the project and below it, and refuses new work.
 Reading still works, so people can get their data out.
-Resuming starts again what was stopped, and only that.
+Resuming starts again what the suspension stopped, and nothing else.
+A project is also suspended when it uses up a budget that ends in `:stop`.
 
 ## Removing
 
-`capsid project rm` removes a project that's empty.
+`capsid project rm` removes a project that's empty, and refuses otherwise.
 
-`capsid project rm --purge --yes` first removes everything in it, and in the projects below.
-That can take a while, and the command shows what it's waiting for; `--detach` returns at once.
-You can still export the usage for 35 days.
+To remove one with everything in it, and with the projects below:
+
+```sh
+capsid project rm acme --purge --yes
+```
+
+This can take a while, and the command shows what it waits for.
+With `--detach`, it returns at once.
+You can still export the usage of a removed project for 35 days.
+
+You can't suspend or remove the project `default`, or give it another profile.
 
 ## Next
 
-[Build a platform](/docs/guides/build-a-platform) uses all of this to give customers their own space.
+- [Build a platform](/docs/guides/build-a-platform) gives customers their own space, a plan, and a bill.
+- [Let customers resell](/docs/guides/let-customers-resell) lets a customer have customers.
+- [Profiles](/docs/concepts/profiles) explains what `default` and `unrestricted` allow.
+- [Access](/docs/concepts/access) covers who can use a project.
+- The [commands](/docs/reference/cli/projects-and-access#capsid-project) list every option.

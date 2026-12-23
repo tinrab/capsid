@@ -1,77 +1,100 @@
 ---
 title: Certificate authorities
-description: A project's own TLS and SSH authorities, their name constraints, principals, lifetimes, rotation, and how sandboxes and scripts get certificates from them.
+description: 'The TLS and SSH authorities of a project: domains, principals, lifetimes, bindings, rotation, access, and limits.'
 ---
 
-A certificate authority belongs to a project and signs certificates for TLS between the project's own services, or, with `--kind ssh`, SSH certificates for its people and hosts.
-Its root key never leaves the leading controller, and no certificate it issues is stored.
+A certificate authority belongs to a project and signs short-lived certificates for it.
+A `tls` authority signs them for TLS between the project's services, and an `ssh` authority for SSH users and hosts.
+Only the leader opens the root key: the controllers store it sealed under the project's key.
+Capsid stores no certificate that it issues.
 
 ```sh
 capsid ca create internal --domain internal.acme.example
 capsid ca issue internal --name api.internal.acme.example --output-dir ./api
 capsid ca bundle internal > roots.pem
-capsid ca rotate internal
 ```
 
-## Roots and domains
+[`capsid ca`](/docs/reference/cli/network-and-secrets#capsid-ca) lists every command and flag.
+
+| Option               | TLS default | SSH default | TLS range                 | SSH range                 |
+| -------------------- | ----------- | ----------- | ------------------------- | ------------------------- |
+| `--domain`           | required    | none        | 1 to 16 domains           | 0 to 16 domains           |
+| `--principal`        |             | none        |                           | 0 to 64 users             |
+| `--default-lifetime` | `24h`       | `8h`        | 10 minutes to the maximum | 10 minutes to the maximum |
+| `--max-lifetime`     | `30d`       | `1d`        | 1 hour to 365 days        | 1 hour to 1 day           |
+
+**Rules**
+
+- A domain is a full domain name in lowercase.
+  Domains can't change: for other domains, create another authority.
+- `capsid ca set` changes the lifetimes and the principals, and `--principal` replaces the whole list.
+- A maximum below the default lifetime lowers the default to it.
+- `--lifetime` of `capsid ca issue` and `capsid ca sign` sets the lifetime of one certificate, between 10 minutes and the maximum.
+
+## TLS
 
 A root is a self-signed ECDSA P-256 certificate, valid for ten years.
-Its X.509 name constraints permit only the authority's domains and the names under them.
-A client that checks name constraints, as OpenSSL and rustls do, refuses a certificate for any other name, even one made with a stolen root key.
-The domains are fixed when the authority is created, since the root carries them; for other domains, create another authority.
+Its X.509 name constraints permit only the authority's domains and the names below them.
+A client that checks name constraints, as OpenSSL and rustls do, refuses other names, even in a certificate made with a stolen root key.
 
-An authority has 1 to 16 domains, each a full domain name in lowercase.
-A certificate's names must be a domain or under one: `internal.acme.example` permits `api.internal.acme.example` and `*.db.internal.acme.example`.
-IP addresses are not supported.
+### Certificates
 
-## Certificates
+A certificate is for TLS servers and clients, and has 1 to 32 DNS names.
+Each name is one of the domains or below one, so `internal.acme.example` permits `api.internal.acme.example` and `*.db.internal.acme.example`.
+IP addresses aren't supported.
 
-A certificate is for server and client TLS, names 1 to 32 DNS names, and lives 24 hours unless asked otherwise.
+| `capsid ca issue`  | Issues a certificate for                                                                                             |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `--name`, repeated | These names, with a new key                                                                                          |
+| `--csr FILE`       | The names in a certificate signing request of at most 16 KiB; its key stays with you, and it can name only DNS names |
 
-| Option               | Default | Range                     |
-| -------------------- | ------- | ------------------------- |
-| `--default-lifetime` | `24h`   | 10 minutes to the maximum |
-| `--max-lifetime`     | `30d`   | 1 hour to 365 days        |
+With `--output-dir`, the command writes `certificate.pem`, `bundle.pem`, and `key.pem` if the key is new, all readable only by you.
+Without it, the command prints the certificate and the key.
 
-`capsid ca set` changes both later.
+There is no revocation list and no OCSP, so a leaked certificate works until it expires: within a day with the default lifetime.
 
-`capsid ca issue` takes `--name` for each DNS name and returns a new key with the certificate, or `--csr FILE` with a certificate signing request, whose key stays with you.
-A CSR's DNS names are checked the same way, and only they go into the certificate.
-With `--output-dir`, it writes `certificate.pem`, `key.pem` (mode 600), and `bundle.pem`; without, it prints the certificate and the key.
+### Certificate files
 
-There is no revocation list and no OCSP.
-Short lifetimes take their place: a certificate that leaks stops working within a day.
+`[[identity.certificates]]` in a manifest gives each sandbox a certificate as files:
 
-## Rotation
-
-`capsid ca rotate` makes a new root, which signs every certificate from then on, and deletes the old root's key.
-The bundle keeps the old root until the last certificate it could have signed expires, the rotation time plus the maximum lifetime, so services that trust the bundle accept both meanwhile.
-
-## Bindings
-
-A sandbox gets certificate files from the launch's `[[identity.certificates]]`:
-
-```toml title="capsid.toml"
+```toml title="web.toml"
 [[identity.certificates]]
 name = "web"
 ca = "internal"
 names = ["api.internal.acme.example"]
+```
 
+| Field         | Default         | Range                  | Meaning                            |
+| ------------- | --------------- | ---------------------- | ---------------------------------- |
+| `name`        | required        | A DNS label            | The directory of the files         |
+| `ca`          | required        |                        | A TLS authority of the project     |
+| `names`       | required        | 1 to 32                | The DNS names of the certificate   |
+| `lifetime_ms` | the authority's | 600,000 to its maximum | How long each certificate is valid |
+
+A sandbox can have 16 of them.
+`capsid run --certificate web=internal:api.internal.acme.example` does the same for a run.
+
+The guest agent writes `certificate.pem`, `key.pem`, and `bundle.pem` to `/run/capsid/certificates/web/` before the application starts.
+It replaces them at half their lifetime.
+
+### Bindings
+
+`[[ca]]` lets the program in a sandbox use an authority through the [guest API](/docs/reference/guest-api#certificate-authorities) or the [Python SDK](/docs/reference/python-in-a-sandbox#certificate-authorities):
+
+```toml title="web.toml"
 [[ca]]
 name = "internal"
 access = "trust"
 ```
 
-```sh
-capsid run --certificate web=internal:api.internal.acme.example --ca internal:trust ...
-```
+| `access`             | Allows                                                   |
+| -------------------- | -------------------------------------------------------- |
+| `issue`, the default | Getting certificates for any name below the domains      |
+| `trust`              | Reading the bundle, to verify the certificates of others |
 
-The guest agent writes `certificate.pem`, `key.pem`, and `bundle.pem` to `/run/capsid/certificates/web/` before the application starts, and replaces them at half their lifetime.
-A launch can ask for up to 16 such files, each with `lifetime_ms` if it wants another lifetime.
-
-`[[ca]]` binds an authority for the [guest API](/docs/reference/guest-api#certificate-authorities) and the [Python SDK](/docs/reference/python-sdk#certificate-authorities): `issue`, the default, lets the sandbox ask for any names under the domains, and `trust` lets it only read the bundle.
-The names in `[[identity.certificates]]` need no binding.
-A script binds authorities in [`env`](/docs/reference/script#certificate-authorities).
+A sandbox can bind 16 authorities, and `capsid run --ca internal:trust` binds one for a run.
+Certificate files need no binding.
+A script binds authorities in [`env`](/docs/reference/script-bindings#certificate-authorities).
 
 ## SSH
 
@@ -81,35 +104,53 @@ capsid ca sign ops --public-key ~/.ssh/id_ed25519.pub --principal alice > ~/.ssh
 capsid ca bundle ops
 ```
 
-An SSH authority's key is Ed25519.
-`capsid ca bundle` prints its public key as an `authorized_keys` line; put it in `sshd`'s `TrustedUserCAKeys` file to let in users it certifies, or behind `@cert-authority` in `known_hosts` to trust hosts it certifies.
-After a rotation the bundle lists both keys until the old one's last certificate expires.
+An SSH authority's key is Ed25519, and doesn't expire.
+`capsid ca bundle` prints its public key as an `authorized_keys` line, for one of these files:
 
-`capsid ca sign` makes a user certificate for any OpenSSH public key: Ed25519, ECDSA, RSA, or a security key.
-It logs in as the principals given, each one in the authority's `--principal` list; an authority with no principals signs no user certificates.
-A user certificate lives 8 hours unless asked otherwise, and at most a day, since people sign again each working day; it allows a PTY and agent, port, and X11 forwarding, as `ssh-keygen` does by default.
-`capsid ca set ops --principal ...` replaces the list.
+- `TrustedUserCAKeys` of `sshd`, to let in the users that it certifies.
+- `known_hosts` behind `@cert-authority`, to trust the hosts that it certifies.
 
-A sandbox that runs its own `sshd` asks for a host certificate for its own host key through the [guest API](/docs/reference/guest-api#certificate-authorities), for names under the authority's domains.
-It needs the authority bound with `issue` access.
-Capsid's agent writes no SSH files; the sandbox's start script makes its key and asks for the certificate.
+### User certificates
 
-A controller started with `--ssh-listen` lets the authority's user certificates into sandboxes, with no `sshd` in them; [Connect to a sandbox over SSH](/docs/guides/connect-to-a-sandbox-over-ssh) sets it up, and principals get access as `ssh/AUTHORITY/PRINCIPAL` in [grants](/docs/reference/roles#ssh-principals).
-`capsid exec` doesn't use SSH, and needs none of this.
+`capsid ca sign` certifies any OpenSSH public key: Ed25519, ECDSA, RSA, or a security key.
+
+- A certificate has 1 to 64 principals, all from the authority's `--principal` list.
+  An authority without principals signs no user certificates.
+- A principal has 1 to 64 bytes, without spaces or commas.
+- A certificate allows a PTY, the user's `rc` file, and agent, port, and X11 forwarding, as `ssh-keygen` does by default.
+
+A controller with the SSH gateway lets these certificates into sandboxes that run no `sshd`.
+[Connect to a sandbox over SSH](/docs/guides/connect-to-a-sandbox-over-ssh) sets it up, and a principal needs a role as [`ssh/AUTHORITY/PRINCIPAL`](/docs/reference/roles#ssh-principals).
+
+### Host certificates
+
+A sandbox that runs its own `sshd` can get a certificate for its host key through the [guest API](/docs/reference/guest-api#certificate-authorities), for 1 to 32 names below the authority's domains.
+It needs the authority bound with `issue`.
+The sandbox's start script makes the key and asks for the certificate, since Capsid's agent writes no SSH files.
+
+## Rotation
+
+`capsid ca rotate` makes a new root, which signs every certificate from then on, and deletes the old root's key.
+The bundle keeps the old root for the maximum lifetime, so services that read the bundle again accept both.
+
+If you lowered `--max-lifetime`, wait until the older, longer certificates expire before you rotate.
+Otherwise the bundle drops their root while they are still valid.
 
 ## Access
 
-| Action     | Allows                              |
-| ---------- | ----------------------------------- |
-| `ca.read`  | `ls`, `inspect`, and `bundle`       |
-| `ca.write` | `create`, `rotate`, `set`, and `rm` |
-| `ca.act`   | `issue` and `sign`                  |
+| Action     | Allows                                               |
+| ---------- | ---------------------------------------------------- |
+| `ca.read`  | List and inspect authorities, and read their bundles |
+| `ca.write` | Create, rotate, change, and remove authorities       |
+| `ca.act`   | Issue and sign certificates                          |
 
-Grant them on the project or on one authority, as `ca/internal`.
+You can grant a [role](/docs/reference/roles) with them on the project, or on one authority as `ca/internal`.
 
 ## Limits
 
-A project has at most 64 authorities.
-Root keys are sealed under the project's key, so creating, rotating, and issuing need an unsealed keyring.
-`capsid project rotate-key` seals them again under the new project key; `capsid keyring inspect` counts those still waiting in `authority_keys_to_rewrap`.
-Removing an authority, or purging its project, deletes its root key.
+- A project can have 64 authorities.
+- Creating, rotating, issuing, and signing need an unsealed keyring, and fail with `busy` without one.
+- `capsid ca rm` and purging the project delete the root key.
+  Removal needs `--yes`, removes the grants to an SSH authority's principals, and isn't refused while a sandbox or a script binds the authority.
+- `capsid project rotate-key` seals the root keys again under the new project key.
+  `capsid keyring inspect` counts those that still wait as `authority_keys_to_rewrap`.

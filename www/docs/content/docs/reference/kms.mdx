@@ -1,78 +1,125 @@
 ---
 title: KMS keys
-description: Keys of a project that encrypt and sign on the leader, their types, versions, limits, and bindings.
+description: The types, operations, versions, data keys, bindings, access, and limits of a project's encryption and signing keys.
 ---
 
-A KMS key belongs to a project and never leaves the leading controller.
-Sandboxes, scripts, and the CLI send it data and get back the result: a ciphertext, a plaintext, a signature, or a verdict.
+A KMS key belongs to a project, and encrypts or signs for it without ever being shown.
+Sandboxes, scripts, and the CLI send data to the leader and get back a ciphertext, a plaintext, a signature, or whether a signature is valid.
+Only the leader opens a key: the controllers store it sealed under the project's key.
 
 ```sh
 capsid kms create orders --type aes256-gcm --rotate-every 90d
-echo -n 'card on file' | capsid kms encrypt orders --encryption-context order-7
+printf %s 'card on file' | capsid kms encrypt orders --encryption-context order-7 > sealed.txt
 capsid kms decrypt orders --encryption-context order-7 --input sealed.txt
-capsid kms rotate orders
-capsid kms ls
 ```
+
+[Encrypt data without holding the key](/docs/guides/encrypt-data-with-a-kms-key) uses one from a service, and [`capsid kms`](/docs/reference/cli/network-and-secrets#capsid-kms) lists every command and flag.
 
 ## Types
 
-| Type          | Operations                                                      |
-| ------------- | --------------------------------------------------------------- |
-| `aes256-gcm`  | `encrypt`, `decrypt`, `rewrap`, `data-key`                      |
-| `ecdsa-p256`  | `sign` and `verify`, with SHA-256, and `public-key`             |
-| `ed25519`     | `sign`, `verify`, and `public-key`                              |
-| `hmac-sha256` | `sign` and `verify`; the signature is a MAC, with no public key |
+| Type          | Operations                                 | Result                                |
+| ------------- | ------------------------------------------ | ------------------------------------- |
+| `aes256-gcm`  | `encrypt`, `decrypt`, `rewrap`, `data-key` | A ciphertext                          |
+| `ecdsa-p256`  | `sign`, `verify`, `public-key`             | A signature with SHA-256, in DER      |
+| `ed25519`     | `sign`, `verify`, `public-key`             | A signature of 64 raw bytes           |
+| `hmac-sha256` | `sign`, `verify`                           | A MAC, which only this key can verify |
 
-The type is fixed when the key is created.
-An operation the type lacks is refused.
+You can't change a key's type.
+Capsid refuses an operation that the type doesn't have.
 
 ## Ciphertexts and signatures
 
-A ciphertext or a signature is text: `capsid:v<N>:` and the base64 of the bytes, where `N` is the version that made it.
-An AES-GCM ciphertext opens only under the key, project, and version that made it.
-A context, any bytes up to 1 KiB (`--encryption-context` on the CLI), is bound into it too, and decrypting needs the same context; use it to tie a ciphertext to the record it belongs to, such as an order ID.
+A ciphertext or a signature is text: `capsid:v`, the version that made it, `:`, and the bytes in base64.
 
-An ECDSA signature is DER, and an Ed25519 signature the raw 64 bytes.
-`public-key` prints the newest version's public key in PEM, so other programs can verify without Capsid:
+```txt
+capsid:v3:9mJ0c1Yx...
+```
+
+**Rules**
+
+- A ciphertext opens only with the key, project, and version that made it.
+- `--encryption-context` binds up to 1 KiB of text into a ciphertext.
+  `decrypt` and `rewrap` need the same text.
+  Use it to tie a ciphertext to the record that it belongs to, such as an order ID.
+- `capsid kms verify` exits with 1 if the signature isn't valid.
+
+`capsid kms public-key` prints the newest version's public key in PEM, so other programs can verify a signature without Capsid:
 
 ```sh
+capsid kms sign signer --input message > signature.txt
+cut -d: -f3 signature.txt | base64 -d > signature.bin
 capsid kms public-key signer > signer.pem
 openssl pkeyutl -verify -pubin -inkey signer.pem -rawin -in message -sigfile signature.bin
 ```
 
-`signature.bin` is the base64 after the second `:`, decoded.
-
 ## Versions
 
-`capsid kms rotate` adds a version, and new ciphertexts and signatures use it.
-Older versions still decrypt and verify, down to the key's minimum.
-`--rotate-every` makes the leader rotate the key on a period, from a day to ten years; `capsid kms set --manual-rotation` stops it.
+A key has numbered versions.
+New ciphertexts and signatures use the newest one, and older versions decrypt and verify what they made.
 
-`capsid kms rewrap` decrypts a ciphertext and encrypts it again under the newest version, on the leader, without showing the plaintext.
-Rewrap what you store, then raise the minimum:
+| Command                                               | What it does                                                                        |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `capsid kms rotate orders`                            | Adds a version                                                                      |
+| `capsid kms set orders --rotate-every 90d`            | Makes the leader add a version on a period, from 1 day to 3,650 days                |
+| `capsid kms set orders --manual-rotation`             | Stops the period                                                                    |
+| `capsid kms rewrap orders`                            | Encrypts a ciphertext again under the newest version, without showing the plaintext |
+| `capsid kms set orders --min-decrypt-version 3 --yes` | Deletes the versions below 3                                                        |
 
-```sh
-capsid kms set orders --min-decrypt-version 3 --yes
-```
+<Callout type="warn">
 
-Raising the minimum deletes the versions below it, so nothing can decrypt what they encrypted again; the command needs `--yes`.
-A key keeps at most 64 versions; past that, a rotation is refused until the minimum goes up.
+Deleting a version is final.
+Nothing can decrypt what it encrypted, so rewrap everything that you store first.
+
+</Callout>
+
+**Rules**
+
+- The minimum version can't be lowered, or be above the newest version.
+- A key keeps at most 64 versions.
+  At 64, `capsid kms rotate` fails with `conflict`, and the leader skips the periodic rotation without an event.
+  With `--rotate-every`, rewrap and raise the minimum from time to time.
 
 ## Data keys
 
-One operation takes at most 64 KiB.
-For more, `capsid kms data-key` returns a new 256-bit key and its ciphertext under the KMS key.
-Encrypt the data with the plaintext key, store the ciphertext beside it, and forget the plaintext key; to read the data, decrypt the stored ciphertext to get the key back.
+One operation takes at most 64 KiB of data.
+For more, encrypt the data yourself with a data key:
+
+1. `capsid kms data-key orders` returns a new 256-bit key, as `plaintext` in base64, and its `ciphertext` under the KMS key.
+2. Encrypt the data with the plaintext key, and store the ciphertext beside the data.
+3. Forget the plaintext key.
+   To read the data, decrypt the stored ciphertext.
+
+In a sandbox that binds the key `files`, with the `cryptography` package:
+
+```python
+import os
+
+import capsid
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+files = capsid.KmsKey("files")
+
+
+def seal(path: str, data: bytes) -> tuple[str, bytes]:
+    key = files.data_key(context=path)
+    nonce = os.urandom(12)
+    return key.ciphertext, nonce + AESGCM(key.plaintext).encrypt(nonce, data, None)
+
+
+def read(path: str, stored_key: str, sealed: bytes) -> bytes:
+    key = files.decrypt(stored_key, context=path)
+    return AESGCM(key).decrypt(sealed[:12], sealed[12:], None)
+```
 
 ## Bindings
 
-A sandbox uses only the keys its launch binds:
+A sandbox or a script can use only the keys that it binds:
 
 ```sh
 capsid run --kms orders --kms audit:encrypt python -- python3 app.py
 ```
 
-```toml title="capsid.toml"
+```toml title="web.toml"
 [[kms]]
 name = "orders"
 
@@ -81,24 +128,30 @@ name = "audit"
 access = "encrypt"
 ```
 
-`access` is `all`, the default, or `encrypt`, which allows only what reveals nothing: `encrypt`, `rewrap`, `data-key`, `verify`, and `public-key`.
-A launch binds up to 16 keys.
-A sandbox calls them through the [guest API](/docs/reference/guest-api#kms-keys) or the [Python SDK](/docs/reference/python-sdk#kms-keys), and a script through [`env`](/docs/reference/script#kms-keys).
+| `access`           | Allows                                                                            |
+| ------------------ | --------------------------------------------------------------------------------- |
+| `all`, the default | Every operation                                                                   |
+| `encrypt`          | What reveals nothing: `encrypt`, `rewrap`, `data-key`, `verify`, and `public-key` |
+
+A sandbox can bind 16 keys.
+It uses them through the [guest API](/docs/reference/guest-api#kms-keys) or the [Python SDK](/docs/reference/python-in-a-sandbox#kms-keys), and a script through [`env`](/docs/reference/script-bindings#kms-keys).
 
 ## Access
 
-| Action      | Allows                                                   |
-| ----------- | -------------------------------------------------------- |
-| `kms.read`  | `ls` and `inspect`                                       |
-| `kms.write` | `create`, `rotate`, `set`, and `rm`                      |
-| `kms.act`   | Every operation: `encrypt`, `decrypt`, `sign`, and so on |
+| Action      | Allows                                  |
+| ----------- | --------------------------------------- |
+| `kms.read`  | List and inspect keys                   |
+| `kms.write` | Create, rotate, change, and remove keys |
+| `kms.act`   | Every operation, such as `decrypt`      |
 
-Grant them on the project or on one key, as `kms/orders`.
-Creating, rotating, changing, and removing a key go to the [activity log](/docs/concepts/access#who-did-what); operations don't, since there can be many each second.
+You can grant a [role](/docs/reference/roles) with them on the project, or on one key as `kms/orders`.
+The [activity log](/docs/reference/roles#the-activity-log) records who created, rotated, changed, or removed a key, but not who used it.
 
 ## Limits
 
-A project has at most 256 keys.
-Each version is sealed under the project's key, so creating a key or using one needs an unsealed keyring, as [secrets](/docs/guides/pass-secrets) do.
-`capsid project rotate-key` seals the versions again under the new project key; `capsid keyring inspect` counts those still waiting in `kms_versions_to_rewrap`.
-Removing a key, or purging its project, deletes every version.
+- A project can have 256 keys.
+- Creating, rotating, and using a key need an unsealed keyring, and fail with `busy` without one.
+- `capsid kms rm` and purging the project delete every version.
+  Removal needs `--yes`, and isn't refused while a sandbox or a script binds the key.
+- `capsid project rotate-key` seals the versions again under the new project key.
+  `capsid keyring inspect` counts those that still wait as `kms_versions_to_rewrap`.

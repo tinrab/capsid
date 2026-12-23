@@ -1,86 +1,88 @@
 ---
 title: Sign in with your identity provider
-description: Let people sign in to Capsid with the accounts they already have at Okta, Entra ID, Google, Keycloak, or any OpenID Connect provider with the device grant, and give roles to their groups.
+description: Let people sign in to Capsid with their accounts at Okta, Entra ID, Keycloak, or another OpenID Connect provider, and give roles to their groups.
 ---
 
-People sign in with `capsid login` through your OpenID Connect provider, and act as themselves: grants go to a person or to a group the provider puts them in, and the activity log names them.
+In this guide, you connect Capsid to the identity provider that your people already use.
+They sign in with `capsid login` and act under their own name, and you give roles to them or to their groups.
 Nobody hands out tokens, and a person who leaves the provider can't sign in again.
 
-The controller signs people in with the OAuth device authorization grant: `capsid login` shows a URL and a code, the person approves it in any browser, and the controller verifies the ID token and opens a session.
-The provider never redirects to the person's machine, so it works over SSH and on hosts without a browser.
+`capsid login` shows a link and a code, and the person approves it in any browser.
+So it also works over SSH and on hosts without a browser.
+
+## Before you start
+
+- You need root on a controller or the `cluster-admin` role.
+- People must reach the API, through [the network API](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens) or [a route](/docs/guides/use-capsid-from-another-machine#connect-through-a-route).
+- You need the right to register an application at the provider.
+- The [keyring](/docs/concepts/secrets-and-identity#the-keyring) must be open, because it protects the application's secret.
 
 ## Register Capsid at the provider
 
-Make a client at the provider that may use the device authorization grant, and note its client ID and secret.
-The provider must publish a discovery document at `ISSUER/.well-known/openid-configuration` that names a `device_authorization_endpoint`.
-A provider that signs people in only [in a browser](#sign-in-in-a-browser) needs an `authorization_endpoint` instead.
+Create an application at the provider that may use the **device authorization grant**, and note its client ID and secret.
+Some providers call it device flow, and give such an application no secret.
+[Below](#settings-for-some-providers) are notes on Okta, Entra ID, and Google.
 
-### Okta
+The provider's discovery document must name a `device_authorization_endpoint`:
 
-Create an OIDC app of the type Native Application and select Device Authorization as a grant type.
-With a custom authorization server, its policy rule must allow the grant too.
-The app needs no client secret.
-
-### Entra ID
-
-The discovery document names the device endpoint, and the grant takes no client secret.
-Entra ID's ID tokens carry no `email_verified`, so give the provider `--name-claim preferred_username`.
-With `--domain`, Capsid then checks the domain of `preferred_username`, which the tenant assigns.
-Groups come from the app's optional claims.
-
-### Google
-
-Create an OAuth client of the type TVs and Limited Input devices, and give Capsid its secret with `--client-secret-file`.
-Google documents no groups claim.
-Its device grant page doesn't say whether the token reply carries an ID token, and Capsid refuses a reply without one.
+```sh
+curl -s https://acme.okta.example/.well-known/openid-configuration | jq .device_authorization_endpoint
+```
 
 ## Add the provider
 
-A provider belongs to a project, whose people sign in at home there, or with `--cluster` to the whole cluster:
+Write the client secret to a file, and add the provider as `corp`:
 
 ```sh
-printf %s "$CLIENT_SECRET" > client-secret
-capsid --project shop oidc create corp \
+read -rs CLIENT_SECRET
+printf '%s' "$CLIENT_SECRET" > client-secret
+capsid oidc create corp --cluster \
   --issuer https://acme.okta.example \
   --client-id 0oa1capsid \
   --client-secret-file client-secret \
   --scope groups --groups-claim groups \
   --domain acme.example
+rm client-secret
 ```
 
-The controller seals the client secret under the keyring and never shows it again.
-`--domain` admits only names that end in `@acme.example`, and `--groups-claim` reads the person's groups from the ID token.
-A provider on a private CA takes `--ca-file roots.pem`.
+- `--cluster` lets its people reach every project where they have a role.
+  Without it, the provider belongs to one project, which is also where its people work by default.
+- `--issuer` must be exactly what the provider calls itself in `issuer`.
+- `--groups-claim` names the claim with a person's groups, and `--scope` asks the provider to send it.
+- `--domain` lets in only people whose name ends in `@acme.example`.
+
+Capsid contacts the provider at the first sign-in, so a mistake shows only then.
 
 ## Give people roles
 
-A person is `person/PROVIDER/NAME`, and a group is `group/PROVIDER/NAME`:
+A group is `group/PROVIDER/NAME`, and a person `person/PROVIDER/NAME`:
 
 ```sh
-capsid --project shop access grant member --to group/corp/devs
-capsid --project shop access grant admin --to person/corp/alice@acme.example
+capsid project create atelier
+capsid --project atelier access grant member --to group/corp/devs
+capsid --project atelier access grant admin --to person/corp/alice@acme.example
 ```
 
-A person who holds no role, alone or through a group, is refused at sign-in.
+A person who has no role, alone or through a group, can't sign in.
 
 ## Hand out the sign-in file
 
-The sign-in file holds the cluster's CA certificate, the controllers' addresses, and the provider's name; it holds no secret:
-
 ```sh
-capsid --project shop oidc sign-in-file corp > corp.json
+capsid oidc sign-in-file corp --cluster --output corp.json
 ```
 
+The file has the provider's name, the controllers' addresses, and the cluster's CA certificate, but no secret.
 Put it where people can download it, such as a wiki page.
-With [a route to the API](/docs/reference/route#the-api), `--url https://capsid.acme.example` writes the route's URL in place of the CA and addresses, and people can skip the file:
+
+With a route to the API, people need no file:
 
 ```sh
-capsid login --url https://capsid.acme.example --provider corp --provider-project shop
+capsid login --url https://capsid.example.com --provider corp
 ```
-
-`capsid login` reads a sign-in file whatever its permissions, and refuses one that holds a token.
 
 ## Sign in
+
+On your own machine, sign in with the file:
 
 ```sh
 capsid login corp.json
@@ -92,50 +94,85 @@ and check that it shows the code WDJB-MJHT
 signed in as alice@acme.example of corp until 2026-12-18T06:00:00Z; context corp is active
 ```
 
-The session becomes the context `corp`, named after the provider unless you give `--context`.
-It lasts 12 hours, or what the provider's `--session-ttl` sets.
-`capsid whoami` shows the person, their groups, and when the session ends.
+The session is in a [context](/docs/guides/use-capsid-from-another-machine) with the provider's name, so commands use it from here on:
 
-When the session ends, commands fail and tell you to run `capsid login`, which signs in again through the active context.
+```sh
+capsid whoami
+capsid --project atelier ps
+```
 
-## Sign in in a browser
+A session lasts 12 hours, unless you gave the provider another `--session-ttl`.
+After that, commands fail and tell you to run `capsid login`, which needs no file the second time.
 
-The cluster's providers can also sign people in in a browser, at the route to the API.
-For a provider of the cluster named `corp`, add `https://capsid.acme.example/oauth/callback` to the application's redirect URIs at the provider, then:
+Someone's groups apply as they were at sign-in.
+If you remove a person from a group, also [end their sessions](#see-and-end-sessions).
+
+## Sign in with a browser
+
+With a route to the API, the CLI can open the browser itself, without a code to compare.
+Apps that act for people, such as [MCP clients](/docs/guides/connect-an-agent-over-mcp), sign them in this way too.
+
+At the provider, add `https://capsid.example.com/oauth/callback` to the application's redirect URIs.
+Then allow it for the provider:
 
 ```sh
 capsid oidc set corp --cluster --browser
-capsid login --url https://capsid.acme.example
+capsid login --url https://capsid.example.com
 ```
 
-The CLI opens the browser, or prints the link to open.
-Apps that act for people, such as MCP clients, sign them in the same way; [OAuth](/docs/reference/oauth) has the details.
+[OAuth](/docs/reference/oauth) describes this sign-in.
 
 ## See and end sessions
 
 ```sh
-capsid session ls
-capsid session revoke 0b9d5a3e-6f43-4b8e-9d0e-3a5f1c2d7e88
-capsid logout
+capsid --all-projects session ls
+capsid session revoke SESSION_ID
 ```
 
-`capsid session ls` lists your own sessions, or everyone's in the project where you hold `session.read`.
+Without a role that lets you see others, `capsid session ls` lists your own.
 A revoked session stops at its next request.
-`capsid logout` revokes the active context's session and forgets its bearer.
+To end your own, run `capsid logout`.
 
-`capsid activity` records each sign-in as `POST /v1/sign-in` with the person and the address they came from, and every request after it under their name.
+`capsid activity` shows each sign-in, and every change with the name of the person who made it.
 
 ## SSH as yourself
 
-With the [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh) on, a signed-in person gets a certificate that ends with their session:
+If the cluster has the [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh), a signed-in person can reach sandboxes with a plain `ssh`:
 
 ```sh
-capsid ssh setup --host ssh.acme.example --port 2222 >> ~/.ssh/config
-ssh box@ssh.acme.example
+capsid ssh setup --host ssh.example.com --port 2222 >> ~/.ssh/config
+ssh atelier/INSTANCE@ssh.example.com
 ```
 
-`capsid ssh setup` makes a key for the context, certifies it, and adds the gateway's host key to `~/.ssh/known_hosts`.
-`capsid login` renews the certificate when it signs in again.
-The login names a sandbox in the session's project, or `PROJECT/SANDBOX` for another project you reach.
+`capsid ssh setup` makes a key, gets a certificate for it that ends with the session, and prints the settings for `ssh`.
+`capsid login` renews the certificate.
 
-The [OIDC reference](/docs/reference/oidc) lists every setting and limit.
+## Settings for some providers
+
+| Provider | What to create                                                                                        | What to set                                                                                                                         |
+| -------- | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Okta     | An OIDC app of the type Native Application, with the grant type Device Authorization                  | No client secret. If you use a custom authorization server, its policy rule must allow the grant too                                |
+| Entra ID | An app registration that allows public client flows, with groups as an optional claim of the ID token | No client secret, and `--name-claim preferred_username`, because its ID tokens have no `email_verified`. Set `--domain` to your own |
+| Google   | An OAuth client of the type TVs and Limited Input devices                                             | The client secret. Google sends no groups, so give roles to people                                                                  |
+
+Google doesn't say whether its device grant sends an ID token.
+Capsid needs one, so [sign in with a browser](#sign-in-with-a-browser) if the device grant fails.
+
+For a provider with a certificate from a private CA, add `--ca-file roots.pem`.
+
+## Clean up
+
+On your machine, end the session.
+Then, as an administrator, remove the provider, which also removes its sessions and the roles of its people:
+
+```sh
+capsid logout
+capsid oidc rm corp --cluster
+capsid project rm atelier
+```
+
+## Next
+
+- [Access](/docs/concepts/access) explains roles, groups, and tokens.
+- [OIDC providers and sessions](/docs/reference/oidc) lists every setting and check.
+- [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp)

@@ -1,60 +1,147 @@
 ---
 title: Build a platform
-description: Use Capsid projects, profiles, tokens, and the usage export to give each of your customers their own space, a plan, and a bill.
+description: Give each of your customers a project with a plan, a token, and addresses of their own, and read their usage to bill them.
 ---
 
-Say you sell sandboxes, or a product that needs one for each customer.
-Capsid doesn't know about customers or credit cards, but it has what you need to build that.
+In this guide, you set up what a backend needs to sell sandboxes: it creates a customer, gives them a plan and a token, and reads what they've used.
+Capsid knows nothing about customers or credit cards, so you map them to what it has:
 
-In this guide, you set up a backend that can create customers, give each one a plan, and read what they've used.
+| You sell   | In Capsid                            |
+| ---------- | ------------------------------------ |
+| A plan     | A [profile](/docs/concepts/profiles) |
+| An account | A [project](/docs/concepts/projects) |
+| An API key | A token                              |
+| A bill     | The usage export                     |
 
-| You sell   | In Capsid                             |
-| ---------- | ------------------------------------- |
-| A plan     | A [profile](/docs/reference/profiles) |
-| An account | A [project](/docs/concepts/projects)  |
-| An API key | A token                               |
-| A bill     | The usage export                      |
+## Before you start
 
-## Open the network API
+- A host whose API is on the network, as in [Let people in with tokens](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens).
+  Your backend and your customers connect to it over TLS.
+- For the addresses, an [edge](/docs/concepts/routes) that serves a domain of yours.
 
-Your backend connects to Capsid over TLS.
-That needs `--api-listen` on the daemon, and a cluster, even if it's just one host:
-
-```sh
-capsid install --api-listen 203.0.113.10:7443
-capsid cluster init --endpoint 127.0.0.1:7000
-```
-
-Use the host's IP address in `--api-listen`, not a name.
-`--endpoint` is where other hosts reach this one, and takes a private or loopback address; if you plan to [add workers](/docs/guides/add-workers), give it the host's private address.
+The commands run as root on the host.
 
 ## Create a token for your backend
 
 ```sh
 capsid token create billing-backend --role operator --on cluster --ttl 90d --credentials backend.json
+CAPSID_CREDENTIALS=backend.json capsid project ls
 ```
 
-With the role `operator`, the backend can manage projects, plans, and tokens, but can't look into a customer's project.
+With the role `operator`, the backend manages projects, profiles, tokens, and prices.
+It can run every command of this guide except `capsid role put`, which stays with you.
+It can use the CLI with `CAPSID_CREDENTIALS`, as here, or call the [HTTP API](/docs/reference/http-api) with the token from the file.
 
-Your backend runs the CLI with `CAPSID_CREDENTIALS=backend.json`, or calls the API with the token from that file.
-Create a new token before this one expires, and revoke the old one with `capsid token revoke billing-backend`.
+<Callout type="warn">
+
+The backend's own requests can't read what's in a customer's project, but it can create tokens that do.
+Protect `backend.json` like root's access to the host.
+
+</Callout>
+
+Create a new token before this one expires, and remove the old one with `capsid token revoke billing-backend`.
 
 ## Define a plan
 
 ```sh
-capsid profile put team \
+capsid profile put starter \
   --vcpus 16 --memory 32GiB --instances 40 \
   --ceiling instance_vcpus=4 --ceiling instance_memory_mib=8192 \
-  --budget gpu_seconds=360000/month \
-  --budget cost=500/month:stop \
   --requests-per-minute 600 --token-requests-per-minute 120
 ```
 
 A customer with this plan can have 16 vCPUs at a time, and 4 in one instance.
 
-When they've used the first budget, they can't start anything with a GPU this month.
-When they've spent 500, `:stop` also stops what's running.
-For that, Capsid needs to know your prices.
+A profile starts closed: it allows no GPUs, no published ports, and no route hosts until you name them.
+To sell GPUs, name their kinds, which `capsid node gpus` lists, and limit their use:
+
+```sh
+capsid profile put starter --gpu-kinds l4-24gb,h100-80gb --budget gpu_seconds=360000/month
+```
+
+The second `profile put` changes only what it names.
+When a customer has used 360,000 GPU seconds, they can't start anything with a GPU until the next month.
+
+Create a larger plan to upgrade to:
+
+```sh
+capsid profile put growth --vcpus 64 --memory 128GiB --instances 200 \
+  --gpu-kinds l4-24gb,h100-80gb
+```
+
+A change to a profile applies at once to every customer who has it.
+
+## Create a customer
+
+```sh
+capsid project create birch --profile starter --label customer=cus_1042 --label plan=starter
+```
+
+Labels are for you.
+With your own customer ID in one, you can find the project again:
+
+```sh
+capsid project ls --selector customer=cus_1042
+```
+
+When the customer upgrades, change the profile and the label:
+
+```sh
+capsid project set birch --profile growth --label plan=growth
+```
+
+A project without `--profile` gets the profile `default`, so always name one, or make `default` your smallest plan.
+
+## Give them access
+
+```sh
+capsid --project birch token create birch-app --role member --ttl 30d --credentials birch-app.json
+```
+
+With this token, the customer can do everything in their project and nothing outside it.
+They can't see that other customers exist.
+
+For someone who should only read logs, make a smaller role:
+
+```sh
+capsid role put log-reader --action instance.read --action instance.output
+capsid --project birch token create birch-support --role log-reader --ttl 7d --credentials birch-support.json
+```
+
+Add `--on instance/NAME` to limit the token to one sandbox.
+
+With the role `developer`, someone can read `birch` and create projects below it, such as one for each preview:
+
+```sh
+capsid --project birch token create birch-ci --role developer --ttl 30d --credentials birch-ci.json
+```
+
+They become `admin` of each project they create.
+Those projects have the limits of `birch` and [count against them](/docs/reference/roles#projects-you-create).
+
+## Give them addresses
+
+A profile with a domain lets customers put their services on the internet:
+
+```sh
+capsid profile put starter --hosts apps.example --routes 20 --api-keys 50
+capsid profile put growth --hosts apps.example --routes 200 --api-keys 500
+```
+
+Point the DNS record `*.apps.example` at your edges.
+The customer `birch` gets the names below `birch.apps.example`, and a route named `web` gets `web.birch.apps.example`.
+
+A certificate's wildcard covers one level, so each customer needs one for names such as `*.birch.apps.example`.
+Or let Capsid [get a certificate for each route](/docs/guides/serve-routes-over-https).
+
+If a customer has a domain of their own, first check that it's theirs, for example with a DNS record that you ask them to set.
+Then allow it:
+
+```sh
+capsid project set birch --domain chat.birch.example
+```
+
+`--remove-domain` takes it away and removes the routes that use it.
 
 ## Set your prices
 
@@ -63,203 +150,101 @@ capsid price set vcpu_seconds=0.0000131 memory_mib_seconds=0.0000000022 \
   gpu_seconds.l4-24gb=0.000222 gpu_seconds.h100-80gb=0.0011
 ```
 
-A price is for one unit, in whatever currency you use.
-A customer with a discount gets prices of their own:
+A price is for one unit, in a currency of your choice.
+Requests and traffic of routes are `route_requests` and `route_mib`, which can have a price too.
+
+A customer with a discount gets a price of their own:
 
 ```sh
-capsid price set --for acme --from 2027-01-01T00:00:00Z gpu_seconds.h100-80gb=0.0009
+capsid price set --for birch gpu_seconds.h100-80gb=0.0009
 ```
 
-Hours that are over keep their prices, so a change never touches an old bill.
+A new price applies from the current hour.
+With `--from 2030-01-01T00:00:00Z`, it applies from a later one.
+Hours that are over keep the prices they had.
 
-If you change the plan later, it changes for everyone who has it.
-
-New customers without a plan get the profile `default`, so make that your smallest one.
-
-## Create a customer
+With prices, a plan can also limit how much a customer spends:
 
 ```sh
-capsid project create acme --profile team --label customer=cus_1042 --label plan=team
+capsid profile put growth --budget cost=500/month:stop
 ```
 
-Labels are for you.
-With your own customer ID in there, you can find the project again:
-
-```sh
-capsid project ls --selector customer=cus_1042
-```
-
-When the customer upgrades, change the plan:
-
-```sh
-capsid project set acme --profile scale --label plan=scale
-```
-
-## Give them access
-
-```sh
-capsid --project acme token create acme-app --role member --ttl 30d --credentials acme-app.json
-```
-
-With this token, they can do everything in their project and nothing outside it.
-They can't even tell that other customers exist.
-
-For someone who should only read logs, make a smaller role:
-
-```sh
-capsid role put log-reader --action instance.read --action instance.output
-capsid --project acme token create acme-support --role log-reader --on instance/web --ttl 7d
-```
-
-To let someone make projects of their own below `acme`, such as one per developer or per preview, grant `developer`:
-
-```sh
-capsid --project acme token create acme-ci --role developer --ttl 30d --credentials acme-ci.json
-```
-
-With it, they read `acme` and create projects below it, and Capsid makes them `admin` of each project they create.
-Those projects take `acme`'s plan and count against it, and only `acme`'s admins can change their terms.
-The [roles reference](/docs/reference/roles#projects-you-create) has the details.
+At 500, nothing new starts.
+With `:stop`, Capsid also suspends the project until the next month, or until you raise the budget.
+`--budget` replaces all budgets of the profile, so repeat the ones you want to keep.
 
 ## Bill them
 
-Capsid adds up usage in buckets of one hour.
-Your backend reads the finished hours:
+Capsid adds up usage by the hour, and your backend reads the hours that are over:
 
 ```sh
 capsid --json --all-projects usage export
-capsid --json --all-projects usage export --after 1767225600000
 ```
 
-A finished hour never changes.
-Store the buckets, then store `next` from the answer, and pass it as `--after` the next time.
-That way you count each hour exactly once, even if your backend crashes in between.
-
-Each bucket has the hour, the project, the function or sandbox that used it, its tags, what was used, and how much, in thousandths.
-
-If a worker was cut off for a while, its usage comes late.
-It's then in the bucket of the current hour, and `used` says in which hour it really happened.
-
-`cost` in this export is at the prices for the whole cluster.
-For what one customer pays, export their project with `--project acme`.
-
-Capsid keeps the data for 35 days, so don't wait longer than that.
-
-Customers can see their own usage with `capsid usage --cost`.
-
-## Give customers addresses
-
-With a domain in the plan, customers can put their services on the internet:
+The answer has the finished hours and a cursor in `next`.
+Store both, and pass the cursor the next time:
 
 ```sh
-capsid profile put team --hosts apps.example --routes 20 --api-keys 50
+capsid --json --all-projects usage export --after NEXT
 ```
 
-Let `*.apps.example` lead to your [edges](/docs/reference/route#edges).
-The customer `acme` gets the names below `acme.apps.example`.
-A certificate's wildcard covers only one level, so you need one for `*.acme.apps.example` too.
+A finished hour never changes, so you count each one exactly once, even if your backend crashes in between.
+Read at least every 35 days, because Capsid deletes older usage.
 
-If a customer has their own domain, first make sure it's theirs, for example with a DNS record that you ask them to set.
-Then allow it:
+Each entry has the hour, the project, the function or sandbox that used something, its tags, the measure, and the amount in thousandths.
+If a worker was cut off for a while, its usage is in a later hour, and `used` names the hour in which it happened.
+
+`cost` in this export uses the prices of the cluster.
+For what one customer pays, with their discount, export their project:
 
 ```sh
-capsid project set acme --domain chat.acme.example
+capsid --json --project birch usage export
 ```
 
-`--remove-domain` takes it away, together with the routes that use it.
-
-Requests and bytes are in the usage export as `route_requests` and `route_mib`, so you can give them a price or a budget.
+Customers see their own usage with `capsid usage --cost`.
 
 ## Suspend a customer
 
 ```sh
-capsid project suspend acme
-capsid project resume acme
+capsid project suspend birch
+capsid project resume birch
 ```
 
-Everything in the project stops, and nothing new can start.
+Suspending stops everything in the project, and nothing new can start.
 The customer can still read and copy their data.
-Resuming starts again what was running.
+Resuming starts what was running before.
 
-If a budget with `:stop` did this, the project goes on by itself when the next month begins, or when you raise the budget.
+## Clean up
 
-## Remove a customer
+When a customer leaves, remove their project:
 
 ```sh
-capsid project rm acme --purge --yes
+capsid project rm birch --purge --yes
 ```
 
-This deletes everything they have, so be sure.
-If it takes long, the command says what it's waiting for, and so does `capsid project inspect acme`.
+<Callout type="warn">
 
+This deletes everything in the project, including its volumes and backups.
+
+</Callout>
+
+If it takes long, `capsid project inspect birch` says what it's waiting for.
 The usage stays in the export for 35 days, for the last bill.
 
-## Customers with customers
-
-Maybe one of your customers, `x`, wants to do the same thing.
-Give them an `admin` token for their project:
+To undo the rest of this guide:
 
 ```sh
-capsid project create x --kind platform --profile scale
-capsid --project x token create x-backend --role admin --ttl 90d --credentials x-backend.json
+capsid token revoke billing-backend
+capsid role rm log-reader
+capsid profile rm starter
+capsid profile rm growth
 ```
 
-With that token, `x` can do what you did, one level down:
-
-```sh
-capsid profile put small --vcpus 2 --instances 4 --projects 2
-capsid project create x/acme --kind customer --profile small --label customer=acme
-capsid --project x/acme token create acme-app --role member --ttl 30d --credentials acme-app.json
-```
-
-If they should have GPUs, the plan of `x` and the one it gives them both need `--gpu-kinds`.
-
-All customers of `x` together can't use more than you sold to `x`.
-They see only their own project, not `x` or each other.
-If the limit of `x` is reached, they learn that a project above them is full, but not which one or how much it has.
-
-`x` can read the usage of each customer with `capsid usage --by child`.
-It can also set prices for them with `capsid price set --for x/acme`, and write their bills from `capsid --project x/acme usage export`.
-In your export, these projects are listed on their own.
-`capsid --json project ls` has each project's `parent`, which leads you to the one who pays.
-
-To share an image with all its customers, `x` runs `capsid image share NAME --with subtree`.
-
-[`examples/platform`](https://github.com/tinrab/capsid/tree/main/examples/platform) is a program that does all of this with two customers, one of whom has a customer too.
-
-## Run the backend as a script
-
-The backend of `x` can also be a [script](/docs/reference/script#the-project-api) in its project, with no token to keep.
-A script sees its own project and the ones below it, with the roles granted to it:
-
-```js title="index.js"
-export default {
-  async fetch(request, env) {
-    const { customer, plan } = await request.json();
-    const created = await env.CAPSID.fetch('/v1/projects', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        request_id: crypto.randomUUID(),
-        path: `x/${customer}`,
-        profile: plan,
-      }),
-    });
-    return new Response(created.body, { status: created.status });
-  },
-};
-```
-
-```sh
-capsid --project x script deploy backend
-capsid --project x access grant admin --to script/backend
-capsid --project x route put signup --script backend
-```
-
-A request to the route now creates a customer.
-The script keeps its roles across deploys until you revoke them or remove it, and the activity log names it as `script backend`.
+The prices stay.
+Set one to 0 to stop charging for it, as in `capsid price set vcpu_seconds=0`.
 
 ## Next
 
-- [Check every deploy with an admission hook](/docs/guides/check-deploys-with-a-hook) for rules that a plan can't express.
-- [Watch a cluster](/docs/guides/watch-a-cluster) for metrics by project.
+- [Let customers resell](/docs/guides/let-customers-resell) gives a customer customers of its own.
+- [Check every deploy with an admission hook](/docs/guides/check-deploys-with-a-hook) adds rules that a plan can't express.
+- [Watch a cluster](/docs/guides/watch-a-cluster) reads metrics by project.

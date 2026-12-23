@@ -1,32 +1,39 @@
 ---
 title: Build an operator
-description: Declare a kind of your own, reconcile its objects with a script that starts sandboxes for them, and let a tenant create objects without any other rights.
+description: Declare a kind of your own, let a script start jobs for its objects, and let a tenant create objects without any other rights.
 ---
 
-In this guide, a platform project declares a kind, `counter`, and a script that reconciles it: for each `counter` object, the script starts a job that prints the object's `count`, and reports back in the object's status.
-A tenant in a project below creates `counter` objects with a token that can do nothing else.
+In this guide, a project declares a kind named `counter`, and a script starts two jobs for each `counter` object.
+A tenant in a project below creates objects with a token that can do nothing else.
 
-You need a cluster with the [network API](/docs/installation#use-capsid-from-another-machine) on, since the tenant's token reaches it over the network, and two projects, `platform` and `platform/acme` below it:
+## Before you start
+
+You need a host whose API is on the network, as in [Let people in with tokens](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens), because the tenant's token connects over it.
+
+As root on the host, create a project for the platform and one below it for the tenant:
 
 ```sh
-capsid project create platform
-capsid project create platform/acme
+capsid project create arcade
+capsid project create arcade/pixel
 ```
 
 ## Write the script
 
-The script starts two jobs for each object, and removes one of them itself when the object goes.
-It names the object as the owner of both, so Capsid removes the other one.
+Each job prints the object's `count`.
+The script removes the first job itself when the object is removed, and leaves the second one to Capsid, so that you see both ways.
 
 ```toml title="counter/script.toml"
 name = "counter"
 
 [sandboxes]
-max = 2
-vcpus = 2
-memory_mib = 512
+max = 20
+vcpus = 20
+memory_mib = 5120
 images = ["docker.io/library/python:3.13-slim"]
 ```
+
+A job counts against `max` until it's removed, also after it has ended.
+With two jobs of 1 vCPU and 256 MiB for each object, this budget has room for ten objects.
 
 ```js title="counter/index.js"
 export default {
@@ -70,14 +77,20 @@ export default {
 };
 ```
 
-The handler gets the whole object each time and checks what exists before it creates anything, so running it twice for the same object does no harm.
-`ctx.finalize('counter')` holds the object's removal until the handler calls `ctx.release('counter')`, after it has removed its job.
-[Reconcile](/docs/reference/script#reconcile) lists when the handler runs.
+The handler gets the whole object each time, and creates only what doesn't exist yet.
+Running it twice for the same object therefore changes nothing.
 
-Deploy it:
+- `ctx.finalize('counter')` holds the object's removal until the handler calls `ctx.release('counter')`.
+  That gives it time to remove its job.
+- `{ owner: object.id }` makes the object the owner of a job.
+  Capsid removes what an object owns once the object is gone.
+
+[Reconcile](/docs/reference/script-runtime#reconcile) lists when the handler runs.
+
+Deploy the script:
 
 ```sh
-capsid --project platform script deploy counter
+capsid --project arcade script deploy counter
 ```
 
 ## Declare the kind
@@ -93,28 +106,29 @@ properties.count = { type = "integer", minimum = 0 }
 ```
 
 ```sh
-capsid --project platform kind deploy counter.toml
+capsid --project arcade kind deploy counter.toml
 ```
 
-`platform` and every project below it can now create `counter` objects, and the script gets each one.
+`arcade` and every project below it can now create `counter` objects, and the script gets each one.
 
 ## Give a tenant the kind
 
-Make a role that writes objects and nothing else, and a token for `platform/acme` that holds it on the kind:
+Make a role that reads and writes objects, and a token in `arcade/pixel` that holds it on the kind:
 
 ```sh
-capsid --project platform role put counter-writer --action object.read --action object.write
-capsid --project platform/acme token create acme \
-  --role counter-writer --on kind/counter --credentials acme.json
+capsid role put counter-writer --action object.read --action object.write
+capsid --project arcade/pixel token create pixel \
+  --role counter-writer --on kind/counter --credentials pixel.json
 ```
 
 The tenant adds the credentials as a context:
 
 ```sh
-capsid context add acme --credentials acme.json
+capsid context add pixel --credentials pixel.json
 ```
 
-The token can't declare kinds or start sandboxes: `capsid --context acme kind deploy counter.toml` is refused, and `capsid --context acme workload ls` lists nothing.
+The token can't declare kinds or start sandboxes.
+`capsid --context pixel kind deploy counter.toml` is refused, and `capsid --context pixel workload ls` lists nothing.
 
 ## Create an object
 
@@ -127,43 +141,58 @@ count = 3
 ```
 
 ```sh
-capsid --context acme object put one.toml
+capsid --context pixel object put one.toml
 ```
 
-A spec that the schema refuses, such as `count = "three"`, fails with the reason, `/count` and what it should be, and nothing is created.
+If the spec doesn't match the schema, such as with `count = "three"`, the command names the field, here `/count`, and creates nothing.
 
-Within a few seconds, the script has run:
+Within a few seconds, the script has handled the object:
 
 ```sh
-capsid --context acme --json object inspect counter one
+capsid --context pixel --json object inspect counter one
 ```
 
-The object now has a `status` of `{"ready": true, "observed_generation": 1}` and `finalizers` of `["counter"]`.
-The script now has two sandboxes, `counter-one` and `counter-one-kept`, which `env.SANDBOXES.list()` returns.
+`status` is now `{"ready": true, "observed_generation": 1}`, and `finalizers` is `["counter"]`.
 
-Change `count` and apply the file again: `generation` grows to 2, and the handler runs for the object again.
+The script's two jobs, `counter-one` and `counter-one-kept`, run in `arcade`, where the tenant can't see them.
+The first ones take longer, because Capsid pulls their image.
 
-## Remove it
+## Change the object
+
+Set `count = 4` in `one.toml` and put it again.
+The object's `generation` becomes 2, and the handler runs again.
+
+This script then finds both jobs and starts no new ones, so nothing prints the 4.
+To act on a change, an operator compares the spec with what runs, for example by the job's name or arguments, and replaces what doesn't match.
+
+## Remove the object
 
 ```sh
-capsid --context acme object rm counter one
+capsid --context pixel object rm counter one
 ```
 
-The object stays with a `removing_since` while the script removes `counter-one`, then goes once the script releases its finalizer.
-Capsid then removes `counter-one-kept`, which the object owned.
+The object stays, with the time in `removing_since`, while the script removes `counter-one`.
+Then the script releases its finalizer, and Capsid deletes the object and removes `counter-one-kept`, which the object owned.
 
-If the script were gone, the object would wait forever; `capsid object rm counter one --force`, run by someone who holds `kind.write` on `platform`, drops its finalizers.
+If the script is gone or broken, the object waits forever.
+Someone with `kind.write` on `arcade` can remove it without waiting:
+
+```sh
+capsid --project arcade/pixel object rm counter one --force
+```
 
 ## Clean up
 
-A script can't go while a kind names it, and a kind can't go while it has objects:
-
 ```sh
-capsid --project platform kind rm counter
-capsid --project platform script rm counter
+capsid project rm arcade --purge --yes
+capsid role rm counter-writer
+capsid context rm pixel
 ```
+
+To remove only the operator, remove the kind before its script: `kind rm` is refused while the kind has objects, and `script rm` while a kind names the script.
 
 ## Next
 
-- [Kinds](/docs/reference/kinds) lists every field, limit, and route, and which records an object can own.
-- `capsid.objects("counter")` in the [Python SDK](/docs/reference/python-sdk#objects-of-kinds) applies, reads, and watches objects from Python.
+- [Run an operator in a sandbox](/docs/guides/run-an-operator-in-a-sandbox) uses Python or Node instead of a script.
+- [Kinds](/docs/reference/kinds) lists every field and limit, and which records an object can own.
+- [Objects in the Python SDK](/docs/reference/python-sdk#objects-of-kinds) creates, reads, and watches objects from a program.

@@ -1,79 +1,87 @@
 ---
 title: Connect to a sandbox over SSH
-description: Open a shell, run a command, copy files, or forward a port in a sandbox with plain `ssh`, `scp`, and `sftp`, using a certificate from the project's SSH authority, with no `sshd` in the sandbox.
+description: Open a shell, run a command, copy files, or forward a port in a sandbox with ssh, scp, and sftp, using a certificate from the project's SSH authority.
 ---
 
-A controller started with `--ssh-listen` serves SSH for its sandboxes.
-`ssh box@ssh.acme.example` opens a shell in the sandbox `box`, and `ssh box@ssh.acme.example 'make test'` runs a command there, with its output, input, and exit status.
-`scp` and `sftp` copy files in and out, and `ssh -L` reaches a port on the sandbox's loopback.
-The sandbox runs no `sshd`: the gateway runs the shell through the same exec sessions as `capsid exec -it`, and files through the same operations as `capsid fs`.
+A controller can serve SSH for its sandboxes.
+`ssh studio@acme` then opens a shell in the sandbox `studio`, `scp` and `sftp` copy files, and `ssh -L` reaches a port on the sandbox's loopback.
 
-People sign in with a certificate from their project's [SSH authority](/docs/reference/ca#ssh), and the project's grants decide which sandboxes a certificate reaches.
-Nobody needs a Capsid token or the `capsid` command on their machine.
-People who [sign in through an identity provider](/docs/guides/sign-in-with-your-identity-provider#ssh-as-yourself) get a certificate for their session from `capsid ssh setup` instead.
+The sandbox runs no `sshd`: the **SSH gateway** of the controller does the work.
+People sign in with a certificate from their project's [SSH authority](/docs/reference/ca#ssh), and need no Capsid token and no `capsid` command.
+
+If your people [sign in through an identity provider](/docs/guides/sign-in-with-your-identity-provider#ssh-as-yourself), `capsid ssh setup` gives them a certificate for their session instead.
+
+## Before you start
+
+You need:
+
+- root on a [host with Capsid](/docs/installation), or on each controller of a [cluster](/docs/guides/set-up-a-cluster);
+- a DNS name for the controllers, here `ssh.acme.example`; without one, use the host's address everywhere instead;
+- OpenSSH and a key pair, such as `~/.ssh/id_ed25519`, on the machine you connect from.
 
 ## Start the gateway
 
-Add `--ssh-listen` to the daemon on each controller, beside `--api-listen` if you use it, and restart it:
-
-```txt
---ssh-listen 203.0.113.10:2222
-```
-
-The gateway needs the cluster's keyring to be open, as with a `--seal-file`: the leader makes one Ed25519 host key for the whole cluster once it is, and every controller's gateway presents it.
-The daemon logs `SSH gateway listening on 203.0.113.10:2222` when it starts answering.
-
-## Make an authority and a certificate
-
-An SSH authority belongs to a project and certifies the principals you list, usually one per person:
+On each controller, run `capsid install` again with `--ssh-listen` and [the flags the daemon already has](/docs/guides/change-the-daemons-flags):
 
 ```sh
-capsid ca create ops --kind ssh --principal alice --principal bob
+sudo capsid install --ssh-listen 0.0.0.0:2222
 ```
 
-Alice signs her own public key, or someone signs it for her:
+The daemon logs `SSH gateway listening on 0.0.0.0:2222`.
+Let port 2222 through the host's firewall if it has one.
+
+If a [cluster file](/docs/reference/cluster-file) describes the hosts, set `ssh_listen = "0.0.0.0:2222"` on its controllers and run `capsid cluster up` instead.
+
+## Start a sandbox
 
 ```sh
-capsid ca sign ops --public-key ~/.ssh/id_ed25519.pub --principal alice > ~/.ssh/id_ed25519-cert.pub
+capsid run -d --name studio docker.io/library/python:3.13-slim -- sleep infinity
+capsid fs mkdir studio /work
 ```
 
-`ssh` finds the certificate next to the key by its name.
-A certificate lives 8 hours unless you ask for another lifetime, and a day at most.
+## Make a certificate
 
-## Let a principal in
-
-A principal holds roles as a token does, named `ssh/AUTHORITY/PRINCIPAL`.
-Running a shell or a command, copying files, and forwarding a port all take `instance.exec`, which `member` has:
+An SSH authority belongs to a project, and certifies the **principals** that you list, usually one for each person:
 
 ```sh
-capsid access grant member --on instance/box --to ssh/ops/alice
+capsid ca create crew --kind ssh --principal alice --principal bob
 ```
 
-Grant it on the project instead to reach every sandbox there:
+Copy Alice's public key to the host, and sign it:
 
 ```sh
-capsid access grant member --to ssh/ops/alice
+capsid ca sign crew --public-key id_ed25519.pub --principal alice > id_ed25519-cert.pub
 ```
 
-## Trust the host key
+Alice saves the certificate as `~/.ssh/id_ed25519-cert.pub`, next to her key.
+It lives 8 hours unless you pass `--lifetime`, and a day at most.
 
-`capsid cluster ssh-host-key` prints the gateway's host key as a `known_hosts` line, for the name clients connect to.
-Give `--port` when the gateway doesn't listen on 22:
+## Let the principal in
+
+A principal holds roles as a token does, under the name `ssh/AUTHORITY/PRINCIPAL`:
 
 ```sh
-capsid cluster ssh-host-key --host ssh.acme.example --port 2222 >> ~/.ssh/known_hosts
+capsid access grant member --on instance/studio --to ssh/crew/alice
+```
+
+Everything over SSH needs `instance.exec` on the sandbox, which `member` has.
+Without `--on`, the grant is for every sandbox of the project.
+
+## Set up the client
+
+Print the gateway's host key for the name that clients connect to:
+
+```sh
+capsid cluster ssh-host-key --host ssh.acme.example --port 2222
 ```
 
 ```txt
 [ssh.acme.example]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI...
 ```
 
-Every controller presents the same key, so one line covers whichever controller the name reaches.
-Any caller with a Capsid credential can read it; share the line with people who sign in with a certificate only.
+Alice adds this line to `~/.ssh/known_hosts`, and an entry to `~/.ssh/config`:
 
-An entry in `~/.ssh/config` saves the port and the key on every command:
-
-```txt
+```txt title="~/.ssh/config"
 Host acme
   HostName ssh.acme.example
   Port 2222
@@ -81,79 +89,91 @@ Host acme
   CertificateFile ~/.ssh/id_ed25519-cert.pub
 ```
 
-`ssh box@acme` then reaches `box`, `scp report.csv box@acme:/work/` copies to it, and `sftp box@acme` browses it.
+Every controller presents the same host key, so one line is enough for a cluster.
 
 ## Connect
 
-The login name is the sandbox, by name or ID, in the project of the authority that signed the certificate:
+The login name is the sandbox, by name or ID:
 
 ```sh
-ssh -p 2222 box@203.0.113.10
-ssh -p 2222 box@203.0.113.10 'uname -a'
+ssh studio@acme
+ssh studio@acme 'python3 --version'
 ```
 
-| What the client asks for   | What runs in the sandbox                                                                                 |
-| -------------------------- | -------------------------------------------------------------------------------------------------------- |
-| A shell                    | The sandbox user's login shell from `getent passwd`, or `/bin/sh` when the image has none, on a terminal |
-| A command                  | `sh -c COMMAND`, on a terminal only with `-t`                                                            |
-| `TERM`, `LANG`, and `LC_*` | Set in the command's environment; other variables are dropped, as `sshd` drops them by default           |
-| A window size change       | The terminal is resized                                                                                  |
-| A signal                   | `HUP`, `INT`, `QUIT`, and `TERM` reach the command; others are dropped                                   |
+| What the client asks for   | What runs in the sandbox                                                    |
+| -------------------------- | --------------------------------------------------------------------------- |
+| A shell                    | The user's login shell, or `/bin/sh` if the image names none, on a terminal |
+| A command                  | `sh -c COMMAND`, on a terminal only with `-t`                               |
+| `TERM`, `LANG`, and `LC_*` | Set in the command's environment; other variables are dropped               |
+| A signal                   | `HUP`, `INT`, `QUIT`, and `TERM` reach the command; others are dropped      |
 
-The command runs as the sandbox's user, in its working directory.
-`ssh` exits with the command's status, or reports the signal that ended it.
+It runs as the sandbox's user, in its working directory.
+`ssh` exits with the command's status.
 When the client disconnects first, the command gets `SIGHUP`.
 
 ## Copy files
 
-The gateway serves SFTP, so `sftp`, `scp`, and tools built on them work with the same login:
-
 ```sh
-scp -P 2222 report.csv box@203.0.113.10:/work/
-scp -P 2222 -r box@203.0.113.10:/work/out ./out
-sftp -P 2222 box@203.0.113.10
+echo 'a,b' > report.csv
+scp report.csv studio@acme:/work/
+scp -r studio@acme:/work ./work
+sftp studio@acme
 ```
 
-Each operation is a [`capsid fs`](/docs/reference/files) operation, so paths resolve inside the sandbox's root filesystem and new files belong to the sandbox's user.
-A file or directory it makes gets the mode the client asks for, less `022`, and `scp -p` keeps the mode and the modification time.
-A rename onto an existing path fails unless the client uses OpenSSH's `posix-rename` extension, which `sftp`'s `rename` does.
-Changing a file's owner, and making symlinks or hard links, are refused.
+New files belong to the sandbox's user, with the mode the client asks for, less `022`.
+`scp -p` keeps the mode and the modification time.
+You can't change a file's owner, or make symlinks and hard links.
 
 ## Forward a port
 
-`ssh -L` reaches any port on the sandbox's own loopback, as [`capsid forward`](/docs/concepts/networking#in) does, whether or not the sandbox declares it:
+Start a web server in the sandbox, and reach it on your machine:
 
 ```sh
-ssh -p 2222 -N -L 8080:localhost:8080 box@203.0.113.10
+ssh studio@acme 'cd /work && nohup python3 -m http.server 8080 > /dev/null 2>&1 &'
+ssh -N -L 8080:localhost:8080 studio@acme
 ```
 
-The destination host has to be `localhost`, `127.0.0.1`, or `::1`.
-Any other host is refused, and so is port 7377, where the [guest API](/docs/reference/guest-api) answers the sandbox's own programs; `ssh` then reports `channel open failed`.
+`curl http://localhost:8080` in another terminal lists `/work`.
+The sandbox doesn't have to declare the port.
+The destination has to be `localhost`, `127.0.0.1`, or `::1`.
+Port 7377 is refused, because the [guest API](/docs/reference/guest-api) answers the sandbox's own programs there.
+
+Agent forwarding, X11 forwarding, and remote forwarding (`ssh -R`) are refused too.
 
 ## When it fails
 
-A certificate that no authority of the cluster signed, an expired one, a host certificate, and a plain key are refused at sign-in, so `ssh` exits 255 with `Permission denied (publickey)`.
+`Permission denied (publickey)` with exit status 255 means that the gateway refused the certificate: it has expired, no authority of the cluster signed it, or `ssh` offered only the key.
 
-A certificate that signs in but can't run the command gets the reason on stderr, and `ssh` exits with the code the `capsid` command uses for the same failure:
+A certificate that signs in but can't use the sandbox gets the reason, and `ssh` exits with the same status as `capsid` would:
 
 ```txt
-$ ssh -p 2222 box@203.0.113.10 true
-capsid: no principal of the certificate (alice) of ops may instance.exec on instance box
-$ echo $?
-9
+capsid: no principal of the certificate (alice) of crew may instance.exec on instance studio
 ```
 
-| Exit | Failure                                                            |
-| ---- | ------------------------------------------------------------------ |
-| 3    | No sandbox has that name in the project                            |
-| 4    | The sandbox isn't running                                          |
-| 9    | No principal of the certificate has `instance.exec` on the sandbox |
+| Status | Failure                                                            |
+| ------ | ------------------------------------------------------------------ |
+| 3      | No sandbox has that name in the authority's project                |
+| 4      | The sandbox isn't running                                          |
+| 9      | No principal of the certificate has `instance.exec` on the sandbox |
 
-The [failures reference](/docs/reference/failures) lists every code.
+[Failures](/docs/reference/failures) lists every status.
 
-Grants are checked again for each shell, command, file transfer, and forward, so a revoked grant stops the next one; one that's already running keeps going until it ends, as with `capsid exec`.
-Removing the authority removes every grant to its principals.
+Grants are checked again for each shell, command, file transfer, and forward.
+A revoked grant stops the next one, and one that's already running continues until it ends.
 
-## What's refused
+## Clean up
 
-Agent forwarding, X11 forwarding, and remote forwarding (`ssh -R`) are refused whatever the certificate's extensions allow.
+```sh
+capsid ca rm crew --yes
+capsid stop studio
+capsid rm studio
+```
+
+Removing the authority also removes the grants of its principals.
+To stop the gateway, run `capsid install` with the daemon's other flags and without `--ssh-listen`.
+
+## Next
+
+- [Certificate authorities](/docs/reference/ca#ssh): lifetimes, host certificates, and rotation.
+- [Roles](/docs/reference/roles#ssh-principals): what a principal can hold.
+- [Sign in with your identity provider](/docs/guides/sign-in-with-your-identity-provider): certificates without copying keys.

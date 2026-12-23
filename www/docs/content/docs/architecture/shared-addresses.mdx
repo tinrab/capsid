@@ -1,0 +1,79 @@
+---
+title: Shared addresses
+description: How several edges share one IP address, who holds it, and what happens to open connections.
+---
+
+A [shared address](/docs/reference/edge-address) is one IP address that several edges answer at, so clients reach another edge when one is lost.
+With BGP, all of them hold it at the same time, and a router spreads the clients over them.
+As a floating address, one edge holds it, and the next takes it over.
+An edge gives the address up when it can't serve, without asking a controller.
+
+The address is a record in the controllers' database.
+The leader adds it to the [table](/docs/architecture/edge#the-table) of each edge that the record's labels select, with the BGP password.
+The edges report every 2 seconds what they do with it.
+
+[BIRD](https://bird.network.cz/) speaks BGP and [keepalived](https://www.keepalived.org/) speaks VRRP.
+Capsid writes their configuration, runs one or both, and reads their state.
+
+```mermaid
+flowchart LR
+  d["Daemon<br/>with the edge"] -->|"a plan each second"| h["Helper"]
+  h -->|"a report"| d
+  h --> b["BIRD or keepalived"]
+  h --> k["Address on lo,<br/>nftables, ARP"]
+  b -->|"BGP or VRRP"| r["Router or other edges"]
+```
+
+## Who holds the address
+
+An edge that keeps the address and can't serve is worse than one that loses it, because the router keeps sending it a share of all clients, and each of them fails.
+So each part of a chain withdraws the address when the part before it stops:
+
+- The daemon opens a connection to the address every second, and the edge's own accept loop has to take it.
+  A connection that only the kernel accepted, for a process that hangs, doesn't count.
+- The daemon sends a plan to its helper every second.
+  The helper withdraws all addresses after 5 seconds without one, and undoes everything on the host when the daemon ends, however it ended.
+- BIRD and keepalived get a signal from the kernel when the helper dies.
+  BIRD's sessions close with it, and the router drops the route at once, since graceful restart is off.
+- A floating address has a lifetime of 10 seconds on its interface, which the helper renews.
+  If every process on the host is killed at once, the kernel removes it.
+- The next helper first undoes what the last one left, from a list that it keeps in a file.
+
+[Edge addresses](/docs/reference/edge-address#how-fast-it-moves) says how long each case takes.
+
+## Connections that change edges
+
+A router picks an edge for each connection by a hash.
+When an edge joins or leaves, some connections reach another edge, which doesn't know them and would answer with a reset.
+
+So that edge passes such packets on.
+nftables looks for a packet to the address that opens no connection and belongs to none here, and sends it to the other edge by its link-layer address.
+The other edge finds its socket and answers the client itself.
+A packet that another edge has passed on isn't passed on again; if neither knows the connection, the client gets its reset.
+
+With two edges, each always passes to the other.
+With more, they pass to the one that is leaving, so only one edge leaves at a time.
+The leader tells an edge to leave once the others have reported that they pass to it.
+
+This needs a common link between the edges, since the packet keeps the shared address as its destination and no router in between would know where to send it.
+Two edges find out whether they have one: each reports its addresses, and tries those that are in one of its own networks.
+
+An edge that dies can't answer for its connections any more, so they're lost.
+
+## Regions
+
+Workers have a `region` label if their operator gives them one.
+The leader compares it and tells an edge which of the other workers are in another region.
+The edge tries near replicas first, and gives a far worker 3 seconds to answer instead of 750 milliseconds, since the connection takes three round trips.
+
+The region comes before the replica that a sticky conversation belongs to.
+Otherwise half of all conversations would cross an ocean.
+
+## Where the code is
+
+| Crate             | What it holds                                                                                                                                |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid-announce` | The helper, with the configuration of BIRD and keepalived in `src/bird.rs` and `src/keepalived.rs`, and the nftables rules in `src/rules.rs` |
+| `capsid-edge`     | The connections at a shared address, in `src/shared.rs`                                                                                      |
+| `capsid-cluster`  | What the leader tells each edge, and which one leaves first, in `src/edge/addresses/`                                                        |
+| `capsid-store`    | The records, with the sealed BGP passwords, in `src/controller/edge/addresses.rs`                                                            |

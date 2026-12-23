@@ -1,11 +1,10 @@
 ---
 title: capsid.toml and capsid.lock
-description: Every field of a repository's capsid.toml, what capsid.lock pins, and the limits of snapshots, runs, and instances made with capsid dev.
+description: Every field of a repository's capsid.toml, what capsid.lock pins, and what a snapshot of the tree holds.
 ---
 
-`capsid.toml` says what a repository's code needs to run: a base image, packages from nixpkgs, build steps, variables, resources, and the services the code talks to.
-`capsid dev` finds it by walking up from the current directory, as Cargo finds `Cargo.toml`, and the file's directory is the root of the tree that runs see.
-`capsid dev lock` writes `capsid.lock` beside it; commit both.
+`capsid.toml` describes what a repository's code needs to run, and [`capsid dev`](/docs/reference/dev-commands) reads it.
+`capsid.lock` pins the image and the packages by their digests; `capsid dev lock` writes it beside the file.
 
 ```toml title="capsid.toml"
 [environment]
@@ -19,177 +18,205 @@ memory_mib = 8192
 NODE_ENV = "development"
 
 [[environment.steps]]
-run = "npm ci"
+run = "npm ci && mv node_modules /node_modules"
 inputs = ["package.json", "package-lock.json"]
 
 [sync]
-exclude = ["node_modules/", "dist/"]
+exclude = ["dist/"]
 
 [services.db]
 image = "docker.io/library/postgres:17"
-environment = { POSTGRES_PASSWORD = "dev" }
+environment = { POSTGRES_PASSWORD = "dev", POSTGRES_INITDB_ARGS = "--auth-host=scram-sha-256" }
 exposed_ports = [5432]
 
 [dev]
 forward = [5173]
 ```
 
-Unknown fields are errors.
-An error names the file and, for TOML that doesn't parse, the line.
+`capsid dev` uses the first `capsid.toml` it finds in the current directory or one above it.
+The file's directory is the root of the **tree**, the files that runs and boxes get.
 
-A name in `[environment] secrets` resolves as in a [manifest](/docs/reference/manifest#secrets-and-identity): to the instance's own secret, or the nearest one above that [shares](/docs/guides/pass-secrets#share-with-projects-below) it.
-An `[dev] import` resolves to the nearest network of its name above the instance that [shares](/docs/guides/connect-services#share-with-projects-below) the service; the box and the file's services may call it.
+Only `[environment]` with `name` and `image` is required.
+An unknown field is an error.
+The file has at most 64 KiB.
+
+To write your first one, follow [Set up a development environment](/docs/guides/set-up-a-development-environment).
 
 ## `[environment]`
 
-| Field               | Default   | Range or values              | Meaning                                                                                       |
-| ------------------- | --------- | ---------------------------- | --------------------------------------------------------------------------------------------- |
-| `name`              | required  | a name                       | Names the datasets of snapshots and outputs, `dev-src-NAME` and `dev-out-NAME`                |
-| `image`             | required  |                              | A registry reference, or an image name the project sees                                       |
-| `packages`          | none      | at most 256                  | Attribute paths of nixpkgs for `x86_64-linux`, such as `blender` or `python313Packages.numpy` |
-| `variables`         | none      | at most the launch's limit   | Environment variables of every run and of the box                                             |
-| `secrets`           | none      | as a manifest binds them     | Variables from secrets of every run and of the box; a step names its own                      |
-| `working_directory` | `/work`   | an absolute path below `/`   | Where the tree is, and where commands start                                                   |
-| `runtime`           | see below | `firecracker`, `gvisor`, ... | The runtime of every run and of the box                                                       |
-| `vcpus`             | `2`       | 1 or more                    |                                                                                               |
-| `memory_mib`        | `4096`    | 1 or more                    |                                                                                               |
-| `writable_mib`      | `16384`   | 1 or more                    | The writable disk of a run, and the size of the box's `/work` volume                          |
+These fields apply to every run and to the box of an instance.
 
-Without `runtime`, a run is a Firecracker VM, or a gVisor sandbox when it asks for a GPU, since Firecracker takes none.
-Changing variables, resources, or steps needs no new lock; changing `image`, `packages`, or `[environment.nix]` does.
+| Field               | Default          | Range                                     | Meaning                                                                   |
+| ------------------- | ---------------- | ----------------------------------------- | ------------------------------------------------------------------------- |
+| `name`              | required         | a name                                    | Names the environment, and its datasets `dev-src-NAME` and `dev-out-NAME` |
+| `image`             | required         |                                           | A registry reference, or the name of an image that the project can use    |
+| `packages`          | none             | up to 256                                 | Packages of nixpkgs for `x86_64-linux`, by attribute path                 |
+| `variables`         | none             | up to 128                                 | Environment variables                                                     |
+| `secrets`           | none             | variable to secret name                   | Variables whose values are secrets                                        |
+| `working_directory` | `/work`          | an absolute path below `/`                | Where the tree is mounted, and where commands start                       |
+| `runtime`           | see the rules    | `firecracker`, `gvisor`, `docker`, `host` | The [runtime](/docs/concepts/instances)                                   |
+| `vcpus`             | `2`              | 1–255, or 1–32 in Firecracker             | Virtual CPUs                                                              |
+| `memory_mib`        | `4096` (4 GiB)   | at least 1, or 128 in Firecracker         | Memory                                                                    |
+| `writable_mib`      | `16384` (16 GiB) | at least 1                                | The writable disk of a run, and the size of the box's volume at `/work`   |
 
-Each package's `bin` goes ahead of `PATH`, in the order of `packages`.
-`PATH` is the one in `variables`, or `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`.
+**Rules**
+
+- A package's attribute path is its name in nixpkgs, such as `blender` or `python313Packages.numpy`.
+- With `packages`, `PATH` is each package's `bin`, in the order of `packages`, and then the `PATH` in `variables`.
+  Without one in `variables`, it ends in `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`.
+  The image's own `PATH` isn't used, so set `PATH` in `variables` if the image has programs elsewhere.
+- The name of a variable has letters, digits, and `_`, and can't start with a digit.
+- A name in `secrets` resolves to a secret of the instance's project, or else to one that the nearest project above [shares](/docs/guides/pass-secrets#share-with-projects-below).
+  Steps don't get these variables.
+- Without `runtime`, a run or a box is a Firecracker VM, or a gVisor sandbox with `--gpu`, because Firecracker can't use GPUs.
 
 ## `[environment.nix]`
 
-| Field          | Default       | Meaning                                                                                  |
-| -------------- | ------------- | ---------------------------------------------------------------------------------------- |
-| `nixpkgs`      | `nixos-25.11` | A branch, a tag, or a commit of `github:NixOS/nixpkgs`; the lock pins the commit         |
-| `allow_unfree` | `false`       | Evaluates with `NIXPKGS_ALLOW_UNFREE=1`, for packages such as `cudaPackages.cudatoolkit` |
-| `caches`       | none          | At most 8 binary caches, each `{ url, key }`, asked in order before `cache.nixos.org`    |
+These fields choose where `packages` come from.
 
-A cache's `key` is its Ed25519 public key as Nix writes it, `NAME:BASE64`.
-`cache.nixos.org` has no unfree packages, so CUDA needs a cache that has them, with its key.
+| Field          | Default       | Range                     | Meaning                                                           |
+| -------------- | ------------- | ------------------------- | ----------------------------------------------------------------- |
+| `nixpkgs`      | `nixos-25.11` | a branch, tag, or commit  | The version of `github:NixOS/nixpkgs`, whose commit the lock pins |
+| `allow_unfree` | `false`       |                           | Allows packages with an unfree license, such as CUDA              |
+| `caches`       | none          | up to 8 of `{ url, key }` | Binary caches, asked in this order before `cache.nixos.org`       |
+
+**Rules**
+
+- Capsid builds no Nix derivations.
+  `capsid dev lock` fails with `not_found` if a package, or something it depends on, is in none of the caches.
+- The `url` of a cache starts with `http://` or `https://`.
+  Its `key` is the cache's public key as Nix writes it, `NAME:BASE64`, and each path has to be signed with it.
+- An archive in a cache has to be compressed with xz or zstd, or not at all.
+- The packages and everything they depend on are at most 16,384 store paths.
+- `cache.nixos.org` has few unfree packages, so CUDA needs a cache that has it.
 
 ## `[[environment.steps]]`
 
-Each step is a shell script that runs in a sandbox of the image so far and is committed as an image of its own.
-A step's image is named `step-` and the SHA-256 of the previous step's key, the script, and the contents of its inputs, so a step runs again only when one of those changes.
+Each step is a shell script that runs in a sandbox of the image so far.
+Capsid commits the result as an image, which the next step starts from.
 
-| Field          | Default   | Range or values  | Meaning                                                                                                                    |
-| -------------- | --------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `run`          | required  | at most 64 KiB   | Runs with `/bin/sh -e`                                                                                                     |
-| `inputs`       | none      | at most 64       | Paths and globs relative to the file's directory; a directory names every file below it                                    |
-| `egress`       | `public`  |                  | What the step may reach                                                                                                    |
-| `secrets`      | none      |                  | Secrets of the project as variables, as a [manifest's `secrets`](/docs/reference/manifest#secrets-and-identity) binds them |
-| `vcpus`        | `2`       |                  |                                                                                                                            |
-| `memory_mib`   | `2048`    |                  |                                                                                                                            |
-| `writable_mib` | `16384`   |                  |                                                                                                                            |
-| `gpu`          | none      | as `--gpu` takes | A GPU for the step                                                                                                         |
-| `timeout_ms`   | `1800000` |                  | The script fails after this long                                                                                           |
+| Field          | Default            | Range                                                           | Meaning                                            |
+| -------------- | ------------------ | --------------------------------------------------------------- | -------------------------------------------------- |
+| `run`          | required           | 1 byte–64 KiB                                                   | The script, run with `/bin/sh -ec`                 |
+| `inputs`       | none               | up to 64 paths or globs                                         | Files of the tree that the script gets             |
+| `egress`       | `public`           | `none`, `public`, or an [access policy](/docs/reference/egress) | What the step can reach                            |
+| `secrets`      | none               | variable to secret name                                         | Variables of the step whose values are secrets     |
+| `vcpus`        | `2`                | as in `[environment]`                                           | Virtual CPUs                                       |
+| `memory_mib`   | `2048` (2 GiB)     | as in `[environment]`                                           | Memory                                             |
+| `writable_mib` | `16384` (16 GiB)   | at least 1                                                      | The writable disk                                  |
+| `gpu`          | none               | as `--gpu` takes, such as `any`                                 | GPUs                                               |
+| `timeout_ms`   | `1800000` (30 min) | at least 1                                                      | How long the script can run before the build fails |
 
-The inputs are copied to `/tmp/capsid-step`, where the script starts, and removed before the commit.
-A file has at most 64 steps, and a step reads at most 4,096 files.
+**Rules**
+
+- A file has at most 64 steps.
+- Capsid prints what a step prints to standard error.
+- A step runs again only when its script, a path or the contents of its inputs, or an earlier step changes.
+  A change to its resources, `egress`, or `secrets` doesn't run it again.
+- `inputs` are relative to the file's directory and can't contain `..`.
+  A directory stands for every file below it, links aren't followed, and a pattern that matches no file is an error.
+  A step has at most 4,096 input files.
+- With `inputs`, the script starts in `/tmp/capsid-step`, which holds a copy of them.
+  Capsid removes this directory before it commits, so install to a path outside it.
+- The tree covers `working_directory` in runs and boxes, so files that a step writes there aren't visible.
+- Steps run in the environment's runtime.
+  A step with `gpu` needs `runtime = "gvisor"` or `"docker"`, or a build that a command with `--gpu` starts.
+- Images are built for each runtime, so the first run or box with `--gpu` builds the steps again for gVisor.
+- The image is named `step-` and a SHA-256 digest, and the projects below the one that built it can use it.
+  A secret that a step writes to disk is in the image, where they can read it.
 
 ## `[sync]`
 
-| Field     | Default | Meaning                                                                    |
-| --------- | ------- | -------------------------------------------------------------------------- |
-| `exclude` | none    | At most 256 patterns in `.gitignore`'s syntax, of what snapshots leave out |
+| Field     | Default | Range              | Meaning                                                                   |
+| --------- | ------- | ------------------ | ------------------------------------------------------------------------- |
+| `exclude` | none    | up to 256 patterns | Paths that [snapshots](#snapshots) leave out, as `.gitignore` writes them |
 
-A snapshot leaves out `.git` and what `.gitignore` and `.git/info/exclude` name, too.
-That includes files that git tracks although `.gitignore` names them.
-To bring such a path into the snapshot, put it in a file named `.ignore` after a `!`, such as `!build/`.
+**Rules**
+
+- A pattern can't start with `!`.
+  To bring back a path that `.gitignore` leaves out, write it after a `!` in a file named `.ignore`, such as `!build/`.
 
 ## `[services.NAME]`
 
-A service of an instance, with the fields of a [service manifest](/docs/reference/manifest) other than `name` and `kind`, which come from the table.
-The ports in `exposed_ports` are what the service provides on the instance's private network, where the box reaches it as `NAME:PORT`.
-A file declares at most 16 services, and none may be named `box`.
+Each table is a service that `capsid dev up` runs in the instance.
+It has the fields of a [service manifest](/docs/reference/manifest) without `name` and `kind`.
 
-Its `sleep_after_ms` may also be `0`, which keeps the service awake whatever `[dev]` says.
+**Rules**
+
+- A file has at most 16 services, and none can be named `box`.
+- The box and the other services reach a service as `NAME:PORT`, on the ports in its `exposed_ports`.
+- `sleep_after_ms = 0` keeps the service awake whatever `[dev]` sets.
+- An instance gets its network with its first service with ports, or its first `import`.
+  After that, a service with ports can't be added or removed, and `exposed_ports` can't change: `capsid dev up` fails with `conflict` until you [purge the instance](/docs/reference/dev-commands#instances).
 
 ## `[dev]`
 
-| Field              | Default               | Meaning                                                                                                                                                                                                                                                              |
-| ------------------ | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `forward`          | none                  | At most 16 ports of the box that get a [URL](/docs/guides/set-up-a-development-environment#open-it-in-a-browser) and that `capsid dev forward` forwards                                                                                                              |
-| `prebuild`         | none                  | At most 32 shell commands the box runs in its working directory at its first start, after the copy of the tree                                                                                                                                                       |
-| `import`           | none                  | At most 16 services of networks above, as `NETWORK/SERVICE`, which the instance's network imports                                                                                                                                                                    |
-| `sleep_after_ms`   | 1,800,000, 30 minutes | How long the box, and each service that doesn't say itself, stays idle before it [sleeps](/docs/guides/let-idle-sandboxes-sleep#services); 0 for never                                                                                                               |
-| `standby`          | `"none"`              | When a second worker keeps a copy of the box, and of each service that doesn't say itself: `"asleep"` [while it sleeps](/docs/guides/let-idle-sandboxes-sleep#survive-the-loss-of-its-host), `"always"` [while it runs too](/docs/guides/survive-the-loss-of-a-host) |
-| `standby_every_ms` | 300,000, 5 minutes    | With `standby = "always"`, how long after one save the next one starts, 1 minute to 1 day                                                                                                                                                                            |
+These fields apply to instances, and not to `capsid dev run`.
+
+| Field              | Default            | Range                                      | Meaning                                                                                                       |
+| ------------------ | ------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `forward`          | none               | up to 16 ports                             | Ports of the box that get a [URL](/docs/reference/dev-commands#urls), and that `capsid dev forward` forwards  |
+| `prebuild`         | none               | up to 32 shell commands                    | What a new box runs in its working directory at its first start                                               |
+| `import`           | none               | up to 16 of `NETWORK/SERVICE`              | Services of projects above that the box and the services can call                                             |
+| `sleep_after_ms`   | `1800000` (30 min) | 0, or 60,000–2,592,000,000 (1 min–30 days) | How long the box or a service is idle before it [sleeps](/docs/reference/sleep-and-standby); 0 keeps it awake |
+| `standby`          | `none`             | `none`, `asleep`, `always`                 | When a second worker keeps a [copy of the box and the services](/docs/reference/sleep-and-standby)            |
+| `standby_every_ms` | `300000` (5 min)   | 60,000–86,400,000 (1 min–1 day)            | How long after one save the next one starts, with `standby = "always"`                                        |
+
+**Rules**
+
+- A service's own `sleep_after_ms` wins over the one here, and its own `standby` over both standby fields.
+- A box or a service that can't sleep, or can't have a standby, runs without it, and `capsid dev up` prints why.
+  A box with a GPU is one of them.
+- The first start of a box, with the copy of the tree and all of `prebuild`, has 30 minutes.
+- An `import` resolves to the nearest network of that name above the instance that [shares](/docs/reference/private-network#share-with-projects-below) the service.
+- `import` can't name a service that the file has, or two services with the same name.
+- Once an instance has its network, `import` can't change without a purge, like the ports of its services.
 
 ## `capsid.lock`
 
-`capsid dev lock` writes the lock from the file:
+`capsid dev lock` writes this file.
+Commit it, so that everyone gets the same image and packages.
 
-- the base image's manifest digest;
-- with packages, the nixpkgs commit, each package's store path, and every store path of their closure, with its `NarHash`, `NarSize`, references, the cache that signed it, and the compressed archive's URL and compression;
-- a digest of the fields it pinned, which tells whether the lock still matches the file.
+| Field              | Meaning                                                                                                                                                                      |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `file`             | A digest of the fields in `capsid.toml` that the lock depends on                                                                                                             |
+| `[image]`          | The `reference` of the base image, and the digest of its `manifest`                                                                                                          |
+| `[nix]`            | The `commit` of nixpkgs; only with `packages`                                                                                                                                |
+| `[[nix.packages]]` | The `attribute` and the store `path` of each package                                                                                                                         |
+| `[[nix.paths]]`    | Each store `path` that the packages need, with its `nar_hash`, `nar_size`, and `references`; the `cache` whose key signed it; and the `url` and `compression` of its archive |
 
-Every `dev` command but `lock` refuses a lock that doesn't match the file, and says to run `capsid dev lock`.
-`dev build` also refuses when the base image's tag no longer names the pinned manifest, since it pulls the image by that digest.
+**Rules**
 
-| Limit                 | Value  |
-| --------------------- | ------ |
-| `capsid.toml`         | 64 KiB |
-| `capsid.lock`         | 4 MiB  |
-| Store paths in a lock | 16,384 |
+- Lock again after you change `image`, `packages`, or `[environment.nix]`.
+  No other field needs it.
+- `capsid dev build`, `run`, `up`, and `prebuild` refuse a lock that is missing or doesn't match the file, with `precondition_failed`.
+  The other commands don't read it.
+- If a registry moves the image's tag, nothing changes until you lock again, because Capsid pulls the image by its digest.
+- If `image` is the name of an image in the project, and that name has another manifest since the lock, these commands refuse the lock.
+- The file has at most 4 MiB.
+- `capsid dev lock` evaluates the packages in a Firecracker sandbox with 2 vCPUs and 4 GiB, whatever `runtime` is.
+  The project's profile has to allow it.
 
 ## Snapshots
 
-A snapshot is a new version of the dataset `dev-src-NAME` in the current project, so it has a [dataset's limits](/docs/concepts/datasets): 20,000 files and directories, and 1 TiB a file.
-A tree over the limit fails with the directories that hold the most entries.
-Links stay links, and a link that leads out of the tree, or to a path the snapshot leaves out, stays behind, with a warning.
-A file keeps its executable bit; owners and times are not kept.
-The CLI keeps the digests of unchanged files in `~/.cache/capsid/trees/`, so it hashes only what changed since the last snapshot.
+Every `capsid dev run` and every push to a box first takes a snapshot of the tree, a new version of the [dataset](/docs/concepts/datasets) `dev-src-NAME` in the instance's project.
+Capsid uploads only the files that changed.
 
-## `capsid dev run`
+A snapshot leaves out:
 
-| Option            | Meaning                                                                                                        |
-| ----------------- | -------------------------------------------------------------------------------------------------------------- |
-| `--each GLOB`     | One job per file of the snapshot that `GLOB` matches; `{}` is the path, `{stem}` its name without extension    |
-| `--count N`       | `N` jobs                                                                                                       |
-| `--gpu KIND:N`    | GPUs, such as `any` or `h100-80gb:1`                                                                           |
-| `--out PATH`      | A directory of the tree that the runs write, downloaded into the tree when each ends                           |
-| `--concurrency`   | Jobs at once; the most a group allows by default                                                               |
-| `--retries N`     | How many times a failed job runs again                                                                         |
-| `--egress`        | What the runs may reach, `public` by default; the project's profile still bounds it                            |
-| `--local`         | Runs on this machine through the daemon of `capsid run --local`; not with `--instance`, `--each`, or `--count` |
-| `--attach NAME`   | Follows a group that Ctrl-C left running                                                                       |
-| `--instance NAME` | The instance whose project the runs go to; `dev-PERSON` by default                                             |
+- `.git`;
+- what `.gitignore` files in the tree and `.git/info/exclude` name, even if git tracks the file;
+- what `[sync] exclude` names;
+- sockets, pipes, and devices.
 
-`{index}` is a job's number from 0, and every job has `CAPSID_INDEX` and `CAPSID_COUNT`.
-A fanned-out run is a [job group](/docs/guides/run-a-batch-of-jobs) of at most 2,048 jobs, of which 256 run at once.
-Its jobs are batch work and may be preempted, while a single run is urgent, so someone waiting at a terminal goes first.
-Every sandbox, job, and service that `capsid dev` starts carries the tag `dev.environment`, and, in an instance, `dev.instance`.
+It ignores your global `.gitignore` and the ignore files of directories above the tree.
 
-## Instances
+**Rules**
 
-An instance is the project `dev-PERSON`, or `NAME`, below the current one, where `PERSON` is the signed-in person's name or `$USER`.
-`dev lock`, `dev build`, `dev run`, and `dev up` create it when it's missing, and every command but `dev prebuild` writes only there: its snapshots, image, runs, network, services, and box.
-Creating it takes a role that may create projects in the current one, such as [`developer`](/docs/reference/roles#projects-you-create).
-`dev prebuild` builds and saves in the current project, so it needs to be able to write there.
-
-| Command                                                 | What it does                                                                                                                                                |
-| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `dev up [NAME] [--gpu KIND:N]`                          | Creates the project, its network `dev`, the file's services, the box, and a route for people, `box-PORT`, for each port in `[dev] forward`; prints the URLs |
-| `dev down [--purge --yes]`                              | Removes the box, its routes, and the services, keeping the project and the box's `/work`; `--purge` removes all                                             |
-| `dev ls`                                                | The instances below the current project, `running`, `sleeping`, or `stopped`, with who created each                                                         |
-| `dev exec -- COMMAND`                                   | Pushes, then runs `COMMAND` in the box, with a terminal when there is one                                                                                   |
-| `dev shell`                                             | Pushes, then starts a login shell in the box                                                                                                                |
-| `dev sync [--watch]`                                    | Pushes; `--watch` pushes again whenever the tree changes                                                                                                    |
-| `dev pull PATH`                                         | Copies a path from the box into the tree                                                                                                                    |
-| `dev diff`                                              | Prints the box's changes since the last push as a patch, which `git apply` takes                                                                            |
-| `dev forward [PORT...]`                                 | Forwards the box's ports, or those in `[dev] forward`, to the same ports on this machine                                                                    |
-| `dev open [PORT] [--print]`                             | Opens the box's port, or the first in `[dev] forward`, [in the browser](/docs/reference/route#people); `--print` only prints the link                       |
-| `dev fork [NAME...] [--count N] [--from NAME] [--keep]` | Copies an instance into projects below it, waking what sleeps, `fork-1` to `fork-N` by default                                                              |
-| `dev prebuild [--rm]`                                   | Saves a box after its first start and the `[dev] prebuild` commands, for new boxes below to start from; `--rm` removes the saved ones                       |
-
-Each of these but `up`, `ls`, `fork`, and `prebuild` takes `--instance NAME`, as do `dev lock`, `dev build`, and `dev run`, where `NAME` may be a path below the current project, such as `dev-ana/fork-2`.
-Those that use the box wake it first if it sleeps.
-A push sends whole files, at most 256 MiB each.
-Pushes from one machine to the same box wait for each other, and the next push repairs what an interrupted one left.
-`dev diff` needs `git` in the image or in `packages`.
+- A snapshot has at most 20,000 files and directories, and one file at most 1 TiB.
+  A tree over the limit fails with `quota_exceeded`, and the error names the directories with the most entries.
+- A file keeps its executable bit, but not its owner or time.
+- A link stays a link.
+  One that leads out of the tree, or to a path that the snapshot leaves out, is left out with a warning.
+- A tree without files, and a name that isn't UTF-8, are errors.
+- The CLI keeps the digests of unchanged files in `$XDG_CACHE_HOME/capsid/trees/`, or in `~/.cache/capsid/trees/` when that variable isn't set.

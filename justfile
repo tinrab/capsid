@@ -52,6 +52,10 @@ lint fix="false" package="" features="all":
     fi
     cargo clippy "${scope[@]}" --all-targets "${features[@]}" --locked "${fixes[@]}" -- -D warnings
 
+# Write the command reference in www/docs from the commands' help; the workspace tests fail while it differs.
+docs-cli:
+    CAPSID_WRITE_DOCS=1 cargo test --package capsid --bin capsid --locked cli::tests::reference
+
 # Type-check every workspace target and feature without building executables.
 check:
     cargo check --workspace --all-targets --all-features --locked

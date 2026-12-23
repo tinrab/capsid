@@ -4,7 +4,7 @@ description: Types of records that a project declares, with a script or a servic
 ---
 
 A **kind** is a type of record that you add to Capsid, such as `postgres` or `counter`.
-Its records are **objects**: each one has a `spec`, what someone wants, and a `status`, what the kind's reconciler reports back.
+Its records are **objects**, and your own code makes the cluster match each one.
 
 ```toml title="one.toml"
 kind = "postgres"
@@ -20,29 +20,66 @@ capsid object put one.toml
 capsid object inspect postgres main
 ```
 
-If you've used Kubernetes, a kind is a custom resource definition, and the script that reconciles it is an operator.
+An object has a `spec`, which says what someone wants, and a `status`, in which your code says how far it is.
+If you've used Kubernetes, a kind is a custom resource definition, and the code behind it is an operator.
 
 ## When to use one
 
-Use a kind when a platform team wants to offer something that takes several of Capsid's records to build, and let tenants ask for it with a few fields.
-A `postgres` object might stand for a workload, a volume, and a secret, which the kind's script creates, watches, and removes.
-Tenants then need only the right to write `postgres` objects, not workloads or volumes.
+Use a kind when you want to offer something that takes several of Capsid's records to build, and let others ask for it with a few fields.
+A `postgres` object might stand for a workload, a volume, and a secret, which your code creates, watches, and removes.
+Your customers then need only the right to write `postgres` objects, not workloads or volumes.
 
-## How it works
+## Declare a kind
 
-A project declares a kind with a JSON Schema for its specs and the name of a [script](/docs/concepts/scripts) of the same project.
-The schema refuses a bad spec before the script sees it.
-Every project below can then create objects of the kind, and none of them can declare another kind of the same name.
+A project declares a kind with a schema for its specs, and the name of what handles the objects:
 
-The script exports a `reconcile` handler, which Capsid calls with the whole object each time its spec changes, and again on a schedule.
-The handler does what the spec asks for, writes the status, and can hold the object's removal until it has cleaned up.
-What it creates with the object as owner goes when the object goes.
+```toml title="postgres.toml"
+name = "postgres"
+script = "postgres"
 
-A kind can name a workload of the project instead of a script.
-Then the workload's sandboxes ask the guest API for the objects that changed, and one of them at a time reconciles them, with code in any language; the Python SDK has the loop as `capsid.operator`.
+[schema]
+type = "object"
+required = ["version"]
+properties.version = { type = "string" }
+properties.replicas = { type = "integer", minimum = 1 }
+```
+
+```sh
+capsid kind deploy postgres.toml
+```
+
+The schema is JSON Schema, and refuses a bad spec before your code sees it.
+The project and every project below it can then create objects of the kind.
+None of them can declare another kind of the same name.
+
+## The code behind it
+
+Your code is called the **reconciler**.
+It gets the whole object each time its spec changes, and again every 10 minutes, in case something else changed.
+It does what the spec asks for, and writes the status.
+
+| With       | How it runs                                                                                                                                                       |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `script`   | A [script](/docs/concepts/scripts) of the project exports a `reconcile` handler, which Capsid calls                                                               |
+| `workload` | The sandboxes of a [service](/docs/concepts/workloads) ask the guest API for the objects that changed. The Python and TypeScript SDKs have the loop as `operator` |
+
+Only one sandbox at a time handles a kind's objects, even if the service has several replicas.
+If it stops, another one takes over within 30 seconds.
+
+A reconciler that fails is called again later, so write it so that doing the same work twice does no harm.
+
+## Removing an object
+
+What a script creates with the object as its owner is removed together with the object.
+A service has to remove what it created itself.
+For what Capsid can't remove, such as a DNS record elsewhere, the reconciler holds the object with a **finalizer**.
+The object then stays until the reconciler has cleaned up and released it.
+
+You can't remove a kind while it has objects.
 
 ## Next
 
-- [Build an operator](/docs/guides/build-an-operator) declares a kind and reconciles its objects with a script.
-- [Run an operator in a sandbox](/docs/guides/run-an-operator-in-a-sandbox) reconciles them with a Python service.
-- The [reference](/docs/reference/kinds) lists the files, fields, limits, and routes.
+- [Build an operator](/docs/guides/build-an-operator) declares a kind and handles its objects with a script.
+- [Run an operator in a sandbox](/docs/guides/run-an-operator-in-a-sandbox) handles them with a Python service.
+- The [kind reference](/docs/reference/kinds) lists the files, fields, limits, and routes.
+- [Roles](/docs/reference/roles#where-a-grant-applies) shows how to let someone write the objects of one kind only.

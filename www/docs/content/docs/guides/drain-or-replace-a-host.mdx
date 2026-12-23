@@ -3,132 +3,140 @@ title: Drain, replace, or lose a host
 description: Empty a Capsid worker before maintenance, bring it back, and recover its work when a worker is gone for good.
 ---
 
-There are two ways a worker goes away: you plan it, or it just happens.
+In this guide, you empty a worker so that you can update or reboot its host, and then give it work again.
+The second half is for a worker that disappears without warning.
 
-## Before maintenance: drain
+## Before you start
+
+- You need a cluster with at least [two workers](/docs/guides/add-workers), and enough room on the others for what's on this one.
+- You need the `cluster-admin` role, or root on a controller.
+
+`NODE` is the worker's ID, which `capsid cluster nodes` lists.
+
+## Drain a worker
 
 ```sh
 capsid cluster drain NODE
 ```
 
-The worker gets nothing new, and Capsid moves what it has:
+The worker gets nothing more to run, and Capsid moves what it has:
 
-| On the worker         | What happens                                                                               |
-| --------------------- | ------------------------------------------------------------------------------------------ |
-| Service replicas      | A new one starts elsewhere, then the old one stops                                         |
-| Replicas with volumes | They move as sandboxes do                                                                  |
-| Sandboxes             | They pause, move with their memory and volumes, and go on                                  |
-| Sleeping sandboxes    | They move asleep                                                                           |
-| Jobs                  | They finish                                                                                |
-| System workloads      | They stay                                                                                  |
-| A shared edge address | The edge gives it up, and [its connections end on their own](#edges-with-a-shared-address) |
+| On the worker                    | What happens                                                                             |
+| -------------------------------- | ---------------------------------------------------------------------------------------- |
+| Service replicas                 | Another one starts elsewhere, then the old one stops                                     |
+| Sandboxes, replicas with volumes | They pause, move with their memory and volumes, and continue there                       |
+| Sleeping sandboxes               | They move asleep                                                                         |
+| Jobs                             | They finish                                                                              |
+| System workloads                 | They stay                                                                                |
+| A shared address of edges        | The edge gives it up, and its connections [end one by one](#edges-with-a-shared-address) |
 
-When it's done, you see this, and can update or reboot the host:
+When everything has left, you can update or reboot the host:
 
 ```txt
 ea4b271b-5a42-4229-b6c5-76d5bd588640: drained
 ```
 
-Afterwards, allow new work again:
+The command waits five minutes at most.
+`--timeout 30m` gives large moves longer, and `--detach` returns at once.
+`capsid cluster drain-status NODE` shows how far a drain is.
+
+Afterwards, allow work there again:
 
 ```sh
 capsid cluster resume NODE
 ```
 
-Things that moved don't move back.
+What moved away stays where it is.
 
-Memory can only go to a worker with the same CPU model, kernel, and Firecracker version.
-If there is none, a sandbox with volumes stops, its volumes are copied, and it starts again, and one without volumes stays where it is.
-So does a sandbox that a [checkpoint can't capture](/docs/architecture/checkpoints#what-cant-be-checkpointed).
+Memory can move only to a worker with the same CPU model, kernel, and Firecracker version.
+Without one, a sandbox with volumes stops, and starts afresh with them on another worker.
+A sandbox without volumes stays, and so does one that a [checkpoint can't capture](/docs/architecture/checkpoints#what-cant-be-checkpointed).
 
 ## When a drain is blocked
 
-Some things can't move by themselves.
-The command then ends with a list:
+If only things are left that need you, the command ends at once and names them:
 
 ```txt
 ea4b271b-5a42-4229-b6c5-76d5bd588640: blocked
 instance 6a362c48-3f30-413a-9c2e-ff438b86b832 requires operator action
 ```
 
-The rest keeps moving in the background, and `capsid cluster drain-status NODE` shows how far it is.
+| What the line says                      | What to do                                                                                                                     |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `instance … requires operator action`   | It's stopped, too big for a checkpoint, or its move failed. `capsid moves` shows why. Move it with `capsid move`, or remove it |
+| `instance … is pinned to this worker`   | It was started with `--node`. `capsid move --node OTHER INSTANCE` moves it and pins it there                                   |
+| `sandbox … sleeps here`                 | No other worker can restore its memory. `capsid stop` discards the memory                                                      |
+| `completed or uncertain job instance …` | Read its logs and remove it                                                                                                    |
+| `volume … remains on this node`         | It couldn't be copied. Remove it if you don't need it, or make room on another worker                                          |
+| `service …, instance …: …`              | The reason follows, for example that no other worker has room                                                                  |
+| `shared address …`                      | No other edge has the address. Start one, or stop the host and lose the connections                                            |
 
-Common reasons:
+A drain never stops a sandbox to get done.
 
-- A sandbox was started with `--node` for this worker, so it's pinned here. `capsid move --node OTHER NAME` moves it and pins it there.
-- A sandbox was too big for a checkpoint, no other worker can restore it, or its move failed. `capsid moves` shows why. A sleeping one is listed as `asleep`; `capsid stop` gives its memory up.
-- A stopped instance is still there. Stopped instances don't move.
-- A volume that nothing uses couldn't be copied.
-- Someone has claimed a sandbox of a pool. It stays until its lease ends.
-- There's no room on other workers.
-- A replica of a workload with [`handover_ms`](/docs/concepts/workloads#handing-over-before-a-stop) hasn't answered its `stopping` event yet. The line says until when the drain waits for it.
-- A ledger keeps a replica here, and its move is waiting, for example because fewer than a majority of its replicas answer. The line names the ledger and says why, and `capsid ledger inspect NAME` shows the same under `waiting`.
+## When a drain takes too long
 
-Remove what you don't need, or move it with `capsid move`.
-A drain never kills something to get done.
+Other things leave without your help, but maybe not within the timeout.
+The command then ends with `deadline_exceeded`, and the worker stays closed to more work:
+
+```txt
+ea4b271b-5a42-4229-b6c5-76d5bd588640: deadline_exceeded
+pool member 0b9d5a3e-6f43-4b8e-9d0e-3a5f1c2d7e88 is claimed until its lease ends
+```
+
+- A claimed sandbox of a pool stays until its lease ends.
+- A job or a function call stays until it's done.
+- A replica with [`handover_ms`](/docs/concepts/workloads#handing-over-before-a-stop) stays until it has answered its `stopping` event.
+- A ledger's replica stays while most of the ledger's other replicas don't answer.
+  `capsid ledger inspect NAME` says why under `waiting`.
+- A volume or a sandbox that's still moving needs more time.
+
+Run the drain again with a longer `--timeout`, or `capsid cluster resume NODE` to stop it.
 
 ## Edges with a shared address
 
-An edge with a [shared address](/docs/guides/share-an-address-between-edges) leaves in this order:
-
-1. The other edges learn which one is leaving.
-   From then on they pass on packets of connections that they don't know, so they reach the edge that does.
-2. The edge gives the address up, and new connections go to the others.
-3. It asks its clients to go: HTTP/1 answers get `connection: close`, and HTTP/2 connections get a GOAWAY.
-   Requests that run go on until they're answered.
-4. When its last connection has ended, the drain is done.
-
-Until then, the drain shows how many are left:
+An edge with a [shared address](/docs/guides/share-an-address-between-edges) gives it up first.
+Other edges get the new connections and pass on the packets of old ones, which need a common link between the edges.
+The drain is done when the last connection has ended.
+If that takes longer than the timeout, the command says how many are left:
 
 ```txt
-ea4b271b-5a42-4229-b6c5-76d5bd588640: draining
+ea4b271b-5a42-4229-b6c5-76d5bd588640: deadline_exceeded
 shared address web, 3 connections: its clients are still connected
 ```
 
-A WebSocket can stay open for hours.
-The edge doesn't close it, so the drain runs into its timeout, and you decide whether to stop the host.
+HTTP clients are asked to leave.
+A WebSocket can stay open for hours, so you decide whether to stop the host anyway.
 
-A connection also ends with the replica it leads to.
-The drain moves the host's replicas at the same time, and an old one has `drain_timeout_ms` to finish, which is 5 seconds unless the [manifest](/docs/reference/manifest#updates) says more.
-
-Passing packets on needs a link that the edges have in common.
-Without one, connections that move to another edge are reset, and `capsid cluster address inspect` says so before you drain.
-
-Edges leave one at a time.
-If you drain two, the second waits for the first.
-
-A drain never takes an address from the last edge that has it.
-It then says that no other edge has the address, and needs you: start another edge, or stop the host and lose the connections.
-
-`capsid cluster resume` gives the edge its address back.
+Edges leave one at a time, and an address never leaves the last edge that has it.
 An edge without a shared address keeps serving while it's drained, so move its DNS record first.
 
 ## When a worker is suddenly gone
 
 `capsid cluster nodes` shows it as `offline` after 10 seconds.
 
-If it comes back, it carries on, and you don't have to do anything.
-Until then, Capsid waits, because it can't tell a dead host from a broken cable.
-If its instances were started a second time elsewhere, you might have two.
+If it comes back, it continues with what it had, and you don't have to do anything.
+Until then, Capsid waits with most of its work, because it can't tell a host that's off from a broken cable.
+If it started the instances a second time elsewhere, you might have two of each.
 
-A sleeping sandbox with a [standby](/docs/guides/let-idle-sandboxes-sleep#survive-the-loss-of-its-host) doesn't wait: its next use wakes it on the worker that has the copy.
+These don't wait:
 
-For a service where two copies do no harm, you can tell Capsid not to wait.
-This goes in the manifest:
+- a sandbox with [`--standby always`](/docs/guides/survive-the-loss-of-a-host), which continues from its last save on another worker after 40 seconds;
+- a sleeping sandbox with a [standby](/docs/guides/let-idle-sandboxes-sleep#survive-the-loss-of-its-host), which wakes there at its next use;
+- a service whose manifest says that two copies do no harm:
 
 ```toml
 failover = "replace_unreachable"
 ```
 
-The service then gets replacements on other workers as soon as the worker counts as offline.
-When the worker returns, it removes its old copies.
+If the worker is `offline` although its host runs, its certificate may have expired: [bring it back](/docs/guides/recover-a-cluster#bring-back-a-worker).
 
 ## When it isn't coming back
 
 <Callout type="warn">
 
-Make sure the host is off, and stays off.
-Capsid can't stop anything on a host it can't reach.
+Make sure that the host is off, and stays off.
+Capsid can't stop anything on a host that it can't reach.
+What was written to a volume there since its last backup is lost.
 
 </Callout>
 
@@ -136,18 +144,24 @@ Capsid can't stop anything on a host it can't reach.
 capsid cluster forget NODE --yes
 ```
 
-Capsid now treats everything there as lost:
+Capsid treats everything there as lost:
 
-- Services get new replicas.
-- Jobs run again, if they may be retried.
+- Services get other replicas, and jobs run again if their manifest allows a retry.
 - Sandboxes with a restart policy start elsewhere.
-- Sandboxes with `--standby always` go on from their [last save](/docs/guides/survive-the-loss-of-a-host), as they do without this command once the worker has been silent for 40 seconds.
-- Sleeping sandboxes with a standby go on sleeping there, with their memory and volumes. The others lose their memory.
-- The other volumes are restored from their latest backup. Without one, the data is gone.
-- Ledgers drop the worker from their replicas, and another worker gets a copy.
+- Sandboxes with a standby keep their memory and volumes. Other sleeping sandboxes lose their memory.
+- Other volumes are restored from their latest backup. Without one, the data is gone.
+- Ledgers get another worker for the replica that was there.
 
-`capsid cluster nodes` shows the worker as `lost`.
-You can't bring it back under its old ID.
-To use the machine again, delete its state directory and [join it](/docs/guides/add-workers) as a new worker.
+`capsid cluster nodes` shows the worker as `lost`, and it can't come back under its old ID.
+To use the host again, run `sudo capsid uninstall --purge --yes` on it, and [join it](/docs/guides/add-workers#join-the-second-host) as another worker.
 
-[When things fail](/docs/architecture/failures) explains the thinking behind this.
+## Clean up
+
+A drained worker stays closed until you open it.
+`capsid cluster nodes` shows it as `disabled` under `SCHEDULING`, and `capsid cluster resume NODE` opens it.
+
+## Next
+
+- [When things fail](/docs/architecture/failures) says what Capsid does after each failure, and why.
+- [Survive the loss of a host](/docs/guides/survive-the-loss-of-a-host)
+- [Replace a controller](/docs/guides/run-three-controllers#replace-a-controller)

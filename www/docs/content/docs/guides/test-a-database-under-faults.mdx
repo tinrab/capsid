@@ -1,82 +1,217 @@
 ---
 title: Test a database under faults
-description: Partition, slow, pause, kill, and skew the replicas of a store on a ledger while clients use it, then check that the history of what the clients saw is linearizable.
+description: Break the replicas of a store on a ledger while clients use it, and check that every client saw correct data.
 ---
 
-In this guide, you break the `kv` store from [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) in the ways a cluster breaks, one at a time, while clients write and read it.
-At the end, you check the clients' history with `scripts/history.py`: every read must return the value of the latest write before it, in some order that fits when each operation ran.
-The same steps run as the `test-faults` acceptance suite, `scripts/test_faults.py`, on a controller with three workers.
+In this guide, you break the `kv` store in the ways that a cluster breaks, while clients write and read.
+Then you check what the clients saw: each read has to return the latest value written before it.
+A store that passes this check is called **linearizable**.
 
-## Start the store and the clients
+## Before you start
 
-Deploy `kv` as the database guide does, and keep the instance of each replica in a variable:
+- Do [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) without its clean-up, on a cluster with three workers.
+  You need its `kv` service, and its directory, `capsid-source`.
+- The steps that pause a replica and change its clock need the Firecracker runtime, which that guide uses.
+- Python 3.12 or later, and `jq`.
+
+Run the commands in `capsid-source`, in `bash`.
+
+## Start the clients
+
+Keep the instance of each replica in a variable:
 
 ```sh
 read K0 K1 K2 < <(capsid --json workload inspect kv \
-    | jq -r '[.replicas[].instance.id] | join(" ")')
+  | jq -r '[.replicas | sort_by(.replica.ordinal)[].instance.id] | join(" ")')
 ```
 
-A client writes a key through any replica, and reads it with `fresh`, which waits until the replica has applied everything the ledger held when the read began:
+This program runs three clients.
+Each writes and reads three keys through any replica, and records what it did:
+
+```python title="clients.py"
+import json
+import random
+import subprocess
+import sys
+import threading
+import time
+
+replicas = sys.argv[1:]
+history = open("history.jsonl", "w")
+lock = threading.Lock()
+done = threading.Event()
+
+
+def request(replica, method, path, *data):
+    url = f"http://localhost:8080{path}"
+    curl = ["curl", "-s", "-m", "60", "-X", method, *data, "-w", "\n%{http_code}", url]
+    ran = subprocess.run(["capsid", "exec", replica, "--", *curl], capture_output=True, text=True)
+    body, _, status = ran.stdout.rpartition("\n")
+    return status, body
+
+
+def client(number):
+    count = 0
+    while not done.wait(1):
+        key, replica = random.choice("abc"), random.choice(replicas)
+        start = time.monotonic()
+        if random.random() < 0.5:
+            count += 1
+            kind, value = "write", f"{number}-{count}"
+            status, _ = request(replica, "PUT", f"/{key}", "-d", value)
+            # A write that failed may still have been stored.
+            end = time.monotonic() if status == "200" else None
+        else:
+            kind = "read"
+            status, value = request(replica, "GET", f"/{key}?fresh")
+            end = time.monotonic()
+            if status == "404":
+                value = None
+            elif status != "200":
+                continue
+        with lock:
+            operation = {"key": key, "kind": kind, "value": value, "start": start, "end": end}
+            print(json.dumps(operation), file=history, flush=True)
+
+
+clients = [threading.Thread(target=client, args=(number,)) for number in range(3)]
+for thread in clients:
+    thread.start()
+input("Press Enter to stop the clients\n")
+done.set()
+for thread in clients:
+    thread.join()
+```
 
 ```sh
-capsid exec $K0 -- wget -qO- --method=PUT --body-data=one http://localhost:8080/a
-capsid exec $K1 -- wget -qO- 'http://localhost:8080/a?fresh'
+python3 clients.py $K0 $K1 $K2
 ```
 
-A read with `index` only promises a client its own writes; `fresh` promises every write acknowledged before the read began, which is what the check needs.
-Record each operation as one line of JSON, with the times it started and ended on one clock:
+Leave it running, and use a second terminal for the faults.
+There, watch the clients with `tail -f history.jsonl` when you like.
+Each line is one operation:
 
 ```json
-{"key": "a", "kind": "write", "value": "one", "start": 12.0, "end": 12.4}
-{"key": "a", "kind": "read", "value": "one", "start": 12.6, "end": 12.9}
+{"key": "a", "kind": "write", "value": "0-1", "start": 12.0, "end": 12.4}
+{"key": "a", "kind": "read", "value": "0-1", "start": 12.6, "end": 12.9}
 ```
 
-A write that failed or timed out may still have gone in, so record it with `"end": null`.
-Leave out a read that failed.
+- `"end": null` marks a write that failed, which may still have been stored.
+- A read that failed says nothing, so it isn't recorded.
+- `?fresh` makes a replica wait until it has applied everything that the ledger had when the read began.
+  Without it, a replica could answer with older data, and the check would fail.
+
+## Find the holder
+
+Most faults are interesting for one of two replicas: the **holder**, which holds the ledger's claim and writes, or a **follower**.
+In the second terminal, set `K0`, `K1`, and `K2` as above, and ask each replica:
+
+```sh
+number=0
+for replica in $K0 $K1 $K2; do
+  echo "$number $(capsid exec $replica -- curl -s http://localhost:8080/role)"
+  number=$((number + 1))
+done
+```
+
+```txt
+0 follower
+1 holder
+2 follower
+```
+
+In the next step, `HOLDER` is the number of the holder, and `FOLLOWER` and `OTHER` the numbers of the other two.
+A fault can move the claim, so run this again before each of them.
 
 ## Inject faults
 
-Each fault lasts until its `--for` runs out, a minute by default, or until you remove it with `capsid fault rm ID`.
-Run one at a time and watch what the clients see:
+Run these one at a time, and wait until each has ended.
+`--for` says how long a fault lasts, a minute if you leave it out.
+
+Cut a follower off from the others.
+Writes through it fail, because it can't forward them:
 
 ```sh
-# Cut replica 0 off from the other two; its forwarded writes get 503.
-capsid fault partition --between workload/kv/0 --and workload/kv/1 workload/kv/2 --for 20s
+capsid fault partition --between workload/kv/FOLLOWER \
+  --and workload/kv/HOLDER workload/kv/OTHER --for 20s
+```
 
-# Hold each piece of the calls between them for a second.
-capsid fault delay --between workload/kv/0 --and workload/kv/1 workload/kv/2 --by 1s --for 20s
+Slow its calls down:
 
-# Pause the holder's VM: writes wait, and the replica isn't ready.
-capsid fault pause workload/kv/1 --for 20s
+```sh
+capsid fault delay --between workload/kv/FOLLOWER \
+  --and workload/kv/HOLDER workload/kv/OTHER --by 1s --for 20s
+```
 
-# Kill the holder: another replica claims the ledger, and the killed one restarts.
-capsid fault kill workload/kv/1
+Pause the holder's VM.
+Requests to it wait until it continues:
 
-# Step a replica's clock an hour ahead, and back after 20 seconds.
-capsid fault clock workload/kv/2 --by 1h --for 20s
+```sh
+capsid fault pause workload/kv/HOLDER --for 20s
+```
 
-# Give the ledger another sequencer.
+Kill the holder.
+Another replica claims the ledger, and Capsid starts the killed one again:
+
+```sh
+capsid fault kill workload/kv/HOLDER
+```
+
+Set a replica's clock an hour ahead, and back when the fault ends:
+
+```sh
+capsid fault clock workload/kv/FOLLOWER --by 1h --for 20s
+```
+
+Make another worker sequence the ledger, which means number its entries:
+
+```sh
 capsid fault ledger-move kv
+```
 
-# Stop the sequencer sending to one replica; the other two are a majority.
+Stop the sequencer from sending entries to one worker that has a copy of the ledger.
+Take `NODE` from the `replicas` in `capsid ledger inspect kv`, and not the `sequencer`:
+
+```sh
 capsid fault ledger-replica kv --node NODE --for 20s
 ```
 
-`capsid ledger inspect kv` names the sequencer and the workers of the replicas for `ledger-replica`.
-`capsid fault ls` shows each fault's state, and `capsid events --kind fault` when each started and ended; the [faults reference](/docs/reference/faults) lists every kind and limit.
+`capsid fault ls` shows which faults are active, and `capsid events --kind fault` when each started and ended.
+To end one early, use `capsid fault rm ID` with its ID from the list.
 
 ## Check the history
 
+Press Enter in the first terminal, then check what the clients recorded:
+
 ```sh
-python scripts/history.py history.jsonl
+python3 scripts/history.py history.jsonl
 ```
 
 ```txt
 3 of 3 keys are linearizable
 ```
 
-The checker looks at each key on its own and exits 1 with the keys whose history no order explains.
-It searches every order, so keep a history to a few hundred operations a key.
+The checker looks for an order of the operations in which each read returns the value of the write before it.
+If a key has none, it names the key and exits with 1.
 
-`kv` keeps its data in memory and in the ledger, so none of these faults loses an acknowledged write: the ledger acknowledges an entry only once a majority of its replicas have it.
-A store that also writes to a volume has one more risk, which these faults don't reach: a kill loses what the guest hadn't flushed to its disk.
+It tries many orders, so its time grows with the operations that overlap.
+If it takes too long, run the clients for less time, with fewer faults.
+
+None of these faults loses a write that `kv` acknowledged, because the ledger acknowledges an entry only once most of its copies have it.
+A store that also writes to a volume can lose more: a kill loses what the VM hadn't written to its disk yet.
+
+The repository runs these faults as a test, in `scripts/test_faults.py`.
+
+## Clean up
+
+```sh
+rm clients.py history.jsonl
+```
+
+The faults end without you, and the [clean-up of the build guide](/docs/guides/build-a-database-on-a-ledger#clean-up) removes the rest.
+
+## Next
+
+- [Faults](/docs/reference/faults): every kind, with its limits
+- [What fails and what happens](/docs/architecture/failures): what Capsid does when a worker or a controller is lost
+- [How ledgers work](/docs/architecture/segment-log): sequencers, copies, and majorities

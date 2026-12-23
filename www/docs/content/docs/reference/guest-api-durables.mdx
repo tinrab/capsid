@@ -1,0 +1,115 @@
+---
+title: 'Guest API: durables'
+description: The routes of the guest API for calling a durable by its key, and for the storage and the alarm of a durable sandbox.
+---
+
+A sandbox sends requests to the keys of the [durable classes](/docs/reference/durable-class) in its `durables` setting.
+A sandbox that runs a key of such a class can keep data and set an alarm for the key.
+[Guest API](/docs/reference/guest-api#conventions) has the address and the conventions of every route.
+
+```sh
+curl -s http://127.0.0.1:7377/v1/durables/room/lobby/messages -d '{"text": "hello"}'
+```
+
+This sends `POST /messages` to the key `lobby` of the class `room`.
+
+## Durables
+
+Any method on `/v1/durables/CLASS/KEY[/PATH]` sends the request to the key's sandbox or object, and returns its answer.
+If the key's sandbox isn't running, Capsid starts it first.
+
+The request keeps its method, the path below the key, the query, the headers, and the body.
+
+**Rules**
+
+- A key has 1 to 128 letters, digits, dots, hyphens, or underscores, and starts with a letter or digit.
+- A body has up to 32 MiB.
+- A class that the sandbox doesn't list gets 403.
+- With the header `x-capsid-durable-method: NAME` and a JSON array as the body, a request calls the object's method `NAME`.
+  Capsid removes other headers that start with `x-capsid-durable-`.
+
+If Capsid answers instead of the durable, the answer has an `x-capsid-durable-failure` header.
+
+| Class        | How long a request waits                                                                                                                                                           |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Image class  | Up to 2 minutes for the sandbox to start. If the sandbox is moving, the request is tried at the new place until a connection opens. A request that was already sent isn't repeated |
+| Script class | Up to 10 seconds while the key's shard has no owner or moves                                                                                                                       |
+
+## Storage of a durable sandbox
+
+A sandbox of an image class with [`storage_mib`](/docs/reference/durable-class#storage) has a SQLite database for its key.
+Its guest agent serves these routes:
+
+| Route                       | Input                           | Returns                                                                          |
+| --------------------------- | ------------------------------- | -------------------------------------------------------------------------------- |
+| `POST /v1/storage/sql`      | `statements`, 1 to 1,024        | `results`: `columns` and `rows` for each statement                               |
+| `GET /v1/storage/kv/KEY`    |                                 | The JSON value stored under `KEY`, or 404                                        |
+| `PUT /v1/storage/kv/KEY`    | The value as JSON               | 204                                                                              |
+| `DELETE /v1/storage/kv/KEY` |                                 | `deleted`: whether the key was there                                             |
+| `GET /v1/storage/kv`        | Optionally `prefix` and `limit` | `entries`: the `key` and `value` of each key that starts with `prefix`, in order |
+
+The statements of one request run in one transaction:
+
+```sh
+curl -s http://127.0.0.1:7377/v1/storage/sql -d '{"statements": [
+  {"sql": "CREATE TABLE IF NOT EXISTS notes (text TEXT)"},
+  {"sql": "INSERT INTO notes VALUES (?1)", "params": ["milk"]},
+  {"sql": "SELECT text FROM notes"}
+]}'
+```
+
+```json
+{
+  "results": [
+    { "columns": [], "rows": [] },
+    { "columns": [], "rows": [] },
+    { "columns": ["text"], "rows": [["milk"]] }
+  ]
+}
+```
+
+A write is answered when a [majority of the key's replicas](/docs/reference/durable-class#storage) have it.
+
+**Rules**
+
+- A parameter or a value is `null`, a number, a string, or `{"blob": BASE64}`.
+  `true` and `false` are stored as 1 and 0.
+- SQL can't name tables that start with `_capsid_`, attach databases, start its own transactions, or change pragmas.
+- A request needs a `content-length` header.
+
+| Status | Meaning                                                                                                   |
+| ------ | --------------------------------------------------------------------------------------------------------- |
+| 400    | A statement failed, and the transaction was rolled back                                                   |
+| 503    | The replicas didn't take the write. The next request loads the database from the replicas again           |
+| 504    | The statements ran for more than 30 seconds together, and the transaction was rolled back                 |
+| 507    | The write would pass the class's `storage_mib`, or the project already uses its whole `durable_mib` quota |
+
+## The alarm
+
+An alarm is a time at which Capsid calls the key.
+A sandbox has at most one.
+
+| Route              | Input                                        | Returns                              |
+| ------------------ | -------------------------------------------- | ------------------------------------ |
+| `GET /v1/alarm`    |                                              | `time`, or `null` if no alarm is set |
+| `PUT /v1/alarm`    | `time`, in milliseconds since the Unix epoch | 204                                  |
+| `DELETE /v1/alarm` |                                              | 204                                  |
+
+When the alarm is due, the guest agent sends `POST /__capsid/alarm` to the class's port, in turn with the key's requests.
+If the sandbox was stopped, Capsid starts it for the alarm.
+
+The program has 15 minutes to answer, or the time in the profile's `durable_alarm_ms` ceiling.
+If it answers with a 2xx status, the alarm is cleared.
+Otherwise the agent tries again after 2, 4, 8, 16, and 32 seconds.
+After the 6th attempt, it clears the alarm.
+
+## Limits
+
+| What                          | Limit            |
+| ----------------------------- | ---------------- |
+| A request to the storage      | 8 MiB            |
+| One SQL statement             | 100,000 bytes    |
+| One value or row              | 2 MiB            |
+| The statements of one request | 30 seconds       |
+| What one transaction writes   | 32 MiB of pages  |
+| A key of `/v1/storage/kv`     | 1 to 2,048 bytes |

@@ -3,85 +3,114 @@ title: The guest agent
 description: What runs as PID 1 inside every Capsid instance, how it talks to the host without a network, and what the host refuses to trust.
 ---
 
-Every instance has a small Capsid program inside it, the guest agent.
-It's the first process to start, PID 1, and your application is its child.
+Every instance has a Capsid program inside it, the guest agent.
+It's the first process, PID 1, and your application is its child.
+The host sends it work over a private channel, and treats everything it answers as if an attacker had written it.
 
-The agent mounts the disks, starts your program with the right user and environment, runs init steps and sidecars, checks readiness, and collects output.
-In a VM it opens each volume through dm-crypt with the key the supervisor sends, and formats a volume it finds blank; [storage](/docs/architecture/storage#encrypted-volumes) has the details.
-It also does the guest's half of `capsid exec`, `capsid cp`, and published ports.
+The agent does these jobs:
 
-It's the same program in a VM, in a container, and in the host runtime.
-That's why those commands behave the same in all three.
+- It mounts the disks, and in a VM opens each volume with the key that the supervisor sends.
+  [Encrypted volumes](/docs/architecture/storage#encrypted-volumes) has the details.
+- It runs init steps and sidecars, then starts your program with the right user and environment.
+- It checks readiness and collects output.
+- It does the guest's part of `capsid exec`, `capsid cp`, and published ports.
+- It pauses programs for a [checkpoint](/docs/architecture/checkpoints) and prepares the guest after a restore.
 
-## Talking without a network
+The same program runs in a VM, in gVisor, in a Docker container, and in the host runtime, so commands such as `capsid exec` behave the same in all four.
 
-An instance without network access still answers `capsid exec`.
-The host and the guest talk over **vsock**, a kind of socket that connects a VM to its host and nothing else.
-On the host side it's a Unix socket that only Capsid can open.
-In a container, a Unix socket in a shared directory does the same job.
+## How the agent and the host talk
 
-There are separate vsock ports for separate jobs, such as control, terminal sessions, file copies, and forwarded connections.
-So a large `capsid cp` doesn't hold up a stop request.
+An instance without network access still answers `capsid exec`, because the host and the guest have a channel of their own.
+In a VM the channel is **vsock**, a kind of socket that connects a VM to its host and to nothing else.
+On the host's side, it's a Unix socket that only Capsid can open.
+In the other runtimes, a Unix socket in a shared directory does the same job.
 
-A request for a forwarded connection says whether it comes from someone who may run commands in the sandbox, through `capsid forward` or SSH.
-For them the agent connects to any loopback port but the guest API's; for an edge, a private call, or a published port it takes only the ports the sandbox declares.
+Control messages, terminal sessions, file copies, and forwarded connections each have a port of their own.
+A large `capsid cp` therefore doesn't delay a stop request.
+
+Someone who may run commands in a sandbox can reach any loopback port in it, through `capsid forward` or SSH, except the port of the guest API.
+Connections from an edge, a private call, or a published port reach only the ports that the sandbox declares.
+The host says with each connection which of the two it is, and the agent checks the port.
+
+### Control messages
+
+The supervisor asks, and the agent answers.
+Each message is JSON with its length in front, at most 64 KiB, and names the attempt it's meant for.
+
+The protocol has a version, and both sides must have the same one.
+A Firecracker guest boots the agent that its image was prepared with, so a worker accepts only [images prepared for its version of the protocol](/docs/architecture/images#whats-in-a-prepared-image).
+The other runtimes use the agent from the host's guest assets directly.
 
 ### Streams that resume
 
 When Firecracker captures a VM, every vsock connection into it breaks.
-A sandbox that is [saved while it runs](/docs/guides/survive-the-loss-of-a-host) would lose each terminal and each WebSocket every few minutes.
-So a forwarded connection, a terminal session, a copy, and a request to the guest API are streams that can change connections.
+Without a remedy, a sandbox that is [saved while it runs](/docs/guides/survive-the-loss-of-a-host) would lose its terminals and WebSockets every few minutes.
+So forwarded connections, terminal sessions, copies, and requests to the guest API are streams that can continue on another connection.
 
 The side that opens a stream gives it an ID.
-Each side counts the bytes it has passed on to the program at its end, and keeps what it sent until the other side has passed it on, 256 KiB at most.
+Each side counts the bytes it has passed to the program at its end.
+It also keeps what it sent until the other side has passed that on, up to 256 KiB.
+
 When the connection breaks, the side that opened the stream connects again and names the stream.
-Both say how much they have passed on, and send the rest.
+Both sides say how much they have passed on, and send the rest.
 An idle stream notices within a second that its connection is gone.
 
-A stream ends for good when its VM is gone, or after 30 seconds without a connection.
-The agent of a restored guest closes the streams it had, since whoever was at the other end talked to the original.
+A stream ends when its VM ends, or after 30 seconds without a connection.
+In a VM restored from a checkpoint, the agent closes all streams, because the programs at the other end were connected to the original VM.
 
-## Control messages
-
-The supervisor asks and the agent answers.
-Each message is a piece of JSON with its length in front, at most 64 KiB, and names the attempt it's meant for.
-
-The protocol has a version number, and the two sides must match exactly.
-A Firecracker guest boots the agent on the runtime disk its image was prepared with, which must be from the worker's guest assets or from those of a release it had before with the same guest protocol.
-A container mounts the agent from the host's guest assets directly.
+Only vsock streams can resume, so under gVisor they end when a [function snapshot](/docs/architecture/checkpoints#function-snapshots) is taken.
 
 ## The guest API
 
-Programs in the guest can ask Capsid for things too.
-The agent listens on `/run/capsid/capsid.sock` and on `127.0.0.1:7377`, and passes each request to the host.
-From inside a sandbox, this asks "who am I?":
+Programs in the guest can also ask Capsid for things.
+The agent listens on `/run/capsid/capsid.sock` and on `127.0.0.1:7377`.
+This request, sent from inside a sandbox, returns the sandbox's own record:
 
 ```sh
 curl -s http://127.0.0.1:7377/v1/self
 ```
 
-There's no token to manage.
-Each VM has its own socket on the host, and the host checks that the process on the other end is that VM.
-So the host knows which instance is asking, and answers with what that instance may see: its own identity, its own secrets, and the sandboxes it started itself.
+The program needs no token.
+Each instance has its own socket on the host, and the host checks that the process at the other end belongs to that instance.
+The host therefore knows which instance asks, and answers with what that instance may use:
 
-In the host runtime, only the socket file is available, since `127.0.0.1` is shared with the rest of the machine.
+- its own identity, certificates, secrets, and database credentials;
+- the sandboxes that it started, and the functions and private services that it may call;
+- the buckets, ledgers, KMS keys, and certificate authorities that are bound to it;
+- the project's API, with the roles its workload was granted.
+
+The [guest API](/docs/reference/guest-api) lists every request.
+
+The agent answers a few requests itself: those about the sandbox's own events and holds, and in a durable sandbox with storage also those about its database and alarm.
+It passes all others to the host.
+
+In the host runtime, only the socket file is there, because programs there share `127.0.0.1` with the rest of the host.
 
 ## What the host doesn't trust
 
-Your code runs as your image's user, which is often root.
-Root in a guest can replace or imitate the agent, so the host treats everything that comes out of a guest as if an attacker wrote it:
+Your program runs as your image's user, which is often root.
+Root in a guest can replace the agent or imitate it, so the host doesn't rely on any answer:
 
 - Every message has a size limit and a deadline.
-- A path in a `capsid cp` can't climb out of the directory you copy to.
-- One guest can hold 16 connections to the guest API at once, and a [script host](/docs/architecture/scripts#connections-to-the-guest-api) 256, so it can't take all of a worker's 4,096.
-- The guest can lie about itself, for example by saying it's ready when it isn't.
-  It can't change another instance, or its own CPU, memory, or network rules, because those are enforced outside.
+- `capsid cp` can't write outside the directory you copy to, whatever paths the guest sends.
+  It opens files so that neither `..` nor a symlink leaves that directory.
+- One guest can hold 16 connections to the guest API at once, and a [script host](/docs/architecture/scripts#connections-to-the-guest-api) 256.
+  A worker takes 4,096 in total.
+- A guest can lie about itself, for example by saying that it's ready when it isn't.
+  It can't change another instance, or its own CPU, memory, or network rules, because the host enforces those.
+
+If the agent dies, the instance ends, since it's PID 1.
+If it stops answering, the supervisor still enforces the instance's lifetime and can still stop it from outside.
 
 ## Where the code is
 
-| Crate                  | What it holds                                         |
-| ---------------------- | ----------------------------------------------------- |
-| `capsid-agent`         | The agent                                             |
-| `capsid-protocol`      | The messages, ports, and limits that both sides share |
-| `capsid-runtime`       | The host's end of the channel                         |
-| `capsid-guest-gateway` | The host's side of the guest API                      |
+| Crate                   | What it holds                                                  |
+| ----------------------- | -------------------------------------------------------------- |
+| `capsid-agent`          | The agent                                                      |
+| `capsid-guest`          | The guest's end of the channel, and the boot configuration     |
+| `capsid-protocol`       | The messages, ports, and limits that both sides share          |
+| `capsid-relay`          | Forwarded connections, and in `stream` the streams that resume |
+| `capsid-durable-sqlite` | The database behind the requests of a durable sandbox          |
+| `capsid-runtime`        | The host's end of the channel                                  |
+| `capsid-file`           | Copies, confined to one directory                              |
+| `capsid-guest-gateway`  | The host's side of the guest API                               |

@@ -1,0 +1,155 @@
+---
+title: Let customers resell
+description: Give a customer's project customers of its own, with plans and prices that they set, and run their backend as a script.
+---
+
+In this guide, one of your customers, `cedar`, gets customers of its own.
+It makes their plans, tokens, and prices, within the limits that you sold to it.
+Then its backend runs as a script in its project, without a token to store.
+
+## Before you start
+
+- A host whose API is on the network, as in [Let people in with tokens](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens).
+- For the address of the backend, an [edge](/docs/concepts/routes) that serves a domain of yours, here `apps.example`.
+
+[Build a platform](/docs/guides/build-a-platform) explains plans, tokens, and bills for customers without customers of their own.
+
+## Create the reseller
+
+As root on the host, make a profile that allows projects and a domain, and a project with it:
+
+```sh
+capsid profile put reseller --vcpus 64 --memory 128GiB --instances 200 \
+  --projects 50 --hosts apps.example
+capsid project create cedar --kind platform --profile reseller
+```
+
+`--kind` is a word of your own, which Capsid only stores.
+
+Give the reseller an `admin` token for the project:
+
+```sh
+capsid --project cedar token create cedar-backend --role admin --ttl 90d --credentials cedar.json
+```
+
+Everything from here on is done by the reseller, who adds the token as a context:
+
+```sh
+capsid context add cedar --credentials cedar.json
+```
+
+## Create its customers
+
+The reseller defines a plan of its own and creates a customer with it:
+
+```sh
+capsid --context cedar profile put seat --vcpus 2 --instances 4
+capsid --context cedar project create cedar/fir --kind customer --profile seat --label customer=fir
+capsid --context cedar --project cedar/fir token create fir-app --role member --ttl 30d --credentials fir-app.json
+```
+
+A path of projects starts at the caller's own project, here `cedar`.
+
+All customers of `cedar` together can't use more than `cedar` has.
+Each one sees only its own project, and neither `cedar` nor the others.
+When `cedar` is full, they learn that a project above them is at its limit, but not which one or how much it has.
+
+A profile allows no GPUs unless it names their kinds.
+For `fir` to use one, both `reseller` and `seat` need `--gpu-kinds`.
+
+To share an image with all its customers, the reseller runs `capsid --context cedar image share NAME --with subtree`.
+
+## Read usage and set prices
+
+The reseller sees what each customer used, sets a price for one, and exports the hours for a bill:
+
+```sh
+capsid --context cedar usage --by child
+capsid --context cedar price set --for cedar/fir vcpu_seconds=0.00002
+capsid --context cedar --json --project cedar/fir usage export
+```
+
+In your own export, the reseller's customers are projects like all others.
+`capsid --json project ls` has each project's `parent`, which leads to the one who pays you.
+
+## Run the backend as a script
+
+A [script](/docs/reference/script-bindings#the-project-api) in `cedar` can create customers too.
+It sees its own project and those below, with the roles that you grant it.
+
+```toml title="backend/script.toml"
+name = "backend"
+main = "index.js"
+```
+
+```js title="backend/index.js"
+export default {
+  async fetch(request, env) {
+    const { customer, plan } = await request.json();
+    const created = await env.CAPSID.fetch('/v1/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        request_id: crypto.randomUUID(),
+        path: `cedar/${customer}`,
+        profile: plan,
+      }),
+    });
+    return new Response(created.body, { status: created.status });
+  },
+};
+```
+
+```sh
+capsid --context cedar script deploy backend
+capsid --context cedar access grant admin --to script/backend
+capsid --context cedar script fetch backend / -X POST -d '{"customer":"oak","plan":"seat"}'
+capsid --context cedar project ls
+```
+
+The script answers with the new project, and the list now has `oak` next to `fir`.
+
+The script keeps its roles across deploys, until you revoke them or remove the script.
+In `capsid activity`, its requests are listed under the script's name.
+
+## Give the backend an address
+
+```sh
+capsid --context cedar route put signup --script backend
+capsid --context cedar route inspect signup
+capsid --context cedar key create signup-form --route signup
+```
+
+The route's host is `signup.cedar.apps.example`, below the domain in the profile.
+The website that takes the sign-ups sends the key that `key create` prints:
+
+```sh
+curl https://signup.cedar.apps.example/ \
+  -H "Authorization: Bearer $KEY" \
+  -d '{"customer":"elm","plan":"seat"}'
+```
+
+<Callout type="warn">
+
+Whoever has the key can create customers.
+Keep it on the website's server, and check there who signs up.
+
+</Callout>
+
+## Clean up
+
+As root on the host:
+
+```sh
+capsid project rm cedar --purge --yes
+capsid profile rm reseller
+capsid context rm cedar
+```
+
+This removes the reseller with all its customers and everything they have.
+
+## Next
+
+- [`examples/platform`](https://github.com/tinrab/capsid/tree/main/examples/platform) is a program that sells GPUs to two customers, one of whom has a customer too.
+- [Projects](/docs/concepts/projects) explains the tree and who sees what in it.
+- [Roles](/docs/reference/roles) lists what each role allows.

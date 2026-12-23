@@ -1,203 +1,253 @@
 ---
 title: The security model
-description: Who trusts whom in Capsid, what a hostile guest, customer, or worker could get, and what Capsid doesn't protect you from today.
+description: Who trusts whom in Capsid, what a taken-over guest, worker, or role can reach, what is encrypted, and what isn't protected.
 ---
 
-Capsid is made to run code you don't trust.
-This page says what stands in that code's way, and where the limits are.
+A guest reaches what you gave it, a worker reaches what runs or is stored on it, and a controller reaches everything.
+There are a few exceptions, for workers and for the `operator` role.
 
-## Who trusts whom
-
-| Part               | Trusted with                                                              |
-| ------------------ | ------------------------------------------------------------------------- |
-| Controllers        | All records, the keys to all secrets, the cluster's certificate authority |
-| Workers            | The disks, memory, and secrets of the instances they run                  |
-| Proxies and relays | Passing on connections                                                    |
-| Guests             | Only what you gave them                                                   |
+| Part               | What you trust it with                                                               |
+| ------------------ | ------------------------------------------------------------------------------------ |
+| Controllers        | All records, the keys that open all secrets, and the cluster's certificate authority |
+| Workers            | The disks, memory, and secrets of the instances they run, and the data they store    |
+| Edges              | The routes of all projects, the certificates' keys, and what clients send            |
+| Proxies and relays | Connections, which they pass on                                                      |
+| Guests             | What you gave them                                                                   |
 
 ## A hostile guest
 
-Assume the program in a sandbox is root and does its worst.
+Assume that the program in a sandbox is root and does its worst.
 
 To reach the host, it has to break out of the [runtime](/docs/architecture/runtimes).
 In a Firecracker VM, that takes a bug in KVM or Firecracker, and then a way out of the jail.
-In a plain container, a bug in the host's kernel can be enough.
+In a gVisor sandbox, it takes a bug in gVisor.
+In a Docker container, a bug in the host's kernel can be enough.
 In the host runtime, nothing stops it.
 
 It can't reach your internal network by default.
-It starts with no network at all, and with `--egress public`, private ranges, the host's addresses, and the cloud metadata service are [blocked](/docs/architecture/networking).
-The host runtime is the exception again, since it uses the host's network.
+A sandbox starts with no network, and with `--egress public`, private ranges, the host's addresses, and the cloud metadata service are [blocked](/docs/architecture/networking).
+The host runtime is the exception, since it uses the host's network.
 
-It can use everything you gave it.
-A secret you pass in can be sent anywhere the sandbox can connect to.
-Use an [egress policy](/docs/architecture/egress-gateway) to limit where that is, and a broker route for keys that should never be inside.
+It can use everything that you gave it, and send a secret anywhere that the sandbox can connect to.
+An [egress policy](/docs/architecture/egress-gateway) limits where that is, and a broker route keeps a credential outside the sandbox.
 
 ## A hostile customer
 
-If you give other people API tokens, each token belongs to a project, and sees only that project and the ones below it.
-Roles narrow that further, and [profiles](/docs/guides/build-a-platform) limit how much a project can use and which runtimes it can ask for.
+An API token belongs to a project, and sees only that project and the ones below it.
+Roles narrow that further, and [profiles](/docs/guides/build-a-platform) limit how much a project uses and which runtimes it can ask for.
 
-Customers share hosts, so the wall between two customers is the runtime again.
+Customers share hosts, so what separates two of them is the runtime.
 Allow only Firecracker or gVisor for them.
-
-A customer can't bring their own kernel or guest agent.
-Images come in only as OCI images, which the builder VM prepares with the host's own guest assets, and a worker boots a VM only from a kernel and agent disk of guest assets it has or had.
-
 Programs on the same CPU can sometimes learn about each other from timing.
-If that matters to you, give a customer workers of their own, with labels and taints.
+If that matters to you, give a customer workers of its own, with labels and taints.
+
+A customer can't bring a kernel or a guest agent.
+Images arrive only as OCI images, and a worker boots a VM only from the kernel and the agent disk of its own guest assets.
+
+## What a role can reach
+
+[Roles](/docs/reference/roles) say what a person, a token, or a script may do through the API.
+Some reach further than their list of actions suggests:
+
+- **`member`** can read every secret of its project.
+  No request returns a secret's value, but whoever can start a sandbox can start one that prints it.
+- **`operator`** can reach everything in every project.
+  Its own actions don't include what's in the projects, but it may grant any role on a project, also to itself.
+  A provider's backend needs that, to give customers roles that it doesn't hold.
+- **A role with `role.write`** can become any role in its project, because its holder can add actions to a role that they already have.
+
+An `operator` can't grant a role on the cluster that has more than its own actions.
+It can still become a cluster administrator in one way, because it manages the cluster's [OIDC providers](/docs/reference/oidc).
+By changing the claim that names people or lists their groups, it can sign in under the name of someone who holds `cluster-admin`.
+So give `operator` on the cluster only to people and programs that you would trust with all of it.
+Grants, tokens, and changes to providers are in the activity log.
 
 ## A hostile worker
 
-Suppose someone takes over one worker host.
+Suppose that someone takes over one worker host.
 
-They get everything on it: the instances, their disks, and their secrets.
-They can also act as those instances, for example with their identity tokens.
+They get everything on it: the instances, their disks and memory, their secrets, and the replicas and objects that the host stores.
+They can act as those instances, with their identity tokens and with the roles granted to their workloads.
+If a project's script host runs there, they get the code and the secrets of all scripts of that project.
 
-They don't get the rest of the cluster.
-A worker can ask the controller only about instances that were assigned to it, and other workers check private calls for themselves.
+The controllers and the other workers check most of what a worker asks for.
+It gets images, volumes, checkpoints, and keys only for work that was assigned to it.
+The worker of a private service or of a ledger checks for itself whether the calling instance may call it.
 
-Cut the host off with `capsid cluster revoke`, then change the secrets that its instances had.
+<Callout type="warn" title="What any enrolled worker can reach">
+
+Three things have no such check, so a worker that is taken over reaches them in every project, if it knows their names:
+
+- **The bytes of bucket objects**, by project and SHA-256 digest.
+- **Durables.** It can send requests to any object of a script class or any key of an image class. It has to name the class's ID, the key, and the shard's generation.
+- **The stored databases of durable sandboxes**, by the class's ID and the key. It can read one, change it, and claim the key, which stops the key's own sandbox from committing.
+
+The names aren't secrets, so don't count on them staying unknown.
+
+</Callout>
+
+A worker also reports its own capacity, labels, and taints, and the leader believes them.
+Until you cut it off, a worker that is taken over can attract new instances of any project that may run there.
+
+An [edge](/docs/architecture/edge#who-may-be-an-edge) holds more than other workers: the routes of all projects, the keys of the certificates it serves, and every request that passes through it.
+
+### Cut off a worker
+
+1. Run [`capsid cluster revoke NODE`](/docs/reference/cli/clusters#capsid-cluster-revoke), or [`capsid cluster forget`](/docs/architecture/failures#when-it-isnt-coming-back) if the host is off and its work should start elsewhere.
+   The controllers refuse the worker from then on, and other workers stop sending it calls.
+2. Switch the host off, or block it in your network.
+   Its VMs keep running until then.
+   Over plain TCP, the other workers check only that a certificate is valid, so the three things above stay open to it until its certificate expires, at most 24 hours later.
+   Over libp2p, the others drop its connections within seconds.
+3. Change the secrets that its instances had, and the certificates in `--edge-certificates` if it was an edge.
 
 ## Someone with a controller
 
-That's the whole cluster.
+Whoever controls a controller controls the cluster.
 Don't run untrusted instances on the controllers' hosts: start their daemons with `--no-worker`, or with a `--taint` that only trusted projects tolerate.
 
-The daemon's Unix socket has no login, and whoever can open it is an administrator.
+The daemon's Unix socket has no sign-in, and whoever can open it is an administrator.
 Capsid puts it in a directory that only the daemon's user can enter.
-The network API needs a token.
+The network API needs a token or a session.
+
+A copy of a controller's state directory is dangerous too.
+It holds the private key of the cluster's certificate authority in a plain file, so whoever has it can make certificates for hosts of the cluster.
 
 ## The API on the internet
 
-A [route to the API](/docs/reference/route#the-api) lets anyone on the internet send requests to the leader.
-Only a cluster administrator can make one.
-Each request still needs a token's or a session's bearer, which is 256 bits, so guessing one isn't the risk.
+A [route to the API](/docs/reference/route#the-api), which only a cluster administrator can make, lets anyone on the internet send requests to the leader.
+Each request needs the bearer of a token or a session, which has 256 random bits, so guessing one isn't the risk.
 A flood of requests is: an edge takes at most 16,384 connections and the API limits sign-ins from each address, but nothing else slows one client down.
 
-The edge connects to the leader with its worker's certificate, and the leader serves such a connection only for a worker that may be an edge, and only for the route's host.
-The client's address that the edge names counts only for those connections.
+### Apps that act for people
 
-## Apps that act for people
+At that route, Capsid is an [OAuth](/docs/reference/oauth) authorization server, and a person can let an app act with their roles.
+An app chooses its own name, so the page that asks the person also shows what the app can't fake, such as the host that it sends the person back to.
 
-At the route to the API, Capsid is an [OAuth](/docs/reference/oauth) authorization server, and a person can let an app act with their roles.
-An app's name is its own claim, so the page that asks the person names what the app can't fake: the host of its metadata document, or that it registered itself, and the host it sends the person back to.
-It warns when the app goes back only to a program on the person's computer, which any program there could be.
-A cookie ties the steps of a sign-in to the browser that began it, and every step's page forbids framing and scripts.
+The controller fetches an app's metadata document from the internet, and an attacker could name a URL in your own network.
+So it connects only to public addresses, and follows no redirect.
 
-The controller fetches an app's metadata document from the internet, so a `client_id` could point it into its own network.
-It resolves the name itself, keeps only public addresses, connects to those, and follows no redirect.
+## What is encrypted
 
-An app's access token lasts an hour, and its refresh token turns into a new one at each use; an old one used again ends the session, since someone else may hold it.
-A token granted at the edge's address works only there, or on the controllers' own API.
-Codes, refresh tokens, and bearers are kept as SHA-256 digests.
+Ciphertext on a disk is safe from whoever steals the disk or a backup.
+What a running sandbox uses is plain on its worker.
 
-## Secrets on disk
+| Data                                                     | Where it's stored                         | Encrypted          | With which key                        |
+| -------------------------------------------------------- | ----------------------------------------- | ------------------ | ------------------------------------- |
+| Secrets, issued database credentials                     | Controllers                               | Yes                | The project's                         |
+| KMS keys, roots of certificate authorities               | Controllers                               | Yes                | The project's                         |
+| Identity and SSH gateway keys, ACME and OIDC credentials | Controllers                               | Yes                | The keyring's root                    |
+| Tokens, API keys, sessions                               | Controllers                               | As SHA-256 digests |                                       |
+| The rest of the controllers' database                    | Controllers                               | No                 |                                       |
+| The cluster's certificate authority                      | Controllers                               | No                 |                                       |
+| A snapshot of the controllers                            | Where you save it                         | Yes                | Its own, sealed by the keyring's root |
+| Firecracker volumes, with their backups and copies       | Workers and controllers                   | Yes                | Its own, sealed by the project's      |
+| gVisor volumes, with their backups                       | Workers and controllers                   | No                 |                                       |
+| Docker volumes                                           | The worker's Docker Engine                | No                 |                                       |
+| Shared workspaces                                        | A Firecracker volume                      | Yes                | The volume's                          |
+| Private disks of sandboxes, also of sleeping ones        | Their worker                              | No                 |                                       |
+| Checkpoints, saves, and exports                          | Workers and controllers                   | Yes                | Its own, sealed by the project's      |
+| Opened copies of checkpoints                             | Workers that restore or fork one          | No                 |                                       |
+| Setup snapshots of Firecracker                           | Their worker                              | Yes                | The host's, in memory until a restart |
+| Setup snapshots of gVisor                                | Their worker                              | No                 |                                       |
+| Ledgers                                                  | Up to three workers                       | Yes                | Its own, sealed by the project's      |
+| Databases of durables                                    | Up to three workers                       | No                 |                                       |
+| Objects of buckets                                       | Up to three workers                       | No                 |                                       |
+| Datasets, code bundles                                   | Controllers and the workers that use them | No                 |                                       |
+| Images and artifacts                                     | Controllers and the workers that use them | No                 |                                       |
+| Large inputs and results of functions                    | Controllers                               | No                 |                                       |
+| Logs                                                     | Workers, and controllers after the end    | No                 |                                       |
+| Routes and certificates of an edge, with their keys      | Edges                                     | No                 |                                       |
 
-The database holds secrets only in encrypted form.
-There's a chain of keys: each project's key encrypts its secrets, the cluster's keyring encrypts the project keys, and a root key encrypts the keyring.
+Only the user that Capsid runs as can enter the directories that hold these files.
+Use disk encryption on the hosts for whatever has a "No".
+It also covers the blocks that a deleted plain file leaves behind.
 
-The root key is locked too.
-Either a **seal file** on the controllers opens it, or it's split into shares that different people hold, and enough of them have to come together.
+The controllers' database holds manifests with their ordinary environment variables, the code of scripts, custom objects, the inputs and results of function calls up to 4 KiB, and the names of bucket objects.
+Pass a secret as a secret, and none of these holds it.
 
-So nobody can read secrets from a copy of the database without the seal.
+### The chain of keys
+
+Each project's key encrypts the project's secrets, the cluster's keyring encrypts the project keys, and a root key encrypts the keyring.
+Either a **seal file** on the controllers opens the root key, or it's split into shares that different people hold.
+So nobody can read a secret from a copy of the database without the seal.
 Don't store the seal file next to your snapshots.
 
-## Checkpoints and setup snapshots
+A checkpoint, a volume, or a ledger has a key of its own, which the project's key encrypts.
+Rotating the project's key moves these keys along, and purging the project deletes them, so a copy of the data that was left anywhere can't be opened after that.
 
-A checkpoint holds a sandbox's memory and disk, and so any secret the sandbox read.
-Its files are encrypted wherever they are stored: on the worker that captured it, on the controllers that hold its export, and on any worker that fetched a copy to fork it.
-That includes the saves of a sandbox with `--standby always`, on both workers.
+The leader gives such a key only to a worker that needs it, and only while the keyring is unsealed:
 
-Each checkpoint has a key of its own, and the project's key encrypts that key in the controller's database.
-Rotating the project's key moves checkpoint keys along with secrets, and purging the project deletes them, so a copy of a checkpoint left anywhere can't be opened after that.
+| Key of       | Who gets it                                                            |
+| ------------ | ---------------------------------------------------------------------- |
+| A checkpoint | The worker that captures it, or that starts a sandbox from it          |
+| A volume     | The worker that holds the volume, for an instance there that mounts it |
+| A ledger     | The workers that keep its replicas                                     |
 
-The leader gives a checkpoint's key only to the worker that captures it or to a worker that starts a sandbox from it, and only while the keyring is unsealed.
-A restore or fork waits while the keyring is sealed.
-The worker passes the key to the attempt's VM supervisor in a file under `/dev/shm`, which is kept in memory, and the supervisor deletes it once read.
+A worker passes a key to the attempt's supervisor in a file under `/dev/shm`, which is kept in memory, and the supervisor deletes it once it's read.
 
-A cluster without a keyring still encrypts checkpoints, but keeps their keys unencrypted in the controller's database until a keyring exists; then the leader encrypts them in the background.
-A stolen worker disk reveals nothing either way; a copy of the controller's database does without a keyring.
+<Callout type="warn">
 
-A Firecracker snapshot taken after an application's setup holds what the setup read too.
-It is encrypted under a key that each host keeps in `/dev/shm`, and a host restart loses that key along with the snapshots, which a restart ends anyway.
-`capsid doctor` checks that `/dev/shm` is a tmpfs; without one a host keeps no such snapshots.
-A snapshot of a guest that has booted and waits for its launch is not encrypted: it holds nothing of the launch.
+Without a keyring, Capsid still encrypts checkpoints, volumes, and ledgers, but keeps their keys unencrypted in the controllers' database.
+A copy of that database then opens them.
+Once a keyring exists, the leader encrypts these keys in the background.
 
-What a running sandbox uses is not encrypted: its disk, and the opened copy of the checkpoint or snapshot it was started from.
-A host keeps one opened copy of a checkpoint for all the sandboxes it starts from it, and a capture leaves its unencrypted files as that copy; the copy stays for ten minutes after the last sandbox that uses it stops, or until its checkpoint is removed.
-A restore that finds no opened copy, on a host with a userfaultfd, decrypts memory straight into the VM through its [page server](/docs/architecture/checkpoints), so that memory is never written to disk unencrypted; its disk and CPU state are.
-Nor are the blocks that a deleted unencrypted file leaves on the disk encrypted; only full-disk encryption covers them.
+</Callout>
 
-## Edge certificates
+### Checkpoints and setup snapshots
 
-The keys of certificates that the leader gets from an ACME CA, and the key of the ACME account, are sealed in the controller's database under the keyring's root, as workload identity keys are.
-So the leader orders nothing while the keyring is sealed.
-They belong to the cluster's edges, not to a project, so a project's key doesn't cover them.
+A checkpoint holds a sandbox's memory and disk, and so any secret that the sandbox read.
+Its files are encrypted on every host that has one, also the saves of a sandbox with `--standby always`.
+The manifest beside them, with the sandbox's specification, isn't.
 
-An edge keeps the certificates it serves, keys included, as plain files under its state directory, readable only by the daemon's user, as the files in `--edge-certificates` are.
-It has to serve after a restart while no controller answers, so a key kept only in memory wouldn't do.
-The leader hands them only to allowed edges started with `--edge-acme`.
+To start sandboxes from a checkpoint, a worker makes an [opened copy](/docs/architecture/checkpoints#opened-copies) of it: plain files with its memory, CPU state, and disk.
+A checkpoint that you asked for leaves such a copy behind on the worker that captured it.
+The copy stays for 10 minutes after the last sandbox that uses it stops, unless the checkpoint is removed first or the worker needs the space.
+A restore on a host with a userfaultfd decrypts memory straight into the VM if there is no opened copy, so then only the disk and the CPU state are written unencrypted.
 
-The password of a [shared address](/docs/reference/edge-address) is kept the same way: sealed under the keyring's root in the database, and as a plain file on the edges that the address selects.
-On a host with `--edge-shared`, an operator of the cluster decides which addresses the host takes and which routers it talks to.
-A router can't change the host's routes in return, since BIRD imports nothing.
+A setup snapshot of a Firecracker VM holds what the application's setup read.
+Its key is in the host's `/dev/shm`, and a restart of the host loses the key.
+`capsid doctor` checks that `/dev/shm` is a tmpfs; without one, a host keeps no such snapshots.
+A snapshot of a guest that has booted and waits for its launch is not encrypted, because it holds nothing of the launch.
 
-## KMS keys
+### Volumes
 
-A [KMS key](/docs/reference/kms)'s versions are sealed under its project's key, as secrets are, and opened only on the leader for one operation at a time.
-No request returns key material: sandboxes, scripts, and API callers send data and get back ciphertexts, plaintexts, or signatures.
-So a sandbox that leaks everything it holds leaks what it decrypted, not the key, and a key's minimum version or removal ends what the stolen ciphertexts open.
-A binding with `encrypt` access can't decrypt or sign, so a sandbox that only writes records can't read back what others wrote.
+A Firecracker volume is encrypted inside its VM, as [Storage](/docs/architecture/storage#encrypted-volumes) describes.
+The cipher is AES-XTS, which has no integrity check.
+A host that changes a volume's file corrupts what the guest reads, and the guest doesn't find out until its filesystem does.
 
-A ciphertext's associated data names the project, the key, and the version, so one copied into another project or key doesn't open there.
-The leader doesn't log operations; an attacker who holds a binding can use the key as often as the sandbox can, until the binding goes.
+### Durables
 
-## Certificate authorities
+The database of each key is a plain SQLite file on every worker that keeps a replica of its shard, for script classes and for durable sandboxes.
+[Ledgers](/docs/architecture/segment-log#encryption) are different: their entries are encrypted before they're written.
 
-A project's [authority](/docs/reference/ca) keeps its root key sealed under the project's key, and opens it on the leader only to sign one certificate.
-Each root carries X.509 name constraints for the authority's domains, so a stolen root key can't make a certificate for another name that a checking client accepts.
-A rotation deletes the old root's key at once; its certificate stays in the bundle only until the last leaf it signed expires.
+### Edges
 
-Certificates are not stored and can't be revoked: their 24-hour default lifetime stands in for revocation.
-A key made for a sandbox is generated on the leader and sent to the guest agent over the guest channel, as workload identity keys are; a CSR keeps the key where it was made.
+An edge has to serve after a restart while no controller answers, so it keeps its table and its certificates as plain files.
+The leader hands certificates only to allowed edges that were started with `--edge-acme`.
+The password of a [shared address](/docs/reference/edge-address) is on the edges that the address selects.
 
-An SSH authority's key has no name constraints, since OpenSSH has none.
-Its limits are checked when it signs: a user certificate only for principals in the authority's list, and a host certificate only for names under its domains.
-A host certificate signs only a key the sandbox sent, so the sandbox's host key never leaves it.
+On a host with `--edge-shared`, whoever manages the cluster decides which addresses the host takes and which routers it talks to.
+A router can't change the host's routes in return, since Capsid imports none.
 
-## Volumes
+## Keys that never leave the leader
 
-A Firecracker volume is encrypted with dm-crypt inside its VM, as [storage](/docs/architecture/storage) describes, so a stolen worker disk, a backup on the controllers, or a copy on another worker holds only ciphertext.
-Each volume's key is encrypted by its project's key, and rotating or purging the project's key moves or deletes volume keys too.
+A [KMS key](/docs/reference/kms) is opened only on the leader, for one operation at a time.
+Sandboxes, scripts, and API callers send data and get back ciphertexts, plaintexts, or signatures.
+So a sandbox that leaks everything it holds leaks what it decrypted, not the key.
+A binding with `encrypt` access can't decrypt or sign.
+The leader doesn't log operations.
 
-The leader gives a volume's key only to the worker that holds the volume, for an instance there that mounts it, and only while the keyring is unsealed; a VM with volumes waits to boot while the keyring is sealed.
-A cluster without a keyring keeps volume keys unencrypted in the controller's database until a keyring exists.
+A project's [certificate authority](/docs/reference/ca) keeps its root key the same way.
+Each TLS root carries name constraints for the authority's domains, so a client that checks them refuses other names, even with a stolen root key.
+An SSH authority's key has no such constraints, since OpenSSH has none.
 
-The cipher is AES-XTS, which has no integrity check: a host that changes a volume's file corrupts what the guest reads, and the guest doesn't find out until the filesystem does.
-
-A user certificate lives at most a day, and a host certificate as long, since OpenSSH can't revoke either without a list each server keeps.
-
-## Ledgers
-
-A ledger's entries and snapshots are encrypted on the disks of the workers that keep its replicas, as [the segment log](/docs/architecture/segment-log#encryption) describes, so a stolen worker disk holds only ciphertext.
-Each ledger's key is encrypted by its project's key; rotating the project's key moves it too, and removing the ledger or purging the project deletes it.
-
-The leader gives a ledger's key only to a worker that keeps one of its replicas, and only while the keyring is unsealed.
-A cluster without a keyring keeps ledger keys unencrypted in the controller's database until a keyring exists.
-What a sandbox reads from a ledger is plain, and so is a fork's copy on its way between workers, inside TLS.
-
-## Buckets
-
-The bytes of bucket objects are plain files on the three workers that hold each one, named by their SHA-256.
-A holder serves any enrolled worker that names a project and a digest, since the workers that copy a blob and the controllers that read one reach it through their own workers.
-So a hostile worker can read a blob of any project whose digest it knows, and holds the blobs it was given in the clear.
-Keep secrets out of buckets, or encrypt them with a [KMS key](/docs/reference/kms) before the put.
+Certificates can't be revoked, so they're valid for a short time instead.
+TLS certificates last 24 hours by default, and an authority sets the most that a request can ask for.
+SSH certificates last 8 hours by default, and never more than 24.
 
 ## What Capsid doesn't do
 
-- **Encrypt every disk.**
-  Private disks of running sandboxes, gVisor and Docker volumes and their backups, and the bytes of bucket objects are plain files, as are gVisor snapshots taken after a setup.
-  Use disk encryption on the hosts.
 - **Check image signatures.**
   Capsid checks that an image's contents match its digest, not who built it.
 - **Map container users.**
@@ -207,10 +257,16 @@ Keep secrets out of buckets, or encrypt them with a [KMS key](/docs/reference/km
 
 ## Where the code is
 
-| Crate             | What it holds                               |
-| ----------------- | ------------------------------------------- |
-| `capsid-host`     | Encryption and key shares, in `src/secret/` |
-| `capsid-identity` | Certificates and workload identity          |
-| `capsid-kms`      | The operations of KMS keys                  |
-| `capsid-api`      | Tokens, roles, and what each route requires |
-| `capsid-runtime`  | The jail and the containers                 |
+| Crate               | What it holds                                                                                         |
+| ------------------- | ----------------------------------------------------------------------------------------------------- |
+| `capsid-host`       | Encryption, key shares, and the keys in `/dev/shm`, in `src/secret/`                                  |
+| `capsid-identity`   | Certificates, workload identity, and the roots of certificate authorities                             |
+| `capsid-kms`        | The operations of KMS keys                                                                            |
+| `capsid-store`      | The sealed records, which worker gets which key, and grants in `src/controller/access/`               |
+| `capsid-api`        | Tokens, what each route requires, and OAuth in `src/oauth/`                                           |
+| `capsid-oidc`       | Sign-in through a provider, and the fetch of apps' documents                                          |
+| `capsid-acme`       | The ACME client                                                                                       |
+| `capsid-egress`     | Egress policies and brokers                                                                           |
+| `capsid-checkpoint` | The sealed files of checkpoints, and opened copies in `src/opened/`                                   |
+| `capsid-runtime`    | The jail and the containers                                                                           |
+| `capsid-cluster`    | What workers check of each other, in `src/durables.rs`, `src/blobs.rs`, and `src/private_services.rs` |

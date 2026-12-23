@@ -1,0 +1,101 @@
+---
+title: Change the daemon's flags
+description: See the flags of the daemon on an installed host, and add or drop one by running capsid install again.
+---
+
+In this guide, you change what the daemon on an installed host does, such as its labels or how much disk space images may take.
+`capsid install` writes the daemon's systemd service, with all its flags, each time it runs.
+To change a flag, you run it again with every flag the daemon should have.
+
+## Before you start
+
+You need root on a host that was set up with [`capsid install`](/docs/installation).
+
+If `capsid cluster up` set up the host, change the [cluster file](/docs/reference/cluster-file) instead and run `capsid cluster up` again.
+It replaces flags that you set on the host.
+
+## See the flags it has
+
+```sh
+systemctl cat capsid | grep ExecStart
+```
+
+```txt
+ExecStart="/opt/capsid/current/bin/capsid" "daemon" "--guest-assets" "/opt/capsid/current/guest/builder.json" "--seal-file" "/etc/capsid/seal.key" "--label" "disk=nvme"
+```
+
+On a worker of a cluster, the service is `capsid-worker`, and the command after `capsid` is `worker`.
+
+`capsid install` always writes `--guest-assets`, `--seal-file`, and, on a worker, `--state-dir`.
+The rest are the flags that you gave it, here only `--label`.
+
+## Run install with all the flags
+
+This keeps the label and lets cached images take up to 200 GiB:
+
+```sh
+sudo capsid install --label disk=nvme -- --image-storage 200GiB
+```
+
+```txt
+Capsid VERSION runs as capsid.service
+```
+
+A flag that you leave out is removed from the service.
+Without `--label disk=nvme` in this command, the host would lose the label.
+
+`capsid install` restarts the daemon if the flags changed.
+Sandboxes keep running during the restart, while the API and an edge on this host don't answer.
+
+A worker or a controller of a cluster stays in the cluster.
+Don't pass `--join` again.
+
+The cluster also stores the address of `--api-listen`, and the daemon uses the stored one if you leave the flag out.
+[Use Capsid from another machine](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens) shows how to change both.
+
+## Put other flags after `--`
+
+`capsid install` has flags of its own for what most hosts need, such as `--api-listen`, `--label`, and `--edge`.
+Every other flag of the daemon goes after `--`, and `capsid install` passes it on unchanged.
+
+| Flag                                                                     | Where                           |
+| ------------------------------------------------------------------------ | ------------------------------- |
+| [Flags of `capsid install`](/docs/reference/cli/host#capsid-install)     | Before `--`                     |
+| [Other flags of `capsid daemon`](/docs/reference/cli/host#capsid-daemon) | After `--`, on a controller     |
+| [Other flags of `capsid worker`](/docs/reference/cli/host#capsid-worker) | After `--`, on a worker         |
+| `--state-dir`, `--guest-assets`, `--seal-file`, `--socket`               | Nowhere: they have fixed values |
+
+If a flag is on the wrong side, `capsid install` refuses it and changes nothing:
+
+```txt
+capsid: --label is a flag that install writes itself; leave it out of the daemon's flags
+```
+
+## Check that the daemon runs
+
+`capsid install` doesn't check the flags after `--`.
+If the daemon can't start with them, `capsid install` on a controller fails after 15 seconds.
+On a worker, it can succeed although the daemon keeps failing.
+See whether the service is active, and what it logged:
+
+```sh
+systemctl status capsid
+journalctl -u capsid -n 50 --no-pager
+```
+
+The service then has the wrong flags, and systemd starts it again every five seconds.
+Run `capsid install` with the right ones.
+
+## Clean up
+
+Run `capsid install` with the flags that the first step showed:
+
+```sh
+sudo capsid install --label disk=nvme
+```
+
+## Next
+
+- [Every flag of `capsid install`, the daemon, and a worker](/docs/reference/cli/host)
+- [Add gVisor or Docker](/docs/guides/add-a-runtime)
+- [Serve routes over HTTPS](/docs/guides/serve-routes-over-https)
