@@ -127,6 +127,7 @@ struct Hosts {
 pub(crate) async fn up(args: UpArgs, output: Output) -> Result<ExitCode> {
     let hosts = Hosts::reach(&args.file, args.ssh, output).await?;
     let plans = plan::plan(&hosts.file, &hosts.probes, args.upgrade)?;
+    hosts.check_workers().await?;
     let upgrades = plans.iter().any(|plan| plan.does(Action::Upgrade));
     let archive = if upgrades || !args.plan {
         Archive::open(&plans, args.release.as_deref())?
@@ -164,12 +165,9 @@ pub(crate) async fn up(args: UpArgs, output: Output) -> Result<ExitCode> {
         hosts.upgrade(&plans, output).await?;
     }
 
-    let controllers = hosts.controllers()?;
-    if !controllers.is_empty() {
-        controllers.check_one_cluster().await?;
-    }
-
-    let mut nodes = hosts.install_controllers(&plans, controllers).await?;
+    let mut nodes = hosts
+        .install_controllers(&plans, hosts.controllers()?)
+        .await?;
     let leader = nodes.controllers.leader().await?;
     hosts.install_workers(&plans, &leader, &mut nodes).await?;
     let members = cluster::nodes(&leader).await?;
@@ -377,13 +375,38 @@ impl Hosts {
         Ok(())
     }
 
+    // Whether the controllers of the cluster all run, so that one leads.
+    fn answers(&self) -> bool {
+        let mut members = self
+            .each()
+            .filter(|(host, _, probe)| {
+                host.role == HostRole::Controller && probe.joined == Some(HostRole::Controller)
+            })
+            .peekable();
+        members.peek().is_some() && members.all(|(_, _, probe)| probe.active)
+    }
+
+    // Refuses workers that the cluster doesn't know, before anything changes.
+    // While a controller is stopped, only the check at the end of `up` does.
+    async fn check_workers(&self) -> Result<()> {
+        if !self.answers() {
+            return Ok(());
+        }
+
+        let members = cluster::nodes(&self.controllers()?.leader().await?).await?;
+        for (host, _, probe) in self.each() {
+            let node = probe.record.as_ref().and_then(|record| record.node);
+            if let (Some(HostRole::Worker), Some(node)) = (probe.joined, node) {
+                cluster::check_worker(&members, node, host)?;
+            }
+        }
+        Ok(())
+    }
+
     // What the cluster would lose to another Firecracker.
     async fn stranded(&self, release: &Release, output: Output) -> Result<Stranded> {
-        let answers = self
-            .each()
-            .all(|(host, _, probe)| host.role == HostRole::Worker || probe.active);
         // An upgrade that was cut off stopped them, after it asked.
-        if !answers {
+        if !self.answers() {
             output.progress(
                 "a controller is stopped, so the cluster can't say which sandboxes sleep in memory that the new Firecracker can't restore",
             );

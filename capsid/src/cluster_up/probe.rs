@@ -1,7 +1,8 @@
-use std::str;
+use std::{path::Path, str};
 
 use capsid_error::{Error, Result};
 use capsid_model::{
+    ClusterId,
     cluster_file::HostRole,
     release::{ARCHITECTURE, OtherRelease, RELEASE_FILE},
 };
@@ -41,6 +42,9 @@ pub(crate) struct Probe {
     // The host's membership in a cluster, by what it is there.
     pub(crate) joined: Option<HostRole>,
 
+    // That cluster.
+    pub(crate) cluster: Option<ClusterId>,
+
     // A controller's state is there, in a cluster or alone.
     pub(crate) has_controller_state: bool,
 
@@ -72,6 +76,15 @@ pub(crate) async fn probe(remote: &Remote) -> Result<Probe> {
     })
 }
 
+// Prints the ID of the cluster that a membership file names first. The file
+// also holds keys, which stay on the host.
+pub(crate) fn print_cluster(membership: &Path) -> String {
+    format!(
+        "echo cluster=$(grep -o '\"id\": *\"[0-9a-f-]*\"' {} | head -n 1 | cut -d '\"' -f 4)",
+        membership.display()
+    )
+}
+
 // Prints `key=value` lines and then the host's record; it changes nothing.
 // Everything in it is a constant of this program.
 fn script() -> String {
@@ -87,8 +100,8 @@ sed -n 's/^ID\\(_LIKE\\)\\{{0,1\\}}=/os=ID=/p' {OS_RELEASE}
 for tool in {tools}; do command -v $tool >/dev/null || echo missing=$tool; done
 [ -L {CURRENT} ] && echo current=$(basename \"$(readlink {CURRENT})\")
 [ -d {RELEASES}/{VERSION} ] && echo release=
-[ -e {controller} ] && echo joined=controller
-[ -e {worker} ] && echo joined=worker
+[ -e {controller} ] && echo joined=controller && {controller_cluster}
+[ -e {worker} ] && echo joined=worker && {worker_cluster}
 [ -e {CONTROLLER_STATE}/controller.db ] && echo state=
 for unit in {CONTROLLER_UNIT} {WORKER_UNIT}; do
   systemctl is-active --quiet $unit && echo active=
@@ -103,6 +116,8 @@ echo {RELEASE}
         tools = tools.join(" "),
         controller = controller.display(),
         worker = worker.display(),
+        controller_cluster = print_cluster(&controller),
+        worker_cluster = print_cluster(&worker),
     )
 }
 
@@ -154,6 +169,7 @@ pub(crate) fn parse(answer: &[u8]) -> Result<Probe> {
             "release" => probe.has_release = true,
             "joined" if value == "controller" => probe.joined = Some(HostRole::Controller),
             "joined" if value == "worker" => probe.joined = Some(HostRole::Worker),
+            "cluster" => probe.cluster = value.parse().ok(),
             "state" => probe.has_controller_state = true,
             "active" => probe.active = true,
             // `sha256sum` ends its line with the name of its input.

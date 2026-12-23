@@ -65,6 +65,10 @@ fn test_a_cluster_file_refuses_what_no_cluster_can_be() -> Result {
         (second("worker", "worker = false"), "for controllers"),
         (second("worker", "api_port = 1"), "for controllers"),
         (
+            second("worker", "ssh_listen = \"0.0.0.0:2222\""),
+            "for controllers",
+        ),
+        (
             second("worker", "edge_listen = \"0.0.0.0:80\""),
             "edge = true",
         ),
@@ -74,6 +78,9 @@ fn test_a_cluster_file_refuses_what_no_cluster_can_be() -> Result {
         ),
         (CLUSTER.replace("10.0.0.21", "10.0.0.10"), "of another host"),
         (CLUSTER.replace("10.0.0.21", "0.0.0.0"), "reach this one"),
+        (CLUSTER.replace("10.0.0.21", "127.0.0.1"), "reach this one"),
+        (CLUSTER.replace("10.0.0.21", "203.0.113.7"), "10.0.0.0/8"),
+        (CLUSTER.replace("10.0.0.21", "100.64.0.7"), "10.0.0.0/8"),
         (CLUSTER.replace("\"w1\"", "\"c1\""), "of another host"),
         (CLUSTER.replace("edge = true", ""), "edge = true"),
         (

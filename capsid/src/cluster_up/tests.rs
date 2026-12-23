@@ -1,10 +1,14 @@
-use std::path::Path;
+use std::{fs, path::Path, process::Command};
 
 use capsid_core::testing::Result;
+use capsid_identity::{Certificate, ControlTransport, Identity, Info, MemberInfo, Membership};
 use capsid_model::{
-    NodeId,
+    ClusterId, NodeId,
+    cluster::Role,
     cluster_file::{ClusterFile, HostRole},
     release::Formats,
+    time::UnixMillis,
+    versions,
 };
 use capsid_protocol::ContentDigest;
 
@@ -12,7 +16,7 @@ use crate::{
     cluster_up::{
         host::printable,
         plan::{Action, plan, setup},
-        probe::{Probe, parse},
+        probe::{Probe, parse, print_cluster},
     },
     install::{record::HostRecord, unit::Setup},
     version::{self, VERSION},
@@ -33,6 +37,8 @@ address = "10.0.0.21"
 role = "worker"
 labels = { zone = "a" }
 "#;
+
+const CLUSTER_ID: &str = "6f1c4a52-30f7-4a53-9d0b-0c5f6f1f4a10";
 
 const SECOND_WORKER: &str = r#"
 [[host]]
@@ -62,6 +68,7 @@ fn applied(file: &ClusterFile, name: &str) -> Result<Probe> {
         current: Some(VERSION.to_owned()),
         has_release: true,
         joined: Some(host.role),
+        cluster: Some(CLUSTER_ID.parse()?),
         has_controller_state: host.role == HostRole::Controller,
         active: true,
         unit_digest: Some(digest(&setup)),
@@ -186,6 +193,87 @@ fn test_a_role_change_a_foreign_member_and_a_lone_controller_are_refused() -> Re
     Ok(())
 }
 
+#[test]
+fn test_hosts_of_another_cluster_are_all_named_before_anything_changes() -> Result {
+    let file = file(&format!("{CLUSTER}{SECOND_WORKER}"))?;
+    let mut probes = [
+        applied(&file, "c1")?,
+        applied(&file, "w1")?,
+        applied(&file, "w2")?,
+    ];
+    probes[1].cluster = Some(ClusterId::new());
+    probes[2].cluster = None;
+    let refused = refusal(&file, &probes);
+    assert!(
+        refused.contains("w1: it belongs to another cluster than c1"),
+        "{refused}"
+    );
+    assert!(
+        refused.contains("w2: it doesn't say which cluster"),
+        "{refused}"
+    );
+    assert!(!refused.contains("c1: "), "{refused}");
+    Ok(())
+}
+
+#[test]
+fn test_the_probe_reads_the_cluster_of_either_membership_file() -> Result {
+    let cluster = ClusterId::new();
+    let info = Info {
+        schema_version: versions::STATE_RECORD,
+        id: cluster,
+        ca_certificate: "certificate".to_owned(),
+        control_transport: ControlTransport::Tcp,
+        libp2p: None,
+        controllers: Vec::new(),
+    };
+    let controller = Identity {
+        info: info.clone(),
+        ca_key: "key".to_owned(),
+        node: NodeId::new(),
+        endpoint: None,
+    };
+    let worker = Membership {
+        cluster: info,
+        key: "key".to_owned(),
+        certificate: Certificate {
+            member: MemberInfo {
+                cluster,
+                node: NodeId::new(),
+                role: Role::Worker,
+                expires_at: UnixMillis::now(),
+                certificate_sha256: "0".repeat(64).parse()?,
+            },
+            certificate: "certificate".to_owned(),
+        },
+    };
+    let directory = tempfile::tempdir()?;
+    let file = directory.path().join("membership.json");
+    for contents in [
+        serde_json::to_vec(&controller)?,
+        serde_json::to_vec(&worker)?,
+        serde_json::to_vec_pretty(&worker)?,
+    ] {
+        fs::write(&file, contents)?;
+        let printed = Command::new("sh")
+            .args(["-c", &print_cluster(&file)])
+            .output()?;
+        assert_eq!(
+            String::from_utf8(printed.stdout)?,
+            format!("cluster={cluster}\n")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn test_a_controller_serves_ssh_where_the_file_says() -> Result {
+    let file = file(&CLUSTER.replace("edge = true", "edge = true\nssh_listen = \"0.0.0.0:2222\""))?;
+    let unit = setup(&file, &file.hosts[0])?.unit();
+    assert!(unit.contains("\"--ssh-listen\" \"0.0.0.0:2222\""), "{unit}");
+    Ok(())
+}
+
 // The host after another release with these formats installed it.
 fn on_release(mut probe: Probe, formats: &Formats) -> Result<Probe> {
     probe.current = Some("0.0.1".to_owned());
@@ -244,12 +332,13 @@ fn test_a_probe_reads_what_a_host_answers() -> Result {
     let record = applied(&file, "w1")?.record.ok_or("no record")?;
     let digest = digest(&record.setup);
     let answer = format!(
-        "arch=x86_64\nsystemd=\nkvm=\nos=ID=ubuntu\nos=ID=debian\nmissing=dnsmasq\ncurrent={VERSION}\nrelease=\njoined=worker\nactive=\nunit={digest}  -\nrecord\n{}\ncurrent-release\n",
+        "arch=x86_64\nsystemd=\nkvm=\nos=ID=ubuntu\nos=ID=debian\nmissing=dnsmasq\ncurrent={VERSION}\nrelease=\njoined=worker\ncluster={CLUSTER_ID}\nactive=\nunit={digest}  -\nrecord\n{}\ncurrent-release\n",
         serde_json::to_string_pretty(&record)?
     );
     let probe = parse(answer.as_bytes())?;
     assert!(probe.problems.is_empty(), "{:?}", probe.problems);
     assert_eq!(probe.joined, Some(HostRole::Worker));
+    assert_eq!(probe.cluster, Some(CLUSTER_ID.parse()?));
     assert_eq!(probe.unit_digest, Some(digest));
     assert_eq!(probe.record, Some(record));
     assert!(probe.active && probe.has_release);
