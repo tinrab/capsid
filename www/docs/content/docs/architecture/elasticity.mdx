@@ -6,7 +6,7 @@ description: How Capsid keeps sandboxes waiting in a pool, hands each one to a s
 Capsid changes how much runs in three ways: pools start sandboxes before anyone asks, autoscaling gives a service as many replicas as it needs, and functions get a sandbox for each call.
 The leader decides all of it, from records in the database and from load reports that it keeps in memory.
 
-## Handing one out
+## Claiming a sandbox
 
 With a [pool](/docs/concepts/pools), a caller claims a sandbox that already runs.
 The leader knows which sandboxes are ready, but the sandbox is on a worker, and both have to agree on its one owner.
@@ -57,10 +57,10 @@ Waiting sandboxes must not know any caller's secrets, so a claim's settings go t
 The command names the secrets, but doesn't contain them.
 The agent asks for the values over the guest API, as it does when a sandbox starts, and the leader hands them out only to the sandbox that the claim holds.
 
-With `--no-egress`, the supervisor first takes down the sandbox's link to the host.
+If the claim has `--no-egress`, the supervisor first takes down the sandbox's link to the host.
 Nothing of the claim enters the sandbox before that has happened.
 
-## How many wait
+## How many sandboxes wait
 
 On each pass, the leader compares the sandboxes that wait with the number that should.
 That number is `ready`, or a share of the claimed ones with `buffer_percent`, plus one for each caller who's waiting.
@@ -68,9 +68,10 @@ It starts at most 4 at a time, so that a large pool doesn't use up a worker's di
 
 The write that decides that a sandbox is surplus also marks it for removal, so nobody can claim it in between.
 
-## Giving way
+## When other work needs the room
 
-A waiting sandbox holds memory and CPU that it doesn't use yet, so any other work may take its place, whatever the priority.
+A waiting sandbox holds memory and CPU that it doesn't use yet.
+So any other work may take its place, whatever the priority, except the sandboxes of another pool.
 When an instance doesn't fit, the [scheduler](/docs/architecture/scheduling) looks for waiting sandboxes to remove before it considers anything that's in use.
 It then keeps the room on that worker for the instance, so the pool can't fill it first.
 
@@ -97,7 +98,7 @@ So a proxy that's cut off, or a change of leader, can delay scaling down but nev
 A proxy that's lost blocks this for 5 minutes.
 That's how long its credentials for the replicas last, and after that it can't open a connection, so nobody waits for its report.
 
-## How fast
+## How fast the count changes
 
 The target is the load divided by what one replica takes.
 A policy with a CPU share also counts the replicas' CPU use: when it's above the share, the target is at least the use divided by the share, so 150% against 70% asks for 3.

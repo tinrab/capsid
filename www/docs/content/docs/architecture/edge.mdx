@@ -160,7 +160,7 @@ It looks in its own directory first, by exact name and then by wildcard, and the
 
 [Edges](/docs/reference/edge#certificates) has the times of renewals and retries.
 
-## Counting
+## How traffic is counted
 
 Edges count requests and bytes for each route, and send them to the leader every 10 seconds in numbered batches.
 The leader counts each number once, so a repeated batch does no harm.

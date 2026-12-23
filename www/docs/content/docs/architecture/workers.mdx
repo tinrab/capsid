@@ -7,8 +7,8 @@ A worker turns the controller's records into running instances.
 It checks that its host has room, starts one supervisor process for each attempt, and reports to the controller what happened.
 Supervisors don't depend on the worker, so instances keep running while it restarts.
 
-Each `capsid worker` is a worker, and every daemon has one for its own host unless you start it with `--no-worker`.
-A daemon on a host that offers no runtime has none either.
+On a host that only runs instances, the worker is the program `capsid worker`.
+Every daemon also has a worker for its own host, unless you start it with `--no-worker` or the host offers no runtime.
 
 The daemon's worker works like a worker on another host.
 It has a certificate of the cluster, opens a session with the leader, and asks what to run.
@@ -60,7 +60,8 @@ A supervisor takes these steps:
 ## After the daemon restarts
 
 Supervisors run as systemd services of their own, so they don't stop with the daemon.
-On a host without a systemd manager they're child processes of the daemon, and nothing limits their memory and CPU from outside.
+On a host without a systemd manager, they're processes in sessions of their own.
+They keep running there too, but nothing limits their memory and CPU from outside.
 
 Publishers hold the published ports of your workloads and connect them to the replicas.
 They also run as services of their own if the daemon runs as root.

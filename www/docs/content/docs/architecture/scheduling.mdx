@@ -5,7 +5,7 @@ description: How Capsid picks a worker for each instance, what goes first when t
 
 The leader decides which worker runs each instance, whether it's a sandbox, a job, or a replica of a service.
 It leaves out the workers that can't take the instance, ranks the others, and picks the first.
-What finds no room waits in a queue.
+An instance that fits on no worker waits in a queue.
 
 ## Picking a worker
 
@@ -65,7 +65,7 @@ Service replicas and function sandboxes on it are replaced, and their calls run 
 
 ## When there's no room
 
-What finds no room waits, and is tried again about once a second.
+An instance that fits on no worker waits, and the leader tries again about once a second.
 The leader keeps the waiting requests in memory, so a new leader knows them after a few seconds too.
 `capsid pending` lists them in the order in which they start.
 
@@ -87,12 +87,12 @@ First come the two projects at the top, each with everything below it.
 How much each project uses matters only between projects of the same customer.
 So a customer gains nothing by splitting their work into ten projects.
 
-Work that waits rises.
+Work moves up in the queue while it waits.
 Its priority goes up by 1 every 30 seconds, and after 10 minutes, `batch` work counts as `urgent`.
 Only `spare` work can wait forever.
 
-The time starts again whenever similar work of the same project starts.
-Otherwise, the oldest of those 1,000 jobs would soon go before everything that others send, although the project's queue keeps moving.
+This waiting time starts again at zero whenever similar work of the same project starts.
+Otherwise, the oldest of those 1,000 jobs would go before everything that others send, although the project's own jobs keep starting.
 
 ### Small and large
 
@@ -138,7 +138,7 @@ When the cluster is full, a replica with a high priority can take the place of a
 Only work with a lower priority can be stopped, and only if it's a service replica in the same project or one below it, or marked `preemptible`.
 Jobs and instances with volumes are never stopped this way.
 
-Sandboxes that [wait in a pool](/docs/architecture/elasticity#giving-way) go before all of these, whatever the priority of the new one.
+Sandboxes that [wait in a pool](/docs/architecture/elasticity#when-other-work-needs-the-room) go before all of these, whatever the priority of the new one.
 So do idle function sandboxes beyond the `warm` ones.
 
 Capsid looks for the worker where it has to stop the fewest instances, and keeps the room free for up to 5 minutes until the new one starts.

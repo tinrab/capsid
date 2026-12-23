@@ -19,7 +19,7 @@ A replica keeps its copy under the worker's state directory, in `ledgers/ID/`:
 
 - `chunks/`: append-only files of about 8 MiB.
   Each is a run of records with a length, a CRC32 checksum, the entry's index, the generation that wrote it, and the entry's bytes, encrypted.
-- `state.json`: the newest generation the replica accepted, its log generation, its commit index, and its trim point.
+- `state.json`: the newest generation the replica accepted, its [log generation](#generations), its commit index, up to which entries are acknowledged, and its trim point, up to which they were dropped.
 - `snapshots/`: the snapshots the ledger keeps, one file each, encrypted; `state.json` lists them, oldest first.
 
 When a replica opens, it reads all its chunks.
@@ -134,9 +134,10 @@ An entry acknowledged at generation g is on a majority of g's replicas, all at l
 A later claim reaches a majority of the same replicas, or of `previous` while a change is unsettled, so it meets at least one replica that holds the entry at log generation g or newer.
 A newer log generation was given only to replicas that held a whole adopted log, which held the entry.
 
-Comparing the generation of the last entry instead would let a claim adopt a suffix that an old generation left behind over one a later generation served.
-Comparing the last index alone would adopt a longer suffix that wasn't acknowledged over an acknowledged one.
-The simulation in the crate's tests runs random crashes, lost messages, and changes of replicas, and fails under either mistake.
+Two simpler rules would lose entries.
+If a claim compared the generation of the last entry, it could prefer entries that an old generation left behind to ones that a later generation served.
+If it compared only the last index, it could prefer a longer log whose end wasn't acknowledged to a shorter one that was.
+The simulation in the crate's tests runs random crashes, lost messages, and changes of replicas, and fails under either rule.
 
 ## The ledger on top
 

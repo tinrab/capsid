@@ -10,7 +10,7 @@ The first daemon creates the authority when it first starts, for itself and its 
 ## Joining
 
 1. On a controller, `capsid cluster token` writes an enrollment file.
-   It holds the cluster's certificate, the controllers' addresses, and a secret that works once, within 15 minutes.
+   It holds the cluster's certificate, the controllers' addresses, and a secret that works once, within 15 minutes unless `--ttl` sets another time.
 2. You copy the file to the new host and run `capsid node join`.
 3. The host makes its own private key, and sends the secret with a request for a certificate.
 4. The controller checks the secret and signs a certificate for this host and its role: worker, proxy, or controller.

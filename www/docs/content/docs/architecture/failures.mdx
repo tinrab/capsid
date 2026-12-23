@@ -38,7 +38,7 @@ Several other things are part of the daemon, or of `capsid worker`, and stop wit
 | Part of the host                           | While the daemon is away                                                                                                          |
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
 | Instances and their network rules          | Keep running                                                                                                                      |
-| Ports from `capsid run -p`                 | Stay open                                                                                                                         |
+| Ports from `capsid run -p`                 | Stay open; those of a sleeping sandbox close, since the worker holds them                                                         |
 | Ports of a service                         | Stay open if the daemon runs as root; otherwise they close. Replicas on other workers get no new connections after 1 to 5 minutes |
 | `exec`, copies, and port forwards          | End                                                                                                                               |
 | The [guest API](/docs/reference/guest-api) | Refuses calls: child sandboxes, functions, ledgers, buckets, KMS keys, certificates                                               |
@@ -77,23 +77,28 @@ The host may have lost power, or a switch may have failed while its VMs still ru
 
 What happens to an instance depends on what it is:
 
-| On the worker                                      | What Capsid does without you                                                                                      |
-| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Replicas of services without volumes               | Waits, or starts replacements if the manifest says `failover = "replace_unreachable"`                             |
-| The project's script host                          | Starts a replacement replica, since it has that setting                                                           |
-| Anything with a volume                             | Waits                                                                                                             |
-| Jobs and sandboxes                                 | Waits                                                                                                             |
-| Sleeping sandboxes with `--standby asleep`         | Wakes each on the worker that has its [standby](/docs/architecture/moving-and-sleeping#standbys), at its next use |
-| Sandboxes with `--standby always`                  | Resumes each from its last save, on the worker that has a copy                                                    |
-| Durables of script classes                         | Moves their shards to script hosts on other workers                                                               |
-| Durable sandboxes with `storage_mib` and no volume | Starts each key on another worker, at once if a request keeps it awake, or else at its next request               |
-| Ledgers                                            | Moves their sequencers                                                                                            |
+| On the worker                                                     | What Capsid does without you                                                                                      |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Replicas of services                                              | Waits, or starts replacements if the manifest sets `failover = "replace_unreachable"`                             |
+| The project's script host                                         | Starts a replacement replica, since it has that setting                                                           |
+| Jobs with `retry = "on_failure"`                                  | Starts the next attempt on another worker, if the job has attempts left                                           |
+| Function calls                                                    | Runs them again in other sandboxes, up to 10 times                                                                |
+| Sandboxes of a pool                                               | Starts others, and ends the claims there as `uncertain`                                                           |
+| Other jobs and sandboxes                                          | Waits                                                                                                             |
+| Services and jobs with a volume, or that write a shared workspace | Waits, whatever `failover` or `retry` is set to                                                                   |
+| Sleeping sandboxes with `--standby asleep`                        | Wakes each on the worker that has its [standby](/docs/architecture/moving-and-sleeping#standbys), at its next use |
+| Sandboxes with `--standby always`                                 | Resumes each from its last save, on the worker that has a copy                                                    |
+| Durables of script classes                                        | Moves their shards to script hosts on other workers                                                               |
+| Durable sandboxes with `storage_mib` and no volume                | Starts each key on another worker, at once if a request keeps it awake, or else at its next request               |
+| Ledgers                                                           | Moves their sequencers                                                                                            |
 
-Waiting is the default because the old copy may still run.
+Waiting is the default for services because the old copy may still run.
 With `replace_unreachable`, you may have more replicas than you asked for until the worker is back and removes its own.
+A job with retries or a function call can run twice at the same time, for the same reason.
 That's fine for a web server, and wrong for a program that must run only once.
 
-If the worker returns, it continues with what it has, and nothing was lost.
+If the worker returns, the instances that waited for it continue, and they have lost nothing.
+The worker removes its copies of what was replaced or moved.
 
 ### What you can lose
 
@@ -187,6 +192,8 @@ With three controllers, the other two elect a leader in [3 to 4 seconds](/docs/a
 Work that was in progress, such as an update or a drain, continues there.
 The ports of services that the old leader published close, and open on the new leader's host.
 
+If its host is lost too, the instances that ran there are those of a [worker that disappeared](#a-worker-disappears).
+
 If you have only one controller, the next section applies.
 Its own worker stops with it, as [The daemon](#the-daemon) describes.
 
@@ -195,20 +202,20 @@ Its own worker stops with it, as [The daemon](#the-daemon) describes.
 Without a majority there's no leader, and nobody can make decisions.
 It makes no difference to the workers whether one controller of three is left or none.
 
-| What                                 | Without a leader                                                                               |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------- |
-| Instances                            | Keep running, and restart only when a leader is back                                           |
-| Deploys, scaling, wakes, moves       | Stop; nothing new starts                                                                       |
-| Private calls                        | Work between running replicas; a call that has to wake something waits for a minute and fails  |
-| Routes at an edge                    | Work for running replicas; calls of functions and the route to the API fail                    |
-| Proxies                              | Keep open connections, and forward new ones for 1 to 5 minutes more                            |
-| Ports that a controller publishes    | Close on a controller that still runs but can't reach a majority                               |
-| Connections through an egress policy | End within about 3 seconds, and new ones are refused, since each needs the leader's permission |
-| The guest API                        | Refuses what needs the leader: child sandboxes, functions, buckets, KMS keys, and certificates |
-| Durables with replicated storage     | Refuse requests and commits 10 seconds after their worker last reached a leader                |
-| Ledgers                              | Keep serving, but a sequencer that is lost isn't replaced                                      |
-| Sandboxes with `--standby always`    | Are [paused](#leases) after 20 seconds                                                         |
-| Identity tokens and certificates     | Stay valid until they expire, and aren't renewed                                               |
+| What                                 | Without a leader                                                                                             |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| Instances                            | Keep running, and restart only when a leader is back                                                         |
+| Deploys, scaling, wakes, moves       | Stop; nothing new starts                                                                                     |
+| Private calls                        | Work between running replicas; a call that has to wake something waits for a minute and fails                |
+| Routes at an edge                    | Work for running replicas; calls of functions and the route to the API fail                                  |
+| Proxies                              | Keep open connections, and forward new ones for 1 to 5 minutes more                                          |
+| Ports that a controller publishes    | Close on a controller that still runs but can't reach a majority                                             |
+| Connections through an egress policy | End within about 3 seconds, and new ones are refused, since each needs the leader's permission               |
+| The guest API                        | Refuses what needs the leader: child sandboxes, functions, buckets, KMS keys, and certificates               |
+| Durables with replicated storage     | Refuse requests and commits 10 seconds after their worker last reached a leader                              |
+| Ledgers                              | Keep serving, but a sequencer that is lost isn't replaced, and a worker that restarts can't open its ledgers |
+| Sandboxes with `--standby always`    | Are [paused](#leases) after 20 seconds                                                                       |
+| Identity tokens and certificates     | Stay valid until they expire, and aren't renewed                                                             |
 
 Nobody can open a new command, copy, or port forward either.
 
@@ -237,7 +244,8 @@ Without it, the secrets in a snapshot can't be opened.
 Each side does what the sections above say about the hosts that it can't reach.
 
 - **A worker that can't reach the leader** has no leader, as in the table above, while the leader treats it as a worker that disappeared.
-  Its instances keep running, and may run twice if they have `replace_unreachable`.
+  Its instances keep running.
+  Replicas with `replace_unreachable`, jobs with retries, and function calls may run on both sides.
   Script durables and sandboxes with `--standby always` don't, because the old side has stopped before the new one starts.
   A durable sandbox can run twice for a while, but only the new one can commit to its storage.
   A ledger's old sequencer can't answer an append, since most replicas follow the new one.

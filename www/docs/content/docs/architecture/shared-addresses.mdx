@@ -13,7 +13,7 @@ The leader adds it to the [table](/docs/architecture/edge#the-table) of each edg
 The edges report every 2 seconds what they do with it.
 
 [BIRD](https://bird.network.cz/) speaks BGP and [keepalived](https://www.keepalived.org/) speaks VRRP.
-Capsid writes their configuration, runs one or both, and reads their state.
+The daemon starts a helper process that writes their configuration, runs one or both, and reads their state.
 
 ```mermaid
 flowchart LR

@@ -34,6 +34,7 @@ An [egress policy](/docs/architecture/egress-gateway) limits where that is, and 
 ## A hostile customer
 
 An API token belongs to a project, and sees only that project and the ones below it.
+The exception is what a project above [shares](/docs/concepts/projects#sharing-with-projects-below) with them, such as an image or a secret.
 Roles narrow that further, and [profiles](/docs/guides/build-a-platform) limit how much a project uses and which runtimes it can ask for.
 
 Customers share hosts, so what separates two of them is the runtime.
@@ -42,14 +43,14 @@ Programs on the same CPU can sometimes learn about each other from timing.
 If that matters to you, give a customer workers of its own, with labels and taints.
 
 A customer can't bring a kernel or a guest agent.
-Images arrive only as OCI images, and a worker boots a VM only from the kernel and the agent disk of its own guest assets.
+Images arrive only as OCI images, and a worker boots a VM only from the kernel and the agent disk of its own guest assets, or of [an earlier release's](/docs/architecture/images#whats-in-a-prepared-image).
 
 ## What a role can reach
 
 [Roles](/docs/reference/roles) say what a person, a token, or a script may do through the API.
 Some reach further than their list of actions suggests:
 
-- **`member`** can read every secret of its project.
+- **`member`** can read every secret of its project, and those that a project above [shares](/docs/guides/pass-secrets#share-with-projects-below) with it.
   No request returns a secret's value, but whoever can start a sandbox can start one that prints it.
 - **`operator`** can reach everything in every project.
   Its own actions don't include what's in the projects, but it may grant any role on a project, also to itself.
@@ -246,8 +247,9 @@ A project's [certificate authority](/docs/reference/ca) keeps its root key the s
 Each TLS root carries name constraints for the authority's domains, so a client that checks them refuses other names, even with a stolen root key.
 An SSH authority's key has no such constraints, since OpenSSH has none.
 
-Certificates can't be revoked, so they're valid for a short time instead.
-TLS certificates last 24 hours by default, and an authority sets the most that a request can ask for.
+Certificates can't be revoked, so a stolen one works until it expires.
+TLS certificates last 24 hours by default.
+A request can ask for up to 30 days, or for what the authority sets instead, a year at most.
 SSH certificates last 8 hours by default, and never more than 24.
 
 ## What Capsid doesn't do

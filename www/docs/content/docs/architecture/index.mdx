@@ -56,7 +56,8 @@ The supervisor and its VM don't belong to the daemon's service, so they keep run
 When the daemon starts again, it reads the status file of each supervisor and takes the attempt back.
 
 systemd also limits each of these services to the memory and CPU reserved for the instance.
-On a host without a systemd manager, supervisors are child processes of the daemon, and these limits don't apply.
+On a host without a systemd manager, the daemon starts each supervisor as a process in a session of its own.
+It keeps running without the daemon too, but these limits don't apply.
 
 ### Containers and host processes
 
