@@ -83,22 +83,18 @@ impl Default for Tcp {
 impl Validate for Tcp {
     fn validate(&self) -> Result<()> {
         range::check(
-            "tcp max_connections",
+            "max_connections",
             self.max_connections,
             1..=MAX_SERVICE_CONNECTIONS,
         )?;
         range::check(
-            "tcp idle_timeout_ms",
+            "idle_timeout_ms",
             self.idle_timeout_ms,
             SECOND_MS..=MAX_IDLE_MS,
         )?;
+        range::check("max_waiting", self.max_waiting, 1..=MAX_SERVICE_CONNECTIONS)?;
         range::check(
-            "tcp max_waiting",
-            self.max_waiting,
-            1..=MAX_SERVICE_CONNECTIONS,
-        )?;
-        range::check(
-            "tcp activation_timeout_ms",
+            "activation_timeout_ms",
             self.activation_timeout_ms,
             1..=HOUR_MS,
         )?;

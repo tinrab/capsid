@@ -232,7 +232,8 @@ impl Limits {
         range::check("requests", self.requests, 1..=MAX_REQUESTS)?;
         range::check("bytes", self.bytes, 1..=MAX_BYTES)?;
         range::check("lifetime_ms", self.lifetime_ms, 1..=MAX_LIFETIME_MS)?;
-        Ok(range::check("idle_ms", self.idle_ms, 1..=self.lifetime_ms)?)
+        range::check("idle_ms", self.idle_ms, 1..=self.lifetime_ms)?;
+        Ok(())
     }
 }
 

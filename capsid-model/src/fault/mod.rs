@@ -141,7 +141,8 @@ pub struct Spec {
 }
 
 fn check_delay(ms: u32) -> Result<()> {
-    Ok(range::check("ms", ms, 1..=MAX_DELAY_MS)?)
+    range::check("ms", ms, 1..=MAX_DELAY_MS)?;
+    Ok(())
 }
 
 fn check_sides(between: &[Target], and: &[Target]) -> Result<()> {

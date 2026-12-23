@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, str::FromStr};
 
 use capsid_core::{
     len_u64, named_enum, range,
-    units::{DAY_MS, HOUR_MS, KIB, MINUTE_MS, SECOND_MS},
+    units::{DAY_MS, HOUR_MS, KIB, MINUTE_MS},
 };
 use capsid_protocol::identity::Delivery;
 use serde::{Deserialize, Serialize};
@@ -355,14 +355,11 @@ impl Authority {
     // The lifetime of a certificate that asks for `requested`.
     pub fn lifetime_ms(&self, requested: Option<u64>) -> Result<u64> {
         let lifetime = requested.unwrap_or(self.default_lifetime_ms);
-        if !(MIN_LIFETIME_MS..=self.max_lifetime_ms).contains(&lifetime) {
-            return Err(Error::invalid(format!(
-                "a certificate of {} lives from {} to {} seconds",
-                self.name,
-                MIN_LIFETIME_MS / SECOND_MS,
-                self.max_lifetime_ms / SECOND_MS
-            )));
-        }
+        range::check(
+            "lifetime_ms",
+            lifetime,
+            MIN_LIFETIME_MS..=self.max_lifetime_ms,
+        )?;
         Ok(lifetime)
     }
 

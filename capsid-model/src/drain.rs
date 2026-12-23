@@ -20,7 +20,7 @@ pub struct DrainRequest {
 
 impl Validate for DrainRequest {
     fn validate(&self) -> Result<()> {
-        range::check("drain timeout_ms", self.timeout_ms, SECOND_MS..=DAY_MS)?;
+        range::check("timeout_ms", self.timeout_ms, SECOND_MS..=DAY_MS)?;
         Ok(())
     }
 }

@@ -1,5 +1,5 @@
 use capsid_core::{
-    is_default, named_enum,
+    is_default, named_enum, range,
     units::{HOUR_MS, MINUTE_MS, SECOND_MS},
 };
 use serde::{Deserialize, Serialize};
@@ -86,13 +86,11 @@ impl Settings {
 
     pub fn lifetime_ms(&self, requested: Option<u64>) -> Result<u64> {
         let lifetime = requested.unwrap_or(self.default_lifetime_ms);
-        if lifetime < MIN_LIFETIME_MS || lifetime > self.max_lifetime_ms {
-            return Err(Error::invalid(format!(
-                "an identity lifetime is {} to {} seconds",
-                MIN_LIFETIME_MS / SECOND_MS,
-                self.max_lifetime_ms / SECOND_MS
-            )));
-        }
+        range::check(
+            "lifetime_ms",
+            lifetime,
+            MIN_LIFETIME_MS..=self.max_lifetime_ms,
+        )?;
         Ok(lifetime)
     }
 }
@@ -104,21 +102,16 @@ impl Validate for Settings {
             validate_issuer(issuer)?;
         }
 
-        if self.max_lifetime_ms < MIN_LIFETIME_MS || self.max_lifetime_ms > MAX_LIFETIME_MS {
-            return Err(Error::invalid(format!(
-                "the longest identity lifetime is {} to {} seconds",
-                MIN_LIFETIME_MS / SECOND_MS,
-                MAX_LIFETIME_MS / SECOND_MS
-            )));
-        }
-
-        if self.default_lifetime_ms < MIN_LIFETIME_MS
-            || self.default_lifetime_ms > self.max_lifetime_ms
-        {
-            return Err(Error::invalid(
-                "the default identity lifetime must not exceed the longest",
-            ));
-        }
+        range::check(
+            "max_lifetime_ms",
+            self.max_lifetime_ms,
+            MIN_LIFETIME_MS..=MAX_LIFETIME_MS,
+        )?;
+        range::check(
+            "default_lifetime_ms",
+            self.default_lifetime_ms,
+            MIN_LIFETIME_MS..=self.max_lifetime_ms,
+        )?;
         Ok(())
     }
 }

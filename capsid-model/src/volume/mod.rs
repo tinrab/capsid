@@ -381,11 +381,8 @@ impl Validate for Spec {
 }
 
 fn check_size_mib(size_mib: u64) -> Result<()> {
-    Ok(range::check(
-        "size_mib",
-        size_mib,
-        MIN_SIZE_MIB..=MAX_SIZE_MIB,
-    )?)
+    range::check("size_mib", size_mib, MIN_SIZE_MIB..=MAX_SIZE_MIB)?;
+    Ok(())
 }
 
 // A volume size, written as a quota size is.

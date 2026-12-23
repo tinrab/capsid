@@ -259,39 +259,35 @@ impl Schedule {
 impl Validate for Spec {
     fn validate(&self) -> Result<()> {
         range::check(
-            "function timeout_ms",
+            "timeout_ms",
             self.timeout_ms,
             MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS,
         )?;
-        range::check("function retries", self.retries, 0..=MAX_RETRIES)?;
+        range::check("retries", self.retries, 0..=MAX_RETRIES)?;
         range::check(
-            "function calls_per_sandbox",
+            "calls_per_sandbox",
             self.calls_per_sandbox,
             1..=MAX_CALLS_PER_SANDBOX,
         )?;
+        range::check("max_sandboxes", self.max_sandboxes, 1..=MAX_SANDBOXES)?;
+        range::check("warm", self.warm, 0..=self.max_sandboxes)?;
         range::check(
-            "function max_sandboxes",
-            self.max_sandboxes,
-            1..=MAX_SANDBOXES,
-        )?;
-        range::check("function warm", self.warm, 0..=self.max_sandboxes)?;
-        range::check(
-            "function setup_timeout_ms",
+            "setup_timeout_ms",
             self.setup_timeout_ms,
             MIN_SETUP_TIMEOUT_MS..=MAX_SETUP_TIMEOUT_MS,
         )?;
-        range::check("function idle_ms", self.idle_ms, MIN_IDLE_MS..=MAX_IDLE_MS)?;
+        range::check("idle_ms", self.idle_ms, MIN_IDLE_MS..=MAX_IDLE_MS)?;
         range::check(
-            "function max_parameter_sets",
+            "max_parameter_sets",
             self.max_parameter_sets,
             1..=MAX_PARAMETER_SETS,
         )?;
         if let Some(age) = self.max_age_ms {
-            range::check("function max_age_ms", age, MIN_AGE_MS..=MAX_AGE_MS)?;
+            range::check("max_age_ms", age, MIN_AGE_MS..=MAX_AGE_MS)?;
         }
 
         if let Some(target) = self.target_calls {
-            range::check("function target_calls", target, 1..=self.calls_per_sandbox)?;
+            range::check("target_calls", target, 1..=self.calls_per_sandbox)?;
         }
 
         if self.calls_per_sandbox > 1 && !self.reuse {
@@ -402,11 +398,12 @@ pub struct Part {
 
 impl Validate for Part {
     fn validate(&self) -> Result<()> {
-        Ok(range::check(
+        range::check(
             "the size of a value's part in bytes",
             self.data.len(),
             1..=MAX_PAYLOAD_BYTES,
-        )?)
+        )?;
+        Ok(())
     }
 }
 
@@ -467,7 +464,7 @@ pub struct DeployRequest {
 impl Validate for DeployRequest {
     fn validate(&self) -> Result<()> {
         if let Some(lease) = self.lease_ms {
-            range::check("function lease_ms", lease, MIN_LEASE_MS..=MAX_LEASE_MS)?;
+            range::check("lease_ms", lease, MIN_LEASE_MS..=MAX_LEASE_MS)?;
         }
         self.spec.validate()
     }
@@ -997,11 +994,8 @@ impl Validate for CancelRequest {
 }
 
 fn check_batch(calls: usize) -> Result<()> {
-    Ok(range::check(
-        "the number of calls in a request",
-        calls,
-        1..=MAX_BATCH,
-    )?)
+    range::check("the number of calls in a request", calls, 1..=MAX_BATCH)?;
+    Ok(())
 }
 
 // What a runner gets when it asks for a call.
@@ -1308,7 +1302,7 @@ pub struct SleepRequest {
 
 impl Validate for SleepRequest {
     fn validate(&self) -> Result<()> {
-        range::check("sleep ms", self.ms, 0..=MAX_SLEEP_MS)?;
+        range::check("ms", self.ms, 0..=MAX_SLEEP_MS)?;
         Ok(())
     }
 }
@@ -1332,7 +1326,7 @@ pub struct ReceiveRequest {
 
 impl Validate for ReceiveRequest {
     fn validate(&self) -> Result<()> {
-        range::check("receive timeout_ms", self.timeout_ms, 0..=MAX_SLEEP_MS)?;
+        range::check("timeout_ms", self.timeout_ms, 0..=MAX_SLEEP_MS)?;
         Ok(())
     }
 }
