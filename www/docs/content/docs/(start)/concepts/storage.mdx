@@ -37,10 +37,12 @@ capsid run -d --name box --mount volume=data,target=/data,mode=rw \
 
 It exists until you remove it with `capsid volume rm data --yes`, whichever sandboxes come and go.
 Only one sandbox at a time can use it.
-It takes its full size on the host from the start, and you can't resize it.
+Except in Docker, it takes its full size on the host from the start.
+You can't resize it.
 
 A volume belongs to one runtime, `firecracker` unless you create it with `--runtime`, and only sandboxes of that runtime can mount it.
 The `host` runtime has no volumes.
+A Docker volume is one of Docker's own, so its size isn't enforced, and it can't be backed up or moved.
 A Firecracker volume is encrypted inside the VM, so the host, the backups, and the copies hold only ciphertext.
 A VM that mounts one waits to start while the [keyring](/docs/concepts/secrets-and-identity#the-keyring) is sealed.
 Volumes of gVisor and Docker aren't encrypted.
@@ -77,18 +79,18 @@ A volume without a backup is lost with its worker.
 ## Workspaces
 
 A workspace is a small directory that several VMs mount at once, one of them for writing.
-Another sandbox stores it, on a volume of its own:
+Another sandbox stores it, on a volume of its own.
+No release has the image of that sandbox yet, so [build and start it](/docs/guides/share-a-directory-between-sandboxes) first, here as `file-store`:
 
 ```sh
-capsid workspace create shared --storage files --size-mib 64
+capsid workspace create shared --storage file-store --size-mib 64
 capsid run -d --name writer --workspace workspace=shared,target=/workspaces/shared,mode=rw \
   docker.io/library/alpine:3.22 -- sleep infinity
 ```
 
-Here `files` is that sandbox, which runs the workspace server.
+While `file-store` is stopped, reads and writes in the workspace fail.
 Without other options, a workspace holds 4 MiB in up to 1,024 files, and it can have at most 256 MiB.
 A sandbox that mounts one can't sleep and can't be checkpointed.
-[Share a directory between sandboxes](/docs/guides/share-a-directory-between-sandboxes) sets up all the parts.
 
 ## Next
 

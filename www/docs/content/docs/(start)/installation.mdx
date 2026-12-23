@@ -15,6 +15,7 @@ A **release** is one archive with both of them, Firecracker, and what every VM b
 - Root.
   You can also [run Capsid without root](/docs/guides/run-capsid-without-root), which you set up by hand.
 - 17 GiB of free disk space in `/var/lib`.
+- If gVisor's `runsc` is on the host, [`vm.max_map_count`](/docs/guides/add-a-runtime) of at least 262,144.
 - On distributions other than Debian and Ubuntu, these programs: `ip`, `nft`, `conntrack`, `nsenter`, `unshare`, `dnsmasq`, `sysctl`, and `mkfs.ext4`.
   On Debian and Ubuntu, `capsid install` installs the packages they're in.
 

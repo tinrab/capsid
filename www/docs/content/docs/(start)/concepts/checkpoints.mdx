@@ -87,7 +87,7 @@ You can't remove a sandbox while it has checkpoints.
 
 Connections to other machines break in a restore or a fork, so programs have to connect again.
 
-A checkpoint is encrypted, and needs an open [keyring](/docs/concepts/secrets-and-identity#the-keyring).
+A checkpoint is encrypted, so you can't create or restore one while the [keyring](/docs/concepts/secrets-and-identity#the-keyring) is sealed.
 It holds whatever was in memory, so whoever can fork it can read the secrets in it.
 
 ## Next

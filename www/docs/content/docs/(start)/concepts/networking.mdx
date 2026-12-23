@@ -84,8 +84,6 @@ Being on the network isn't enough: `api` has to say that it calls `cache`, and `
 If a service has several replicas, each connection goes to a ready one, on any host of the cluster.
 You can also allow only certain HTTP requests, such as `GET /v1/*`.
 
-Private networks need a daemon that runs as root.
-
 ## What a connection survives
 
 A TCP connection ends when the sandbox on either side stops, moves to another host, or is restored from a [checkpoint](/docs/concepts/checkpoints).

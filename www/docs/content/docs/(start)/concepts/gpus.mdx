@@ -43,7 +43,7 @@ You get whole GPUs: Capsid doesn't share one between sandboxes, and doesn't use 
 
 ## Waiting for a GPU
 
-If no GPU is free, the sandbox waits, and `capsid pending` says for what.
+If no GPU is free, the sandbox waits, and `capsid pending` says what it's waiting for.
 A sandbox under gVisor gives its GPU back when it stops.
 A stopped Docker container keeps it until you remove the container.
 
