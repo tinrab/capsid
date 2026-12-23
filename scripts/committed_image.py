@@ -72,30 +72,6 @@ class Fixture:
     def __init__(self, session):
         self.session = session
 
-    def run_status(self, request):
-        return self.session.request("GET", f"/v1/runs/{request}")
-
-    def accept_clone(self, name, image, request, expected=200):
-        run = {
-            "name": name,
-            "image": image,
-            "environment": {"FRESH": name},
-            "egress": "none",
-            "resources": RESOURCES,
-        }
-        body = {"request_id": request, "run": run}
-        return self.session.request("POST", "/v1/runs", body, expected)
-
-    def created(self, request):
-        def selected():
-            value = self.run_status(request)
-            if "instance" in value:
-                return value["instance"]
-            assert value["state"]["kind"] == "pending", value
-            return None
-
-        return self.session.wait(selected, timeout=60)
-
     def running(self, target):
         def ready():
             value = self.session.inspect(target)

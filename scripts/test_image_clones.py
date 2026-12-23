@@ -10,7 +10,7 @@ import uuid
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_process import attempt_terminal, holds, terminal
 from cli_session import fault_injection
-from committed_image import SIZE, commit, image_disk, python_suite
+from committed_image import RESOURCES, SIZE, commit, image_disk, python_suite
 from guest_images import digest
 
 TASK = """import json, os, pathlib, stat, sys, time
@@ -32,8 +32,6 @@ print(json.dumps({'dependency': six.__version__, 'result': sum(six.moves.range(1
     'boot_id': pathlib.Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
     'configuration': os.environ.get('FRESH')}))
 """
-
-
 # Files whose owner, mode, links, and removal a commit must keep.
 CHANGE = """import os, pathlib
 project = pathlib.Path('/work/project')
@@ -57,17 +55,42 @@ print(json.dumps({'data': pathlib.Path('/work/project/data').read_text(),
 """
 
 
+def run_status(session, request):
+    return session.request("GET", f"/v1/runs/{request}")
+
+
+def accept_clone(session, name, image, request, expected=200):
+    run = {
+        "name": name,
+        "image": image,
+        "environment": {"FRESH": name},
+        "egress": "none",
+        "resources": RESOURCES,
+    }
+    body = {"request_id": request, "run": run}
+    return session.request("POST", "/v1/runs", body, expected)
+
+
+def created(session, request):
+    def selected():
+        value = run_status(session, request)
+        if "instance" in value:
+            return value["instance"]
+        assert value["state"]["kind"] == "pending", value
+        return None
+
+    return session.wait(selected, timeout=60)
+
+
 def capacity_wait(report, session, fixture):
     """Hold a clone back as if the host had no room for it."""
     root = session.root
-    flag = root / "faults/run_capacity"
-    flag.parent.mkdir(mode=0o700, exist_ok=True)
-    flag.touch()
-    report.defer(flag.unlink, missing_ok=True)
+    report.defer(session.release_faults)
+    flag = session.pause("run_capacity")
     request = str(uuid.uuid4())
-    fixture.accept_clone("waiting", "python", request)
+    accept_clone(session, "waiting", "python", request)
     session.wait(
-        lambda: fixture.run_status(request).get("state", {}).get("stage") == "capacity"
+        lambda: run_status(session, request).get("state", {}).get("stage") == "capacity"
     )
 
     def attempts():
@@ -76,10 +99,10 @@ def capacity_wait(report, session, fixture):
     before = attempts()
     holds(lambda: attempts() == before, 1)
     report.check("a clone without room waits as one request, without an attempt")
-    fixture.accept_clone("conflicting", "python", request, expected=409)
+    accept_clone(session, "conflicting", "python", request, expected=409)
     report.check("a pending run rejects another run under its request ID")
     flag.unlink()
-    clone = fixture.running(fixture.created(request)["id"])
+    clone = fixture.running(created(session, request)["id"])
     imported = "import sys; sys.path.insert(0, '/work/deps'); import six"
     fixture.python(clone, "-c", imported)
     report.check("a clone that waited boots once there is room")
@@ -121,10 +144,10 @@ def main():
         )
 
         first_request = str(uuid.uuid4())
-        fixture.accept_clone("clone-a", "python", first_request)
+        accept_clone(session, "clone-a", "python", first_request)
         session.crash_daemon()
         session.start()
-        first = fixture.running(fixture.created(first_request)["id"])
+        first = fixture.running(created(session, first_request)["id"])
 
         def run_clone(name, request):
             session.command(
@@ -205,7 +228,7 @@ def main():
         run_clone("clone-a", first_request)
         report.check(
             "a replayed run request returns the original clone",
-            fixture.run_status(first_request)["instance"]["id"] == first["id"],
+            run_status(session, first_request)["instance"]["id"] == first["id"],
         )
         fixture.remove(second)
         fixture.remove(first)
