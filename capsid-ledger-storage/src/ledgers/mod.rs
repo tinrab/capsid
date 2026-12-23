@@ -102,6 +102,7 @@ struct FaultedPeers {
 }
 
 impl FaultedPeers {
+    // A partition wins over the delays it overlaps, whichever began first.
     fn fault(&self, node: NodeId) -> Option<ReplicaFault> {
         let inner = self.inner.upgrade()?;
         let state = lock(&inner.state);
@@ -111,7 +112,8 @@ impl FaultedPeers {
             .get(&self.ledger)?
             .faults
             .iter()
-            .find(|fault| fault.node == node && !fault.ends_at.reached_by(now))
+            .filter(|fault| fault.node == node && !fault.ends_at.reached_by(now))
+            .min_by_key(|fault| fault.delay_ms.is_some())
             .cloned()
     }
 }
