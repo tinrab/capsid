@@ -24,7 +24,6 @@ capsid-error.workspace = true
 capsid-fault.workspace = true
 capsid-host.workspace = true
 capsid-model.workspace = true
-capsid-placement.workspace = true
 capsid-preparation.workspace = true
 capsid-protocol.workspace = true
 capsid-proxy.workspace = true
@@ -39,6 +38,7 @@ capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-cluster-registry = { workspace = true, features = ["testing"] }
 capsid-controller = { workspace = true, features = ["testing"] }
 capsid-host = { workspace = true, features = ["testing"] }
+capsid-placement.workspace = true
 capsid-store = { workspace = true, features = ["testing"] }
 serde_json.workspace = true
 tempfile.workspace = true

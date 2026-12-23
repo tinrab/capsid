@@ -13,7 +13,6 @@ categories = ["virtualization"]
 include.workspace = true
 
 [dependencies]
-capsid-core.workspace = true
 axum.workspace = true
 capsid-artifact.workspace = true
 capsid-attachment.workspace = true
@@ -22,9 +21,9 @@ capsid-authority.workspace = true
 capsid-client.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-cluster-registry.workspace = true
+capsid-core.workspace = true
 capsid-database.workspace = true
 capsid-durable-storage.workspace = true
-capsid-egress.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
 capsid-membership.workspace = true
@@ -34,8 +33,10 @@ capsid-runtime.workspace = true
 capsid-store.workspace = true
 capsid-workload.workspace = true
 capsid-workspace-host.workspace = true
+futures-util.workspace = true
 hyper = { workspace = true, features = ["server", "http1"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
+percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = [
@@ -48,13 +49,12 @@ tokio = { workspace = true, features = [
     "time",
 ] }
 tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
-futures-util.workspace = true
-percent-encoding.workspace = true
 
 [dev-dependencies]
 capsid-cluster-registry = { workspace = true, features = ["testing"] }
-capsid-placement.workspace = true
+capsid-egress.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }
+capsid-placement.workspace = true
 capsid-store = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
