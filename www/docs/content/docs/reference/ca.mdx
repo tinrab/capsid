@@ -43,10 +43,10 @@ A certificate is for TLS servers and clients, and has 1 to 32 DNS names.
 Each name is one of the domains or below one, so `internal.acme.example` permits `api.internal.acme.example` and `*.db.internal.acme.example`.
 IP addresses aren't supported.
 
-| `capsid ca issue`  | Issues a certificate for                                                                                              |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| `--name`, repeated | These names, with a new key                                                                                           |
-| `--csr FILE`       | The names in a certificate signing request of at most 16 KiB; its key stays with you, and only its DNS names are used |
+| `capsid ca issue`  | Issues a certificate for                                                                                             |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `--name`, repeated | These names, with a new key                                                                                          |
+| `--csr FILE`       | The names in a certificate signing request of at most 16 KiB; its key stays with you, and it can name only DNS names |
 
 With `--output-dir`, the command writes `certificate.pem`, `bundle.pem`, and `key.pem` if the key is new, all readable only by you.
 Without it, the command prints the certificate and the key.

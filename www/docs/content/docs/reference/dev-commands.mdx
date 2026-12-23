@@ -1,54 +1,181 @@
 ---
 title: capsid dev
-description: What capsid dev run and the commands for instances do, with their limits.
+description: What capsid dev creates, its placeholders, and the rules and limits of runs, instances, pushes, copies, and prebuilds.
 ---
 
-`capsid dev` runs the code of a repository that has a [`capsid.toml`](/docs/reference/dev-file).
+`capsid dev` runs the code of a repository that has a [`capsid.toml`](/docs/reference/dev-file), either once in a clean sandbox or in an instance that stays.
+
+```sh
+capsid dev lock
+capsid dev run --out dist/ -- npm run build
+capsid dev up
+capsid dev exec -- npm test
+```
+
+The [command reference](/docs/reference/cli/development#capsid-dev) has every command with its flags.
+This page has what the commands create, and their rules and limits.
+
+## Which commands do what
+
+| Commands                  | Reads `capsid.lock` | Sends the tree | Works in                                  |
+| ------------------------- | ------------------- | -------------- | ----------------------------------------- |
+| `lock`                    | writes it           | no             | the instance's project                    |
+| `build`                   | yes                 | no             | the instance's project                    |
+| `run`                     | yes                 | a snapshot     | the instance's project                    |
+| `up`                      | yes                 | a snapshot     | the instance's project                    |
+| `exec`, `shell`, `sync`   | no                  | a push         | the box                                   |
+| `pull`, `diff`, `forward` | no                  | no             | the box                                   |
+| `open`, `down`            | no                  | no             | the instance's project                    |
+| `fork`                    | no                  | no             | the instance, and projects below it       |
+| `prebuild`                | yes                 | a snapshot     | the current project                       |
+| `ls`                      | no                  | no             | the current project and the ones below it |
+
+A [snapshot](/docs/reference/dev-file#snapshots) is a dataset version that a sandbox starts from.
+A [push](#pushes) brings a box that runs up to date.
+
+**Rules**
+
+- `lock`, `build`, `run`, and `up` create the instance's project if it doesn't exist.
+- The commands that use the box wake it first if it sleeps.
+- `build`, `run`, `up`, and `prebuild` build the environment's image if neither the project nor one above it has it.
 
 ## `capsid dev run`
 
-| Option            | Meaning                                                                                                        |
-| ----------------- | -------------------------------------------------------------------------------------------------------------- |
-| `--each GLOB`     | One job per file of the snapshot that `GLOB` matches; `{}` is the path, `{stem}` its name without extension    |
-| `--count N`       | `N` jobs                                                                                                       |
-| `--gpu KIND:N`    | GPUs, such as `any` or `h100-80gb:1`                                                                           |
-| `--out PATH`      | A directory of the tree that the runs write, downloaded into the tree when each ends                           |
-| `--concurrency`   | Jobs at once; the most a group allows by default                                                               |
-| `--retries N`     | How many times a failed job runs again                                                                         |
-| `--egress`        | What the runs may reach, `public` by default; the project's profile still bounds it                            |
-| `--local`         | Runs on this machine through the daemon of `capsid run --local`; not with `--instance`, `--each`, or `--count` |
-| `--attach NAME`   | Follows a group that Ctrl-C left running                                                                       |
-| `--instance NAME` | The instance whose project the runs go to; `dev-PERSON` by default                                             |
+A run is a sandbox with the environment's image and a snapshot of the tree.
+What it writes is lost when it ends, except for the directory that `--out` names.
 
-`{index}` is a job's number from 0, and every job has `CAPSID_INDEX` and `CAPSID_COUNT`.
-A fanned-out run is a [job group](/docs/guides/run-a-batch-of-jobs) of at most 2,048 jobs, of which 256 run at once.
-Its jobs are batch work and may be preempted, while a single run is urgent, so someone waiting at a terminal goes first.
-Every sandbox, job, and service that `capsid dev` starts carries the tag `dev.environment`, and, in an instance, `dev.instance`.
+With `--each` or `--count`, the command **fans out**: it starts a [job group](/docs/concepts/jobs#many-jobs-at-once) with one job for each file or number.
+
+| Placeholder or variable | Set in        | Value                                                        |
+| ----------------------- | ------------- | ------------------------------------------------------------ |
+| `{}`                    | `--each`      | The path of the job's file, relative to the root of the tree |
+| `{stem}`                | `--each`      | The name of that file without its directory and extension    |
+| `{index}`               | every fan-out | The job's number, from 0                                     |
+| `CAPSID_INDEX`          | every fan-out | The same number, as an environment variable                  |
+| `CAPSID_COUNT`          | every fan-out | The number of jobs, as an environment variable               |
+
+**Rules**
+
+- A group has at most 2,048 jobs, and 256 of them run at once, or as many as `--concurrency` allows.
+- `--each` matches files of the snapshot, so a file that the snapshot leaves out gets no job.
+  `*` doesn't match a `/`, and a glob that matches no file is an error.
+- The jobs of a fan-out can be [preempted](/docs/concepts/jobs), and a single run is urgent, so it starts before them.
+- `--out` takes a directory relative to the root of the tree.
+  A single run downloads it only if the command succeeded.
+  A fan-out downloads the files of each job when that job ends.
+- If two jobs write different contents to one path, `capsid dev run` fails with `conflict` and keeps the copy it downloaded last.
+- Capsid publishes the output of a run within 2 minutes after it ended, or the command fails.
+- Ctrl-C during a fan-out asks whether to cancel the group.
+  If you don't, it keeps running, and `capsid dev run --attach GROUP` follows it again.
+- `--local` runs one command through the daemon that `capsid run --local` uses, without an instance.
+- `--egress` can't allow more than the project's [profile](/docs/reference/profiles#policy) does.
 
 ## Instances
 
-An instance is the project `dev-PERSON`, or `NAME`, below the current one, where `PERSON` is the signed-in person's name or `$USER`.
-`dev lock`, `dev build`, `dev run`, and `dev up` create it when it's missing, and every command but `dev prebuild` writes only there: its snapshots, image, runs, network, services, and box.
-Creating it takes a role that may create projects in the current one, such as [`developer`](/docs/reference/roles#projects-you-create).
-`dev prebuild` builds and saves in the current project, so it needs to be able to write there.
+An instance is a project below the current one.
+`capsid dev up` creates these things in it:
 
-| Command                                                 | What it does                                                                                                                                                |
-| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `dev up [NAME] [--gpu KIND:N]`                          | Creates the project, its network `dev`, the file's services, the box, and a route for people, `box-PORT`, for each port in `[dev] forward`; prints the URLs |
-| `dev down [--purge --yes]`                              | Removes the box, its routes, and the services, keeping the project and the box's `/work`; `--purge` removes all                                             |
-| `dev ls`                                                | The instances below the current project, `running`, `sleeping`, or `stopped`, with who created each                                                         |
-| `dev exec -- COMMAND`                                   | Pushes, then runs `COMMAND` in the box, with a terminal when there is one                                                                                   |
-| `dev shell`                                             | Pushes, then starts a login shell in the box                                                                                                                |
-| `dev sync [--watch]`                                    | Pushes; `--watch` pushes again whenever the tree changes                                                                                                    |
-| `dev pull PATH`                                         | Copies a path from the box into the tree                                                                                                                    |
-| `dev diff`                                              | Prints the box's changes since the last push as a patch, which `git apply` takes                                                                            |
-| `dev forward [PORT...]`                                 | Forwards the box's ports, or those in `[dev] forward`, to the same ports on this machine                                                                    |
-| `dev open [PORT] [--print]`                             | Opens the box's port, or the first in `[dev] forward`, [in the browser](/docs/reference/route#people); `--print` only prints the link                       |
-| `dev fork [NAME...] [--count N] [--from NAME] [--keep]` | Copies an instance into projects below it, waking what sleeps, `fork-1` to `fork-N` by default                                                              |
-| `dev prebuild [--rm]`                                   | Saves a box after its first start and the `[dev] prebuild` commands, for new boxes below to start from; `--rm` removes the saved ones                       |
+| What                             | Name                                                                        |
+| -------------------------------- | --------------------------------------------------------------------------- |
+| The box                          | the workload `box`                                                          |
+| A volume for `/work` in the box  | a volume of `box`                                                           |
+| Each `[services.NAME]`           | the workload `NAME`                                                         |
+| A private network, with services | `dev`                                                                       |
+| A route for each `forward` port  | `box-PORT`                                                                  |
+| Snapshots and outputs            | the datasets `dev-src-NAME` and `dev-out-NAME`, with the environment's name |
 
-Each of these but `up`, `ls`, `fork`, and `prebuild` takes `--instance NAME`, as do `dev lock`, `dev build`, and `dev run`, where `NAME` may be a path below the current project, such as `dev-ana/fork-2`.
-Those that use the box wake it first if it sleeps.
-A push sends whole files, at most 256 MiB each.
-Pushes from one machine to the same box wait for each other, and the next push repairs what an interrupted one left.
-`dev diff` needs `git` in the image or in `packages`.
+**Rules**
+
+- The default instance is `dev-PERSON`, from the name of the person who signed in, or from `$USER`.
+  The name is in lowercase, every character but an ASCII letter or digit becomes `-`, and it has at most 63 characters.
+- `--instance` can also be a path below the current project, such as `dev-ana/fork-2`.
+  `up` takes only a name.
+- The box gets the tree and runs the `[dev] prebuild` commands only at its first start.
+  After that, `up` applies what changed in `capsid.toml` and leaves `/work` as it is; `capsid dev sync` sends changes to the tree.
+- `up` can't change which services have ports, those ports, or `[dev] import` once the instance has its network.
+  It fails with `conflict` until you purge the instance.
+- The box can reach public addresses, as far as the project's profile allows.
+- `down` removes the box's routes and every workload in the instance's project, and keeps the project and its volumes.
+  A service without a volume loses its data.
+- `down --purge` removes the project with everything in it, so it also needs `--yes`.
+- `ls` shows `running`, `sleeping`, or `stopped` for each instance, and who created it.
+- Runs, services, and boxes carry the [tag](/docs/concepts/usage-and-budgets) `dev.environment`; services and boxes also carry `dev.instance`.
+  The sandboxes of `lock`, of build steps, and of `prebuild` have no tags.
+
+<Callout type="warn">
+
+`capsid dev down --purge --yes` deletes the box's `/work` and the data of the services.
+Save what you need first, with `capsid dev diff` or `capsid dev pull`.
+
+</Callout>
+
+## Pushes
+
+A push makes the box's copy of the tree match yours.
+It writes the files that changed since the last push, and removes the ones you deleted.
+
+**Rules**
+
+- If a file changed on both sides, yours replaces the one in the box.
+- Paths that no snapshot has, such as a build directory that `.gitignore` names, stay as they are in the box.
+- A file has at most 256 MiB.
+  Exclude a larger one, or read it from a [dataset](/docs/concepts/datasets).
+- Pushes from one machine to one box wait for each other.
+- After an interrupted push, the next one repairs what it left.
+- If a file changes while a push reads it, the push fails with `conflict`; push again.
+- The box keeps what the last push sent in `.capsid-version` and `.capsid-git` in the working directory.
+- `diff` prints what changed in the box since the last push, with new files, as a patch that `git apply` accepts.
+  It needs `git` in the image or in `packages`.
+- `sync --watch` looks for changes every 500 ms, and pushes when the tree has been unchanged for 300 ms.
+
+## URLs
+
+With an [edge](/docs/reference/edge), each port in `[dev] forward` gets a [route for people](/docs/reference/route#people), and `up` prints its URL.
+
+**Rules**
+
+- `open` opens one of these URLs, the first port's by default.
+  A port that isn't in `[dev] forward`, or that `up` hasn't made a route for yet, fails with `not_found`.
+- `up` removes the routes of ports that you took out of `forward`.
+- If the project can't have routes, `up` prints why and starts the instance without them.
+- `forward` works without an edge and with any port of the box.
+  It uses the same port number on your machine.
+
+## Copies
+
+`capsid dev fork` copies a running instance into projects below it.
+It takes a checkpoint of each service and then of the box, without stopping them, and starts each copy from these checkpoints.
+
+**Rules**
+
+- Without names, it makes `fork-1`, or `fork-1` to `fork-N` with `--count N`.
+  You can't give names and `--count` together.
+- Each service's data is from the time of its own checkpoint, so two services can differ by a few seconds.
+- Every service in the file and the box have to run or sleep, or the command fails with `precondition_failed`.
+- It removes the checkpoints when the copies run, unless you use `--keep`.
+- A copy gets a network with the same addresses as the instance's, and routes of its own.
+- `down --purge` of an instance also removes its copies, but `down` without it leaves them.
+
+## Prebuilds
+
+`capsid dev prebuild` starts a box without services in the current project, waits for its first start and the `[dev] prebuild` commands, saves it as a checkpoint, and removes the box.
+New boxes in the projects below start from it.
+
+**Rules**
+
+- A prebuild fits a box with the same image, settings, and `prebuild` commands.
+  After a change to one of them, run the command again.
+- An instance that built the environment's image itself doesn't use the prebuild, and `up` prints that.
+- A box that starts from a prebuild has the tree of the prebuild, and `up` then pushes what changed since.
+- A new prebuild replaces the old one only if the image, settings, and commands are the same.
+  `prebuild --rm` also removes only the prebuilds of the file as it is, so run it before you change the file.
+- Boxes that started from a prebuild keep running after you remove it.
+- Boxes with a GPU can't start from a prebuild.
+
+## Access
+
+| To do this                      | You need, in the current project                                                                  |
+| ------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Create an instance              | A role that can create projects, such as [`developer`](/docs/reference/roles#projects-you-create) |
+| Work in an instance you created | Nothing more; you administer it                                                                   |
+| `capsid dev prebuild`           | The [`member`](/docs/reference/roles#built-in-roles) role, because it writes to this project      |
