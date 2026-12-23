@@ -1,15 +1,17 @@
 use std::{fs, io::Read as _, path::Path};
 
-use capsid_core::{Category, testing::Result};
+use capsid_core::{Category, testing::Result, units::MIB};
 use capsid_durable_sqlite::wal::{self, Frames};
+use capsid_model::NodeId;
 use capsid_protocol::durable::Page;
 use rusqlite::Connection;
 
 use super::*;
+use crate::replica::{Reply, Request, Routed, serve};
 
 const PAGE_SIZE: u32 = 4096;
 
-const LIMIT: u64 = 64 * 1024 * 1024;
+const LIMIT: u64 = 64 * MIB;
 
 const KEY: &str = "room-42";
 
@@ -37,9 +39,27 @@ fn fixture() -> Result<Fixture> {
     })
 }
 
+// What a replica whose routes name generation `routed` answers a request at
+// `generation`.
+fn answer(fixture: &mut Fixture, generation: u64, routed: u64) -> Result<Reply, Error> {
+    let owner = NodeId::new();
+    let routed = Routed {
+        generation: routed,
+        keeper: Some(owner),
+        fencing: Fencing::Shard,
+    };
+    let claim = Request::Claim {
+        class: fixture.class,
+        shard: 3,
+        generation,
+        object: None,
+    };
+    serve(&mut fixture.store, routed, owner, &claim, LIMIT)
+}
+
 // Applies a commit as the owner's worker does, after its own copy.
 fn local(store: &mut ShardStore, commit: &Commit, limit: u64) -> Result<Applied, Error> {
-    store.claim(commit.generation, commit.generation)?;
+    store.claim(commit.generation)?;
     let base = store.version(&object_name(&commit.key))?;
     store.apply(commit, 0, commit.generation, base, limit)
 }
@@ -170,11 +190,12 @@ fn test_an_older_generation_is_refused_after_a_newer_one() -> Result {
     let mut fixture = fixture()?;
     let class = fixture.class;
     local(&mut fixture.store, &filled(class, 1, 2, 1), LIMIT)?;
-    assert_eq!(fixture.store.fence(2, 2)?, Fence::Accepted);
+    assert!(matches!(answer(&mut fixture, 2, 2)?, Reply::Claimed { .. }));
 
-    assert_eq!(fixture.store.fence(1, 2)?, Fence::Refused { generation: 2 });
+    let refused = Reply::Refused { generation: 2 };
+    assert_eq!(answer(&mut fixture, 1, 2)?, refused);
     // A generation the routes don't name yet waits for them.
-    assert_eq!(fixture.store.fence(3, 2)?, Fence::Stale { generation: 2 });
+    assert_eq!(answer(&mut fixture, 3, 2)?, Reply::Stale { generation: 2 });
     let error = apply(
         &fixture.store,
         &filled(class, 2, 2, 2),
@@ -186,19 +207,22 @@ fn test_an_older_generation_is_refused_after_a_newer_one() -> Result {
     assert_eq!(error.category(), Category::Conflict);
 
     // The accepted generation lasts across a reopen, though routes lag.
-    let mut reopened = ShardStore::open(&fixture.root, class, 3)?;
-    assert_eq!(reopened.state.generation, 2);
-    assert_eq!(reopened.fence(1, 1)?, Fence::Refused { generation: 2 });
-    assert!(reopened.claim(1, 1).is_err());
+    fixture.store = ShardStore::open(&fixture.root, class, 3)?;
+    assert_eq!(fixture.store.accepted(), 2);
+    assert_eq!(answer(&mut fixture, 1, 1)?, refused);
+    assert!(fixture.store.claim(1).is_err());
 
     let mut newer = filled(class, 2, 2, 2);
     newer.generation = 2;
     assert_eq!(
-        apply(&reopened, &newer, Some(version(1, 1)), LIMIT)?,
+        apply(&fixture.store, &newer, Some(version(1, 1)), LIMIT)?,
         Applied::Applied
     );
-    assert_eq!(bytes(reopened.read(KEY)?)?, (vec![2; 8192], 2));
-    assert_eq!(reopened.version(&object_name(KEY))?, Some(version(2, 2)));
+    assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![2; 8192], 2));
+    assert_eq!(
+        fixture.store.version(&object_name(KEY))?,
+        Some(version(2, 2))
+    );
     Ok(())
 }
 
@@ -235,7 +259,7 @@ fn test_a_commit_applies_once_and_only_over_its_base() -> Result {
         )?,
         Applied::Behind
     );
-    fixture.store.claim(2, 2)?;
+    fixture.store.claim(2)?;
     let mut diverged = filled(class, 3, 1, 5);
     diverged.generation = 2;
     assert_eq!(
@@ -320,7 +344,7 @@ fn test_whole_copies_replace_only_older_versions() -> Result {
     );
 
     // A newer generation's copy replaces a longer history of an older one.
-    fixture.store.claim(2, 2)?;
+    fixture.store.claim(2)?;
     fixture.store.install(&name, &copy, LIMIT, Fencing::Shard)?;
     assert_eq!(bytes(fixture.store.read(KEY)?)?, (vec![7; 4096], 1));
 
@@ -428,7 +452,7 @@ fn test_the_alarm_index_follows_commits_and_copies() -> Result {
     let mut copy = exported.clone();
     copy.version = version(2, 1);
     copy.alarm_at = Some(UnixMillis::from_ms(8_000));
-    fixture.store.claim(2, 2)?;
+    fixture.store.claim(2)?;
     fixture
         .store
         .install(&object_name("other"), &copy, LIMIT, Fencing::Shard)?;
@@ -475,16 +499,16 @@ fn test_a_fence_that_could_not_be_stored_is_not_taken() -> Result {
         generation: 5,
         claim: 2,
     };
-    assert!(fixture.store.fence(2, 2).is_err());
+    assert!(answer(&mut fixture, 2, 2).is_err());
     assert!(fixture.store.fence_key(&name, writer).is_err());
-    assert_eq!(fixture.store.state.generation, 1);
+    assert_eq!(fixture.store.accepted(), 1);
     assert!(fixture.store.state.keys.is_empty());
 
     fs::remove_dir(&state)?;
-    assert_eq!(fixture.store.fence(2, 2)?, Fence::Accepted);
+    assert!(matches!(answer(&mut fixture, 2, 2)?, Reply::Claimed { .. }));
     assert_eq!(fixture.store.fence_key(&name, writer)?, None);
     let mut reopened = ShardStore::open(&fixture.root, fixture.class, 3)?;
-    assert_eq!(reopened.state.generation, 2);
+    assert_eq!(reopened.accepted(), 2);
     let older = Writer { claim: 1, ..writer };
     assert_eq!(reopened.fence_key(&name, older)?, Some(writer));
     Ok(())
@@ -494,7 +518,7 @@ fn test_a_fence_that_could_not_be_stored_is_not_taken() -> Result {
 fn test_a_commit_of_a_newer_claim_is_not_taken_for_the_one_in_its_place() -> Result {
     let mut fixture = fixture()?;
     let class = fixture.class;
-    fixture.store.claim(1, 1)?;
+    fixture.store.claim(1)?;
     let first = filled(class, 1, 1, 1);
     assert_eq!(
         fixture.store.apply(&first, 7, 1, None, LIMIT)?,

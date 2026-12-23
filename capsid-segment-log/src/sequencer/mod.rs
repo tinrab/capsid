@@ -37,8 +37,8 @@
 //   holding a whole adopted log that held it. Comparing the generation of
 //   the last entry instead lets a claim adopt a suffix an older generation
 //   left over one a later generation served; the highest index alone adopts
-//   a longer unacknowledged suffix over an acknowledged one. The simulation
-//   in `tests.rs` fails under both.
+//   a longer unacknowledged suffix over an acknowledged one. The tests in
+//   `tests.rs` fail under both.
 // - Snapshots and trims. A snapshot is an application's bytes at a
 //   committed index; the sequencer sends it to every replica in parts, and a
 //   replica whose log doesn't reach it starts its log after it. A replica
@@ -50,7 +50,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{ErrorReport as _, len_u64, retry::Backoff, sync::lock};
+use capsid_core::{len_u64, retry::Backoff, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_model::{NodeId, cluster::majority};
 use capsid_quorum::{CLAIM_GRACE, ClaimAnswers, Peers, Quorum, REQUEST_TIMEOUT, ask, send};
@@ -531,11 +531,15 @@ impl Sequencer {
             self.finish_local(snapshot).await?;
             {
                 let mut progress = lock(&inner.progress);
-                progress.last = Some(Position {
-                    index: snapshot.index,
-                    generation: snapshot.generation,
-                });
-                progress.matched.insert(inner.local, snapshot.index);
+                // A retry may have seeded the log meanwhile, and appends may
+                // already follow its snapshot.
+                if progress.last.is_none() {
+                    progress.last = Some(Position {
+                        index: snapshot.index,
+                        generation: snapshot.generation,
+                    });
+                    progress.matched.insert(inner.local, snapshot.index);
+                }
             }
 
             self.recompute();
@@ -760,11 +764,8 @@ impl Sequencer {
                 match reply {
                     Ok(Reply::Claimed(claimed)) => claim.answered(node, claimed),
                     Ok(Reply::Refused { generation }) => claim.refused(generation),
-                    Ok(other) => {
-                        let error = self.unexpected(node, &other);
-                        claim.missed(node, error.report().to_string());
-                    }
-                    Err(error) => claim.missed(node, error.report().to_string()),
+                    Ok(other) => claim.missed(node, &self.unexpected(node, &other)),
+                    Err(error) => claim.missed(node, &error),
                 }
                 claim.is_decided()
             },

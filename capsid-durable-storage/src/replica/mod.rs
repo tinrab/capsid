@@ -94,7 +94,7 @@ use std::{
 use capsid_error::{Error, Result};
 use capsid_model::{DurableClassId, NodeId, cluster::majority, private_network::Fencing};
 use capsid_protocol::durable::Commit;
-use capsid_quorum::{ClaimAnswers, Fence, Quorum};
+use capsid_quorum::{ClaimAnswers, Fence, Quorum, fence};
 use serde::{Deserialize, Serialize};
 
 use crate::shard::{Applied, ObjectFile, ShardStore, Version, Writer, object_name};
@@ -224,8 +224,8 @@ pub enum Reply {
 // only from the owner's worker. A key-fenced shard takes commits, copies,
 // and claims of one object from any worker, since each key's sandbox writes
 // from its own; each object then refuses a writer older than one it
-// accepted. Only the whole-shard claim that copies the
-// shard to new replicas is the keeper's.
+// accepted. Only the whole-shard claim that copies the shard to new replicas
+// is the keeper's.
 pub(crate) fn serve(
     store: &mut ShardStore,
     routed: Routed,
@@ -242,8 +242,8 @@ pub(crate) fn serve(
         )));
     }
 
-    match store.fence(generation, routed.generation)? {
-        Fence::Accepted => {}
+    match fence(store.accepted(), routed.generation, generation) {
+        Fence::Accepted => store.accept(generation)?,
         Fence::Refused { generation } => return Ok(Reply::Refused { generation }),
         Fence::Stale { generation } => return Ok(Reply::Stale { generation }),
     }
@@ -439,7 +439,7 @@ impl CommitRound {
                 self.behind.insert(from);
             }
             Some(Reply::Refused { generation }) => {
-                self.refused = Some(self.refused.unwrap_or_default().max(*generation));
+                self.refused = self.refused.max(Some(*generation));
                 self.pending.remove(&from);
             }
             _ => {
@@ -606,30 +606,23 @@ impl ClaimRound {
         }
     }
 
-    // Takes a replica's answer, or `None` when it could not be reached.
-    pub(crate) fn receive(&mut self, from: NodeId, reply: Option<&Reply>) {
+    // Takes a replica's answer, or why it gave none.
+    pub(crate) fn receive(&mut self, from: NodeId, reply: Result<Reply>) {
         if !self.pending.remove(&from) {
             return;
         }
 
         match reply {
-            Some(Reply::Claimed { objects }) => self.claim.answered(from, objects.clone()),
-            Some(Reply::Refused { generation }) => self.claim.refused(*generation),
-            Some(Reply::Stale { generation }) => self.claim.missed(
+            Ok(Reply::Claimed { objects }) => self.claim.answered(from, objects),
+            Ok(Reply::Refused { generation }) => self.claim.refused(generation),
+            Ok(Reply::Stale { generation }) => self.claim.missed(
                 from,
-                format!("its routes name generation {generation} still"),
+                &Error::busy(format!("its routes name generation {generation} still")),
             ),
-            Some(_) => self
+            Ok(_) => self
                 .claim
-                .missed(from, "it gave an unexpected reply".to_owned()),
-            None => self.claim.missed(from, "it did not answer".to_owned()),
-        }
-    }
-
-    // Takes why a replica gave no answer.
-    pub(crate) fn failed(&mut self, from: NodeId, reason: String) {
-        if self.pending.remove(&from) {
-            self.claim.missed(from, reason);
+                .missed(from, &Error::unexpected_reply("a replica")),
+            Err(error) => self.claim.missed(from, &error),
         }
     }
 

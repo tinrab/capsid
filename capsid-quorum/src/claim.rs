@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use capsid_core::ErrorReport as _;
 use capsid_error::{Error, Result};
 use capsid_model::{NodeId, cluster::majority};
 
@@ -67,8 +68,8 @@ impl<T> ClaimAnswers<T> {
         self.refused = self.refused.max(Some(generation));
     }
 
-    pub fn missed(&mut self, node: NodeId, reason: String) {
-        self.missed.insert(node, reason);
+    pub fn missed(&mut self, node: NodeId, error: &Error) {
+        self.missed.insert(node, error.report().to_string());
     }
 
     pub fn answers(&self) -> &BTreeMap<NodeId, T> {
@@ -128,7 +129,7 @@ mod tests {
         });
         claim.answered(nodes[0], ());
         claim.answered(nodes[2], ());
-        claim.missed(nodes[3], "it is down".to_owned());
+        claim.missed(nodes[3], &Error::busy("it is down"));
         assert!(!claim.is_decided());
         let error = claim.check("a log").err();
         assert_eq!(error.as_ref().map(Error::category), Some(Category::Busy));

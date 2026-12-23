@@ -910,11 +910,8 @@ impl Shards {
             let (shards, request) = (self.clone(), request.clone());
             async move { shards.send(node, request, REQUEST_TIMEOUT).await }
         };
-        let take = |node, reply: Result<Reply>| {
-            match reply {
-                Ok(reply) => round.receive(node, Some(&reply)),
-                Err(error) => round.failed(node, error.report().to_string()),
-            }
+        let take = |node, reply| {
+            round.receive(node, reply);
             early && round.is_decided()
         };
         capsid_quorum::ask(nodes, send, take, CLAIM_GRACE).await;
@@ -1068,7 +1065,7 @@ impl Shards {
         let shards = self.clone();
         task::spawn_blocking(move || {
             shards.with_store(route.class, route.shard, |store| {
-                store.claim(route.generation, route.generation)?;
+                store.claim(route.generation)?;
                 use_store(store)
             })
         })

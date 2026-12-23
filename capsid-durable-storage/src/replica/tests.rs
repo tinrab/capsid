@@ -3,7 +3,8 @@
 // workers on one thread, a network whose every message the seeded schedule
 // delivers, delays, or loses, owners and replica sets that the leader changes
 // while commits and claims are on their way, and workers that restart. Each
-// commit writes one page that records the version that wrote it, so a file's pages are the history of the commits it holds.
+// commit writes one page that records the version that wrote it, so a file's
+// pages are the history of the commits it holds.
 //
 // It runs in both fencings. With `Fencing::Shard` one owner writes every
 // key. With `Fencing::Key` each key's sandbox runs on a worker the leader
@@ -15,7 +16,10 @@ use std::{
     fs, mem, thread,
 };
 
-use capsid_core::{testing::Result, uuid::Uuid};
+use capsid_core::{
+    testing::{Result, Rng},
+    uuid::Uuid,
+};
 use capsid_host::StateRoot;
 use capsid_model::{DurableClassId, NodeId, private_network::Fencing, time::UnixMillis};
 use capsid_protocol::durable::Page;
@@ -37,28 +41,6 @@ const MAX_SEQUENCE: u64 = 200;
 const STEPS: usize = 3000;
 
 const SEEDS: u64 = 40;
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        let mut value = self.0;
-        value ^= value << 13;
-        value ^= value >> 7;
-        value ^= value << 17;
-        self.0 = value;
-        value
-    }
-
-    fn below(&mut self, count: usize) -> usize {
-        let count = u64::try_from(count).unwrap_or(u64::MAX).max(1);
-        usize::try_from(self.next() % count).unwrap_or_default()
-    }
-
-    fn chance(&mut self, percent: u64) -> bool {
-        self.next() % 100 < percent
-    }
-}
 
 // What a worker's routes say of the shard, and with key fencing, where each
 // key's sandbox runs and at which generation of the key.
@@ -222,6 +204,10 @@ fn node_id(index: u128) -> NodeId {
     NodeId::from_uuid(Uuid::from_u128(index + 1))
 }
 
+fn unreached() -> Error {
+    Error::busy("the replica did not answer")
+}
+
 // The page a commit writes: the version that wrote it.
 fn page(version: Version) -> Page {
     let mut data = vec![0; 512];
@@ -300,7 +286,7 @@ impl World {
             _directory: directory,
             class,
             fencing,
-            rng: Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
+            rng: Rng::new(seed),
             lossy: true,
             ids,
             nodes,
@@ -495,13 +481,13 @@ impl World {
         // The answer of a replica that the claim went on without; the claim
         // fetches from and copies to only those that had answered.
         if !matches!(**phase, Phase::Asking) && round.pending.contains(&from) {
-            round.receive(from, None);
+            round.receive(from, Err(unreached()));
             return Ok(());
         }
 
         match &mut **phase {
             Phase::Asking => {
-                round.receive(from, reply.as_ref());
+                round.receive(from, reply.ok_or_else(unreached));
                 let decided = early && object.is_some() && round.is_decided();
                 if !round.pending.is_empty() && !decided {
                     return Ok(());
@@ -796,14 +782,14 @@ impl World {
     // which copies the shard to the others.
     fn move_shard(&mut self) -> Result {
         self.stats.moves += 1;
-        let owner = self.ids[self.rng.below(self.ids.len())];
+        let owner = self.ids[self.rng.index(self.ids.len())];
         let old = self.leader.replicas.clone();
         let mut replicas = vec![owner];
         if self.rng.chance(60) {
             replicas.extend(old.iter().filter(|node| **node != owner));
         }
         while replicas.len() < 3 {
-            let other = self.ids[self.rng.below(self.ids.len())];
+            let other = self.ids[self.rng.index(self.ids.len())];
             if !replicas.contains(&other) {
                 replicas.push(other);
             }
@@ -829,8 +815,8 @@ impl World {
     // The leader starts a key's sandbox on another worker, at the key's next
     // generation.
     fn move_key(&mut self) -> Result {
-        let key = KEYS[self.rng.below(KEYS.len())];
-        let node = self.ids[self.rng.below(self.ids.len())];
+        let key = KEYS[self.rng.index(KEYS.len())];
+        let node = self.ids[self.rng.index(self.ids.len())];
         let generation = self.leader.seats.get(key).map_or(0, |(_, g)| *g) + 1;
         self.leader.seats.insert(key, (node, generation));
         self.stats.moves += 1;
@@ -944,11 +930,7 @@ impl World {
         {
             return Ok(());
         }
-        if node
-            .store
-            .claim(route.generation, route.generation)
-            .is_err()
-        {
+        if node.store.claim(route.generation).is_err() {
             return Ok(());
         }
         let base = node.store.version(&object_name(key))?;
@@ -1076,18 +1058,18 @@ impl World {
 
     fn step(&mut self) -> Result {
         let roll = self.rng.below(100);
-        let id = self.ids[self.rng.below(self.ids.len())];
+        let id = self.ids[self.rng.index(self.ids.len())];
         match roll {
             0..=56 if !self.network.is_empty() => {
-                let index = self.rng.below(self.network.len());
+                let index = self.rng.index(self.network.len());
                 self.deliver(index, false)
             }
             57..=61 if !self.network.is_empty() => {
-                let index = self.rng.below(self.network.len());
+                let index = self.rng.index(self.network.len());
                 self.deliver(index, true)
             }
             0..=79 => {
-                let key = KEYS[self.rng.below(KEYS.len())];
+                let key = KEYS[self.rng.index(KEYS.len())];
                 if self.committing(id, key) {
                     return Ok(());
                 }
@@ -1095,7 +1077,7 @@ impl World {
             }
             80..=82 => self.start_claim(id),
             83..=85 => {
-                let key = KEYS[self.rng.below(KEYS.len())];
+                let key = KEYS[self.rng.index(KEYS.len())];
                 self.start_key_claim(id, key)
             }
             86 if self.fencing == Fencing::Key && self.rng.chance(50) => self.move_key(),
@@ -1128,7 +1110,7 @@ impl World {
     fn drain(&mut self) -> Result {
         let lossy = mem::replace(&mut self.lossy, false);
         while !self.network.is_empty() {
-            let index = self.rng.below(self.network.len());
+            let index = self.rng.index(self.network.len());
             self.deliver(index, false)?;
         }
         self.lossy = lossy;
@@ -1678,9 +1660,10 @@ fn test_messages_round_trip() -> Result {
     Ok(())
 }
 
-// A schedule that loses a served version without the stamp: generation 1 leaves version (1, 1) on A alone,
-// generation 2 leaves (2, 1) on B alone, generation 3 claims A and C and
-// serves (1, 1), and generation 4 claims B and C.
+// A schedule that loses a served version without the stamp: generation 1
+// leaves version (1, 1) on A alone, generation 2 leaves (2, 1) on B alone,
+// generation 3 claims A and C and serves (1, 1), and generation 4 claims B
+// and C.
 #[test]
 fn test_a_claim_stamps_what_it_serves_so_an_older_fork_loses_to_it() -> Result {
     let [a, b, c] = [node_id(0), node_id(1), node_id(2)];
@@ -1699,9 +1682,9 @@ fn test_a_claim_stamps_what_it_serves_so_an_older_fork_loses_to_it() -> Result {
     };
 
     let mut third = ClaimRound::new(Some(a), writer(3, 0), 0, &replicas, &[]);
-    third.receive(a, Some(&claimed(&[(&name, version(1, 1))])));
-    third.receive(b, None);
-    third.receive(c, Some(&claimed(&[])));
+    third.receive(a, Ok(claimed(&[(&name, version(1, 1))])));
+    third.receive(b, Err(unreached()));
+    third.receive(c, Ok(claimed(&[])));
     let plan = third.plan()?;
     assert_eq!(plan.len(), 1);
     assert_eq!(plan[0].version, version(1, 1));
@@ -1709,9 +1692,9 @@ fn test_a_claim_stamps_what_it_serves_so_an_older_fork_loses_to_it() -> Result {
     assert_eq!(plan[0].targets, vec![a, c]);
 
     let mut fourth = ClaimRound::new(Some(b), writer(4, 0), 0, &replicas, &[]);
-    fourth.receive(a, None);
-    fourth.receive(b, Some(&claimed(&[(&name, version(2, 1))])));
-    fourth.receive(c, Some(&claimed(&[(&name, version(3, 1))])));
+    fourth.receive(a, Err(unreached()));
+    fourth.receive(b, Ok(claimed(&[(&name, version(2, 1))])));
+    fourth.receive(c, Ok(claimed(&[(&name, version(3, 1))])));
     let plan = fourth.plan()?;
     assert_eq!(plan[0].version, version(3, 1));
     assert_eq!(plan[0].source, c);

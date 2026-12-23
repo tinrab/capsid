@@ -16,7 +16,6 @@ use capsid_protocol::{
     ContentDigest,
     durable::{Commit, StoredAlarm},
 };
-use capsid_quorum::{Fence, fence};
 use serde::{Deserialize, Serialize};
 
 // What a shard remembers across restarts: the newest generation it accepted,
@@ -198,18 +197,20 @@ impl ShardStore {
         })
     }
 
-    // Takes a request at `generation` while `routed` is the shard's
-    // generation in the worker's routes; a generation it accepts is stored
-    // first.
-    pub(crate) fn fence(&mut self, generation: u64, routed: u64) -> Result<Fence> {
-        let fence = fence(self.state.generation, routed, generation);
-        if fence == Fence::Accepted && generation > self.state.generation {
+    // The newest generation this replica took a request at.
+    pub(crate) fn accepted(&self) -> u64 {
+        self.state.generation
+    }
+
+    // Refuses requests of generations older than `generation` from now on.
+    pub(crate) fn accept(&mut self, generation: u64) -> Result<()> {
+        if generation > self.state.generation {
             self.save(State {
                 generation,
                 keys: self.state.keys.clone(),
             })?;
         }
-        Ok(fence)
+        Ok(())
     }
 
     // Takes a writer of the object `name` of a key-fenced shard: answers the
@@ -242,19 +243,17 @@ impl ShardStore {
         Ok(())
     }
 
-    // Like `fence`, for the owner's own requests, as an error.
-    pub(crate) fn claim(&mut self, generation: u64, routed: u64) -> Result<()> {
-        match self.fence(generation, routed)? {
-            Fence::Accepted => Ok(()),
-            Fence::Refused { generation: newer } => Err(Error::conflict(format!(
-                "shard {} of durable class {} is at generation {newer}, after {generation}",
+    // Accepts the generation the owner itself writes at, unless a newer one
+    // took the shard.
+    pub(crate) fn claim(&mut self, generation: u64) -> Result<()> {
+        let accepted = self.accepted();
+        if generation < accepted {
+            return Err(Error::conflict(format!(
+                "shard {} of durable class {} is at generation {accepted}, after {generation}",
                 self.shard, self.class
-            ))),
-            Fence::Stale { generation: routed } => Err(Error::conflict(format!(
-                "shard {} of durable class {} is at generation {routed}, not {generation}",
-                self.shard, self.class
-            ))),
+            )));
         }
+        self.accept(generation)
     }
 
     // The version of the object `name` holds, if it holds one.

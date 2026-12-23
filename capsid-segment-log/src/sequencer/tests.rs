@@ -20,7 +20,12 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{len_u64, sync::lock, testing::Result, uuid::Uuid};
+use capsid_core::{
+    len_u64,
+    sync::lock,
+    testing::{Result, Rng},
+    uuid::Uuid,
+};
 use capsid_protocol::ContentDigest;
 use capsid_quorum::Sending;
 use tokio::{
@@ -49,31 +54,6 @@ const MUTATION_SEEDS: u64 = 400;
 const FAULTS_TIMEOUT: Duration = Duration::from_secs(20);
 
 const RECOVERY_TIMEOUT: Duration = Duration::from_secs(10);
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        let mut value = self.0;
-        value ^= value << 13;
-        value ^= value >> 7;
-        value ^= value << 17;
-        self.0 = value;
-        value
-    }
-
-    fn below(&mut self, count: u64) -> u64 {
-        self.next() % count.max(1)
-    }
-
-    fn chance(&mut self, percent: u64) -> bool {
-        self.next() % 100 < percent
-    }
-
-    fn millis(&mut self, low: u64, high: u64) -> Duration {
-        Duration::from_millis(low + self.below(high - low + 1))
-    }
-}
 
 fn node_id(index: u128) -> NodeId {
     NodeId::from_uuid(Uuid::from_u128(index + 1))
@@ -435,7 +415,7 @@ fn move_log(world: &Shared) {
         if up.is_empty() {
             return;
         }
-        let sequencer = up[usize::try_from(world.rng.below(len_u64(up.len()))).unwrap_or_default()];
+        let sequencer = up[world.rng.index(up.len())];
         let mut replicas = vec![sequencer];
         let mut others: Vec<NodeId> = world
             .workers
@@ -444,7 +424,7 @@ fn move_log(world: &Shared) {
             .filter(|node| *node != sequencer)
             .collect();
         while replicas.len() < 3 && !others.is_empty() {
-            let pick = usize::try_from(world.rng.below(len_u64(others.len()))).unwrap_or_default();
+            let pick = world.rng.index(others.len());
             replicas.push(others.remove(pick));
         }
         let old = world.leader.clone();
@@ -604,7 +584,7 @@ async fn run_seed(seed: u64) -> Result<Stats> {
     }
     let world: Shared = Arc::new(Mutex::new(World {
         workers,
-        rng: Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
+        rng: Rng::new(seed),
         faults: true,
         loss: 5 + seed % 4 * 8,
         leader: Leader::default(),
