@@ -110,7 +110,7 @@ capsid dev prebuild [OPTIONS]
 
 ### capsid dev down
 
-Stop an instance's box and services; `--purge` removes its project.
+Remove every workload in an instance's project, its box and services among them; `--purge` removes the project too.
 
 ```txt
 capsid dev down [OPTIONS]
@@ -191,7 +191,7 @@ capsid dev pull [OPTIONS] <PATH>
 
 ### capsid dev diff
 
-Show the box's changes to tracked files, as a patch.
+Show the box's changes as a patch, with new files that Git doesn't ignore.
 
 ```txt
 capsid dev diff [OPTIONS]

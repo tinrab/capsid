@@ -75,14 +75,14 @@ Check whether this host can run Capsid.
 capsid doctor [OPTIONS]
 ```
 
-| Option                          | Default                | Meaning                                                                            |
-| ------------------------------- | ---------------------- | ---------------------------------------------------------------------------------- |
-| `--storage-path STORAGE_PATH`   | `.`                    | The directory a daemon would keep its state in                                     |
-| `--docker-socket DOCKER_SOCKET` | none                   | The Docker socket to check                                                         |
-| `--runsc PATH`                  |                        | The gVisor `runsc` to check; found on PATH by default                              |
-| `--host-runtime`                | none                   | Check what the host runtime needs, as `daemon --allow-host-runtime`                |
-| `--edge-shared`                 | none                   | Check what addresses shared between edges need, as `daemon --edge-shared`          |
-| `--guest-assets GUEST_ASSETS`   | `$CAPSID_GUEST_ASSETS` | The guest asset bundle to verify and fingerprint, as the daemon's `--guest-assets` |
+| Option                          | Default                | Meaning                                                                                                                  |
+| ------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `--storage-path STORAGE_PATH`   |                        | The directory a daemon would keep its state in; as root the installed daemon's by default, and otherwise the current one |
+| `--docker-socket DOCKER_SOCKET` | none                   | The Docker socket to check                                                                                               |
+| `--runsc PATH`                  |                        | The gVisor `runsc` to check; found on PATH by default                                                                    |
+| `--host-runtime`                | none                   | Check what the host runtime needs, as `daemon --allow-host-runtime`                                                      |
+| `--edge-shared`                 | none                   | Check what addresses shared between edges need, as `daemon --edge-shared`                                                |
+| `--guest-assets GUEST_ASSETS`   | `$CAPSID_GUEST_ASSETS` | The guest asset bundle to verify and fingerprint, as the daemon's `--guest-assets`; the installed release's by default   |
 
 ## capsid daemon
 

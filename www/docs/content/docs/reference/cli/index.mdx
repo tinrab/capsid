@@ -323,7 +323,7 @@ Not every command has these options, but they mean the same on each that does.
 | [`capsid object put`](/docs/reference/cli/scripts-and-routes#capsid-object-put)                             | Create an object of a kind, or change its spec, from a TOML file with its kind, its name, and its spec                                                                                                                                               |
 | [`capsid object ls`](/docs/reference/cli/scripts-and-routes#capsid-object-ls)                               | List the objects of a kind                                                                                                                                                                                                                           |
 | [`capsid object inspect`](/docs/reference/cli/scripts-and-routes#capsid-object-inspect)                     | Show an object                                                                                                                                                                                                                                       |
-| [`capsid object rm`](/docs/reference/cli/scripts-and-routes#capsid-object-rm)                               | Remove an object; it goes once the kind's script lets it go, or at once with `--force`                                                                                                                                                               |
+| [`capsid object rm`](/docs/reference/cli/scripts-and-routes#capsid-object-rm)                               | Remove an object; it goes once the kind's reconciler lets it go, or at once with `--force`                                                                                                                                                           |
 
 ## Network and secrets
 
@@ -449,26 +449,26 @@ Not every command has these options, but they mean the same on each that does.
 
 ## Development
 
-| Command                                                                      | What it does                                                                                                     |
-| ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| [`capsid dev`](/docs/reference/cli/development#capsid-dev)                   | Run a repository's code from its capsid.toml: environments, snapshots, runs, and instances                       |
-| [`capsid dev lock`](/docs/reference/cli/development#capsid-dev-lock)         | Pin the base image and the closure of the packages in capsid.lock; runs Nix in a sandbox to name the store paths |
-| [`capsid dev build`](/docs/reference/cli/development#capsid-dev-build)       | Build the environment's image if the instance's project and those above it lack it, and print its name           |
-| [`capsid dev run`](/docs/reference/cli/development#capsid-dev-run)           | Run a command on a snapshot of the working tree, once or once per input                                          |
-| [`capsid dev up`](/docs/reference/cli/development#capsid-dev-up)             | Start an instance of the environment: a child project with the file's services and a box with /work              |
-| [`capsid dev fork`](/docs/reference/cli/development#capsid-dev-fork)         | Copy a running instance into projects below it, each starting where it is                                        |
-| [`capsid dev prebuild`](/docs/reference/cli/development#capsid-dev-prebuild) | Save a box after its first start and the \[dev\] prebuild commands, for new boxes below to start from            |
-| [`capsid dev down`](/docs/reference/cli/development#capsid-dev-down)         | Stop an instance's box and services; `--purge` removes its project                                               |
-| [`capsid dev ls`](/docs/reference/cli/development#capsid-dev-ls)             | List the instances below the current project                                                                     |
-| [`capsid dev exec`](/docs/reference/cli/development#capsid-dev-exec)         | Push the working tree to an instance's box, then run a command there                                             |
-| [`capsid dev shell`](/docs/reference/cli/development#capsid-dev-shell)       | Open a shell in an instance's box, after a push                                                                  |
-| [`capsid dev sync`](/docs/reference/cli/development#capsid-dev-sync)         | Push the working tree to an instance's box; `--watch` keeps pushing                                              |
-| [`capsid dev pull`](/docs/reference/cli/development#capsid-dev-pull)         | Copy a path from an instance's box into the working tree                                                         |
-| [`capsid dev diff`](/docs/reference/cli/development#capsid-dev-diff)         | Show the box's changes to tracked files, as a patch                                                              |
-| [`capsid dev forward`](/docs/reference/cli/development#capsid-dev-forward)   | Forward ports of an instance's box to this machine's loopback                                                    |
-| [`capsid dev open`](/docs/reference/cli/development#capsid-dev-open)         | Open a port of an instance's box in the browser                                                                  |
-| [`capsid api`](/docs/reference/cli/development#capsid-api)                   | Serve the daemon's API on a private local socket until standard input ends, for SDKs                             |
-| [`capsid mcp`](/docs/reference/cli/development#capsid-mcp)                   | Serve sandboxes, their files, and checkpoints as MCP tools on standard input and output, for an agent            |
+| Command                                                                      | What it does                                                                                                       |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| [`capsid dev`](/docs/reference/cli/development#capsid-dev)                   | Run a repository's code from its capsid.toml: environments, snapshots, runs, and instances                         |
+| [`capsid dev lock`](/docs/reference/cli/development#capsid-dev-lock)         | Pin the base image and the closure of the packages in capsid.lock; runs Nix in a sandbox to name the store paths   |
+| [`capsid dev build`](/docs/reference/cli/development#capsid-dev-build)       | Build the environment's image if the instance's project and those above it lack it, and print its name             |
+| [`capsid dev run`](/docs/reference/cli/development#capsid-dev-run)           | Run a command on a snapshot of the working tree, once or once per input                                            |
+| [`capsid dev up`](/docs/reference/cli/development#capsid-dev-up)             | Start an instance of the environment: a child project with the file's services and a box with /work                |
+| [`capsid dev fork`](/docs/reference/cli/development#capsid-dev-fork)         | Copy a running instance into projects below it, each starting where it is                                          |
+| [`capsid dev prebuild`](/docs/reference/cli/development#capsid-dev-prebuild) | Save a box after its first start and the \[dev\] prebuild commands, for new boxes below to start from              |
+| [`capsid dev down`](/docs/reference/cli/development#capsid-dev-down)         | Remove every workload in an instance's project, its box and services among them; `--purge` removes the project too |
+| [`capsid dev ls`](/docs/reference/cli/development#capsid-dev-ls)             | List the instances below the current project                                                                       |
+| [`capsid dev exec`](/docs/reference/cli/development#capsid-dev-exec)         | Push the working tree to an instance's box, then run a command there                                               |
+| [`capsid dev shell`](/docs/reference/cli/development#capsid-dev-shell)       | Open a shell in an instance's box, after a push                                                                    |
+| [`capsid dev sync`](/docs/reference/cli/development#capsid-dev-sync)         | Push the working tree to an instance's box; `--watch` keeps pushing                                                |
+| [`capsid dev pull`](/docs/reference/cli/development#capsid-dev-pull)         | Copy a path from an instance's box into the working tree                                                           |
+| [`capsid dev diff`](/docs/reference/cli/development#capsid-dev-diff)         | Show the box's changes as a patch, with new files that Git doesn't ignore                                          |
+| [`capsid dev forward`](/docs/reference/cli/development#capsid-dev-forward)   | Forward ports of an instance's box to this machine's loopback                                                      |
+| [`capsid dev open`](/docs/reference/cli/development#capsid-dev-open)         | Open a port of an instance's box in the browser                                                                    |
+| [`capsid api`](/docs/reference/cli/development#capsid-api)                   | Serve the daemon's API on a private local socket until standard input ends, for SDKs                               |
+| [`capsid mcp`](/docs/reference/cli/development#capsid-mcp)                   | Serve sandboxes, their files, and checkpoints as MCP tools on standard input and output, for an agent              |
 
 ## Clusters
 
@@ -487,7 +487,7 @@ Not every command has these options, but they mean the same on each that does.
 | [`capsid cluster snapshot save`](/docs/reference/cli/clusters#capsid-cluster-snapshot-save)         | Write the controllers' replicated state and the cluster CA to FILE, encrypted under a key the keyring's root key seals                                                                               |
 | [`capsid cluster snapshot inspect`](/docs/reference/cli/clusters#capsid-cluster-snapshot-inspect)   | Print what a snapshot file holds, without opening it                                                                                                                                                 |
 | [`capsid cluster snapshot restore`](/docs/reference/cli/clusters#capsid-cluster-snapshot-restore)   | Build a controller from a snapshot file in a new state directory, before any daemon starts there; the root key comes from `--seal-file`, or from Shamir shares piped to standard input, one per line |
-| [`capsid cluster up`](/docs/reference/cli/clusters#capsid-cluster-up)                               | Bring the hosts of a cluster file to what it says, over your own ssh: install the release, start or join the cluster, and add a context for you                                                      |
+| [`capsid cluster up`](/docs/reference/cli/clusters#capsid-cluster-up)                               | Install and configure hosts to match a cluster file, over your own ssh: install the release, start or join the cluster, and add a context for you                                                    |
 | [`capsid cluster down`](/docs/reference/cli/clusters#capsid-cluster-down)                           | Stop the cluster of a cluster file, or take one host out of it                                                                                                                                       |
 | [`capsid cluster init`](/docs/reference/cli/clusters#capsid-cluster-init)                           | Open this controller to other hosts                                                                                                                                                                  |
 | [`capsid cluster inspect`](/docs/reference/cli/clusters#capsid-cluster-inspect)                     | Show the cluster's ID, CA certificate, and controllers                                                                                                                                               |
