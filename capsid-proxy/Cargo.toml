@@ -13,12 +13,12 @@ categories = ["network-programming", "web-programming::http-server"]
 include.workspace = true
 
 [dependencies]
-capsid-core.workspace = true
 capsid-attempt.workspace = true
 capsid-authority.workspace = true
 capsid-client.workspace = true
 capsid-cluster-protocol.workspace = true
 capsid-cluster-registry.workspace = true
+capsid-core.workspace = true
 capsid-database.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
