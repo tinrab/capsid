@@ -13,7 +13,14 @@ pub(crate) const MAX_DEFINITION_BYTES: u64 = 64 * KIB;
 
 // Reads a definition in TOML whose parts are checked later.
 pub(crate) fn read_toml<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    Ok(capsid_host::read_toml(path, MAX_DEFINITION_BYTES)?)
+    read_toml_within(path, MAX_DEFINITION_BYTES)
+}
+
+// `read_toml` for a file that may be larger than a definition.
+pub(crate) fn read_toml_within<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<T> {
+    toml::from_str(&read_text(path, limit)?).map_err(|error| {
+        Error::invalid(format!("{} does not parse", path.display())).with_source(error)
+    })
 }
 
 pub(crate) fn read_definition<T>(path: &Path) -> Result<T>

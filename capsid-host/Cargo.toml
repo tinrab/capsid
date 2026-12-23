@@ -38,7 +38,6 @@ tokio = { workspace = true, features = [
     "time",
 ] }
 tokio-util = { workspace = true, features = ["rt"] }
-toml = { workspace = true, features = ["parse", "serde", "std"] }
 uuid = { workspace = true, features = ["v4"] }
 zeroize.workspace = true
 

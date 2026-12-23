@@ -26,9 +26,9 @@ pub use files::{
     Entries, FileKind, NOBODY, STAGING_GRACE, Versioned, allocated, allocated_in, atomic_json,
     chown_nobody, clone_file, clone_private, cloned_bytes, create_private, fchown_nobody,
     file_kind, find_executable, named_entries, older_than, parsed_name, present, read_json,
-    read_json_optional, read_json_within, read_record, read_record_optional, read_toml,
-    remove_synced, remove_tree, rename_durable, require_regular_file, sorted_entries,
-    sweep_temporaries, sync_directory, sync_parent,
+    read_json_optional, read_json_within, read_record, read_record_optional, remove_synced,
+    remove_tree, rename_durable, require_regular_file, sorted_entries, sweep_temporaries,
+    sync_directory, sync_parent,
 };
 pub use layout::{
     AttemptDir, BucketsDir, CacheDir, CheckpointDir, ClusterDir, DatasetsDir, DurableShardDir,

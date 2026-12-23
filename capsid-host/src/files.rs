@@ -4,7 +4,7 @@ use std::{
     io::{self, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt as _},
     path::{Path, PathBuf},
-    str::{self, FromStr},
+    str::FromStr,
     time::{Duration, SystemTime},
 };
 
@@ -73,16 +73,6 @@ pub fn fchown_nobody(file: &File) -> io::Result<()> {
         Some(Gid::from_raw(NOBODY)),
     )?;
     Ok(())
-}
-
-pub fn read_toml<T: DeserializeOwned>(path: &Path, max_bytes: u64) -> Result<T> {
-    let bytes = read_bounded(File::open(path)?, max_bytes)?;
-    let text = str::from_utf8(&bytes).map_err(|error| {
-        Error::invalid(format!("{}: not UTF-8", path.display())).with_source(error)
-    })?;
-    toml::from_str(text).map_err(|error| {
-        Error::invalid(format!("{} does not parse", path.display())).with_source(error)
-    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

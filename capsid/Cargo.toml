@@ -68,6 +68,7 @@ tokio = { workspace = true, features = [
     "process",
 ] }
 tokio-util = { workspace = true, features = ["rt"] }
+toml = { workspace = true, features = ["parse", "serde", "std"] }
 url.workspace = true
 zeroize.workspace = true
 axum.workspace = true
@@ -81,7 +82,6 @@ reqwest = { workspace = true, features = ["rustls"] }
 [dev-dependencies]
 capsid-preparation = { workspace = true, features = ["testing"] }
 rmcp = { workspace = true, features = ["client", "transport-child-process"] }
-toml = { workspace = true, features = ["parse", "serde", "std"] }
 
 [lints]
 workspace = true

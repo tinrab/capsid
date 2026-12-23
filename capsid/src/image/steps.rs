@@ -22,6 +22,7 @@ use globset::GlobBuilder;
 use serde::Serialize;
 
 use crate::{
+    definition::read_toml_within,
     image::{PREPARATION_TIMEOUT, PULL_TIMEOUT, fetch, wait_preparation},
     instance::{create, exec, shell},
     output::Output,
@@ -105,7 +106,7 @@ pub(crate) async fn build_steps(
     args: BuildStepsArgs,
     output: Output,
 ) -> Result<()> {
-    let steps: Steps = capsid_host::read_toml(&args.steps, MAX_STEPS_FILE_BYTES)?;
+    let steps: Steps = read_toml_within(&args.steps, MAX_STEPS_FILE_BYTES)?;
     steps.validate()?;
     let directory = fs::canonicalize(&args.steps)?
         .parent()
