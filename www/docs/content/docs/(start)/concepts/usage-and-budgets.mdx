@@ -1,28 +1,25 @@
 ---
 title: Usage and budgets
-description: See what projects use, and limit it with budgets.
+description: What Capsid counts for each project, how to put prices on it, and how budgets stop a project that uses too much.
 ---
 
-## Usage
-
-Capsid adds up what each project uses:
+Capsid adds up what each project uses, so that you can bill it or limit it.
 
 ```sh
 capsid usage --since 24h --by owner
 capsid --project acme usage --by child
 ```
 
-It counts what you asked for, not how busy it was.
+The first command shows which function, service, job, pool, or sandbox used how much.
+The second splits the numbers by the projects below `acme`.
+You can also group by `hour`, by `gpu`, by `function`, or by a tag of your own.
+
+## What is counted
+
+Capsid counts what you asked for, not how busy it was.
 An idle instance with 2 vCPUs uses 2 vCPU seconds every second.
 
-`--by owner` shows which function, service, job, pool, or sandbox used it.
-`--by function` and `--by gpu` show only functions and only GPUs.
-`--by child` splits the numbers by the projects below, which is what you need to bill customers.
-
-### What is counted
-
-The worker writes down when a sandbox takes its CPUs, memory, and GPUs, and when it has given them back.
-That's the time you see, to the millisecond.
+A worker writes down when a sandbox takes its CPUs, memory, and GPUs, and when it has given them back:
 
 | Counted                             | Not counted                               |
 | ----------------------------------- | ----------------------------------------- |
@@ -31,34 +28,31 @@ That's the time you see, to the millisecond.
 | Idle sandboxes that wait for calls  | CPUs and GPUs of a stopped sandbox        |
 | Stopping, until the process is gone | Time after the worker was last heard from |
 
-Disks, volumes, backups, and checkpoints count for as long as they exist.
-Capsid looks at them once a minute, so the disk of a sandbox that lived for a few seconds may not show up.
+What takes storage counts for as long as it exists: disks, volumes, backups, checkpoints, datasets, buckets, durables, and ledgers.
+Capsid looks at disks once a minute, so the disk of a sandbox that lived for a few seconds may not show up.
 
-Durables count what they store, as `durable_mib_seconds`, and what reaches them, as `durable_requests`: requests, alarm runs, and WebSocket messages.
-The worker that keeps a shard of a class reports its size about every 30 seconds, and `capsid usage --by owner` names the class.
+Some things count by how often you use them: function calls, requests through routes and their bytes, script requests and their CPU time, requests to durables, and writes to buckets and ledgers.
+The [profile reference](/docs/reference/profiles#budgets) lists every meter.
 
-Ledgers count what they store, snapshots included, as `ledger_mib_seconds`, and what is appended to them, as `ledger_append_mib` and `ledger_appends`, one for each batch.
-The worker of a ledger's sequencer reports both about every 2 seconds, and `capsid usage --by owner` names the ledger.
-
-Buckets count what their objects hold, as `bucket_mib_seconds`, and puts and copies, as `bucket_writes`.
-The leading controller samples their size once a minute, and equal objects in two buckets of a project count once, in one of the buckets.
-
-A worker that loses its connection keeps its own record.
-When it comes back, the missing time is added.
-If you forget the worker instead, it isn't.
-After a power cut, the time ends up to 15 seconds early.
+A worker that loses its connection keeps its own record, and the missing time is added when it comes back.
+If you remove the worker with `capsid cluster forget`, that time is lost.
+After a power cut, a sandbox's time ends up to 15 seconds early.
 
 ### Tags
 
 Tags let you add up usage your own way, for example by team:
 
 ```sh
-capsid run --tag team=search alpine:3.22 -- ./reindex
+capsid run --tag team=search docker.io/library/alpine:3.22 -- echo reindexed
 capsid usage --by tag --tag team
 ```
 
 In a [manifest](/docs/reference/manifest), they're a table called `tags`.
 
+### For a bill
+
+`capsid usage export` prints each closed hour of a project and those below it, and a cursor to continue from.
+Your billing system reads on from there, so it gets every hour once.
 Capsid keeps usage for 35 days.
 
 ## Prices
@@ -70,11 +64,10 @@ capsid price set vcpu_seconds=0.0000131 gpu_seconds=0.0006 gpu_seconds.h100-80gb
 capsid usage --by function --cost
 ```
 
+A price is a decimal for one unit of the meter, in whatever currency you use.
 Capsid doesn't know any currencies.
-A price is a decimal with up to 12 places, for one unit of the meter.
 
-`--for acme` sets what one project pays, with everything below it.
-It pays the price above for anything you leave out.
+`--for acme` sets what one project pays, with everything below it, and it pays the general price for anything you leave out.
 Only someone who can change a project can set its prices, so a project can't make itself cheaper.
 
 A new price applies from the current hour, or from a later one with `--from`.
@@ -82,23 +75,30 @@ Hours that are over keep the price they had.
 
 ## Budgets
 
-A budget limits usage for a day or a month:
+A budget limits what a project uses in a day or a month, in UTC.
+It's part of the project's [profile](/docs/concepts/profiles):
 
 ```sh
 capsid profile put team --budget cost=500/month
 capsid profile put trial --budget gpu_seconds.h100-80gb=3600/month:stop
 ```
 
-When it's used up, the project can't start anything that would use more of it.
+When the budget is used up, the project can't start anything that would use more of it.
 Once the H100 seconds are gone, work without an H100 still starts.
+What already runs continues, unless the budget ends in `:stop`.
+Then Capsid also suspends the project, and resumes it when the next day or month begins, or when you raise the budget.
 
-Add `:stop` to also suspend the project.
-It goes on by itself when the next day or month begins, or when you raise the budget.
+Usage is added up once a minute, so a project can use a little more than its budget.
 
-You get an event at 50, 80, and 100 percent, and when a project is suspended or goes on:
+You get an event when a project has used 50, 80, and 100 percent, and when it's suspended or resumed:
 
 ```sh
 capsid events --follow --kind budget
 ```
 
-The [profile reference](/docs/reference/profiles#budgets) lists what you can limit.
+## Next
+
+- [Build a platform](/docs/guides/build-a-platform) sells plans with prices, budgets, and a bill.
+- The [profile reference](/docs/reference/profiles#budgets) lists what you can limit.
+- [Events and metrics](/docs/concepts/events-and-metrics) has the same numbers for Prometheus.
+- The [commands](/docs/reference/cli/projects-and-access#capsid-usage) list every option.

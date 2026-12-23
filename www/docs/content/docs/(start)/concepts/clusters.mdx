@@ -1,59 +1,56 @@
 ---
 title: Clusters
-description: Controllers, workers, and proxies, where Capsid runs your workloads, and what to back up.
+description: What controllers, workers, and proxies do, how Capsid picks a host for your work, and what happens when it's full or a host is lost.
 ---
 
-You can start with one host and add others later.
-Your commands and manifests stay the same.
+A cluster is several hosts that Capsid uses as one.
+You can start with a single host and add others later, and your commands and manifests stay the same.
+
+```sh
+capsid cluster nodes
+capsid run -d --name box docker.io/library/alpine:3.22 -- sleep infinity
+```
+
+The first command lists the hosts, and the second runs on whichever has room.
 
 ## Roles
 
-| Role       | Runs                                                                                       | How many            |
-| ---------- | ------------------------------------------------------------------------------------------ | ------------------- |
-| Controller | The daemon. It keeps the records and decides what runs where, and its host is a worker too | One, or three       |
-| Worker     | Instances                                                                                  | As many as you need |
-| Proxy      | Published ports of a service, for example on a host with a public address                  | Optional            |
+| Role       | Runs                                                                              | How many            |
+| ---------- | --------------------------------------------------------------------------------- | ------------------- |
+| Controller | The daemon. It keeps the records and decides what runs where, and is a worker too | One or three        |
+| Worker     | Sandboxes                                                                         | As many as you need |
+| Proxy      | Published ports of a service, for example on a host with a public address         | Optional            |
 
-With three controllers, you can lose one and go on.
-With two, you can't, so don't use two.
+One of the controllers is the **leader**, which makes the decisions.
+With three, the cluster keeps working if you lose one.
+With two, it stops when you lose either, so don't use two.
 
-[Set up a cluster from one file](/docs/guides/set-up-a-cluster) shows how; [Add workers to a cluster](/docs/guides/add-workers) and [Run three controllers](/docs/guides/run-three-controllers) do it by hand.
+To keep sandboxes off the controllers, start their daemons with `--no-worker`.
 
 ## Where things run
 
-Capsid picks a worker for everything you start, whether it's a single `capsid run`, a job, or a replica of a service.
-It takes one that has room, and spreads the replicas of a service out.
-
-With `--node`, you name the worker yourself:
-
-```sh
-capsid run -d --name box --node NODE docker.io/library/alpine:3.22 -- sleep infinity
-```
-
-`capsid cluster nodes` lists the workers and their IDs.
-
-A controller's host is a worker like the others.
-If you want the controllers to do nothing else, start their daemons with `--no-worker`.
+Capsid picks a worker for everything you start.
+It takes one that has room, and spreads the replicas of a service over several hosts if it can.
 
 A worker promises four times as many vCPUs as it has CPUs, because most programs wait more than they compute.
 When they're all busy at once, each gets its share.
-`--cpu-overcommit 1` turns that off.
+The worker's flag `--cpu-overcommit 1` turns that off.
 Memory is never promised twice.
 
-## Steering the choice
+You can steer the choice in three ways:
 
-Workers can have **labels**:
+- Name the worker with `--node NODE`, by its ID from `capsid cluster nodes`.
+- Give workers **labels**, such as `disk=ssd`, and ask for them with `capsid run --label disk=ssd`.
+- Give a worker a **taint**, which keeps everything off that doesn't tolerate it.
+  Use one to reserve expensive hosts.
 
-```sh
-capsid worker --state-dir /var/lib/capsid-worker --label zone=a --label disk=ssd
-```
+Labels and taints are flags of a host's daemon, as [Change the daemon's flags](/docs/guides/change-the-daemons-flags) shows.
+A taint doesn't move what's already there.
+A project's [profile](/docs/concepts/profiles) decides which taints its sandboxes may tolerate, and `default` allows none.
 
-`capsid daemon` takes `--label` too, for the controller's host.
+A workload can also spread over a label, or stay away from another workload:
 
-`capsid run --label disk=ssd` uses only workers with that label.
-A workload can require labels, prefer them, or spread over them:
-
-```toml
+```toml title="web.toml"
 [placement]
 spread = "zone"
 max_per_worker = 1
@@ -63,40 +60,58 @@ avoid = ["cache"]
 disk = "ssd"
 ```
 
-This runs only on workers with an SSD, divides the replicas between the zones, puts at most one on each worker, and stays away from the workload `cache`.
-
-A **taint** does the opposite.
-It keeps everything off a worker, except what tolerates it.
-Use one to reserve expensive hosts.
-It only affects new instances, so what's already on the worker stays.
-A project's profile decides which taints its workloads may tolerate.
-
-If there's no suitable worker, the replica waits, and `capsid workload inspect` says why.
+If no worker fits, the work waits, and `capsid pending` or `capsid workload inspect` says why.
 
 ## When it's full
 
-Every instance has a priority, 50 by default.
-If there's no room for a replica, Capsid can stop something with a lower priority.
-That can be another service in the same project or one below it, or anything marked `preemptible`.
-It never stops jobs or instances with volumes.
+What finds no room waits its turn.
+What somebody is waiting for, function calls included, goes before jobs and other calls.
+Between two projects, the one that uses less goes first.
 
-Everything else waits its turn.
-What somebody is waiting for goes before jobs and function calls, and between two projects the one that uses less goes first.
-`capsid pending` shows the order, and [Scheduling](/docs/architecture/scheduling#when-theres-no-room) explains it.
+Every instance has a priority, 50 by default, and a higher one can push others aside:
 
-## When a worker goes away
+- Sandboxes that wait unused in a pool, and idle function sandboxes beyond the `warm` ones, always give way.
+- A replica can stop a replica with a lower priority in the same project or one below it.
+- It can also stop anything with a lower priority that is marked `preemptible`.
 
-To update a worker or take it out, **drain** it first: `capsid cluster drain NODE` moves its work elsewhere.
+Jobs and instances with volumes are never stopped this way.
+Projects with the profile `default` can't use a priority above 50.
 
-If a worker vanishes, Capsid doesn't know whether it's broken or just can't be reached, so by default it waits.
-[Drain, replace, or lose a host](/docs/guides/drain-or-replace-a-host) covers both.
+## When a host is gone
 
-## Backups
+Before you update a worker or take it out, **drain** it.
+`capsid cluster drain NODE` moves its work to others and places nothing new there.
 
-`capsid cluster snapshot save FILE` saves what the controllers know: projects, workloads, secrets in encrypted form, and so on.
+If a worker vanishes, Capsid can't know whether it's broken or only cut off.
+So by default, services, jobs, and sandboxes wait for it to return, since a second copy could do harm.
+
+Two things don't wait.
+After about 40 seconds, a service with `failover = "replace_unreachable"` gets new replicas elsewhere, and a sandbox with a [standby](/docs/concepts/checkpoints#standby) can continue on the worker that has it.
+[Durables](/docs/concepts/durables) and [ledgers](/docs/concepts/ledgers) with copies on other workers move there sooner.
+
+If the host won't return, say so with `capsid cluster forget NODE --yes`.
+Capsid then starts the work elsewhere where it can.
+
+<Callout type="warn">
+
+Make sure that the host is off before you forget it, or you may have two copies of everything.
+Its writable disks are lost, and its volumes come back only from their latest [backup](/docs/concepts/storage#backups).
+
+</Callout>
+
+## Back up the controllers
+
+`capsid cluster snapshot save FILE` saves what the controllers know: projects, workloads, secrets, and the certificate authority that the workers trust.
 If you lose all controllers, you can build a new one from it, and the workers reconnect.
 
-A snapshot doesn't contain volumes or images.
-Volumes have their own [backups](/docs/concepts/storage#backups).
+The file is encrypted, so you also need the cluster's [seal file or key shares](/docs/concepts/secrets-and-identity#the-keyring) to restore it.
+It doesn't contain volumes, images, or checkpoints.
 
-See [Back up and restore the controllers](/docs/guides/back-up-the-controllers).
+## Next
+
+- [Set up a cluster](/docs/guides/set-up-a-cluster) from one file, or [add workers](/docs/guides/add-workers) by hand.
+- [Run three controllers](/docs/guides/run-three-controllers) so that you can lose one.
+- [Drain, replace, or lose a host](/docs/guides/drain-or-replace-a-host) has the steps for each.
+- [Back up the controllers](/docs/guides/back-up-the-controllers) and practice a restore.
+- [Scheduling](/docs/architecture/scheduling) explains the choice of a worker and the order of what waits.
+- [Failures](/docs/architecture/failures) says what is lost when each part fails.

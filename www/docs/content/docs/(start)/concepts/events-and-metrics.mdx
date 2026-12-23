@@ -1,36 +1,74 @@
 ---
 title: Events and metrics
-description: What Capsid records about changes, and what Prometheus can collect.
+description: How to see what changed in Capsid and why, who asked for it, and which numbers Prometheus can collect.
 ---
 
-Capsid records what happens to your sandboxes and serves numbers about them.
-
-## Events
-
-`capsid events` shows what has changed, and `--follow` keeps going:
+Capsid records each change to your sandboxes and everything around them, and serves numbers about them.
 
 ```sh
 capsid events --follow --kind workload --name web
 ```
 
-You see instances starting and stopping, updates moving along, and why something is waiting.
-With `--kind durable_shard`, you see the shards of [durable classes](/docs/reference/durable-class#shards) change owner, and why; `--kind durable` also shows durable sandboxes that start on another worker and script objects that are reset.
-With `--kind ledger`, you see [ledgers](/docs/concepts/ledgers) come and go, and move to other workers, and why.
-With `--kind checkpoint`, you see each checkpoint that you take become ready, restore, or fail, and why; the checkpoints in which Capsid keeps a sleeping, moving, or saved sandbox have no events.
-With `--kind backup`, `--kind workspace`, or `--kind script_version`, you see [backups](/docs/concepts/storage#backups), [shared workspaces](/docs/concepts/storage#workspaces), and versions of [scripts](/docs/reference/script) become ready or fail.
+This prints the changes to the workload `web` as they happen.
+
+## Which one do I need?
+
+| You want to know                           | Use                                                     |
+| ------------------------------------------ | ------------------------------------------------------- |
+| What a program printed                     | `capsid logs`                                           |
+| What changed, and why                      | `capsid events`                                         |
+| Who asked for it                           | [`capsid activity`](/docs/concepts/access#who-did-what) |
+| How many, how long, and how busy           | [Metrics](#metrics)                                     |
+| How much a project used, and what it costs | [`capsid usage`](/docs/concepts/usage-and-budgets)      |
+
+## Events
+
+Each event is about one record, and says what state it reached and the reason, if there is one.
+You see instances start and stop, updates of a service move along, and why something waits.
+
+`--kind` picks what the events are about, and you can repeat it:
+
+| Kind                                                      | Tells you                                                                                      |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `instance`, `run`, `job_run`, `job_group`                 | What started, waited, ended, or failed                                                         |
+| `workload`, `function`, `script_version`, `pool`, `route` | What was deployed, and how the update goes                                                     |
+| `volume`, `backup`, `checkpoint`, `workspace`             | What became ready, was restored, or failed                                                     |
+| `durable`, `durable_shard`                                | Which keys and [shards](/docs/reference/durable-class#shards) moved to another worker, and why |
+| `ledger`                                                  | Which [ledgers](/docs/concepts/ledgers) moved to other workers, and why                        |
+| `gpu`                                                     | Which GPUs take no work, and why                                                               |
+| `budget`                                                  | Which project passed a mark of its [budget](/docs/concepts/usage-and-budgets#budgets)          |
+| `admission`                                               | What a [hook](/docs/concepts/access#hooks) refused or changed                                  |
+| `object`                                                  | Changes to the objects of your own [kinds](/docs/concepts/kinds)                               |
+| `fault`                                                   | [Faults](/docs/reference/faults) that you injected                                             |
+
+A checkpoint has events only if you took it.
+Those that Capsid takes for a sandbox that sleeps, moves, or is saved have none.
+
 Capsid keeps events for a day, and at most the last 100,000.
+A project at the top and everything below it keep at most 25,000 of these, so one busy customer can't push out everyone else's.
+To keep events for longer, follow them and store them yourself.
+`--after` continues from the last one you have.
 
-A program in a sandbox can follow the events of its own project, if you allow it with `--events`.
-A script gets them in its `event` handler, of the kinds its `events` lists, as the [script reference](/docs/reference/script-runtime#events) describes.
+### In your own programs
 
-Events say what happened.
-To see who asked for it, use `capsid activity`.
-A script that calls the API through `env.CAPSID` shows there as `script NAME`.
+A program in a sandbox can follow the events of its project, if you allow the kinds when you start it, as in `--events workload,job_run`.
+A script gets them in its `event` handler, for the kinds that its `events` lists.
 
 ## Metrics
 
-Each daemon has metrics for Prometheus at `/v1/metrics`: instances, usage, functions, routes, durables, workers, and GPUs.
-A project can read its own at `/v1/project-metrics`.
-They're labeled by project, not by instance, so there won't be too many of them.
+Each daemon serves numbers for Prometheus at two addresses of its API:
 
-[Watch a cluster](/docs/guides/watch-a-cluster) sets this up.
+| Address               | What it has                                                                | Who can read it                     |
+| --------------------- | -------------------------------------------------------------------------- | ----------------------------------- |
+| `/v1/metrics`         | All projects, with functions, routes, durables, ledgers, workers, and GPUs | Someone with the role `operator`    |
+| `/v1/project-metrics` | One project and those below it                                             | Anyone with the role `viewer` there |
+
+They're labeled by project, not by instance, so their number stays small however many sandboxes you start.
+
+## Next
+
+- [Watch a cluster](/docs/guides/watch-a-cluster) collects the metrics and sends logs to your own system.
+- [Find out why it won't start](/docs/guides/find-out-why-it-wont-start) uses events to find a cause.
+- The [metrics reference](/docs/reference/metrics) lists every metric and label.
+- The [script reference](/docs/reference/script-runtime#events) and the [guest API](/docs/reference/guest-api) show how programs read events.
+- The [commands](/docs/reference/cli/projects-and-access#capsid-events) list every option.
