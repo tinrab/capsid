@@ -70,7 +70,7 @@ pub(crate) struct Entry {
 }
 
 pub(crate) fn entry(connection: &Connection, logs: [&RetainedLog; 2]) -> Result<Entry> {
-    let last: u64 = records::one_row(connection, LAST_POSITION, [], |row| row.get(0))?;
+    let last: u64 = records::one(connection, LAST_POSITION, [])?;
     let text: u64 = logs.iter().map(|log| len_u64(log.bytes.len())).sum();
     Ok(Entry {
         position: last + 1,
@@ -79,14 +79,11 @@ pub(crate) fn entry(connection: &Connection, logs: [&RetainedLog; 2]) -> Result<
 }
 
 pub(crate) fn held_bytes(connection: &Connection, scope: Scope) -> Result<u64> {
-    records::one_row(connection, HELD_BYTES, [scope.glob()], |row| row.get(0))
+    records::one(connection, HELD_BYTES, [scope.glob()])
 }
 
 fn keep(connection: &Connection, scope: Scope, bytes: u64) -> Result<()> {
-    let beyond: Option<u64> =
-        records::one_row(connection, BEYOND, params![scope.glob(), bytes], |row| {
-            row.get(0)
-        })?;
+    let beyond: Option<u64> = records::one(connection, BEYOND, params![scope.glob(), bytes])?;
     if let Some(beyond) = beyond {
         for delete in DELETE_LOGS_THROUGH {
             records::execute(connection, delete, params![scope.glob(), beyond])?;

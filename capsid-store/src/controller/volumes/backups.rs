@@ -108,6 +108,19 @@ impl events::Evented for Backup {
     }
 }
 
+// Why a backup is taken.
+enum Occasion<'a> {
+    Requested(&'a backup::CreateRequest),
+    Scheduled,
+}
+
+struct Pruned {
+    // The scheduled backups that remain, newest first.
+    kept: Vec<Backup>,
+
+    pruned: bool,
+}
+
 fn find(connection: &Connection, id: BackupId) -> Result<Backup> {
     named::find_id::<Backup>(connection, &id)
 }
@@ -170,12 +183,6 @@ fn delete_backup(connection: &Connection, backup: &Backup, now: UnixMillis) -> R
     records::execute(connection, DELETE_BACKUP, [backup.id])?;
     release(connection, backup, now)?;
     events::removed(connection, backup, now)
-}
-
-// Why a backup is taken.
-enum Occasion<'a> {
-    Requested(&'a backup::CreateRequest),
-    Scheduled,
 }
 
 fn insert_backup(
@@ -618,13 +625,6 @@ fn ensure_restorable(old: &Volume, backup: &Backup) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-struct Pruned {
-    // The scheduled backups that remain, newest first.
-    kept: Vec<Backup>,
-
-    pruned: bool,
 }
 
 // Removes the scheduled backups of a volume past what its policy keeps,

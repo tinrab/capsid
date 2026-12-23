@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::controller::{
     ControllerStore,
     access::Holder,
-    edge::{ALL_ROUTES, may_have},
+    edge::{LIST_ALL_ROUTES, may_have},
 };
 
 pub const OPEN_ROUTE: Action = Action::new(ObjectKind::Route, Verb::Act);
@@ -33,7 +33,7 @@ const PASS_BY_TICKET: &str =
 
 const UPDATE_PASS: &str = "UPDATE route_passes SET expires_at = ?2, record = ?3 WHERE id = ?1";
 
-const LIVE_PASSES: &str = "SELECT record FROM route_passes WHERE expires_at > ?1 ORDER BY id";
+const LIST_LIVE_PASSES: &str = "SELECT record FROM route_passes WHERE expires_at > ?1 ORDER BY id";
 
 const DELETE_EXPIRED_PASSES: &str = "DELETE FROM route_passes WHERE expires_at <= ?1";
 
@@ -79,7 +79,7 @@ impl ControllerStore {
     // The route that takes `path` on `host`, in any project.
     pub fn route_at(&self, host: &str, path: &str) -> Result<Option<Route>> {
         let tx = self.connection.snapshot()?;
-        let found = records::list::<Route>(&tx, ALL_ROUTES, [])?
+        let found = records::list::<Route>(&tx, LIST_ALL_ROUTES, [])?
             .into_iter()
             .filter(|route| route.host == host && covers(&route.spec.path, path))
             .max_by_key(|route| route.spec.path.len());
@@ -184,7 +184,7 @@ impl ControllerStore {
     // The passes that edges have to refuse before their time is up.
     pub(crate) fn withdrawn_passes(&self, now: UnixMillis) -> Result<BTreeSet<PassId>> {
         let mut withdrawn = BTreeSet::new();
-        for pass in records::list::<Pass>(&self.connection, LIVE_PASSES, [now])? {
+        for pass in records::list::<Pass>(&self.connection, LIST_LIVE_PASSES, [now])? {
             if pass.entered_at.is_some() && !self.admits(&pass, now)? {
                 withdrawn.insert(pass.id);
             }

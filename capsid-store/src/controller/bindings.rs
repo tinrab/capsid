@@ -198,7 +198,7 @@ const EGRESS_USERS: &[(&str, &str)] = &[(
 )];
 
 // The live services whose current revision binds something.
-const BINDING_SERVICES: &str = binding!(
+const LIST_BINDING_SERVICES: &str = binding!(
     "o.id",
     "o.project",
     "workload_revisions r JOIN workloads o ON o.revision = r.id",
@@ -397,7 +397,7 @@ pub(crate) fn services(
     bound: Bound,
 ) -> Result<Vec<WorkloadId>> {
     let name = bound.name(connection)?;
-    bound.query(connection, project, BINDING_SERVICES, name.as_deref())
+    bound.query(connection, project, LIST_BINDING_SERVICES, name.as_deref())
 }
 
 // The bundles that every live launch mounts.

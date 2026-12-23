@@ -120,7 +120,8 @@ pub fn small_spec(name: impl Into<String>) -> InstanceSpec {
     }
 }
 
-// A controller store in its own temporary directory, for tests that never reopen it.
+// A controller store in its own temporary directory, for tests that never reopen
+// it.
 pub fn store() -> capsid_database::Result<ControllerStore> {
     ControllerStore::open(&Authority::ephemeral()?)
 }

@@ -35,7 +35,7 @@ use crate::{
 };
 
 // When a failed database operation is tried again.
-const BACKOFF: RetryPolicy = RetryPolicy {
+const RETRY: RetryPolicy = RetryPolicy {
     initial_ms: 10_000,
     max_ms: 600_000,
 };
@@ -75,7 +75,7 @@ const LIST_LIVE_CREDENTIALS: &str = "
     SELECT record FROM credentials WHERE issuer = ?1 AND state <> 'revoked'
     ORDER BY json_extract(record, '$.created_at') DESC";
 
-const LIST_EVERY_LIVE_CREDENTIAL: &str = "SELECT record FROM credentials WHERE state <> 'revoked'";
+const LIST_ALL_LIVE_CREDENTIALS: &str = "SELECT record FROM credentials WHERE state <> 'revoked'";
 
 const LIST_UNENDED_CREDENTIALS: &str =
     "SELECT record FROM credentials WHERE state IN ('issuing', 'issued')";
@@ -451,7 +451,7 @@ impl ControllerStore {
         limit: usize,
     ) -> Result<Vec<CredentialWork>> {
         let tx = self.connection.snapshot()?;
-        let active: Vec<Credential> = records::list(&tx, LIST_EVERY_LIVE_CREDENTIAL, [])?;
+        let active: Vec<Credential> = records::list(&tx, LIST_ALL_LIVE_CREDENTIALS, [])?;
         let mut due = Vec::new();
         for credential in active {
             if due.len() == limit {
@@ -535,7 +535,7 @@ impl ControllerStore {
 
         if let Some(error) = error {
             credential.failures = credential.failures.saturating_add(1);
-            credential.retry_at = Some(now.after(BACKOFF.delay_ms(credential.failures)));
+            credential.retry_at = Some(now.after(RETRY.delay_ms(credential.failures)));
             credential.error = Some(error);
         } else {
             credential.clear_failures();

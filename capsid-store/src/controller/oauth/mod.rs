@@ -294,12 +294,7 @@ impl ControllerStore {
 
     // The session a refresh token belongs to, current or not.
     pub fn get_refresh_token_session(&self, refresh_sha256: &str) -> Result<Option<SessionId>> {
-        records::row(
-            &self.connection,
-            REFRESH_TOKEN_BY_SHA256,
-            [refresh_sha256],
-            |row| row.get(0),
-        )
+        records::value(&self.connection, REFRESH_TOKEN_BY_SHA256, [refresh_sha256])
     }
 
     // Keeps a client that registered, dropping those unused for longer than

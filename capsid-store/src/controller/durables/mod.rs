@@ -89,7 +89,7 @@ const COUNT_DURABLES: &str =
 // The sandboxes with something to do: every one that is neither removed nor
 // stopped, a stopped one that a request or its alarm woke, and one that left
 // instances on a gone worker.
-const PENDING_DURABLES: &str = "
+const LIST_PENDING_DURABLES: &str = "
     SELECT id FROM durables
     WHERE (state <> 'removed'
             AND (state <> 'stopped'
@@ -103,7 +103,7 @@ const PENDING_DURABLES: &str = "
 const REACH_MARGIN_MS: u64 = 5 * SECOND_MS;
 
 // The sandboxes whose current instance runs on a worker.
-const DURABLES_ON_NODE: &str = "
+const LIST_DURABLES_ON_NODE: &str = "
     SELECT d.record FROM durables d
     JOIN instances i ON i.id = json_extract(d.record, '$.instance')
     WHERE d.state NOT IN ('removed', 'removing')
@@ -766,7 +766,8 @@ impl ControllerStore {
         candidates: &[Candidate],
         contacts: &[WorkerContact],
     ) -> Result<()> {
-        let pending: Vec<DurableId> = records::values(&self.connection, PENDING_DURABLES, [now])?;
+        let pending: Vec<DurableId> =
+            records::values(&self.connection, LIST_PENDING_DURABLES, [now])?;
         let pass = Pass {
             now,
             candidates,
@@ -1150,7 +1151,7 @@ impl ControllerStore {
         ready_until: UnixMillis,
         pass: &Pass<'_>,
     ) -> Result<Option<String>> {
-        let Pass { now, .. } = *pass;
+        let now = pass.now;
         let Some(current) = instance else {
             durable.state = State::Creating;
             return self.create(durable, class, None, pass);
@@ -1514,7 +1515,7 @@ pub(crate) fn note_sizes(
 // key's generation.
 pub(crate) fn seats(connection: &Connection, node: NodeId) -> Result<Vec<Seat>> {
     let mut seats = Vec::new();
-    for durable in records::list::<Durable>(connection, DURABLES_ON_NODE, [node])? {
+    for durable in records::list::<Durable>(connection, LIST_DURABLES_ON_NODE, [node])? {
         let Some(instance) = durable.instance else {
             continue;
         };
@@ -1593,12 +1594,12 @@ pub(crate) fn holds(connection: &Connection, instance: &Instance) -> Result<bool
     )
 }
 
-// The live instance that holds the sandbox's name.
 fn inspect(connection: &Connection, durable: Durable) -> Result<Inspection> {
     let instance = current_instance(connection, &durable)?;
     Ok(Inspection { durable, instance })
 }
 
+// The live instance that holds the sandbox's name.
 fn current_instance(connection: &Connection, durable: &Durable) -> Result<Option<Instance>> {
     records::get(
         connection,

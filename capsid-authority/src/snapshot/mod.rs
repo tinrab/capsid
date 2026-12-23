@@ -230,10 +230,10 @@ impl<R: Read> Read for Payload<'_, R> {
 }
 
 // Writes a controller's state from a snapshot file into a new directory,
-// opened by the root key: the identity through `identity`, both databases, and a log that starts at
-// the snapshot's entry with this controller as the only voter. The controller
-// generation moves to a new era and every worker channel waits to adopt what
-// its worker accepted since.
+// opened by the root key: the identity through `identity`, both databases, and a
+// log that starts at the snapshot's entry with this controller as the only voter.
+// The controller generation moves to a new era and every worker channel waits to
+// adopt what its worker accepted since.
 pub fn restore_snapshot(
     input: &mut impl Read,
     controller: &Path,

@@ -58,7 +58,7 @@ const UPDATE_SHARD: &str =
 
 const LIST_SHARDS: &str = "SELECT record FROM durable_shards WHERE class = ?1 ORDER BY number";
 
-const SHARDS_OF_ATTEMPT: &str = "
+const LIST_SHARDS_OF_ATTEMPT: &str = "
     SELECT record FROM durable_shards
     WHERE class = ?1 AND json_extract(record, '$.owner.attempt') = ?2
     ORDER BY number";
@@ -80,7 +80,7 @@ const LIST_SCRIPT_CLASSES: &str = "
     ORDER BY name";
 
 // The shards a node owns or keeps a replica of.
-const SHARDS_ON_NODE: &str = "
+const LIST_SHARDS_ON_NODE: &str = "
     SELECT record FROM durable_shards
     WHERE json_extract(record, '$.owner.node') = ?1
         OR EXISTS (SELECT 1 FROM json_each(record, '$.replicas') WHERE value = ?1)
@@ -124,7 +124,7 @@ const STORAGE_CLASS_EXISTS: &str = "
                 OR json_extract(record, '$.spec.storage_mib') IS NOT NULL))";
 
 // The projects with an instance on a worker that may call durables.
-const NODE_CALLER_PROJECTS: &str = "
+const LIST_CALLER_PROJECTS: &str = "
     SELECT DISTINCT project FROM instances
     WHERE state <> 'removed' AND json_extract(record, '$.worker') = ?1
         AND json_array_length(record, '$.spec.durables') > 0";
@@ -166,7 +166,7 @@ pub(crate) fn create(connection: &Connection, class: &DurableClass, now: UnixMil
 // rest still holds every acknowledged commit: a commit reached a majority of
 // all of them, and at most this one is gone from it.
 pub(crate) fn forget(connection: &Connection, node: NodeId) -> Result<()> {
-    for mut shard in records::list::<Shard>(connection, SHARDS_ON_NODE, [node])? {
+    for mut shard in records::list::<Shard>(connection, LIST_SHARDS_ON_NODE, [node])? {
         let before = shard.clone();
         shard.replicas.retain(|replica| *replica != node);
         shard.previous.retain(|replica| *replica != node);
@@ -881,7 +881,7 @@ pub(crate) fn durable_routes(connection: &Connection, node: NodeId) -> Result<No
         })
     };
     let mut routes: BTreeMap<(DurableClassId, u16), DurableRoute> =
-        records::list::<Shard>(connection, SHARDS_ON_NODE, [node])?
+        records::list::<Shard>(connection, LIST_SHARDS_ON_NODE, [node])?
             .into_iter()
             .filter_map(|shard| route(shard, false))
             .map(|route| ((route.class, route.shard), route))
@@ -890,7 +890,7 @@ pub(crate) fn durable_routes(connection: &Connection, node: NodeId) -> Result<No
         records::values(connection, LIST_NODE_HOST_PROJECTS, [node])?;
     projects.extend(records::values::<ProjectId>(
         connection,
-        NODE_CALLER_PROJECTS,
+        LIST_CALLER_PROJECTS,
         [node],
     )?);
     for class in classes
@@ -974,8 +974,11 @@ pub(crate) fn host_classes(
     classes
         .into_iter()
         .map(|class| {
-            let owned: Vec<Shard> =
-                records::list(connection, SHARDS_OF_ATTEMPT, params![class.id, attempt])?;
+            let owned: Vec<Shard> = records::list(
+                connection,
+                LIST_SHARDS_OF_ATTEMPT,
+                params![class.id, attempt],
+            )?;
             let Backing::Script { script, export } = class.spec.backing()? else {
                 return Err(StoreError::corrupt(format!(
                     "script class {} is stored with an image",

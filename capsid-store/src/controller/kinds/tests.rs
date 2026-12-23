@@ -405,11 +405,10 @@ fn test_a_grant_on_a_kind_reaches_its_objects_in_the_granting_project_and_below(
 fn test_a_kinds_script_owns_records_below_its_kind_and_they_go_with_it() -> Result {
     let mut store = testing::store()?;
     let (platform, tenant, _) = platform(&mut store)?;
-    let operator: ScriptId = records::one_row(
+    let operator: ScriptId = records::one(
         &store.connection,
         "SELECT id FROM scripts WHERE name = 'operator'",
         [],
-        |row| row.get(0),
     )?;
     let stranger = script(&mut store, platform, "stranger")?;
     store.set_scope(Scope::Project(tenant));

@@ -298,7 +298,8 @@ impl ControllerStore {
         Ok(authority)
     }
 
-    // A leaf of an authority in `scope`, signed on the leader; neither the leaf nor its key is stored.
+    // A leaf of an authority in `scope`, signed on the leader; neither the leaf
+    // nor its key is stored.
     pub fn issue_ca_certificate(
         &self,
         keyring: &Keyring,
@@ -351,8 +352,8 @@ impl ControllerStore {
         })
     }
 
-    // An SSH certificate of an authority in `scope`: a user's, for principals the authority allows, or a host's, for names
-    // under its domains.
+    // An SSH certificate of an authority in `scope`: a user's, for principals
+    // the authority allows, or a host's, for names under its domains.
     pub fn sign_ca_ssh_certificate(
         &self,
         keyring: &Keyring,

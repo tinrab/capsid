@@ -61,7 +61,7 @@ const LEDGER_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM ledgers)";
 
 // What the active ledgers of the projects in `?1` store, as their sequencers
 // last reported.
-const SUM_STORED_BYTES: &str = concat!(
+const STORED_BYTES: &str = concat!(
     "
     SELECT COALESCE(SUM(json_extract(record, '$.reported.stored_bytes')), 0) FROM ledgers
     WHERE json_extract(record, '$.state') = 'active'
@@ -166,7 +166,7 @@ pub(crate) fn active(connection: &Connection) -> Result<Vec<Ledger>> {
 // sequencers' reports, so a project can go over its quota by what it appends
 // between two of them.
 pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
-    quota::stored_mib(connection, SUM_STORED_BYTES, scope)
+    quota::stored_mib(connection, STORED_BYTES, scope)
 }
 
 // A removed ledger too, unlike a lookup through `Named`.

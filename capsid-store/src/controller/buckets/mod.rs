@@ -77,14 +77,14 @@ const BUCKET_HAS_BLOB: &str =
     "SELECT EXISTS(SELECT 1 FROM bucket_objects WHERE bucket = ?1 AND digest = ?2)";
 
 // A project's objects share equal blobs, so each counts once for it.
-const STORED: &str = concat!(
+const STORED_BYTES: &str = concat!(
     "SELECT COALESCE(SUM(bytes), 0) FROM (
         SELECT DISTINCT project, digest, bytes FROM bucket_objects WHERE ",
     in_projects!("?1"),
     ")"
 );
 
-const LIST_BUCKETS_BY_AGE: &str = "SELECT record FROM buckets ORDER BY rowid";
+const LIST_ALL_BUCKETS: &str = "SELECT record FROM buckets ORDER BY rowid";
 
 const LIST_OBJECT_SIZES: &str =
     "SELECT bucket, project, digest, bytes FROM bucket_objects ORDER BY bucket, object_key";
@@ -257,7 +257,7 @@ fn list(connection: &Connection, bucket: BucketId, query: &ListQuery) -> Result<
 
 // What the project and those below it keep in buckets.
 pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
-    quota::stored_mib(connection, STORED, scope)
+    quota::stored_mib(connection, STORED_BYTES, scope)
 }
 
 // Every bucket with what its objects hold, for the meter. A blob that several
@@ -271,7 +271,7 @@ pub(crate) fn sizes(connection: &Connection) -> Result<Vec<(Owner, u64)>> {
         ))
     })?;
     let mut sizes: BTreeMap<BucketId, (Bucket, u64)> =
-        records::list::<Bucket>(connection, LIST_BUCKETS_BY_AGE, [])?
+        records::list::<Bucket>(connection, LIST_ALL_BUCKETS, [])?
             .into_iter()
             .map(|bucket| (bucket.id, (bucket, 0)))
             .collect();

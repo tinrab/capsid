@@ -292,7 +292,8 @@ impl ControllerStore {
         Ok(key)
     }
 
-    // One operation with a key in `scope`, on the leader; only results leave it.
+    // One operation with a key in `scope`, on the leader; only results leave
+    // it.
     pub fn use_kms_key(
         &self,
         keyring: &Keyring,

@@ -198,8 +198,9 @@ impl<T: Ord> Changed<T> {
     }
 }
 
-// Tells the workers, workloads, functions, and routes that a committed change concerns. The rows are
-// read after the commit, so a row that is gone concerns nobody.
+// Tells the workers, workloads, functions, and routes that a committed change
+// concerns. The rows are read after the commit, so a row that is gone concerns
+// nobody.
 pub(crate) fn publish(connection: &Connection, commits: &Commits, changeset: &[u8]) -> Result<()> {
     let mut input = changeset;
     let reader: &mut dyn Read = &mut input;

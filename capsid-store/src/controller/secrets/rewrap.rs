@@ -17,7 +17,7 @@ const COUNT_STALE_REVISIONS: &str = "
     SELECT COUNT(*) FROM managed_secret_revisions r JOIN managed_secrets s ON s.id = r.secret
     WHERE r.generation < (SELECT MAX(generation) FROM project_keys k WHERE k.project = s.project)";
 
-const REWRAP_REVISION: &str = "
+const UPDATE_REVISION: &str = "
     UPDATE managed_secret_revisions SET generation = ?3, envelope = ?4
     WHERE secret = ?1 AND revision = ?2";
 
@@ -65,7 +65,7 @@ pub(crate) fn rewrap(
         let envelope = key.seal(context(newest)?, value.expose())?;
         records::execute(
             connection,
-            REWRAP_REVISION,
+            UPDATE_REVISION,
             params![secret, stored.revision, newest, envelope],
         )?;
     }

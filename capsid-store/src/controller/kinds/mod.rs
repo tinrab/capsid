@@ -647,13 +647,9 @@ pub(crate) fn kinds_of_script(
     project: ProjectId,
     script: &str,
 ) -> Result<BTreeSet<String>> {
-    records::rows(
-        connection,
-        LIST_KINDS_OF_SCRIPT,
-        params![project, script],
-        |row| row.get(0),
-    )
-    .map(|names| names.into_iter().collect())
+    let names: Vec<String> =
+        records::values(connection, LIST_KINDS_OF_SCRIPT, params![project, script])?;
+    Ok(names.into_iter().collect())
 }
 
 fn object_of(

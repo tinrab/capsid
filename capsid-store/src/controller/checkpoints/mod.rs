@@ -64,7 +64,7 @@ enum Receipt {
 
 const LIST_ALL_CHECKPOINTS: &str = "SELECT record FROM checkpoints ORDER BY rowid";
 
-const WORKER_WORK: &str = "
+const LIST_WORKER_WORK: &str = "
     SELECT record FROM checkpoints
     WHERE instance = ?1 AND json_extract(record, '$.holder') = ?2 AND (
         state IN ('creating', 'deleting')
@@ -72,7 +72,7 @@ const WORKER_WORK: &str = "
     )
     ORDER BY rowid";
 
-const HELD: &str = "
+const WORKER_HAS_CHECKPOINTS: &str = "
     SELECT EXISTS(
         SELECT 1 FROM checkpoints
         WHERE instance = ?1 AND json_extract(record, '$.holder') = ?2 AND state <> 'deleted'
@@ -89,7 +89,7 @@ const PINS_INSTANCE: &str = "
             AND NOT (state = 'deleting' AND COALESCE(json_extract(record, '$.purpose'), 'kept') <> 'kept')
     )";
 
-const IN_PLACE: &str = "
+const LIST_IN_PLACE: &str = "
     SELECT record FROM checkpoints
     WHERE instance = ?1 AND state <> 'deleted'
         AND json_extract(record, '$.purpose') IN ('sleep', 'idle', 'move')
@@ -115,14 +115,15 @@ const INSERT_CHECKPOINT: &str = "
     INSERT INTO checkpoints (id, name, instance, state, record, project)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
-const OF_INSTANCE: &str = "SELECT record FROM checkpoints WHERE instance = ?1 ORDER BY rowid";
+const LIST_INSTANCE_CHECKPOINTS: &str =
+    "SELECT record FROM checkpoints WHERE instance = ?1 ORDER BY rowid";
 
 const OPERATION_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM operations WHERE request = ?1)";
 
 const UPDATE_CHECKPOINT: &str = "
     UPDATE checkpoints SET name = ?2, state = ?3, record = ?4 WHERE id = ?1";
 
-const SETTLING: &str = "
+const LIST_SETTLING: &str = "
     SELECT record FROM checkpoints WHERE state IN ('captured', 'restoring') ORDER BY rowid";
 
 const LIST_CHECKPOINTS: &str = concat!(
@@ -136,7 +137,7 @@ const LIST_CHECKPOINTS: &str = concat!(
 
 // A person sees neither the saves, which Capsid replaces, nor the checkpoints
 // that are gone.
-const PAGE: &str = concat!(
+const LIST_CHECKPOINTS_AFTER: &str = concat!(
     "
     SELECT id, record FROM checkpoints
     WHERE state <> 'deleted'
@@ -600,7 +601,7 @@ pub(crate) fn worker_work(
     holder: NodeId,
 ) -> Result<Vec<Checkpoint>> {
     let records: Vec<Checkpoint> =
-        records::list(connection, WORKER_WORK, params![instance, holder])?;
+        records::list(connection, LIST_WORKER_WORK, params![instance, holder])?;
     Ok(records.into_iter().map(bare).collect())
 }
 
@@ -616,7 +617,11 @@ pub(crate) fn bare(mut record: Checkpoint) -> Checkpoint {
 
 // Whether a worker has files of any checkpoint of the instance.
 pub(crate) fn held(connection: &Connection, instance: InstanceId, holder: NodeId) -> Result<bool> {
-    records::exists(connection, HELD, params![instance, holder])
+    records::exists(
+        connection,
+        WORKER_HAS_CHECKPOINTS,
+        params![instance, holder],
+    )
 }
 
 // Applies a worker's progress on that work to the accepted records.
@@ -856,7 +861,7 @@ pub(crate) fn resumable(
     connection: &Connection,
     instance: &Instance,
 ) -> Result<Option<Checkpoint>> {
-    let records: Vec<Checkpoint> = records::list(connection, IN_PLACE, [instance.id])?;
+    let records: Vec<Checkpoint> = records::list(connection, LIST_IN_PLACE, [instance.id])?;
     Ok(records.into_iter().find(|record| {
         record.source_attempt == instance.attempt
             && !matches!(record.state, State::Failed { .. } | State::Deleting)
@@ -947,7 +952,7 @@ pub(crate) fn land(connection: &Connection, id: CheckpointId) -> Result<Checkpoi
 // restore changes what it would resume into, such as a volume restored from a
 // backup.
 pub(crate) fn discard_in_place(connection: &Connection, instance: InstanceId) -> Result<()> {
-    for mut record in records::list::<Checkpoint>(connection, IN_PLACE, [instance])? {
+    for mut record in records::list::<Checkpoint>(connection, LIST_IN_PLACE, [instance])? {
         if matches!(record.state, State::Ready) {
             record.state = State::Deleting;
             update_checkpoint(connection, &record)?;
@@ -958,7 +963,7 @@ pub(crate) fn discard_in_place(connection: &Connection, instance: InstanceId) ->
 
 // The same when a lost worker took their files with it.
 pub(crate) fn forget_in_place(connection: &Connection, instance: InstanceId) -> Result<()> {
-    for mut record in records::list::<Checkpoint>(connection, IN_PLACE, [instance])? {
+    for mut record in records::list::<Checkpoint>(connection, LIST_IN_PLACE, [instance])? {
         forget(&mut record);
         update_checkpoint(connection, &record)?;
     }
@@ -1002,11 +1007,15 @@ impl ControllerStore {
 
     // The checkpoints whose next state depends on their instance.
     pub fn list_settling_checkpoints(&self) -> Result<Vec<Checkpoint>> {
-        records::list(&self.connection, SETTLING, [])
+        records::list(&self.connection, LIST_SETTLING, [])
     }
 
     pub fn page_checkpoints(&self, after: Option<&str>) -> Result<Page<Checkpoint>> {
-        records::page(&self.connection, PAGE, params![self.scope.glob(), after])
+        records::page(
+            &self.connection,
+            LIST_CHECKPOINTS_AFTER,
+            params![self.scope.glob(), after],
+        )
     }
 
     pub fn list_checkpoints(&self) -> Result<Vec<Checkpoint>> {
@@ -1132,7 +1141,8 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Checkpoint> {
         let tx = self.connection.write()?;
-        let existing: Vec<Checkpoint> = records::list(&tx, OF_INSTANCE, [instance.id])?;
+        let existing: Vec<Checkpoint> =
+            records::list(&tx, LIST_INSTANCE_CHECKPOINTS, [instance.id])?;
         if let Some(record) = existing
             .into_iter()
             .find(|record| record.create_request == request)

@@ -35,6 +35,14 @@ const LIST_BUNDLES: &str = concat!(
             GROUP BY id ORDER BY id"
 );
 
+#[derive(Debug)]
+pub struct RemovedBundle {
+    pub bundle: Bundle,
+
+    // Whether another project still holds the content.
+    pub held: bool,
+}
+
 // A spec mounts only bundles its project pushed; bundle content is shared
 // between projects, but references are not.
 pub(crate) fn check(connection: &Connection, project: ProjectId, mounts: &[Mount]) -> Result<()> {
@@ -42,14 +50,6 @@ pub(crate) fn check(connection: &Connection, project: ProjectId, mounts: &[Mount
         ensure_held(connection, project, &mount.bundle)?;
     }
     Ok(())
-}
-
-#[derive(Debug)]
-pub struct RemovedBundle {
-    pub bundle: Bundle,
-
-    // Whether another project still holds the content.
-    pub held: bool,
 }
 
 fn ensure_held(connection: &Connection, project: ProjectId, id: &ContentDigest) -> Result<()> {

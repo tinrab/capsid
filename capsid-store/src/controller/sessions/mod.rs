@@ -17,7 +17,7 @@ const INSERT_SESSION: &str = "
 
 const GET_DIGEST: &str = "SELECT secret_sha256, record FROM sessions WHERE id = ?1";
 
-const GET_SESSION: &str = "SELECT record FROM sessions WHERE id = ?1";
+const SESSION_BY_ID: &str = "SELECT record FROM sessions WHERE id = ?1";
 
 const UPDATE_SESSION: &str =
     "UPDATE sessions SET record = ?2, secret_sha256 = IFNULL(?3, secret_sha256) WHERE id = ?1";
@@ -55,7 +55,7 @@ pub(crate) fn remove_provider(connection: &Connection, provider: OidcId) -> Resu
 }
 
 pub(crate) fn get(connection: &Connection, id: SessionId) -> Result<Option<Session>> {
-    records::get(connection, GET_SESSION, [id])
+    records::get(connection, SESSION_BY_ID, [id])
 }
 
 pub(crate) fn find(connection: &Connection, id: SessionId) -> Result<Session> {

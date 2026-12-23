@@ -321,8 +321,9 @@ pub fn score(inputs: &Inputs<'_>, request: &Request<'_>) -> Result<Choice, Refus
 
 // A worker where stopping waiting pool members, or displaceable instances of a
 // lower priority, would make room, when lack of room alone refuses the request:
-// the one with the fewest victims in use, then the fewest of all, then the one whose highest victim priority is lowest.
-// The caller marks as displaceable only the residents the request may stop.
+// the one with the fewest victims in use, then the fewest of all, then the one
+// whose highest victim priority is lowest. The caller marks as displaceable only
+// the residents the request may stop.
 pub fn preempt(inputs: &Inputs<'_>, request: &Request<'_>) -> Option<Preemption> {
     let mut found: Option<((usize, usize, Priority, NodeId), Preemption)> = None;
     for node in inputs.nodes.iter().filter(|node| request.allows(node)) {

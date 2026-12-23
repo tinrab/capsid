@@ -30,7 +30,7 @@ const LIST_REGISTRY_LOGINS: &str = concat!(
     ORDER BY registry"
 );
 
-const REGISTRY_LOGIN: &str = "
+const GET_REGISTRY_LOGIN: &str = "
     SELECT registry, username, secret FROM registry_logins
     WHERE project = ?1 AND registry = ?2";
 
@@ -49,7 +49,7 @@ fn get_login(
 ) -> Result<Option<RegistryLogin>> {
     records::row(
         connection,
-        REGISTRY_LOGIN,
+        GET_REGISTRY_LOGIN,
         params![project, registry],
         read_login,
     )

@@ -50,7 +50,8 @@ impl<Id: Clone> From<&Self> for Target<Id> {
     }
 }
 
-// A blanket `From<Id>` would overlap with `From<&str>`, so each target type is listed.
+// A blanket `From<Id>` would overlap with `From<&str>`, so each target type is
+// listed.
 macro_rules! target {
     ($($id:ty),+ $(,)?) => {$(
         impl From<$id> for Target<$id> {

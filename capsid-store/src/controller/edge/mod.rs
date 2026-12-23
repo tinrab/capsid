@@ -65,7 +65,7 @@ const STORED_BYTES: &str = concat!(
     )"
 );
 
-const ALL_ROUTES: &str = "SELECT record FROM edge_routes ORDER BY id";
+const LIST_ALL_ROUTES: &str = "SELECT record FROM edge_routes ORDER BY id";
 
 const PUT_ROUTE: &str = "
     INSERT INTO edge_routes (id, project, name, host, path, record)
@@ -97,7 +97,7 @@ const LIST_API_KEYS: &str = concat!(
     ORDER BY name, id"
 );
 
-const ALL_API_KEYS: &str = "SELECT secret_sha256, record FROM api_keys ORDER BY id";
+const LIST_ALL_API_KEYS: &str = "SELECT secret_sha256, record FROM api_keys ORDER BY id";
 
 const INSERT_API_KEY: &str =
     "INSERT INTO api_keys (id, project, name, secret_sha256, record) VALUES (?1, ?2, ?3, ?4, ?5)";
@@ -137,7 +137,7 @@ fn hosts(connection: &Connection, project: ProjectId) -> Result<Hosts> {
 }
 
 fn api_routes(connection: &Connection) -> Result<Vec<Route>> {
-    let mut routes = records::list::<Route>(connection, ALL_ROUTES, [])?;
+    let mut routes = records::list::<Route>(connection, LIST_ALL_ROUTES, [])?;
     routes.retain(|route| route.spec.target == Target::Api);
     Ok(routes)
 }
@@ -297,7 +297,7 @@ struct Serving {
 // The hosts of the routes that edges serve.
 pub(crate) fn served_hosts(connection: &Connection) -> Result<BTreeSet<String>> {
     let mut hosts = BTreeSet::new();
-    for route in records::list::<Route>(connection, ALL_ROUTES, [])? {
+    for route in records::list::<Route>(connection, LIST_ALL_ROUTES, [])? {
         if !hosts.contains(&route.host) && may_have(connection, route.project, &route.host)? {
             hosts.insert(route.host);
         }
@@ -394,7 +394,7 @@ impl ControllerStore {
             spec,
         };
         // A project that lost the host since makes room for this one.
-        for other in records::list::<Route>(&tx, ALL_ROUTES, [])? {
+        for other in records::list::<Route>(&tx, LIST_ALL_ROUTES, [])? {
             if other.host == route.host
                 && other.project != project
                 && !may_have(&tx, other.project, &other.host)?
@@ -624,7 +624,7 @@ impl ControllerStore {
         let tx = self.connection.snapshot()?;
         let mut routes = Vec::new();
         let mut projects = BTreeMap::new();
-        for route in records::list::<Route>(&tx, ALL_ROUTES, [])? {
+        for route in records::list::<Route>(&tx, LIST_ALL_ROUTES, [])? {
             let (spent, public) = match projects.entry(route.project) {
                 Entry::Occupied(known) => *known.get(),
                 Entry::Vacant(unknown) => {
@@ -659,8 +659,9 @@ impl ControllerStore {
             });
         }
 
-        let rows: Vec<(String, String)> =
-            records::rows(&tx, ALL_API_KEYS, [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let rows: Vec<(String, String)> = records::rows(&tx, LIST_ALL_API_KEYS, [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
         let mut keys = BTreeMap::new();
         for (digest, record) in rows {
             let key: ApiKey = records::decode(&record)?;
@@ -690,7 +691,7 @@ impl ControllerStore {
     pub fn edge_ports(&self, node: NodeId) -> Result<Vec<Exposed>> {
         let tx = self.connection.snapshot()?;
         let mut ports: BTreeMap<_, Exposed> = BTreeMap::new();
-        for route in records::list::<Route>(&tx, ALL_ROUTES, [])? {
+        for route in records::list::<Route>(&tx, LIST_ALL_ROUTES, [])? {
             let Destination::Service { port, backends, .. } = self.destination(&route)? else {
                 continue;
             };

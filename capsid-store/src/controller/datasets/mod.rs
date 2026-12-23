@@ -49,7 +49,7 @@ const VERSION_BY_NUMBER: &str =
 const LIST_VERSIONS: &str =
     "SELECT record FROM dataset_versions WHERE dataset = ?1 ORDER BY number DESC";
 
-const LIST_EVERY_VERSION: &str = "SELECT record FROM dataset_versions";
+const LIST_ALL_VERSIONS: &str = "SELECT record FROM dataset_versions";
 
 const DELETE_VERSION: &str = "DELETE FROM dataset_versions WHERE dataset = ?1 AND number = ?2";
 
@@ -73,7 +73,7 @@ const PROJECT_HAS_FILE: &str =
     "SELECT EXISTS(SELECT 1 FROM dataset_files WHERE project = ?1 AND digest = ?2)";
 
 // A project's versions share equal files, so each counts once for it.
-const STORED: &str = concat!(
+const STORED_BYTES: &str = concat!(
     "SELECT COALESCE(SUM(bytes), 0) FROM (
         SELECT DISTINCT project, digest, bytes FROM dataset_files WHERE ",
     in_projects!("?1"),
@@ -197,7 +197,7 @@ pub(crate) fn pin(connection: &Connection, project: ProjectId, mounts: &mut [Mou
 
 // What the project and those below it keep in datasets.
 pub(crate) fn stored_mib(connection: &Connection, scope: Scope) -> Result<u64> {
-    quota::stored_mib(connection, STORED, scope)
+    quota::stored_mib(connection, STORED_BYTES, scope)
 }
 
 // Every dataset's size, for the meter. A file that several datasets of a project
@@ -493,7 +493,7 @@ impl ControllerStore {
 
     // Every recorded version, whose files each controller keeps.
     pub fn list_dataset_versions(&self) -> Result<Vec<Version>> {
-        records::list(&self.connection, LIST_EVERY_VERSION, [])
+        records::list(&self.connection, LIST_ALL_VERSIONS, [])
     }
 
     // Whether a file belongs to the version that an instance mounts.
