@@ -175,7 +175,7 @@ capsid durable fetch rooms/room-42 /messages -X POST -d 'hello'
 
 A request to an image class starts the key's sandbox if it isn't running, and waits up to `ready_timeout_ms` until it's ready.
 A request to a script class is sent to the owner of the key's shard, and waits up to 10 seconds if the shard has none or is moving.
-An object takes one request at a time, and up to 128 more wait for it, or fewer if the profile's `durable_waiting` is lower.
+A request to an object can also [wait for the object](/docs/reference/durable-object#waiting-requests), behind at most 128 others, or fewer if the profile's `durable_waiting` is lower.
 The next ones get a 503.
 
 ## Inspecting a key

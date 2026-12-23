@@ -24,7 +24,7 @@ To learn how to do something, start with the [guides](/docs/guides).
 
 ## Commands
 
-- [Commands](/docs/reference/cli): every command and flag.
+- [Commands](/docs/reference/cli): every command and flag, and the options that mean the same everywhere.
 - [Files in a sandbox](/docs/reference/files): `capsid fs` and its API route.
 - [Failures and exit codes](/docs/reference/failures): the categories, and the exit code of each.
 
@@ -72,24 +72,6 @@ To learn how to do something, start with the [guides](/docs/guides).
 
 - [Sleep and standby](/docs/reference/sleep-and-standby): what counts as idle, what wakes a sandbox, and what a save keeps.
 - [Metrics](/docs/reference/metrics): what Prometheus can collect.
-
-## Options that every command shares
-
-These options mean the same on every command that has them.
-The [command reference](/docs/reference/cli) lists every command with its other options.
-
-| Option               | Meaning                                                                                       |
-| -------------------- | --------------------------------------------------------------------------------------------- |
-| `--json`             | Prints the record as JSON; without it, a command that changes something prints its name or ID |
-| `-d`, `--detach`     | Returns at once; without it, the command waits for what it starts                             |
-| `--timeout DURATION` | How long to wait, such as `10m`; what the command started keeps running after that            |
-| `--yes`              | Confirms that a command may delete data that can't be restored                                |
-| `--request-id ID`    | Gives the change an ID, so that you can run the command again without making the change twice |
-
-**Rules**
-
-- A command that needs `--yes` fails with `invalid_input` without it, and changes nothing.
-- `--timeout` of `capsid hook put` is how long the hook may take to answer.
 
 ## Limits
 

@@ -1,9 +1,10 @@
 ---
 title: Check every deploy with an admission hook
-description: Write a script that Capsid asks before it starts anything in a project, refuse images from other registries, and change specs on the way.
+description: Write a script that Capsid asks before a project deploys or runs anything, refuse images from other registries, and change specs on the way.
 ---
 
-An admission hook is code of yours that Capsid asks before it starts something in a project or in the projects below it.
+An admission hook is code of yours that Capsid asks before a project, or a project below it, deploys or runs something.
+Hooks don't see [scripts](/docs/concepts/scripts) or [durable classes](/docs/concepts/durables).
 In this guide, you write one that accepts only images from your registry, and another that adds a variable to everything that starts.
 
 ## Create the projects

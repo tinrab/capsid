@@ -3,7 +3,7 @@ title: Failures and exit codes
 description: The shape of every failure, its categories, and what each exit code of capsid means.
 ---
 
-Every failure has the same shape, wherever it comes from:
+A failure has the same shape wherever it comes from:
 
 ```json
 { "failure": "not_found", "reason": "instance web not found" }
@@ -12,15 +12,15 @@ Every failure has the same shape, wherever it comes from:
 `failure` is one of the categories below, and `reason` says what went wrong.
 Some failures have more fields, such as `next` and `epoch` of a refused ledger write.
 
-| From                       | How you get it                                                                                   |
-| -------------------------- | ------------------------------------------------------------------------------------------------ |
-| The API                    | The body of any response with a status of 400 or more                                            |
-| The guest API in a sandbox | The body of a response, as from the API                                                          |
-| `capsid` with `--json`     | One line on standard error                                                                       |
-| The MCP server             | The text of a failed tool call                                                                   |
-| The Python SDK             | An exception of the category's class, with `reason`, `status`, and the other fields in `details` |
-| The TypeScript SDK         | An error of the class with the same name as in Python, with the same fields                      |
-| A script                   | An `Error` that a failed call through `env` throws, whose `failure` property is the category     |
+| From                       | How you get it                                                                                                  |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| The API                    | The body of a response with a status of 400 or more, with [a few exceptions](/docs/reference/http-api#failures) |
+| The guest API in a sandbox | The body of a response, as from the API                                                                         |
+| `capsid` with `--json`     | One line on standard error                                                                                      |
+| The MCP server             | The text of a failed tool call                                                                                  |
+| The Python SDK             | An exception of the category's class, with `reason`, `status`, and the other fields in `details`                |
+| The TypeScript SDK         | An error of the class with the same name as in Python, with the same fields                                     |
+| A script                   | An `Error` that a failed call through `env` throws, whose `failure` property is the category                    |
 
 ## Categories
 
