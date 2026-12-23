@@ -63,7 +63,7 @@ To get the data back, make a new volume with `capsid volume create copy --from-b
 You can back up a volume while a VM writes to it.
 Writes wait while Capsid copies the disk, for at most 30 seconds, and a backup that takes longer fails.
 The result is what you'd have after a power cut, which databases can recover from.
-With gVisor or Docker, stop the sandbox that writes to the volume first.
+A gVisor volume can be backed up only while no running sandbox writes to it, and a Docker volume not at all.
 
 In a cluster, backups are stored on the controllers.
 
