@@ -1,13 +1,11 @@
 use std::{
-    error::Error as StdError,
-    fmt,
     fs::{self, DirBuilder, File},
     io::{self, Read, Seek, SeekFrom},
     os::{
         fd::{AsFd, OwnedFd},
         unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt},
     },
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use rustix::{
@@ -43,30 +41,6 @@ const PRIVATE_FLAGS: OFlags = OFlags::RDONLY
 
 const TEMPORARY_SUFFIX: &str = ".tmp";
 
-#[derive(Debug)]
-enum FileError {
-    NoParent(PathBuf),
-    NotPrivate(Option<PathBuf>),
-}
-
-impl fmt::Display for FileError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NoParent(path) => write!(formatter, "{} has no parent directory", path.display()),
-            Self::NotPrivate(Some(path)) => write!(
-                formatter,
-                "{} must be a private directory owned by this user; existing directories are never chmodded implicitly",
-                path.display()
-            ),
-            Self::NotPrivate(None) => {
-                formatter.write_str("directory must be private and owned by this user")
-            }
-        }
-    }
-}
-
-impl StdError for FileError {}
-
 // Replaces the file at `path` with what `write` produces, readable only by
 // its owner, so a crash leaves either the old file or the new one.
 pub fn atomic_write(
@@ -74,10 +48,11 @@ pub fn atomic_write(
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            FileError::NoParent(path.to_owned()),
-        ));
+        return Err(Failure::new(
+            Category::InvalidInput,
+            format!("{} has no parent directory", path.display()),
+        )
+        .into_io());
     };
     let parent = if parent.as_os_str().is_empty() {
         Path::new(".")
@@ -132,7 +107,14 @@ pub fn private_directory(path: &Path) -> io::Result<()> {
         Some(metadata) if metadata.is_dir() && owned_privately(metadata.uid(), metadata.mode()) => {
             Ok(())
         }
-        Some(_) => Err(not_private(Some(path))),
+        Some(_) => Err(Failure::new(
+            Category::PermissionDenied,
+            format!(
+                "{} must be a private directory owned by this user; existing directories are never chmodded implicitly",
+                path.display()
+            ),
+        )
+        .into_io()),
         None => DirBuilder::new()
             .recursive(true)
             .mode(PRIVATE_DIRECTORY_MODE)
@@ -155,7 +137,11 @@ pub fn require_private(directory: impl AsFd) -> io::Result<()> {
     if owned_privately(stat.st_uid, stat.st_mode) {
         Ok(())
     } else {
-        Err(not_private(None))
+        Err(Failure::new(
+            Category::PermissionDenied,
+            "directory must be private and owned by this user",
+        )
+        .into_io())
     }
 }
 
@@ -243,13 +229,6 @@ pub fn block_device_bytes(file: &File) -> io::Result<u64> {
 
 fn owned_privately(uid: u32, mode: u32) -> bool {
     uid == process::geteuid().as_raw() && mode & GROUP_AND_OTHER_BITS == 0
-}
-
-fn not_private(path: Option<&Path>) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        FileError::NotPrivate(path.map(Path::to_owned)),
-    )
 }
 
 #[cfg(test)]

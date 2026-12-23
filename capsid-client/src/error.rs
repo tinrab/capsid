@@ -31,7 +31,7 @@ pub enum Error {
     Protocol(#[from] capsid_protocol::Error),
 
     #[error(transparent)]
-    Files(#[from] capsid_file::Error),
+    Files(capsid_file::Error),
 
     #[error(transparent)]
     Image(#[from] capsid_image::Error),
@@ -78,20 +78,13 @@ impl Categorized for Error {
     }
 }
 
-impl From<capsid_host::Error> for Error {
-    fn from(error: capsid_host::Error) -> Self {
-        match error {
-            capsid_host::Error::Io(error) => Self::Io(error),
-            error => Self::Host(error),
-        }
-    }
-}
-
 impl From<JoinError> for Error {
     fn from(error: JoinError) -> Self {
         Self::internal("background task failed").with_source(error)
     }
 }
+
+capsid_core::wrapped_errors!(Error { Host(capsid_host), Files(capsid_file) });
 
 capsid_core::failure_conversions!(Error);
 

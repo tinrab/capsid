@@ -42,11 +42,4 @@ impl Categorized for Error {
     }
 }
 
-impl From<capsid_guest::Error> for Error {
-    fn from(error: capsid_guest::Error) -> Self {
-        match error {
-            capsid_guest::Error::Io(error) => Self::Io(error),
-            error => Self::Guest(error),
-        }
-    }
-}
+capsid_core::wrapped_errors!(Error { Guest(capsid_guest) });

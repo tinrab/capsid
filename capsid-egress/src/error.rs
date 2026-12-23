@@ -53,25 +53,9 @@ impl Categorized for Error {
     }
 }
 
+capsid_core::wrapped_errors!(Error { Host(capsid_host), Client(capsid_client) });
+
 capsid_core::failure_conversions!(Error);
-
-impl From<capsid_host::Error> for Error {
-    fn from(error: capsid_host::Error) -> Self {
-        match error {
-            capsid_host::Error::Io(error) => Self::Io(error),
-            error => Self::Host(error),
-        }
-    }
-}
-
-impl From<capsid_client::Error> for Error {
-    fn from(error: capsid_client::Error) -> Self {
-        match error {
-            capsid_client::Error::Io(error) => Self::Io(error),
-            error => Self::Client(error),
-        }
-    }
-}
 
 impl From<http::Error> for Error {
     fn from(error: http::Error) -> Self {

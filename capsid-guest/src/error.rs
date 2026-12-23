@@ -1,6 +1,6 @@
 use std::{io, result};
 
-use capsid_core::{Categorized, Category, Failure, category_of, io_category};
+use capsid_core::{Categorized, Category, Failure, io_category};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -17,7 +17,7 @@ pub enum Error {
     Protocol(#[from] capsid_protocol::Error),
 
     #[error(transparent)]
-    Files(#[from] capsid_file::Error),
+    Files(capsid_file::Error),
 }
 
 pub type Result<T, E = Error> = result::Result<T, E>;
@@ -31,8 +31,7 @@ impl Error {
             Self::Io(error) => io_category(error),
             Self::Json(_) => Category::InvalidInput,
             Self::Protocol(error) => error.category(),
-            // A copy failure that wraps no I/O error is bad input from a peer.
-            Self::Files(error) => category_of(error).unwrap_or(Category::InvalidInput),
+            Self::Files(error) => error.category(),
         }
     }
 }
@@ -42,6 +41,8 @@ impl Categorized for Error {
         Self::category(self)
     }
 }
+
+capsid_core::wrapped_errors!(Error { Files(capsid_file) });
 
 capsid_core::errno_conversion!(Error);
 

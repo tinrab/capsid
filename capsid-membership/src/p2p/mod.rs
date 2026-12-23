@@ -324,7 +324,7 @@ impl Network {
                 }
                 Ok(None)
             }
-            Err(Error::Peer(capsid_p2p::Error::Io(error)))
+            Err(Error::Io(error))
                 if matches!(
                     error.kind(),
                     io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused

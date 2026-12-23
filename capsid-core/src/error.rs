@@ -425,6 +425,23 @@ macro_rules! errno_conversion {
     };
 }
 
+// Lets `?` wrap the errors of other crates in the variants named for them. An
+// I/O error inside one becomes the crate's own `Io`, since a transparent
+// variant would hide it from `find` and `category_of`.
+#[macro_export]
+macro_rules! wrapped_errors {
+    ($error:ty { $($variant:ident($wrapped:ident)),+ $(,)? }) => {$(
+        impl ::core::convert::From<$wrapped::Error> for $error {
+            fn from(error: $wrapped::Error) -> Self {
+                match error {
+                    $wrapped::Error::Io(error) => Self::Io(error),
+                    error => Self::$variant(error),
+                }
+            }
+        }
+    )+};
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

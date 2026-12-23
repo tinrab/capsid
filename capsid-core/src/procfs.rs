@@ -1,7 +1,6 @@
 use std::{
     collections::HashMap,
-    error::Error as StdError,
-    fmt, fs, io,
+    fs, io,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     str::FromStr,
@@ -15,7 +14,10 @@ use rustix::{
 };
 use uuid::Uuid;
 
-use crate::units::{KIB, MIB, SECOND_MS};
+use crate::{
+    error::{Category, Failure},
+    units::{KIB, MIB, SECOND_MS},
+};
 
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
@@ -39,17 +41,6 @@ const START_TICKS_FIELD: usize = 19;
 const RESIDENT_FIELD: usize = 21;
 
 const PF_KTHREAD: u64 = 0x0020_0000;
-
-#[derive(Debug)]
-struct Malformed(&'static str);
-
-impl fmt::Display for Malformed {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "malformed {}", self.0)
-    }
-}
-
-impl StdError for Malformed {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stat {
@@ -281,7 +272,7 @@ fn number<T: FromStr>(text: &str, name: &'static str) -> io::Result<T> {
 }
 
 fn malformed(name: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, Malformed(name))
+    Failure::new(Category::Internal, format!("malformed {name}")).into_io()
 }
 
 // A mount may name an alias of its device; the device number can't.

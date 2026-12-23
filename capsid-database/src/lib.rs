@@ -56,33 +56,6 @@ pub enum StoreError {
     Kms(#[from] capsid_kms::Error),
 }
 
-impl From<capsid_identity::Error> for StoreError {
-    fn from(error: capsid_identity::Error) -> Self {
-        match error {
-            capsid_identity::Error::Io(error) => Self::Io(error),
-            error => Self::Identity(error),
-        }
-    }
-}
-
-impl From<capsid_egress::Error> for StoreError {
-    fn from(error: capsid_egress::Error) -> Self {
-        match error {
-            capsid_egress::Error::Io(error) => Self::Io(error),
-            error => Self::Egress(error),
-        }
-    }
-}
-
-impl From<capsid_host::Error> for StoreError {
-    fn from(error: capsid_host::Error) -> Self {
-        match error {
-            capsid_host::Error::Io(error) => Self::Io(error),
-            error => Self::Host(error),
-        }
-    }
-}
-
 impl StoreError {
     capsid_core::failure_constructors!();
 
@@ -234,5 +207,11 @@ named_enum! {
         Relationship = "relationship",
     }
 }
+
+capsid_core::wrapped_errors!(StoreError {
+    Host(capsid_host),
+    Egress(capsid_egress),
+    Identity(capsid_identity),
+});
 
 capsid_core::failure_conversions!(StoreError);

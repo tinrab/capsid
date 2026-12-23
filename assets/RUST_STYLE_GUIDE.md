@@ -38,7 +38,7 @@ Where older code differs, change it to match when you touch it.
   Storage crates return `capsid_database::{Result, StoreError}`.
   Node-runtime, cluster, controller, and binary crates return `capsid_error::{Error, Result}`, whose `capsid_core::Category` decides the HTTP status through `Error::status()`; `Error::is_infrastructure()` tells a poller whether to retry.
   Every error has the same shape: a `#[error(transparent)] Failure(capsid_core::Failure)` variant beside typed `#[from]` variants for other crates' errors, `capsid_core::failure_constructors!()` for the `invalid`, `not_found`, `conflict`, `denied`, `busy`, `quota_exceeded`, `timed_out`, `corrupt`, `internal`, `with_source`, `is_not_found`, and `is_busy` methods, a `category()`, and `impl Categorized`.
-  A conversion wraps the other crate's error and unwraps only its `Io` variant.
+  A conversion wraps the other crate's error and unwraps only its `Io` variant, as `capsid_core::wrapped_errors!` writes it for each crate whose error has one.
   Stored state that is missing or does not parse is `corrupt`; `conflict` is for a real ownership or version mismatch.
   A type-erased error is classified by `capsid_core::category_of` or `io_category`, which find the `Failure` in its chain; an error crosses an `io::Result` boundary through `Failure::into_io` so its category survives.
   No variant carries only a `&'static str` or a `String` message; a message-only failure is a constructor call such as `Error::conflict("...")`, and a peer's reply of the wrong kind is `Error::unexpected_reply(who)`.

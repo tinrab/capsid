@@ -53,7 +53,7 @@ pub enum Error {
     Image(#[from] ImageError),
 
     #[error(transparent)]
-    Registry(#[from] capsid_registry::Error),
+    Registry(capsid_registry::Error),
 
     #[error(transparent)]
     Protocol(#[from] capsid_protocol::Error),
@@ -62,13 +62,13 @@ pub enum Error {
     Digest(#[from] DigestError),
 
     #[error(transparent)]
-    Files(#[from] capsid_file::Error),
+    Files(capsid_file::Error),
 
     #[error(transparent)]
     Raft(#[from] capsid_raft::Error),
 
     #[error(transparent)]
-    Peer(#[from] capsid_p2p::Error),
+    Peer(capsid_p2p::Error),
 
     #[error(transparent)]
     Client(capsid_client::Error),
@@ -95,54 +95,9 @@ pub enum Error {
     Nix(capsid_nix::Error),
 }
 
-impl From<capsid_nix::Error> for Error {
-    fn from(error: capsid_nix::Error) -> Self {
-        match error {
-            capsid_nix::Error::Io(error) => Self::Io(error),
-            error @ capsid_nix::Error::Failure(_) => Self::Nix(error),
-        }
-    }
-}
-
-impl From<capsid_identity::Error> for Error {
-    fn from(error: capsid_identity::Error) -> Self {
-        match error {
-            capsid_identity::Error::Io(error) => Self::Io(error),
-            error => Self::Identity(error),
-        }
-    }
-}
-
-impl From<capsid_runtime::Error> for Error {
-    fn from(error: capsid_runtime::Error) -> Self {
-        match error {
-            capsid_runtime::Error::Io(error) => Self::Io(error),
-            error => Self::Runtime(error),
-        }
-    }
-}
-
 impl From<ArtifactError> for Error {
     fn from(error: ArtifactError) -> Self {
         Self::Image(error.into())
-    }
-}
-
-impl From<capsid_egress::Error> for Error {
-    fn from(error: capsid_egress::Error) -> Self {
-        match error {
-            capsid_egress::Error::Io(error) => Self::Io(error),
-            error => Self::Egress(error),
-        }
-    }
-}
-
-impl From<capsid_client::Error> for Error {
-    fn from(error: capsid_client::Error) -> Self {
-        match error {
-            capsid_client::Error::Io(error) => Self::Io(error),
-            error => Self::Client(error),
-        }
     }
 }
 
@@ -154,15 +109,6 @@ impl From<Error> for capsid_egress::Error {
             Error::Io(error) => Self::Io(error),
             Error::Egress(error) => error,
             error => Self::Failure(Failure::wrap(error)),
-        }
-    }
-}
-
-impl From<capsid_host::Error> for Error {
-    fn from(error: capsid_host::Error) -> Self {
-        match error {
-            capsid_host::Error::Io(error) => Self::Io(error),
-            error => Self::Host(error),
         }
     }
 }
@@ -418,6 +364,18 @@ impl Serialize for Error {
         .serialize(serializer)
     }
 }
+
+capsid_core::wrapped_errors!(Error {
+    Registry(capsid_registry),
+    Files(capsid_file),
+    Peer(capsid_p2p),
+    Client(capsid_client),
+    Host(capsid_host),
+    Egress(capsid_egress),
+    Runtime(capsid_runtime),
+    Identity(capsid_identity),
+    Nix(capsid_nix),
+});
 
 capsid_core::failure_conversions!(Error);
 
