@@ -229,3 +229,31 @@ fn test_published_and_provided_ports_share_one_limit() -> Result {
     assert_eq!(ports.len(), 16);
     Ok(())
 }
+
+#[test]
+fn test_a_launch_names_its_network_by_id_or_name() -> Result {
+    let id = NetworkId::new();
+    assert_eq!(
+        id.to_string().parse::<NetworkTarget>()?,
+        NetworkTarget::Id(id)
+    );
+    let name = NetworkTarget::Name("store".parse()?);
+    assert_eq!("store".parse::<NetworkTarget>()?, name);
+    assert_eq!(serde_json::to_string(&name)?, "\"store\"");
+    assert!("Not A Name".parse::<NetworkTarget>().is_err());
+
+    let mut run: RunSpec = serde_json::from_value(serde_json::json!({
+        "name": "kv",
+        "image": "hello",
+        "resources": Resources::default(),
+        "private_network": { "network": "store", "provide": ["kv:8080"] },
+    }))?;
+    run.validate()?;
+    // Only an ID says which network an instance is on.
+    assert!(run.launch.private_attachment().is_err());
+    let attachment = run.launch.private_network.as_mut().ok_or("no attachment")?;
+    attachment.network = NetworkTarget::Id(id);
+    let attachment = run.launch.private_attachment()?.ok_or("no attachment")?;
+    assert_eq!(attachment.network, id);
+    Ok(())
+}

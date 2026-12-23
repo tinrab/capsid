@@ -77,7 +77,12 @@ fn pending(stage: RunStage) -> State {
     }
 }
 
-pub fn start(context: &mut Context<'_>, request: RequestId, run: RunSpec) -> Result<RunResponse> {
+pub fn start(
+    context: &mut Context<'_>,
+    request: RequestId,
+    mut run: RunSpec,
+) -> Result<RunResponse> {
+    context.store.resolve_private_network(&mut run.launch)?;
     if let Some(response) = replay(context.store, request, &run)? {
         return Ok(response);
     }
@@ -90,7 +95,7 @@ pub fn start(context: &mut Context<'_>, request: RequestId, run: RunSpec) -> Res
         &lineage,
         &run.launch.image,
         run.launch.runtime,
-        run.launch.pull_policy,
+        run.launch.pull_policy.unwrap_or_default(),
         RequestId::new(),
     )?;
     let (image, preparation) = match selection {
@@ -152,7 +157,7 @@ fn admit(context: &Context<'_>, run: &RunSpec) -> Result<(Vec<VolumeMount>, Vec<
     run.validate()?;
     context
         .store
-        .validate_private_attachment(run.launch.private_network.as_ref())?;
+        .validate_private_attachment(run.launch.private_attachment()?.as_ref())?;
     let mounts = context
         .store
         .resolve_mounts(run.launch.runtime, &run.launch.mounts)?;

@@ -5,8 +5,7 @@
 # one replica at a time, and only while the other two answer /health.
 #
 # A replica is reached by its ordinal on a private network with ordinal names.
-# Create the network, uncomment [private_network] below with the network's ID,
-# and deploy:
+# Create the network, uncomment [private_network] below, and deploy:
 #
 # capsid pull docker.io/library/python:3.13-slim
 # capsid network create store --service kv:8080 --ordinals kv=3
@@ -80,5 +79,5 @@ path = "/data"
 max_unavailable = 1
 
 # [private_network]
-# network = "NETWORK_ID"
+# network = "store"
 # provide = ["kv:8080"]

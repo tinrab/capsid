@@ -70,7 +70,10 @@ impl Request for Deploy {
     }
 }
 
-fn deploy(context: &mut Context<'_>, request: DeployRequest) -> Result<Inspection> {
+fn deploy(context: &mut Context<'_>, mut request: DeployRequest) -> Result<Inspection> {
+    context
+        .store
+        .resolve_private_network(&mut request.spec.template.launch)?;
     let spec = Valid::create(request.spec)?;
     if let Some(workload) = context
         .store
@@ -100,7 +103,7 @@ fn admit(context: &mut Context<'_>, spec: &Valid<Spec>) -> Result<()> {
     let template = &spec.template;
     context
         .store
-        .validate_private_attachment(template.launch.private_network.as_ref())?;
+        .validate_private_attachment(template.launch.private_attachment()?.as_ref())?;
     if template.kind == Kind::Job {
         require_no_restart(&template.launch.secrets)?;
     }
@@ -128,7 +131,11 @@ impl Request for Plan {
     const ADMITS_RESOURCES: bool = true;
 
     fn run(self, mut context: Context<'_>) -> Result<DeployPlan> {
-        let spec = Valid::create(self.request.spec)?;
+        let mut spec = self.request.spec;
+        context
+            .store
+            .resolve_private_network(&mut spec.template.launch)?;
+        let spec = Valid::create(spec)?;
         admit(&mut context, &spec)?;
         let candidates = match placement_candidates(context.root, context.store) {
             Ok(candidates) => candidates,

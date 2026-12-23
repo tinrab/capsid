@@ -309,6 +309,16 @@ impl Validate for Spec {
             ));
         }
 
+        if launch.pull_policy.is_some() {
+            return Err(Error::invalid(
+                "a function takes no pull_policy; its image is pulled or imported before the deploy",
+            ));
+        }
+
+        launch
+            .placement
+            .check_without_replicas("a function's sandboxes")?;
+
         if self.reuse && launch.datasets.iter().any(dataset::Mount::writes) {
             return Err(Error::invalid(
                 "a new version of a dataset is published when its sandbox ends; a function that writes one can't reuse sandboxes",
@@ -1359,5 +1369,35 @@ pub struct SendRequest<P = Payload> {
 impl Validate for SendRequest {
     fn validate(&self) -> Result<()> {
         check_step_value(&self.value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use capsid_core::testing::Result;
+
+    use super::*;
+
+    #[test]
+    fn test_a_function_refuses_what_a_deploy_would_ignore() -> Result {
+        let spec = |field: &str, value: serde_json::Value| -> Result<Spec> {
+            let mut spec = serde_json::json!({
+                "name": "square", "image": "python",
+                "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32}
+            });
+            spec[field] = value;
+            Ok(serde_json::from_value(spec)?)
+        };
+        spec("placement", serde_json::json!({"labels": {"zone": "a"}}))?.validate()?;
+        for (field, value) in [
+            ("pull_policy", serde_json::json!("missing")),
+            ("pull_policy", serde_json::json!("never")),
+            ("placement", serde_json::json!({"spread": "zone"})),
+            ("placement", serde_json::json!({"max_per_worker": 1})),
+        ] {
+            let refused = spec(field, value.clone())?.validate();
+            assert!(refused.is_err(), "accepted {field} = {value}");
+        }
+        Ok(())
     }
 }

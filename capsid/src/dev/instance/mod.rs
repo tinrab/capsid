@@ -103,7 +103,7 @@ async fn target(client: &Client, name: Option<String>) -> Result<Target> {
     let whoami: Whoami = client.get(route::WHOAMI).await?;
     let relative = name.unwrap_or_else(|| instance_name(&whoami));
     let parent = whoami.project.ok_or_else(no_project)?;
-    // A fork's path goes on below its instance, one name at a time.
+    // A fork's path continues below its instance, one name at a time.
     let names = relative
         .split('/')
         .map(|name| Ok(name.parse::<Name>()?))

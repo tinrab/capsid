@@ -26,7 +26,11 @@ impl Request for Deploy {
     type Reply = Function;
 
     fn run(self, context: Context<'_>) -> Result<Function> {
-        let request = Valid::create(self.request)?;
+        let mut request = self.request;
+        context
+            .store
+            .resolve_private_network(&mut request.spec.launch)?;
+        let request = Valid::create(request)?;
         let secrets = &request.spec.launch.secrets;
         require_no_restart(secrets)?;
         context.store.check_bindings(secrets)?;

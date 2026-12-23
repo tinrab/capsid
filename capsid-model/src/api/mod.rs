@@ -12,7 +12,7 @@ use crate::{
     pool, time::UnixMillis, workload,
 };
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 pub const VERSION_HEADER: &str = "x-capsid-api";
 

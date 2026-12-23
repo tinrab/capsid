@@ -317,7 +317,7 @@ pub(crate) struct RunArgs {
         hide_default_value = true,
         value_name = "WHEN",
         conflicts_with = "auto_remove",
-        help = "Keep a copy of the sandbox on a second worker, where it goes on if its own is gone: `asleep` while it sleeps, or `always`, which also saves it while it runs; it then goes back to its last save"
+        help = "Keep a copy of the sandbox on a second worker, where it resumes if its own is gone: `asleep` while it sleeps, or `always`, which also saves it while it runs; it then goes back to its last save"
     )]
     standby: Standby,
 
@@ -485,7 +485,7 @@ async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
                 http: args.http_rules,
             };
             network.validate_attachment(&attachment)?;
-            Some(attachment)
+            Some(attachment.into())
         }
         None => None,
     };
@@ -506,7 +506,7 @@ async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         .collect();
     let launch = Launch {
         image: args.image,
-        pull_policy: args.pull_policy,
+        pull_policy: Some(args.pull_policy),
         entrypoint: args.entrypoint,
         argv: args.argv,
         environment: parse::variables("--env", args.environment)?,

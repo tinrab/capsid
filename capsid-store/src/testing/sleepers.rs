@@ -36,7 +36,7 @@ pub fn service(store: &mut ControllerStore, spec: Spec) -> Result<(Workload, Ins
     run.name = Name::workload_run(request.as_uuid());
     let resolved = InstanceSpec {
         sleep_after_ms: run.sleep_after_ms,
-        private_network: run.launch.private_network.clone(),
+        private_network: run.launch.private_attachment()?,
         exposed_ports: run.launch.exposed_ports.clone(),
         published_ports: run.launch.published_ports.clone(),
         mounts,

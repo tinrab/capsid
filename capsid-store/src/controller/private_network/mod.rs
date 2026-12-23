@@ -7,14 +7,15 @@ use std::{
 
 use capsid_database::{Resource, Result, StoreError, records, target::Target};
 use capsid_model::{
-    DesiredState, EgressPolicy, Instance, InstanceId, LedgerId, Name, NetworkId, NodeId,
+    DesiredState, EgressPolicy, Instance, InstanceId, Launch, LedgerId, Name, NetworkId, NodeId,
     ObservedState, ProjectId, RequestId, RevisionId, ServiceId, Valid,
     ledger::{Ledger, Writer},
     load::Wakes,
     private_network::{
         self, Addressed, Attachment, CallRoute, Canary, ConnectionStatus, Denial, DnsLabel,
-        Endpoint, HolderView, Identity, Inspection, Member, Network, NetworkSpec, OrdinalView,
-        Routes, ServeRoute, Service, ServiceHolder, ServicePort, ServiceSource, ServiceView,
+        Endpoint, HolderView, Identity, Inspection, Member, Network, NetworkSpec, NetworkTarget,
+        OrdinalView, Routes, ServeRoute, Service, ServiceHolder, ServicePort, ServiceSource,
+        ServiceView,
     },
     project::Limit,
     publication::Split,
@@ -637,7 +638,7 @@ impl ControllerStore {
 
             let admission = self.admission(&workload)?;
             let launch = revision.spec.launch;
-            if let Some(attachment) = launch.private_network
+            if let Some(attachment) = launch.private_attachment()?
                 && admission.hold
                 && !admission.full
             {
@@ -785,6 +786,19 @@ impl ControllerStore {
 
     pub fn list_private_networks(&self) -> Result<Vec<Network>> {
         records::list(&self.connection, LIST_PRIVATE_NETWORKS, [self.scope.glob()])
+    }
+
+    // Puts the ID of the project's network that a launch names in place of the
+    // name, so that what is stored holds the ID.
+    pub fn resolve_private_network(&self, launch: &mut Launch) -> Result<()> {
+        if let Some(attachment) = &mut launch.private_network
+            && let NetworkTarget::Name(name) = &attachment.network
+        {
+            let scope = Scope::Project(self.project());
+            let network: Network = named::find_named(&self.connection, scope, name.as_str())?;
+            attachment.network = NetworkTarget::Id(network.id);
+        }
+        Ok(())
     }
 
     pub fn validate_private_attachment(&self, attachment: Option<&Attachment>) -> Result<()> {
