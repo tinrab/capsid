@@ -110,9 +110,13 @@ pub(crate) fn wait<T: Send + 'static>(
     runtime.spawn(async move {
         let _ = sender.send(future.await);
     });
-    receiver.recv().map_err(|error| {
-        StoreError::authority("controller consensus runtime stopped").with_source(error)
-    })
+    // An error with a source would no longer count as infrastructure.
+    let Ok(value) = receiver.recv() else {
+        return Err(StoreError::authority(
+            "controller consensus runtime stopped",
+        ));
+    };
+    Ok(value)
 }
 
 impl Group {
