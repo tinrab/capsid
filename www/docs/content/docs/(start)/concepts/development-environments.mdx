@@ -27,7 +27,7 @@ capsid dev run -- blender --version
 
 `capsid dev lock` writes `capsid.lock`, which you commit with the file.
 It pins the base image, the nixpkgs commit, and every package with its hash, so the same lock gives the same environment on any cluster.
-`capsid dev build`, `run`, `up`, and `prebuild` refuse a lock that doesn't match the file.
+`capsid dev build`, `run`, `up`, and `prebuild` refuse the lock if the image or the packages in the file have changed since.
 
 Packages come from nixpkgs, without Nix on your machine or the hosts.
 Nix runs once, in a sandbox, when you lock.

@@ -67,8 +67,8 @@ A project can let the ones below use some of what it has, without a copy:
 
 ## Sharing the hosts fairly
 
-Some queues are shared by all projects, such as image downloads and waiting runs.
-A project other than `default` fills at most a quarter of such a queue, and downloads take turns between projects.
+Some queues are shared by all projects, such as image pulls and waiting runs.
+A project other than `default` fills at most a quarter of such a queue, and pulls take turns between projects.
 
 Some records are limited for the whole cluster, such as ledgers and buckets.
 A project other than `default` gets an eighth of that limit if its profile doesn't set another number.

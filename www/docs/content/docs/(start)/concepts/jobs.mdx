@@ -64,8 +64,9 @@ If a worker stops answering, nobody can tell whether the program finished.
 With `retry = "on_failure"` and attempts left, Capsid starts the job on another worker, with an empty disk.
 The lost worker may still be running the first attempt, so the program can run twice at the same time.
 
-Without a retry, or if the job has a volume or a workspace that it writes, the run becomes `unknown`.
-It stays so until the worker returns, or until you run `capsid workload retry --allow-unknown`.
+Without a retry, the state of the run becomes `unknown`.
+The same happens if the job mounts a volume, or a workspace that it can write to.
+The run stays `unknown` until the worker returns, or until you run `capsid workload retry --allow-unknown`.
 
 ## Many jobs at once
 

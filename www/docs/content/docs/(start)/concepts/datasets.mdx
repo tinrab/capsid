@@ -50,7 +50,7 @@ Otherwise the files are dropped.
 Until then, the files are on the sandbox's writable disk, so make that large enough with `--writable-mib`.
 A file with holes counts in full.
 If the project has no room for the version, the worker keeps the files and tries again for a day, and then drops them.
-A version that would leave a worker's waiting versions with more than half of its room for datasets is dropped at once.
+Versions that aren't published yet can take up half of a worker's room for datasets, and one that doesn't fit is dropped at once.
 
 ## Where the files are
 

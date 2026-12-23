@@ -40,7 +40,6 @@ capsid registry login registry.example.com --username ci --secret registry
 ```
 
 All pulls of the project from that registry then use this login.
-A project can have logins for 64 registries.
 
 ## Images from a file
 
@@ -115,13 +114,13 @@ The same files have the same ID on every machine.
 A bundle holds at most 64 MiB in 4,096 entries.
 Put data in a [volume](/docs/concepts/storage) or a [dataset](/docs/concepts/datasets).
 
-`capsid bundle push` stores a bundle in a registry, as an OCI artifact of the type `application/vnd.capsid.bundle.v1`.
-`capsid bundle pull` gets it into another project under the same ID.
+`capsid bundle push` stores a bundle in a registry, and `capsid bundle pull` gets it from there into another project or cluster, under the same ID.
 
 ## Sharing with other projects
 
 An image name belongs to its project.
-`capsid image share NAME --with subtree` lets the projects below use it too, and a cluster admin can share it with every project, with `--with cluster`.
+`capsid image share NAME --with subtree` lets the projects below use it too.
+A cluster admin can share it with every project, using `--with cluster`.
 
 When you use a name, Capsid looks in your project first, then in the projects above it, and then in what is shared with the cluster.
 

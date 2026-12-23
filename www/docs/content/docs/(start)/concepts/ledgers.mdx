@@ -38,7 +38,7 @@ A ledger is what you build on: a queue of tasks that workers take in turn, the h
 
 ## One writer at a time
 
-Until someone claims a ledger, every sandbox that has it for `append` can write.
+Until someone claims a ledger, every sandbox that names it at launch can append, except with `--ledger events:read`.
 A **claim** makes one sandbox the holder, and from then on only its writes are accepted:
 
 ```python

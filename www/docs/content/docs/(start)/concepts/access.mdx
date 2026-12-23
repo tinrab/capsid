@@ -62,7 +62,7 @@ Every process in the sandbox can do that, so don't run code there that you don't
 | Role            | In short                                                                    |
 | --------------- | --------------------------------------------------------------------------- |
 | `caller`        | Calls functions and durables, and reads or cancels its own calls            |
-| `viewer`        | Sees everything in a project but logs and other output                      |
+| `viewer`        | Sees what's in a project, without logs, other output, or secret values      |
 | `developer`     | What `viewer` can do, and creates projects below, which it then administers |
 | `member`        | Runs and changes everything in a project                                    |
 | `admin`         | Also manages tokens, access, and the projects below                         |
@@ -72,15 +72,15 @@ Every process in the sandbox can do that, so don't run code there that you don't
 A role applies to the object you grant it on, and to what's below it: the whole cluster, a project with its projects below, or a single thing.
 
 ```sh
-capsid access grant member --on instance/web --to token/ci --ttl 7d
-capsid access revoke member --on instance/web --from token/ci
+capsid access grant member --on instance/web --to token/support --ttl 7d
+capsid access revoke member --on instance/web --from token/support
 ```
 
 If none of these fit, make [your own role](/docs/reference/roles#your-own-roles) from single actions.
 
 You can't give away more than you have.
-The exception is whoever manages access for the whole cluster, such as an `operator`, who can grant any role on a project.
-On the cluster itself, they can grant only what they hold.
+The exception is whoever manages access for the whole cluster, such as an `operator`: they can grant any role on a project.
+On the cluster itself, they too can grant only what they hold.
 
 ## Hooks
 
@@ -97,7 +97,8 @@ Without `--on`, a hook sees every deploy, create, and run, every function and po
 A hook has 2 seconds to answer, and no answer means no.
 `--timeout` and `--failure allow` change that.
 
-It applies to its project and all projects below, which can't see it, change it, or get around it.
+It applies to its project and all projects below, which can't see or change it.
+Hooks don't see [scripts](/docs/concepts/scripts) or [durable classes](/docs/concepts/durables), so a class can start sandboxes from an image that a hook would refuse.
 
 ## Who did what
 

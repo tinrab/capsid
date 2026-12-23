@@ -11,15 +11,15 @@ capsid cluster nodes
 capsid run -d --name box docker.io/library/alpine:3.22 -- sleep infinity
 ```
 
-The first command lists the hosts, and the second runs on whichever has room.
+The first command lists the workers and proxies, and the second starts a sandbox on a worker that has room.
 
 ## Roles
 
-| Role       | Runs                                                                              | How many            |
-| ---------- | --------------------------------------------------------------------------------- | ------------------- |
-| Controller | The daemon. It keeps the records and decides what runs where, and is a worker too | One or three        |
-| Worker     | Sandboxes                                                                         | As many as you need |
-| Proxy      | Published ports of a service, for example on a host with a public address         | Optional            |
+| Role       | What it does                                                                               | How many            |
+| ---------- | ------------------------------------------------------------------------------------------ | ------------------- |
+| Controller | Keeps the records and decides what runs where. It's a worker too, unless you turn that off | One or three        |
+| Worker     | Runs sandboxes                                                                             | As many as you need |
+| Proxy      | Serves the published ports of a service, for example on a host with a public address       | Optional            |
 
 One of the controllers is the **leader**, which makes the decisions.
 With three, the cluster keeps working if you lose one.
@@ -64,11 +64,13 @@ If no worker fits, the work waits, and `capsid pending` or `capsid workload insp
 
 ## When it's full
 
-What finds no room waits its turn.
-What somebody is waiting for, function calls included, goes before jobs and other calls.
-Between two projects, the one that uses less goes first.
+What finds no room waits its turn, in this order:
 
-Every instance has a priority, 50 by default, and a higher one can push others aside:
+1. What somebody is waiting for, function calls included, goes before jobs and other calls.
+2. Then the higher priority goes first. It's 50 unless you set it.
+3. Between equals, the project that uses less of the cluster goes first.
+
+To make room, Capsid can also stop what already runs:
 
 - Sandboxes that wait unused in a pool, and idle function sandboxes beyond the `warm` ones, always give way.
 - A replica can stop a replica with a lower priority in the same project or one below it.
@@ -85,9 +87,12 @@ Before you update a worker or take it out, **drain** it.
 If a worker vanishes, Capsid can't know whether it's broken or only cut off.
 So by default, services, jobs, and sandboxes wait for it to return, since a second copy could do harm.
 
-Two things don't wait.
-After about 40 seconds, a service with `failover = "replace_unreachable"` gets new replicas elsewhere, and a sandbox with a [standby](/docs/concepts/checkpoints#standby) can continue on the worker that has it.
-[Durables](/docs/concepts/durables) and [ledgers](/docs/concepts/ledgers) with copies on other workers move there sooner.
+These continue on other workers, the first three after about 40 seconds:
+
+- A service with `failover = "replace_unreachable"` gets new replicas.
+- A job with `retry = "on_failure"` starts its next attempt, and [function calls](/docs/concepts/functions#calls) run again. The lost worker may still be running them too.
+- A sandbox with a [standby](/docs/concepts/checkpoints#standby) can resume on the worker that has the copy.
+- [Durables](/docs/concepts/durables) and [ledgers](/docs/concepts/ledgers) with copies on other workers move there sooner.
 
 If the host won't return, say so with `capsid cluster forget NODE --yes`.
 Capsid then starts the work elsewhere where it can.

@@ -80,16 +80,15 @@ A Firecracker sandbox can **sleep** when nobody uses it:
 capsid run -d --name agent --sleep-after 10m docker.io/library/alpine:3.22 -- sleep infinity
 ```
 
-After 10 minutes with no command running and no connection open, Capsid saves its memory in a [checkpoint](/docs/concepts/checkpoints) and stops its VM.
-The host then has the memory back for others.
+After 10 idle minutes, Capsid saves the sandbox's memory in a [checkpoint](/docs/concepts/checkpoints) and stops its VM, which frees the memory on the host.
+A sandbox is idle when no `capsid exec` command runs in it and no connection into it is open.
+The work of its main program doesn't count, so a program that computes without either [has to hold the sandbox awake](/docs/reference/sleep-and-standby#what-counts-as-idle).
 
 The next `capsid exec`, `capsid cp`, SSH session, connection to a published port, or `capsid start` wakes it.
 Its programs resume where they were, in another attempt.
 If you run `capsid stop` instead, Capsid throws the saved memory away, and the next start boots the sandbox from its disk.
 
-With a **standby**, a second worker keeps a copy of the sandbox, and takes over if the first is lost.
-`--standby asleep` copies the sandbox while it sleeps.
-`--standby always` also saves a running sandbox, every 5 minutes by default, and it resumes from its last save on the second worker.
+In a cluster, a second worker can keep a copy of the sandbox, its [standby](/docs/concepts/checkpoints#standby), and take over if the first worker is lost.
 
 ## Output
 

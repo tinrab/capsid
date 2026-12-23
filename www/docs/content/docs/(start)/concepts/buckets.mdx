@@ -68,13 +68,12 @@ It's refused while a sandbox or anything you deployed names the bucket.
 
 The controllers keep the list of objects, and up to three workers keep the bytes of each one.
 A put is answered once most of them have the bytes on disk: two of three, or both of two.
-So in a cluster, losing one worker loses no object.
-A minute after a worker is gone, another one starts to copy what it held.
-With fewer workers, there are fewer copies, and on a single host there's one.
+With two or more copies, losing one worker loses no object.
+A minute after a worker is gone, others start to copy what it held.
+On a single host, there's one copy.
 
-Only workers that others can reach hold objects: those started with `--ingress-endpoint`, and those beside a controller.
-If there are none, Capsid uses every worker that's online.
-A controller started with `--no-worker` doesn't answer bucket requests; send them to one that runs a worker.
+Only workers that the other hosts can reach keep objects, so give each worker an [`--ingress-endpoint`](/docs/guides/add-workers).
+[How the holders are picked](/docs/architecture/buckets#how-the-holders-are-picked) has the details.
 
 Equal objects of one project are stored once, in all its buckets.
 Bytes that no object names are removed after about a day.

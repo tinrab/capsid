@@ -91,8 +91,8 @@ A **disruption budget** tells Capsid how many replicas it may stop on purpose:
 min_ready = 2 # or: max_unavailable = 1
 ```
 
-The budget applies when Capsid drains a worker, makes room for more important work, or runs an update that stops a replica first.
-A replica that isn't ready for another reason counts too, so Capsid waits while the service already has too few.
+The budget applies when Capsid drains a worker, makes room for work with a higher priority, or runs an update that stops a replica before it starts the new one.
+A replica that isn't ready for another reason counts too, so Capsid stops none while the service already has too few.
 
 Your own commands, such as `capsid stop` and `capsid scale`, ignore the budget.
 `capsid move` refuses to break it, unless you add `--force`.

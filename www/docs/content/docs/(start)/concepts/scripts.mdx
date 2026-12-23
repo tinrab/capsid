@@ -38,7 +38,7 @@ Scripts of different projects never share a script host, so each project's scrip
 - Run on a schedule.
 - Export classes that keep state per key, such as one object for each chat room.
   Those are [durables](/docs/concepts/durables).
-- Reconcile the objects of a [kind](/docs/concepts/kinds).
+- Handle the objects of a [kind](/docs/concepts/kinds), a type of record that you define.
   Capsid calls the script with each object, and the script creates what the object asks for.
 - Call other servers with `fetch`, once you allow it.
   The script host has no network access until you run `capsid script host --egress public`.

@@ -58,10 +58,10 @@ A script gets them in its `event` handler, for the kinds that its `events` lists
 
 Each daemon serves numbers for Prometheus at two addresses of its API:
 
-| Address               | What it has                                                                | Who can read it                     |
-| --------------------- | -------------------------------------------------------------------------- | ----------------------------------- |
-| `/v1/metrics`         | All projects, with functions, routes, durables, ledgers, workers, and GPUs | Someone with the role `operator`    |
-| `/v1/project-metrics` | One project and those below it                                             | Anyone with the role `viewer` there |
+| Address               | What it has                                                                | Role it needs             |
+| --------------------- | -------------------------------------------------------------------------- | ------------------------- |
+| `/v1/metrics`         | All projects, with functions, routes, durables, ledgers, workers, and GPUs | `operator` on the cluster |
+| `/v1/project-metrics` | One project and those below it                                             | `viewer` on the project   |
 
 They're labeled by project, not by instance, so their number stays small however many sandboxes you start.
 

@@ -30,7 +30,7 @@ See [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic).
 A project's [profile](/docs/concepts/profiles) can allow only policies, or nothing at all.
 The profile `default` allows all three, at up to 8 MiB/s for each sandbox and direction.
 
-Only IPv4 works today.
+Sandboxes have IPv4 only.
 
 ## In
 
@@ -68,7 +68,7 @@ It reaches any port on the sandbox's loopback, except the [guest API](/docs/refe
 
 Two sandboxes can't reach each other, even on the same host.
 If they should, put them on a **private network**.
-There, a sandbox offers a service under a name, and others call it by that name:
+There, a sandbox offers a service under a name, and others connect to that name:
 
 ```sh
 capsid network create app --service cache:6379

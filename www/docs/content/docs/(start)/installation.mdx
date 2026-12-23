@@ -77,7 +77,7 @@ Only root can use the daemon's socket, so run `capsid` with `sudo`, or in a root
 The other pages leave out the `sudo`.
 
 To pass flags to the daemon, or to change them later, see [Change the daemon's flags](/docs/guides/change-the-daemons-flags).
-Firecracker is the only runtime at first; [Add gVisor or Docker](/docs/guides/add-a-runtime) adds the others.
+Sandboxes run in Firecracker unless you ask for something else, and [Add gVisor or Docker](/docs/guides/add-a-runtime) shows how to offer the other runtimes.
 
 ## Check the host
 
@@ -86,7 +86,8 @@ sudo capsid doctor
 ```
 
 It prints a line for each requirement, `PASS` or `FAIL`, and says how to fix what failed.
-The `fingerprint` in the line `guest_assets` has to be the same on every host of a cluster.
+The line `guest_assets` has a fingerprint of the files that every VM boots.
+It has to be the same on all hosts of a cluster.
 
 ## Upgrade
 

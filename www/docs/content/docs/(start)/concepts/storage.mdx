@@ -35,7 +35,7 @@ capsid run -d --name box --mount volume=data,target=/data,mode=rw \
   docker.io/library/alpine:3.22 -- sleep infinity
 ```
 
-It exists until you remove it with `capsid volume rm data --yes`, whichever sandboxes come and go.
+It stays when its sandbox is removed, until you run `capsid volume rm data --yes`.
 Only one sandbox at a time can use it.
 Except in Docker, it takes its full size on the host from the start.
 You can't resize it.
@@ -79,8 +79,8 @@ A volume without a backup is lost with its worker.
 ## Workspaces
 
 A workspace is a small directory that several VMs mount at once, one of them for writing.
-Another sandbox stores it, on a volume of its own.
-No release has the image of that sandbox yet, so [build and start it](/docs/guides/share-a-directory-between-sandboxes) first, here as `file-store`:
+Its files are in another sandbox, the storage sandbox, which keeps them on a volume.
+Releases don't include the image of the storage sandbox, so [build and start it](/docs/guides/share-a-directory-between-sandboxes) first, here as `file-store`:
 
 ```sh
 capsid workspace create shared --storage file-store --size-mib 64
