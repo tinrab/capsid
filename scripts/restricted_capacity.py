@@ -76,7 +76,7 @@ def run(lab):
         *(blocker["creation_input"]["run"]["image"], "--", "-c", f"{PROGRAM} QUEUED"),
     )
     starting = watch("sandbox-wait.log", *start_sandbox)
-    notice = f"run request {request}: waiting for "
+    notice = f"run request {request}: placement blocked:"
     session.wait(lambda: reported(starting, "sandbox-wait.log", notice), timeout=30)
     source = waiting_run()["source"]
 
@@ -84,7 +84,8 @@ def run(lab):
         value = waiting_run()
         return (
             queued(WAITING)["job"]["id"] == job
-            and value["state"] == {"kind": "pending", "stage": "capacity"}
+            and value["state"]["kind"] == "pending"
+            and value["state"]["stage"] == "capacity"
             and value["source"] == source
         )
 
