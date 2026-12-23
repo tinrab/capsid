@@ -14,7 +14,7 @@ curl -s --unix-socket /run/capsid/capsid.sock http://capsid/v1/self
 Both do the same.
 In the [host runtime](/docs/guides/run-image-locally), only the socket works.
 
-From Python, the [SDK](/docs/reference/python-sdk#inside-a-sandbox) has a function for each of these.
+From Python, the [SDK](/docs/reference/python-in-a-sandbox) has a function for each of these.
 
 ## Conventions
 
@@ -97,120 +97,9 @@ curl -s 'http://127.0.0.1:7377/v1/self/events?after=0&wait_ms=30000'
 
 `GET /v1/services/NAME` returns the address of a service that the sandbox may call, the ports, and how many backends are ready.
 `wakes` is true when none is ready but a call would wait for one to wake or start.
-A service with [ordinal names](/docs/guides/connect-services#reach-one-replica) lists them in `ordinals`, each with its `address` and whether it is `ready`.
-A service with a [holder name](/docs/guides/connect-services#reach-the-replica-that-writes) has `holder`: the name's `address`, whether a ready backend holds the ledger's claim, and that backend's `ordinal` when the service has ordinal names.
+A service with [ordinal names](/docs/reference/private-network#reach-one-replica) lists them in `ordinals`, each with its `address` and whether it is `ready`.
+A service with a [holder name](/docs/reference/private-network#reach-the-replica-that-writes) has `holder`: the name's `address`, whether a ready backend holds the ledger's claim, and that backend's `ordinal` when the service has ordinal names.
 To wait for a change, pass the `version` you have as `after`, with `wait_ms`.
-
-## Ledgers
-
-A ledger is an ordered list of binary entries that several sandboxes can share.
-Its entries live on up to three workers, and an append is answered once two of them, or the only one, have written it to disk.
-The sandbox must have the ledger in its `ledgers` setting; a `read` binding can't write.
-
-| Request                                | Does                                                                                                      |
-| -------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `GET /v1/ledgers`                      | Lists the sandbox's ledgers with their access                                                             |
-| `POST /v1/ledgers/NAME/entries`        | **ID.** Appends a batch and returns `start`, `end`, `tail`, and `epoch`. Takes `expect_next` and `epoch`  |
-| `GET /v1/ledgers/NAME/entries`         | Returns a page of entries from `from` (default 1), up to `limit`. Takes `wait_ms`, and `follow=true`      |
-| `GET /v1/ledgers/NAME/tail`            | Returns `first`, `next`, `epoch`, the `holder`, and the latest `snapshot`. Takes `linearizable=true`      |
-| `POST /v1/ledgers/NAME/claim`          | **ID.** Makes this sandbox the holder at a new epoch and returns `epoch` and `index`. Takes `expect_next` |
-| `POST /v1/ledgers/NAME/release`        | **ID.** Gives the claim up at a new epoch. Takes `epoch`                                                  |
-| `PUT /v1/ledgers/NAME/snapshots/INDEX` | **ID.** Stores the body as the application's state through `INDEX`. Takes `epoch`                         |
-| `GET /v1/ledgers/NAME/snapshots`       | Lists the snapshots the ledger keeps, oldest first                                                        |
-| `GET /v1/ledgers/NAME/snapshots/INDEX` | Returns a snapshot's bytes; `INDEX` can be `latest`                                                       |
-| `POST /v1/ledgers/NAME/trim`           | **ID.** Deletes the entries through `through`, which can't pass the oldest kept snapshot. Takes `epoch`   |
-
-### Entries
-
-An append's body is one entry with `content-type: application/octet-stream`, or a batch with `content-type: application/x-capsid-entries`.
-A batch is a list of frames, each a 4-byte big-endian length and that many bytes.
-It holds up to 1,000 entries and 1 MiB.
-
-A page is a list of frames too.
-The first is JSON: `next`, the index to read from next, `tail`, `snapshot` when the read started below the trim point, and `entries`, the header of each entry.
-One frame follows for each entry, with its bytes.
-With `follow=true`, pages keep coming as entries are appended, until the sandbox closes the connection.
-
-An entry's header has its `index`, `generation`, `epoch`, `kind` (`data`, `claim`, or `release`), `writer` (an instance and attempt, or the operator), `request_id`, `committed_at`, and `size_bytes`.
-Claims and releases are entries of their own, so a reader sees them in order with the data.
-
-### Snapshots
-
-A snapshot's reply has its `index`, `size_bytes`, `digest`, `epoch`, the `holder` that stored it, and `objects` when it is a list of objects.
-The ledger keeps the newest snapshots up to the `keep_snapshots` it was created with, 1 by default and at most 16, and a trim stops at the oldest one it keeps.
-`GET` of a snapshot answers with its bytes, and its index and digest in `x-capsid-snapshot-index` and `x-capsid-snapshot-digest`.
-
-A snapshot sent with `content-type: application/x-capsid-snapshot-objects` is a JSON list of up to 10,000 bucket objects, each with `bucket`, `key`, and `etag`.
-Each object must have that ETag when the snapshot is stored, and the sandbox must be able to write the ledger.
-While the ledger keeps the snapshot, a put, copy, or delete of those objects, or removing their bucket, gets 409.
-Reading the snapshot back answers with the same content type.
-
-### Claims
-
-Until a ledger is first claimed, every sandbox that binds it for `append` can write.
-After a claim, appends, snapshots, and trims must come from the holder's attempt and name the current `epoch`; anything else gets 409.
-A later claim takes the ledger from any holder and raises the epoch, so the old holder's writes are refused from then on.
-With `expect_next`, a claim succeeds only if the ledger's next index is that one, which lets several sandboxes race for it and only one win.
-After a release, only a claim is accepted.
-
-`tail` with `linearizable=true` asks a majority of the ledger's workers, so its `next` covers every append answered before it.
-A sandbox that serves reads from its own copy of the state can wait until it has applied that far.
-The holder's `state` is `running`, `stopped`, or `unknown`; it tells other sandboxes when to take over, but it doesn't decide which writes go in.
-
-### Retries
-
-The same request ID from the same sandbox within 60 seconds gets the first answer, even from a new attempt.
-The same ID with other content gets 409.
-A retry after 60 seconds, or of a batch that was trimmed since, appends again.
-
-| Status | Means                                                                                                                               |
-| ------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| 409    | A wrong `expect_next`, a stale `epoch`, a writer that isn't the holder, or a reused request ID. The body has `next` and `epoch`     |
-| 429    | More appends a second to one ledger than the profile's `ledger_append_rate`, 200 unless it sets one, or a used-up budget on ledgers |
-| 503    | The ledger has no worker that answers yet, as right after it's created. Nothing was appended; retry                                 |
-| 504    | No majority answered in 30 seconds. The outcome is unknown; retry with the same ID                                                  |
-| 507    | The ledger reached its `max_mib`. Snapshots, trims, reads, and releases still work                                                  |
-
-A ledger stores 1 GiB unless it was created with `--max-size`, snapshots included, and a snapshot can be 256 MiB; [profiles](/docs/reference/profiles#ceilings) can change both, and the project's `--ledger-size` bounds what all its ledgers store.
-
-Outside a sandbox, `capsid ledger create`, `ls`, `inspect`, `fork`, and `rm` manage ledgers, and `append`, `read`, `tail`, `claim`, `release`, `snapshot put`, `snapshot get`, `snapshot ls`, and `trim` do what the requests above do; `snapshot put --objects` stores a list of objects.
-They write as the operator, which follows the same claim rules: after `capsid ledger claim`, pass its epoch with `--epoch`.
-
-## Buckets
-
-A sandbox reads and writes the objects of the [buckets](/docs/concepts/buckets) in its `buckets` setting; a `read` binding can't write.
-A key travels as the `key` query parameter, because it may contain `/`, `?`, and `..`.
-
-| Request                                 | Does                                                                                                                        |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `GET /v1/buckets`                       | Lists the sandbox's buckets                                                                                                 |
-| `PUT /v1/buckets/NAME/objects?key=K`    | Writes the body as the object and returns it, once two of the three workers that keep it hold its bytes                     |
-| `GET /v1/buckets/NAME/objects?key=K`    | Returns the object's bytes. Takes `range`, `if-match`, and `if-none-match`                                                  |
-| `DELETE /v1/buckets/NAME/objects?key=K` | Deletes the object and returns it; a missing one is a 404 that names the `key`. Takes `if_match` in the query or `if-match` |
-| `GET /v1/buckets/NAME/head?key=K`       | Returns the object without its bytes                                                                                        |
-| `POST /v1/buckets/NAME/copy`            | Writes `source_key` of `source_bucket` under `key`; no bytes move                                                           |
-| `GET /v1/buckets/NAME/list`             | Returns `objects`, `prefixes`, and `next`. Takes `prefix`, `delimiter`, `after`, and `limit` (up to 1,000)                  |
-
-An object is `key`, `digest`, `bytes`, `content_type`, `metadata`, and `written_at`.
-A put takes `content-type`, metadata as `x-capsid-meta-NAME` headers, `if-match: ETAG` to replace only that object, and `if-none-match: *` to write only a key that has none; a condition that fails gets 412.
-With an `x-capsid-request-id`, a put that is sent again succeeds even when its condition no longer holds, because the object is its own earlier write.
-A get answers 206 for a range, and 304 when `if-none-match` names the object.
-
-### S3
-
-Any path that doesn't start with `/v1` is S3, path-style, with the sandbox's buckets.
-The signature isn't checked, so any access key works:
-
-```sh
-export AWS_ENDPOINT_URL=http://127.0.0.1:7377 AWS_ACCESS_KEY_ID=any AWS_SECRET_ACCESS_KEY=any AWS_REGION=us-east-1
-aws s3 cp report.pdf s3://reports/2026/report.pdf
-```
-
-It serves `ListBuckets`, `HeadBucket`, `ListObjectsV2`, `GetObject` with one range, `HeadObject`, `PutObject`, `CopyObject` within the project, `DeleteObject`, `DeleteObjects`, and the multipart upload that boto3 switches to above 8 MiB: `CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, and `AbortMultipartUpload`.
-Anything else, such as `CreateBucket`, answers `NotImplemented`.
-An ETag is the quoted SHA-256 of the object, also after a multipart upload.
-The parts of an upload wait on the leading controller, so a change of leader during an upload answers `NoSuchUpload` and the tool starts over.
-`aws-chunked` bodies aren't accepted; the tools don't send them over plain HTTP.
 
 ## KMS keys
 
@@ -246,104 +135,6 @@ A sandbox issues certificates from the [authorities](/docs/reference/ca) in its 
 | `GET /v1/ca/NAME/bundle`     | Returns `bundle`, the roots in PEM                                                                                                                                      |
 
 A `trust` binding gets 403 for `issue`.
-
-## Function calls
-
-A sandbox can call the [functions](/docs/reference/function) in its `functions` setting.
-It sends calls to a function by name, and the answer names the function's ID, which the other requests take.
-
-| Request                          | Does                                                                                                      |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `POST /v1/functions/NAME/calls`  | Sends up to 256 `calls`, each with an `id` that you make up and an `input`. Sending one again is harmless |
-| `POST /v1/functions/ID/answers`  | Returns those of the `calls` that have ended. Takes `wait_ms`. Results of `received` calls are deleted    |
-| `POST /v1/functions/ID/cancel`   | Cancels `calls`                                                                                           |
-| `POST /v1/functions/ID/messages` | Sends the message `name` with its `value` to the call `call`, whose wait of that name returns it          |
-
-An `input` has a `format`, which is `json` or `pickle`, and `data` in base64.
-With `json`, the data is an object with `args` and `kwargs`.
-`cancel` and `messages` answer 204.
-
-The sandboxes of a function use these:
-
-| Request                       | Does                                                                                                                                                                                                                                                |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/calls/next`         | Returns `{"call": ...}` with the next call, `"wait"` if there's none yet, or `"stop"`. `holding` lists the calls it still has                                                                                                                       |
-| `POST /v1/calls/ID`           | Reports a call with a `payload` and a `verdict`: `returned`, `raised`, `fatal` for an error that a retry won't fix, `timed_out`, `handed_back` for another sandbox to run, or `suspended` after a sleep or a wait. The last three have no `payload` |
-| `POST /v1/calls/ID/stream`    | Adds `data` in base64 at `offset` to the stream of a call that has `stream` set. Send it again until the answer says `done`. With `ends`, that's once the caller has everything                                                                     |
-| `POST /v1/call-parts`         | Keeps 1 MiB of a larger result, as `data` in base64, and returns its `digest` for the `parts` of the payload                                                                                                                                        |
-| `GET /v1/calls/ID/input/N`    | Returns a part of an input that has `parts`                                                                                                                                                                                                         |
-| `POST /v1/calls/setup-failed` | Says in `error` why the program can't take calls                                                                                                                                                                                                    |
-
-The report of a call and `calls/setup-failed` answer 204.
-
-A call that the sandbox runs keeps [steps](/docs/reference/function#steps) under names, which go in the path with percent-encoding:
-
-| Request                           | Does                                                                                                                                                  |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /v1/calls/ID/steps/NAME`     | Returns the step's recorded result, a value with `format` and `data`, or `null`                                                                       |
-| `PUT /v1/calls/ID/steps/NAME`     | Records a result of at most 1 MiB, without `parts`. The first one counts                                                                              |
-| `POST /v1/calls/ID/sleeps/NAME`   | Starts a sleep of `ms` the first time, and returns its end, `until`, and whether it's `done`                                                          |
-| `POST /v1/calls/ID/messages/NAME` | Waits for the message for up to `timeout_ms` from the first time; returns `{"kind": "message", "value": ...}`, `timed_out`, or `waiting` with `until` |
-
-Recording a step's result answers 204.
-When a sleep isn't `done` or a wait is `waiting`, report the call with the verdict `suspended`: it comes back from `calls/next` once the time is over or the message is there, and runs from the start.
-
-Names have 1 to 256 bytes without control characters, `ms` and `timeout_ms` are at most 30 days, and a call has at most 1,000 steps, sleeps, and waits; the [function reference](/docs/reference/function#steps) has the profile ceilings that lower them.
-These answer 409: a sleep or a wait in a call sent as a stream, a record from an attempt that isn't the call's current one, a message to a call that has ended, and a different message under a name already used.
-
-## Durables
-
-A sandbox can call the keys of the [durable classes](/docs/reference/durable-class#requests) in its `durables` setting, by class name.
-
-| Request                                       | Does                                                                                     |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| Any method on `/v1/durables/CLASS/KEY[/PATH]` | Sends the request to the key's sandbox or object, starting a sandbox that isn't up first |
-
-The request goes with the path below the key, the query, the method, the headers, and the body, up to 32 MiB, and the answer is the durable's.
-A sandbox that is starting is waited for up to 2 minutes, and a request to a key whose sandbox moves is sent again at its new place.
-For a script class, the request is tried again for up to 10 seconds while the key's shard has no owner or moves.
-With `x-capsid-durable-method: NAME` and a JSON array as the body, a request calls the object's method `NAME`, as a handle in a script does; other `x-capsid-durable-` headers are removed.
-A key has 1 to 128 letters, digits, dots, hyphens, or underscores, and starts with a letter or digit.
-A response that Capsid gave instead of the durable has an `x-capsid-durable-failure` header.
-
-## Storage of a durable sandbox
-
-A sandbox of an image class with [`storage_mib`](/docs/reference/durable-class#storage) has a SQLite database for its key, which its guest agent serves.
-Reads run in the sandbox.
-A write is answered once a majority of the key's replicas hold it, and if they don't take it, the answer is 503 and the next request loads the database again from the replicas.
-
-| Request                             | Does                                                                                                     |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `POST /v1/storage/sql`              | Runs `statements`, each `{"sql": ..., "params": [...]}`, in one transaction, and returns their `results` |
-| `GET /v1/storage/kv/KEY`            | Returns the JSON value stored under `KEY`, or 404                                                        |
-| `PUT /v1/storage/kv/KEY`            | Stores the JSON body under `KEY`                                                                         |
-| `DELETE /v1/storage/kv/KEY`         | Deletes `KEY`, and returns whether it was there as `deleted`                                             |
-| `GET /v1/storage/kv?prefix=&limit=` | Returns the `entries` whose keys start with `prefix`, in order, each with `key` and `value`              |
-| `GET /v1/alarm`                     | Returns the alarm's `time`, in milliseconds since the Unix epoch, or `null`                              |
-| `PUT /v1/alarm`                     | Sets the alarm to `time`                                                                                 |
-| `DELETE /v1/alarm`                  | Clears the alarm                                                                                         |
-
-```sh
-curl -s http://127.0.0.1:7377/v1/storage/sql -d '{"statements": [
-  {"sql": "CREATE TABLE IF NOT EXISTS notes (text TEXT)"},
-  {"sql": "INSERT INTO notes VALUES (?1)", "params": ["milk"]},
-  {"sql": "SELECT text FROM notes"}
-]}'
-```
-
-Each result has `columns` and `rows`.
-A parameter or a value is a JSON null, number, or string, or `{"blob": BASE64}` for a blob; true and false are stored as 1 and 0.
-If a statement fails, the transaction rolls back and the answer is 400.
-The statements of one batch run for at most 30 seconds in all; past that, the transaction rolls back and the answer is 504.
-SQL can't name the tables whose names start with `_capsid_`, attach databases, open its own transactions, or change pragmas.
-A request carries a `content-length` and at most 8 MiB, and a batch 1 to 1,024 statements; one transaction can write at most 32 MiB of pages.
-A key of `/v1/storage/kv` has 1 to 2,048 bytes.
-`PUT` on a key and on `/v1/alarm`, and `DELETE /v1/alarm`, answer 204.
-A write past `storage_mib`, or one that grows the database while the project holds its whole `durable_mib` quota, answers 507.
-
-When the alarm is due, the guest agent sends `POST /__capsid/alarm` to the class port, in turn with the key's requests, and clears the alarm when the answer is a 2xx within 15 minutes, or the profile's `durable_alarm_ms` ceiling.
-Otherwise it tries again after 2, 4, 8, 16, and 32 seconds, 6 attempts in all, and then clears it.
-A sandbox that stopped is started for its alarm.
 
 ## Child sandboxes
 
@@ -383,36 +174,8 @@ The request goes with its body, `content-type`, `accept`, and `x-capsid-*` heade
 A request that upgrades the connection, such as `capsid exec`, `capsid cp`, `capsid attach`, or `capsid forward`, goes as a stream: the worker opens a connection to the leader for it, and once the API switches protocols the bytes pass both ways until either side closes.
 The leader relays such a connection itself, and never asks the sandbox to reach another worker directly.
 
-The `capsid` command and the [Python SDK](/docs/reference/python-sdk#inside-a-sandbox) use this route by themselves inside a sandbox, unless you name a context, a socket, or a credentials file.
+The `capsid` command and the [Python SDK](/docs/reference/python-in-a-sandbox) use this route by themselves inside a sandbox, unless you name a context, a socket, or a credentials file.
 
 ## Kinds
 
 A sandbox of a workload that a [kind](/docs/reference/kinds#a-workload-as-the-reconciler) names reconciles the kind's objects through `/v1/kinds/KIND/work`, `/v1/kinds/KIND/objects/ID/status`, and `/v1/kinds/KIND/objects/ID/finalizer`, which need no grant.
-
-## For script hosts
-
-`/v1/scripts`, `/v1/script-versions`, and `/v1/script-meters` are for `capsid-isolate`, and work only in a replica of the project's [script host](/docs/reference/script#the-script-host), which Capsid runs.
-So are these, which [durable objects](/docs/reference/script#durable-objects) use:
-
-| Request                                                      | Does                                                                                                          |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/storage/commits`                                   | Keeps one commit of an object's database on the worker, and answers once it's kept                            |
-| `GET /v1/storage/objects/CLASS/KEY`                          | Returns the worker's copy of an object's database, with `shard` and `generation`, and claims that generation  |
-| `GET /v1/storage/alarms?class=&shard=&generation=`           | Lists the alarms of the shard's objects, from the worker's index, once the worker has claimed that generation |
-| `GET /v1/storage/object-states/CLASS/KEY?shard=&generation=` | Returns what the worker's copy of an object holds, for `capsid durable inspect`                               |
-| Any method on `/v1/durables/CLASS/KEY[/PATH]`                | Sends the request to the object `KEY` of the class with ID `CLASS`, wherever its shard's host runs            |
-
-A host commits and reads only the shards it owns at their current generation; the worker answers 409 otherwise.
-A request to `/v1/durables` goes to the object with the path below the key, the query, the method, the headers, and the body, up to 32 MiB, and answers with the object's response.
-The worker sends it to the host that owns the key's shard, on this worker or another, and tries again for up to 10 seconds while the shard has no owner or moves.
-A response that Capsid gave instead of the object has an `x-capsid-durable-failure` header.
-
-A host acts for one of its scripts by naming it in `x-capsid-script`.
-`/v1/children`, `/v1/functions`, `/v1/kms`, `/v1/ca`, and `/v1/events` then check what that script's active version binds, and two more routes act as the script:
-
-| Request                        | Does                                                                                                                              |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| Any method on `/v1/api/PATH`   | Sends the request to the project API's `/v1/PATH`, with the [roles granted to the script](/docs/reference/script#the-project-api) |
-| `POST /v1/scripts/NAME/events` | Claims or renews delivering the script's events, with `delivered`, the sequence its last batch reached                            |
-
-The guest agent of a durable sandbox with storage uses `/v1/storage/commits` too, and `/v1/storage/seat`, `/v1/storage/database`, and `/v1/storage/alarm`, for its own key only.

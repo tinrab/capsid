@@ -136,7 +136,7 @@ They only run out of time if that takes more than a minute.
 
 ## A replica that sleeps
 
-A service with `sleep_after_ms` keeps its one replica, and its memory, in a [checkpoint](/docs/architecture/checkpoints#sleep) while nobody uses it.
+A service with `sleep_after_ms` keeps its one replica, and its memory, in a [checkpoint](/docs/architecture/moving-and-sleeping#sleep) while nobody uses it.
 Its callers are held in the same places as those of a service at zero.
 The leader adds up who waits, from the workers, the edges, its own host, and the proxies, and as soon as anyone does, it restores the replica.
 However many wait, they share that one restore.

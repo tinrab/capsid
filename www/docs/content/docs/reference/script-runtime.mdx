@@ -1,0 +1,170 @@
+---
+title: Script runtime
+description: The handlers of a script, the JavaScript APIs it can use, and what clients see.
+---
+
+This is what the code of a [script](/docs/reference/script) can export and call.
+
+## Handlers
+
+```js title="index.js"
+export default {
+  async fetch(request, env, ctx) {
+    ctx.waitUntil(report(env));
+    return new Response(`${env.GREETING} from ${new URL(request.url).pathname}`);
+  },
+
+  async scheduled(event, env, ctx) {
+    console.log(`${event.cron} at ${new Date(event.scheduledTime).toISOString()}`);
+  },
+
+  async event(event, env, ctx) {
+    console.log(`${event.kind} ${event.name} is ${event.state}`);
+  },
+};
+```
+
+`fetch` gets each request and must return a `Response`.
+`scheduled` runs for each cron, once, on one of the host's replicas.
+If no replica was up for a while, only the latest missed time runs.
+`event` gets the project's [events](#events) of the kinds `events` lists.
+`reconcile` gets the objects of the [kinds](/docs/reference/kinds) whose `script` names this one, as [Reconcile](#reconcile) describes.
+
+`ctx.waitUntil(promise)` lets work go on after the response is sent, with its body.
+`request.signal` aborts when the client leaves.
+
+## JavaScript APIs
+
+Besides the language itself, a script has:
+
+- `fetch`, `Request`, `Response`, `Headers`, `URL`, `URLSearchParams`
+- `ReadableStream`, `WritableStream`, `TransformStream`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`
+- `TextEncoder`, `TextDecoder`, `TextEncoderStream`, `TextDecoderStream`, `atob`, `btoa`, `structuredClone`
+- `crypto.getRandomValues`, `crypto.randomUUID`, and `crypto.subtle.digest`
+- `setTimeout`, `setInterval`, `queueMicrotask`, `performance.now`
+- `Event`, `EventTarget`, `CustomEvent`, `AbortController`, `AbortSignal`, `DOMException`
+- `console`
+
+There's no file system, no `eval`, and no WebAssembly.
+
+`fetch` uses the script host's network, so the host's egress setting applies to all scripts of the project.
+With a brokered policy, the broker's address is in `env.CAPSID_BROKER_URL`.
+
+## Bodies and streams
+
+The body of a request or a response is a stream, which a script can read, change, or pass on while it arrives:
+
+```js title="index.js"
+export default {
+  async fetch(request) {
+    const upstream = await fetch('https://api.example.com/lines', { signal: request.signal });
+    const upper = new TransformStream({
+      transform: (text, controller) => controller.enqueue(text.toUpperCase()),
+    });
+    const body = upstream.body
+      .pipeThrough(new TextDecoderStream())
+      .pipeThrough(upper)
+      .pipeThrough(new TextEncoderStream());
+    return new Response(body, { status: upstream.status });
+  },
+};
+```
+
+`fetch` settles when the headers arrive, and the body follows.
+`new Response(stream)`, `new Request(url, { method, body: stream })`, and `fetch(url, { method, body: stream })` send a stream, whose pieces must be bytes: pipe text through a `TextEncoderStream`.
+The sender waits until the receiver has taken a piece, so a slow client slows the script down instead of filling its memory.
+
+`text()`, `json()`, `bytes()`, and `arrayBuffer()` read at most 32 MiB, and throw above it.
+A stream has no such limit: the route's `--body`, the bucket's object limit, and time bound it.
+`clone()` and `tee()` keep what one of the two readers hasn't read yet in memory.
+
+A `fetch` whose body nobody reads keeps its connection until the body is cancelled, with `response.body.cancel()`, or the invocation ends.
+An open connection counts toward the `concurrent` limit of the host's egress policy.
+A request and its body belong to the invocation that made them, and end with it; `ctx.waitUntil` keeps it running.
+
+When the client leaves:
+
+- `request.signal` aborts, and the stream that the script was sending is cancelled, with everything that it's piped from.
+- The handler isn't stopped, and neither is work in `waitUntil`.
+- The log line of the request has the outcome `cancelled`, and the exception if the handler then threw one.
+
+The status is sent before the body, so a stream that throws, or runs longer than `stream_ms`, ends with a broken connection.
+A client can tell this from a complete answer.
+If the script sets `content-length` on a streamed response, one that ends short of it is broken off too.
+
+The streams follow the WHATWG standard, with one part missing: there are no BYOB readers, so `getReader({ mode: 'byob' })` throws.
+`type: 'bytes'` is accepted.
+
+A script that has an open stream stays in memory, also after a newer version took over.
+If yours hold streams for minutes, give the host more memory with `capsid script host --memory-mib`; at 512 MiB, three isolates of the default size fit.
+
+## Events
+
+A script that lists event kinds in `events` gets each of the project's [events](/docs/concepts/usage-and-budgets) of those kinds in its `event` handler, in order and at least once.
+It starts with the events after the version that first lists them takes over.
+
+```js title="index.js"
+export default {
+  async event(event, env) {
+    if (event.kind === 'instance' && event.state === 'failed') {
+      await env.ALERTS.put(`failed/${event.object}`, JSON.stringify(event));
+    }
+  },
+};
+```
+
+An event has `sequence`, `at`, `kind`, `object`, `name`, `change`, `state`, and `details`, as `capsid events` shows them.
+One replica of the host delivers a script's events at a time; another takes over 30 seconds after it stops asking.
+A handler that throws gets the same event again, up to 5 times, a second longer each time, and then the host skips it and logs a warning.
+A handler can get an event twice when its replica stops after the handler and before it reports how far it got, so write handlers that can run again.
+
+With `events_below = true`, the handler also gets those kinds of events from the projects below the script's own.
+It then gets only the kinds whose records the script's [roles](/docs/reference/script-bindings#the-project-api) let it read in its own project, such as `instance` events with `instance.read`, and that holds for its own project's events too.
+`events_below` needs `events`.
+
+## Reconcile
+
+A [kind](/docs/reference/kinds) names the script that reconciles its objects, and the script exports `reconcile`:
+
+```js title="index.js"
+export default {
+  async reconcile(object, env, ctx) {
+    if (object.removing_since !== null) {
+      await env.SANDBOXES.remove(`counter-${object.name}`).catch(() => {});
+      ctx.release('counter');
+      return;
+    }
+    ctx.finalize('counter');
+    // Start or change what the object's spec asks for here.
+    ctx.status({ ready: true, observed_generation: object.generation });
+    return { after_ms: 60000 };
+  },
+};
+```
+
+`object` has the fields of an [object](/docs/reference/kinds#an-objects-fields) as it is now, with `status` and `removing_since` set to `null` and `finalizers` to `[]` when it has none.
+Reconciling is level-triggered: the handler gets the whole object, not what changed, and does whatever it takes to make the cluster match its spec.
+It should do nothing when the cluster matches already, since it runs again for the same object.
+
+| On `ctx`         | Does                                                                   |
+| ---------------- | ---------------------------------------------------------------------- |
+| `status(value)`  | Sets the object's status, any JSON up to 64 KiB                        |
+| `finalize(name)` | Holds the object's removal under `name` until the script releases it   |
+| `release(name)`  | Lets go of the removal under `name`; the object goes with the last one |
+| `waitUntil`      | As for the other handlers                                              |
+
+The host writes the status and the finalizers once the handler returns, and only if it returns without throwing.
+It writes the status only if it differs, and with the object's revision as the handler saw it, so a status written for an object that changed in the meantime fails, and the handler runs again.
+Returning `{ after_ms }` asks for the handler to run for the object again after that many milliseconds.
+
+The handler runs for an object:
+
+- after its spec changes, after it's created, and after someone removes it, but not after its own status or finalizer writes;
+- for every object of the kind when a replica of the host takes the kind over, and again every `resync_every_ms` of the kind;
+- when the `after_ms` it returned has passed;
+- after it threw: a second later, then two, doubling up to five minutes, separately for each object, until it returns or the object changes.
+
+One replica of the host reconciles a kind at a time, and holds it for 30 seconds after it last asked for objects; another takes over after that.
+The replica gets up to 100 changed objects at once and starts each handler on its own, so a handler that takes long holds up only its own object.
+The handler runs for one object at a time: a change that arrives while it runs waits for it to end.
+While a [budget](/docs/reference/profiles#budgets) of the project's scripts is used up, no handler runs.

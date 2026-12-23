@@ -3,7 +3,7 @@ title: Durable storage
 description: How the storage of durables is kept on three workers, how a commit is acknowledged, how generations fence an old owner or an old sandbox, and how a shard or a key moves on its own when its worker is lost.
 ---
 
-An [object](/docs/reference/script#durable-objects) of a script-backed class keeps its data in a SQLite database inside the script host, and a [durable sandbox with storage](/docs/reference/durable-class#storage) in one inside its sandbox.
+An [object](/docs/reference/durable-object) of a script-backed class keeps its data in a SQLite database inside the script host, and a [durable sandbox with storage](/docs/reference/durable-class#storage) in one inside its sandbox.
 Each commit of that database also reaches the disks of up to three workers before the object answers.
 When the worker of a shard's owner is lost, the shard comes back on another worker without an operator, with every commit that an object was told had succeeded.
 
@@ -47,7 +47,7 @@ sequenceDiagram
 The owner's worker writes the commit to its own copy first, syncs it, and then sends it to the other replicas over a TLS connection between the workers.
 It answers the host once a majority of the shard's replicas have written and synced it, itself among them: 2 of 3, 2 of 2, or 1 of 1.
 
-An object that answers with a [stream](/docs/reference/script#bodies-and-streams) can commit between two pieces of its answer.
+An object that answers with a [stream](/docs/reference/script-runtime#bodies-and-streams) can commit between two pieces of its answer.
 The host holds each piece until the commits before it are acknowledged, so a client never sees a piece whose writes could still be lost.
 If one of those commits fails, the object resets, and the answer breaks off before that piece.
 It doesn't wait for the third.
@@ -86,7 +86,7 @@ When the old owner tries, the commit fails and its object resets.
 
 ## Alarms
 
-An object's [alarm](/docs/reference/script#alarms) is a column of its database, so it changes only with a commit.
+An object's [alarm](/docs/reference/durable-object#alarms) is a column of its database, so it changes only with a commit.
 Each commit also names the alarm the object has after it, and every replica keeps an index of the shard's alarms, one entry per object, in `alarms.json` beside the objects.
 A replica updates the index from each commit it writes, from each whole file it receives, and when it removes an object.
 It writes the index before the commit's record, so after a crash the index can name an alarm that a commit never finished, but it never misses one that finished.

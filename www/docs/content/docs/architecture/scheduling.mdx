@@ -142,7 +142,7 @@ Capsid looks for the worker where it has to stop the fewest instances, and keeps
 The worker gets nothing new, and what it has moves away:
 
 - Service replicas are replaced elsewhere first, then stopped.
-- Sandboxes, and service replicas with volumes, [move](/docs/architecture/checkpoints#move) with their memory and volumes, one at a time, and those that run before those that sleep.
+- Sandboxes, and service replicas with volumes, [move](/docs/architecture/moving-and-sleeping#move) with their memory and volumes, one at a time, and those that run before those that sleep.
 - Volumes that nothing uses are copied to another worker.
 - Jobs get to finish.
 
@@ -155,8 +155,8 @@ Drains and preemption both respect it.
 ## Sleeping sandboxes
 
 A sleeping sandbox holds disk on its worker, and no memory or CPU.
-A wake asks for room again, first on the worker it slept on, then on the others that can [restore its memory](/docs/architecture/checkpoints#sleep) under its placement rules.
-A [standby](/docs/architecture/checkpoints#standbys) is placed like a move of the sleeping sandbox, and prefers another value of the `spread` label.
+A wake asks for room again, first on the worker it slept on, then on the others that can [restore its memory](/docs/architecture/moving-and-sleeping#sleep) under its placement rules.
+A [standby](/docs/architecture/moving-and-sleeping#standbys) is placed like a move of the sleeping sandbox, and prefers another value of the `spread` label.
 
 ## Where the code is
 

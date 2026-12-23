@@ -61,7 +61,7 @@ with capsid.Sandbox.create("docker.io/library/python:3.13-slim", lifetime=600) a
 The sandbox is removed at the end of the `with` block.
 If the command takes longer than 30 seconds, it's stopped, and you get a `capsid.TimedOut`.
 
-The [SDK reference](/docs/reference/python-sdk#sandboxes) lists everything else a sandbox can do.
+The [SDK reference](/docs/reference/python-sandboxes) lists everything else a sandbox can do.
 
 From TypeScript, [`@capsidjs/sdk`](/docs/reference/typescript-sdk) does the same, and `remove` takes the place of the `with` block:
 

@@ -1,0 +1,27 @@
+---
+title: Checkpoints
+description: What a checkpoint saves, and how restore, fork, sleep, and standby use it.
+---
+
+A checkpoint is a running sandbox saved to disk, with its memory.
+
+A checkpoint saves a running VM: its memory, its programs, and its writable disk.
+
+```sh
+capsid checkpoint create box --name ready
+capsid checkpoint fork ready --name copy-1
+```
+
+You can go back to it, or start any number of copies from it.
+That's handy when getting to some state takes a while, such as a loaded model or a logged-in browser.
+
+Creating a checkpoint stops the sandbox, and `capsid restore ready` continues it.
+
+It takes as much disk as the sandbox's memory and the files it wrote.
+Copies share the saved memory, so they only add a disk of their own.
+[Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork) goes through it step by step.
+
+A checkpoint only works on hosts with the same CPU model, kernel, and Firecracker version.
+Don't use it as a backup.
+
+It contains whatever was in memory, secrets too.

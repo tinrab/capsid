@@ -10,62 +10,86 @@ You need a host with a running daemon, so start with [Installation](/docs/instal
 ## Sandboxes
 
 - [Run a Docker image in a microVM](/docs/guides/run-docker-image-in-microvm): start here if you know Docker.
-- [Run untrusted code](/docs/guides/run-untrusted-code): for code from users or AI agents, from the CLI or Python.
-- [Use GPUs](/docs/guides/use-gpus): pick a kind, choose a runtime, and allow them in a project.
-- [Run an image on this machine](/docs/guides/run-image-locally): without a VM or a daemon, for images you trust.
-- [Set up a development environment](/docs/guides/set-up-a-development-environment): run a repository's commands on the cluster from `capsid.toml`, and work in an instance with its services.
-- [Render many files on a cluster](/docs/guides/render-many-files-on-a-cluster): one job per Blender scene, with the frames downloaded into your tree.
-- [Test on a GPU you don't have](/docs/guides/test-on-a-gpu-you-dont-have): CUDA tests on an H100, with the build kept warm between runs.
-- [Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork): save a running sandbox, and make copies of it.
-- [Keep sandboxes warm with a pool](/docs/guides/keep-sandboxes-warm): so that nobody waits for a boot.
-- [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep): so that a sandbox waiting between commands gives its memory back.
-- [Let an agent start its own sandboxes](/docs/guides/start-sandboxes-from-an-agent): within a budget you set.
-- [Keep state per key](/docs/guides/keep-state-per-key): a sandbox for each user or chat room, on only when it's used.
-- [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger): a key-value store kept in memory and a SQL service copied page by page, each with three replicas that follow one ledger.
-- [Branch a database](/docs/guides/branch-a-database): copy a ledger-backed database at an index and serve the copy.
-- [Test a database under faults](/docs/guides/test-a-database-under-faults): partition, slow, pause, kill, and skew a store's replicas while clients use it, and check their history.
-- [Share files with a bucket](/docs/guides/share-files-with-a-bucket): a swarm of sandboxes that claim work and leave reports in one bucket.
+- [Run untrusted code in a sandbox](/docs/guides/run-untrusted-code): code from users or AI agents, from the CLI or Python.
+- [Build an image from a Dockerfile](/docs/guides/build-an-image-from-a-dockerfile): with BuildKit in a sandbox, without Docker.
+- [Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork): save a running sandbox, and start copies of it.
+- [Keep sandboxes warm with a pool](/docs/guides/keep-sandboxes-warm): start sandboxes before anyone asks for them.
+- [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep): give memory back while a sandbox waits.
+- [Survive the loss of a host](/docs/guides/survive-the-loss-of-a-host): continue a sandbox on another worker from its last save.
+- [Share a directory between sandboxes](/docs/guides/share-a-directory-between-sandboxes): one sandbox writes, and others read.
+- [Share files with a bucket](/docs/guides/share-files-with-a-bucket): sandboxes that claim work and leave reports in one bucket.
+- [Use GPUs](/docs/guides/use-gpus): pick a kind and a runtime, and allow GPUs in a project.
+- [Share a model between sandboxes](/docs/guides/share-a-model): one copy of a model's files for any number of sandboxes.
+- [Connect to a sandbox over SSH](/docs/guides/connect-to-a-sandbox-over-ssh): `ssh`, `scp`, and `sftp` without a server in the sandbox.
+- [Run an image on this machine](/docs/guides/run-image-locally): one image in a VM on your machine, without a daemon.
+- [Find out why something won't start](/docs/guides/find-out-why-it-wont-start): where to look, and what the messages mean.
 
-## Services and jobs
+## Agents and development
 
-- [Deploy a web service](/docs/guides/deploy-a-web-service): checks, updates, rollback, and scaling.
+- [Let an agent start its own sandboxes](/docs/guides/start-sandboxes-from-an-agent): within a budget that you set.
+- [Connect an agent over MCP](/docs/guides/connect-an-agent-over-mcp): sandboxes, files, and checkpoints as MCP tools.
+- [Crawl websites with a swarm of browsers](/docs/guides/crawl-with-a-browser-swarm): an agent that starts a browser for each page.
+- [Set up a development environment](/docs/guides/set-up-a-development-environment): run a repository's commands on the cluster, from `capsid.toml`.
+- [Share a development environment with a team](/docs/guides/share-a-development-environment): shared services, warm boxes, copies, and a browser.
+- [Test on a GPU you don't have](/docs/guides/test-on-a-gpu-you-dont-have): CUDA tests on a GPU of the cluster.
+- [Render many files on a cluster](/docs/guides/render-many-files-on-a-cluster): one job for each Blender scene.
+
+## Services, jobs, and functions
+
+- [Deploy a web service](/docs/guides/deploy-a-web-service): checks, updates, and rollback.
+- [Scale a service with its load](/docs/guides/scale-a-service): add and remove replicas with the load.
+- [Scale workers on a queue](/docs/guides/scale-workers-on-a-queue): replicas that follow the length of a queue.
 - [Run a database](/docs/guides/run-a-database): PostgreSQL with a volume and backups.
 - [Schedule cron jobs](/docs/guides/schedule-cron-jobs): run something every night.
 - [Run a batch of jobs](/docs/guides/run-a-batch-of-jobs): many jobs, a few at a time.
-- [Deploy Python functions](/docs/guides/deploy-python-functions): call them from any program, each call in its own VM.
+- [Deploy Python functions](/docs/guides/deploy-python-functions): call them from any program, each call in a sandbox.
 - [Run steps that survive restarts](/docs/guides/run-steps-that-survive-restarts): a Python call that sleeps for days and waits for a message.
 - [Serve a model from Python](/docs/guides/serve-a-model): load it once on a GPU, and answer many calls.
+- [Build a web scraper](/docs/guides/build-a-web-scraper): each page in its own VM.
 - [Run JavaScript handlers](/docs/guides/run-javascript-handlers): small scripts that answer HTTP requests.
-- [Build a chat room with durable scripts](/docs/guides/build-a-chat-room-with-durable-scripts): one JavaScript object per room, with WebSockets and its messages in SQLite.
-- [Build a web scraper](/docs/guides/build-a-web-scraper): Python functions, each in its own VM.
-- [Crawl websites with a swarm of browsers](/docs/guides/crawl-with-a-browser-swarm): an agent that starts a browser for each page.
-- [Find out why something won't start](/docs/guides/find-out-why-it-wont-start): where to look, and what the messages mean.
+
+## Durables and ledgers
+
+- [Keep state per key](/docs/guides/keep-state-per-key): a sandbox for each user or chat room, on only while it's used.
+- [Build a chat room with durable scripts](/docs/guides/build-a-chat-room-with-durable-scripts): one JavaScript object for each room, with WebSockets and SQLite.
+- [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger): stores whose three replicas follow one ledger.
+- [Branch a database](/docs/guides/branch-a-database): copy a store at an index, and serve the copy.
+- [Test a database under faults](/docs/guides/test-a-database-under-faults): partition, slow, and kill replicas, and check the history.
 
 ## Network and secrets
 
 - [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic): allow only some hosts, and keep API keys out of the sandbox.
 - [Connect services on a private network](/docs/guides/connect-services): let sandboxes call each other by name.
-- [Serve routes over HTTPS](/docs/guides/serve-routes-over-https): get certificates for route hosts from Let's Encrypt or another ACME CA.
-- [Share an address between edges](/docs/guides/share-an-address-between-edges): clients reach another edge when a host dies, without a DNS change.
+- [Serve routes over HTTPS](/docs/guides/serve-routes-over-https): certificates from Let's Encrypt or another ACME CA.
+- [Publish a TCP service through a proxy](/docs/guides/publish-a-tcp-service-through-a-proxy): a fixed address for a service that isn't HTTP.
+- [Share an address between edges](/docs/guides/share-an-address-between-edges): clients reach another edge when a host fails.
 - [Serve users from several regions](/docs/guides/serve-users-from-several-regions): one address, and each user at the closest edge.
 - [Pass secrets to a sandbox](/docs/guides/pass-secrets): and change them without downtime.
-- [Encrypt data without holding the key](/docs/guides/encrypt-data-with-a-kms-key): sandboxes that encrypt what they store but can't read it back.
-- [Issue certificates for internal services](/docs/guides/issue-certificates-for-internal-services): TLS between a project's services from its own authority.
-- [Verify a sandbox's identity](/docs/guides/verify-sandbox-identity): log in to AWS and others without a stored key.
-- [Connect to a database](/docs/guides/connect-to-a-database): a separate PostgreSQL user for each sandbox.
+- [Encrypt data without holding the key](/docs/guides/encrypt-data-with-a-kms-key): a sandbox that can encrypt data and can't read it back.
+- [Issue certificates for internal services](/docs/guides/issue-certificates-for-internal-services): TLS from a project's own authority.
+- [Verify a sandbox's identity](/docs/guides/verify-sandbox-identity): sign in to AWS and others without a stored key.
+- [Connect to a database](/docs/guides/connect-to-a-database): a PostgreSQL user for each sandbox.
 
-## Clusters
+## Run Capsid
 
-- [Set up a cluster from one file](/docs/guides/set-up-a-cluster): install, change, and remove its hosts over SSH.
-- [Add workers to a cluster](/docs/guides/add-workers): use more than one host.
-- [Run three controllers](/docs/guides/run-three-controllers): so you can lose one.
-- [Drain, replace, or lose a host](/docs/guides/drain-or-replace-a-host): for maintenance and for bad days.
-- [Back up and restore the controllers](/docs/guides/back-up-the-controllers): for very bad days.
-- [Watch a cluster](/docs/guides/watch-a-cluster): events, and metrics for Prometheus.
+- [Use Capsid from another machine](/docs/guides/use-capsid-from-another-machine): over SSH, with a token, or through a route.
+- [Change the daemon's flags](/docs/guides/change-the-daemons-flags): on a host that is installed already.
+- [Add gVisor or Docker](/docs/guides/add-a-runtime): gVisor or Docker beside Firecracker.
+- [Run Capsid without root](/docs/guides/run-capsid-without-root): the daemon as an ordinary user.
+- [Sign in with your identity provider](/docs/guides/sign-in-with-your-identity-provider): people sign in with the accounts they have.
+- [Unlock Capsid with key shares](/docs/guides/unlock-with-key-shares): a restart that needs several people.
+- [Set up a cluster from one file](/docs/guides/set-up-a-cluster): install, change, and remove hosts over SSH, from one file.
+- [Add workers to a cluster](/docs/guides/add-workers): join a second host by hand.
+- [Run three controllers](/docs/guides/run-three-controllers): so that you can lose one.
+- [Drain, replace, or lose a host](/docs/guides/drain-or-replace-a-host): for maintenance, and after a failure.
+- [Back up and restore the controllers](/docs/guides/back-up-the-controllers): save the cluster's state, and restore it.
+- [Recover an expired host or a lost cluster](/docs/guides/recover-a-cluster): after an expired certificate or a lost majority.
+- [Watch a cluster](/docs/guides/watch-a-cluster): events, logs, and metrics.
 
 ## Platforms
 
 - [Build a platform](/docs/guides/build-a-platform): a project, a plan, and a bill for each customer.
-- [Check every deploy with an admission hook](/docs/guides/check-deploys-with-a-hook): enforce your own rules.
+- [Let customers resell](/docs/guides/let-customers-resell): customers of your customers.
+- [Check every deploy with an admission hook](/docs/guides/check-deploys-with-a-hook): enforce rules of your own.
 - [Build an operator](/docs/guides/build-an-operator): a kind of your own, reconciled by a script.
 - [Run an operator in a sandbox](/docs/guides/run-an-operator-in-a-sandbox): the same, reconciled by a Python service.

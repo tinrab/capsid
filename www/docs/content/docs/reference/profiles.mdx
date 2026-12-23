@@ -208,28 +208,28 @@ capsid profile put team \
   --budget cost=500/month:stop
 ```
 
-| Measure                | Counts                                                                        |
-| ---------------------- | ----------------------------------------------------------------------------- |
-| `vcpu_seconds`         | vCPUs of running instances, and what they reserve for child sandboxes         |
-| `memory_mib_seconds`   | Memory of running instances                                                   |
-| `gpu_seconds`          | GPUs of running instances, or only those of one kind with `gpu_seconds.KIND`  |
-| `instance_seconds`     | Running instances                                                             |
-| `disk_mib_seconds`     | Volumes and writable disks, also of stopped instances                         |
-| `snapshot_mib_seconds` | Backups and checkpoints                                                       |
-| `dataset_mib_seconds`  | Datasets, equal files of a project once, however many hosts have them         |
-| `bucket_mib_seconds`   | Buckets, equal objects of a project once                                      |
-| `bucket_writes`        | Puts and copies of objects                                                    |
-| `function_calls`       | Calls that functions accepted                                                 |
-| `route_requests`       | Requests that a route passed on                                               |
-| `route_mib`            | The bodies of those requests and their answers                                |
-| `script_invocations`   | Script requests                                                               |
-| `script_cpu_ms`        | CPU time of scripts                                                           |
-| `durable_mib_seconds`  | What durables store, as their workers report it                               |
-| `durable_requests`     | Requests, alarm runs, and WebSocket messages that reached durables            |
-| `ledger_mib_seconds`   | What ledgers store, snapshots included, as their sequencers report it         |
-| `ledger_append_mib`    | The entries appended to ledgers                                               |
-| `ledger_appends`       | Appends to ledgers, one for each batch                                        |
-| `cost`                 | What all of it costs, at the [prices](/docs/concepts/usage-and-events#prices) |
+| Measure                | Counts                                                                         |
+| ---------------------- | ------------------------------------------------------------------------------ |
+| `vcpu_seconds`         | vCPUs of running instances, and what they reserve for child sandboxes          |
+| `memory_mib_seconds`   | Memory of running instances                                                    |
+| `gpu_seconds`          | GPUs of running instances, or only those of one kind with `gpu_seconds.KIND`   |
+| `instance_seconds`     | Running instances                                                              |
+| `disk_mib_seconds`     | Volumes and writable disks, also of stopped instances                          |
+| `snapshot_mib_seconds` | Backups and checkpoints                                                        |
+| `dataset_mib_seconds`  | Datasets, equal files of a project once, however many hosts have them          |
+| `bucket_mib_seconds`   | Buckets, equal objects of a project once                                       |
+| `bucket_writes`        | Puts and copies of objects                                                     |
+| `function_calls`       | Calls that functions accepted                                                  |
+| `route_requests`       | Requests that a route passed on                                                |
+| `route_mib`            | The bodies of those requests and their answers                                 |
+| `script_invocations`   | Script requests                                                                |
+| `script_cpu_ms`        | CPU time of scripts                                                            |
+| `durable_mib_seconds`  | What durables store, as their workers report it                                |
+| `durable_requests`     | Requests, alarm runs, and WebSocket messages that reached durables             |
+| `ledger_mib_seconds`   | What ledgers store, snapshots included, as their sequencers report it          |
+| `ledger_append_mib`    | The entries appended to ledgers                                                |
+| `ledger_appends`       | Appends to ledgers, one for each batch                                         |
+| `cost`                 | What all of it costs, at the [prices](/docs/concepts/usage-and-budgets#prices) |
 
 When a budget is used up, anything that would use more of it is refused.
 Everything else still starts.

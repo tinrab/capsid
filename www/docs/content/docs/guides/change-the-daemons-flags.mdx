@@ -1,0 +1,17 @@
+---
+title: Change the daemon's flags
+description: Turn on an edge, the network API, or a label on an installed host, and see the flags it has.
+---
+
+`capsid install` owns the daemon's flags, so you change them by running it again.
+
+`capsid install` writes the service from its own flags, each time it runs.
+Run it again with the flags you want, and it rewrites the service and restarts the daemon if the service changed:
+
+```sh
+sudo capsid install --api-listen 203.0.113.10:7443 -- --docker-socket /var/run/docker.sock
+```
+
+Flags after `--` go to `capsid daemon` unchanged, apart from those `capsid install` writes itself.
+Pass all of them each time: a flag you leave out is gone from the service.
+Sandboxes keep running while the daemon restarts.

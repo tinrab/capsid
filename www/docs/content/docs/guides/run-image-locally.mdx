@@ -6,7 +6,7 @@ description: Run an OCI image in a Firecracker VM on your own machine with capsi
 With `capsid run --local`, an image runs right here, in a Firecracker VM of its own.
 That's how an agent on a laptop or a CI runner can run code it doesn't trust, without root.
 
-It needs a release from [Installation](/docs/installation), unpacked as `~/capsid` with its `bin` on your `PATH` for Firecracker, and what [Run without root](/docs/installation#run-without-root) lists: access to `/dev/kvm`, unprivileged user namespaces, and your user's systemd manager.
+It needs a release from [Installation](/docs/installation), unpacked as `~/capsid` with its `bin` on your `PATH` for Firecracker, and what [Run without root](/docs/guides/run-capsid-without-root) lists: access to `/dev/kvm`, unprivileged user namespaces, and your user's systemd manager.
 `capsid doctor` checks all of it.
 
 ## Run an image

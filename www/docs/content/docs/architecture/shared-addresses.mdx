@@ -1,0 +1,64 @@
+---
+title: Shared addresses
+description: How several edges share one IP address, who holds it, and what happens to open connections.
+---
+
+A [shared address](/docs/reference/edge-address) is a record in the controller store.
+The leader puts it into the part of each edge that the record's labels select, with the BGP password, and the edge keeps that part on disk with the rest.
+The edges report every 2 seconds what they do with it.
+
+BIRD speaks BGP and keepalived speaks VRRP.
+Capsid writes their configuration, runs one or both, and reads their state.
+
+```mermaid
+flowchart LR
+  d["Daemon<br/>with the edge"] -->|"a plan each second"| h["Helper"]
+  h -->|"a report"| d
+  h --> b["BIRD or keepalived"]
+  h --> k["Address on lo,<br/>nftables, ARP"]
+  b -->|"BGP or VRRP"| r["Router or other edges"]
+```
+
+## Who holds the address
+
+The worst case isn't an edge that loses its address, it's one that keeps it and can't serve.
+Then the router sends it a share of all clients, and each of them fails.
+
+So the address hangs on a chain in which each part lets go when the one before it is gone:
+
+- The daemon opens a connection to the address every second, and the edge's own accept loop has to take it.
+  The kernel would accept one for a process that hangs.
+- The daemon sends a plan to its helper every second.
+  The helper withdraws all addresses after 5 seconds without one, and undoes everything on the host when its input closes, however the daemon died.
+- BIRD and keepalived get a signal from the kernel when the helper dies.
+  BIRD's sessions close with it, and the router drops the route at once, since graceful restart is off.
+- A floating address has a lifetime of 10 seconds on its interface, which the helper renews.
+  If every process on the host is killed at once, the kernel removes it.
+- The next helper first undoes what the last one left, from a list it keeps in a file.
+
+None of this asks a controller.
+
+## Connections that change edges
+
+A router picks an edge for each connection by a hash, and when an edge comes or goes, some connections land on another one.
+That edge has never heard of them, and would answer with a reset.
+
+So it passes such packets on: nftables looks for a packet to the address that opens no connection and belongs to none here, and sends it to the other edge by its link-layer address.
+The other edge finds its socket and answers the client itself.
+A packet that another edge has passed on isn't passed on again; if nobody knows the connection, the client gets its reset.
+
+With two edges, each passes to the other all the time.
+With more, they pass to the one that is leaving, so only one edge leaves at a time.
+The leader tells an edge to leave once the others have reported that they pass to it.
+
+This needs a link between the edges, since the packet keeps the shared address as its destination and no router in between would know where to send it.
+Two edges find out by themselves that they have one: each reports its addresses, and tries those that are in one of its own networks.
+
+## Regions
+
+Workers carry a `region` label if their operator gives them one.
+The leader compares it and tells an edge which of its workers are far.
+The edge tries near replicas first, and gives a far worker 3 seconds instead of 750 milliseconds, since the connection takes three round trips.
+
+The region comes before the replica that a conversation belongs to.
+Otherwise half of all conversations would cross an ocean.

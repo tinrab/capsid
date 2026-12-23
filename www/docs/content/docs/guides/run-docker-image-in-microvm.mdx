@@ -87,7 +87,7 @@ capsid image push py-requests registry.example.com/team/py-requests:1
 
 ## Run it in a container after all
 
-If the daemon [has access to Docker](/docs/installation#docker) or [to gVisor](/docs/installation#gvisor), you can run the same image in a container:
+If the daemon [has access to Docker](/docs/guides/add-a-runtime#docker) or [to gVisor](/docs/guides/add-a-runtime#gvisor), you can run the same image in a container:
 
 ```sh
 capsid run --rm --runtime docker docker.io/library/alpine:3.22 -- uname -r

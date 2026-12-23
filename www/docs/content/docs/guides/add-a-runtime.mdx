@@ -1,0 +1,27 @@
+---
+title: Add gVisor or Docker
+description: Let sandboxes run in gVisor or Docker as well as Firecracker, for GPUs or images that need them.
+---
+
+Firecracker is the default runtime, and a host can offer others beside it.
+
+## gVisor
+
+With [gVisor](https://gvisor.dev/docs/user_guide/install/), Capsid can run untrusted code on a server without KVM.
+Install its `runsc` program on the daemon's `PATH`, or name it with `--runsc PATH`.
+Docker isn't needed.
+To name it, pass `-- --runsc PATH` to `capsid install`.
+`capsid doctor` starts a small sandbox to check that it works.
+
+## Docker
+
+To run trusted images in plain containers, let the daemon use Docker:
+
+```sh
+sudo capsid install -- --docker-socket /var/run/docker.sock
+```
+
+## The host runtime
+
+With `--allow-host-runtime` after `--`, projects that you allow can run images as normal processes.
+That gives you no protection from them, so read [Run an image on this machine](/docs/guides/run-image-locally) first.

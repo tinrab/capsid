@@ -23,7 +23,7 @@ With [a cluster file](/docs/guides/set-up-a-cluster#put-the-api-at-an-edge), `ed
 sudo capsid install --edge 0.0.0.0:443 --edge-acme
 ```
 
-`capsid install` [replaces the flags](/docs/installation#change-the-daemons-flags) the daemon had, so pass the others too.
+`capsid install` [replaces the flags](/docs/guides/change-the-daemons-flags) the daemon had, so pass the others too.
 A worker's edge needs `capsid node allow-edge` first; the daemon's own edge doesn't.
 
 ## Set the account
@@ -99,4 +99,4 @@ capsid certificate acme put --directory https://acme.zerossl.com/v2/DV90 \
 
 For a private CA, such as step-ca, add `--roots ca.pem` with the root that its directory's HTTPS certificate chains to.
 
-The [route reference](/docs/reference/route#certificates) lists the limits and when renewals happen.
+The [route reference](/docs/reference/edge#certificates) lists the limits and when renewals happen.

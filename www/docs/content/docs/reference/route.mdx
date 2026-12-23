@@ -218,7 +218,7 @@ A request that reached a host as the shard left it also gets that 503; the edge 
 `--waiting` limits the requests that wait at each edge, and `--concurrency` doesn't apply: an object takes its requests one at a time, and 128 more, or fewer under the profile's `durable_waiting` ceiling, wait at the host before it answers 503 itself.
 `--sticky-header` has no effect on such a route.
 
-A WebSocket upgrade reaches the object's `fetch` like any request, and the object accepts it with [`ctx.sockets.accept`](/docs/reference/script#websockets).
+A WebSocket upgrade reaches the object's `fetch` like any request, and the object accepts it with [`ctx.sockets.accept`](/docs/reference/durable-object#websockets).
 The edge then carries the socket to the owner's host until either side closes it.
 The socket stays open while the object sleeps; the host keeps it, and the next message wakes the object.
 When the shard moves to another host, or the host replica stops, the host closes the socket with 1012, and the client connects again to reach the new owner.
@@ -243,78 +243,3 @@ When the edge answers itself, the body is `{"error": {"message": "…"}}`.
 
 The edge sends a request to one replica only.
 If that one fails, the client decides whether to try again.
-
-## Edges
-
-These are options of `capsid daemon` and `capsid worker`:
-
-| Option                    | Meaning                                                                                                         |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `--edge ADDRESS`          | Serves routes there, such as `0.0.0.0:443`                                                                      |
-| `--edge-certificates DIR` | A directory with `NAME.crt` and `NAME.key` files in PEM. Without it, the edge speaks HTTP                       |
-| `--edge-behind-tls`       | A load balancer ends TLS on port 443, and is the only one that can reach the edge                               |
-| `--edge-acme`             | Serves the certificates that the leader gets from the cluster's [ACME CA](#certificates)                        |
-| `--edge-shared`           | Takes the cluster's [shared addresses](/docs/reference/edge-address) too. Needs `--edge` on `0.0.0.0` or `[::]` |
-
-The edge picks the certificate whose names fit the host, and wildcards work.
-It looks for new files every 5 seconds, so a renewal needs no restart.
-If a new file is broken, it goes on with the old one.
-
-With `--edge-behind-tls`, the edge believes the last address in the load balancer's `X-Forwarded-For`.
-
-The daemon's own edge works at once.
-Another worker first needs your permission, because an edge gets the routes and key hashes of every project:
-
-```sh
-capsid node allow-edge NODE
-capsid node deny-edge NODE
-```
-
-It reaches replicas on other hosts through their workers, which need an `--ingress-endpoint`.
-
-`--edge-acme` works next to `--edge-certificates`, and a name that the directory covers keeps its certificate from there.
-It can't be used with `--edge-behind-tls`.
-
-## Certificates
-
-```sh
-capsid certificate acme put \
-  --directory https://acme-v02.api.letsencrypt.org/directory \
-  --contact ops@example.com --agree-terms
-capsid certificate ls
-capsid certificate inspect chat.acme.example
-```
-
-With an ACME account set and at least one allowed edge started with `--edge-acme`, the leader gets a certificate for the host of every route.
-It skips names under `localhost`, IP addresses, and names that an edge's `--edge-certificates` covers.
-The CA checks each name with TLS-ALPN-01: it connects to port 443 of the name, so the name's DNS has to point at an edge that listens there.
-Wildcard certificates aren't ordered, since they need a DNS challenge.
-
-| `certificate acme put` option | Meaning                                                                      |
-| ----------------------------- | ---------------------------------------------------------------------------- |
-| `--directory`                 | The CA's directory URL, over HTTPS                                           |
-| `--contact`                   | An email address the CA may write to                                         |
-| `--agree-terms`               | Agrees to the CA's terms of service. Required                                |
-| `--eab-key-id`                | The key ID of an external account binding, which CAs such as ZeroSSL ask for |
-| `--eab-hmac-key`              | Its HMAC key in base64url, or the `CAPSID_EAB_HMAC_KEY` environment variable |
-| `--roots FILE`                | PEM roots for the directory's own HTTPS certificate, for a private CA        |
-
-`certificate acme inspect` shows the account and, when the leader orders nothing, why: a sealed keyring, or no edge with `--edge-acme`.
-`set` with another directory replaces every certificate with one from the new CA; the old ones are served until then.
-`certificate acme rm` removes the account; certificates already issued are served until they expire.
-These commands are for the cluster operator.
-
-A certificate is `pending` until its first one is issued, `ready`, `renewing` when a renewal is under way, or `failed` with the CA's error.
-`route ls` shows the state of each route's certificate, so a project sees why its host has no HTTPS.
-
-| Rule                   | Value                                                                                |
-| ---------------------- | ------------------------------------------------------------------------------------ |
-| Renewal                | At a random time in the CA's renewal window, or when a third of the lifetime is left |
-| After a failure        | The next try waits 1 minute, doubling up to a day                                    |
-| Orders at once         | 4, renewals first                                                                    |
-| New orders             | 100 an hour across the cluster                                                       |
-| A host without a route | Its certificate is removed after 7 days                                              |
-
-One certificate serves every route of a host, and stays with the host when it passes to another project.
-A certificate that fails to renew is served until it expires.
-An edge keeps the certificates it has fetched, so it serves them after a restart without a controller.

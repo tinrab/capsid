@@ -48,7 +48,7 @@ A `kv` read with `fresh` instead waits until the replica has applied everything 
 ## Reach the holder
 
 Only the holder takes writes.
-A replica that gets a write and doesn't hold the claim gets `NotHolder`, and forwards the write to `holder.kv` or `holder.sql`, a [holder name](/docs/guides/connect-services#reach-the-replica-that-writes) that leads to whichever replica holds the claim.
+A replica that gets a write and doesn't hold the claim gets `NotHolder`, and forwards the write to `holder.kv` or `holder.sql`, a [holder name](/docs/reference/private-network#reach-the-replica-that-writes) that leads to whichever replica holds the claim.
 
 Create the ledgers and a private network with both services and their holder names:
 
@@ -175,4 +175,4 @@ capsid ledger rm sql --yes
 capsid network rm store
 ```
 
-[Branch a database](/docs/guides/branch-a-database) copies `sql` at an index and serves the copy, and the [Python SDK](/docs/reference/python-sdk#ledgers) has every method of `Replica` and `SQLiteState`.
+[Branch a database](/docs/guides/branch-a-database) copies `sql` at an index and serves the copy, and the [Python SDK](/docs/reference/python-in-a-sandbox#ledgers) has every method of `Replica` and `SQLiteState`.

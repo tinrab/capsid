@@ -152,7 +152,7 @@ You can't change the volume of an existing class, so decide this at the beginnin
 
 A volume is on one host, and a backup is only as new as its schedule.
 For data that must survive the loss of a host without an operator, give the class `storage_mib` instead of a volume.
-Each room then gets a SQLite database that its sandbox reaches on the [guest API](/docs/reference/guest-api#storage-of-a-durable-sandbox), and each write is on a majority of three workers before the sandbox gets its answer.
+Each room then gets a SQLite database that its sandbox reaches on the [guest API](/docs/reference/guest-api-durables#storage-of-a-durable-sandbox), and each write is on a majority of three workers before the sandbox gets its answer.
 
 `examples/durable/notes.toml` in the repository is such a class.
 Its program keeps notes in a table:
@@ -193,7 +193,7 @@ With `serial = true`, the sandbox gets one request at a time.
 
 ## Write the class in Python
 
-The [Python SDK](/docs/reference/python-sdk#appdurable) makes such a class from a Python class, with your code, your image, `storage_mib`, and `serial = true`:
+The [Python SDK](/docs/reference/python-functions#appdurable) makes such a class from a Python class, with your code, your image, `storage_mib`, and `serial = true`:
 
 ```python title="rooms.py"
 import capsid

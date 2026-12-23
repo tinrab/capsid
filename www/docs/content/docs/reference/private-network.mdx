@@ -1,0 +1,60 @@
+---
+title: Private networks
+description: How services on a private network are named, who may call them, and which projects can use them.
+---
+
+A private network connects sandboxes on different hosts by service name.
+
+## Reach one replica
+
+The replicas of a database often need to talk to a certain other replica.
+Give the service numbered names:
+
+```sh
+capsid network create store --service kv:8080 --ordinals kv=3
+```
+
+Then `0.kv`, `1.kv`, and `2.kv` each lead to one replica, and `kv` to any of them.
+A service can have up to 16 of these.
+
+A program can also look them up in DNS, with an SRV query for `_kv._tcp.kv`, or wait for changes with the [guest API](/docs/reference/guest-api#private-services).
+
+## Reach the replica that writes
+
+When the replicas of a store follow a [ledger](/docs/concepts/ledgers), only the one that holds its claim takes writes.
+Give the service a holder name for that ledger:
+
+```sh
+capsid network create store --service kv:8080 --ordinals kv=3 --holder kv=kv-log
+```
+
+Then `holder.kv` leads to the replica whose attempt holds the claim on `kv-log`, and to none while nobody holds it or the holder isn't ready.
+When another replica claims the ledger, the name follows it a few seconds later, once the ledger's worker reports the new holder, which it does every 2 seconds.
+In that time a write can still reach the old holder, and the ledger refuses it there, so the old holder should answer with an error the client retries.
+
+## Share with projects below
+
+A team can run a service once and let the projects below its own reach it.
+Share the service by name from the team's network:
+
+```sh
+capsid network share app --service db --with subtree
+```
+
+A network in a project below then imports it when it's created:
+
+```sh
+capsid --project team/ana network create dev --import app/db
+```
+
+Capsid looks for a network called `app` that shares `db` in the projects above, starting with the nearest.
+The import gets the source's ports and numbered names, and an address of its own in `dev`.
+Members of `dev` allow it like any other service, with `--allow-service db:5432`, and call it as `db`.
+They can't provide it; the replicas stay in the team's network.
+
+The backend's `callers` list applies only to callers in its own network.
+A caller from below still has to meet the network access rule.
+
+`--with none` stops sharing.
+The import stays, and reaches nothing until the service is shared again; `capsid network inspect` gives the reason as not shared.
+The team can't remove its network while a network below imports from it.

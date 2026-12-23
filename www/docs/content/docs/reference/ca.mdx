@@ -69,9 +69,9 @@ capsid run --certificate web=internal:api.internal.acme.example --ca internal:tr
 The guest agent writes `certificate.pem`, `key.pem`, and `bundle.pem` to `/run/capsid/certificates/web/` before the application starts, and replaces them at half their lifetime.
 A launch can ask for up to 16 such files, each with `lifetime_ms` if it wants another lifetime.
 
-`[[ca]]` binds an authority for the [guest API](/docs/reference/guest-api#certificate-authorities) and the [Python SDK](/docs/reference/python-sdk#certificate-authorities): `issue`, the default, lets the sandbox ask for any names under the domains, and `trust` lets it only read the bundle.
+`[[ca]]` binds an authority for the [guest API](/docs/reference/guest-api#certificate-authorities) and the [Python SDK](/docs/reference/python-in-a-sandbox#certificate-authorities): `issue`, the default, lets the sandbox ask for any names under the domains, and `trust` lets it only read the bundle.
 The names in `[[identity.certificates]]` need no binding.
-A script binds authorities in [`env`](/docs/reference/script#certificate-authorities).
+A script binds authorities in [`env`](/docs/reference/script-bindings#certificate-authorities).
 
 ## SSH
 

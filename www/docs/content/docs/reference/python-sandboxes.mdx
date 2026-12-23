@@ -1,0 +1,89 @@
+---
+title: 'Python SDK: sandboxes'
+description: Create a sandbox from Python, run commands in it, and work with its files and checkpoints.
+---
+
+```python
+from capsid import Sandbox
+
+box = Sandbox.create("docker.io/library/python:3.13-slim")
+try:
+    box.fs.write("/tmp/hello.py", "print('hello')")
+    print(box.exec("python3", "/tmp/hello.py", check=True).text)
+finally:
+    box.remove()
+```
+
+## `Sandbox.create(image, ...)`
+
+| Argument        | Default         | Meaning                                                                                                                                                                                                         |
+| --------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`          | made up         |                                                                                                                                                                                                                 |
+| `cpus`          | 1               |                                                                                                                                                                                                                 |
+| `memory_mib`    | 512             |                                                                                                                                                                                                                 |
+| `writable_mib`  | 1,024           |                                                                                                                                                                                                                 |
+| `gpu`           | none            | As for a function                                                                                                                                                                                               |
+| `datasets`      | none            | As for a function                                                                                                                                                                                               |
+| `volumes`       | none            | Directories to the project's volumes, by name                                                                                                                                                                   |
+| `runtime`       | `"firecracker"` | `"gvisor"` is the default with `gpu`                                                                                                                                                                            |
+| `egress`        | `"none"`        | `"public"` for internet access                                                                                                                                                                                  |
+| `env`           | none            | Variables                                                                                                                                                                                                       |
+| `secrets`       | none            | Variables from secrets                                                                                                                                                                                          |
+| `secret_files`  | none            | Files from secrets, in `/run/capsid/secrets`                                                                                                                                                                    |
+| `workdir`       | the image's     | The directory for commands                                                                                                                                                                                      |
+| `node`          | any             | A worker                                                                                                                                                                                                        |
+| `labels`        | none            | Labels the worker must have                                                                                                                                                                                     |
+| `lifetime`      | no limit        | Seconds until it's stopped, even if your program has died                                                                                                                                                       |
+| `sleep_after`   | never           | Idle seconds before it [sleeps](/docs/guides/let-idle-sandboxes-sleep), at least 60                                                                                                                             |
+| `standby`       | `"none"`        | When a second worker keeps a copy: `"asleep"` [while it sleeps](/docs/guides/let-idle-sandboxes-sleep#survive-the-loss-of-its-host), or `"always"` [while it runs too](/docs/guides/survive-the-loss-of-a-host) |
+| `standby_every` | 300             | With `standby="always"`, seconds from one save to the next, 60 to 86,400                                                                                                                                        |
+| `network`       | none            | A private network to join                                                                                                                                                                                       |
+| `provide`       | none            | Services it provides there, as `SERVICE:PORT`                                                                                                                                                                   |
+| `allow`         | none            | Services it calls there, as `SERVICE:PORT`                                                                                                                                                                      |
+
+`Sandbox.attach(name)` opens one that's already running.
+
+## Methods
+
+| Method                                     | Does                                                          |
+| ------------------------------------------ | ------------------------------------------------------------- |
+| `exec(*argv, ...)`                         | Runs a command, waits, and returns a `Process`                |
+| `spawn(*argv, ...)`                        | Starts a command and returns a `Process` at once              |
+| `upload(local, remote)`                    | Copies a file or directory in                                 |
+| `download(remote, local)`                  | Copies one out, to a path that doesn't exist yet              |
+| `commit(name)`                             | Saves the files as an image                                   |
+| `checkpoint(name=None, keep_running=True)` | Saves memory, programs, and files, and returns a `Checkpoint` |
+| `fork(n=1, network=None)`                  | Starts `n` copies from the current state                      |
+| `move(node=None)`                          | Moves it to another worker, with its memory and volumes       |
+| `inspect()`                                | Its record, as a dictionary                                   |
+| `stop()`                                   | Stops it, and keeps its files                                 |
+| `remove()`                                 | Stops it, and deletes it                                      |
+
+## Files
+
+`sandbox.fs` works with the files of a running sandbox one at a time, through the API, without copying trees.
+Relative paths start at the sandbox's `workdir`.
+
+| Method                                            | Does                                                                                    |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `stat(path, follow=False)`                        | Returns the entry: `name`, `kind`, `size`, `mode`, and more; `follow` follows a symlink |
+| `chmod(path, mode)`                               | Sets the permission bits, such as `0o640`, following a symlink                          |
+| `list(path=".")`                                  | Returns a directory's entries in name order                                             |
+| `read(path, offset=0, length=None)`               | Returns the file's bytes, or a range of them                                            |
+| `write(path, data, append=False, mode=None)`      | Writes bytes or text, making the file with `mode` or replacing what it held             |
+| `mkdir(path, parents=False)`                      | Makes a directory, and with `parents` the missing ones above it                         |
+| `remove(path, recursive=False, missing_ok=False)` | Removes a file, a symlink, or a directory                                               |
+| `rename(source, target)`                          | Renames a file or directory                                                             |
+
+Each call is safe to send again, except a `rename` whose first try worked.
+A failure raises its category's exception, such as `capsid.NotFound`.
+
+`exec` and `spawn` take `env`, `workdir`, and `user`.
+`exec` also takes `input` for standard input, `timeout` in seconds, `stream=True` to print the output as it comes, and `check=True` to raise `ExecError` if the command fails.
+
+A `Process` has `stdout` and `stderr` as bytes, `text` for standard output as a string, and `returncode`.
+`wait()` waits for a spawned command, and `kill()` sends it SIGTERM.
+
+A `Checkpoint` has `fork(n=1, network=None)`, `restore()` to take the original back to that point, `export()` to keep a copy on the controllers, and `remove()`.
+Forks start beside the checkpoint, where they share its memory; `fork` and `Sandbox.fork` take `spread=True` to place them on any worker that can restore it, or `node` to name one.
+A checkpoint's `fork` takes `network` to put the forks of a sandbox on a private network in its place on another network; without it they only call its services.

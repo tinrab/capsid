@@ -3,7 +3,7 @@ title: Kinds
 description: The files for capsid kind deploy and capsid object put, the fields of an object, how objects are removed, and how a kind's script owns what it creates.
 ---
 
-A kind is a type of record that a project declares, with a JSON Schema for its specs and the [script](/docs/reference/script#reconcile) or the workload that reconciles them.
+A kind is a type of record that a project declares, with a JSON Schema for its specs and the [script](/docs/reference/script-runtime#reconcile) or the workload that reconciles them.
 Its records are objects: a member writes an object's `spec`, and the kind's reconciler brings the cluster to match it and writes the object's `status`.
 
 ## The kind file
@@ -46,7 +46,7 @@ A workload that a kind names can be removed, and the kind's objects then wait un
 
 ## A workload as the reconciler
 
-The sandboxes of the kind's workload reconcile it through three routes of the [guest API](/docs/reference/guest-api), which need no grant; the [Python SDK's `operator`](/docs/reference/python-sdk#operators) uses them:
+The sandboxes of the kind's workload reconcile it through three routes of the [guest API](/docs/reference/guest-api), which need no grant; the [Python SDK's `operator`](/docs/reference/python-in-a-sandbox#operators) uses them:
 
 | Request                                    | Does                                                                                                                                                                                    |
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

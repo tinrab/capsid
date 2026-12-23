@@ -103,12 +103,11 @@ Most of Capsid doesn't react to events.
 It looks at what you asked for and what exists, again and again, and closes the gap.
 A crashed VM, a restarted daemon, and a brand new deploy all go through the same code.
 
-## Where to go next
+## The pages
 
-Start with [the life of a run](/docs/architecture/life-of-a-run), which follows one `capsid run` through all of these parts.
-Then pick what you're curious about:
+- [The life of a run](/docs/architecture/life-of-a-run): one `capsid run`, followed through all of these parts.
 
-On one host:
+### On one host
 
 - [The control plane](/docs/architecture/control-plane): how decisions are made.
 - [Workers and supervisors](/docs/architecture/workers): how instances are started and looked after.
@@ -117,22 +116,25 @@ On one host:
 - [Runtimes and isolation](/docs/architecture/runtimes): what separates an instance from the host.
 - [Networking](/docs/architecture/networking): how traffic gets out, and in.
 - [The egress gateway](/docs/architecture/egress-gateway): allowlists, and API keys that stay outside.
-- [Storage](/docs/architecture/storage): disks, volumes, and backups.
-- [Checkpoints](/docs/architecture/checkpoints): saving a running VM.
+- [Storage](/docs/architecture/storage): disks, volumes, and datasets.
+- [Checkpoints](/docs/architecture/checkpoints): saving and restoring a running VM.
 - [The script host](/docs/architecture/scripts): JavaScript handlers in V8.
 
-On many hosts:
+### On many hosts
 
-- [Replication](/docs/architecture/replication): how several controllers agree.
-- [Durable storage](/docs/architecture/durable-storage): the data of durables on three workers.
-- [The segment log](/docs/architecture/segment-log): how a ledger keeps its entries on three workers.
+- [Replication between controllers](/docs/architecture/replication): how several controllers agree.
 - [How hosts talk to each other](/docs/architecture/cluster-network): joining, certificates, and relays.
 - [Scheduling](/docs/architecture/scheduling): which worker runs what.
-- [Elasticity](/docs/architecture/elasticity): sandboxes that wait for their user.
+- [Elasticity](/docs/architecture/elasticity): pools, and replicas that follow the load.
+- [Move, sleep, and standby](/docs/architecture/moving-and-sleeping): a sandbox on another worker, asleep, or both.
+- [Durable storage](/docs/architecture/durable-storage): the data of durables on three workers.
+- [The segment log](/docs/architecture/segment-log): how a ledger keeps its entries on three workers.
+- [Buckets](/docs/architecture/buckets): where objects and their bytes are.
 - [Private services](/docs/architecture/private-services): calls between instances.
 - [The edge](/docs/architecture/edge): requests from the internet.
+- [Shared addresses](/docs/architecture/shared-addresses): one IP address for several edges.
 
-And across all of it:
+### Across Capsid
 
 - [When things fail](/docs/architecture/failures): what you lose, and what to do.
 - [The security model](/docs/architecture/security): who trusts whom.

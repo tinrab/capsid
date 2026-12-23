@@ -88,33 +88,6 @@ The new leader knows the names of all images, and workers still have the files t
 The original archives stay on the controller that pulled or imported them, though.
 If `capsid commit`, `capsid image export`, or `capsid image push` says that the archive is missing, pull or import the image again.
 
-## Give services a fixed address
-
-A service's published port is open on the leader's host, so after a failover it's on another one.
-For HTTP, run [edges](/docs/reference/route#edges) on two or more workers, and point your DNS records at them.
-They serve all routes, and keep going while the controllers elect a leader:
-
-```sh
-sudo capsid worker --state-dir /var/lib/capsid-worker --ingress-endpoint 10.0.0.21:7443 \
-  --edge 0.0.0.0:443 --edge-certificates /etc/capsid/certificates
-```
-
-Allow each one with `capsid node allow-edge NODE`.
-
-For other protocols, run a proxy on a separate host.
-
-On the leader, write an enrollment file with `--role proxy`, and copy it to the proxy's host.
-There:
-
-```sh
-sudo capsid proxy join --state-dir /var/lib/capsid-proxy --enrollment-file /root/proxy.json
-sudo capsid proxy serve --state-dir /var/lib/capsid-proxy --service web --publish 0.0.0.0:80:8080
-```
-
-This sends port 80 of the proxy to port 8080 of the service `web`.
-The proxy connects to the workers directly, so it keeps going while the controllers elect a leader.
-The workers need an `--ingress-endpoint`.
-
 ## Replace a controller
 
 If a controller is gone for good, remove it, then add a new one as above:

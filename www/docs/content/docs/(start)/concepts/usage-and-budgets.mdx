@@ -1,6 +1,6 @@
 ---
-title: Usage and events
-description: See what projects use, limit it with budgets, and follow what changes in your cluster.
+title: Usage and budgets
+description: See what projects use, and limit it with budgets.
 ---
 
 ## Usage
@@ -102,33 +102,3 @@ capsid events --follow --kind budget
 ```
 
 The [profile reference](/docs/reference/profiles#budgets) lists what you can limit.
-
-## Events
-
-`capsid events` shows what has changed, and `--follow` keeps going:
-
-```sh
-capsid events --follow --kind workload --name web
-```
-
-You see instances starting and stopping, updates moving along, and why something is waiting.
-With `--kind durable_shard`, you see the shards of [durable classes](/docs/reference/durable-class#shards) change owner, and why; `--kind durable` also shows durable sandboxes that start on another worker and script objects that are reset.
-With `--kind ledger`, you see [ledgers](/docs/concepts/ledgers) come and go, and move to other workers, and why.
-With `--kind checkpoint`, you see each checkpoint that you take become ready, restore, or fail, and why; the checkpoints in which Capsid keeps a sleeping, moving, or saved sandbox have no events.
-With `--kind backup`, `--kind workspace`, or `--kind script_version`, you see [backups](/docs/concepts/storage#backups), [shared workspaces](/docs/concepts/storage#workspaces), and versions of [scripts](/docs/reference/script) become ready or fail.
-Capsid keeps events for a day, and at most the last 100,000.
-
-A program in a sandbox can follow the events of its own project, if you allow it with `--events`.
-A script gets them in its `event` handler, of the kinds its `events` lists, as the [script reference](/docs/reference/script#events) describes.
-
-Events say what happened.
-To see who asked for it, use `capsid activity`.
-A script that calls the API through `env.CAPSID` shows there as `script NAME`.
-
-## Metrics
-
-Each daemon has metrics for Prometheus at `/v1/metrics`: instances, usage, functions, routes, durables, workers, and GPUs.
-A project can read its own at `/v1/project-metrics`.
-They're labeled by project, not by instance, so there won't be too many of them.
-
-[Watch a cluster](/docs/guides/watch-a-cluster) sets this up.

@@ -1,0 +1,167 @@
+---
+title: 'Python SDK: inside a sandbox'
+description: 'What a Python program in a sandbox can use: identity, results, children, ledgers, buckets, and operators.'
+---
+
+These use the [guest API](/docs/reference/guest-api).
+
+| Function                               | Does                                                                          |
+| -------------------------------------- | ----------------------------------------------------------------------------- |
+| `capsid.identity()`                    | Who this sandbox is                                                           |
+| `capsid.token(audience)`               | A signed token for another service                                            |
+| `capsid.certificate()`                 | A certificate with its key                                                    |
+| `capsid.result(data)`                  | Posts up to 1 MiB as the result                                               |
+| `capsid.broker(name)`                  | The URL of a broker route. `capsid.brokers()` lists all                       |
+| `capsid.events(kinds)`                 | Yields the project's events, forever                                          |
+| `capsid.lifecycle()`                   | Yields this sandbox's own `sleeping`, `woke`, `forked`, and `stopping` events |
+| `capsid.hold(seconds)`                 | Keeps this sandbox awake for up to an hour; `hold(0)` lets it go              |
+| `capsid.handed_over()`                 | Answers `stopping`, so the stop goes on                                       |
+| `capsid.service(name)`                 | A private service. `.follow()` yields it again whenever it changes            |
+| `capsid.spawn(name, image, argv, ...)` | Starts a child and returns a `Child`. `capsid.children()` lists all           |
+| `capsid.Ledger(name)`                  | A shared ledger                                                               |
+| `capsid.Bucket(name)`                  | A bucket of the launch. `capsid.buckets()` lists their names                  |
+| `capsid.KmsKey(name)`                  | A KMS key of the launch                                                       |
+| `capsid.CertificateAuthority(name)`    | A certificate authority of the launch                                         |
+| `capsid.Durable(class_name, key)`      | A key of a durable class in the launch's `durables`                           |
+
+A `Child` has `inspect()`, `wait()`, `logs()`, `follow()`, `exec(argv)`, `result()`, and `remove()`.
+
+## Ledgers
+
+A `Ledger` reads and writes a [ledger](/docs/reference/guest-api-ledgers) the sandbox binds.
+Entries are bytes; a `str` is sent as UTF-8.
+
+| Method                                         | Does                                                                                                                           |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `append(*entries, expect_next=, request_id=)`  | Appends the entries as one batch and returns `Appended` with `start`, `end`, `tail`, and `epoch`                               |
+| `read(start=1, limit=None, wait=0)`            | Returns a `Page` with `entries`, `next`, `tail`, and `snapshot` when `start` was trimmed                                       |
+| `follow(start=1)`                              | Yields a `SnapshotRef` if `start` was trimmed, then each `Entry` as it's appended                                              |
+| `tail(linearizable=False)`                     | Returns a `Tail` with `first`, `next`, `epoch`, `holder`, and `snapshot`                                                       |
+| `claim(expect_next=None)`, `release()`         | Takes or gives up the ledger, and returns a `Claimed` with `epoch` and `index`; the `Ledger` sends the epoch with later writes |
+| `with ledger.holding(expect_next=None):`       | Claims for the block, which gets the epoch, and releases at its end, or when the sandbox gets SIGTERM                          |
+| `put_snapshot(index, data)`, `snapshot(index)` | Stores or fetches the application's state at an index; `snapshot()` fetches the latest                                         |
+| `put_snapshot_objects(index, objects)`         | Stores a list of bucket objects, each a `bucket`, `key`, and `etag`, as the snapshot at an index                               |
+| `snapshots()`                                  | Returns the `SnapshotRef`s the ledger keeps, oldest first                                                                      |
+| `trim(through)`                                | Deletes entries up to the oldest snapshot the ledger keeps, and returns a `Trimmed` with `first`, the first index left         |
+
+An `Entry` has the header fields of the guest API, `data` as bytes, `text()`, and `json()`.
+
+Every write sends a request ID and retries a 503, a 504, or a dropped connection with it for 30 seconds.
+Then it raises `UnknownOutcome`: the write may or may not be in the ledger.
+Pass your own `request_id` to retry from another process, such as a restarted sandbox, within 60 seconds.
+A wrong `expect_next` or a stale epoch raises `Conflict`, with the ledger's `next` and `epoch` in its `details`.
+
+`Replica(ledger, state, snapshot_every=1000, claim=True, interval=1.0)` follows the ledger into a state, and claims the ledger when no one holds it.
+A failure, such as one that the state raises, is printed on standard error and tried again after `interval` seconds.
+The state is any object with four methods, so the replica knows nothing of how it stores its data:
+
+| Method              | Does                                                                                                                                                        |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied()`         | Returns the index of the last entry the state holds; 0 for a state kept only in memory, which then starts from the latest snapshot and the entries after it |
+| `apply(entries)`    | Applies the entries and records the last one's index with them, atomically, or so that applying an entry twice changes nothing                              |
+| `snapshot()`        | Returns the state as bytes, or as a list of bucket objects, as of `applied()`                                                                               |
+| `restore(snapshot)` | Replaces the state with a `Snapshot`                                                                                                                        |
+
+`apply` gets claims and releases too, which carry no data; it records their index like any other.
+
+| Method of `Replica`             | Does                                                                                                                            |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `start()`, `close()`, or `with` | Follows, claims, and answers lifecycle events in threads; `close()` and SIGTERM release the claim                               |
+| `propose(*entries)`             | Appends as the holder and returns the last entry's index once the state has applied it                                          |
+| `with replica.writing() as w:`  | Holds the replica as its holder, caught up, so each `w.append(...)` goes right after the state's last entry and the block's own |
+| `wait_for(index)`               | Waits until the state has applied `index`, such as one a client got back from a write                                           |
+| `barrier()`                     | Waits until the state holds every entry acknowledged before the call                                                            |
+| `holding`                       | Whether this replica holds the claim                                                                                            |
+
+A write on a replica that doesn't hold the claim raises `NotHolder`, with the ledger's `holder`; a server forwards it to the private network's [holder name](/docs/reference/private-network#reach-the-replica-that-writes).
+The holder stores a snapshot every `snapshot_every` entries and trims the ledger to the oldest snapshot it keeps.
+On `stopping`, a replica releases its claim and answers with `handed_over()`; on `restored`, `forked`, and `woke`, it checks that it still holds the claim.
+
+`SQLiteState(path)` is a state for a SQLite file, copied page by page.
+The holder runs a write as a transaction, and the transaction counts once the ledger holds the pages it changed:
+
+```python
+state = capsid.SQLiteState("/var/lib/app/app.sqlite")
+with capsid.Replica(capsid.Ledger("app"), state) as replica:
+    with state.transaction(replica) as write:
+        write.execute("INSERT INTO t VALUES (?)", (1,))
+    rows = state.query("SELECT * FROM t")  # write.index reads it anywhere
+```
+
+When the append fails or its outcome is unknown, the file goes back to what the ledger held.
+A transaction changes at most the pages that fit in one append, 1 MiB after compression.
+The index sits beside the file in `PATH.applied`.
+
+`capsid.testing.FakeLedgers(names, seed=None)` keeps ledgers in memory with the guest API's rules, for tests without Capsid.
+`ledgers.client(sandbox)` gives a client to pass to `Ledger`, and `stop(sandbox)` tells a sandbox `stopping`.
+With a seed, it also answers 503 and 504, with and without the write taking effect, takes the claim away, and trims to a snapshot, the same way each time for the same seed.
+
+## Buckets
+
+A `Bucket` reads and writes the objects of a [bucket](/docs/reference/guest-api-buckets) the sandbox binds.
+
+| Method                                                                         | Does                                                                        |
+| ------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| `put(key, data, content_type=, metadata=, if_match=, if_absent=, request_id=)` | Writes bytes as the object and returns an `Object`                          |
+| `get(key, range=None, if_match=None)`                                          | Returns the bytes, or those from `range[0]` through `range[1]`              |
+| `open(key, range=None, if_match=None)`, `download(key, path)`                  | Streams the bytes, or writes them to a file                                 |
+| `head(key)`                                                                    | Returns the `Object` without its bytes                                      |
+| `copy(source, key, source_bucket=None, if_absent=False)`                       | Writes another object's bytes under `key`                                   |
+| `remove(key, if_match=None)`                                                   | Removes the object and returns it, or `None`                                |
+| `list(prefix="", delimiter=None)`, `page(...)`                                 | Yields every `Object` under the prefix, or returns one page with `prefixes` |
+
+An `Object` has `key`, `etag`, `size`, `content_type`, `written_at`, and `metadata`.
+A failed `if_match` or `if_absent` raises `PreconditionFailed`.
+Pass your own `request_id` to retry a put whose answer was lost; the retry succeeds even when its condition no longer holds, because the object is its own earlier write.
+
+## KMS keys
+
+A `KmsKey` uses a [KMS key](/docs/reference/kms) the sandbox binds.
+Data and contexts are `bytes` or `str`, which is sent as UTF-8.
+
+| Method                                        | Does                                                                    |
+| --------------------------------------------- | ----------------------------------------------------------------------- |
+| `encrypt(plaintext, context=None)`            | Returns the ciphertext, `capsid:v<N>:...`                               |
+| `decrypt(ciphertext, context=None)`           | Returns the plaintext as `bytes`                                        |
+| `rewrap(ciphertext, context=None)`            | Returns the ciphertext encrypted again under the newest version         |
+| `data_key(context=None)`                      | Returns a `DataKey` with a new 256-bit `plaintext` and its `ciphertext` |
+| `sign(message)`, `verify(message, signature)` | Returns the signature, or whether it holds                              |
+| `public_key()`                                | Returns the newest version's public key in PEM                          |
+
+A refused operation, such as `decrypt` through an `encrypt` binding, raises `capsid.PermissionDenied`.
+
+## Certificate authorities
+
+A `CertificateAuthority` issues from a [certificate authority](/docs/reference/ca) the sandbox binds.
+
+| Method                                        | Does                                                                                      |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `issue(names=None, csr=None, lifetime=None)`  | Returns `Issued` with `certificate`, `key` (`None` for a CSR), `bundle`, and `expires_at` |
+| `sign_host(public_key, names, lifetime=None)` | Returns an SSH host certificate for the key, a line for `<key>-cert.pub`                  |
+| `bundle()`                                    | Returns the roots in PEM                                                                  |
+
+`lifetime` is in seconds.
+
+## Operators
+
+`capsid.operator(kind, reconcile)` reconciles the objects of a [kind](/docs/reference/kinds#a-workload-as-the-reconciler) that names the workload of the sandbox it runs in, until `stop`, a `threading.Event`, is set:
+
+```python
+import capsid
+
+def reconcile(counter, ctx):
+    if counter["removing_since"] is not None:
+        ctx.release("counter")
+        return None
+    ctx.finalize("counter")
+    ctx.status({"ready": True, "observed_generation": counter["generation"]})
+    return None
+
+capsid.operator("counter", reconcile)
+```
+
+`reconcile(object, ctx)` runs after the object changes, for every object when the sandbox takes the kind over and every `resync_every_ms`, and once at a time for each object, up to `workers` (8) objects at once.
+The object has the [fields](/docs/reference/kinds#an-objects-fields) of an object, with `status` and `removing_since` set to `None` and `finalizers` to `[]` when it has none.
+It returns `None`, or the seconds after which to run it again.
+`ctx.status(value)`, `ctx.finalize(name)`, and `ctx.release(name)` are written once it returns; if it raises, nothing is, and it runs again after a second, then twice as long each time up to five minutes.
+[Run an operator in a sandbox](/docs/guides/run-an-operator-in-a-sandbox) deploys one.

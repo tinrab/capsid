@@ -12,7 +12,7 @@ capsid ledger append events "first"
 capsid ledger read events
 ```
 
-A sandbox uses the ledgers in its `ledgers` setting through the [guest API](/docs/reference/guest-api#ledgers), or from Python:
+A sandbox uses the ledgers in its `ledgers` setting through the [guest API](/docs/reference/guest-api-ledgers), or from Python:
 
 ```python
 import capsid
@@ -49,7 +49,7 @@ A claim with `expect_next` succeeds only if the ledger ends where you expect, so
 `tail` says who holds it and whether that sandbox still runs, which tells the others when to take over.
 
 Callers often need to reach the holder, since only it takes writes.
-A private network's [holder name](/docs/guides/connect-services#reach-the-replica-that-writes), such as `holder.kv`, leads to whichever replica holds the ledger's claim.
+A private network's [holder name](/docs/reference/private-network#reach-the-replica-that-writes), such as `holder.kv`, leads to whichever replica holds the ledger's claim.
 
 A sandbox that went back in time can still think it holds a claim.
 After `restored`, `forked`, or `woke` in its [lifecycle events](/docs/reference/guest-api#sleep-and-wake), a holder checks `tail` before it writes again: a fork is a new instance, and a restored or woken sandbox may have lost the claim while it was away.
@@ -111,7 +111,7 @@ A cluster holds up to 4,096 ledgers.
 
 ## In scripts
 
-A [script](/docs/reference/script#ledgers) binds ledgers in its `[ledgers]` table and gets each one in `env`:
+A [script](/docs/reference/script-bindings#ledgers) binds ledgers in its `[ledgers]` table and gets each one in `env`:
 
 ```js
 export default {
@@ -130,5 +130,5 @@ A program in a sandbox can use `Ledger` from [`@capsidjs/sdk/guest`](/docs/refer
 ## Next
 
 - [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) runs two stores whose replicas follow one ledger each, and [Branch a database](/docs/guides/branch-a-database) copies one at an index.
-- The [guest API](/docs/reference/guest-api#ledgers) and the [Python SDK](/docs/reference/python-sdk#ledgers) have every request and method.
+- The [guest API](/docs/reference/guest-api-ledgers) and the [Python SDK](/docs/reference/python-in-a-sandbox#ledgers) have every request and method.
 - [The segment log](/docs/architecture/segment-log) explains how a ledger stays correct when workers fail.

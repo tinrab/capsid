@@ -22,12 +22,12 @@ Metrics that end in `_seconds` without `oldest` in the name are histograms, so t
 
 Each has the label `project`, which is the path, such as `acme/shop`.
 
-| Metric                     | Other labels   | Meaning                                                                                                |
-| -------------------------- | -------------- | ------------------------------------------------------------------------------------------------------ |
-| `capsid_instances`         | `state`        | Instances                                                                                              |
-| `capsid_gpus_held`         | `kind`         | GPUs that its instances have                                                                           |
-| `capsid_project_suspended` |                | 1 if it's suspended                                                                                    |
-| `capsid_usage_total`       | `meter`, `gpu` | What it has used, in the unit of the [meter](/docs/concepts/usage-and-events). Only GPU time has `gpu` |
+| Metric                     | Other labels   | Meaning                                                                                                 |
+| -------------------------- | -------------- | ------------------------------------------------------------------------------------------------------- |
+| `capsid_instances`         | `state`        | Instances                                                                                               |
+| `capsid_gpus_held`         | `kind`         | GPUs that its instances have                                                                            |
+| `capsid_project_suspended` |                | 1 if it's suspended                                                                                     |
+| `capsid_usage_total`       | `meter`, `gpu` | What it has used, in the unit of the [meter](/docs/concepts/usage-and-budgets). Only GPU time has `gpu` |
 
 ## Functions
 

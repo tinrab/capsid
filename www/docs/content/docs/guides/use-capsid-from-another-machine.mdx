@@ -1,0 +1,49 @@
+---
+title: Use Capsid from another machine
+description: Run capsid on your machine against a host, over SSH, with a token, or through a route.
+---
+
+The `capsid` command on your machine can use a daemon on another host.
+
+If you can log in to the server with SSH, that's all you need.
+Add a **context** for it, and the `capsid` command on your laptop uses the server:
+
+```sh
+capsid context add server --endpoint ssh://root@server.example
+capsid context use server
+capsid ps
+```
+
+To let people in who shouldn't have SSH access, give them a token.
+For that, the daemon has to listen on the network.
+Say the server's IP address is `203.0.113.10`.
+Run this once on the server:
+
+```sh
+capsid install --api-listen 203.0.113.10:7443
+capsid cluster init --endpoint 127.0.0.1:7000
+capsid token create ana --credentials ana.json
+```
+
+Use the address itself, not a host name or `0.0.0.0`, because it's written into the file that Ana gets.
+`--endpoint` is where the other hosts of a cluster reach this one, and takes a private or loopback address; a server on its own can use loopback.
+
+Send the file to Ana in a safe way, since it's as good as a password.
+On Ana's machine:
+
+```sh
+capsid context add server --credentials ana.json
+capsid context use server
+```
+
+[Access](/docs/concepts/access) explains what a token can do.
+
+When a cluster has [a route to its API](/docs/reference/route#the-api) at an edge, a token's file can name that route's URL instead, and needs no CA or addresses:
+
+```sh
+capsid token create ana --credentials ana.json --url https://capsid.acme.example
+```
+
+Inside a sandbox, the `capsid` command needs no context: when you name none, it uses the sandbox's [guest API](/docs/reference/guest-api#the-project-api), with the roles granted to the sandbox's workload.
+
+To let people open shells in sandboxes with plain `ssh` and a certificate from their project's SSH authority, also pass `--ssh-listen 203.0.113.10:2222` to `capsid install`; [Connect to a sandbox over SSH](/docs/guides/connect-to-a-sandbox-over-ssh) shows the rest.

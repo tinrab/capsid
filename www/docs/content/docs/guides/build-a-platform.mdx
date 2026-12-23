@@ -155,7 +155,7 @@ With a domain in the plan, customers can put their services on the internet:
 capsid profile put team --hosts apps.example --routes 20 --api-keys 50
 ```
 
-Let `*.apps.example` lead to your [edges](/docs/reference/route#edges).
+Let `*.apps.example` lead to your [edges](/docs/reference/edge#edges).
 The customer `acme` gets the names below `acme.apps.example`.
 A certificate's wildcard covers only one level, so you need one for `*.acme.apps.example` too.
 
@@ -193,71 +193,6 @@ This deletes everything they have, so be sure.
 If it takes long, the command says what it's waiting for, and so does `capsid project inspect acme`.
 
 The usage stays in the export for 35 days, for the last bill.
-
-## Customers with customers
-
-Maybe one of your customers, `x`, wants to do the same thing.
-Give them an `admin` token for their project:
-
-```sh
-capsid project create x --kind platform --profile scale
-capsid --project x token create x-backend --role admin --ttl 90d --credentials x-backend.json
-```
-
-With that token, `x` can do what you did, one level down:
-
-```sh
-capsid profile put small --vcpus 2 --instances 4 --projects 2
-capsid project create x/acme --kind customer --profile small --label customer=acme
-capsid --project x/acme token create acme-app --role member --ttl 30d --credentials acme-app.json
-```
-
-If they should have GPUs, the plan of `x` and the one it gives them both need `--gpu-kinds`.
-
-All customers of `x` together can't use more than you sold to `x`.
-They see only their own project, not `x` or each other.
-If the limit of `x` is reached, they learn that a project above them is full, but not which one or how much it has.
-
-`x` can read the usage of each customer with `capsid usage --by child`.
-It can also set prices for them with `capsid price set --for x/acme`, and write their bills from `capsid --project x/acme usage export`.
-In your export, these projects are listed on their own.
-`capsid --json project ls` has each project's `parent`, which leads you to the one who pays.
-
-To share an image with all its customers, `x` runs `capsid image share NAME --with subtree`.
-
-[`examples/platform`](https://github.com/tinrab/capsid/tree/main/examples/platform) is a program that does all of this with two customers, one of whom has a customer too.
-
-## Run the backend as a script
-
-The backend of `x` can also be a [script](/docs/reference/script#the-project-api) in its project, with no token to keep.
-A script sees its own project and the ones below it, with the roles granted to it:
-
-```js title="index.js"
-export default {
-  async fetch(request, env) {
-    const { customer, plan } = await request.json();
-    const created = await env.CAPSID.fetch('/v1/projects', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        request_id: crypto.randomUUID(),
-        path: `x/${customer}`,
-        profile: plan,
-      }),
-    });
-    return new Response(created.body, { status: created.status });
-  },
-};
-```
-
-```sh
-capsid --project x script deploy backend
-capsid --project x access grant admin --to script/backend
-capsid --project x route put signup --script backend
-```
-
-A request to the route now creates a customer.
-The script keeps its roles across deploys until you revoke them or remove it, and the activity log names it as `script backend`.
 
 ## Next
 

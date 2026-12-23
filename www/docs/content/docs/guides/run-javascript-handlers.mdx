@@ -172,7 +172,7 @@ const object = await env.FILES.get('notes/a.txt');
 const text = object ? await object.text() : null;
 ```
 
-The binding has the methods of Cloudflare R2's; the [reference](/docs/reference/script#buckets) lists them.
+The binding has the methods of Cloudflare R2's; the [reference](/docs/reference/script-bindings#buckets) lists them.
 The host reaches buckets through Capsid, so this works without egress.
 
 ## Stream an answer
@@ -210,7 +210,7 @@ A script can do more of Capsid through `env`, each with its own entry in `script
 - `[sandboxes]` gives it a budget of sandboxes to start, run commands in, and remove.
 - `events` lists kinds of the project's events that its `event` handler gets, such as `events = ["instance"]` to react when a sandbox stops.
 
-The [reference](/docs/reference/script#the-project-api) has the details.
+The [reference](/docs/reference/script-bindings#the-project-api) has the details.
 
 ## Let scripts call other services
 

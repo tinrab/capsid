@@ -99,31 +99,6 @@ So a half-copied disk never looks like a finished one.
 Workers send volumes and backups to each other through the controllers: they upload to the controllers and download from them, which also means that the copy survives if the first worker dies.
 A checkpoint goes from the worker that holds it straight to the one that restores it, and through an export on the controllers only when the two can't connect or the holder is offline.
 
-## Objects of buckets
-
-A [bucket](/docs/concepts/buckets) is rows in the controllers' database, one for each object, over files on three workers under `buckets/<project>/blobs/`, named by their SHA-256.
-A blob never changes, so a put writes the blob first and the row last, and no reader ever sees half an object.
-
-The leader picks a blob's holders when a put is admitted.
-The workers that already hold the digest come first; the rest are picked by a hash of the project and the digest, or at random for a body whose digest isn't known yet, among the workers that other hosts can reach, or every worker when none can be reached.
-A sandbox's own worker comes first for its puts, so its bytes don't cross the network before they're stored once.
-Before `capsid cluster init`, the host is the one holder, and its controller sweeps the blobs it holds.
-The controllers reach holders over the cluster's private connections, through the worker that runs beside them, and send each step of a write or a read as one message.
-
-The CLI hashes a file first and sends it in 8 MiB pieces under its digest, which the API passes to the holder that has the most of the file, so a broken put goes on where it stopped and bytes a holder has aren't sent again.
-A sandbox's body goes to the first holder in 1 MiB pieces under a new upload ID, which names it by its digest at the end; an S3 multipart upload is one such upload for each part, all on the holders picked when it was created, which the first holder joins into one blob when it completes.
-
-Before the row is written, the writer asks the other holders to hold the blob.
-Each one copies from the first for up to 5 seconds and says whether it has the whole blob, and the writer asks again until two of the three have it, or a deadline of a minute and a second for each 4 MiB passes.
-Only then does the write reach the control actor, with the holders that have the blob.
-The leader records what each holder has; a read asks the holders that have the blob, the ones it heard from recently first, and moves to the next when one fails.
-
-A holder the leader hasn't heard from for a minute no longer counts, and the leader gives each blob with fewer than three holders that count a new one.
-The new holder finds the blob in its route table, copies it from one that has it within seconds, and tells the leader.
-Once three holders that count have a blob, the leader forgets the ones that are gone, and when no object names a blob any more, it forgets all of them.
-Each hour a worker asks the leader about its blobs that are a day old, removes those the leader no longer lists it as holding, and removes uploads that weren't finished after the same day.
-It checks the age and deletes under the file's lock, and a put that finds the blob already there touches it under the same lock, so a put never names a blob that the sweep is deleting.
-
 ## Datasets in a VM
 
 A [dataset](/docs/concepts/datasets) version is files stored by their SHA-256, which a worker lays out as a directory of hard links for gVisor and Docker to mount.

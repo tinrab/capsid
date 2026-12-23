@@ -5,7 +5,7 @@ description: Let a swarm of Capsid sandboxes claim work and leave their results 
 
 In this guide, five sandboxes split a list of pages between them.
 Each claims a page by writing a key that no other sandbox has written, and leaves its report in the same [bucket](/docs/concepts/buckets).
-The sandboxes reach the bucket through the [guest API](/docs/reference/guest-api#buckets), so they need no network and no credentials.
+The sandboxes reach the bucket through the [guest API](/docs/reference/guest-api-buckets), so they need no network and no credentials.
 
 ## Create the bucket
 
@@ -50,7 +50,7 @@ capsid bucket object get crawl reports/pricing.json -
 
 `capsid bucket object ls crawl --prefix claims/` shows one claim for each page, however many sandboxes tried it.
 
-Another sandbox, such as the agent that started the swarm, reads them the same way, or with the [Python SDK](/docs/reference/python-sdk#buckets):
+Another sandbox, such as the agent that started the swarm, reads them the same way, or with the [Python SDK](/docs/reference/python-in-a-sandbox#buckets):
 
 ```python
 import json

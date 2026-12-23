@@ -1,0 +1,335 @@
+---
+title: 'Python SDK: functions'
+description: Apps, functions, classes, images, datasets, calls, durables, and endpoints in Python.
+---
+
+```python
+import capsid
+
+app = capsid.App("numbers", image=capsid.Image().pip("numpy"))
+
+@app.function(memory_mib=1024, timeout=60)
+def mean(values):
+    import numpy
+
+    return float(numpy.mean(values))
+
+if __name__ == "__main__":
+    with app.run():
+        print(mean.remote([1, 2, 3]))
+        print(list(mean.map([[1, 2], [3, 4]])))
+```
+
+Keep the `if __name__ == "__main__"` line, because the sandbox imports your file too.
+
+## `App(name="app", ...)`
+
+| Argument   | Default               | Meaning                                                                                               |
+| ---------- | --------------------- | ----------------------------------------------------------------------------------------------------- |
+| `image`    | `python:VERSION-slim` | The name of an image, or an [`Image`](#imagebase)                                                     |
+| `labels`   | none                  | Labels the workers that run calls must have                                                           |
+| `calls`    | none                  | Functions of other apps that this one may call from its sandboxes                                     |
+| `durables` | none                  | Names of durable classes besides the app's own, such as a script's, whose keys its sandboxes may call |
+| `cli`      | `Cli()`               | How to reach Capsid                                                                                   |
+
+| Method             | Does                                                                                            |
+| ------------------ | ----------------------------------------------------------------------------------------------- |
+| `app.run()`        | A `with` block. The app is deployed while it runs, under names of its own and without schedules |
+| `app.deploy()`     | Deploys the app to stay, and returns the URLs of its web endpoints                              |
+| `App.lookup(name)` | The URLs of an app that's deployed                                                              |
+
+## `@app.function(...)`
+
+| Argument            | Default                                                | Meaning                                                                                                               |
+| ------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| `image`             | the app's                                              | Another image                                                                                                         |
+| `cpus`              | 1                                                      |                                                                                                                       |
+| `memory_mib`        | 512                                                    |                                                                                                                       |
+| `writable_mib`      | 2,048                                                  |                                                                                                                       |
+| `gpu`               | none                                                   | Such as `"any"`, `"h100-80gb:2"`, or `"h100-80gb,a100-80gb"` in the order you prefer                                  |
+| `shm_mib`           | as in a [manifest](/docs/reference/manifest#resources) | The size of `/dev/shm`                                                                                                |
+| `datasets`          | none                                                   | Directories with [datasets](#datasetname-versionnone), such as `{"/model": "smollm:3"}`                               |
+| `runtime`           | `"firecracker"`                                        | `"gvisor"` is the default with `gpu`                                                                                  |
+| `egress`            | `"none"`                                               | `"public"` for internet access                                                                                        |
+| `env`               | none                                                   | Variables                                                                                                             |
+| `secrets`           | none                                                   | Variables from secrets, such as `{"API_KEY": "api-key"}`                                                              |
+| `tags`              | none                                                   | Labels for [usage](/docs/concepts/usage-and-budgets)                                                                  |
+| `priority`          | 50                                                     | 0 to 100, as in a [manifest](/docs/reference/manifest#placement)                                                      |
+| `timeout`           | 300                                                    | Seconds until an attempt is stopped                                                                                   |
+| `setup_timeout`     | 300                                                    | Seconds to import your code, and for a class to run `enter`                                                           |
+| `retries`           | 0                                                      | How often to run a failed call again, up to 10                                                                        |
+| `reuse`             | `False`                                                | Let a sandbox take another call after its first                                                                       |
+| `calls_per_sandbox` | 1                                                      | Calls at the same time in a sandbox, each in a thread, or in one event loop if the function is `async`. Needs `reuse` |
+| `target_calls`      | `calls_per_sandbox`                                    | Calls in each sandbox before another one starts                                                                       |
+| `batch`             | none                                                   | Give the function a list with the arguments of up to this many calls                                                  |
+| `batch_wait`        | 0.1                                                    | Seconds that the first call of a batch waits for others                                                               |
+| `idle`              | 60                                                     | Seconds that a sandbox without calls stays                                                                            |
+| `max_age`           | no limit                                               | Seconds until a sandbox with `reuse` is replaced                                                                      |
+| `stop_grace`        | 10                                                     | Seconds to finish when a sandbox has to stop                                                                          |
+| `warm`              | 0                                                      | Sandboxes to keep waiting for calls                                                                                   |
+| `max_sandboxes`     | 32                                                     | The most at one time, up to 256                                                                                       |
+| `shared`            | `False`                                                | Let the projects below call it                                                                                        |
+| `snapshot`          | `False`                                                | Start sandboxes from a [copy](/docs/reference/function#snapshots) of the first, taken after its setup                 |
+| `keep`              | a day                                                  | Seconds that the result of `spawn` stays, up to 7 days                                                                |
+| `schedule`          | none                                                   | A cron expression, for `app.deploy()`                                                                                 |
+| `timezone`          | UTC                                                    | For the schedule                                                                                                      |
+| `overlap`           | `"skip"`                                               | If the last scheduled call is still going: `"skip"`, `"queue"`, or `"replace"`                                        |
+
+[Function](/docs/reference/function) explains when sandboxes start, and what counts as a retry.
+
+The function can then be called in these ways:
+
+| Call                                                 | Does                                                                |
+| ---------------------------------------------------- | ------------------------------------------------------------------- |
+| `f(x)`                                               | Runs it here, as usual                                              |
+| `f.remote(x)`                                        | Runs it in a sandbox, and returns the value or raises the exception |
+| `f.stream(x)`                                        | Runs a generator, and yields its values as they come                |
+| `f.spawn(x)`                                         | Starts it and returns a `Call` at once                              |
+| `f.map(inputs, order=True, return_exceptions=False)` | Calls it for each input, and yields the results                     |
+
+`f.deployed_name` is its name in `capsid function ls`.
+Arguments and results can have up to 100 MiB each.
+
+`Function.lookup(app, name)` finds a function that's deployed, and takes a [`cli`](/docs/reference/python-sdk#connection-and-errors) for one of another daemon or project.
+It has `remote`, `spawn`, and `map`.
+
+### Streams
+
+```python
+@app.function()
+def count(number):
+    for value in range(number):
+        yield value
+
+for value in count.stream(3):
+    print(value)
+```
+
+If you leave the loop early, the call is cancelled.
+`count.remote(3)` returns a list instead.
+
+### Batches
+
+```python
+@app.function(batch=32, batch_wait=0.05, gpu="any")
+def embed(texts):
+    return model.encode(texts)
+
+vector = embed.remote("one text")
+```
+
+Callers still send one value and get one back.
+The function returns a list with a result for each, and can put an exception in the place of one.
+If it raises for the whole batch, each call runs again alone, so one bad input doesn't fail the others.
+The calls can't be streams.
+
+## `@app.cls(...)`
+
+Turns a class into one whose objects live in sandboxes.
+A sandbox makes one object and keeps it for all its calls.
+
+```python
+@app.cls(gpu="any", calls_per_sandbox=4)
+class Model:
+    size: str = capsid.parameter(default="small")
+
+    @capsid.enter
+    def load(self):
+        self.model = load_model(self.size)
+
+    @capsid.method
+    def ask(self, question):
+        return self.model(question)
+
+    @capsid.exit
+    def close(self):
+        self.model.close()
+
+Model(size="large").ask.remote("Why?")
+```
+
+| In the class                         | Meaning                                                                      |
+| ------------------------------------ | ---------------------------------------------------------------------------- |
+| `capsid.parameter()`                 | A `str`, `int`, `float`, or `bool`. Each set of values has its own sandboxes |
+| `@capsid.enter`                      | Runs before the first call                                                   |
+| `@capsid.enter(after_snapshot=True)` | Runs after those, and with `snapshot` in each copy too                       |
+| `@capsid.method`                     | Can be called with `remote`, `spawn`, and `map`                              |
+| `@capsid.exit`                       | Runs before the sandbox stops, within half of `stop_grace`                   |
+
+All of them can be `async`.
+`__init__` gets no arguments.
+
+It takes the arguments of `@app.function`, except `reuse`, which is always on, and those for schedules.
+`max_parameter_sets`, 8 by default, says how many sets of values have sandboxes at the same time.
+
+`Class.lookup(app, name)` finds a class that's deployed.
+
+## `Image(base)`
+
+An image that's built from steps:
+
+```python
+image = (
+    capsid.Image("docker.io/library/python:3.13-slim")
+    .apt("ffmpeg")
+    .pip("torch==2.9.0")
+    .run("python3 -c 'import torch'")
+)
+```
+
+| Method                           | Does                                               |
+| -------------------------------- | -------------------------------------------------- |
+| `apt(*packages)`                 | Installs Debian packages                           |
+| `pip(*packages, index_url=None)` | Installs Python packages                           |
+| `run(script, ...)`               | Runs a shell script and keeps the files it changed |
+
+`capsid image build-steps` runs the steps, each in a sandbox, as [Images from steps](/docs/concepts/images#images-from-steps) describes.
+Its result is kept as an image, so the step runs again only if the base image, the step, or one before it changes.
+
+`run` also takes `cpus`, `memory_mib`, `writable_mib`, `gpu`, `secrets`, `timeout`, and `egress="none"` for a step that needs no internet.
+
+## `Dataset(name, version=None)`
+
+A [dataset](/docs/concepts/datasets) for the `datasets` argument, or use its name as a string.
+Without a version, a function keeps the one that was the newest when you deployed.
+
+| Method           | Does                                                                          |
+| ---------------- | ----------------------------------------------------------------------------- |
+| `create()`       | Creates it, unless it exists                                                  |
+| `put(directory)` | Uploads a directory as a new version                                          |
+| `inspect()`      | Its versions                                                                  |
+| `new()`          | In place of the dataset, mounts an empty directory that becomes a new version |
+
+With `new()`, the version is published after the call returned, and not at all if it raised.
+That needs a function without `reuse`.
+
+## `Call(id, function=...)`
+
+`f.spawn()` returns one, and you can make one from an ID that you kept.
+
+| Method                   | Does                                                                                                                                   |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `get(timeout=None)`      | Waits for the value, or raises the exception. `TimedOut` after `timeout` seconds                                                       |
+| `done()`                 | Whether it has ended                                                                                                                   |
+| `cancel()`               | Stops it                                                                                                                               |
+| `logs()`                 | What it has printed. Not from inside a sandbox                                                                                         |
+| `send(name, value=None)` | Sends it a message, which its [`capsid.receive(name)`](#steps-sleeps-and-messages) returns. In a sandbox, the `Call` needs `function=` |
+
+A call holds one message of each name, and refuses a different second one; sending the same one again changes nothing.
+The value is JSON when JSON keeps it, and pickled otherwise, at most 1 MiB.
+
+## Steps, sleeps, and messages
+
+A function call can survive a restart of its sandbox, sleep for days, and wait for a message, without holding a sandbox while it waits.
+The call runs again from the start each time, and each step that finished returns its recorded result instead of running.
+
+```python
+@app.function()
+def order(id):
+    charged = capsid.step("charge", charge_card, id)
+    capsid.sleep(3600)
+    if capsid.receive("approval", timeout=86400):
+        capsid.step("ship", ship, id)
+    return charged
+```
+
+| Function                             | Does                                                                                                                                          |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid.step(name, fn, *args, **kw)` | Runs `fn` once for the call and records what it returns; a re-run returns that. If `fn` raises, nothing is recorded                           |
+| `capsid.sleep(seconds, name=None)`   | Ends the attempt and puts the call back until the time is over. A sleep without a name is numbered by its order among the call's sleeps       |
+| `capsid.receive(name, timeout=None)` | Returns the message `name`, or ends the attempt until it comes; raises `TimedOut` once `timeout` seconds passed without it; `None` is 30 days |
+
+The sleep's end and the wait's deadline are recorded the first time the call gets there, so a re-run doesn't start them again.
+A sleeping or waiting call keeps its retries: only errors and timeouts of attempts use them.
+Code outside steps runs on every attempt, so it has to take the same path each time; renaming a step runs it again.
+A step can run twice if its sandbox is lost after `fn` returned and before the result was recorded.
+
+These work in a call of a function or a class method, also an `async` one, but not in a batch, and a call sent as a stream can't sleep or wait.
+The limits are in the [function reference](/docs/reference/function#steps).
+The guide [Run steps that survive restarts](/docs/guides/run-steps-that-survive-restarts) shows them together.
+
+## `@app.durable(...)`
+
+A class whose objects are [durables](/docs/reference/durable-class): one object for each key, each in a sandbox of its own, with a SQLite database that outlives the sandbox and is kept on three workers.
+
+```python
+@app.durable(storage_mib=64)
+class Room:
+    def __init__(self):
+        self.storage.sql("CREATE TABLE IF NOT EXISTS messages (who TEXT, text TEXT)")
+
+    def post(self, who, text):
+        self.storage.sql("INSERT INTO messages VALUES (?, ?)", who, text)
+        return self.storage.sql("SELECT count(*) AS n FROM messages")[0]["n"]
+
+    def alarm(self):
+        self.storage.sql("DELETE FROM messages")
+
+Room.get("room-42").post.remote("ana", "hi")
+```
+
+| Argument        | Default         | Meaning                                                                                                                        |
+| --------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `storage_mib`   | 64              | The most the database of one key holds, up to 10,240 or the profile's `durable_storage_mib` ceiling                            |
+| `idle`          | 60              | Seconds without a call after which a key's sandbox stops, 1 to 86,400                                                          |
+| `name`          | `APP-CLASS`     | The class's name in the cluster, in lowercase, with characters other than letters, digits, and hyphens made hyphens, cut to 50 |
+| `shards`        | the profile's   | How many shards the keys' storage spreads over, fixed when the class is created; the profile's `durable_shards` default, or 64 |
+| `ready_timeout` | 60              | Seconds a call waits for a sandbox to start, 0.1 to 600                                                                        |
+| `image`         | the app's       | Another image                                                                                                                  |
+| `cpus`          | 1               |                                                                                                                                |
+| `memory_mib`    | 512             |                                                                                                                                |
+| `writable_mib`  | 1,024           |                                                                                                                                |
+| `runtime`       | `"firecracker"` | Or `"gvisor"`                                                                                                                  |
+| `egress`        | `"none"`        | `"public"` for internet access                                                                                                 |
+| `env`           | none            | Environment variables                                                                                                          |
+
+`app.deploy()` creates the class or updates it, and a key's sandbox that runs older code takes the new code when it next starts.
+`app.run()` removes the class, with every key's storage, when the block ends.
+
+`Class.get(key)` returns a `Durable`, and `.METHOD.remote(*args)` calls a public method of the key's object with JSON arguments and returns its JSON value.
+The first call starts the key's sandbox.
+A key takes one call at a time, as the class has [`serial = true`](/docs/reference/durable-class#requests), so a method doesn't need a lock.
+An exception in the method is raised as a `RemoteError` whose `kind` is the exception's type; an unknown method, or an answer that Capsid gave, is a `CapsidError`.
+`capsid.Durable(class_name, key)` reaches a key of a class by name: from a program, any class of the project, and from a sandbox, a class in its launch's `durables`.
+The app's functions, endpoints, and durable classes may call its durable classes and those in `App(durables=...)`, and the classes may call its functions.
+A script class's objects take the same calls, so `capsid.Durable("rooms", key).history.remote()` calls the `history` method of a JavaScript object.
+
+In the object:
+
+| Name                                       | Is                                                                                                        |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `self.key`                                 | The key                                                                                                   |
+| `self.storage.sql(query, *params)`         | Runs one statement and returns its rows as dicts. Parameters and values are None, numbers, text, or bytes |
+| `self.storage.batch(statements)`           | Runs several `(query, params)` in one transaction and returns the rows of each                            |
+| `self.storage.get(key, default)`           | A JSON value stored under `key`                                                                           |
+| `self.storage.put(key, value)`             | Stores a JSON value                                                                                       |
+| `self.storage.delete(key)`                 | Deletes it, and says whether it was there                                                                 |
+| `self.storage.list(prefix="", limit=None)` | A dict of the keys that start with `prefix`, in order, and their values                                   |
+| `capsid.alarm.set(time)`                   | Calls the class's `alarm` method at `time`, a `datetime` or seconds since the epoch                       |
+| `capsid.alarm.get()`, `.delete()`          | The time it's set to, or `None`, and clearing it                                                          |
+
+Each storage call is one transaction, answered once a majority of the key's three replicas hold its writes.
+`__init__` gets no arguments and runs when the sandbox starts.
+A method can be `async`, and what it keeps on `self`, such as a client, works in later calls, since they share one event loop.
+A key has one alarm, and a sandbox that stopped starts for it.
+An `alarm` that raises is tried again after 2 seconds, then 4, and so on, 6 attempts in all.
+
+## `@app.endpoint(...)`
+
+Turns a function that serves HTTP into a service with a [route](/docs/reference/route).
+An edge has to run, such as with `capsid daemon --edge 127.0.0.1:8080`.
+
+| Argument        | Default              | Meaning                                                                        |
+| --------------- | -------------------- | ------------------------------------------------------------------------------ |
+| `port`          | 8000                 | The port your function listens on                                              |
+| `path`          | `"/"`                | A path that answers when it's ready                                            |
+| `host`          | the project's domain | The route's host                                                               |
+| `public`        | `False`              | Lets clients call it without a key                                             |
+| `min`           | 1                    | Sandboxes that always run. With 0, the first request starts one                |
+| `max`           | `min`                | The most sandboxes                                                             |
+| `concurrency`   | 64                   | Requests that one sandbox gets at once. More sandboxes start when all are full |
+| `ready_timeout` | 60                   | Seconds until `path` has to answer, up to 600                                  |
+
+It also takes the arguments of `@app.function` from `image` to `priority`, with 1,024 for `writable_mib`.
+After `app.run()` or `app.deploy()`, the address is in `f.url`.
+It can call the app's functions and the keys of its durable classes.

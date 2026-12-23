@@ -1,0 +1,278 @@
+---
+title: Script bindings
+description: 'Everything a script finds in env: durables, buckets, ledgers, keys, functions, sandboxes, and the project API.'
+---
+
+A script reaches the rest of Capsid through the bindings in `env`, which its [`script.toml`](/docs/reference/script) names.
+
+## Durables
+
+`[durables]` binds names in `env` to [durable classes](/docs/reference/durable-class) of the script's project.
+Each class must exist and be backed by a script, this one or another in the project, when the version deploys; otherwise the deploy fails.
+A class can name a script that doesn't exist yet, so create the class first and then deploy the script that binds it.
+
+The host gets each bound class with the version: its ID and its number of shards.
+
+## Buckets
+
+`[buckets]` binds names in `env` to [buckets](/docs/concepts/buckets) of the script's project, which can read and write them.
+Each bucket must exist when the version deploys, and a bucket can't be removed while a version of a script binds it.
+
+A binding has the methods of Cloudflare R2's binding, through the host's [guest API](/docs/reference/guest-api-buckets):
+
+```js title="index.js"
+export default {
+  async fetch(request, env) {
+    const written = await env.FILES.put('notes/a.txt', 'hello', {
+      httpMetadata: { contentType: 'text/plain' },
+      customMetadata: { author: 'script' },
+      onlyIf: { etagDoesNotMatch: '*' },
+    });
+    const object = await env.FILES.get('notes/a.txt', { range: { offset: 0, length: 3 } });
+    const page = await env.FILES.list({ prefix: 'notes/', delimiter: '/', limit: 100 });
+    await env.FILES.delete('notes/a.txt');
+    return new Response(object ? await object.text() : 'missing');
+  },
+};
+```
+
+| Method                  | Returns                                                                                                             |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `head(key)`             | The object's description, or `null`                                                                                 |
+| `get(key, options)`     | The description with `body`, a stream, and `text`, `json`, `arrayBuffer`, and `bytes`, or `null` when there is none |
+| `put(key, value, opts)` | The new object's description, or `null` when `onlyIf` fails                                                         |
+| `delete(keys)`          | Nothing; it takes one key or a list                                                                                 |
+| `list(options)`         | `objects`, `delimitedPrefixes`, `truncated`, and `cursor` when `truncated`                                          |
+
+A description has `key`, `size`, `etag` (the SHA-256 in hex), `httpEtag`, `uploaded`, `httpMetadata.contentType`, and `customMetadata`.
+`onlyIf` takes `etagMatches` and `etagDoesNotMatch`, or `Headers` with `If-Match` and `If-None-Match`; `etagDoesNotMatch: "*"` writes only a key that holds nothing.
+`range` takes `offset` and `length`, or `suffix`; a `get` whose `onlyIf` fails gives the description without a body.
+`list` takes `prefix`, `delimiter`, `cursor`, `startAfter`, and `limit`, up to 1000.
+
+A value is a string, an `ArrayBuffer`, a typed array, a stream, a `Request`, or a `Response`.
+A stream needs no length, and one that fails during a `put` writes nothing.
+To serve an object of any size, return its `body`:
+
+```js
+const object = await env.FILES.get('video.mp4');
+return new Response(object.body, { headers: { 'content-length': String(object.size) } });
+```
+
+If the object is replaced or deleted while a script reads its `body`, the read throws, and never mixes two versions.
+Each call counts as one of the invocation's subrequests.
+A version reaches only the buckets it binds, though every script of a project runs in the same host.
+
+## Ledgers
+
+`[ledgers]` binds names in `env` to [ledgers](/docs/concepts/ledgers) of the script's project.
+`NAME:read` allows only `read`, `follow`, `tail`, `snapshot`, and `snapshots`.
+Each ledger must exist when the version deploys, and the version keeps the ledger's ID, so a ledger created again under the name isn't the one it binds.
+A version binds each ledger under one name only, and a ledger can't be removed while a version of a script binds it.
+
+```toml title="script.toml"
+[ledgers]
+EVENTS = "events"
+AUDIT = "audit:read"
+```
+
+```js title="index.js"
+export default {
+  async fetch(request, env) {
+    const { epoch } = await env.EVENTS.claim();
+    const appended = await env.EVENTS.append(['first', 'second'], { epoch });
+    await env.EVENTS.release({ epoch });
+    const page = await env.AUDIT.read({ from: 1, limit: 10 });
+    return Response.json({ appended, audited: page.entries.length });
+  },
+};
+```
+
+| Method                                               | Returns                                                                     |
+| ---------------------------------------------------- | --------------------------------------------------------------------------- |
+| `append(entries, { epoch, expectNext, requestId })`  | `start`, `end`, `tail`, and `epoch`; `entries` is one entry or a list       |
+| `read({ from, limit, waitMs })`                      | `next`, `tail`, `snapshot` when `from` was trimmed, and `entries`           |
+| `follow({ from })`                                   | An async iterator of entries, after `{ snapshot }` when `from` was trimmed  |
+| `tail({ linearizable })`                             | `first`, `next`, `epoch`, the `holder`, and the latest `snapshot`           |
+| `claim({ expectNext, requestId })`                   | `epoch` and `index`                                                         |
+| `release({ epoch, requestId })`                      | `epoch` and `index`                                                         |
+| `trim(through, { epoch, requestId })`                | `first`, the first index the ledger keeps                                   |
+| `putSnapshot(index, data, { epoch, requestId })`     | The snapshot's `index`, `size_bytes`, `digest`, and `epoch`                 |
+| `putSnapshotObjects(index, objects, { epoch, ... })` | The same, for a list of `bucket`, `key`, and `etag` the ledger keeps intact |
+| `snapshot(index)`                                    | `index`, `digest`, `objects`, and `data`; `index` is `latest` by default    |
+| `snapshots()`                                        | The snapshots the ledger keeps, oldest first                                |
+
+An entry has `index`, `epoch`, `kind`, `writer`, `committed_at`, and `data`, a `Uint8Array`; `waitMs` is at most 30,000.
+Every invocation shares the binding, so it keeps no epoch: a write under a claim names the epoch the claim returned.
+A write without `requestId` gets a new one, and a busy ledger's refusal is thrown; the [guest API](/docs/reference/guest-api-ledgers#retries) says which refusals are safe to retry with the same ID.
+Each call counts as one of the invocation's subrequests.
+
+## KMS keys
+
+`[kms]` binds names in `env` to [KMS keys](/docs/reference/kms) of the script's project, which must exist when the version deploys.
+`NAME:encrypt` allows only what reveals nothing: `encrypt`, `rewrap`, `dataKey`, `verify`, and `publicKey`.
+A version binds each key under one name only.
+
+```js title="index.js"
+export default {
+  async fetch(request, env) {
+    const sealed = await env.ORDERS.encrypt('card on file', { context: 'order-7' });
+    const plain = await env.ORDERS.decrypt(sealed, { context: 'order-7' });
+    const signature = await env.SIGNER.sign(await request.text());
+    return Response.json({ sealed, text: new TextDecoder().decode(plain), signature });
+  },
+};
+```
+
+| Method                             | Returns                                                                |
+| ---------------------------------- | ---------------------------------------------------------------------- |
+| `encrypt(data, { context })`       | The ciphertext, `capsid:v<N>:...`                                      |
+| `decrypt(ciphertext, { context })` | The plaintext as a `Uint8Array`                                        |
+| `rewrap(ciphertext, { context })`  | The ciphertext encrypted again under the newest version                |
+| `dataKey({ context })`             | `plaintext`, a new 256-bit key as a `Uint8Array`, and its `ciphertext` |
+| `sign(data)`                       | The signature                                                          |
+| `verify(data, signature)`          | Whether the signature holds                                            |
+| `publicKey()`                      | `publicKey` in PEM and its `version`                                   |
+
+Data and contexts are strings, sent as UTF-8, or an `ArrayBuffer` or a typed array.
+Each call counts as one of the invocation's subrequests.
+
+## Certificate authorities
+
+`[ca]` binds names in `env` to [certificate authorities](/docs/reference/ca) of the script's project, which must exist when the version deploys.
+`NAME:trust` allows only `bundle`.
+
+```js title="index.js"
+export default {
+  async fetch(request, env) {
+    const issued = await env.INTERNAL.issue({ names: ['api.internal.acme.example'] });
+    return Response.json({ certificate: issued.certificate, roots: await env.INTERNAL.bundle() });
+  },
+};
+```
+
+`issue({ names, csr, lifetimeMs })` returns `certificate`, `key` (`null` for a CSR), `bundle`, and `expiresAt` in milliseconds; `bundle()` returns the roots in PEM.
+
+## Functions
+
+`[functions]` binds names in `env` to [functions](/docs/reference/function) of the project, or ones shared with it, which must exist when the version deploys.
+The script calls them with JSON, as an edge route does:
+
+```js title="index.js"
+export default {
+  async fetch(request, env) {
+    const vector = await env.EMBED.call('a sentence to embed');
+    const handle = await env.EMBED.spawn('a long document');
+    return Response.json({ vector, handle });
+  },
+
+  async scheduled(event, env) {
+    const result = await env.EMBED.result(await readHandle(env), { waitMs: 1000 });
+  },
+};
+```
+
+| Method                     | Returns                                                                             |
+| -------------------------- | ----------------------------------------------------------------------------------- |
+| `call(...args)`            | The function's JSON result, after waiting for it                                    |
+| `stream(...args)`          | A `ReadableStream` of the values the function yields                                |
+| `method(name)`             | `call`, `stream`, and `spawn` for one method of a [class](/docs/reference/function) |
+| `spawn(...args)`           | A handle on the call, which is a string                                             |
+| `result(handle, {waitMs})` | The result, waiting up to `waitMs`, or `undefined` while the call runs              |
+| `done(handle)`             | Whether the call has ended                                                          |
+
+The arguments are the function's positional arguments.
+A function's own exception, a timeout, or a cancelled call throws an `Error`.
+A result can have up to 32 MiB.
+`call` waits as long as the invocation's `wall_ms` allows; use `spawn` and read the result from a later request or cron for longer work.
+
+`stream` makes the call when the stream is first read, and gives each value while the function still runs.
+Its values are JSON values, not bytes, so turn them into text before you send them:
+
+```js
+const events = new TransformStream({
+  transform: (value, controller) => controller.enqueue(`data: ${JSON.stringify(value)}\n\n`),
+});
+const body = env.CHAT.method('tell')
+  .stream(question)
+  .pipeThrough(events)
+  .pipeThrough(new TextEncoderStream());
+return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+```
+
+Cancelling the stream cancels the call, also when the client of such a response leaves.
+What ends the call early, such as its exception, is the stream's error.
+
+## The project API
+
+`env.CAPSID.fetch(path, init)` sends a request to the [project API](/docs/reference/roles), as the CLI does, and returns the `Response`.
+The path starts with `/v1/`, and `x-capsid-project` selects a project below the script's own.
+
+```js title="index.js"
+export default {
+  async fetch(request, env) {
+    const created = await env.CAPSID.fetch('/v1/projects', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ request_id: crypto.randomUUID(), path: 'platform/acme' }),
+    });
+    return new Response(created.body, { status: created.status });
+  },
+};
+```
+
+The script acts as itself, with the roles granted to `script/NAME`; with none, routes that need a role answer 403:
+
+```sh
+capsid role put tenants --action project.write --action profile.read --action usage.read
+capsid access grant tenants --to script/backend
+```
+
+A kind's script sends `x-capsid-owner: OBJECT_ID` when it creates a workload, a volume, or a bucket, so that the record goes with the object, as [Owners](/docs/reference/kinds#owners) describes.
+
+Like a token of its project, a script sees that project and the ones below it.
+The [activity log](/docs/concepts/usage-and-budgets) names it as `script NAME (ID)`.
+A grant belongs to the script, not a version, so a deploy or a rollback keeps it, and removing the script removes its grants.
+A request body can have up to 64 KiB and the response 2 MiB, and the API has 25 seconds to answer, so routes that stream, such as following logs or `exec`, don't work through it.
+Each call counts as one subrequest.
+
+## Sandboxes
+
+`[sandboxes]` gives the script a budget of sandboxes, which `env.SANDBOXES` starts and manages:
+
+| Field        | Meaning                                                        |
+| ------------ | -------------------------------------------------------------- |
+| `max`        | How many it can have at once, up to 256                        |
+| `vcpus`      | The vCPUs of all of them together                              |
+| `memory_mib` | Their memory together                                          |
+| `images`     | The images they can run, by the reference their manifest names |
+
+```js title="index.js"
+export default {
+  async fetch(request, env) {
+    await env.SANDBOXES.create('tool-1', {
+      kind: 'job',
+      image: 'python',
+      argv: ['python3', '-c', 'print(2 + 2)'],
+      resources: { vcpus: 1, memory_mib: 256 },
+    });
+    const child = await env.SANDBOXES.get('tool-1', { waitMs: 20000 });
+    const output = await env.SANDBOXES.logs('tool-1');
+    return new Response(output.text);
+  },
+};
+```
+
+| Method                                      | What it does                                                                  |
+| ------------------------------------------- | ----------------------------------------------------------------------------- |
+| `create(name, manifest, {owner})`           | Starts a sandbox from a [manifest](/docs/reference/manifest) as JSON          |
+| `get(name, {waitMs})`                       | Its inspection; for a job, waits up to `waitMs` for it to finish              |
+| `list()`                                    | The script's sandboxes                                                        |
+| `logs(name, {offset, waitMs})`              | `text` and `next` of its output from `offset`                                 |
+| `exec(name, argv, {waitMs})`                | Runs a command, waiting up to `waitMs`, 30 seconds by default, for it to exit |
+| `command(name, request, attempt, {waitMs})` | The state of a command that `exec` left running                               |
+| `remove(name)`                              | Removes it                                                                    |
+
+These are the [guest API's children](/docs/reference/guest-api#child-sandboxes), and the same rules hold, except that a script's sandboxes belong to the script, not to a replica of the host: every replica sees the same ones, the budget counts them all, and they stay when a replica restarts.
+They can bind only the buckets and functions the script binds, read only the event kinds it lists, and reach no further than the host's egress.
+Removing the script removes its sandboxes.
+A kind's script can pass `owner`, the ID of one of the kind's objects, and the sandbox then also goes when the object goes, as [Owners](/docs/reference/kinds#owners) describes.

@@ -24,28 +24,6 @@ Leave something running in it, so you can see it come back:
 capsid exec box -- sh -c 'echo hello > /root/note; setsid sleep 1d </dev/null >/dev/null 2>&1 & echo $! > /root/pid'
 ```
 
-## What counts as idle
-
-A sandbox is busy while any of these is true:
-
-- a command runs in it, including one started with `capsid exec -d` and an SSH shell;
-- a TCP connection from outside into one of its ports is open, such as one from `capsid forward`, SSH port forwarding, a published port, or a [private service](/docs/guides/connect-services);
-- a program in it holds it awake.
-
-Ten minutes after the last of these ends, the sandbox sleeps.
-Its worker checks every 2 seconds, and a sandbox that just started or woke counts as idle from then.
-
-Programs that use the CPU on their own don't count, nor do health checks and connections between the sandbox's own programs, such as a web server's to a Redis beside it.
-To keep a background job awake, run it with `capsid exec -d`, or let it hold the sandbox awake itself:
-
-```python
-import capsid
-
-capsid.hold(600)  # ten minutes; call again before they run out
-```
-
-A hold lasts at most an hour, and `capsid.hold(0)` lets the sandbox go.
-
 ## See it sleep
 
 ```sh
@@ -86,7 +64,7 @@ A wake counts against the project's [quota](/docs/reference/profiles) as a start
 If the project has no room left for the sandbox, the call fails with `quota_exceeded`, and the sandbox stays asleep with its memory saved.
 
 It wakes on the worker it slept on.
-If that one has no memory free for it, the sandbox [moves](/docs/architecture/checkpoints#move) to another worker with the same kind of CPU and wakes there, with its ID, memory, files, and volumes.
+If that one has no memory free for it, the sandbox [moves](/docs/architecture/moving-and-sleeping#move) to another worker with the same kind of CPU and wakes there, with its ID, memory, files, and volumes.
 One that you pinned with `--node` waits for room on its own worker.
 
 The call waits up to 2 minutes.
@@ -157,23 +135,7 @@ The caller's connection waits until the replica runs, for up to `--wait-timeout`
 
 Deploying a new revision while the replica sleeps starts a new one, awake, and throws the saved memory away.
 A service can't take `sleep_after_ms` together with `autoscale` or more than one replica.
-To stop a stateless service that nobody calls, scale it to zero with `min_replicas = 0` instead, as [Deploy a web service](/docs/guides/deploy-a-web-service#stop-it-when-nobody-uses-it) shows.
-
-## Lifetimes
-
-A sandbox started with `--lifetime 2h` stops two hours after it was started, asleep or awake: a wake doesn't start the time again.
-One whose lifetime ends while it sleeps stays stopped, and its saved memory is thrown away.
-
-## Published ports
-
-While a sandbox sleeps, its worker listens on the ports it published with `-p`.
-It accepts up to 32 connections, wakes the sandbox, and passes them on once the sandbox is ready, with everything they sent in the meantime.
-A connection that has waited for a minute is closed.
-If the sandbox wakes on another worker, its ports open there, and the connections to the old worker end.
-
-Once the wake starts, the worker gives the ports back, and the sandbox takes them when it runs again.
-A connection that comes between the two is refused, so a client should try again.
-A service has no such gap, because its published ports aren't the replica's own; give a program that must never refuse a connection a [service](#services) instead.
+To stop a stateless service that nobody calls, scale it to zero with `min_replicas = 0` instead, as [Deploy a web service](/docs/guides/scale-a-service#stop-it-when-nobody-uses-it) shows.
 
 ## Stop or remove it
 
@@ -184,17 +146,3 @@ capsid stop box
 Stopping a sleeping sandbox throws its saved memory away.
 The files stay, and the next `capsid start` boots it afresh.
 `capsid rm` removes it, sleeping or not.
-
-## What can't sleep
-
-A sandbox can sleep only if it could be [checkpointed](/docs/guides/checkpoint-and-fork) in place:
-
-- it runs in Firecracker;
-- no pool or job owns it, and a service that owns it has one replica;
-- it wasn't started with `--rm`;
-- it has no shared workspace or issued database users.
-
-Volumes are fine: they are where the sandbox wakes, or go there with it.
-If another sandbox wrote to one of them meanwhile, the memory no longer matches the disk, so the sandbox boots afresh instead of waking.
-
-A private network is fine too: the sandbox wakes into a new attempt with its routes, and connections through the network that were open when it fell asleep end.

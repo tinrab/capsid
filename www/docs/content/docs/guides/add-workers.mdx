@@ -43,7 +43,7 @@ sudo capsid-VERSION/bin/capsid install --join /root/worker-1.json --ingress-endp
 
 `capsid install` sets up the host as [Installation](/docs/installation#install) describes, joins the cluster with the file, and starts `capsid-worker.service`, which runs `capsid worker` with its state in `/var/lib/capsid-worker`.
 The host runs no controller.
-To change the worker's flags later, run `capsid install` again [with all of them](/docs/installation#change-the-daemons-flags), without `--join`.
+To change the worker's flags later, run `capsid install` again [with all of them](/docs/guides/change-the-daemons-flags), without `--join`.
 
 `--ingress-endpoint` is the address where the other hosts reach this one, for things like `capsid exec` and private services.
 Open that port between your hosts.

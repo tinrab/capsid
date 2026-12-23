@@ -1,0 +1,106 @@
+---
+title: Share a development environment with a team
+description: Share services, start boxes warm, copy an instance, and open it in a browser, with capsid dev.
+---
+
+With `capsid dev`, a team can share services and prebuilt boxes, and open each other's instances.
+
+## Open it in a browser
+
+List the ports of the servers that run in the box, such as Vite's:
+
+```toml
+[dev]
+forward = [5173]
+```
+
+```sh
+capsid dev up
+# default/dev-ana
+# https://box-5173.dev-ana.acme.example
+capsid dev open
+```
+
+With an [edge](/docs/reference/edge#edges) running, `dev up` gives each port a URL, and `dev open` opens the first one, or the one you name, in your browser.
+The URL needs a [pass](/docs/reference/route#people), which `dev open` gives your browser for 12 hours.
+Paste the plain URL into a chat, and a teammate who opens it is told to run `capsid open` with it.
+Everyone with `developer` on the team's project can open it; a request wakes a box that sleeps.
+
+Dev servers often refuse host names they don't know.
+In Vite, allow the team's domain:
+
+```js
+// vite.config.js
+export default { server: { allowedHosts: ['.acme.example'] } };
+```
+
+On one machine without a domain, `capsid daemon --edge 127.0.0.1:8080` serves the box at `http://box-5173.dev-ana.localhost:8080`.
+
+For a team, give the project [a domain](/docs/concepts/routes#names) and the edge a certificate for it.
+A wildcard covers one level, so `*.acme.example` fits `chat.acme.example` and not `box-5173.dev-ana.acme.example`.
+With [`--edge-acme`](/docs/reference/edge#certificates), each port of each instance takes a certificate of its own, and Let's Encrypt issues 50 new ones a week for a registered domain.
+Larger teams put certificates in `--edge-certificates` instead, such as one with a wildcard for each instance.
+
+Without an edge, forward the ports to your machine:
+
+```sh
+capsid dev forward
+```
+
+They reach the box's ports of the same number on `localhost` until you stop the command.
+
+## Use what the team shares
+
+A team can run a service once and keep its secrets in one place, in its own project.
+An instance reaches them when the team [shares the service](/docs/reference/private-network#share-with-projects-below) and [the secret](/docs/guides/pass-secrets#share-with-projects-below) with the projects below:
+
+```toml
+[environment]
+secrets = { STRIPE_KEY = "stripe-test-key" }
+
+[dev]
+import = ["shared/search"]
+```
+
+`secrets` sets variables from secrets in the box and in runs, as `[secrets.environment]` does in a manifest.
+The name resolves to the instance's own secret, or the nearest shared one above it.
+Build steps don't get these variables; a step that needs a secret names it in its own `secrets`, and whatever it writes to disk becomes part of the image that the projects below share.
+
+`import` names services as `NETWORK/SERVICE`.
+The instance's network imports each from the nearest network of that name above that shares it, and the box and the file's services may call it by its name, here `search`.
+
+## Copy an instance
+
+`capsid dev fork` copies a running instance into projects below it, each starting where the instance is:
+
+```sh
+capsid dev fork --count 3
+capsid dev exec --instance dev-ana/fork-2 -- ./try-idea.sh
+```
+
+Each copy has the box's `/work` as it was, with its uncommitted changes, so `dev diff --instance dev-ana/fork-2` shows the instance's work and the copy's own.
+Each service starts with a copy of its data, and the copies reach their services at the same addresses as the instance does.
+The instance keeps running; Capsid pauses each box and service only while it saves its memory and copies its disks.
+They are saved one after another, so a service's data is as of its own turn.
+`dev ls` lists the copies under their instance, and `dev down --purge` of the instance removes them too.
+Name them with `capsid dev fork idea-a idea-b`, and copy another instance with `--from NAME`.
+
+## Start boxes warm
+
+Commands that every new box would run, such as fetching dependencies or a first build, can run once ahead of time:
+
+```toml
+[dev]
+prebuild = ["cargo fetch", "cargo build"]
+```
+
+```sh
+capsid dev prebuild
+```
+
+`dev prebuild` runs in the current project, the team's, and needs to be able to write there: it builds the image, starts a box without services, waits for its first start and the commands, saves it, and removes the box.
+A new box below the project, from `dev up`, then starts from the saved one instead of running the commands, with the team's snapshot of the tree it started from, and `dev up` pushes what changed in the tree since.
+The saved box matches only the same image, settings, and commands; after a change to any of them, run `dev prebuild` again.
+An instance that built the image itself before the team did keeps its own build, so its box starts without the prebuild, and `dev up` says so.
+A new prebuild replaces the old one, and `dev prebuild --rm` removes it.
+Boxes that started from a prebuild keep running without it.

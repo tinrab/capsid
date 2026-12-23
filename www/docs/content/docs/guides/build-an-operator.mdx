@@ -6,7 +6,7 @@ description: Declare a kind of your own, reconcile its objects with a script tha
 In this guide, a platform project declares a kind, `counter`, and a script that reconciles it: for each `counter` object, the script starts a job that prints the object's `count`, and reports back in the object's status.
 A tenant in a project below creates `counter` objects with a token that can do nothing else.
 
-You need a cluster with the [network API](/docs/installation#use-capsid-from-another-machine) on, since the tenant's token reaches it over the network, and two projects, `platform` and `platform/acme` below it:
+You need a cluster with the [network API](/docs/guides/use-capsid-from-another-machine) on, since the tenant's token reaches it over the network, and two projects, `platform` and `platform/acme` below it:
 
 ```sh
 capsid project create platform
@@ -72,7 +72,7 @@ export default {
 
 The handler gets the whole object each time and checks what exists before it creates anything, so running it twice for the same object does no harm.
 `ctx.finalize('counter')` holds the object's removal until the handler calls `ctx.release('counter')`, after it has removed its job.
-[Reconcile](/docs/reference/script#reconcile) lists when the handler runs.
+[Reconcile](/docs/reference/script-runtime#reconcile) lists when the handler runs.
 
 Deploy it:
 

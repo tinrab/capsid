@@ -53,7 +53,7 @@ for item in reports.list(prefix="agents/"):
     print(item.key, item.size, reports.get(item.key))
 ```
 
-The [guest API](/docs/reference/guest-api#buckets) also serves the buckets as S3 at its root, so boto3 and other S3 clients that send path-style requests work with any credentials:
+The [guest API](/docs/reference/guest-api-buckets) also serves the buckets as S3 at its root, so boto3 and other S3 clients that send path-style requests work with any credentials:
 
 ```python
 import boto3
@@ -77,7 +77,7 @@ A [script](/docs/concepts/scripts) binds buckets in the `[buckets]` table of its
 const object = await env.REPORTS.get('2026/12/summary.json');
 ```
 
-The [script reference](/docs/reference/script#buckets) lists them.
+The [script reference](/docs/reference/script-bindings#buckets) lists them.
 
 ## Where the bytes are
 
@@ -96,4 +96,4 @@ Bytes that no object names are deleted after a day.
 A project has at most 1,000,000 objects, and an object at most 2 KiB of metadata.
 The cluster has at most 4,096 buckets, and a project other than `default` at most an eighth of them unless its quota says otherwise.
 The [profile](/docs/reference/profiles) of a project bounds one object with the `object_mib` ceiling, at most 1 TiB, and its quota bounds the number of buckets and what they hold together with `--buckets` and `--bucket-size`.
-Writes and stored size are [metered](/docs/concepts/usage-and-events#what-is-counted) as `bucket_writes` and `bucket_mib_seconds`; reads are not.
+Writes and stored size are [metered](/docs/concepts/usage-and-budgets#what-is-counted) as `bucket_writes` and `bucket_mib_seconds`; reads are not.

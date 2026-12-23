@@ -9,7 +9,7 @@ In this guide, a Python service in the `platform` project reconciles `counter` o
 
 ## Write the operator
 
-The [Python SDK](/docs/reference/python-sdk#operators) runs the loop: it asks the guest API for the objects that changed, calls your function for each, and writes back what it asked for.
+The [Python SDK](/docs/reference/python-in-a-sandbox#operators) runs the loop: it asks the guest API for the objects that changed, calls your function for each, and writes back what it asked for.
 
 ```python title="operator/main.py"
 import capsid

@@ -107,7 +107,7 @@ const call = await add.spawn([4, 5], { keep: 3600 });
 console.log(await call.result());
 ```
 
-A function is called with JSON: positional `args`, and `kwargs` and `method` as options, which a [Python function](/docs/reference/python-sdk#functions) gets as its arguments.
+A function is called with JSON: positional `args`, and `kwargs` and `method` as options, which a [Python function](/docs/reference/python-functions) gets as its arguments.
 A result of a JSON call comes back as JSON.
 A value over 1 MiB goes in parts of 1 MiB, up to 100.
 A call that ends without returning throws a `CallError`, whose `kind` is `raised`, `timed_out`, `failed`, `cancelled`, or `expired`; the `details` of one that raised hold the function's `type`, `message`, and `traceback`.
@@ -125,7 +125,7 @@ for await (const event of client.events({ kinds: ['object'] })) {
 ```
 
 `objects(kind)` has `apply(name, spec, { ifRevision })`, `get`, `list`, and `remove(name, { force })` for the objects of a [kind](/docs/reference/kinds).
-`events(options)` yields the project's [events](/docs/concepts/usage-and-events), oldest kept first, and never ends; `kinds`, `name`, and `after` filter them, and `wait` is how many seconds each read waits, up to 30.
+`events(options)` yields the project's [events](/docs/concepts/usage-and-budgets), oldest kept first, and never ends; `kinds`, `name`, and `after` filter them, and `wait` is how many seconds each read waits, up to 30.
 
 ## Projects, tokens, and access
 
@@ -179,7 +179,7 @@ await guest().operator('counter', async (object, ctx) => {
 `operator` reconciles the objects of a kind whose `workload` names this sandbox's workload, as [Run an operator in a sandbox](/docs/guides/run-an-operator-in-a-sandbox) describes, with up to `workers` objects at once, 8 by default, until `signal` aborts.
 `reconcile` gets the object and a `ctx` with `status`, `finalize`, and `release`, and returns nothing, or `{ after_ms }` to run again after that long, as a script's reconciler does.
 
-`Ledger` and `Bucket` have the operations of the [Python SDK's](/docs/reference/python-sdk#ledgers), in camel case, with everything optional in an object:
+`Ledger` and `Bucket` have the operations of the [Python SDK's](/docs/reference/python-in-a-sandbox#ledgers), in camel case, with everything optional in an object:
 
 ```ts
 import { guest } from '@capsidjs/sdk/guest';
@@ -201,7 +201,7 @@ await events.putSnapshotObjects(end, [{ bucket: 'reports', key: written.key, eta
 A `Ledger` keeps the epoch after `claim` and sends it with later writes, and retries a 503, a 504, or a dropped connection under the write's request ID for 30 seconds before it throws `UnknownOutcome`.
 `claim` and `release` answer `{ epoch, index }`, and `trim` answers `{ first }`, the first index the ledger keeps.
 
-A `Replica` follows a ledger into a state as the [Python SDK's](/docs/reference/python-sdk#ledgers) does, with the same four methods on the state, each of which may return a promise:
+A `Replica` follows a ledger into a state as the [Python SDK's](/docs/reference/python-in-a-sandbox#ledgers) does, with the same four methods on the state, each of which may return a promise:
 
 ```ts
 import { guest, NotHolder } from '@capsidjs/sdk/guest';
