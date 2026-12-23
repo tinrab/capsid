@@ -105,7 +105,7 @@ impl<S, A: Authority> Metered<S, A> {
         let authorized = result?;
         self.deadline = self.deadline.min(authorized.deadline(self.expires_at)?);
         let Reply::Reservation(reservation) = authorized.response.reply else {
-            return Poll::Ready(Err(Error::internal("invalid gateway credit response")));
+            return Poll::Ready(Err(Error::unexpected_reply("the egress authority")));
         };
         if reservation.id != self.operation
             || reservation.grant != self.grant

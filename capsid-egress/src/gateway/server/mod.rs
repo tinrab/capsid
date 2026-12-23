@@ -168,7 +168,7 @@ async fn cleanup<A: Authority>(authority: &A, pending: &Pending) -> Result<()> {
         if reservation.id == pending.id && reservation.target == pending.target
             && matches!(reservation.state, OperationState::Closed { .. }))
     {
-        return Err(Error::internal("gateway cleanup acknowledgement missing"));
+        return Err(Error::unexpected_reply("the egress authority"));
     }
     Ok(())
 }
@@ -181,7 +181,7 @@ pub async fn serve<A: Authority>(
 ) -> Result<()> {
     let initial = authority.request(Action::Snapshot).await?;
     let Reply::Snapshot(snapshot) = &initial.response.reply else {
-        return Err(Error::internal("gateway snapshot missing"));
+        return Err(Error::unexpected_reply("the egress authority"));
     };
     snapshot.policy.validate()?;
     if snapshot.grant.state != State::Active {
@@ -638,7 +638,7 @@ impl<A: Authority> Owner<A> {
             }
         };
         let Reply::Reservation(reservation) = &accepted.response.reply else {
-            return Err(Error::internal("gateway admission response missing"));
+            return Err(Error::unexpected_reply("the egress authority"));
         };
         if reservation.id != id
             || &reservation.target != target
@@ -668,7 +668,7 @@ impl<A: Authority> Owner<A> {
         let socket = resolved.connect().await?;
         let dispatched = self.authority.request(Action::Dispatch { id }).await?;
         let Reply::Reservation(reservation) = &dispatched.response.reply else {
-            return Err(Error::internal("gateway dispatch response missing"));
+            return Err(Error::unexpected_reply("the egress authority"));
         };
         if reservation.id != id || reservation.target != *target {
             return Err(Error::denied("gateway dispatch binding mismatch"));

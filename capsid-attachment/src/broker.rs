@@ -314,9 +314,7 @@ impl Broker {
                 GuestResult::Error { category, message } => {
                     return Err(Error::failure(category, message));
                 }
-                _ => {
-                    return Err(Error::internal("worker sent an invalid stream response"));
-                }
+                _ => return Err(Error::unexpected_reply("the worker")),
             }
         }
     }

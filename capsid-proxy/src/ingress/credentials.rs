@@ -203,11 +203,11 @@ pub fn retain(root: &StateRoot, workload: WorkloadId, targets: &[PublicationTarg
             .file_stem()
             .and_then(|name| name.to_str())
             .and_then(|name| name.parse().ok())
-            .ok_or_else(|| Error::internal("unrecognized ingress credential filename"))?;
+            .ok_or_else(|| Error::corrupt("unrecognized ingress credential filename"))?;
         if file.extension().is_none_or(|extension| extension != "json")
             || !entry.file_type()?.is_file()
         {
-            return Err(Error::internal("unrecognized ingress credential entry"));
+            return Err(Error::corrupt("unrecognized ingress credential entry"));
         }
         if !targets.iter().any(|target| target.attempt == attempt) {
             fs::remove_file(file)?;
