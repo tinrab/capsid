@@ -199,9 +199,7 @@ impl Worker {
             .journal
             .get_attempt(instance.attempt)?
             .is_some_and(|record| {
-                record.instance == instance.id
-                    && record.attempt == instance.attempt
-                    && record.cleanup != CleanupState::Pending
+                record.instance == instance.id && record.cleanup != CleanupState::Pending
             }))
     }
 

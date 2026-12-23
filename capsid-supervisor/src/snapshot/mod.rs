@@ -388,7 +388,7 @@ pub(crate) fn claim(
             (PRIVATE_DISK, manifest.disk_bytes),
         ] {
             if open_file(&source.join(name))?.metadata()?.len() != size {
-                return Err(Error::invalid("snapshot file size does not match"));
+                return Err(Error::corrupt("snapshot file size does not match"));
             }
         }
 
