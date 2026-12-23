@@ -2,34 +2,22 @@ use std::{
     env, fs,
     path::Path,
     process::{Command, Stdio},
-    time::Duration,
 };
 
-use capsid_authority::{Authority, log_path};
+use capsid_authority::{
+    Authority, log_path,
+    testing::{restore_database, save_database},
+};
 use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_host::StateRoot;
 use capsid_model::{DesiredState, ObservedState, OperationKind, RequestId, time::UnixMillis};
-use rusqlite::{Connection as Sqlite, backup::Backup};
+use rusqlite::Connection as Sqlite;
 
 use crate::{
     ControllerStore,
     testing::{new_instance, spec},
 };
-
-fn save_database(source: &Sqlite, path: &Path) -> Result {
-    let mut destination = Sqlite::open(path)?;
-    Backup::new(source, &mut destination)?.run_to_completion(
-        256,
-        Duration::from_millis(1),
-        None,
-    )?;
-    Ok(())
-}
-
-fn restore_database(saved: &Path, path: &Path) -> Result {
-    save_database(&Sqlite::open(saved)?, path)
-}
 
 #[test]
 fn test_a_restored_old_database_replays_every_committed_change() -> Result {

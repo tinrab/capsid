@@ -7,6 +7,8 @@ mod log;
 mod replica;
 mod snapshot;
 mod status;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod work;
 
 pub use commits::{Commits, READ_WAIT_TIMEOUT};
