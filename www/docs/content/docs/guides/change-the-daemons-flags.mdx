@@ -26,7 +26,7 @@ ExecStart="/opt/capsid/current/bin/capsid" "daemon" "--guest-assets" "/opt/capsi
 
 On a worker of a cluster, the service is `capsid-worker`, and the command after `capsid` is `worker`.
 
-`capsid install` always writes `--guest-assets`, `--seal-file`, and, on a worker, `--state-dir`.
+`capsid install` always writes `--guest-assets`, and `--seal-file` on a controller or `--state-dir` on a worker.
 The rest are the flags that you gave it, here only `--label`.
 
 ## Run install with all the flags

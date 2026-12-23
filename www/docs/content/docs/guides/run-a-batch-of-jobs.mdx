@@ -93,7 +93,7 @@ For more, let the job write to a [bucket](/docs/concepts/buckets) or to storage 
 ## Plan for lost workers
 
 In a cluster, Capsid spreads the jobs over the workers.
-If a worker is lost, its jobs start again on another one after about 30 seconds, as long as they have attempts left.
+If a worker is lost, its jobs start again on another one after about 40 seconds, as long as they have attempts left.
 The lost worker may still be running them, so a job with `retry = "on_failure"` can run twice at the same time.
 
 A job without retries waits until the worker is back.

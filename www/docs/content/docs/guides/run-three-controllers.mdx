@@ -155,10 +155,10 @@ If two of three are gone, see [Recover a cluster](/docs/guides/recover-a-cluster
 Remove the enrollment files and the copy of the credentials:
 
 ```sh
-sudo rm /root/controller-*.json trio.json
+sudo rm /root/controller-2.json /root/controller-3.json trio.json
 ```
 
-To go back to one controller, replace neither: drain the host of controller 3, remove it as above, and do the same with controller 2.
+To go back to one controller, drain and remove controller 3 as above without adding another, and then do the same with controller 2.
 
 ## Next
 

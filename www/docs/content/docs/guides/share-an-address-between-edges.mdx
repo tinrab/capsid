@@ -21,7 +21,7 @@ With both, you point the DNS name of each route at the shared address once.
 You need:
 
 - a cluster with two [workers](/docs/guides/add-workers) that run as root, here `10.0.0.21` and `10.0.0.22`;
-- on both, the packages `bird2`, `keepalived`, and `nftables`, of which BGP uses the first and a floating address the second;
+- on both, the packages `bird2`, `keepalived`, and `nftables`, whichever way you pick;
 - an address that no host has yet;
 - the role [`cluster-admin`](/docs/reference/roles#built-in-roles), which root on a controller always has;
 - an [account at a CA](/docs/guides/serve-routes-over-https#set-the-account), for certificates from the leader.
@@ -52,7 +52,7 @@ Check each host for the programs and capabilities:
 sudo capsid doctor --edge-shared
 ```
 
-On the controller, allow both workers to be edges, with their IDs from `capsid cluster nodes`:
+On the controller, allow each worker to be an edge, with its ID from `capsid cluster nodes`:
 
 ```sh
 capsid node allow-edge NODE
@@ -207,6 +207,7 @@ capsid cluster address rm rack
 capsid node deny-edge NODE
 ```
 
+Run the last command for each of the two workers.
 Then install the workers again without `--edge`, `--edge-acme`, and `--edge-shared`.
 
 ## Next
