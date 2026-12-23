@@ -738,7 +738,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "time",
- "tokio",
  "zeroize",
 ]
 
@@ -868,7 +867,6 @@ dependencies = [
 name = "capsid-attachment"
 version = "0.1.0-alpha.3"
 dependencies = [
- "capsid-attempt",
  "capsid-client",
  "capsid-cluster-protocol",
  "capsid-cluster-registry",
@@ -881,7 +879,6 @@ dependencies = [
  "capsid-model",
  "capsid-placement",
  "capsid-protocol",
- "capsid-runtime",
  "capsid-store",
  "serde",
  "serde_json",
@@ -1520,7 +1517,6 @@ dependencies = [
  "capsid-p2p",
  "capsid-protocol",
  "rcgen 0.14.10",
- "rustix 1.1.5",
  "rustls",
  "rustls-native-certs",
  "serde",

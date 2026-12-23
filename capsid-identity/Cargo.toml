@@ -25,7 +25,6 @@ capsid-model.workspace = true
 capsid-p2p.workspace = true
 capsid-protocol.workspace = true
 rcgen = { workspace = true, features = ["aws_lc_rs", "pem", "x509-parser"] }
-rustix = { workspace = true, features = ["fs", "process"] }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs.workspace = true
 serde.workspace = true
