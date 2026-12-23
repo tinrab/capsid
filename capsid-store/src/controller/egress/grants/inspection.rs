@@ -24,31 +24,31 @@ use crate::controller::{
     },
 };
 
+const OPERATION_PAGE: usize = 64;
+
 // State and outcome indexes keep closed history out of open and uncertain
 // queries, and ID ranges avoid rescanning preceding pages. The index is named
 // so ORDER BY does not choose a full history scan for the sparse open set;
 // there are at most `MAX_PENDING_OPERATIONS` to sort.
-const OPERATION_PAGE: usize = 64;
-
-const ALL_OPERATIONS: &str = "
+const LIST_OPERATIONS: &str = "
     SELECT record FROM egress_operations INDEXED BY egress_operations_grant_id
     WHERE grant_id = ?1 AND id > COALESCE(?2, '')
     ORDER BY id
     LIMIT ?3";
 
-const OPEN_OPERATIONS: &str = "
+const LIST_OPEN_OPERATIONS: &str = "
     SELECT record FROM egress_operations INDEXED BY egress_operations_state
     WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND state IN ('admitted', 'dispatched')
     ORDER BY id
     LIMIT ?3";
 
-const CLOSED_OPERATIONS: &str = "
+const LIST_CLOSED_OPERATIONS: &str = "
     SELECT record FROM egress_operations INDEXED BY egress_operations_state
     WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND state = 'closed'
     ORDER BY id
     LIMIT ?3";
 
-const UNCERTAIN_OPERATIONS: &str = "
+const LIST_UNCERTAIN_OPERATIONS: &str = "
     SELECT record FROM egress_operations INDEXED BY egress_operations_outcome
     WHERE grant_id = ?1 AND id > COALESCE(?2, '') AND outcome = 'uncertain'
     ORDER BY id
@@ -94,10 +94,10 @@ fn page(
 
 pub(crate) fn operation_query(filter: OperationFilter) -> &'static str {
     match filter {
-        OperationFilter::All => ALL_OPERATIONS,
-        OperationFilter::Open => OPEN_OPERATIONS,
-        OperationFilter::Closed => CLOSED_OPERATIONS,
-        OperationFilter::Uncertain => UNCERTAIN_OPERATIONS,
+        OperationFilter::All => LIST_OPERATIONS,
+        OperationFilter::Open => LIST_OPEN_OPERATIONS,
+        OperationFilter::Closed => LIST_CLOSED_OPERATIONS,
+        OperationFilter::Uncertain => LIST_UNCERTAIN_OPERATIONS,
     }
 }
 

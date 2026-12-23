@@ -23,7 +23,7 @@ use crate::{
     conversion::to_u32,
     named,
     receipts::{self, RequestKind},
-    scope::{Scope, in_scope},
+    scope::in_scope,
 };
 
 const LIST_POOLS: &str = concat!(
@@ -36,7 +36,7 @@ const LIST_POOLS: &str = concat!(
 );
 
 const INSERT_POOL: &str = "
-    INSERT INTO sandbox_pools (id, name, record, project)
+    INSERT INTO sandbox_pools (id, project, name, record)
     VALUES (?1, ?2, ?3, ?4)";
 
 impl ControllerStore {
@@ -72,11 +72,7 @@ impl ControllerStore {
         policy::check(&tx, self.home, project, &sandbox)?;
         datasets::pin(&tx, project, &mut sandbox.datasets)?;
         let spec = request.spec.clone();
-        let existing: Option<Pool> = named::get_named(
-            &tx,
-            Scope::Project(project),
-            &Target::Name(spec.name.to_string()),
-        )?;
+        let existing: Option<Pool> = named::get_in(&tx, project, &spec.name)?;
         let record = if let Some(mut record) = existing {
             if matches!(record.state, State::Removing | State::Removed) {
                 return Err(StoreError::conflict(
@@ -128,9 +124,9 @@ impl ControllerStore {
                 INSERT_POOL,
                 params![
                     record.id,
+                    record.project,
                     record.spec.name,
-                    records::encode(&record)?,
-                    record.project
+                    records::encode(&record)?
                 ],
             )?;
             events::record(&tx, None, &record, now)?;

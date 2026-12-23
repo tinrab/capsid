@@ -67,11 +67,7 @@ impl ControllerStore {
     pub fn put_hook(&mut self, name: &Name, spec: Valid<HookSpec>) -> Result<Hook> {
         let project = self.project();
         let tx = self.connection.write()?;
-        let current: Option<Hook> = named::get_named(
-            &tx,
-            Scope::Project(project),
-            &Target::Name(name.to_string()),
-        )?;
+        let current: Option<Hook> = named::get_in(&tx, project, name)?;
         if current.is_none() {
             quota::admit_counted(&tx, self.home, project, COUNT_HOOKS, MAX_HOOKS, "hooks")?;
         }

@@ -55,13 +55,13 @@ pub(crate) use self::{
     rollout::{restart_for_secret, retire_selected, scale_in_transaction},
 };
 
-const GET_OWNER: &str = "
+const WORKLOAD_BY_INSTANCE: &str = "
     SELECT w.record FROM workload_records w
     JOIN workload_launches l ON l.workload = w.id
     JOIN instances i ON i.creation_request = l.request
     WHERE i.id = ?1";
 
-const GET_LAUNCHED: &str = "
+const WORKLOAD_BY_LAUNCH: &str = "
     SELECT w.record FROM workload_records w
     JOIN workload_launches l ON l.workload = w.id
     WHERE l.request = ?1";
@@ -102,7 +102,7 @@ const LIST_IMAGES: &str = "
     JOIN workloads w ON w.id = l.workload
     WHERE w.name IS NOT NULL";
 
-const GET_REVISION: &str = "SELECT record FROM workload_revisions WHERE id = ?1";
+const REVISION_BY_ID: &str = "SELECT record FROM workload_revisions WHERE id = ?1";
 
 const LIST_REVISIONS: &str =
     "SELECT record FROM workload_revisions WHERE workload = ?1 ORDER BY number";
@@ -201,7 +201,7 @@ pub(crate) fn find(connection: &Connection, id: WorkloadId) -> Result<Workload> 
 }
 
 pub(crate) fn find_revision(connection: &Connection, id: RevisionId) -> Result<Revision> {
-    records::find(connection, GET_REVISION, [id], Resource::Revision, id)
+    records::find(connection, REVISION_BY_ID, [id], Resource::Revision, id)
 }
 
 // The replicas have rows of their own, which `workload_records` puts back, so a
@@ -322,7 +322,7 @@ pub(crate) fn check_settled(workload: &Workload, instance: &Instance) -> Result<
 
 // The workload that `instance` is a replica of.
 pub(crate) fn get_owner(connection: &Connection, instance: InstanceId) -> Result<Option<Workload>> {
-    records::get(connection, GET_OWNER, [instance])
+    records::get(connection, WORKLOAD_BY_INSTANCE, [instance])
 }
 
 // The workload that a request launches a replica of.
@@ -330,7 +330,7 @@ pub(crate) fn get_launched(
     connection: &Connection,
     request: RequestId,
 ) -> Result<Option<Workload>> {
-    records::get(connection, GET_LAUNCHED, [request])
+    records::get(connection, WORKLOAD_BY_LAUNCH, [request])
 }
 
 pub(crate) fn publisher(connection: &Connection, request: RequestId) -> Result<Option<WorkloadId>> {

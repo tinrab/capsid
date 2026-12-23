@@ -32,18 +32,18 @@ const PUT_OPERATION: &str = "
         outcome = excluded.outcome,
         record = excluded.record";
 
-const PENDING_OPERATIONS: &str = "
+const LIST_PENDING_OPERATIONS: &str = "
     SELECT record FROM egress_operations WHERE grant_id = ?1 AND state <> 'closed' LIMIT ?2";
 
 const MAX_PENDING_OPERATIONS: usize = 64;
 
-const GRANT: &str = "SELECT record FROM egress_grants WHERE id = ?1";
+const GRANT_BY_ID: &str = "SELECT record FROM egress_grants WHERE id = ?1";
 
-const ATTEMPT_GRANT: &str = "SELECT id FROM egress_grants WHERE attempt = ?1";
+const GRANT_BY_ATTEMPT: &str = "SELECT id FROM egress_grants WHERE attempt = ?1";
 
-const OPERATION: &str = "SELECT record FROM egress_operations WHERE id = ?1";
+const OPERATION_BY_ID: &str = "SELECT record FROM egress_operations WHERE id = ?1";
 
-const TERMINATED: &str = "SELECT EXISTS(SELECT 1 FROM egress_terminated WHERE attempt = ?1)";
+const TERMINATED_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM egress_terminated WHERE attempt = ?1)";
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -68,7 +68,7 @@ enum Expiry {
 }
 
 fn find(connection: &Connection, id: EgressGrantId) -> Result<Grant> {
-    let grant: Grant = records::find(connection, GRANT, [id], Resource::EgressGrant, id)?;
+    let grant: Grant = records::find(connection, GRANT_BY_ID, [id], Resource::EgressGrant, id)?;
     if grant.id != id {
         return Err(StoreError::corrupt("network grant identity mismatch"));
     }
@@ -76,7 +76,7 @@ fn find(connection: &Connection, id: EgressGrantId) -> Result<Grant> {
 }
 
 fn attempt_grant(connection: &Connection, attempt: AttemptId) -> Result<Option<EgressGrantId>> {
-    records::value(connection, ATTEMPT_GRANT, [attempt])
+    records::value(connection, GRANT_BY_ATTEMPT, [attempt])
 }
 
 fn put_grant(connection: &Connection, grant: &Grant) -> Result<()> {
@@ -94,7 +94,7 @@ fn put_grant(connection: &Connection, grant: &Grant) -> Result<()> {
 }
 
 fn get_operation(connection: &Connection, id: RequestId) -> Result<Option<Reservation>> {
-    records::get(connection, OPERATION, [id])
+    records::get(connection, OPERATION_BY_ID, [id])
 }
 
 fn put_grant_operation(connection: &Connection, reservation: &Reservation) -> Result<()> {
@@ -128,7 +128,7 @@ fn replayed(
 }
 
 fn execution(connection: &Connection, scope: &Scope) -> Result<Instance> {
-    if records::exists(connection, TERMINATED, [scope.attempt])? {
+    if records::exists(connection, TERMINATED_EXISTS, [scope.attempt])? {
         return Err(StoreError::conflict(
             "network execution termination was confirmed",
         ));

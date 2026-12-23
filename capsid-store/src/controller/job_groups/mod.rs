@@ -40,7 +40,7 @@ const UPDATE_JOB_GROUP_MEMBER_QUEUE_ORDER: &str =
 
 const LAST_QUEUE_ORDER: &str = "SELECT COALESCE(MAX(queue_order), 0) FROM job_group_members";
 
-const LIST_JOB_GROUPS_AFTER: &str = concat!(
+const PAGE_JOB_GROUPS: &str = concat!(
     "
     SELECT id, record FROM job_groups
     WHERE name IS NOT NULL
@@ -442,7 +442,7 @@ impl ControllerStore {
     pub fn page_job_groups(&self, after: Option<&str>) -> Result<Page<Group>> {
         records::page(
             &self.connection,
-            LIST_JOB_GROUPS_AFTER,
+            PAGE_JOB_GROUPS,
             params![self.scope.glob(), after],
         )
     }

@@ -38,7 +38,7 @@ const LIST_ACQUIRING: &str = "
     WHERE w.state = 'active' AND s.state IN ('queued', 'acquiring')
     ORDER BY s.rowid";
 
-const GET_SOURCE: &str = "SELECT record FROM workload_sources WHERE revision = ?1";
+const SOURCE_BY_REVISION: &str = "SELECT record FROM workload_sources WHERE revision = ?1";
 
 const UPDATE_SOURCE: &str =
     "UPDATE workload_sources SET state = ?2, record = ?3 WHERE revision = ?1";
@@ -49,7 +49,7 @@ const INSERT_SOURCE: &str =
 pub(crate) fn find(connection: &Connection, revision: RevisionId) -> Result<Acquisition> {
     records::find(
         connection,
-        GET_SOURCE,
+        SOURCE_BY_REVISION,
         [revision],
         Resource::Revision,
         revision,

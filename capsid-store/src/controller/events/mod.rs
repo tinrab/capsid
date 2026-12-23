@@ -1,8 +1,5 @@
 use capsid_core::len_u64;
-use capsid_database::{
-    Result,
-    records::{self, decode, encode},
-};
+use capsid_database::{Result, records};
 use capsid_model::{
     Instance, ProjectId, RequestId,
     durable::DurableClass,
@@ -385,7 +382,7 @@ fn append(
             event.kind.as_str(),
             event.object,
             event.name,
-            encode(&event)?,
+            records::encode(&event)?,
             top(connection, event.project)?,
         ],
     )?;
@@ -407,8 +404,7 @@ fn top(connection: &Connection, project: ProjectId) -> Result<ProjectId> {
 
 fn trim(connection: &Connection, project: ProjectId, now: UnixMillis) -> Result<()> {
     let old = now.before(RETENTION_MS);
-    let expired: Option<u64> =
-        records::one_row(connection, LAST_EXPIRED_EVENT, [old], |row| row.get(0))?;
+    let expired: Option<u64> = records::one(connection, LAST_EXPIRED_EVENT, [old])?;
     if let Some(expired) = expired {
         records::execute(connection, DELETE_EXPIRED_EVENTS, [old])?;
         records::execute(connection, PUT_EVENT_TRIM, params![EVERY_TREE, expired])?;
@@ -429,9 +425,7 @@ fn trim(connection: &Connection, project: ProjectId, now: UnixMillis) -> Result<
 
 // Keeps the newest events of a tree.
 fn keep(connection: &Connection, top: ProjectId, count: u64) -> Result<()> {
-    let beyond: Option<u64> = records::row(connection, EVENT_BEYOND, params![top, count], |row| {
-        row.get(0)
-    })?;
+    let beyond: Option<u64> = records::value(connection, EVENT_BEYOND, params![top, count])?;
     if let Some(beyond) = beyond {
         records::execute(connection, DELETE_EVENTS_THROUGH, params![top, beyond])?;
         records::execute(connection, PUT_EVENT_TRIM, params![top, beyond])?;
@@ -441,7 +435,7 @@ fn keep(connection: &Connection, top: ProjectId, count: u64) -> Result<()> {
 
 // The sequence of the newest event in the cluster.
 pub(crate) fn last_sequence(connection: &Connection) -> Result<u64> {
-    records::one_row(connection, LAST_EVENT, [], |row| row.get(0))
+    records::one(connection, LAST_EVENT, [])
 }
 
 impl ControllerStore {
@@ -450,14 +444,14 @@ impl ControllerStore {
     // most events out still moves forward.
     pub fn list_events(&self, filter: &EventFilter) -> Result<Page> {
         let tx = self.connection.snapshot()?;
-        let last: u64 = records::one_row(&tx, LAST_EVENT, [], |row| row.get(0))?;
+        let last = last_sequence(&tx)?;
         let after = filter.after.unwrap_or(0);
         let tree = filter
             .scope
             .project()
             .map(|project| top(&tx, project))
             .transpose()?;
-        let gone: u64 = records::one_row(&tx, LAST_TRIMMED_EVENT, [tree], |row| row.get(0))?;
+        let gone: u64 = records::one(&tx, LAST_TRIMMED_EVENT, [tree])?;
         let truncated = filter.after.is_some() && after < gone;
         let kinds = serde_json::to_string(
             &filter
@@ -489,7 +483,7 @@ impl ControllerStore {
         )?;
         let mut events = Vec::new();
         for (sequence, record, path) in rows {
-            let mut event: Event = decode(&record)?;
+            let mut event: Event = records::decode(&record)?;
             event.sequence = sequence;
             event.project_name = path;
             events.push(event);

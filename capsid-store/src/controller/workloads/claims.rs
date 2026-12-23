@@ -22,8 +22,6 @@ use crate::{
     scope::Scope,
 };
 
-const GET_VOLUME_BY_NAME: &str = "SELECT record FROM volumes WHERE name = ?1 AND project = ?2";
-
 const LIST_OWNED_VOLUMES: &str = "
     SELECT record FROM volumes
     WHERE project = ?1 AND state <> 'removed'
@@ -47,11 +45,7 @@ pub enum ClaimVolumes {
 
 // The volume with the name `owner` claims, whoever owns it.
 fn claimed(connection: &Connection, project: ProjectId, owner: &Owner) -> Result<Option<Volume>> {
-    records::get(
-        connection,
-        GET_VOLUME_BY_NAME,
-        params![owner.volume_name()?.as_str(), project],
-    )
+    named::get_in(connection, project, &owner.volume_name()?)
 }
 
 // Refuses a deploy or scale whose replicas would claim a volume name that

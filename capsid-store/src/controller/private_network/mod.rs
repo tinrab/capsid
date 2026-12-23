@@ -223,8 +223,9 @@ impl Party {
     }
 
     fn provides(&self, network: NetworkId, binding: &ServicePort) -> bool {
-        self.attachment()
-            .is_some_and(|a| a.network == network && a.provide.contains(binding))
+        self.attachment().is_some_and(|attachment| {
+            attachment.network == network && attachment.provide.contains(binding)
+        })
     }
 
     fn identity(&self) -> Identity {
@@ -252,7 +253,7 @@ fn refusal(
         return Some(Refusal::BroaderEgress);
     }
 
-    let admits = attachment.is_some_and(|a| a.admits(&caller.identity()));
+    let admits = attachment.is_some_and(|attachment| attachment.admits(&caller.identity()));
     (!admits).then_some(Refusal::NotACaller)
 }
 
@@ -469,7 +470,9 @@ impl ControllerStore {
         let members = parties
             .iter()
             .filter_map(|member| {
-                let attachment = member.attachment().filter(|a| a.network == network.id)?;
+                let attachment = member
+                    .attachment()
+                    .filter(|attachment| attachment.network == network.id)?;
                 let active = private_network::active(&member.instance) && member.role.may_call;
                 let connections = attachment
                     .allow
@@ -663,7 +666,7 @@ impl ControllerStore {
         let holders = ledgers::holders(&self.connection)?;
         let local = |party: &&Party| party.instance.worker == node;
         let mut routes = Routes::default();
-        for caller in parties.iter().filter(local).filter(|p| p.calling()) {
+        for caller in parties.iter().filter(local).filter(|party| party.calling()) {
             let Some(attachment) = caller.attachment() else {
                 continue;
             };
@@ -709,7 +712,7 @@ impl ControllerStore {
             }
         }
 
-        for backend in parties.iter().filter(local).filter(|p| p.serving()) {
+        for backend in parties.iter().filter(local).filter(|party| party.serving()) {
             let Some(attachment) = backend.attachment() else {
                 continue;
             };

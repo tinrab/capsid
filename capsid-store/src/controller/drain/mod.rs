@@ -28,6 +28,21 @@ const NODE_POLICY_BY_NODE: &str = "SELECT record FROM node_policies WHERE node =
 
 const LIST_NODE_POLICIES: &str = "SELECT record FROM node_policies ORDER BY node";
 
+const PUT_POLICY: &str = "
+    INSERT INTO node_policies (node, record) VALUES (?1, ?2)
+    ON CONFLICT(node) DO UPDATE SET record = excluded.record";
+
+const LIST_INSTANCES_ON_WORKER: &str = "
+    SELECT record FROM instances WHERE node = ?1 AND state <> 'removed' ORDER BY rowid";
+
+const LIST_VOLUMES_ON_WORKER: &str = "
+    SELECT record FROM volumes WHERE node = ?1 AND state <> 'removed' ORDER BY rowid";
+
+const LAUNCH_BY_INSTANCE: &str = "
+    SELECT l.workload, l.request FROM workload_launches l
+    JOIN instances i ON i.creation_request = l.request
+    WHERE i.id = ?1";
+
 struct Drain {
     node: NodeId,
 
@@ -41,31 +56,16 @@ enum Mutation {
     Resume { node: NodeId },
 }
 
-const PUT_POLICY: &str = "
-    INSERT INTO node_policies (node, record) VALUES (?1, ?2)
-    ON CONFLICT(node) DO UPDATE SET record = excluded.record";
-
-const INSTANCES_ON_WORKER: &str = "
-    SELECT record FROM instances WHERE node = ?1 AND state <> 'removed' ORDER BY rowid";
-
-const VOLUMES_ON_WORKER: &str = "
-    SELECT record FROM volumes WHERE node = ?1 AND state <> 'removed' ORDER BY rowid";
-
-const LAUNCH_OWNER: &str = "
-    SELECT l.workload, l.request FROM workload_launches l
-    JOIN instances i ON i.creation_request = l.request
-    WHERE i.id = ?1";
-
-pub(crate) fn policy(connection: &Connection, node: NodeId) -> Result<Option<Policy>> {
+pub(crate) fn get_policy(connection: &Connection, node: NodeId) -> Result<Option<Policy>> {
     records::get(connection, NODE_POLICY_BY_NODE, [node])
 }
 
 pub(crate) fn draining(connection: &Connection, node: NodeId) -> Result<Option<Migration>> {
-    Ok(policy(connection, node)?
-        .filter(|p| matches!(p.mode, Mode::Draining { .. }))
-        .map(|p| Migration {
+    Ok(get_policy(connection, node)?
+        .filter(|policy| matches!(policy.mode, Mode::Draining { .. }))
+        .map(|policy| Migration {
             node,
-            request_id: p.request_id,
+            request_id: policy.request_id,
         }))
 }
 
@@ -170,7 +170,7 @@ impl ControllerStore {
                 continue;
             }
 
-            for volume in records::list::<Volume>(&tx, VOLUMES_ON_WORKER, [policy.node])? {
+            for volume in records::list::<Volume>(&tx, LIST_VOLUMES_ON_WORKER, [policy.node])? {
                 if volume.move_error.is_none() && movable(&tx, &volume, None)? {
                     moves.push(volume);
                 }
@@ -186,7 +186,7 @@ impl ControllerStore {
     pub fn inspect_node_drain(&self, node: NodeId, now: UnixMillis) -> Result<drain::Inspection> {
         // The blockers read through the store, on the same connection.
         let tx = self.connection.snapshot()?;
-        let policy = policy(&tx, node)?;
+        let policy = get_policy(&tx, node)?;
         let blockers = match &policy {
             Some(Policy {
                 mode: Mode::Draining { .. },
@@ -209,10 +209,10 @@ impl ControllerStore {
 
         let mut blockers = Vec::new();
         let instances: Vec<Instance> =
-            records::list(&self.connection, INSTANCES_ON_WORKER, [drain.node])?;
+            records::list(&self.connection, LIST_INSTANCES_ON_WORKER, [drain.node])?;
         for instance in instances
             .into_iter()
-            .filter(|i| i.observed != ObservedState::Removed)
+            .filter(|instance| instance.observed != ObservedState::Removed)
         {
             // A system replica runs until its worker stops, as it is meant to
             // run on every worker.
@@ -232,7 +232,7 @@ impl ControllerStore {
 
         // A volume that is moving away has no name, but stays until removed.
         let volumes: Vec<Volume> =
-            records::list(&self.connection, VOLUMES_ON_WORKER, [drain.node])?;
+            records::list(&self.connection, LIST_VOLUMES_ON_WORKER, [drain.node])?;
         for volume in volumes {
             if volume.moving.is_some()
                 || volume.spare
@@ -247,7 +247,7 @@ impl ControllerStore {
         for run in self
             .list_pending_runs()?
             .into_iter()
-            .filter(|r| r.run.launch.placement.node == Some(drain.node))
+            .filter(|run| run.run.launch.placement.node == Some(drain.node))
         {
             blockers.push(Blocker::PendingRun {
                 request_id: run.request_id,
@@ -300,7 +300,7 @@ impl ControllerStore {
         }
 
         let owner: Option<(WorkloadId, RequestId)> =
-            records::row(&self.connection, LAUNCH_OWNER, [instance.id], |row| {
+            records::row(&self.connection, LAUNCH_BY_INSTANCE, [instance.id], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
         let Some((id, launch)) = owner else {
@@ -400,10 +400,9 @@ impl ControllerStore {
                 progressing = true;
                 reason = format!("service replacement: {:?}", rollout.phase);
             } else if let UpdatePhase::Failed { reason: failure } = &rollout.phase {
-                let same_drain = rollout
-                    .migration
-                    .as_ref()
-                    .is_some_and(|m| m.node == drain.node && m.request_id == drain.request);
+                let same_drain = rollout.migration.as_ref().is_some_and(|migration| {
+                    migration.node == drain.node && migration.request_id == drain.request
+                });
                 if same_drain
                     || rollout.migration.is_none() && replica.revision != workload.revision
                 {

@@ -16,9 +16,10 @@ use crate::{
     controller::{
         ControllerStore, checkpoints,
         dispatch::{
-            ATTEMPT_HISTORY_BY_INSTANCE, Assignment, DELETE_ATTEMPT_HISTORY_BY_INSTANCE,
-            DELETE_EXECUTION_ASSIGNMENT_BY_INSTANCE, Extras, Observed, Order, assignment, compose,
-            observation_digest, put_assignment, replayed, terminated, without_log_tails,
+            Assignment, DELETE_ATTEMPT_HISTORY_BY_INSTANCE,
+            DELETE_EXECUTION_ASSIGNMENT_BY_INSTANCE, Extras, LIST_ATTEMPT_HISTORY, Observed, Order,
+            assignment, compose, observation_digest, put_assignment, replayed, terminated,
+            without_log_tails,
         },
         failure,
         instances::{self, INSERT_ATTEMPT_HISTORY, update_instance},
@@ -29,10 +30,10 @@ use crate::{
 
 const DEPARTURE_BY_NODE: &str = "SELECT record FROM departures WHERE instance = ?1 AND node = ?2";
 
-const DEPARTURES_OF_INSTANCE: &str =
+const LIST_DEPARTURES_OF_INSTANCE: &str =
     "SELECT record FROM departures WHERE instance = ?1 ORDER BY node";
 
-const DEPARTURES_FROM_NODE: &str =
+const LIST_DEPARTURES_FROM_NODE: &str =
     "SELECT record FROM departures WHERE node = ?1 ORDER BY instance";
 
 const LIST_DEPARTURES: &str = "SELECT record FROM departures ORDER BY instance, node";
@@ -105,7 +106,7 @@ fn get(connection: &Connection, instance: InstanceId, node: NodeId) -> Result<Op
 
 // The instances that left `node` and still have something there.
 pub(crate) fn departed(connection: &Connection, node: NodeId) -> Result<Vec<InstanceId>> {
-    let departures: Vec<Departure> = records::list(connection, DEPARTURES_FROM_NODE, [node])?;
+    let departures: Vec<Departure> = records::list(connection, LIST_DEPARTURES_FROM_NODE, [node])?;
     Ok(departures
         .into_iter()
         .map(|departure| departure.instance.id)
@@ -115,7 +116,8 @@ pub(crate) fn departed(connection: &Connection, node: NodeId) -> Result<Vec<Inst
 // Does for the instances that left `node` what `dispatch::adopt` does for those
 // that are on it.
 pub(crate) fn adopt(connection: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<()> {
-    for mut departure in records::list::<Departure>(connection, DEPARTURES_FROM_NODE, [node])? {
+    for mut departure in records::list::<Departure>(connection, LIST_DEPARTURES_FROM_NODE, [node])?
+    {
         if let Some(entry) = &mut departure.assignment {
             entry.command = entry.command.max(accepted);
             entry.fingerprint.clear();
@@ -127,7 +129,8 @@ pub(crate) fn adopt(connection: &Connection, node: NodeId, accepted: NonZeroU64)
 
 // The workers an instance can't come back to until they removed what it left.
 pub(crate) fn clearing(connection: &Connection, instance: InstanceId) -> Result<Vec<NodeId>> {
-    let departures: Vec<Departure> = records::list(connection, DEPARTURES_OF_INSTANCE, [instance])?;
+    let departures: Vec<Departure> =
+        records::list(connection, LIST_DEPARTURES_OF_INSTANCE, [instance])?;
     Ok(departures
         .into_iter()
         .filter(|departure| !departure.removed || !departure.discarded.is_empty())
@@ -137,7 +140,8 @@ pub(crate) fn clearing(connection: &Connection, instance: InstanceId) -> Result<
 
 // The worker that takes an instance back if it doesn't land.
 pub(crate) fn origin(connection: &Connection, instance: InstanceId) -> Result<Option<Instance>> {
-    let departures: Vec<Departure> = records::list(connection, DEPARTURES_OF_INSTANCE, [instance])?;
+    let departures: Vec<Departure> =
+        records::list(connection, LIST_DEPARTURES_OF_INSTANCE, [instance])?;
     Ok(departures
         .into_iter()
         .find(|departure| !departure.released)
@@ -152,7 +156,7 @@ pub(crate) fn forget_worker(connection: &Connection, node: NodeId) -> Result<()>
 // Takes what the controller knows of an instance's attempts on its worker away
 // from the instance, as it leaves.
 fn depart(connection: &Connection, instance: &Instance, released: bool) -> Result<Departure> {
-    let history = records::list(connection, ATTEMPT_HISTORY_BY_INSTANCE, [instance.id])?;
+    let history = records::list(connection, LIST_ATTEMPT_HISTORY, [instance.id])?;
     let assignment = assignment(connection, instance.id)?;
     records::execute(
         connection,

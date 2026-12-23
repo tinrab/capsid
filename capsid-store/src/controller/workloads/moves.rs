@@ -5,9 +5,7 @@ use capsid_model::{
 };
 use rusqlite::{Connection, params};
 
-use crate::controller::workloads::find_revision;
-
-const LIST_REVISIONS: &str = "SELECT record FROM workload_revisions WHERE workload = ?1";
+use crate::controller::workloads::{LIST_REVISIONS, find_revision};
 
 const UPDATE_REVISION: &str = "UPDATE workload_revisions SET record = ?2 WHERE id = ?1";
 

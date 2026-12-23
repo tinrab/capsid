@@ -65,7 +65,7 @@ struct Kind {
 
 // The revisions of live workloads past the newest, but for those that the
 // workload's record, a launch, or a job run still names.
-const OLD_REVISIONS: &str = "
+const LIST_OLD_REVISIONS: &str = "
     SELECT r.id FROM workload_revisions r
     JOIN workload_records w ON w.id = r.workload
     WHERE w.state <> 'removed'
@@ -83,7 +83,7 @@ const REVISION: Rows = Rows {
     parent: "DELETE FROM workload_revisions WHERE id = ?1",
 };
 
-const EXPIRED_EGRESS: &str = "
+const LIST_EXPIRED_EGRESS: &str = "
     SELECT id, project FROM egress_catalog e
     WHERE removed_at <= ?1
         AND NOT EXISTS (SELECT 1 FROM egress_grants g WHERE instr(g.record, e.id) > 0)";
@@ -158,8 +158,9 @@ const KINDS: [Kind; 17] = [
                 "DELETE FROM workload_launches WHERE workload = ?1",
                 "DELETE FROM workload_replicas WHERE workload = ?1",
                 "DELETE FROM job_runs WHERE workload = ?1",
-                "DELETE FROM workload_sources
-            WHERE revision IN (SELECT id FROM workload_revisions WHERE workload = ?1)",
+                "
+                DELETE FROM workload_sources
+                WHERE revision IN (SELECT id FROM workload_revisions WHERE workload = ?1)",
                 "DELETE FROM workload_revisions WHERE workload = ?1",
             ],
             parent: "DELETE FROM workloads WHERE id = ?1",
@@ -241,23 +242,26 @@ const KINDS: [Kind; 17] = [
                 "DELETE FROM relocations WHERE instance = ?1",
                 "DELETE FROM workspace_attachments WHERE instance = ?1",
                 "DELETE FROM workspace_storage_uids WHERE storage = ?1",
-                "DELETE FROM egress_operations
-            WHERE grant_id IN (SELECT id FROM egress_grants WHERE instance = ?1)",
+                "
+                DELETE FROM egress_operations
+                WHERE grant_id IN (SELECT id FROM egress_grants WHERE instance = ?1)",
                 "DELETE FROM egress_grants WHERE instance = ?1",
                 "DELETE FROM egress_terminated WHERE instance = ?1",
                 "DELETE FROM operations WHERE instance = ?1",
                 "DELETE FROM execution_assignments WHERE instance = ?1",
                 // A pool forgets a removed member once its instance is gone.
-                "DELETE FROM pool_members
-            WHERE request = (SELECT creation_request FROM instances WHERE id = ?1)
-                AND json_extract(record, '$.state.kind') = 'removed'",
+                "
+                DELETE FROM pool_members
+                WHERE request = (SELECT creation_request FROM instances WHERE id = ?1)
+                    AND json_extract(record, '$.state.kind') = 'removed'",
                 // A workload forgets a launch once no replica names it.
-                "DELETE FROM workload_launches
-            WHERE request = (SELECT creation_request FROM instances WHERE id = ?1)
-                AND NOT EXISTS (
-                    SELECT 1 FROM workload_replicas r
-                    WHERE r.workload = workload_launches.workload
-                        AND json_extract(r.record, '$.run_request') = workload_launches.request)",
+                "
+                DELETE FROM workload_launches
+                WHERE request = (SELECT creation_request FROM instances WHERE id = ?1)
+                    AND NOT EXISTS (
+                        SELECT 1 FROM workload_replicas r
+                        WHERE r.workload = workload_launches.workload
+                            AND json_extract(r.record, '$.run_request') = workload_launches.request)",
             ],
             parent: "DELETE FROM instances WHERE id = ?1",
         },
@@ -332,7 +336,7 @@ impl ControllerStore {
         let horizon = now.before(REMOVED_RETENTION_MS);
         let mut reaped = 0;
         let revisions: Vec<String> =
-            records::values(&tx, OLD_REVISIONS, params![REVISIONS_KEPT, REAP_BATCH])?;
+            records::values(&tx, LIST_OLD_REVISIONS, params![REVISIONS_KEPT, REAP_BATCH])?;
         reaped += delete(&tx, &REVISION, &revisions)?;
         for kind in &KINDS {
             let expired: Vec<String> =
@@ -354,7 +358,7 @@ impl ControllerStore {
 // resolves any more.
 fn expired_egress(connection: &Connection, horizon: UnixMillis) -> Result<Vec<String>> {
     let removed: Vec<(EgressId, ProjectId)> =
-        records::rows(connection, EXPIRED_EGRESS, [horizon], |row| {
+        records::rows(connection, LIST_EXPIRED_EGRESS, [horizon], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
     let mut expired = Vec::new();

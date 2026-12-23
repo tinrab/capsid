@@ -33,7 +33,7 @@ use crate::{
 
 const INSTANCE_BY_REQUEST: &str = "SELECT record FROM instances WHERE creation_request = ?1";
 
-const LIST_INSTANCES_AFTER: &str = concat!(
+const PAGE_INSTANCES: &str = concat!(
     "
     SELECT id, record FROM instances
     WHERE name IS NOT NULL
@@ -96,9 +96,11 @@ const INSERT_COMPLETION_LOG: &str = "
 const RUN_INTENT_BY_REQUEST: &str = "SELECT record FROM run_intents WHERE request = ?1";
 
 const OPERATION_IN_SCOPE: &str = concat!(
-    "SELECT record FROM operations WHERE id = ?1 AND (?2 IS NULL OR EXISTS(
-                SELECT 1 FROM instances WHERE instances.id = operations.instance
-                AND ",
+    "
+    SELECT record FROM operations
+    WHERE id = ?1 AND (?2 IS NULL OR EXISTS(
+        SELECT 1 FROM instances
+        WHERE instances.id = operations.instance AND ",
     in_projects!("instances.project", "?2"),
     "))"
 );
@@ -467,7 +469,7 @@ impl ControllerStore {
     pub fn page_instances(&self, after: Option<&str>) -> Result<Page<Instance>> {
         records::page(
             &self.connection,
-            LIST_INSTANCES_AFTER,
+            PAGE_INSTANCES,
             params![self.scope.glob(), after],
         )
     }

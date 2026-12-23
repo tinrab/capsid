@@ -246,7 +246,7 @@ fn migration_target(
         let Some(cause) = drain::draining(connection, node)? else {
             continue;
         };
-        let Some(policy) = drain::policy(connection, node)? else {
+        let Some(policy) = drain::get_policy(connection, node)? else {
             continue;
         };
         if matches!(policy.mode, Mode::Draining { deadline_at } if now >= deadline_at)

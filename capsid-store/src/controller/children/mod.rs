@@ -20,23 +20,23 @@ use crate::{
     receipts::{self, RequestKind},
 };
 
-const CHILDREN: &str = "
+const LIST_CHILDREN: &str = "
     SELECT c.name, w.record FROM guest_children c
     JOIN workload_records w ON w.id = c.workload
     WHERE c.parent = ?1
     ORDER BY c.name";
 
 // A child's parent is an instance, or a script whose sandboxes they are.
-const ACTIVE_CHILDREN: &str = "
+const LIST_ACTIVE_CHILDREN: &str = "
     SELECT c.workload, i.record, s.state FROM guest_children c
     JOIN workloads w ON w.id = c.workload
     LEFT JOIN instances i ON i.id = c.parent
     LEFT JOIN scripts s ON s.id = c.parent
     WHERE w.state = 'active'";
 
-const PARENT: &str = "SELECT parent FROM guest_children WHERE workload = ?1";
+const PARENT_BY_WORKLOAD: &str = "SELECT parent FROM guest_children WHERE workload = ?1";
 
-const CHILD: &str = "
+const CHILD_BY_NAME: &str = "
     SELECT c.workload FROM guest_children c JOIN workloads w ON w.id = c.workload
     WHERE c.parent = ?1 AND c.name = ?2 AND w.state <> 'removed'";
 
@@ -204,7 +204,7 @@ fn workload_name(parent: &str, name: &Name) -> Result<Name> {
 }
 
 fn current(connection: &Connection, parent: &str) -> Result<Vec<Child>> {
-    let rows = records::rows(connection, CHILDREN, [parent], |row| {
+    let rows = records::rows(connection, LIST_CHILDREN, [parent], |row| {
         Ok((row.get::<_, Name>(0)?, row.get::<_, String>(1)?))
     })?;
     let mut children = Vec::new();
@@ -238,7 +238,9 @@ fn charge(template: &Template, replicas: u16) -> Charge {
 fn depth(connection: &Connection, mut instance: InstanceId) -> Result<usize> {
     let mut depth = 0;
     while let Some(workload) = get_owner(connection, instance)? {
-        let Some(parent) = records::value::<InstanceId>(connection, PARENT, [workload.id])? else {
+        let Some(parent) =
+            records::value::<InstanceId>(connection, PARENT_BY_WORKLOAD, [workload.id])?
+        else {
             break;
         };
         instance = parent;
@@ -410,13 +412,13 @@ impl ControllerStore {
 
     pub fn find_child(&self, parent: Parent<'_>, name: &str) -> Result<Workload> {
         let tx = self.connection.snapshot()?;
-        let id = records::value::<WorkloadId>(&tx, CHILD, params![parent.key(), name])?
+        let id = records::value::<WorkloadId>(&tx, CHILD_BY_NAME, params![parent.key(), name])?
             .ok_or_else(|| StoreError::missing(Resource::Workload, name))?;
         workloads::find(&tx, id)
     }
 
     pub fn list_orphaned_children(&self) -> Result<Vec<WorkloadId>> {
-        let rows = records::rows(&self.connection, ACTIVE_CHILDREN, [], |row| {
+        let rows = records::rows(&self.connection, LIST_ACTIVE_CHILDREN, [], |row| {
             Ok((
                 row.get::<_, WorkloadId>(0)?,
                 row.get::<_, Option<String>>(1)?,

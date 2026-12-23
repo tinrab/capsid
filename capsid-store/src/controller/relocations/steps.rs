@@ -261,7 +261,7 @@ impl ControllerStore {
         let Some(cause) = record.cause else {
             return Ok(true);
         };
-        let drains = drain::policy(&self.connection, record.from)?.is_some_and(|policy| {
+        let drains = drain::get_policy(&self.connection, record.from)?.is_some_and(|policy| {
             policy.request_id == cause && matches!(policy.mode, Mode::Draining { .. })
         });
         Ok(drains || failure::lost(&self.connection, record.from)?)

@@ -211,8 +211,7 @@ impl ControllerStore {
             length_ms,
             expires_at: now.after(length_ms),
         });
-        let name = Target::Name(spec.name.to_string());
-        let existing: Option<Function> = named::get_named(&tx, Scope::Project(project), &name)?;
+        let existing: Option<Function> = named::get_in(&tx, project, &spec.name)?;
         let function = if let Some(mut function) = existing {
             let old = revision(&tx, function.id, function.revision)?;
             function.schedule = scheduled(spec, Some((&old.spec, &function)), now)?;

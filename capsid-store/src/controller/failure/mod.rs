@@ -76,10 +76,10 @@ pub(crate) fn unavailable(
     }
 
     Ok(loss(connection, node)?
-        .filter(|l| l.phase == Phase::Unavailable)
-        .map(|l| failure::Retirement {
+        .filter(|loss| loss.phase == Phase::Unavailable)
+        .map(|loss| failure::Retirement {
             node,
-            incident: l.incident,
+            incident: loss.incident,
         }))
 }
 

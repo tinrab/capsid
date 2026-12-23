@@ -21,12 +21,12 @@ use crate::{
     scope::{Scope, in_scope},
 };
 
-const CURRENT: &str = "
+const ENTRY_BY_NAME: &str = "
     SELECT r.record FROM egress_catalog c
     JOIN egress_revisions r ON c.id = r.id AND c.revision = r.revision
     WHERE c.name = ?1 AND c.project = ?2";
 
-const PAGE: &str = concat!(
+const PAGE_ENTRIES: &str = concat!(
     "
     SELECT c.id, r.record FROM egress_catalog c
     JOIN egress_revisions r ON c.id = r.id AND c.revision = r.revision
@@ -45,10 +45,10 @@ const SECRET_REVISION_EXISTS: &str = "
     )";
 
 const PUT_CATALOG: &str = "
-    INSERT INTO egress_catalog (id, name, revision, project) VALUES (?1, ?2, ?3, ?4)
+    INSERT INTO egress_catalog (id, project, name, revision) VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(id) DO UPDATE SET revision = excluded.revision";
 
-const REVISION: &str = concat!(
+const ENTRY_BY_REVISION: &str = concat!(
     "
     SELECT r.record FROM egress_revisions r JOIN egress_catalog c ON c.id = r.id
     WHERE r.id = ?1 AND r.revision = ?2
@@ -89,7 +89,7 @@ struct Receipt {
 fn resolve(connection: &Connection, scope: Scope, reference: PolicyReference) -> Result<Entry> {
     let entry: Entry = records::get(
         connection,
-        REVISION,
+        ENTRY_BY_REVISION,
         params![reference.id, reference.revision, scope.glob()],
     )?
     .ok_or_else(|| StoreError::conflict("network catalogue revision unavailable"))?;
@@ -190,7 +190,7 @@ fn next_reference(
 }
 
 fn current(connection: &Connection, project: ProjectId, name: &str) -> Result<Option<Entry>> {
-    records::get(connection, CURRENT, params![name, project])
+    records::get(connection, ENTRY_BY_NAME, params![name, project])
 }
 
 fn replayed(
@@ -212,7 +212,11 @@ fn replayed(
 
 impl ControllerStore {
     pub fn page_egress(&self, after: Option<&str>) -> Result<Page<Entry>> {
-        records::page(&self.connection, PAGE, params![self.scope.glob(), after])
+        records::page(
+            &self.connection,
+            PAGE_ENTRIES,
+            params![self.scope.glob(), after],
+        )
     }
 
     pub fn put_egress(
@@ -244,7 +248,7 @@ impl ControllerStore {
             && !records::exists(
                 &tx,
                 SECRET_REVISION_EXISTS,
-                params![route.secret.id.to_string(), route.secret.revision, project],
+                params![route.secret.id, route.secret.revision, project],
             )?
         {
             return Err(StoreError::conflict("broker secret revision unavailable"));
@@ -259,7 +263,7 @@ impl ControllerStore {
         records::execute(
             &tx,
             PUT_CATALOG,
-            params![reference.id, name, reference.revision, project],
+            params![reference.id, project, name, reference.revision],
         )?;
         records::execute(
             &tx,

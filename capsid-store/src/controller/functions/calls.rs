@@ -605,6 +605,7 @@ fn window(function: &Function, revision: &Revision) -> usize {
     const LEAST: usize = 16;
 
     const MOST: usize = 1000;
+
     (PER_SLOT * usize::from(function.max_sandboxes) * usize::from(revision.spec.calls_per_sandbox))
         .clamp(LEAST, MOST)
 }

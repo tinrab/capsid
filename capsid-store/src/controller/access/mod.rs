@@ -187,12 +187,12 @@ const WORKLOAD_BY_NAME: &str = concat!(
 
 // Whether Capsid keeps the workload for itself: a project's script host, or a
 // sandbox that a guest or a script started.
-const KEPT: &str = "
+const WORKLOAD_IS_KEPT: &str = "
     SELECT json_extract(record, '$.script_host') IS NOT NULL
         OR id IN (SELECT workload FROM guest_children)
     FROM workloads WHERE id = ?1";
 
-const CLAIM: &str = concat!(
+const CLAIM_BY_ID: &str = concat!(
     "
     SELECT p.id, p.project, p.name FROM pool_claims c JOIN sandbox_pools p ON p.id = c.pool
     WHERE (c.id = ?1 OR c.request = ?1)
@@ -201,7 +201,7 @@ const CLAIM: &str = concat!(
     ")"
 );
 
-const CALL: &str = concat!(
+const CALL_BY_ID: &str = concat!(
     "
     SELECT f.id, f.project, f.name FROM function_calls c JOIN functions f ON f.id = c.function
     WHERE c.id = ?1
@@ -666,7 +666,7 @@ impl ControllerStore {
 
     // The function a call belongs to: a call is reached through its function.
     pub fn resolve_call(&self, target: &str) -> Result<Resolved> {
-        self.resolve_record(ObjectKind::Function, Resource::Call, CALL, target)
+        self.resolve_record(ObjectKind::Function, Resource::Call, CALL_BY_ID, target)
     }
 
     // A function of the project itself, or the project when one above shares a
@@ -723,7 +723,7 @@ impl ControllerStore {
 
     // The pool a claim belongs to: a claim is reached through its pool.
     pub fn resolve_claim(&self, target: &str) -> Result<Resolved> {
-        self.resolve_record(ObjectKind::Pool, Resource::PoolClaim, CLAIM, target)
+        self.resolve_record(ObjectKind::Pool, Resource::PoolClaim, CLAIM_BY_ID, target)
     }
 
     fn resolve_record(
@@ -763,7 +763,7 @@ impl ControllerStore {
             StoreError::denied("a sandbox outside a workload holds no roles for the project API")
         })?;
         if workload.state != Lifecycle::Active
-            || records::one_row(&self.connection, KEPT, [workload.id], |row| row.get(0))?
+            || records::exists(&self.connection, WORKLOAD_IS_KEPT, [workload.id])?
         {
             return Err(StoreError::denied(format!(
                 "workload {} holds no roles for the project API",
@@ -802,7 +802,7 @@ impl ControllerStore {
                 };
                 let (id, name): (WorkloadId, String) =
                     self.resolve_named(query, Resource::Workload, "workload", &target.name)?;
-                if records::one_row(&self.connection, KEPT, [id], |row| row.get(0))? {
+                if records::exists(&self.connection, WORKLOAD_IS_KEPT, [id])? {
                     return Err(StoreError::denied(format!(
                         "workload {name} is one Capsid keeps, and holds no roles"
                     )));

@@ -18,9 +18,9 @@ use crate::{
         ControllerStore,
         egress::{
             grants::{
-                Change, Expiry, MAX_PENDING_OPERATIONS, PENDING_OPERATIONS, Receipt, attempt_grant,
-                clock, current, deadline, execution, find, owned_operation, policy, put_grant,
-                put_grant_operation, release, replayed, target_limits,
+                Change, Expiry, LIST_PENDING_OPERATIONS, MAX_PENDING_OPERATIONS, Receipt,
+                attempt_grant, clock, current, deadline, execution, find, owned_operation, policy,
+                put_grant, put_grant_operation, release, replayed, target_limits,
             },
             resolve_any, validate_selection,
         },
@@ -30,8 +30,6 @@ use crate::{
 };
 
 const MAX_BROKER_CREDENTIAL_BYTES: usize = 4096;
-
-const ATTEMPT_HAS_GRANT: &str = "SELECT EXISTS(SELECT 1 FROM egress_grants WHERE attempt = ?1)";
 
 const TERMINATED_SCOPE: &str = "SELECT record FROM egress_terminated WHERE attempt = ?1";
 
@@ -102,7 +100,7 @@ impl ControllerStore {
             ));
         };
         validate_selection(&tx, instance.project, instance.spec.egress)?;
-        if records::exists(&tx, ATTEMPT_HAS_GRANT, [request.scope.attempt])? {
+        if attempt_grant(&tx, request.scope.attempt)?.is_some() {
             return Err(StoreError::conflict(
                 "attempt already owns a network grant; renew or revoke it",
             ));
@@ -323,7 +321,7 @@ fn revoke_terminated(
 fn close_pending(connection: &Connection, grant: &mut Grant) -> Result<()> {
     let pending: Vec<Reservation> = records::list(
         connection,
-        PENDING_OPERATIONS,
+        LIST_PENDING_OPERATIONS,
         params![grant.id, MAX_PENDING_OPERATIONS + 1],
     )?;
     if pending.len() > MAX_PENDING_OPERATIONS {

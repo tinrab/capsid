@@ -21,9 +21,9 @@ use crate::{
     scope::{Scope, in_projects, in_scope},
 };
 
-// Children draw from their parent's budget, which the parent was charged for.
 const COUNT_PROJECTS: &str = "SELECT COUNT(*) FROM projects WHERE ?1 IS NULL OR ancestry GLOB ?1";
 
+// Children draw from their parent's budget, which the parent was charged for.
 const LIST_INSTANCES: &str = concat!(
     "
     SELECT record FROM instances

@@ -1,7 +1,4 @@
-use capsid_database::{
-    Result,
-    records::{self, decode, encode},
-};
+use capsid_database::{Result, records};
 use capsid_model::{
     TokenId,
     access::Principal,
@@ -23,15 +20,16 @@ const INSERT_ACTIVITY: &str = "
 const PRUNE_ACTIVITY: &str = "DELETE FROM activity WHERE recorded_at < ?1 OR sequence <= ?2";
 
 const LIST_ACTIVITY: &str = concat!(
-    "SELECT activity.sequence, activity.record, projects.path FROM activity
-            LEFT JOIN projects ON projects.id = activity.project
-            WHERE (",
+    "
+    SELECT activity.sequence, activity.record, projects.path FROM activity
+    LEFT JOIN projects ON projects.id = activity.project
+    WHERE (",
     in_scope!("activity.project", "?1"),
     ")
-                AND (?2 IS NULL OR activity.token = ?2)
-                AND (?3 IS NULL OR activity.principal = ?3)
-                AND (?4 IS NULL OR activity.recorded_at >= ?4)
-            ORDER BY activity.sequence DESC LIMIT ?5"
+        AND (?2 IS NULL OR activity.token = ?2)
+        AND (?3 IS NULL OR activity.principal = ?3)
+        AND (?4 IS NULL OR activity.recorded_at >= ?4)
+    ORDER BY activity.sequence DESC LIMIT ?5"
 );
 
 // Which entries a reader sees; the API narrows it to what the caller's role
@@ -60,9 +58,9 @@ impl ControllerStore {
             params![
                 entry.at,
                 entry.project,
-                encode(&entry.principal)?,
+                records::encode(&entry.principal)?,
                 entry.token(),
-                encode(entry)?,
+                records::encode(entry)?,
             ],
         )?;
         let sequence = to_u64(tx.last_insert_rowid(), "activity sequence")?;
@@ -80,7 +78,7 @@ impl ControllerStore {
 
     // The newest entries that match, oldest first.
     pub fn list_activity(&self, filter: &Filter) -> Result<Vec<Entry>> {
-        let principal = filter.principal.as_ref().map(encode).transpose()?;
+        let principal = filter.principal.as_ref().map(records::encode).transpose()?;
         let rows = records::rows(
             &self.connection,
             LIST_ACTIVITY,
@@ -103,7 +101,7 @@ impl ControllerStore {
         let mut entries = rows
             .into_iter()
             .map(|(sequence, record, path)| {
-                let mut entry: Entry = decode(&record)?;
+                let mut entry: Entry = records::decode(&record)?;
                 entry.sequence = sequence;
                 entry.project_name = path.and_then(|path| projects::shown(&path, home.as_deref()));
                 Ok(entry)
