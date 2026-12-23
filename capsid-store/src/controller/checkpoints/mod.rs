@@ -72,7 +72,7 @@ const LIST_WORKER_WORK: &str = "
     )
     ORDER BY rowid";
 
-const WORKER_HAS_CHECKPOINTS: &str = "
+const CHECKPOINT_EXISTS_ON_WORKER: &str = "
     SELECT EXISTS(
         SELECT 1 FROM checkpoints
         WHERE instance = ?1 AND json_extract(record, '$.holder') = ?2 AND state <> 'deleted'
@@ -115,7 +115,7 @@ const INSERT_CHECKPOINT: &str = "
     INSERT INTO checkpoints (id, name, instance, state, record, project)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
-const LIST_INSTANCE_CHECKPOINTS: &str =
+const LIST_CHECKPOINTS_OF_INSTANCE: &str =
     "SELECT record FROM checkpoints WHERE instance = ?1 ORDER BY rowid";
 
 const OPERATION_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM operations WHERE request = ?1)";
@@ -137,7 +137,7 @@ const LIST_CHECKPOINTS: &str = concat!(
 
 // A person sees neither the saves, which Capsid replaces, nor the checkpoints
 // that are gone.
-const LIST_CHECKPOINTS_AFTER: &str = concat!(
+const PAGE_CHECKPOINTS: &str = concat!(
     "
     SELECT id, record FROM checkpoints
     WHERE state <> 'deleted'
@@ -619,7 +619,7 @@ pub(crate) fn bare(mut record: Checkpoint) -> Checkpoint {
 pub(crate) fn held(connection: &Connection, instance: InstanceId, holder: NodeId) -> Result<bool> {
     records::exists(
         connection,
-        WORKER_HAS_CHECKPOINTS,
+        CHECKPOINT_EXISTS_ON_WORKER,
         params![instance, holder],
     )
 }
@@ -1013,7 +1013,7 @@ impl ControllerStore {
     pub fn page_checkpoints(&self, after: Option<&str>) -> Result<Page<Checkpoint>> {
         records::page(
             &self.connection,
-            LIST_CHECKPOINTS_AFTER,
+            PAGE_CHECKPOINTS,
             params![self.scope.glob(), after],
         )
     }
@@ -1142,7 +1142,7 @@ impl ControllerStore {
     ) -> Result<Checkpoint> {
         let tx = self.connection.write()?;
         let existing: Vec<Checkpoint> =
-            records::list(&tx, LIST_INSTANCE_CHECKPOINTS, [instance.id])?;
+            records::list(&tx, LIST_CHECKPOINTS_OF_INSTANCE, [instance.id])?;
         if let Some(record) = existing
             .into_iter()
             .find(|record| record.create_request == request)

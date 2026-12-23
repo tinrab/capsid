@@ -1,4 +1,4 @@
-use capsid_database::{Result, StoreError, records, target::Target};
+use capsid_database::{Result, StoreError, records};
 use capsid_model::{
     Instance, InstanceId, ProjectId, RequestId, Valid,
     project::Project,
@@ -14,7 +14,7 @@ use crate::{
         workloads::{self, Owner, deploy},
     },
     named,
-    scope::{Requester, Scope},
+    scope::Requester,
 };
 
 // Projects that have a live script or a live script durable class, and aren't
@@ -34,7 +34,7 @@ const LIST_HOSTS: &str = "
     WHERE state = 'active' AND json_extract(record, '$.script_host') IS NOT NULL
     ORDER BY rowid";
 
-const GET_PROJECT_HOST: &str = "
+const HOST_BY_PROJECT: &str = "
     SELECT record FROM workload_records
     WHERE project = ?1 AND state <> 'removed'
         AND json_extract(record, '$.script_host') IS NOT NULL";
@@ -86,7 +86,7 @@ pub(crate) fn get_project_host(
     connection: &Connection,
     project: ProjectId,
 ) -> Result<Option<Workload>> {
-    records::get(connection, GET_PROJECT_HOST, [project])
+    records::get(connection, HOST_BY_PROJECT, [project])
 }
 
 // What the reconciliation of one project's script host came to.
@@ -175,8 +175,7 @@ impl ControllerStore {
     fn deploy_script_host(&mut self, project: &Project, now: UnixMillis) -> Result<bool> {
         let spec = Valid::create(project.script_host.workload()?)?;
         let tx = self.connection.write()?;
-        let name = Target::Name(HOST_WORKLOAD.to_owned());
-        let existing: Option<Workload> = named::get_named(&tx, Scope::Project(project.id), &name)?;
+        let existing: Option<Workload> = named::get_in(&tx, project.id, &spec.template.name)?;
         if let Some(existing) = existing {
             if existing.script_host.is_none() {
                 return Err(StoreError::conflict(

@@ -66,12 +66,13 @@ const UPDATE_VERSION: &str =
 
 const LIST_VERSIONS: &str = "SELECT record FROM script_versions WHERE script = ?1 ORDER BY number";
 
-const GET_VERSION: &str = "SELECT record FROM script_versions WHERE script = ?1 AND id = ?2";
+const VERSION_BY_ID: &str = "SELECT record FROM script_versions WHERE script = ?1 AND id = ?2";
 
-const GET_MODULES: &str = "SELECT modules FROM script_versions WHERE script = ?1 AND id = ?2";
+const MODULES_BY_VERSION: &str =
+    "SELECT modules FROM script_versions WHERE script = ?1 AND id = ?2";
 
 // The live script in the project that has a version, by the version's digest.
-const GET_VERSION_OWNER: &str = "
+const SCRIPT_BY_VERSION: &str = "
     SELECT v.script FROM script_versions v JOIN scripts s ON s.id = v.script
     WHERE v.id = ?1 AND s.project = ?2 AND s.state <> 'removed'";
 
@@ -228,7 +229,7 @@ fn list_versions(connection: &Connection, script: ScriptId) -> Result<Vec<Versio
 fn find_version(connection: &Connection, script: ScriptId, id: &ContentDigest) -> Result<Version> {
     records::find(
         connection,
-        GET_VERSION,
+        VERSION_BY_ID,
         params![script, id],
         Resource::ScriptVersion,
         id.clone(),
@@ -240,7 +241,7 @@ fn find_modules(
     script: ScriptId,
     id: &ContentDigest,
 ) -> Result<Vec<Module>> {
-    let encoded: String = records::value(connection, GET_MODULES, params![script, id])?
+    let encoded: String = records::value(connection, MODULES_BY_VERSION, params![script, id])?
         .ok_or_else(|| StoreError::missing(Resource::ScriptVersion, id.to_string()))?;
     records::decode(&encoded)
 }
@@ -251,7 +252,7 @@ fn find_version_owner(
     project: ProjectId,
     id: &ContentDigest,
 ) -> Result<Script> {
-    let script: ScriptId = records::value(connection, GET_VERSION_OWNER, params![id, project])?
+    let script: ScriptId = records::value(connection, SCRIPT_BY_VERSION, params![id, project])?
         .ok_or_else(|| StoreError::missing(Resource::ScriptVersion, id.to_string()))?;
     named::find_id(connection, &script)
 }
@@ -457,8 +458,7 @@ impl ControllerStore {
         bound_kms_keys(&tx, project, &spec)?;
         bound_authorities(&tx, project, &spec)?;
         bound_functions(&tx, project, &spec)?;
-        let name = Target::Name(spec.name.as_str().to_owned());
-        let existing: Option<Script> = named::get_named(&tx, Scope::Project(project), &name)?;
+        let existing: Option<Script> = named::get_in(&tx, project, &spec.name)?;
         let mut script = if let Some(script) = existing {
             script
         } else {
@@ -490,7 +490,7 @@ impl ControllerStore {
         };
 
         let version = if let Some(mut version) =
-            records::get::<Version>(&tx, GET_VERSION, params![script.id, id])?
+            records::get::<Version>(&tx, VERSION_BY_ID, params![script.id, id])?
         {
             match version.state {
                 // A failed load may have been the host's; try again.
@@ -722,10 +722,8 @@ impl ControllerStore {
 
         let mut ledger = Ledger::open(&tx)?;
         for meter in &report.scripts {
-            let target = Target::Name(meter.script.as_str().to_owned());
             // A script removed since its invocations ran is not billed.
-            let Some(script) = named::get_named::<Script>(&tx, Scope::Project(project), &target)?
-            else {
+            let Some(script) = named::get_in::<Script>(&tx, project, &meter.script)? else {
                 continue;
             };
             let owner = Owner::new(

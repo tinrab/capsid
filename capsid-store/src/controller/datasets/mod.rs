@@ -101,16 +101,14 @@ enum Receipt {
 }
 
 // A dataset of the project, or the nearest one that a project above shares.
-fn find_mountable(connection: &Connection, project: ProjectId, name: &str) -> Result<Dataset> {
-    let target = Target::Name(name.to_owned());
+fn find_mountable(connection: &Connection, project: ProjectId, name: &Name) -> Result<Dataset> {
     for level in path_to(connection, project)?.iter().rev() {
-        let found: Option<Dataset> =
-            named::get_named(connection, Scope::Project(level.id), &target)?;
+        let found: Option<Dataset> = named::get_in(connection, level.id, name)?;
         if let Some(dataset) = found.filter(|dataset| dataset.shared || level.id == project) {
             return Ok(dataset);
         }
     }
-    Err(StoreError::missing(Resource::Dataset, name.to_owned()))
+    Err(StoreError::missing(Resource::Dataset, name.to_string()))
 }
 
 fn find_version(connection: &Connection, dataset: &Dataset, number: u32) -> Result<Version> {
@@ -144,7 +142,7 @@ pub(crate) fn pin(connection: &Connection, project: ProjectId, mounts: &mut [Mou
         // A revision deployed before keeps its version as long as that exists.
         let dataset = match &mount.pinned {
             Some(pinned) => named::find_id::<Dataset>(connection, &pinned.dataset)?,
-            None => find_mountable(connection, project, mount.dataset.as_str())?,
+            None => find_mountable(connection, project, &mount.dataset)?,
         };
         let allowed = dataset.project == project
             || dataset.shared

@@ -16,9 +16,9 @@ use uuid::Uuid;
 
 use crate::controller::ControllerStore;
 
-const GET_KEY: &str = "SELECT key, public_key, envelope FROM ssh_gateway_keys WHERE role = ?1";
+const KEY_BY_ROLE: &str = "SELECT key, public_key, envelope FROM ssh_gateway_keys WHERE role = ?1";
 
-const GET_PUBLIC_KEY: &str = "SELECT public_key FROM ssh_gateway_keys WHERE role = ?1";
+const PUBLIC_KEY_BY_ROLE: &str = "SELECT public_key FROM ssh_gateway_keys WHERE role = ?1";
 
 const KEY_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM ssh_gateway_keys WHERE role = ?1)";
 
@@ -147,11 +147,11 @@ impl ControllerStore {
     }
 
     fn gateway_public_key(&self, role: Role) -> Result<Option<String>> {
-        records::value(&self.connection, GET_PUBLIC_KEY, [role.as_str()])
+        records::value(&self.connection, PUBLIC_KEY_BY_ROLE, [role.as_str()])
     }
 
     fn gateway_key(&self, keyring: &Keyring, role: Role) -> Result<Option<GatewayKey>> {
-        let stored = records::row(&self.connection, GET_KEY, [role.as_str()], |row| {
+        let stored = records::row(&self.connection, KEY_BY_ROLE, [role.as_str()], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,

@@ -289,12 +289,8 @@ impl ControllerStore {
             source: source.id,
             at,
         });
-        let unfinished: Option<Ledger> = named::get_named(
-            &tx,
-            Scope::Project(source.project),
-            &Target::Name(name.to_string()),
-        )?
-        .filter(|named: &Ledger| named.fork == fork);
+        let unfinished: Option<Ledger> =
+            named::get_in(&tx, source.project, name)?.filter(|named: &Ledger| named.fork == fork);
         let ledger = if let Some(ledger) = unfinished {
             ledger
         } else {

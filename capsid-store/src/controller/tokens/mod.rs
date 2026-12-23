@@ -14,7 +14,7 @@ use crate::{
     scope::{Scope, in_scope},
 };
 
-const GET_DIGEST: &str = "SELECT secret_sha256, record FROM api_tokens WHERE id = ?1";
+const DIGEST_BY_ID: &str = "SELECT secret_sha256, record FROM api_tokens WHERE id = ?1";
 
 // A cluster token has no project, so only a request across every project
 // sees it.
@@ -117,7 +117,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Option<Token>> {
         let row: Option<(String, String)> =
-            records::row(&self.connection, GET_DIGEST, [id], |row| {
+            records::row(&self.connection, DIGEST_BY_ID, [id], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
         let Some((digest, record)) = row else {

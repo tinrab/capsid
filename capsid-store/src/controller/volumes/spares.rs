@@ -16,7 +16,7 @@ use crate::controller::{
     },
 };
 
-const GET_REQUESTED_VOLUME: &str =
+const VOLUME_BY_REQUEST: &str =
     "SELECT record FROM volumes WHERE json_extract(record, '$.request_id') = ?1";
 
 // Fills a spare of a volume on `node` from its data. Nothing but the sandbox
@@ -28,7 +28,7 @@ pub(crate) fn prepare(
     node: NodeId,
     now: UnixMillis,
 ) -> Result<Volume> {
-    if let Some(spare) = records::get(connection, GET_REQUESTED_VOLUME, [request])? {
+    if let Some(spare) = records::get(connection, VOLUME_BY_REQUEST, [request])? {
         return Ok(spare);
     }
 

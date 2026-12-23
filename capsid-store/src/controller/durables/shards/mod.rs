@@ -80,7 +80,7 @@ const LIST_SCRIPT_CLASSES: &str = "
     ORDER BY name";
 
 // The shards a node owns or keeps a replica of.
-const LIST_SHARDS_ON_NODE: &str = "
+const LIST_SHARDS_ON_WORKER: &str = "
     SELECT record FROM durable_shards
     WHERE json_extract(record, '$.owner.node') = ?1
         OR EXISTS (SELECT 1 FROM json_each(record, '$.replicas') WHERE value = ?1)
@@ -166,7 +166,7 @@ pub(crate) fn create(connection: &Connection, class: &DurableClass, now: UnixMil
 // rest still holds every acknowledged commit: a commit reached a majority of
 // all of them, and at most this one is gone from it.
 pub(crate) fn forget(connection: &Connection, node: NodeId) -> Result<()> {
-    for mut shard in records::list::<Shard>(connection, LIST_SHARDS_ON_NODE, [node])? {
+    for mut shard in records::list::<Shard>(connection, LIST_SHARDS_ON_WORKER, [node])? {
         let before = shard.clone();
         shard.replicas.retain(|replica| *replica != node);
         shard.previous.retain(|replica| *replica != node);
@@ -881,7 +881,7 @@ pub(crate) fn durable_routes(connection: &Connection, node: NodeId) -> Result<No
         })
     };
     let mut routes: BTreeMap<(DurableClassId, u16), DurableRoute> =
-        records::list::<Shard>(connection, LIST_SHARDS_ON_NODE, [node])?
+        records::list::<Shard>(connection, LIST_SHARDS_ON_WORKER, [node])?
             .into_iter()
             .filter_map(|shard| route(shard, false))
             .map(|route| ((route.class, route.shard), route))

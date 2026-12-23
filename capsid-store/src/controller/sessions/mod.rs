@@ -15,7 +15,7 @@ const INSERT_SESSION: &str = "
     INSERT INTO sessions (id, provider, project, person, secret_sha256, expires_at, record)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
-const GET_DIGEST: &str = "SELECT secret_sha256, record FROM sessions WHERE id = ?1";
+const DIGEST_BY_ID: &str = "SELECT secret_sha256, record FROM sessions WHERE id = ?1";
 
 const SESSION_BY_ID: &str = "SELECT record FROM sessions WHERE id = ?1";
 
@@ -137,7 +137,7 @@ impl ControllerStore {
         now: UnixMillis,
     ) -> Result<Option<Session>> {
         let row: Option<(String, String)> =
-            records::row(&self.connection, GET_DIGEST, [id], |row| {
+            records::row(&self.connection, DIGEST_BY_ID, [id], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
         let Some((digest, record)) = row else {

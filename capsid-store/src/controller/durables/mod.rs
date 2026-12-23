@@ -103,7 +103,7 @@ const LIST_PENDING_DURABLES: &str = "
 const REACH_MARGIN_MS: u64 = 5 * SECOND_MS;
 
 // The sandboxes whose current instance runs on a worker.
-const LIST_DURABLES_ON_NODE: &str = "
+const LIST_DURABLES_ON_WORKER: &str = "
     SELECT d.record FROM durables d
     JOIN instances i ON i.id = json_extract(d.record, '$.instance')
     WHERE d.state NOT IN ('removed', 'removing')
@@ -1515,7 +1515,7 @@ pub(crate) fn note_sizes(
 // key's generation.
 pub(crate) fn seats(connection: &Connection, node: NodeId) -> Result<Vec<Seat>> {
     let mut seats = Vec::new();
-    for durable in records::list::<Durable>(connection, LIST_DURABLES_ON_NODE, [node])? {
+    for durable in records::list::<Durable>(connection, LIST_DURABLES_ON_WORKER, [node])? {
         let Some(instance) = durable.instance else {
             continue;
         };

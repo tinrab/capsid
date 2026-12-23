@@ -59,7 +59,7 @@ const DELETE_OBJECT: &str = "DELETE FROM bucket_objects WHERE bucket = ?1 AND ob
 const DELETE_OBJECTS: &str = "DELETE FROM bucket_objects WHERE bucket = ?1";
 
 // Keys after `?2` that start with `?3`, in the order of their bytes.
-const LIST_OBJECTS_AFTER: &str = "
+const PAGE_OBJECTS: &str = "
     SELECT record FROM bucket_objects
     WHERE bucket = ?1 AND object_key > ?2 AND substr(object_key, 1, length(?3)) = ?3
     ORDER BY object_key
@@ -223,7 +223,7 @@ fn list(connection: &Connection, bucket: BucketId, query: &ListQuery) -> Result<
     loop {
         let rows: Vec<Object> = records::list(
             connection,
-            LIST_OBJECTS_AFTER,
+            PAGE_OBJECTS,
             params![bucket, cursor, prefix, PAGE_ROWS],
         )?;
         let Some(final_row) = rows.last() else {

@@ -26,7 +26,8 @@ const INSERT_UIDS: &str = "
     INSERT OR IGNORE INTO workspace_storage_uids (volume, storage, next_uid)
     VALUES (?1, ?2, ?3)";
 
-const GET_UIDS: &str = "SELECT storage, next_uid FROM workspace_storage_uids WHERE volume = ?1";
+const UIDS_BY_VOLUME: &str =
+    "SELECT storage, next_uid FROM workspace_storage_uids WHERE volume = ?1";
 
 const UPDATE_UIDS: &str =
     "UPDATE workspace_storage_uids SET storage = ?2, next_uid = ?3 WHERE volume = ?1";
@@ -165,7 +166,7 @@ fn allocate_uid(connection: &Connection, volume: &Volume, storage: &Instance) ->
         params![volume.id, storage.id, MIN_STORAGE_UID],
     )?;
     let (owner, uid): (InstanceId, u32) =
-        records::one_row(connection, GET_UIDS, [volume.id], |row| {
+        records::one_row(connection, UIDS_BY_VOLUME, [volume.id], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
     if owner != storage.id && records::exists(connection, VOLUME_HAS_WORKSPACES, [volume.id])? {

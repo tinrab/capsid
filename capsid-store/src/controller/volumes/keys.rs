@@ -16,13 +16,13 @@ pub(crate) const VOLUME_KEYS: SealedKeys<VolumeKeyId> =
         Context::volume_key(authority, slot.project, slot.id, generation)
     });
 
-const GET_VOLUME_KEY: &str = "SELECT key FROM volumes WHERE id = ?1";
+const VOLUME_KEY_BY_ID: &str = "SELECT key FROM volumes WHERE id = ?1";
 
 const UPDATE_VOLUME_KEY: &str = "UPDATE volumes SET key = ?2 WHERE id = ?1";
 
-const GET_BACKUP_KEY: &str = "SELECT key FROM volume_backups WHERE id = ?1";
+const BACKUP_KEY_BY_ID: &str = "SELECT key FROM volume_backups WHERE id = ?1";
 
-const GET_CHECKPOINT_KEY: &str =
+const CHECKPOINT_KEY_BY_MOUNT: &str =
     "SELECT key FROM checkpoint_volume_keys WHERE checkpoint = ?1 AND mount = ?2";
 
 const INSERT_CHECKPOINT_KEY: &str = "
@@ -42,10 +42,10 @@ pub(crate) const DELETE_UNUSED_KEYS: &str = "
 pub(crate) fn inherited(connection: &Connection, volume: &Volume) -> Result<Option<VolumeKeyId>> {
     let key = match volume.source {
         None => None,
-        Some(Source::Volume { id }) => records::value(connection, GET_VOLUME_KEY, [id])?,
-        Some(Source::Backup { id }) => records::value(connection, GET_BACKUP_KEY, [id])?,
+        Some(Source::Volume { id }) => records::value(connection, VOLUME_KEY_BY_ID, [id])?,
+        Some(Source::Backup { id }) => records::value(connection, BACKUP_KEY_BY_ID, [id])?,
         Some(Source::Checkpoint { id, mount }) => {
-            records::value(connection, GET_CHECKPOINT_KEY, params![id, mount])?
+            records::value(connection, CHECKPOINT_KEY_BY_MOUNT, params![id, mount])?
         }
     };
     Ok(key.flatten())
@@ -104,7 +104,7 @@ impl ControllerStore {
         let authority = self.authority_epoch();
         let root = keyring.root().ok();
         let named: Option<VolumeKeyId> =
-            records::value(&self.connection, GET_VOLUME_KEY, [record.id])?.flatten();
+            records::value(&self.connection, VOLUME_KEY_BY_ID, [record.id])?.flatten();
         if let Some(id) = named {
             let (project, opened) = VOLUME_KEYS
                 .get(&self.connection, root.as_ref(), authority, id, 0)?

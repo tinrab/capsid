@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 
 use crate::controller::{ControllerStore, edge::served_hosts};
 
-const GET_ACCOUNT: &str = "SELECT record, envelope FROM acme_account WHERE id = 1";
+const ACCOUNT: &str = "SELECT record, envelope FROM acme_account WHERE id = 1";
 
 const PUT_ACCOUNT: &str = "
     INSERT INTO acme_account (id, record, envelope) VALUES (1, ?1, ?2)
@@ -277,7 +277,7 @@ fn put(connection: &Connection, stored: &Stored, envelope: Option<&[u8]>) -> Res
 }
 
 fn get_account(connection: &Connection) -> Result<Option<(StoredAccount, Vec<u8>)>> {
-    records::row(connection, GET_ACCOUNT, [], |row| {
+    records::row(connection, ACCOUNT, [], |row| {
         Ok((row.get(0)?, row.get(1)?))
     })?
     .map(decoded)

@@ -61,7 +61,7 @@ const UPDATE_ATTACHMENT: &str = "
         attempt = ?2, storage_attempt = ?3, mounted = ?4, reconciling = ?5, record = ?6
     WHERE id = ?1";
 
-const GET_ATTACHMENT: &str = concat!(
+const ATTACHMENT_BY_ID: &str = concat!(
     "
     SELECT record FROM workspace_attachments a
     WHERE a.id = ?1 AND (?2 IS NULL OR EXISTS(
@@ -220,7 +220,7 @@ fn find_attachment(
 ) -> Result<Attachment> {
     records::find(
         connection,
-        GET_ATTACHMENT,
+        ATTACHMENT_BY_ID,
         params![id, scope.glob()],
         Resource::WorkspaceAttachment,
         id,
