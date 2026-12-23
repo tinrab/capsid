@@ -474,6 +474,7 @@ impl ControllerStore {
         )
     }
 
+    #[cfg(any(test, feature = "testing"))]
     pub fn list_instances(&self) -> Result<Vec<Instance>> {
         list_live(&self.connection, self.scope)
     }

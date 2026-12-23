@@ -370,6 +370,7 @@ pub(crate) fn next_command(
 }
 
 impl ControllerStore {
+    #[cfg(any(test, feature = "testing"))]
     pub fn list_departures(&self, node: NodeId) -> Result<Vec<InstanceId>> {
         departed(&self.connection, node)
     }

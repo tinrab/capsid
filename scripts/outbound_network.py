@@ -1,6 +1,5 @@
 """Two workers with stateful outbound-only access to the controller port."""
 
-import json
 import os
 from contextlib import contextmanager
 
@@ -109,27 +108,6 @@ class OutboundNetwork:
                 oifname {{ "outbound0", "outbound1" }} counter name unsolicited_denied drop
             }}
         }}"""
-
-    def evidence(self):
-        return {
-            "router_namespace": os.readlink("/proc/self/ns/net"),
-            "controller": f"{self.controller}:{self.control_port}",
-            "workers": [
-                {
-                    "namespace": os.readlink(worker.path),
-                    "address": self.worker_address(index),
-                    "rules": json.loads(
-                        worker.run(
-                            "nft", "-json", "list", "table", "inet", "capsid_outbound"
-                        )
-                    ),
-                }
-                for index, worker in enumerate(self.workers)
-            ],
-            "router_rules": json.loads(
-                command("nft", "-json", "list", "table", "inet", "capsid_outbound")
-            ),
-        }
 
     @contextmanager
     def worker_partition(self, index):

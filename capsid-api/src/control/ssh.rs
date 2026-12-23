@@ -27,7 +27,7 @@ impl Request for HostPublicKey {
 
     fn run(self, context: Context<'_>) -> Result<SshHostKey> {
         let public_key = context.store.ssh_host_public_key()?.ok_or_else(|| {
-            Error::busy("the SSH host key is made once the keyring is open; see capsid keyring")
+            Error::busy("the SSH host key is made once the keyring is open; see `capsid keyring`")
         })?;
         Ok(SshHostKey { public_key })
     }

@@ -47,7 +47,7 @@ pub struct Info {
 impl Info {
     pub fn primary(&self) -> Result<Endpoint> {
         self.controllers.first().copied().ok_or_else(|| {
-            Error::invalid("the cluster has no address; open it with capsid cluster init")
+            Error::invalid("the cluster has no address; open it with `capsid cluster init`")
         })
     }
 

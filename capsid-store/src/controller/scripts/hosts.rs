@@ -56,7 +56,7 @@ pub(crate) const LIST_NODE_HOST_PROJECTS: &str = "
     WHERE json_extract(w.record, '$.script_host') IS NOT NULL
         AND i.state <> 'removed' AND json_extract(i.record, '$.worker') = ?1";
 
-const MANAGED: &str = "the workload script-host runs the project's scripts and is Capsid's own; change it with capsid script host";
+const MANAGED: &str = "the workload script-host runs the project's scripts and is Capsid's own; change it with `capsid script host`";
 
 // Refuses a change that a user asks for to the workload that runs the
 // project's scripts.

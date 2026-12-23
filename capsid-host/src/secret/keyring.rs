@@ -52,9 +52,9 @@ impl Keyring {
         }
 
         Err(Error::busy(if state.missing {
-            "the cluster has no keyring; start a controller with --seal-file or run capsid keyring init"
+            "the cluster has no keyring; start a controller with --seal-file or run `capsid keyring init`"
         } else {
-            "the keyring is sealed; see capsid keyring"
+            "the keyring is sealed; see `capsid keyring`"
         }))
     }
 

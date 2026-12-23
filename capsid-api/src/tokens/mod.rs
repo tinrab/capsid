@@ -313,7 +313,7 @@ impl AuthorizeSsh {
             .filter(|session| self.principals.contains(&session.person))
             .ok_or_else(|| {
                 Error::unauthenticated(
-                    "the certificate's session has ended; run capsid login and capsid ssh setup",
+                    "the certificate's session has ended; run `capsid login` and `capsid ssh setup`",
                 )
             })?;
         let (project, sandbox) = match self.login.rsplit_once('/') {

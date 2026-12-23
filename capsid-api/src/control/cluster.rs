@@ -248,7 +248,7 @@ impl Request for Snapshot {
         })?;
         let identity = Identity::load_if_present(context.root)?.ok_or_else(|| {
             Error::conflict(
-                "a snapshot is of a cluster's controllers; run capsid cluster init first",
+                "a snapshot is of a cluster's controllers; run `capsid cluster init` first",
             )
         })?;
         let bytes = fs::read(context.root.cluster().identity())?;

@@ -61,7 +61,8 @@ pub(crate) fn configured_count(
         if let Some(current) = get(connection, workload.id)?
             && Some(&current.policy) == policy
         {
-            // An unchanged declaration does not seize the scaler's count or undo a manual pause.
+            // An unchanged declaration does not seize the scaler's count or
+            // undo a manual pause.
             workload.desired_replicas
         } else {
             initial

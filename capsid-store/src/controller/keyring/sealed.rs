@@ -296,5 +296,5 @@ impl<I: Copy + ToSql + FromSql> SealedKeys<I> {
 }
 
 fn unsealed(root: Option<&SealingKey>) -> Result<&SealingKey> {
-    root.ok_or_else(|| StoreError::busy("the keyring is sealed; see capsid keyring"))
+    root.ok_or_else(|| StoreError::busy("the keyring is sealed; see `capsid keyring`"))
 }

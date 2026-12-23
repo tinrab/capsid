@@ -914,8 +914,8 @@ fn admit_creation(
 }
 
 // A new instance belongs to the project of what launched it: a run, a
-// workload, a pool, a function, or the instance it replaces. Only an operator's direct
-// creation takes the request's project.
+// workload, a pool, a function, or the instance it replaces. Only an
+// operator's direct creation takes the request's project.
 fn launch_project(
     connection: &Connection,
     request: RequestId,

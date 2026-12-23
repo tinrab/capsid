@@ -515,7 +515,7 @@ impl Answer {
             // it failed, as from any server.
             Self::Failed => Err(failure(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("{name} failed; see capsid script logs"),
+                format!("{name} failed; see `capsid script logs`"),
             )),
             Self::Unloadable(error) => Err(failure(
                 StatusCode::INTERNAL_SERVER_ERROR,
