@@ -47,13 +47,14 @@ Images arrive only as OCI images, and a worker boots a VM only from the kernel a
 ## What a role can reach
 
 [Roles](/docs/reference/roles) say what a person, a token, or a script may do through the API.
-Two of them reach further than their list of actions suggests:
+Some reach further than their list of actions suggests:
 
 - **`member`** can read every secret of its project.
   No request returns a secret's value, but whoever can start a sandbox can start one that prints it.
 - **`operator`** can reach everything in every project.
   Its own actions don't include what's in the projects, but it may grant any role on a project, also to itself.
   A provider's backend needs that, to give customers roles that it doesn't hold.
+- **A role with `role.write`** can become any role in its project, because its holder can add actions to a role that they already have.
 
 An `operator` can't grant a role on the cluster that has more than its own actions.
 It can still become a cluster administrator in one way, because it manages the cluster's [OIDC providers](/docs/reference/oidc).
@@ -144,7 +145,7 @@ What a running sandbox uses is plain on its worker.
 | gVisor volumes, with their backups                       | Workers and controllers                   | No                 |                                       |
 | Docker volumes                                           | The worker's Docker Engine                | No                 |                                       |
 | Shared workspaces                                        | A Firecracker volume                      | Yes                | The volume's                          |
-| Private disks of sandboxes                               | Their worker                              | No                 |                                       |
+| Private disks of sandboxes, also of sleeping ones        | Their worker                              | No                 |                                       |
 | Checkpoints, saves, and exports                          | Workers and controllers                   | Yes                | Its own, sealed by the project's      |
 | Opened copies of checkpoints                             | Workers that restore or fork one          | No                 |                                       |
 | Setup snapshots of Firecracker                           | Their worker                              | Yes                | The host's, in memory until a restart |
