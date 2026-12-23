@@ -1,7 +1,7 @@
 [package]
 name = "capsid-quorum"
 description = "What Capsid's replicated storage shares: the generations that fence replicas, majorities, claims, requests to every replica, and each worker's table of stores."
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

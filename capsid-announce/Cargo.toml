@@ -1,7 +1,7 @@
 [package]
 name = "capsid-announce"
 description = "Addresses that several Capsid edges share: announcing them by BGP, holding them by VRRP, and passing packets on to the edge that knows a connection."
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true

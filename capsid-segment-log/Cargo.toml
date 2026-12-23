@@ -1,7 +1,7 @@
 [package]
 name = "capsid-segment-log"
 description = "Replicated logs on Capsid workers: a sequencer per generation, replicas that fsync every entry, claims that fence older generations, and catch-up by index range."
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
