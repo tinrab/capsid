@@ -1,0 +1,156 @@
+---
+title: 'Guest API: functions'
+description: The routes of the guest API for calling a function from a sandbox, and the ones that a function's own sandboxes use to run its calls.
+---
+
+A sandbox calls the [functions](/docs/reference/function) in its `functions` setting with these routes, and the sandboxes of a function take their calls with them.
+The [Python SDK](/docs/reference/python-functions) uses them for you.
+[Guest API](/docs/reference/guest-api#conventions) has the address and the conventions of every route.
+
+This sends one call and waits for its answer:
+
+```sh
+curl -s http://127.0.0.1:7377/v1/functions/resize/calls \
+  -d '{"calls": [{"id": "CALL_ID", "input": {"format": "json", "data": "'"$(printf '{"args": [3], "kwargs": {}}' | base64)"'"}}]}'
+curl -s http://127.0.0.1:7377/v1/functions/FUNCTION_ID/answers \
+  -d '{"calls": ["CALL_ID"], "wait_ms": 30000}'
+```
+
+`CALL_ID` is a new UUID that you make up.
+`FUNCTION_ID` is the `function` in the first answer.
+
+## Values
+
+The inputs, results, and errors of calls, the results of steps, and messages are values:
+
+| Field    | Meaning                                                              |
+| -------- | -------------------------------------------------------------------- |
+| `format` | `json` or `pickle`                                                   |
+| `data`   | The value in base64, up to 1 MiB                                     |
+| `parts`  | In place of `data`, the digests of up to 100 parts of a larger value |
+
+With `json`, the input of a call is an object with `args` and `kwargs`.
+Each part but the last has 1 MiB.
+Send the parts first, and then the value with their digests.
+A message and the result of a step can't have `parts`.
+
+## Calling a function
+
+Send calls by the function's name.
+The answer has the function's ID, which the other routes take.
+
+| Route                            | Input                                                 | Returns                                                                   |
+| -------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------- |
+| `POST /v1/functions/NAME/calls`  | `calls`, optionally `keep_ms` and `batch`             | `function`, `revision`, and `window`, the most calls to have open at once |
+| `POST /v1/functions/ID/answers`  | `calls`, optionally `received` and `wait_ms`          | An answer for each of the `calls` that has ended                          |
+| `POST /v1/functions/ID/stream`   | `call`, optionally `offset`, `attempt`, and `wait_ms` | A part of what the call has yielded                                       |
+| `POST /v1/functions/ID/cancel`   | `calls`                                               | 204                                                                       |
+| `POST /v1/functions/ID/messages` | `call`, `name`, and `value`                           | 204. A wait of the call for that name receives the value                  |
+| `POST /v1/functions/NAME/parts`  | `data` in base64, up to 1 MiB                         | `digest`, for the `parts` of an input                                     |
+| `POST /v1/functions/ID/result`   | `call`, and `index` from 0                            | `data`: one of the `parts` of a result                                    |
+
+Fields of `POST /v1/functions/NAME/calls`:
+
+| Field                | Default            | Range                                      | Meaning                                                                        |
+| -------------------- | ------------------ | ------------------------------------------ | ------------------------------------------------------------------------------ |
+| `calls`              | required           | 1 to 256                                   | The calls to send                                                              |
+| `calls[].id`         | required           |                                            | A UUID that you make up. Sending a call with the same ID again changes nothing |
+| `calls[].input`      | required           |                                            | The input, a [value](#values)                                                  |
+| `calls[].parameters` | none               | up to 16, 1 KiB together                   | The function's [parameters](/docs/reference/function#parameters)               |
+| `calls[].stream`     | `false`            |                                            | Whether you read what the call yields while it runs                            |
+| `keep_ms`            | 86,400,000 (1 day) | 60,000 to 604,800,000 (1 minute to 7 days) | How long to keep the results after the calls end                               |
+| `batch`              | `false`            |                                            | Nobody waits for these calls, so calls that someone waits for run first        |
+
+**Rules**
+
+- The inputs of one request have at most 1.25 MiB together.
+- A function that the sandbox doesn't list gets 403.
+- `answers` returns each result again until you name its call in `received`.
+  Capsid then deletes the result.
+
+### Answers
+
+An answer has the `call`, its `outcome`, and its `place`, the instance and attempt that ran it.
+
+| `kind` of the outcome | Other fields | Meaning                                               |
+| --------------------- | ------------ | ----------------------------------------------------- |
+| `returned`            | `value`      | The function returned this [value](#values)           |
+| `raised`              | `error`      | The function raised an error, described in this value |
+| `timed_out`           | `timeout_ms` | The call ran for longer than the function's timeout   |
+| `failed`              | `reason`     | Capsid couldn't run the call                          |
+| `cancelled`           |              | Someone cancelled the call                            |
+
+`outcome` is `null` once the result has expired.
+
+### Streams
+
+A call sent with `stream` returns what it yields through `/stream`, as bytes.
+A part has `attempt`, `data` in base64, and `offset`, where the next part starts.
+Pass that `offset` and `attempt` in the next request.
+This also tells Capsid that you have everything before the offset, so an earlier part can't be read again.
+The last part has `ended`, the call's answer.
+Here, a `wait_ms` over 30,000 gets 400.
+
+## Running calls
+
+Only the sandboxes of a function use these routes.
+You need them if you write a runner of your own instead of using the Python SDK's.
+
+| Route                         | Input                                             | Returns                                                                              |
+| ----------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `POST /v1/calls/next`         | `holding`, the calls it still runs, and `wait_ms` | `{"call": …}`, `"wait"` if there is no call yet, or `"stop"` if the sandbox may exit |
+| `POST /v1/calls/ID`           | `verdict`, and `payload`, a [value](#values)      | 204                                                                                  |
+| `POST /v1/calls/ID/stream`    | `data` in base64, `offset`, `ends`, and `wait_ms` | `offset`, how far the worker has the stream, and `done`                              |
+| `GET /v1/calls/ID/input/N`    |                                                   | `data`: part `N` of an input that has `parts`, counted from 0                        |
+| `POST /v1/call-parts`         | `data` in base64, up to 1 MiB                     | `digest`, for the `parts` of a result                                                |
+| `POST /v1/calls/setup-failed` | `error`, why the program can't take calls         | 204                                                                                  |
+
+A call from `next` has `call`, its ID; `attempt`, 1 for the first; `input`; `timeout_ms`; and `stream`.
+
+| `verdict`     | Has a `payload` | Meaning                                                                |
+| ------------- | --------------- | ---------------------------------------------------------------------- |
+| `returned`    | yes             | The call's result                                                      |
+| `raised`      | yes             | The call's error. The call is retried if it has retries left           |
+| `fatal`       | yes             | An error that a retry wouldn't fix                                     |
+| `timed_out`   | no              | The runner stopped the call at its timeout                             |
+| `handed_back` | no              | The sandbox stops before the call is done, and another sandbox runs it |
+| `suspended`   | no              | The call sleeps or waits for a message                                 |
+
+A part of a stream has up to 1 MiB.
+If the answer isn't `done`, send the same part again.
+With `ends`, `done` means that the caller has read everything.
+
+### Steps, sleeps, and messages
+
+A call keeps [steps](/docs/reference/function#steps) under names.
+A name is a part of the path, with percent-encoding.
+
+| Route                             | Input        | Returns                                                                                          |
+| --------------------------------- | ------------ | ------------------------------------------------------------------------------------------------ |
+| `GET /v1/calls/ID/steps/NAME`     |              | The step's recorded value, or `null`                                                             |
+| `PUT /v1/calls/ID/steps/NAME`     | A value      | 204. If the step has a value already, that one stays                                             |
+| `POST /v1/calls/ID/sleeps/NAME`   | `ms`         | `until`, when the sleep ends, and `done`                                                         |
+| `POST /v1/calls/ID/messages/NAME` | `timeout_ms` | `{"kind": "message", "value": …}`, `{"kind": "timed_out"}`, or `{"kind": "waiting", "until": …}` |
+
+A sleep and a wait start with the first request for their name.
+If a sleep isn't `done`, or a wait is `waiting`, report the call with the verdict `suspended`.
+When the time is over or the message has arrived, `calls/next` returns the call again, and it runs from its start.
+
+These get 409:
+
+- a sleep or a wait in a call that was sent with `stream`;
+- a step, sleep, or wait from an attempt that isn't the call's current one;
+- a message to a call that has ended;
+- a message with a name that already has a different message.
+
+## Limits
+
+| What                                  | Limit                                      |
+| ------------------------------------- | ------------------------------------------ |
+| Calls in one request                  | 256                                        |
+| A result or an input                  | 100 parts of 1 MiB                         |
+| The name of a step, sleep, or message | 1 to 256 bytes, without control characters |
+| `ms` and `timeout_ms`                 | 2,592,000,000 (30 days)                    |
+| Steps, sleeps, and waits of one call  | 1,000                                      |
+
+[Profiles](/docs/reference/profiles#ceilings) can lower the last two.

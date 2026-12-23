@@ -12,9 +12,7 @@ use capsid_error::{Error, Result};
 use capsid_host::atomic_json;
 use capsid_model::{
     Name,
-    access::{
-        CreateTokenRequest, Created, DEFAULT_TOKEN_TTL_MS, MEMBER, ObjectTarget, Token, Whoami,
-    },
+    access::{CreateTokenRequest, Created, MEMBER, ObjectTarget, Token, Whoami},
     api::route,
 };
 use clap::Subcommand;
@@ -41,9 +39,10 @@ pub(crate) enum Command {
         #[arg(
             long,
             value_parser = parse::duration,
+            default_value = "90d",
             help = "Lifetime with a unit, such as 30d, 12h, or 90m"
         )]
-        ttl: Option<Duration>,
+        ttl: Duration,
 
         #[arg(
             long,
@@ -51,7 +50,7 @@ pub(crate) enum Command {
         )]
         credentials: Option<PathBuf>,
 
-        #[arg(long = "server", value_parser = parse_server, requires = "credentials", conflicts_with = "url", help = "A controller's network API as NODE=HOST:PORT; by default the credentials name the controller that answers")]
+        #[arg(long = "server", value_parser = parse_server, requires = "credentials", conflicts_with = "url", help = "A controller's network API as NODE=HOST:PORT; by default the credentials name every controller whose API address the cluster knows")]
         servers: Vec<Server>,
 
         #[arg(
@@ -104,7 +103,7 @@ fn api_servers(whoami: &Whoami) -> Vec<Server> {
 }
 
 // The servers a credentials file names: the ones given, or the network API of
-// the controller that answered.
+// every controller that recorded its address.
 pub(crate) async fn servers(client: &Client, given: Vec<Server>) -> Result<Vec<Server>> {
     if !given.is_empty() {
         return Ok(given);
@@ -143,7 +142,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 name,
                 role,
                 on,
-                ttl_ms: ttl.map_or(DEFAULT_TOKEN_TTL_MS, millis),
+                ttl_ms: millis(ttl),
             };
             let created: Created = client.post(route::TOKENS, &request).await?;
             let project = created.token.project_name.clone();

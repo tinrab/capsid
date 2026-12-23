@@ -19,10 +19,7 @@ from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
 from history import Operation, check
-from patched_text import patched
 from repository import REPO
-
-UNSET_NETWORK = "00000000-0000-0000-0000-000000000000"
 
 # Prints the status and the body of one request from inside a replica.
 CLIENT = """
@@ -174,18 +171,13 @@ def main():
         cluster.up(drain_controller=True)
         session.import_image(DATABASE_IMAGE, "database-examples")
         session.command("ledger", "create", "kv")
-        network = session.json(
-            "network",
-            "create",
-            "store",
+        session.command(
+            *("network", "create", "store"),
             *("--service", "kv:8080", "--ordinals", "kv=3", "--holder", "kv=kv"),
         )
         manifest = (REPO / "examples/databases/kv.toml").read_text()
         path = report.root / "kv.toml"
-        path.write_text(
-            patched(manifest, {UNSET_NETWORK: network["id"]})
-            + '\n[environment]\nKV_SNAPSHOT_EVERY = "20"\n'
-        )
+        path.write_text(manifest + '\n[environment]\nKV_SNAPSHOT_EVERY = "20"\n')
         session.command("deploy", path, "-d")
         store = Store(session)
         session.wait(store.running, timeout=600, description="three kv replicas")

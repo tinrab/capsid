@@ -11,4 +11,4 @@ name = "assistant"
 ANSWERS = "answers"
 
 [functions]
-CHAT = "chat-chat"
+CHAT = "llm-chat"

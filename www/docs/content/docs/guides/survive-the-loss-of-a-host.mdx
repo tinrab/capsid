@@ -1,11 +1,11 @@
 ---
 title: Survive the loss of a host
-description: Have a running sandbox go on from its last save on another worker when its host dies, choose how often it's saved, and find out what it lost.
+description: Have a running sandbox continue from its last save on another worker when its host dies, choose how often it's saved, and find out what it lost.
 ---
 
 When a host dies, the sandboxes on it lose their memory and their writable disks.
 With `--standby always`, Capsid saves a sandbox every few minutes while it runs, and a second worker keeps the newest save.
-If the host is gone for about 40 seconds, the sandbox goes on from that save on the second worker, with the same ID, files, and volumes.
+If the host is gone for about 40 seconds, the sandbox resumes from that save on the second worker, with the same ID, files, and volumes.
 
 <Callout type="warn">
 
@@ -15,61 +15,102 @@ Capsid can't undo the mail it sent, the row it wrote to a database elsewhere, or
 
 </Callout>
 
-You need two workers with the same kind of CPU, the same kernel, and the same Firecracker, and the [Firecracker runtime](/docs/architecture/runtimes#firecracker).
+## Before you start
 
-## Start it
+You need a [cluster](/docs/guides/set-up-a-cluster) with two workers that:
+
+- have the same CPU model, the same kernel, and the same Firecracker version;
+- keep `/var/lib/capsid` on Btrfs, or on XFS with reflinks, unless the sandbox has less than 1 GiB on its writable disk and its volumes together.
+
+To try the loss of a host, you also need a controller that keeps running when you turn that host off, and `jq` where you run `capsid`.
+
+## Start a sandbox
+
+This sandbox counts seconds, so you can see how far it goes back:
 
 ```sh
-capsid run -d --name box --standby always --standby-every 5m \
-  docker.io/library/python:3.13-slim -- sleep infinity
+capsid run -d --name survivor --standby always --standby-every 1m \
+  docker.io/library/python:3.13-slim -- python3 -c '
+import time
+n = 0
+while True:
+    n += 1
+    open("/root/n", "w").write(str(n))
+    time.sleep(1)'
 ```
 
 The first save starts as soon as the sandbox is ready.
-Look at it with `capsid inspect box`:
+Look at the state of its saves:
+
+```sh
+capsid inspect survivor --json | jq .saves
+```
 
 ```json
-"saves": {
+{
   "latest": {
     "checkpoint": "5b0a6f0e-6d0f-4c47-a3a5-0f3a2f7a1d11",
     "node": "b1d8a3f2-93f0-4c55-8f0e-5d3c7c0c2a10",
     "taken_at": 1797790962168
   },
-  "due_at": 1797791262438
+  "due_at": 1797791022438
 }
 ```
 
-`latest` is the save that the sandbox would go on from, and `node` the worker that has a copy of it.
+`latest` is the save that the sandbox would resume from, and `node` the worker that has a copy of it.
 `next` appears while a save is being taken or copied.
-If one fails, `error` says why; the sandbox runs on, the last save stays, and Capsid tries again after a wait that starts at the interval and doubles each time, up to an hour or the interval if that's longer.
+If a save fails, `error` says why, the sandbox keeps running, and Capsid tries again later.
 
-For a service with one replica, set it in the [manifest](/docs/reference/manifest):
+## Lose the host
 
-```toml
-name = "db"
-kind = "service"
-image = "docker.io/library/postgres:17"
-standby = "always"
-standby_every_ms = 300000 # five minutes
+Find the worker that runs the sandbox, and note the count:
+
+```sh
+capsid inspect survivor --json | jq -r .worker
+capsid exec survivor -- cat /root/n
 ```
 
-A development box takes the same two fields in the `[dev]` table of its [`capsid.toml`](/docs/reference/dev-file#dev).
+Turn that host off, wait a minute, and ask again:
+
+```sh
+capsid moves
+capsid exec survivor -- cat /root/n
+```
+
+`capsid moves` lists the sandbox with the two workers, and with the age of the save under `RESTORED FROM`.
+The count is lower than it was, by at most the time since that save.
+
+When the old host returns, it removes what it still has of the sandbox.
 
 ## Choose the interval
 
-The interval is the most work you're ready to lose.
-It counts from the end of one save to the start of the next, 5 minutes unless you say otherwise, from 1 minute to 1 day.
+`--standby-every` sets how much work you're ready to lose, from 1 minute to 1 day.
+The default is 5 minutes, counted from the end of one save to the start of the next.
 
 Each save costs three things:
 
-- **A pause.** The sandbox stands still while its memory is written to disk. Its volumes and its writable disk are cloned at the same moment, which takes no time on Btrfs and on XFS with reflinks. On other filesystems the disks are copied, so Capsid refuses to save a sandbox with more than 1 GiB in them.
+- **A pause.** The sandbox is paused while its memory is written to disk. On Btrfs and on XFS with reflinks, its disks don't make the pause longer. On other filesystems, its disks are copied during the pause, and Capsid refuses to save a sandbox with more than 1 GiB to copy.
 - **Network.** The whole save goes to the second worker each time, except for memory and disk that hold only zeros. A sandbox with 4 GiB in use sends 4 GiB.
 - **Disk.** Both workers keep the latest save, and also the next one while it's made. The project's `--snapshots` [quota](/docs/reference/profiles#quota) counts each copy.
 
 Connections stay open during a save.
 
+## Set it for a service
+
+A service with one replica takes the same settings in its [manifest](/docs/reference/manifest):
+
+```toml
+standby = "always"
+standby_every_ms = 300000 # five minutes
+```
+
+So does a development environment, in the `[dev]` table of its [`capsid.toml`](/docs/reference/dev-file#dev).
+
 ## Find out what was lost
 
-A program in the sandbox hears that it went back, with the time between the save and now:
+A program in the sandbox hears that it went back, with the time between the save and now.
+This program uses the [Python SDK](/docs/reference/python-in-a-sandbox).
+`orders_since` and `remember` stand for functions of your own, which ask another system for its orders and store them:
 
 ```python
 import time
@@ -79,33 +120,48 @@ import capsid
 for event in capsid.lifecycle():
     if event["kind"] == "restored":
         since = time.time() - event["lost_ms"] / 1000
-        for order in shop.orders(created_after=since):
+        for order in orders_since(since):
             remember(order)
 ```
 
-That's the moment to ask the systems it talks to what it already did.
-If they accept a key that makes a request safe to repeat, use one, and you don't have to ask.
+Use this event to ask other systems what your program already did.
+You don't have to ask a system that accepts a key with each request and ignores a repeated one.
 
-Connections from outside end when the sandbox goes to another worker, since the host at their other end is gone.
+Connections from outside end when the sandbox resumes on another worker, since the host at their other end is gone.
 
-## What happens when the host is only cut off
+## When the host is only cut off
 
-From the outside, a host without power and one without network look the same.
-So that a sandbox never runs twice, its worker needs to hear from a controller all the time.
-20 seconds after the last answer, the sandbox is paused where it is, and the second worker starts it no sooner than 40 seconds after the last report.
+From outside, a host without power and one without network look the same.
+To keep a sandbox from running twice, a worker pauses it after 20 seconds without a controller, and the second worker starts it after 40 seconds at the earliest.
+
+If the connection returns before that, the sandbox continues where it was paused.
+The same pause happens when the worker's daemon is down for more than 20 seconds, so restart it quickly.
 A second worker that has never run the sandbox's image fetches it first, which adds to the 40 seconds.
 
-If the connection comes back in between, the sandbox goes on and has lost nothing but the time.
-The same pause comes when the worker's daemon is down for more than 20 seconds, so restart it quickly.
+[When things fail](/docs/architecture/failures#leases) explains how these times fit together.
+
+When the host only restarts, or the VM crashes, the sandbox resumes from its latest save on the same worker.
+If the program exits, Capsid follows its [restart policy](/docs/reference/manifest) and doesn't use a save.
 
 ## When something else fits better
 
 - A service that can run several replicas doesn't need saves. Run three.
 - State that must not go back, such as orders or balances, belongs in [a durable](/docs/guides/keep-state-per-key) or a [ledger](/docs/guides/build-a-database-on-a-ledger), which answer only once a majority of workers has it.
-- A function that must finish its steps once each fits [steps](/docs/guides/run-steps-that-survive-restarts).
+- A function that must finish each of its steps once fits [steps](/docs/guides/run-steps-that-survive-restarts).
 - A sandbox that mostly sleeps needs only `--standby asleep`, a [copy while it sleeps](/docs/guides/let-idle-sandboxes-sleep#survive-the-loss-of-its-host).
 
-`--standby always` doesn't work with `--rm`, with `--node`, with shared workspaces, or with database credentials that Capsid issues.
-A service can't have it together with `autoscale`, with more than one replica, or with `failover = "replace_unreachable"`.
+[Sleep and standby](/docs/reference/sleep-and-standby) lists the sandboxes that can't have a standby, such as one pinned with `--node`.
 
-[When things fail](/docs/architecture/failures#leases) explains how the pause and the 40 seconds fit together.
+## Clean up
+
+```sh
+capsid stop survivor
+capsid rm survivor
+```
+
+This removes its saves on both workers.
+
+## Next
+
+- [Drain or replace a host](/docs/guides/drain-or-replace-a-host): move sandboxes away before you turn a host off, so they lose nothing.
+- [Move, sleep, and standby](/docs/architecture/moving-and-sleeping#saves): how a save is taken and used.

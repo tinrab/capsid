@@ -24,7 +24,10 @@ use capsid_model::{
     },
 };
 use capsid_protocol::{ContentDigest, LOG_RETENTION_BYTES};
-use clap::{Args, Subcommand};
+use clap::{
+    Args, Subcommand,
+    builder::{PossibleValuesParser, TypedValueParser},
+};
 use hyper::{Request, header::HOST};
 use serde::Deserialize;
 use tokio::time::sleep;
@@ -43,6 +46,9 @@ const DEFINITION: &str = "script.toml";
 const LOG_INTERVAL: Duration = Duration::from_secs(1);
 
 const DEPLOY_TIMEOUT: Duration = Duration::from_secs(120);
+
+// The runtimes that boot Capsid's own image.
+const HOST_RUNTIMES: [Runtime; 2] = [Runtime::Firecracker, Runtime::Gvisor];
 
 // Hex digits of a version's digest in a listing.
 const SHORT_DIGEST_LEN: usize = 12;
@@ -161,7 +167,12 @@ pub(crate) struct HostArgs {
     )]
     egress_policy: Option<String>,
 
-    #[arg(long, help = "The runtime of the script host")]
+    #[arg(
+        long,
+        value_parser = PossibleValuesParser::new(HOST_RUNTIMES.map(Runtime::as_str))
+            .try_map(|name| name.parse::<Runtime>()),
+        help = "The runtime of the script host"
+    )]
     runtime: Option<Runtime>,
 }
 
@@ -230,7 +241,7 @@ pub(crate) struct DeployArgs {
 // script.toml: a script's spec and the module files it deploys.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Definition {
+pub(crate) struct Definition {
     name: Name,
 
     #[serde(default = "main_default")]
@@ -282,6 +293,42 @@ struct Definition {
 
     #[serde(default)]
     crons: Vec<String>,
+}
+
+impl Definition {
+    pub(crate) fn spec(self) -> Result<Spec> {
+        let spec = Spec {
+            name: self.name,
+            main: self.main,
+            vars: self.vars,
+            secrets: self.secrets,
+            durables: self.durables,
+            buckets: self.buckets,
+            kms: self
+                .kms
+                .into_iter()
+                .map(|(binding, key)| Ok((binding, key.parse()?)))
+                .collect::<Result<_>>()?,
+            ca: self
+                .ca
+                .into_iter()
+                .map(|(binding, authority)| Ok((binding, authority.parse()?)))
+                .collect::<Result<_>>()?,
+            functions: self.functions,
+            ledgers: self
+                .ledgers
+                .into_iter()
+                .map(|(binding, ledger)| Ok((binding, ledger.parse()?)))
+                .collect::<Result<_>>()?,
+            sandboxes: self.sandboxes,
+            events: self.events,
+            events_below: self.events_below,
+            limits: self.limits,
+            crons: self.crons,
+        };
+        spec.validate()?;
+        Ok(spec)
+    }
 }
 
 fn main_default() -> String {
@@ -467,38 +514,10 @@ fn read(path: &Path, request_id: RequestId) -> Result<DeployRequest> {
     let directory = file
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let definition: Definition = read_toml(&file)?;
-    let spec = Spec {
-        name: definition.name,
-        main: definition.main,
-        vars: definition.vars,
-        secrets: definition.secrets,
-        durables: definition.durables,
-        buckets: definition.buckets,
-        kms: definition
-            .kms
-            .into_iter()
-            .map(|(binding, key)| Ok((binding, key.parse()?)))
-            .collect::<Result<_>>()?,
-        ca: definition
-            .ca
-            .into_iter()
-            .map(|(binding, authority)| Ok((binding, authority.parse()?)))
-            .collect::<Result<_>>()?,
-        functions: definition.functions,
-        ledgers: definition
-            .ledgers
-            .into_iter()
-            .map(|(binding, ledger)| Ok((binding, ledger.parse()?)))
-            .collect::<Result<_>>()?,
-        sandboxes: definition.sandboxes,
-        events: definition.events,
-        events_below: definition.events_below,
-        limits: definition.limits,
-        crons: definition.crons,
-    };
-    spec.validate()?;
-    let names = match definition.modules {
+    let mut definition: Definition = read_toml(&file)?;
+    let modules = definition.modules.take();
+    let spec = definition.spec()?;
+    let names = match modules {
         Some(names) => names,
         None => discover(&directory)?,
     };

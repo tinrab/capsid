@@ -1,14 +1,14 @@
 ---
 title: Architecture overview
-description: The processes that make up Capsid on one host and on many, what each one does, and who talks to whom.
+description: The processes that make up Capsid on one host and on many, what each one does, and which of them talk to each other.
 ---
 
-You don't need these pages to use Capsid.
-They're for when you want to know what happens underneath: because something broke, because you're deciding whether to trust it, or because you want to change the code.
-
 Capsid is one binary.
-The CLI, the daemon, and the small helper processes the daemon starts are all `capsid`, run with different arguments.
-The programs inside a VM are separate, because they're built for the guest.
+The CLI, the daemon, and the helper processes that the daemon starts are all `capsid` with different arguments.
+The programs inside a guest are separate binaries, because they're built for the guest.
+
+You don't need these pages to use Capsid.
+Read them when something broke, when you're deciding whether to trust Capsid, or when you want to change the code.
 
 ## One host
 
@@ -19,53 +19,58 @@ flowchart LR
   subgraph daemon["capsid daemon"]
     api["API server"] --> control["Control loop"]
     control --> store[("SQLite")]
-    control --> worker["Worker"]
+    worker["Worker"] -->|"what should run?"| control
   end
 
   worker --> sup["Supervisor"]
 
-  subgraph vm["microVM"]
+  subgraph vm["VM"]
     agent["Guest agent"] --> app["Your application"]
   end
 
   sup <--> agent
 ```
 
-The **API server** takes requests from the CLI over a Unix socket, checks who's asking, and passes them on.
+The **API server** takes requests from the CLI over a Unix socket and checks who's asking.
+It passes the ones that need a decision to the control loop.
 
 The **control loop** makes the decisions.
-It's a single thread that handles one request at a time and writes the result to SQLite.
-Between requests, about 20 times a second, it compares what should be running with what is, and does something about the difference.
+It's one thread that handles one request at a time and writes the result to SQLite.
+About 20 times a second, it also compares what should be running with what is running, and records what has to change.
 
-The **worker** does the work on this host.
-It asks the control loop what should run here, checks that there's room for an instance, starts it, and keeps track of it.
+The **worker** runs instances on this host.
+It asks the control loop what should run here, checks that the host has room, starts each instance, and reports what became of it.
 
-Each attempt, which is one boot of an instance, gets its own **supervisor** process.
-The supervisor prepares the disk and the network, starts Firecracker, talks to the guest, and writes down what happened.
+An **attempt** is one start of an instance.
+Each attempt has its own **supervisor**, a process that prepares the disk and the network, starts Firecracker, talks to the guest, and records what happened.
 
 The **guest agent** is the first process in the VM.
-It starts your application, collects its output, runs the commands you send with `capsid exec`, and reports back to the supervisor.
+It starts your application, collects its output, runs the commands you send with `capsid exec`, and reports to the supervisor.
 
 ### Why each attempt has its own supervisor
 
 You can restart or upgrade the daemon without stopping your VMs.
 
-On a normal install, the daemon asks systemd to run each supervisor as a service of its own, named `capsid-vm-` and the attempt's ID.
-The supervisor and its VM don't belong to the daemon, so they keep going when it stops.
-When the daemon comes back, it reads the status file that each supervisor keeps up to date and picks up where it left off.
+The daemon asks systemd to run each supervisor as a service named `capsid-vm-` and the attempt's ID.
+The supervisor and its VM don't belong to the daemon's service, so they keep running when the daemon stops.
+When the daemon starts again, it reads the status file of each supervisor and takes the attempt back.
 
 systemd also limits each of these services to the memory and CPU reserved for the instance.
+On a host without a systemd manager, the daemon starts each supervisor as a process in a session of its own.
+It keeps running without the daemon too, but these limits don't apply.
 
 ### Containers and host processes
 
-The picture is the same when an instance runs in Docker or directly on the host.
-There's still one supervisor for each attempt, and the same agent runs as PID 1.
-Only the box around the agent changes: a container, or a set of namespaces, in place of a microVM.
+An instance can also run in gVisor, in Docker, or directly on the host.
+Each attempt still has one supervisor, and the same agent runs as the first process.
+What differs is the boundary around the agent: a gVisor sandbox, a Docker container, or a set of namespaces takes the place of the VM.
+
+A daemon on a host that offers none of these runtimes runs no worker, only a controller.
 
 ## Many hosts
 
-In a cluster, more hosts take on the daemon's two jobs.
-**Controllers** decide, and **workers** run things.
+In a cluster, the daemon's two jobs are spread over more hosts.
+**Controllers** decide what runs, and **workers** run it.
 
 ```mermaid
 flowchart TB
@@ -82,33 +87,30 @@ flowchart TB
   w2 --- i2["Supervisors and VMs"]
 ```
 
-The controllers each keep a copy of the database and agree on every change through Raft.
-One of them is the leader, and only the leader runs the control loop's work.
+Each controller keeps a copy of the database, and they agree on every change through Raft.
+One of them is the leader, and only the leader makes decisions.
 
 A worker runs `capsid worker` instead of `capsid daemon`.
-It connects to the controllers, not the other way around, and asks what it should be running.
-From there it does the same as the worker on a single host: one supervisor for each attempt.
+It connects to the controllers and asks what it should run; controllers never open the first connection.
+It starts one supervisor for each attempt, as the worker on a single host does.
 
-A controller's daemon still has its own worker, unless it runs with `--no-worker`.
-That worker finds the leader like any other, so it doesn't matter which controller leads.
+A controller's daemon has a worker too, unless you start it with `--no-worker`.
+That worker finds the leader like any other, so it works with whichever controller leads.
 
-## Two ideas that come up everywhere
+## Two ideas behind most of the code
 
-**Write it down first.**
-Capsid records what it's about to do before it does it.
-If a process dies halfway, the next one reads the record and can tell whether the step happened, instead of guessing.
+Capsid records a step before it takes it.
+If a process dies halfway, the next one reads the record and can check whether the step happened.
 
-**Compare and fix.**
-Most of Capsid doesn't react to events.
-It looks at what you asked for and what exists, again and again, and closes the gap.
-A crashed VM, a restarted daemon, and a brand new deploy all go through the same code.
+Capsid also compares and repairs.
+The control loop and the workers look again and again at what you asked for and at what exists, and close the gap.
+A crashed VM, a restarted daemon, and a new deploy all take the same path through the code.
 
-## Where to go next
+## The pages
 
-Start with [the life of a run](/docs/architecture/life-of-a-run), which follows one `capsid run` through all of these parts.
-Then pick what you're curious about:
+- [The life of a run](/docs/architecture/life-of-a-run): one `capsid run`, followed through all of these parts.
 
-On one host:
+### On one host
 
 - [The control plane](/docs/architecture/control-plane): how decisions are made.
 - [Workers and supervisors](/docs/architecture/workers): how instances are started and looked after.
@@ -117,22 +119,25 @@ On one host:
 - [Runtimes and isolation](/docs/architecture/runtimes): what separates an instance from the host.
 - [Networking](/docs/architecture/networking): how traffic gets out, and in.
 - [The egress gateway](/docs/architecture/egress-gateway): allowlists, and API keys that stay outside.
-- [Storage](/docs/architecture/storage): disks, volumes, and backups.
-- [Checkpoints](/docs/architecture/checkpoints): saving a running VM.
+- [Storage](/docs/architecture/storage): disks, volumes, and datasets.
+- [Checkpoints](/docs/architecture/checkpoints): saving and restoring a running VM.
 - [The script host](/docs/architecture/scripts): JavaScript handlers in V8.
 
-On many hosts:
+### On many hosts
 
-- [Replication](/docs/architecture/replication): how several controllers agree.
-- [Durable storage](/docs/architecture/durable-storage): the data of durables on three workers.
-- [The segment log](/docs/architecture/segment-log): how a ledger keeps its entries on three workers.
+- [Replication between controllers](/docs/architecture/replication): how several controllers agree.
 - [How hosts talk to each other](/docs/architecture/cluster-network): joining, certificates, and relays.
 - [Scheduling](/docs/architecture/scheduling): which worker runs what.
-- [Elasticity](/docs/architecture/elasticity): sandboxes that wait for their user.
+- [Elasticity](/docs/architecture/elasticity): pools, and replicas that follow the load.
+- [Move, sleep, and standby](/docs/architecture/moving-and-sleeping): a sandbox on another worker, asleep, or both.
+- [Durable storage](/docs/architecture/durable-storage): the data of durables on up to three workers.
+- [The segment log](/docs/architecture/segment-log): how a ledger keeps its entries on up to three workers.
+- [Buckets](/docs/architecture/buckets): where objects and their bytes are.
 - [Private services](/docs/architecture/private-services): calls between instances.
 - [The edge](/docs/architecture/edge): requests from the internet.
+- [Shared addresses](/docs/architecture/shared-addresses): one IP address for several edges.
 
-And across all of it:
+### Across Capsid
 
 - [When things fail](/docs/architecture/failures): what you lose, and what to do.
 - [The security model](/docs/architecture/security): who trusts whom.

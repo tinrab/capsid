@@ -57,7 +57,7 @@ pub(crate) enum Command {
     Snapshot(snapshot::Command),
 
     #[command(
-        about = "Bring the hosts of a cluster file to what it says, over your own ssh: install the release, start or join the cluster, and add a context for you"
+        about = "Install and configure hosts to match a cluster file, over your own ssh: install the release, start or join the cluster, and add a context for you"
     )]
     Up(cluster_up::UpArgs),
 

@@ -1,0 +1,167 @@
+---
+title: Run Capsid without root
+description: Run the Capsid daemon and its VMs as an ordinary user, with a user service, and see what that changes.
+---
+
+In this guide, you run the daemon as your own user, as a service of your user's systemd manager.
+Without root, there is no jailer, so the daemon **confines** each VM itself.
+Firecracker then runs without capabilities, in namespaces where it sees only that VM's files and the devices it needs.
+[Runtimes and isolation](/docs/architecture/runtimes#firecracker) compares both ways.
+
+On a server, prefer the installed daemon, which runs as root and jails each VM.
+Somebody who breaks out of a confined VM is your user, and that user owns the daemon's files.
+
+## Before you start
+
+- An x86-64 Linux host with KVM, systemd, and cgroup v2, and 17 GiB of free disk space in your home directory.
+- Root once, to prepare the host.
+- A release archive, from [Get a release](/docs/installation#get-a-release).
+
+## Prepare the host
+
+These commands are for Debian and Ubuntu.
+On other distributions, install the packages that have `pasta`, `ip`, `nft`, `dnsmasq`, `sysctl`, and `mkfs.ext4`.
+
+```sh
+sudo apt-get install -y passt iproute2 nftables dnsmasq-base procps e2fsprogs zstd
+sudo usermod -aG kvm "$USER"
+sudo loginctl enable-linger "$USER"
+```
+
+- The group `kvm` may open `/dev/kvm`.
+- With lingering, your user's systemd manager starts with the host and keeps running after you sign out.
+- `pasta` connects VMs to the network without root.
+
+### Allow user namespaces on Ubuntu
+
+Ubuntu 24.04 lets a program make a user namespace only if its AppArmor profile says so.
+Give the `capsid` in your home directory such a profile:
+
+```txt title="/etc/apparmor.d/capsid"
+abi <abi/4.0>,
+include <tunables/global>
+
+profile capsid @{HOME}/capsid/bin/capsid flags=(unconfined) {
+  userns,
+}
+```
+
+```sh
+sudo apparmor_parser -r /etc/apparmor.d/capsid
+```
+
+### Restart the host
+
+Your systemd manager still runs without the group `kvm`, also after you sign in again.
+Restart the host, and sign in:
+
+```sh
+sudo reboot
+```
+
+## Unpack the release
+
+```sh
+mkdir -p ~/capsid
+tar --zstd -xf capsid-VERSION-x86_64-linux.tar.zst -C ~/capsid --strip-components=1
+export PATH="$HOME/capsid/bin:$PATH"
+```
+
+Add the last line to your shell's startup file too.
+
+Check the host as your user:
+
+```sh
+capsid doctor --storage-path ~ --guest-assets ~/capsid/guest/builder.json
+```
+
+The line `runtime_mode` says `confined`, and every line has to start with `PASS`.
+Under a line with `FAIL` is what to do about it.
+Two failures are common:
+
+- `user_systemd`: the systemd manager doesn't delegate the `cpu` controller.
+  Add it as below, and restart the host.
+- `userfaultfd`: the kernel is older than Linux 6.1.
+  The daemon works without it, but restores a checkpoint's memory through a decrypted copy on disk.
+
+```ini title="/etc/systemd/system/user@.service.d/delegate.conf"
+[Service]
+Delegate=cpu cpuset io memory pids
+```
+
+## Start the daemon
+
+Make the [seal file](/docs/concepts/secrets-and-identity#the-keyring), which holds the key that encrypts your secrets:
+
+```sh
+mkdir -p -m 700 ~/.config/capsid
+capsid keyring keygen --output ~/.config/capsid/seal.key
+```
+
+Save this service, which keeps the daemon's state and socket in your own directories:
+
+```ini title="~/.config/systemd/user/capsid.service"
+[Service]
+Environment=PATH=%h/capsid/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=%h/capsid/bin/capsid daemon --state-dir %h/.local/share/capsid --socket %t/capsid/api.sock --guest-assets %h/capsid/guest/builder.json --seal-file %h/.config/capsid/seal.key
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target
+```
+
+Other [flags of the daemon](/docs/reference/cli/host#capsid-daemon) go at the end of `ExecStart`, since `capsid install` isn't involved here.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable capsid
+capsid up --user --socket "$XDG_RUNTIME_DIR/capsid/api.sock"
+```
+
+```txt
+Capsid is ready at unix:///run/user/1000/capsid/api.sock (user service capsid.service)
+```
+
+## Run a VM
+
+Add a context for the socket, so that `capsid` finds the daemon:
+
+```sh
+capsid context add rootless --endpoint "unix://$XDG_RUNTIME_DIR/capsid/api.sock"
+capsid context use rootless
+capsid run --rm --egress public docker.io/library/alpine:3.22 -- wget -qO- https://example.com
+```
+
+The first run pulls and prepares the image.
+Then it prints the HTML of the page.
+
+## What differs from a root daemon
+
+- gVisor sandboxes can't mount volumes, and nothing limits the size of the files that they write.
+  VMs have neither restriction.
+- The daemon can't listen on ports below 1024, unless you lower `net.ipv4.ip_unprivileged_port_start`.
+- `capsid install`, `capsid cluster up`, and upgrades with them are for root daemons.
+  To upgrade, unpack a release with the same formats over `~/capsid`, and run `systemctl --user restart capsid`.
+
+## Clean up
+
+Stop every sandbox with `capsid stop` before this, since VMs keep running without the daemon.
+This removes the daemon with its state and key, and all your contexts:
+
+```sh
+capsid context use local
+capsid context rm rootless
+systemctl --user disable --now capsid
+rm ~/.config/systemd/user/capsid.service
+systemctl --user daemon-reload
+rm -rf ~/capsid ~/.local/share/capsid ~/.config/capsid
+sudo rm -f /etc/apparmor.d/capsid
+sudo loginctl disable-linger "$USER"
+```
+
+## Next
+
+- [Quickstart](/docs/quickstart)
+- [Run an image on this machine](/docs/guides/run-image-locally): a single run without a daemon that you manage
+- [Runtimes and isolation](/docs/architecture/runtimes)

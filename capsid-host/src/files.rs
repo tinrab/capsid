@@ -384,8 +384,13 @@ pub fn clone_private(source: &Path, target: &Path, expected_len: Option<u64>) ->
 
 // The first executable regular file named `name` on PATH.
 pub fn find_executable(name: &str) -> Option<PathBuf> {
-    let search = env::var_os("PATH")?;
-    env::split_paths(&search)
+    let search: Vec<PathBuf> = env::split_paths(&env::var_os("PATH")?).collect();
+    find_executable_in(&search, name)
+}
+
+pub fn find_executable_in(directories: &[PathBuf], name: &str) -> Option<PathBuf> {
+    directories
+        .iter()
         .map(|directory| directory.join(name))
         .find(|path| {
             fs::metadata(path)

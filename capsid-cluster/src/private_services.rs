@@ -270,14 +270,16 @@ async fn outgoing(root: &StateRoot, calls: &CallCounter, mut stream: UnixStream)
     }
 }
 
-// The fault that comes between `caller` and `backend` now, if one does.
+// The fault that comes between `caller` and `backend` now, if one does. A
+// partition wins over the delays it overlaps, whichever began first.
 fn fault(table: &RouteTable, caller: InstanceId, backend: InstanceId) -> Option<&CallFault> {
     let now = UnixMillis::now();
     table
         .routes
         .faults
         .iter()
-        .find(|fault| fault.covers(caller, backend, now))
+        .filter(|fault| fault.covers(caller, backend, now))
+        .min_by_key(|fault| fault.delay_ms.is_some())
 }
 
 fn partition(table: &RouteTable, caller: InstanceId, backend: InstanceId) -> bool {
@@ -550,4 +552,45 @@ fn guest(root: &StateRoot, node: NodeId, call: &Call) -> Result<StdUnixStream> {
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use capsid_model::FaultId;
+
+    use super::*;
+
+    #[test]
+    fn test_a_partition_wins_over_a_delay_that_began_before_it() {
+        let (caller, backend) = (InstanceId::new(), InstanceId::new());
+        let fault = |delay_ms, ends_at| CallFault {
+            fault: FaultId::new(),
+            ends_at,
+            between: BTreeSet::from([caller]),
+            and: BTreeSet::from([backend]),
+            delay_ms,
+        };
+        let table = |faults| RouteTable {
+            routes: Routes {
+                faults,
+                ..Routes::default()
+            },
+            ingress: BTreeMap::new(),
+            checkpoints: Vec::new(),
+        };
+        let (ended, later) = (UnixMillis::from_ms(0), UnixMillis::now().after(60_000));
+        let both = table(vec![fault(Some(100), later), fault(None, later)]);
+        assert!(partition(&both, caller, backend));
+        assert!(partition(&both, backend, caller));
+        assert!(!partition(&both, caller, InstanceId::new()));
+
+        let delay = table(vec![fault(Some(100), later), fault(None, ended)]);
+        assert!(!partition(&delay, caller, backend));
+        assert_eq!(
+            super::fault(&delay, caller, backend).and_then(|fault| fault.delay_ms),
+            Some(100)
+        );
+    }
 }

@@ -9,7 +9,10 @@ use capsid_core::{named_enum, units::KIB};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Error, Name, Result, Validate, certificate::AcmeSpec, cluster::Labels, edge::validate_host,
+    Error, Name, Result, Validate,
+    certificate::AcmeSpec,
+    cluster::{Endpoint, Labels},
+    edge::validate_host,
     valid::parse_file,
 };
 
@@ -103,6 +106,9 @@ pub struct Host {
 
     api_port: Option<NonZeroU16>,
 
+    // Where a controller serves SSH to sandboxes.
+    pub ssh_listen: Option<SocketAddr>,
+
     #[serde(default)]
     pub labels: Labels,
 
@@ -171,14 +177,17 @@ impl Host {
 
 impl Validate for Host {
     fn validate(&self) -> Result<()> {
-        if self.address.is_unspecified()
-            || self.address.is_loopback()
-            || self.address.is_multicast()
-        {
-            return Err(Error::invalid(
-                "address is where the other hosts reach this one",
-            ));
+        let unreachable = || {
+            Error::invalid(
+                "address is where the other hosts reach this one, in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, or fc00::/7",
+            )
+        };
+        if self.address.is_loopback() {
+            return Err(unreachable());
         }
+
+        Endpoint::try_from(SocketAddr::new(self.address, CLUSTER_PORT))
+            .map_err(|error| unreachable().with_source(error))?;
 
         if self.role == HostRole::Worker && !self.worker {
             return Err(Error::invalid("worker = false is for controllers"));
@@ -195,10 +204,11 @@ impl Validate for Host {
             return Err(Error::invalid("edge_listen needs edge = true"));
         }
 
-        if self.role == HostRole::Worker && (self.cluster_port.is_some() || self.api_port.is_some())
+        if self.role == HostRole::Worker
+            && (self.cluster_port.is_some() || self.api_port.is_some() || self.ssh_listen.is_some())
         {
             return Err(Error::invalid(
-                "cluster_port and api_port are for controllers",
+                "cluster_port, api_port, and ssh_listen are for controllers",
             ));
         }
 

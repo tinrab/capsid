@@ -1,0 +1,142 @@
+---
+title: 'Guest API: buckets'
+description: The routes of the guest API for the objects of a bucket, and the S3 operations that a sandbox can use for the same objects.
+---
+
+A sandbox reads and writes the objects of the [buckets](/docs/concepts/buckets) in its `buckets` setting.
+It can use the routes under `/v1/buckets`, or any S3 client.
+[Guest API](/docs/reference/guest-api#conventions) has the address and the conventions of every route.
+
+```sh
+curl -s -X PUT 'http://127.0.0.1:7377/v1/buckets/reports/objects?key=2026/report.txt' \
+  -H 'content-type: text/plain' -H 'x-capsid-meta-author: ada' -d 'all is well'
+curl -s 'http://127.0.0.1:7377/v1/buckets/reports/objects?key=2026/report.txt'
+```
+
+## Routes
+
+A key is the query parameter `key`, because it can contain `/`, `?`, and `..`.
+
+| Route                                   | Input                                                               | Returns                                                                      |
+| --------------------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `GET /v1/buckets`                       |                                                                     | The sandbox's buckets                                                        |
+| `PUT /v1/buckets/NAME/objects?key=K`    | The object's bytes, and the [headers](#headers) below               | The [object](#objects), once most of the workers that keep it have its bytes |
+| `GET /v1/buckets/NAME/objects?key=K`    | Optionally the headers `range`, `if-match`, and `if-none-match`     | The object's bytes, with the headers of the object                           |
+| `GET /v1/buckets/NAME/head?key=K`       |                                                                     | The object, without its bytes                                                |
+| `DELETE /v1/buckets/NAME/objects?key=K` | Optionally the header `if-match`, or `if_match` in the query        | The object it deleted. If there is none, a 404 whose body has the `key`      |
+| `POST /v1/buckets/NAME/copy`            | `copy`, optionally `request_id`                                     | The new object in the bucket `NAME`                                          |
+| `GET /v1/buckets/NAME/list`             | Optionally `prefix`, `delimiter`, `after`, and `limit`, up to 1,000 | `objects`, `prefixes`, and `next`, which you pass as `after` for more        |
+
+A bucket that the sandbox doesn't bind gets 403, and so does a write through a `read` binding.
+
+## Objects
+
+| Field          | Meaning                                                     |
+| -------------- | ----------------------------------------------------------- |
+| `bucket`       | The bucket's ID                                             |
+| `key`          | The object's key                                            |
+| `digest`       | The SHA-256 of its bytes. In quotes, it's the object's ETag |
+| `bytes`        | Its size                                                    |
+| `content_type` | Its content type, `application/octet-stream` by default     |
+| `metadata`     | Its metadata, by name                                       |
+| `written_at`   | When it was written                                         |
+| `request_id`   | The request ID it was written with, if there was one        |
+
+### Headers
+
+| Header                | On               | Meaning                                                                                                                       |
+| --------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `content-type`        | put, get         | The object's content type                                                                                                     |
+| `x-capsid-meta-NAME`  | put, get         | One entry of the metadata                                                                                                     |
+| `if-match: ETAG`      | put, get, delete | Only if the key has this object. Otherwise the status is 412                                                                  |
+| `if-none-match: *`    | put              | Only if the key has no object. Otherwise the status is 412                                                                    |
+| `if-none-match: ETAG` | get              | 304 without the bytes if the key still has this object                                                                        |
+| `range`               | get              | 206 with one range of the bytes. A list of ranges returns the whole object, and a range that the object doesn't have gets 400 |
+| `x-capsid-request-id` | put              | A put that you send again succeeds even if its condition fails by now, because the object is the first put's                  |
+
+### Copying
+
+A copy writes an object of one bucket to a key of the bucket in the route, without sending its bytes through the sandbox:
+
+```json
+{
+  "request_id": "REQUEST_ID",
+  "copy": {
+    "source_bucket": "uploads",
+    "source_key": "report.txt",
+    "key": "2026/report.txt",
+    "conditions": { "if_none_match": { "kind": "any" } }
+  }
+}
+```
+
+`REQUEST_ID` is a new UUID that you make up.
+`copy` can also have a `content_type` and `metadata`, which replace the source's.
+In `conditions`, `if_match` is the digest that the target must have.
+
+## S3
+
+Every path that doesn't start with `/v1` is S3, with the bucket's name as the first part of the path.
+Capsid doesn't check the signature, so any access key works:
+
+```sh
+export AWS_ENDPOINT_URL=http://127.0.0.1:7377 AWS_ACCESS_KEY_ID=any AWS_SECRET_ACCESS_KEY=any AWS_REGION=us-east-1
+aws s3 cp report.pdf s3://reports/2026/report.pdf
+```
+
+`boto3` needs the bucket in the path:
+
+```python
+import boto3
+from botocore.config import Config
+
+s3 = boto3.client(
+    "s3",
+    endpoint_url="http://127.0.0.1:7377",
+    region_name="us-east-1",
+    aws_access_key_id="any",
+    aws_secret_access_key="any",
+    config=Config(s3={"addressing_style": "path"}),
+)
+s3.upload_file("report.pdf", "reports", "2026/report.pdf")
+```
+
+S3 clients need the guest API's TCP address, which a sandbox on the `host` runtime doesn't have.
+
+| Operations                                                                               | Rules                                                         |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `ListBuckets`, `HeadBucket`, `GetBucketLocation`, `ListObjectsV2`                        |                                                               |
+| `GetObject`, `HeadObject`                                                                | One range at most                                             |
+| `PutObject`, `DeleteObject`                                                              |                                                               |
+| `CopyObject`                                                                             | Between buckets that the sandbox binds                        |
+| `DeleteObjects`                                                                          | Up to 1,000 keys                                              |
+| `CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, `AbortMultipartUpload` | Up to 10,000 parts, and 64 uploads in progress in one sandbox |
+
+Every other operation gets `NotImplemented`, such as `CreateBucket`, `ListParts`, `ListMultipartUploads`, and `UploadPartCopy`.
+So do bodies in the `aws-chunked` encoding, which the AWS tools don't use over plain HTTP.
+
+The ETag of an object is its SHA-256 in quotes, also after a multipart upload.
+
+The worker keeps the state of an upload in memory.
+If the worker restarts, the next request of the upload gets a 404 with the code `NoSuchKey`, and you have to start the upload again.
+
+| Code                            | Status |
+| ------------------------------- | ------ |
+| `InvalidRequest`                | 400    |
+| `AccessDenied`, `QuotaExceeded` | 403    |
+| `NoSuchKey`, `NoSuchBucket`     | 404    |
+| `OperationAborted`              | 409    |
+| `PreconditionFailed`            | 412    |
+| `InternalError`                 | 500    |
+| `NotImplemented`                | 501    |
+| `SlowDown`                      | 503    |
+
+## Limits
+
+| What           | Limit                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------ |
+| A key          | 1 to 1,024 bytes, without NUL                                                              |
+| The metadata   | 2,048 bytes. Names have lowercase letters, digits, and hyphens, and values printable ASCII |
+| A content type | 256 bytes                                                                                  |
+| Objects        | 1,000,000 in a project                                                                     |
+| Buckets        | 4,096 in a cluster                                                                         |

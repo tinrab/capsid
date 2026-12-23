@@ -116,7 +116,7 @@ pub(crate) enum Commands {
     Context(context::Command),
 
     #[command(
-        about = "Sign in through a cluster's or project's OpenID Connect provider, with the code it shows at your provider"
+        about = "Sign in through a cluster's or project's OpenID Connect provider, by entering a code at the provider"
     )]
     Login(sign_in::LoginArgs),
 
@@ -271,7 +271,7 @@ pub(crate) enum DaemonCommands {
 
     #[command(
         subcommand,
-        about = "Keys that encrypt and sign on the leader without leaving it"
+        about = "Keys that encrypt and sign on the leader and are never shown"
     )]
     Kms(kms::Command),
 
@@ -354,7 +354,7 @@ pub(crate) enum DaemonCommands {
     Project(Box<project::Command>),
 
     #[command(
-        about = "What a provider sells: quota, policy, and ceilings that projects take; the profiles belong to a project, whose children take them, or to the cluster, whose top-level projects do"
+        about = "Manage profiles: the quotas, policy, and ceilings of projects; a profile of the cluster is for top-level projects, and one of a project for the projects below it"
     )]
     Profile(Box<profile::ProfileArgs>),
 

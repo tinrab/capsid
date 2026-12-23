@@ -1,11 +1,11 @@
 ---
 title: The edge
-description: How a request from the internet reaches a replica in Capsid, how limits hold across several edges, and why edges keep serving without a controller.
+description: How a request from the internet reaches a replica in Capsid, how limits hold across several edges, and why edges serve without a controller.
 ---
 
 An edge takes HTTP requests for the routes of all projects and passes them to replicas, functions, scripts, and durables.
-A route to a script is a route to the project's script host, a service like any other, with the script named in the `x-capsid-script` header, which the edge sets and removes from what clients send.
-It's a part of the worker, in the crate `capsid-edge`, and it uses the same paths between workers as [private services](/docs/architecture/private-services).
+It finds the replica in a table that the leader sends it and that it keeps on disk, so it serves without asking a controller.
+An edge is a part of the worker, and its connections to other workers take the same paths as [private services](/docs/architecture/private-services).
 
 ## Following one request
 
@@ -17,39 +17,44 @@ flowchart LR
 ```
 
 1. The edge finds the route by host and path, and checks the key, the identity token, or the [pass](#passes).
-2. It picks the ready replica with the fewest of its own requests, [in its region if it can](#regions), and connects to that replica's worker.
+2. It picks the ready replica with the fewest of its own requests, [in its region if it can](/docs/architecture/shared-addresses#regions), and connects to that replica's worker.
 3. The worker checks that the caller is an allowed edge and that a route leads to this port.
    It also checks whether the replica has a free slot.
 4. The edge sends the request, and streams both bodies.
 
-Nothing has been sent before the third step is over.
+Until the third step is over, the edge has sent nothing of the request.
 So if a worker doesn't answer, or says that the replica is full, the edge tries the next one.
 After that, the request is never sent again.
+
+A route to a script leads to the project's script host, which is a service like any other.
+The edge names the script in the `x-capsid-script` header, and removes that header from what clients send.
 
 ## One limit, several edges
 
 An edge knows only its own requests.
-The replica's worker sees those of all edges, so it has the last word on `--concurrency`.
+The replica's worker sees those of all edges, so it's the worker that enforces `--concurrency`.
 
 A request that finds every replica full waits at the edge.
 The edge tries again when one of its own requests ends, when the routes change, and every 100 milliseconds for slots that other edges have freed.
-A request for a service whose replica [sleeps](/docs/architecture/elasticity#a-replica-that-sleeps) waits the same way, and the edge's report that it waits is what wakes the replica.
+A request for a service at zero, or for one whose replica sleeps, waits the same way.
+The edge reports that it waits, and the leader [starts or wakes a replica](/docs/architecture/elasticity#to-zero-and-back).
 
 ## The table
 
-The leader writes everything an edge needs into one table: routes, ready replicas, hashes of keys, and the public keys that sign identity tokens.
-It sends the table over when something in it has changed.
+The leader writes everything that an edge needs into one table: routes, ready replicas, hashes of keys, and the public keys that sign identity tokens.
+It sends the table again when something in it has changed.
 
-The edge keeps it on disk and decides from it alone.
-So requests to running replicas go on without a leader, also after the edge restarts.
-Until a leader is back, a removed key keeps working, and no replicas are started.
+The edge decides from the table alone, also after a restart.
+So requests to running replicas are served without a leader.
+Until there is one, a removed key keeps working, and no replicas are started.
 
 A route is in the table only while its project's profile allows it.
 If the profile no longer allows the host, the route stops working, and another project can take the host.
 If it no longer allows public routes, the route asks for a key.
 
-A table that is too large would reach no edge, and a removed key would go on working.
-So each top-level project gets a part of the table, and if they don't fit together, the largest is left out and the daemon logs an error.
+A table that is too large would reach no edge, and a removed key would keep working.
+So if the routes and keys of all projects don't fit, the leader leaves out those of the top-level project that needs the most room, and the daemon logs an error.
+Every route of that project, and of the projects below it, then stops working at all edges.
 
 Each worker gets a second, smaller list: its own ports that routes lead to, and the edges that may connect.
 
@@ -57,18 +62,18 @@ Each worker gets a second, smaller list: its own ports that routes lead to, and 
 
 A browser can't send an API key, so a [route for people](/docs/reference/route#people) takes a cookie.
 
-1. `capsid open` asks the leader, which checks that the caller holds `route.act` in the route's project, writes down a pass, and returns a link with a random ticket.
-   The store keeps only the ticket's hash.
+1. `capsid open` asks the leader for a link.
+   The leader checks that the caller holds `route.act` in the route's project, records a pass, and returns the link with a random ticket, of which it keeps only the hash.
 2. The browser follows the link to `/.capsid/enter` on the route's own host, and the edge sends the ticket and the host to the leader.
 3. The leader takes a ticket once, checks `route.act` again, and signs the pass with the key of [workload identity](/docs/guides/verify-sandbox-identity).
 4. The edge sets the signed pass as the cookie and redirects to the page.
-   The page comes from the leader's record, not from the link, so a link can't send a browser to another site.
+   The page comes from the leader's record and not from the link, so a link can't send a browser to another site.
 
-From then on the edge checks the signature, the host, the project, and the time itself, with the public keys it has for identity tokens.
-A pass has a type of its own in its header: a sandbox can ask for an identity token with any audience, and one must never work as a cookie.
+After that, the edge checks the signature, the host, the project, and the time without the leader, with the public keys that it has for identity tokens.
+A pass has a type of its own in its header, because a sandbox can ask for an identity token with any audience, and one must never work as a cookie.
 
-A signature can't be taken back, so the table also lists the passes that were withdrawn before their time: their session or token was revoked, or the person lost `route.act`.
-While no leader answers, a pass goes on working like a key does, and nobody gets a new one.
+A signature can't be withdrawn, so the table also lists the passes that ended before their time: their session or token was revoked, or the person lost `route.act`.
+Without a leader, a pass keeps working as a key does, and nobody gets a new one.
 
 A route's link leads to the port that the cluster's edge reports, never to one that the caller's URL names.
 Otherwise someone who publishes a port on the edge's host could send a teammate a URL there and catch the ticket.
@@ -76,106 +81,36 @@ Otherwise someone who publishes a port on the edge's host could send a teammate 
 ## The API
 
 A route to the API leads to no replica.
-The edge opens a connection to the leading controller for each request, over the same mutual TLS as the rest of a worker's calls, and names the route's host and the client's address.
-The leader checks that the worker may be an edge and that the host is the route's, then serves the connection as its network listener would: the request carries its bearer, and the API checks it.
-A follower refuses, and the edge tries the next controller it knows.
+The edge opens a connection to the leader for each request, over the same mutual TLS as the rest of a worker's calls, and names the route's host and the client's address.
+The leader checks that the worker may be an edge and that the host is the route's.
+Then the API checks the bearer in the request, as it does for any client.
+A follower refuses, and the edge tries the next controller that it knows.
 
-The edge passes the request on as the client wrote it, `x-capsid-` headers included, but removes the one that would let the API hand an attachment to a worker.
+The edge passes the request on as the client wrote it, `x-capsid-` headers included, except for the one that would let the API hand an attachment to a worker.
 So the controller carries the bytes of commands, copies, and forwards itself.
 
 ## Who may be an edge
 
 The table covers every project.
 If any worker could have it, one compromised host would be enough to learn all names and reach every routed port.
-That's why a worker only offers to be an edge, and an operator allows it by name.
-Workers next to a controller are allowed already, since a controller knows all this anyway.
+So a worker only offers to be an edge, and an operator allows it by name.
+Workers beside a controller are allowed already, since a controller knows all of this anyway.
 
-Even an edge has only hashes of the keys.
-But it sees the keys that clients send, and it can open a connection to each routed port.
+An edge has only hashes of the keys in its table, but it sees the keys that clients send, and it can open a connection to each routed port.
 Treat its host with the same care as a controller's.
 
-## One address, several edges
+## Ambiguous requests
 
-A [shared address](/docs/reference/edge-address) is a record in the controller store.
-The leader puts it into the part of each edge that the record's labels select, with the BGP password, and the edge keeps that part on disk with the rest.
-The edges report every 2 seconds what they do with it.
-
-BIRD speaks BGP and keepalived speaks VRRP.
-Capsid writes their configuration, runs one or both, and reads their state.
-
-```mermaid
-flowchart LR
-  d["Daemon<br/>with the edge"] -->|"a plan each second"| h["Helper"]
-  h -->|"a report"| d
-  h --> b["BIRD or keepalived"]
-  h --> k["Address on lo,<br/>nftables, ARP"]
-  b -->|"BGP or VRRP"| r["Router or other edges"]
-```
-
-### Who holds the address
-
-The worst case isn't an edge that loses its address, it's one that keeps it and can't serve.
-Then the router sends it a share of all clients, and each of them fails.
-
-So the address hangs on a chain in which each part lets go when the one before it is gone:
-
-- The daemon opens a connection to the address every second, and the edge's own accept loop has to take it.
-  The kernel would accept one for a process that hangs.
-- The daemon sends a plan to its helper every second.
-  The helper withdraws all addresses after 5 seconds without one, and undoes everything on the host when its input closes, however the daemon died.
-- BIRD and keepalived get a signal from the kernel when the helper dies.
-  BIRD's sessions close with it, and the router drops the route at once, since graceful restart is off.
-- A floating address has a lifetime of 10 seconds on its interface, which the helper renews.
-  If every process on the host is killed at once, the kernel removes it.
-- The next helper first undoes what the last one left, from a list it keeps in a file.
-
-None of this asks a controller.
-
-### Connections that change edges
-
-A router picks an edge for each connection by a hash, and when an edge comes or goes, some connections land on another one.
-That edge has never heard of them, and would answer with a reset.
-
-So it passes such packets on: nftables looks for a packet to the address that opens no connection and belongs to none here, and sends it to the other edge by its link-layer address.
-The other edge finds its socket and answers the client itself.
-A packet that another edge has passed on isn't passed on again; if nobody knows the connection, the client gets its reset.
-
-With two edges, each passes to the other all the time.
-With more, they pass to the one that is leaving, so only one edge leaves at a time.
-The leader tells an edge to leave once the others have reported that they pass to it.
-
-This needs a link between the edges, since the packet keeps the shared address as its destination and no router in between would know where to send it.
-Two edges find out by themselves that they have one: each reports its addresses, and tries those that are in one of its own networks.
-
-### Regions
-
-Workers carry a `region` label if their operator gives them one.
-The leader compares it and tells an edge which of its workers are far.
-The edge tries near replicas first, and gives a far worker 3 seconds instead of 750 milliseconds, since the connection takes three round trips.
-
-The region comes before the replica that a conversation belongs to.
-Otherwise half of all conversations would cross an ocean.
-
-## Requests that don't agree with themselves
-
-HTTP lets a request say the same thing twice, and two servers may read it differently.
+An HTTP request can state its host or its length twice, and two servers may read it differently.
 An attacker can use that to hide one request in another.
 
-The edge refuses what isn't clear: two hosts, two lengths, a length next to chunks, or a path with encoded slashes and dots.
+The edge refuses a request with two hosts, two lengths, a length next to chunks, or a path with encoded slashes and dots.
 After such a request, it closes the connection.
-It opens a new connection to the replica for each request, so nothing left over can reach someone else's.
-
-## Waking and growing
-
-A waiting request is reported to the leader like a waiting connection, and [autoscaling](/docs/architecture/elasticity#following-the-load) does the rest.
-The replica's worker reports how many requests are open there.
-
-The request itself stays unread at the edge, except for its headers.
-A body of several gigabytes isn't taken in for a service that may never start.
+It opens a new connection to the replica for each request, so bytes left over from one can't reach the next.
 
 ## Functions
 
-Calls of a function are in the [store](/docs/architecture/elasticity#calls-of-a-function), so the edge has to ask the leader.
+Calls of a function are in the leader's [database](/docs/architecture/elasticity#calls-of-a-function), so the edge has to ask the leader.
 It names the route with every step, and the leader checks that the route leads to the function.
 Whoever makes the request is recorded as the caller, and can read only their own calls.
 
@@ -184,60 +119,70 @@ It has 512 MiB for that, and one project can use a quarter of it.
 When there's no more room, the client gets a 503.
 
 The edge makes up the call's ID.
-If the leader changes in the middle, it repeats the step, and the call runs once.
+If the leader changes in the middle, the edge repeats the step, and the call runs once.
 
 ## Durables
 
-Routes lead only to script-backed classes; the leader refuses a route to an image class.
-A route to a script [durable class](/docs/reference/durable-class#requests) has no replicas to choose from: each key belongs to one shard, and each shard to one script host.
-The table carries the class's shards, each with its generation and its owner, so the edge hashes the key, picks the shard, and connects to the owner's worker without asking the leader.
-It names the class, the key, the shard, and the generation, and the worker answers that the shard moved unless its own routes give that owner the shard at that generation and its lease on the controller holds.
-Nothing has been sent at that point, so the edge tries again every 100 milliseconds with its newest table, for at most 10 seconds or the route's `--wait-timeout`, whichever is shorter, and then answers 503 with `Retry-After`.
-It does the same when the owner's worker answers that it has as many requests as it takes.
-The worker then sets the headers that name the object, removing any that the client sent, and passes the request to the host's control port.
-A host that has lost the shard since, or hasn't learned it has it, answers 421, and the edge gives the client a 503 with `Retry-After`, because the body is gone.
+A route leads only to a durable class that a [script](/docs/reference/durable-class#fields-of-a-script-class) backs; the leader refuses one to an image class.
+Each key belongs to one shard, and each shard to one script host, so there's no replica to choose.
+The table has the class's shards with their owners and generations.
 
-A WebSocket upgrade takes the same path.
-When the object accepts it, the host answers 101, and the edge and the owner's worker each relay the upgraded connection without reading it, the worker's relay ending at the host's control port.
-The socket doesn't hold a request slot at the worker, so a drain doesn't wait for it; the host closes it with 1012 when it loses the shard or stops, and the client reconnects to the new owner.
+1. The edge hashes the key, picks the shard, and connects to the owner's worker, naming the class, the key, the shard, and the generation.
+2. The worker checks that its own routes give the owner that shard at that generation, and that its lease from the leader is valid.
+3. The edge sends the request, and the worker sets the headers that name the object and passes it to the script host.
+
+If the second step fails, or the worker has as many requests as it takes, the edge has sent nothing.
+It tries again every 100 milliseconds with its newest table, for 10 seconds or the route's `--wait-timeout`, whichever is shorter, and then answers 503 with `Retry-After`.
+A script host that has lost the shard since then answers 421.
+The body is gone by then, so the edge gives the client a 503 at once.
+
+A WebSocket takes the same path, and the edge and the worker relay it without reading it.
+It holds no request slot at the worker, so a drain doesn't wait for it.
+The script host closes it with code 1012 when it loses the shard or stops, and the client connects again, to the new owner.
 
 ## Certificates
 
-An edge serves TLS with certificates from its `--edge-certificates` directory, and with `--edge-acme`, with those the leader gets from the cluster's [ACME CA](/docs/reference/route#certificates).
+An edge serves TLS with certificates from its `--edge-certificates` directory, and with `--edge-acme`, with those that the leader gets from the cluster's [ACME CA](/docs/reference/edge#certificates).
 
-The leader orders them all, from the control actor, each order on a thread of its own.
-Leadership is the lock: one account, at most one order for each name, and no files shared between edges.
-It orders one certificate for each host that a route has, except names that an edge's directory covers, which each edge lists in its node report.
-So a handshake for a name no route has never makes the leader order anything.
+The leader orders one certificate for each host that a route has, except for names that an edge's directory covers.
+Because only the leader orders, there's one account, at most one order for each name, and no files shared between edges.
+A handshake for a name that no route has never makes the leader order anything.
 
 The CA checks a name with TLS-ALPN-01: it opens TLS to port 443 of the name, offering only the `acme-tls/1` protocol.
-The edge reads the ClientHello before it picks a configuration.
-For such a hello, it asks the leader for the challenge of that name, and answers with a certificate made for it; every other hello goes on as usual.
+For such a handshake, the edge asks the leader for the challenge of that name, and answers with a certificate made for it.
 The leader answers only an allowed edge with `--edge-acme`, and only for a name with an order waiting on it.
-Since the edge asks during the handshake, the challenge never has to reach every edge first, and the CA can land on any of them.
+Since the edge asks during the handshake, the CA can reach any of the edges.
 
 Certificates aren't in the table, since a few hundred of them would fill it.
-The table names each ready host with the SHA-256 digest of its chain, and an edge fetches a chain it doesn't have from the leader.
-It keeps each one in a file of its own under its state directory, readable only by the daemon's user, and removes those the table no longer names.
-The edge looks in the directory first, by exact name and then by wildcard, and then in what it fetched, by exact name.
+The table names each host with the SHA-256 digest of its certificate chain, and an edge fetches a chain that it doesn't have from the leader.
+It keeps each one in a file of its own, readable only by the daemon's user, and removes those that the table no longer names.
+It looks in its own directory first, by exact name and then by wildcard, and then in what it fetched, by exact name.
 
-Renewal follows the CA's renewal information when it has some, and otherwise starts when a third of the lifetime is left.
-A failed order waits a minute before the next, twice as long each time, up to a day.
+[Edges](/docs/reference/edge#certificates) has the times of renewals and retries.
 
-## Counting
+## How traffic is counted
 
 Edges count requests and bytes for each route, and send them to the leader every 10 seconds in numbered batches.
 The leader counts each number once, so a repeated batch does no harm.
-If an edge crashes, up to 10 seconds of traffic are missing from the bill.
+
+## When a part fails
+
+| What fails                      | What a client sees                                                                                               |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| A replica or its worker         | Requests that it had fail; the others go to another replica                                                      |
+| The leader                      | Nothing, for running replicas; functions, the API, new passes, and services at zero wait or fail                 |
+| The worker of a durable's owner | 503 until the shard has [moved](/docs/architecture/durable-storage#when-a-worker-is-lost)                        |
+| The edge                        | Its connections end; a [shared address](/docs/architecture/shared-addresses) leads the next ones to another edge |
+
+An edge that crashes also loses its counts since the last batch, up to 10 seconds of traffic.
 
 ## Where the code is
 
-| Crate             | What it holds                                                                                                                                                       |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capsid-edge`     | The HTTP server, admission, streaming, people's passes in `src/people.rs`, calls of functions, and requests to durables in `src/durable.rs`                         |
-| `capsid-cluster`  | What each worker gets, and both ends of a connection, in `src/edge/`, with shared addresses in `src/edge/addresses/`; the requests to durables in `src/durables.rs` |
-| `capsid-store`    | Routes, keys, passes, and the table, in `src/controller/edge/`; certificates in `src/controller/certificates/`                                                      |
-| `capsid-acme`     | The ACME client                                                                                                                                                     |
-| `capsid-announce` | The helper of shared addresses, with the configuration of BIRD and keepalived and the nftables rules                                                                |
-| `capsid-daemon`   | The leader's orders, in `src/certificates.rs`                                                                                                                       |
-| `capsid-model`    | Routes, keys, and how a host and path find a route, in `src/edge/`                                                                                                  |
+| Crate            | What it holds                                                                                                                               |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid-edge`    | The HTTP server, admission, streaming, people's passes in `src/people.rs`, calls of functions, and requests to durables in `src/durable.rs` |
+| `capsid-cluster` | What each worker gets, and both ends of a connection, in `src/edge/`; the requests to durables in `src/durables.rs`                         |
+| `capsid-store`   | Routes, keys, passes, and the table, in `src/controller/edge/`; certificates in `src/controller/certificates/`                              |
+| `capsid-acme`    | The ACME client                                                                                                                             |
+| `capsid-daemon`  | The leader's orders, in `src/certificates.rs`                                                                                               |
+| `capsid-model`   | Routes, keys, and how a host and path find a route, in `src/edge/`                                                                          |

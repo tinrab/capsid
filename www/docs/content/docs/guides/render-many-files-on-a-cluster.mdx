@@ -1,72 +1,156 @@
 ---
 title: Render many files on a cluster
-description: Render every Blender scene of a repository as one job per file across many workers with capsid dev run --each, and download the frames into your tree.
+description: Render each Blender scene of a repository as a job of its own on your workers, and download the frames into your tree.
 ---
 
-In this guide, you render each `.blend` file of a repository on a different worker, with Blender from nixpkgs, and get the frames back in a local `renders/` directory.
+In this guide, you render the Blender scenes of a repository, each in a VM of its own on whichever worker has room.
+The frames arrive in a `renders/` directory on your machine.
 The same steps work for any program that takes one input file at a time, such as a transcoder or a test shard.
+
+## Before you start
+
+- The `capsid` command on the machine with the scenes, [connected to a host](/docs/guides/use-capsid-from-another-machine).
+- At least one worker with 4 GiB of memory and 10 GiB of disk free.
+  With [more workers](/docs/guides/add-workers), more scenes render at once.
+
+You don't need Blender on your machine.
 
 ## Describe the environment
 
-Put `capsid.toml` at the repository's root:
+```sh
+mkdir art
+cd art
+```
 
 ```toml title="capsid.toml"
 [environment]
 name = "art"
 image = "docker.io/library/debian:13-slim"
 packages = ["blender"]
-vcpus = 8
-memory_mib = 16384
+vcpus = 2
+memory_mib = 2048
+writable_mib = 2048
 
 [sync]
 exclude = ["renders/", "*.blend1"]
 ```
 
-`packages` names attributes of nixpkgs; `exclude` keeps old renders and Blender's backups on your machine.
-
-## Lock it
+`packages` takes Blender from nixpkgs.
+`exclude` leaves old renders and Blender's backups out of what Capsid uploads.
 
 ```sh
 capsid dev lock
 ```
 
-The command asks Nix, in a sandbox, for Blender's store path at the newest commit of `nixos-25.11`, then walks its closure through the binary cache and writes `capsid.lock`.
-The first lock takes a few minutes, most of it Nix fetching nixpkgs.
-Commit `capsid.toml` and `capsid.lock`.
+This writes `capsid.lock`, which pins Blender and everything it needs.
+It takes a few minutes the first time, because it runs Nix in a sandbox.
+In a real repository, commit both files.
 
-## Run one job per scene
+## Make some scenes
+
+If you have your own `.blend` files, put them in `scenes/` and go to the next step.
+Otherwise, this script makes three small ones, with a cube at different angles:
+
+```python title="make_scenes.py"
+import os
+
+import bpy
+
+os.makedirs("/work/scenes", exist_ok=True)
+for name, angle in [("front", 0.0), ("half", 0.8), ("side", 1.6)]:
+    bpy.ops.wm.read_factory_settings()
+    bpy.data.objects["Cube"].rotation_euler.z = angle
+    scene = bpy.context.scene
+    scene.frame_end = 2
+    scene.render.resolution_percentage = 25
+    bpy.ops.wm.save_as_mainfile(filepath=f"/work/scenes/{name}.blend")
+```
 
 ```sh
-capsid dev run --each 'scenes/*.blend' --gpu any --out renders/ \
-  -- blender -b {} -E CYCLES -o renders/{stem}_#### -a
+capsid dev run --out scenes/ -- blender -b --python make_scenes.py
+ls scenes
 ```
 
-Before the first run, Capsid builds the environment's image: the Debian image with one layer holding Blender's closure.
-It then uploads the files of your tree that the project doesn't have, as version `N` of the dataset `dev-src-art`, and submits one job per matching file, with `{}` replaced by the file's path and `{stem}` by its name without `.blend`.
-
-While the jobs run, the command prints how many are queued, running, done, and failed:
-
-```text
-dev-art-3f2c9a1e: 380 queued, 20 running, 0 done, 0 failed
+```txt
+front.blend  half.blend  side.blend
 ```
 
-As each job ends, what it wrote under `renders/` downloads into your `renders/`.
-A failed job is named with the command that shows its output, such as `capsid logs 01J...`, and the command exits with status 1.
-If two jobs wrote one file with different contents, the command names the file.
+The first run also builds the environment's image: the Debian image, and a layer with Blender.
 
-## Control the fan-out
+## Render each scene in a job
 
-- `--concurrency 20` runs at most 20 jobs at once; the project's quota can hold it lower.
-- `--retries 2` runs a failed job up to twice more.
-- Without `--gpu`, the jobs are Firecracker VMs.
+```sh
+capsid dev run --each 'scenes/*.blend' --out renders/ \
+  -- blender -b {} -o '/work/renders/{stem}_####' -a
+```
 
-The jobs are batch work and may be preempted, so a teammate's interactive run goes first.
+`--each` starts one job for each file that the pattern matches.
+In the command, `{}` stands for the file's path, and `{stem}` for its name without `.blend`.
+Your files are in `/work` there.
+
+The command prints the progress of the jobs:
+
+```txt
+3 jobs in group dev-art-3f2c9a1e, 3 at once; snapshot 2
+dev-art-3f2c9a1e: 1 queued, 2 running, 0 done, 0 failed
+dev-art-3f2c9a1e: 0 queued, 0 running, 3 done, 0 failed
+```
+
+What a job wrote to `renders/` is downloaded when it ends:
+
+```sh
+ls renders
+```
+
+```txt
+front_0001.png  front_0002.png  half_0001.png  half_0002.png  side_0001.png  side_0002.png
+```
+
+If a job fails, the command names it, prints the `capsid logs` command that shows its output, and exits with status 1.
+If two jobs write the same file with different contents, the command fails and names the file.
+
+## Control how many run
+
+- `--concurrency 20` runs at most 20 jobs at a time.
+  Without it, up to 256 do, as the workers and the project's quota have room.
+- `--retries 2` runs a failed job up to two more times.
+
+If something more urgent needs the room, such as a teammate's single `capsid dev run`, Capsid may stop these jobs and start them again later.
 
 ## Leave it running
 
-Ctrl-C asks whether to cancel the group.
-Answer no, and the jobs go on; follow them again, and download what they wrote, with:
+Press Ctrl+C, and `capsid` asks whether to cancel the jobs.
+If you answer no, they continue without your terminal.
+To follow them again and download what they write, use the group's name from the output above:
 
 ```sh
 capsid dev run --attach dev-art-3f2c9a1e --out renders/
 ```
+
+## Render on GPUs
+
+The Blender that `cache.nixos.org` has is built without CUDA, so it renders on the CPU even in a sandbox with a GPU.
+For GPUs, set `image` to an image that has a Blender with CUDA, and leave `packages` out.
+Then ask for a GPU, and tell Blender's Cycles renderer to use it:
+
+```sh
+capsid dev run --each 'scenes/*.blend' --gpu any --out renders/ \
+  -- blender -b {} -E CYCLES -o '/work/renders/{stem}_####' -a -- --cycles-device OPTIX
+```
+
+The jobs then run under gVisor on workers with [GPUs](/docs/guides/use-gpus), one job for each GPU.
+
+## Clean up
+
+```sh
+capsid dev down --purge --yes
+```
+
+This removes your instance, with the jobs, their logs, the snapshots, and the image.
+Your `renders/` directory stays.
+
+## Next
+
+- [Set up a development environment](/docs/guides/set-up-a-development-environment): the rest of `capsid dev`
+- [Run a batch of jobs](/docs/guides/run-a-batch-of-jobs): job groups without `capsid dev`
+- [`capsid dev run`](/docs/reference/cli/development#capsid-dev-run): every option

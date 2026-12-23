@@ -72,6 +72,12 @@ fn test_a_class_refuses_both_backings_none_and_the_other_backings_fields() -> Re
         serde_json::json!({"name":"x","image":"python","port":8080,"export":"Room"}),
         serde_json::json!({"name":"x","image":"python","port":8080,"shards":4}),
         serde_json::json!({"name":"x","image":"python","port":8080,"storage_mib":8,"shards":0}),
+        serde_json::json!({
+            "name":"x","image":"python","port":8080,"placement":{"spread":"zone"}
+        }),
+        serde_json::json!({
+            "name":"x","image":"python","port":8080,"placement":{"max_per_worker":1}
+        }),
         serde_json::json!({"name":"x","script":"chat","export":"Room","port":8080}),
         serde_json::json!({"name":"x","script":"chat","export":"Room","argv":["/bin/sh"]}),
         serde_json::json!({"name":"x","script":"chat","export":"Room","serial":true}),

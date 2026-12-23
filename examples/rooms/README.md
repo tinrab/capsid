@@ -25,7 +25,7 @@ capsid key create ana --route chat
 ```
 
 The route takes the room from the first segment of the path, and `key create` prints the key's `secret`, which goes in `KEY` below.
-The addresses assume a daemon started with `--edge 127.0.0.1:8000`.
+The addresses assume an edge, which `sudo capsid install --edge 127.0.0.1:8000` turns on.
 Join a room with any WebSocket client, such as `websocat`, and type messages:
 
 ```sh

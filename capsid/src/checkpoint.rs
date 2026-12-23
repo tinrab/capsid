@@ -32,7 +32,7 @@ const EXPORT_TIMEOUT: Duration = Duration::from_secs(600);
 pub(crate) enum Command {
     #[command(
         subcommand,
-        about = "Checkpoints of Firecracker sandboxes: their memory and disks, to go on from later or to copy"
+        about = "Checkpoints of Firecracker sandboxes: their memory and disks, to resume from later or to copy"
     )]
     Checkpoint(CheckpointCommand),
 
@@ -97,7 +97,7 @@ pub(crate) struct CreateArgs {
 
     #[arg(
         long,
-        help = "The sandbox pauses for the capture and goes on, instead of stopping"
+        help = "The sandbox pauses for the capture and keeps running, instead of stopping"
     )]
     keep_running: bool,
 

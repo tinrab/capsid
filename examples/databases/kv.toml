@@ -4,8 +4,8 @@
 # capsid ledger create kv
 # capsid network create store --service kv:8080 --ordinals kv=3 --holder kv=kv \
 #     --service sql:8080 --ordinals sql=3 --holder sql=sql
-# capsid deploy kv.toml          # with the network's ID below
-# capsid exec INSTANCE -- wget -qO- --method=PUT --body-data=hello http://kv:8080/greeting
+# capsid deploy kv.toml
+# capsid exec INSTANCE -- curl -sX PUT -d hello http://kv:8080/greeting
 name = "kv"
 kind = "service"
 image = "database-examples"
@@ -31,6 +31,6 @@ handover_ms = 30000
 ledger = "kv"
 
 [private_network]
-network = "00000000-0000-0000-0000-000000000000"
+network = "store"
 provide = ["kv:8080"]
 allow = ["kv:8080"]

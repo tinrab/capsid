@@ -384,7 +384,7 @@ pub(crate) async fn uninstall(args: UninstallArgs, output: Output) -> Result<Exi
 
     systemctl(false, &["daemon-reload"]).await?;
     // A controller that was taken out of its cluster ended in failure, which
-    // systemd would go on listing.
+    // systemd would keep listing.
     systemctl(false, &["reset-failed", "--", EVERY_UNIT]).await?;
     fs::remove_file(HOST_RECORD).ignore_not_found()?;
 

@@ -1,0 +1,166 @@
+---
+title: Files
+description: Commands that copy files into and out of sandboxes, and bundles of code that sandboxes mount.
+---
+
+Use these commands to move files between your machine and a sandbox, and to import the code that sandboxes mount.
+[Storage](/docs/reference/cli/storage) has the volumes, datasets, and buckets that outlive a sandbox.
+
+## capsid cp
+
+Copy files between this machine and a sandbox, as INSTANCE:/absolute/path on one side.
+
+```txt
+capsid cp [OPTIONS] <SOURCE> <DESTINATION>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--attempt ATTEMPT`       | Copy only while this attempt runs                                    |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+## capsid fs
+
+Work with the files of a running sandbox one at a time: stat, ls, cat, write, mkdir, rm, mv.
+
+These options work with each of its subcommands.
+
+| Option              | Meaning                          |
+| ------------------- | -------------------------------- |
+| `--attempt ATTEMPT` | Act only while this attempt runs |
+
+### capsid fs stat
+
+Describe a file, directory, or symlink.
+
+```txt
+capsid fs stat [OPTIONS] <TARGET> <PATH>
+```
+
+| Option           | Meaning                                   |
+| ---------------- | ----------------------------------------- |
+| `-L`, `--follow` | Follow a final symlink inside the sandbox |
+
+### capsid fs ls
+
+List a directory's entries in name order.
+
+```txt
+capsid fs ls [OPTIONS] <TARGET> <PATH>
+```
+
+### capsid fs cat
+
+Print a file's bytes, or a range of them.
+
+```txt
+capsid fs cat [OPTIONS] <TARGET> <PATH>
+```
+
+| Option            | Default | Meaning                                                        |
+| ----------------- | ------- | -------------------------------------------------------------- |
+| `--offset OFFSET` | `0`     | Start at this byte                                             |
+| `--length LENGTH` |         | The most bytes to print; the whole rest of the file by default |
+
+### capsid fs write
+
+Write standard input to a file, replacing it unless `--append`.
+
+```txt
+capsid fs write [OPTIONS] <TARGET> <PATH>
+```
+
+| Option     | Meaning                    |
+| ---------- | -------------------------- |
+| `--append` | Add to the end of the file |
+
+### capsid fs chmod
+
+Set a file's permission bits, following a final symlink.
+
+```txt
+capsid fs chmod [OPTIONS] <TARGET> <MODE> <PATH>
+```
+
+| Argument | Default  | Meaning                            |
+| -------- | -------- | ---------------------------------- |
+| `TARGET` | required |                                    |
+| `MODE`   | required | Octal permission bits, such as 640 |
+| `PATH`   | required |                                    |
+
+### capsid fs mkdir
+
+Make a directory.
+
+```txt
+capsid fs mkdir [OPTIONS] <TARGET> <PATH>
+```
+
+| Option            | Meaning                                                    |
+| ----------------- | ---------------------------------------------------------- |
+| `-p`, `--parents` | Make missing parents, and accept a directory that is there |
+
+### capsid fs rm
+
+Remove a file, a symlink, or an empty directory.
+
+```txt
+capsid fs rm [OPTIONS] <TARGET> <PATH>
+```
+
+| Option              | Meaning                                 |
+| ------------------- | --------------------------------------- |
+| `-r`, `--recursive` | Remove a directory and everything in it |
+| `-f`, `--force`     | Accept a path that is gone              |
+
+### capsid fs mv
+
+Rename a file or directory, replacing a file at the new name.
+
+```txt
+capsid fs mv [OPTIONS] <TARGET> <FROM> <TO>
+```
+
+## capsid bundle
+
+Directories of code, named by their contents, that sandboxes mount.
+
+### capsid bundle import
+
+Import a directory's contents into the project as a bundle.
+
+```txt
+capsid bundle import [OPTIONS] <DIRECTORY>
+```
+
+### capsid bundle push
+
+Push a bundle to a registry as an OCI artifact.
+
+```txt
+capsid bundle push [OPTIONS] <BUNDLE> <REFERENCE>
+```
+
+### capsid bundle pull
+
+Pull a bundle that `capsid bundle push` wrote to a registry.
+
+```txt
+capsid bundle pull [OPTIONS] <REFERENCE>
+```
+
+### capsid bundle ls
+
+List the bundles.
+
+```txt
+capsid bundle ls [OPTIONS]
+```
+
+### capsid bundle rm
+
+Remove a bundle.
+
+```txt
+capsid bundle rm [OPTIONS] <BUNDLE>
+```

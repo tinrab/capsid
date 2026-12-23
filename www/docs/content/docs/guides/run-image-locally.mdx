@@ -1,13 +1,22 @@
 ---
 title: Run an image on this machine
-description: Run an OCI image in a Firecracker VM on your own machine with capsid run --local, without root or a daemon you manage, or as a plain process with --runtime host.
+description: Run an image in a Firecracker VM on your own machine with capsid run --local, without root or a daemon to manage, or as a plain process.
 ---
 
-With `capsid run --local`, an image runs right here, in a Firecracker VM of its own.
-That's how an agent on a laptop or a CI runner can run code it doesn't trust, without root.
+`capsid run --local` runs an image on the machine where you type it, in a Firecracker VM of its own.
+A CI runner, or an agent on your machine, can use it to run code it doesn't trust, without root.
 
-It needs a release from [Installation](/docs/installation), unpacked as `~/capsid` with its `bin` on your `PATH` for Firecracker, and what [Run without root](/docs/installation#run-without-root) lists: access to `/dev/kvm`, unprivileged user namespaces, and your user's systemd manager.
-`capsid doctor` checks all of it.
+## Before you start
+
+You need an x86-64 Linux machine with KVM that is set up for VMs without root.
+Follow [Run Capsid without root](/docs/guides/run-capsid-without-root) up to and including "Unpack the release", and stop before you start the daemon.
+That installs `pasta` for the network, lets your user open `/dev/kvm` and make user namespaces, and puts the release into `~/capsid`.
+
+Check the setup:
+
+```sh
+capsid doctor --storage-path ~ --guest-assets ~/capsid/guest/builder.json
+```
 
 ## Run an image
 
@@ -16,32 +25,41 @@ export CAPSID_GUEST_ASSETS=~/capsid/guest/builder.json
 capsid run --local docker.io/library/python:3.13-alpine -- python -c 'print("hello")'
 ```
 
-You see the output, and `capsid` exits with the program's status.
-Behind the scenes, it starts a daemon for this one run and stops it afterwards.
+```txt
+hello
+```
+
+You see the program's output, and `capsid` exits with its status.
+The command starts a daemon for this one run and stops it afterwards.
 
 Ctrl-C stops the program.
 Its files are deleted when it ends, unless you add `--keep`.
 
-Images are kept in `~/.local/state/capsid`, so the next run doesn't download them again.
+Images are kept in `~/.local/state/capsid`, so the next run doesn't pull them again.
 Set `CAPSID_LOCAL_STATE` to use another directory.
-Only one run at a time can use it, so give a second one its own, with a short path.
+Only one run at a time can use the directory, so give a second run another one, with a short path.
 
 ## Run an image you built
 
+In the folder of your Dockerfile, export the image as an OCI layout, and give its directory to `--layout`:
+
 ```sh
-docker buildx build --output type=oci,tar=false,dest=app .
-capsid run --local --layout app -p 8000:8000 app
+docker buildx build --output type=oci,tar=false,dest=built .
+capsid run --local --layout built -p 8000:8000 built
 ```
 
-## What the program sees
+If Docker answers that its driver doesn't support the OCI exporter, run `docker buildx create --use` first.
+`-p` opens the program's port 8000 on the same port of your machine.
 
-In a VM, the program sees what it would on a server, as [Runtimes and isolation](/docs/architecture/runtimes#firecracker) describes.
-A local run gives it public egress by default, through `pasta`, with the host's own addresses and private ranges blocked; `--egress none` takes the network away.
-Since you aren't root, the VM is confined rather than jailed.
+## What the program can reach
+
+A local run gives the program public egress by default, and blocks your machine's own addresses and private ranges.
+`--egress none` takes the network away.
+Without root, Capsid confines the VM itself instead of using Firecracker's jailer. [Runtimes](/docs/architecture/runtimes#firecracker) compares both.
 
 ## Run it as a plain process
 
-`--runtime host` runs the image as a process of yours instead, with no VM.
+`--runtime host` runs the image as a process of yours, with no VM.
 It starts faster and needs no KVM, but it doesn't protect you from the program.
 
 <Callout type="warn">
@@ -52,6 +70,7 @@ Use it only for tools you trust.
 </Callout>
 
 ```sh
+capsid doctor --host-runtime --storage-path ~ --guest-assets ~/capsid/guest/builder.json
 capsid run --local --runtime host docker.io/library/python:3.13-alpine -- python -c 'print("hello")'
 ```
 
@@ -63,22 +82,46 @@ capsid run --local --runtime host docker.io/library/python:3.13-alpine -- python
 | Network            | Yours. A published port must have the same number on both sides, like `-p 8000:8000`             |
 | `/etc/resolv.conf` | A copy of yours                                                                                  |
 
-These don't work in the host runtime: egress policies, private networks, volumes, workspaces, and GPUs.
-Capsid refuses them instead of ignoring them.
-`capsid doctor --host-runtime` checks whether your kernel allows it.
+Capsid refuses what the host runtime can't do: egress policies, private networks, volumes, datasets, workspaces, and GPUs.
 
 ## Use the host runtime with a daemon
 
-You can allow the host runtime for some projects on a server too.
-The daemon has to offer it, and the project's profile has to list it:
+On a [host with a daemon](/docs/installation), you can allow the host runtime for some projects.
+The daemon has to offer it, and the project's profile has to list it.
+`capsid install` replaces the daemon's flags, so [pass the ones it has](/docs/guides/change-the-daemons-flags) too:
 
 ```sh
-capsid install -- --allow-host-runtime
-capsid profile put trusted --runtimes host --host-ports 8000-8999
-capsid project create tools --profile trusted
-capsid --project tools run -d --runtime host --egress public -p 8000:8000 \
+sudo capsid install -- --allow-host-runtime
+sudo capsid profile put trusted-tools --runtimes host --host-ports 8000-8999
+sudo capsid project create tools --profile trusted-tools
+sudo capsid --project tools run -d --name local-files --runtime host --egress public -p 8000:8000 \
   docker.io/library/python:3.13-alpine -- python -m http.server 8000
+curl http://127.0.0.1:8000
 ```
 
-The programs then run as the daemon's user.
-If that's root, they're root on your host, so think twice.
+The programs run as the daemon's user.
+On an installed host that's root, so they are root on your host.
+
+## Clean up
+
+This removes the images and everything else that local runs kept:
+
+```sh
+rm -rf ~/.local/state/capsid
+```
+
+On the host with the daemon, remove the sandbox, the project, and the profile, and run `capsid install` without the flag:
+
+```sh
+sudo capsid --project tools stop local-files
+sudo capsid --project tools rm local-files
+sudo capsid project rm tools
+sudo capsid profile rm trusted-tools
+sudo capsid install
+```
+
+## Next
+
+- [Run untrusted code in a sandbox](/docs/guides/run-untrusted-code): limits and clean-up, on a host with a daemon.
+- [Run Capsid without root](/docs/guides/run-capsid-without-root): keep a daemon of your own running.
+- [Runtimes](/docs/architecture/runtimes): what each one isolates.

@@ -45,6 +45,15 @@ export class CallError extends Internal {
   }
 }
 
+interface CallOptions {
+  kwargs?: Record<string, unknown>;
+  method?: string;
+}
+
+interface SpawnOptions extends CallOptions {
+  keep?: number;
+}
+
 // Posts what may be sent twice.
 function post<T>(transport: Transport, route: string, body: unknown): Promise<T> {
   return retried(() => transport.call<T>('POST', route, { body }), PASSING, RETRY_TIMEOUT);
@@ -86,12 +95,8 @@ export class RemoteFunction {
     return { format: 'json', parts };
   }
 
-  // Starts a call and returns it without waiting; its result is kept for
-  // `keep` seconds after it ends.
-  async spawn(
-    args: unknown[],
-    options: { kwargs?: Record<string, unknown>; method?: string; keep?: number } = {},
-  ): Promise<Call> {
+  // Calls that someone waits for go before a `batch`.
+  private async submit(args: unknown[], options: SpawnOptions, batch: boolean): Promise<Call> {
     const id = randomUUID();
     const input = await this.payload({
       args,
@@ -100,18 +105,21 @@ export class RemoteFunction {
     });
     const submitted = await post<Submitted>(this.transport, this.route('/calls'), {
       calls: [{ id, input }],
-      batch: true,
+      batch,
       keep_ms: milliseconds(options.keep),
     });
     return new Call(this.transport, id, submitted.function);
   }
 
+  // Starts a call and returns it without waiting; its result is kept for
+  // `keep` seconds after it ends.
+  spawn(args: unknown[], options: SpawnOptions = {}): Promise<Call> {
+    return this.submit(args, options, true);
+  }
+
   // Calls the function and returns what it returned.
-  async call(
-    args: unknown[],
-    options: { kwargs?: Record<string, unknown>; method?: string } = {},
-  ): Promise<unknown> {
-    const call = await this.spawn(args, options);
+  async call(args: unknown[], options: CallOptions = {}): Promise<unknown> {
+    const call = await this.submit(args, options, false);
     return call.result();
   }
 }
@@ -159,9 +167,7 @@ export class Call {
       });
       const answer = answers.find((found) => found.call === this.id);
       if (answer !== undefined) {
-        const value = await this.ended(answer.outcome ?? undefined);
-        await post(this.transport, route, { calls: [], received: [this.id], wait_ms: 0 });
-        return value;
+        return this.ended(answer.outcome ?? undefined);
       }
       if (Date.now() >= end) {
         throw new TimedOut(`no result of ${this.id} within ${timeout} s`);

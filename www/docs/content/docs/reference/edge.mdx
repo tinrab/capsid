@@ -1,0 +1,138 @@
+---
+title: Edges
+description: The daemon options of an edge, how it picks TLS certificates, the cluster's ACME account, the states of certificates, and the edge's limits.
+---
+
+An edge is a daemon that accepts the HTTP requests for the cluster's [routes](/docs/reference/route) at an address of its host.
+You start one by giving [`capsid daemon`](/docs/reference/cli/host#capsid-daemon) or [`capsid worker`](/docs/reference/cli/host#capsid-worker) the option `--edge`.
+
+```sh
+capsid worker --state-dir /var/lib/capsid-worker --edge 0.0.0.0:443 --edge-acme
+```
+
+## Daemon options
+
+| Option                    | Default | Meaning                                                                                                |
+| ------------------------- | ------- | ------------------------------------------------------------------------------------------------------ |
+| `--edge ADDRESS`          | none    | Serves the routes of every project at this address, such as `0.0.0.0:443`                              |
+| `--edge-certificates DIR` | none    | A [directory](#a-certificate-directory) with certificates and their keys                               |
+| `--edge-acme`             | off     | Serves the certificates that the leader gets from the cluster's [ACME CA](#certificates)               |
+| `--edge-behind-tls`       | off     | Accepts plain HTTP from a load balancer that ends TLS on port 443                                      |
+| `--edge-shared`           | off     | Takes the cluster's [shared addresses](/docs/reference/edge-address), which changes the host's network |
+
+**Rules**
+
+- The other options need `--edge`.
+- With neither `--edge-certificates` nor `--edge-acme`, the edge serves plain HTTP.
+- `--edge-behind-tls` can't be used with either of them.
+- With `--edge-behind-tls`, the edge takes the last address in `X-Forwarded-For` as the client's, so only the load balancer may reach the edge.
+- `--edge-shared` needs an `--edge` on `0.0.0.0` or `[::]`.
+- A controller that runs with `--no-worker` can't be an edge.
+
+The edge of a daemon that isn't an enrolled worker serves routes at once.
+An enrolled worker first needs your permission, since an edge gets the routes and the hashes of the API keys of every project:
+
+```sh
+capsid node allow-edge NODE
+```
+
+`NODE` is a node's name or ID from `capsid cluster nodes`, and [`capsid node deny-edge`](/docs/reference/cli/clusters#capsid-node-deny-edge) takes the permission back.
+An edge reaches replicas on other hosts through their workers, and each of those needs an `--ingress-endpoint`.
+
+## A certificate directory
+
+The directory that `--edge-certificates` names has a `NAME.crt` and a `NAME.key` in PEM for each certificate.
+
+**Rules**
+
+- `NAME` can be anything, since the edge reads the host names from the certificate.
+- The `.crt` has the certificate and then its chain.
+- A wildcard certificate, such as one for `*.acme.example`, covers one label: `chat.acme.example`, and not `a.chat.acme.example`.
+- The edge reads the directory again every 5 seconds, so a renewed certificate needs no restart.
+- It loads the directory as a whole.
+  If any file is broken, or a `.crt` has no `.key`, the edge keeps serving all the certificates it had.
+- A certificate from the directory is used before one from ACME for the same name.
+- A connection for a name without a certificate fails in the TLS handshake.
+
+## Certificates
+
+With an ACME account and at least one allowed edge that runs with `--edge-acme`, the leader gets a certificate for the host of every route.
+[Serve routes over HTTPS](/docs/guides/serve-routes-over-https) goes through it step by step.
+
+```sh
+capsid certificate acme put \
+  --directory https://acme-v02.api.letsencrypt.org/directory \
+  --contact ops@example.com --agree-terms
+```
+
+| Option           | Default  | Range           | Meaning                                                                      |
+| ---------------- | -------- | --------------- | ---------------------------------------------------------------------------- |
+| `--directory`    | required | an HTTPS URL    | The CA's directory                                                           |
+| `--contact`      | required | up to 254 bytes | An email address the CA may write to                                         |
+| `--agree-terms`  | required |                 | Agrees to the CA's terms of service                                          |
+| `--eab-key-id`   | none     | up to 256 bytes | The key ID of an external account binding, which CAs such as ZeroSSL ask for |
+| `--eab-hmac-key` | none     | up to 256 bytes | The binding's HMAC key in base64url, or the variable `CAPSID_EAB_HMAC_KEY`   |
+| `--roots FILE`   | none     | up to 64 KiB    | PEM roots for the HTTPS certificate of a private CA's directory              |
+
+**Rules**
+
+- `--eab-key-id` and `--eab-hmac-key` need each other.
+- The CA checks a name with TLS-ALPN-01: it connects to port 443 of the name.
+  The name's DNS has to point at an edge that listens there.
+- The leader orders nothing for names under `localhost`, for IP addresses, and for names that an edge's `--edge-certificates` covers.
+- It never orders wildcard certificates, since they need a DNS challenge.
+- One certificate serves every route of a host, and stays with the host when the host passes to another project.
+- Putting an account with another directory replaces every certificate with one from the new CA.
+  Edges serve the old ones until then.
+- `capsid certificate acme rm` removes the account.
+  Certificates that were issued are served until they expire.
+- An edge keeps the certificates that it fetched, so it serves them after a restart without a controller.
+
+`capsid certificate acme inspect` shows the directory, the contact, and whether the account is registered.
+While the leader can't order anything, `idle` has the reason: the [keyring](/docs/concepts/secrets-and-identity) is sealed, or no edge runs with `--edge-acme`.
+
+### States
+
+`capsid certificate ls` shows each host's certificate, with the columns `HOST`, `STATE`, `NOT AFTER`, `RENEW AT`, and `ERROR`.
+`capsid certificate inspect HOST` adds the number of failures and the time of the next try.
+`capsid route ls` shows the state too, so a project sees why its host has no HTTPS.
+
+| State      | Meaning                                                                                                      |
+| ---------- | ------------------------------------------------------------------------------------------------------------ |
+| `pending`  | The first certificate hasn't been issued                                                                     |
+| `ready`    | Edges serve the certificate                                                                                  |
+| `renewing` | A renewal is due, and edges serve the certificate that they have. After a failed try, `ERROR` has the reason |
+| `failed`   | No certificate was ever issued, and `ERROR` has the CA's answer to the last try                              |
+
+### Orders and renewals
+
+| Rule                    | Value                                                                                |
+| ----------------------- | ------------------------------------------------------------------------------------ |
+| Renewal                 | At a random time in the CA's renewal window, or when a third of the lifetime is left |
+| Next try after an error | After 1 minute, and twice as long after each further error, up to 1 day              |
+| Orders at once          | 4, renewals first                                                                    |
+| Orders in an hour       | 100 across the cluster, with renewals                                                |
+| A host without a route  | Its certificate is removed after 7 days                                              |
+
+## Access
+
+An edge's options are set by whoever starts the daemon.
+`capsid node allow-edge` and the `certificate` commands that change something need `cluster.write`, and those that only show something need `cluster.read`.
+[Roles](/docs/reference/roles) says who has these.
+
+## Limits
+
+| Limit                                                       | Value            |
+| ----------------------------------------------------------- | ---------------- |
+| Connections to an edge                                      | 16,384           |
+| HTTP/2 requests at once on a connection                     | 256              |
+| Headers of one request                                      | 128, with 32 KiB |
+| Time for the TLS handshake                                  | 10 seconds       |
+| Time to send a request's headers                            | 10 seconds       |
+| Time from connecting to the first request                   | 15 seconds       |
+| Time that a connection stays open between requests          | 90 seconds       |
+| Bodies of function calls that an edge holds                 | 512 MiB          |
+| Bodies of function calls that an edge holds for one project | 128 MiB          |
+
+A function call over either limit of bodies gets a 503.
+Edges accept HTTP/1.1 and HTTP/2, and answer HTTP/1.0 and `CONNECT` with a 400.

@@ -1,25 +1,32 @@
 ---
 title: Check every deploy with an admission hook
-description: Write a small script that Capsid asks before each deploy or run, and refuse images that don't come from your registry.
+description: Write a script that Capsid asks before a project deploys or runs anything, refuse images from other registries, and change specs on the way.
 ---
 
-A hook is a piece of your own code that Capsid asks before it starts something.
-In this guide, you write one that accepts only images from your registry.
+An admission hook is code of yours that Capsid asks before a project, or a project below it, deploys or runs something.
+Hooks don't see [scripts](/docs/concepts/scripts) or [durable classes](/docs/concepts/durables).
+In this guide, you write one that accepts only images from your registry, and another that adds a variable to everything that starts.
 
-It applies to a project and everything below, so you need a project to put it on.
-Here that's `platform`, with the project `team` below it.
+## Create the projects
+
+```sh
+capsid project create factory
+capsid project create factory/line
+```
+
+The hook belongs to `factory`, and the team works in `factory/line`.
 
 ## Write the hook
 
 A hook can be a [script](/docs/concepts/scripts).
-It gets a JSON request, and answers with `allow`:
+It gets a request as JSON and answers with `allow`:
 
-```toml title="policy/script.toml"
+```toml title="image-policy/script.toml"
 name = "image-policy"
 main = "index.js"
 ```
 
-```js title="policy/index.js"
+```js title="image-policy/index.js"
 export default {
   async fetch(request) {
     const { spec } = await request.json();
@@ -33,51 +40,71 @@ export default {
 
 The request has these fields:
 
-| Field        | Meaning                                                              |
-| ------------ | -------------------------------------------------------------------- |
-| `operation`  | `deploy`, `create`, `run`, `function`, `pool`, or `object`           |
-| `project`    | The project it's for, such as `platform/team`                        |
-| `principal`  | Who's asking                                                         |
-| `request_id` | The request's ID                                                     |
-| `spec`       | What they want to start, like a [manifest](/docs/reference/manifest) |
+| Field        | Meaning                                                                        |
+| ------------ | ------------------------------------------------------------------------------ |
+| `operation`  | `deploy`, `create`, `run`, `function`, `pool`, or `object`                     |
+| `project`    | The project that the request is for, such as `factory/line`                    |
+| `principal`  | Who sent the request                                                           |
+| `request_id` | The request's ID                                                               |
+| `spec`       | What should start, with the fields of its [manifest](/docs/reference/manifest) |
 
 ## Turn it on
 
-Deploy the script, which starts the project's [script host](/docs/guides/run-javascript-handlers#the-script-host), and make it a hook:
+Deploy the script, which also starts the project's [script host](/docs/guides/run-javascript-handlers#the-script-host), and make it a hook:
 
 ```sh
-capsid --project platform script deploy policy
-capsid --project platform hook put image-policy --script image-policy
+capsid --project factory script deploy image-policy
+capsid --project factory hook put image-policy --script image-policy \
+  --on deploy,create,run,function,pool
 ```
 
-It now sees every deploy, create, and run, every [function](/docs/reference/function) and [pool](/docs/reference/pool) that someone deploys, and every [object](/docs/reference/kinds) that someone applies, whose `spec` is the object's.
-To ask it about some of them only, list them, such as `--on deploy,run`.
+`--on` names the operations that the hook sees:
+
+- `deploy`, `run`, `function`, and `pool` name an image, which the script checks.
+- `create` starts an instance directly through the [HTTP API](/docs/reference/http-api), from an image that's already prepared.
+  Its `spec.image` is a digest, so this script refuses every `create`.
+- `object` isn't in the list, because the `spec` of an [object](/docs/reference/kinds) has the fields of its kind and no image.
+  Without `--on`, the hook would see objects too, and refuse them all.
 
 ## Try it
 
 ```sh
-capsid --project platform/team run --rm docker.io/library/alpine:3.22 -- true
+capsid --project factory/line run --rm docker.io/library/alpine:3.22 -- true
 ```
 
 ```txt
-capsid: admission hook image-policy of project platform refused the request: use an image from registry.example.com
+capsid: admission hook image-policy of project factory refused the request: use an image from registry.example.com
 ```
 
-`capsid deploy --plan` asks the hook too, so people can check before they deploy.
+`capsid deploy --plan` asks the hook too, so people can check a manifest before they deploy it.
 
-The team can't see the hook in their list, and can't remove it.
-They do see what it refused:
+Someone with a role only in `factory/line` can't see or remove the hook, but can see what it refused:
 
 ```sh
-capsid --project platform/team events --kind admission
+capsid --project factory/line events --kind admission
 ```
+
+<Callout type="warn">
+
+This hook checks the name of an image.
+Someone with `image.write` in the project can import an image of their own under a name that starts with `registry.example.com/`.
+If the rule has to hold against them, give them a role without `image.write`, and pull the images for them.
+
+</Callout>
+
+Images that you build in the project, such as those of Python functions with packages, have other names, so this script refuses them too.
 
 ## Change a request
 
-With `--mode mutate`, a hook can also change what's being deployed.
+With `--mode mutate`, a hook can also change what starts.
 It returns the whole `spec`:
 
-```js
+```toml title="log-server/script.toml"
+name = "log-server"
+main = "index.js"
+```
+
+```js title="log-server/index.js"
 export default {
   async fetch(request) {
     const { spec } = await request.json();
@@ -87,35 +114,46 @@ export default {
 };
 ```
 
-Hooks that change something run first, then the ones that only check.
-In each group, the project's own hooks come first and the ones above it after.
-So the hook at the top has the last word.
-
-## When the hook doesn't answer
-
-A hook has 2 seconds.
-If it fails or takes longer, the request is refused.
-
-That's the safe choice, but it also refuses everything while the project's script host has no replica that serves, such as while its first one starts.
-Hooks don't see the script host itself, so Capsid can always start it again.
-
-For a hook that only watches, let requests through instead:
-
 ```sh
-capsid --project platform hook put audit --url https://hooks.example.com/admit --failure allow --timeout 1s
+capsid --project factory script deploy log-server
+capsid --project factory hook put log-server --script log-server \
+  --mode mutate --on deploy,run,function,pool
 ```
 
-`capsid hook ls` shows the last failure of each hook.
+Hooks that change something run first, and then the ones that only check.
+In each group, the project's own hooks run before those of the projects above, so the hook at the top has the last word.
 
-## Use your own server
+## Decide what happens when it fails
 
-With `--url`, Capsid sends the same JSON to your server as a POST request.
-It has to be HTTPS, at a public address, and answer without a redirect.
+A hook has 2 seconds to answer.
+If it fails or takes longer, Capsid refuses the request.
 
-With three controllers, this is the only kind that works, because a script host can't run on a controller there.
+This also refuses everything while the project's script host has no running replica.
+Hooks don't see the script host, so Capsid can always start it again.
 
-## Remove it
+A hook that only watches can let requests through instead:
 
 ```sh
-capsid --project platform hook rm image-policy
+capsid --project factory hook put audit --url https://hooks.example.com/admit \
+  --failure allow --timeout 1s
 ```
+
+`capsid --project factory hook ls` shows the last failure of each hook.
+
+With `--url`, as here, Capsid sends the same JSON to a server of yours as a POST request.
+The server needs HTTPS and a public address, and has to answer without a redirect.
+
+## Clean up
+
+Remove one hook, or the projects with everything in them:
+
+```sh
+capsid --project factory hook rm audit
+capsid project rm factory --purge --yes
+```
+
+## Next
+
+- [Scripts](/docs/reference/script) lists the limits of a script and its host.
+- [Profiles](/docs/concepts/profiles) limit runtimes, network access, and sizes without code.
+- [Watch events](/docs/concepts/events-and-metrics) to follow refusals as they happen.

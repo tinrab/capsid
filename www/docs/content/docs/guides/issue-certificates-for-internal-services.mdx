@@ -3,8 +3,18 @@ title: Issue certificates for internal services
 description: Give a project's services TLS certificates from its own Capsid certificate authority, renewed for them, and let clients trust only that authority.
 ---
 
-In this guide, an API service serves HTTPS under a private name, and a worker calls it trusting only the project's own authority.
-Neither needs a public CA or a certificate copied around by hand: the guest agent writes each certificate and replaces it before it expires.
+In this guide, a sandbox serves HTTPS under a private name, and another one calls it and trusts only your project's own certificate authority.
+You need no public CA, and Capsid replaces each certificate before it expires.
+
+## Before you start
+
+The daemon needs its [seal file](/docs/installation#install) or an open [keyring](/docs/concepts/secrets-and-identity#the-keyring), because the authority's key is stored encrypted.
+
+The two sandboxes reach each other over a [private network](/docs/guides/connect-services):
+
+```sh
+capsid network create accounting --service invoices:8443
+```
 
 ## Create the authority
 
@@ -12,59 +22,86 @@ Neither needs a public CA or a certificate copied around by hand: the guest agen
 capsid ca create internal --domain internal.acme.example
 ```
 
-The root may certify only `internal.acme.example` and names under it.
-A certificate for any other name fails verification in OpenSSL and rustls, even if someone signs one with the root key.
+The authority signs certificates only for `internal.acme.example` and the names under it.
+Its root certificate says so too, so a client that checks name constraints, as OpenSSL and rustls do, refuses any other name.
 
-## Give the API its certificate
+## Serve HTTPS
 
-```toml title="api.toml"
-name = "api"
-kind = "service"
-image = "api"
-argv = ["/app/api", "--tls-cert", "/run/capsid/certificates/api/certificate.pem", "--tls-key", "/run/capsid/certificates/api/key.pem"]
+`--certificate` asks for a certificate from the authority `internal`:
 
+```sh
+capsid run -d --name invoices \
+  --network accounting --private-service invoices:8443 \
+  --certificate web=internal:invoices.internal.acme.example \
+  docker.io/library/python:3.14-slim -- python3 -m http.server 8443 \
+  --tls-cert /run/capsid/certificates/web/certificate.pem \
+  --tls-key /run/capsid/certificates/web/key.pem
+```
+
+Before the program starts, Capsid writes `certificate.pem`, `key.pem`, and `bundle.pem` to `/run/capsid/certificates/web/`.
+A certificate is valid for 24 hours, and Capsid replaces the files after 12.
+A program that reads its certificate only when it starts, as this one does, has to restart at least every 12 hours.
+
+In a manifest:
+
+```toml
 [[identity.certificates]]
-name = "api"
+name = "web"
 ca = "internal"
-names = ["api.internal.acme.example"]
+names = ["invoices.internal.acme.example"]
+```
+
+## Call it
+
+The **bundle** has the root certificate that a client needs:
+
+```sh
+capsid ca bundle internal > roots.pem
+capsid run -d --name accountant \
+  --network accounting --allow-service invoices:8443 \
+  docker.io/library/python:3.14-slim -- sleep infinity
+capsid cp roots.pem accountant:/root/roots.pem
+```
+
+This program connects to `invoices` and checks that the certificate has the private name:
+
+```python title="call.py"
+import socket
+import ssl
+
+NAME = "invoices.internal.acme.example"
+
+context = ssl.create_default_context(cafile="/root/roots.pem")
+with socket.create_connection(("invoices", 8443)) as connection:
+    with context.wrap_socket(connection, server_hostname=NAME) as tls:
+        tls.sendall(f"GET / HTTP/1.0\r\nHost: {NAME}\r\n\r\n".encode())
+        print(tls.recv(1024).decode().splitlines()[0])
 ```
 
 ```sh
-capsid deploy api.toml
+capsid exec -i accountant -- python3 - < call.py
 ```
 
-Before the program starts, `/run/capsid/certificates/api/` holds `certificate.pem`, `key.pem`, and `bundle.pem`.
-The certificate lives 24 hours and is replaced after 12; reload it when the file changes, or restart on a schedule shorter than a day.
-
-## Trust only the authority
-
-The worker binds the authority to read its roots, and nothing more:
-
-```toml title="worker.toml"
-[[ca]]
-name = "internal"
-access = "trust"
+```txt
+HTTP/1.0 200 OK
 ```
 
-```python
-import ssl
+A program that runs for long can read the bundle itself, so that it gets a new root too.
+Start its sandbox with `--ca internal:trust`, and use [`CertificateAuthority("internal").bundle()`](/docs/reference/python-in-a-sandbox#certificate-authorities) from the Python SDK.
 
-import capsid
+## Issue one for a program outside Capsid
 
-context = ssl.create_default_context(cadata=capsid.CertificateAuthority("internal").bundle())
-```
-
-The same bundle is in `bundle.pem` next to each delivered certificate, and `capsid ca bundle internal` prints it for programs outside Capsid.
-
-## Use your own key
-
-A program that makes its own key sends a CSR, and the key never leaves it:
+A program elsewhere can make its own key and send only a signing request:
 
 ```sh
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
-  -keyout db.key -subj /CN=db -addext subjectAltName=DNS:db.internal.acme.example -out db.csr
-capsid ca issue internal --csr db.csr --output-dir ./db
+  -keyout ledger.key -out ledger.csr \
+  -subj /CN=ledger -addext subjectAltName=DNS:ledger.internal.acme.example
+capsid ca issue internal --csr ledger.csr --output-dir ./ledger
 ```
+
+`ledger/` then has the certificate and the bundle.
+Capsid doesn't renew this certificate, so issue another one before the 24 hours end.
 
 ## Rotate the root
 
@@ -73,18 +110,19 @@ capsid ca rotate internal
 ```
 
 New certificates come from the new root at once.
-The bundle lists both roots for the next 30 days, the longest a certificate of the old root can live, so clients that reread the bundle keep accepting both.
+The bundle has both roots for the next 30 days, the longest that a certificate of the old one can live.
+Give clients the new bundle right after a rotation: one that has only the old root refuses new certificates.
 
-## Log in with SSH certificates
-
-An SSH authority replaces copying public keys to every host:
+## Clean up
 
 ```sh
-capsid ca create ops --kind ssh --principal alice --domain internal.acme.example
-capsid ca bundle ops > /etc/ssh/capsid-ops.pub
-capsid ca sign ops --public-key ~/.ssh/id_ed25519.pub --principal alice > ~/.ssh/id_ed25519-cert.pub
+capsid stop invoices && capsid rm invoices
+capsid stop accountant && capsid rm accountant
+capsid network rm accounting
+capsid ca rm internal --yes
 ```
 
-With `TrustedUserCAKeys /etc/ssh/capsid-ops.pub` in `sshd_config`, `ssh alice@host` works for the next 8 hours, and then `alice` signs again.
+## Next
 
-See [Certificate authorities](/docs/reference/ca) for every option and limit.
+- [Certificate authorities](/docs/reference/ca): lifetimes, access, limits, and [SSH certificates](/docs/reference/ca#ssh) for hosts and people
+- [Verify a sandbox's identity](/docs/guides/verify-sandbox-identity): certificates and tokens that name the sandbox

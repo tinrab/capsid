@@ -9,7 +9,7 @@ export type { Appended, SnapshotObject, SnapshotRef, Tail as LedgerTail, Writer 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
 export interface ExecutionContext {
-  // Lets work go on after the response is sent, with its body.
+  // Lets work continue after the response is sent, with its body.
   waitUntil(promise: Promise<unknown>): void;
   passThroughOnException(): void;
 }
@@ -82,16 +82,24 @@ export type Script<Env = Record<string, unknown>> = Handlers<Env>;
 
 export interface ObjectDescription {
   key: string;
+  // The hex SHA-256 of the object's bytes, as `etag` is.
+  version: string;
   size: number;
   etag: string;
   httpEtag: string;
   uploaded: Date;
-  httpMetadata: { contentType?: string };
+  httpMetadata: { contentType: string };
   customMetadata: Record<string, string>;
+  checksums: { sha256: string };
+  // The part of the object that `get` returned for a `range`.
+  range?: { offset: number; length: number };
+  // Sets the object's `content-type`.
+  writeHttpMetadata(headers: Headers): void;
 }
 
 export interface ObjectBody extends ObjectDescription {
   body: ReadableStream<Uint8Array>;
+  bodyUsed: boolean;
   text(): Promise<string>;
   json<T = Json>(): Promise<T>;
   arrayBuffer(): Promise<ArrayBuffer>;
@@ -125,13 +133,13 @@ export interface Bucket {
   head(key: string): Promise<ObjectDescription | null>;
   get(
     key: string,
-    options?: { range?: Range; onlyIf?: Conditions | Headers },
+    options?: { range?: Range | Headers; onlyIf?: Conditions | Headers },
   ): Promise<ObjectBody | ObjectDescription | null>;
   put(
     key: string,
     value: BucketValue,
     options?: {
-      httpMetadata?: { contentType?: string };
+      httpMetadata?: { contentType?: string } | Headers;
       customMetadata?: Record<string, string>;
       onlyIf?: Conditions | Headers;
     },
@@ -283,7 +291,8 @@ export interface Sandboxes {
 // What every script's `env` has besides its own bindings.
 export interface CapsidEnv {
   CAPSID: ProjectApi;
-  SANDBOXES: Sandboxes;
+  // Set when the script has a `[sandboxes]` budget.
+  SANDBOXES?: Sandboxes;
   CAPSID_BROKER_URL?: string;
 }
 

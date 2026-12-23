@@ -1,9 +1,10 @@
 ---
 title: Scripts
-description: Small JavaScript handlers that share one sandbox, for webhooks, small APIs, and scheduled tasks.
+description: What a script is, what it can and can't do, and how Capsid runs many of them in one sandbox.
 ---
 
-A script is a JavaScript function that answers HTTP requests:
+A script is JavaScript that answers HTTP requests without a sandbox of its own.
+Use one for small things, such as a webhook, a redirect, or a scheduled call to an API.
 
 ```js title="index.js"
 export default {
@@ -13,45 +14,55 @@ export default {
 };
 ```
 
-If you've used Cloudflare Workers, this looks familiar.
+```sh
+capsid script deploy .
+```
 
-Scripts are for small things: a webhook, a redirect, a cron job that calls an API.
-They start in milliseconds and use little memory, because they don't each have a VM.
-Many scripts share a **script host**, a service that Capsid runs in your project, which runs them in V8, the engine from Chrome.
-You don't build or start it: it comes with your first script or script-backed durable class and goes with the last one, and you only choose its size and how far it scales.
+The shape is that of Cloudflare Workers.
+A [route](/docs/concepts/routes) with `--script` sends requests from outside to the script.
+
+## Where scripts run
+
+All scripts of a project run in its **script host**, a service that runs them in V8, the JavaScript engine of Chrome.
+A script starts in milliseconds and uses little memory, because it needs no VM of its own.
+
+Capsid starts the script host with your first script or script-backed durable class, and removes it with the last one.
+`capsid script host` changes its size and its number of replicas.
+
+V8 keeps the scripts of one project apart from each other.
+Scripts of different projects never share a script host, so each project's scripts are also in a sandbox of their own.
 
 ## What a script can do
 
-It can call other services with `fetch`, read its settings and secrets from `env`, and run on a schedule.
-It has the usual Web APIs, but no files, no processes, and no Node.js modules.
+- Read its settings and secrets from `env`, and use the project's buckets, functions, and other resources through it.
+- Run on a schedule.
+- Export classes that keep state per key, such as one object for each chat room.
+  Those are [durables](/docs/concepts/durables).
+- Handle the objects of a [kind](/docs/concepts/kinds), a type of record that you define.
+  Capsid calls the script with each object, and the script creates what the object asks for.
+- Call other servers with `fetch`, once you allow it.
+  The script host has no network access until you run `capsid script host --egress public`.
+
+A script has the usual Web APIs, but no files, no processes, and no Node.js modules.
 If you need those, use a [service](/docs/concepts/workloads) or a [function](/docs/concepts/functions).
 
-A script can also export classes whose objects keep state per key, such as one object per chat room with its own SQLite database.
-Those are [durables](/docs/concepts/durables), and the same script hosts run them.
+## Versions
 
-A script can reconcile the objects of a [kind](/docs/concepts/kinds) that your project declares: Capsid calls it with each object, and it builds what the object asks for.
+Each `capsid script deploy` makes a version.
+A script host loads it first, and only a version that loads gets traffic.
+If it fails to load, the deploy fails, and the version before it keeps running.
 
-## Deploying
-
-`capsid script deploy` uploads your files.
-The host loads the new version, and if that works, it takes over.
-A [route](/docs/concepts/routes) with `--script` takes requests from outside to it.
-A version with an error never gets any traffic.
-
-`capsid script rollback` goes back.
+`capsid script rollback` makes the version before the active one active again.
 
 ## Limits
 
-Each script has a limit for CPU time, memory, and how long a request may take.
-Waiting for an answer from another server doesn't count as CPU time.
-
-## Isolation
-
-Scripts of one project share hosts, and are kept apart by V8.
-Scripts of different projects never share a host.
+An invocation has 30 seconds of CPU time, and its response has to start within 60 seconds.
+Waiting for another server uses no CPU time.
+You can change both limits, and the script's memory, in its `script.toml`.
 
 ## Next
 
-- [Run JavaScript handlers](/docs/guides/run-javascript-handlers) deploys a script, routes requests to it, and sizes its host.
-- [Build an operator](/docs/guides/build-an-operator) reconciles the objects of a kind with a script.
-- The [reference](/docs/reference/script) lists the APIs and limits.
+- [Run JavaScript handlers](/docs/guides/run-javascript-handlers)
+- [Build an operator](/docs/guides/build-an-operator)
+- [`script.toml`, limits, and versions](/docs/reference/script), and [the Web APIs](/docs/reference/script-runtime)
+- [How scripts run](/docs/architecture/scripts)

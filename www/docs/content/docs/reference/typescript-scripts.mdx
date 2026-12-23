@@ -1,0 +1,141 @@
+---
+title: 'TypeScript SDK: scripts'
+description: The types of the @capsidjs/script package for the handlers, the bindings, and the durable objects of a script written in TypeScript.
+---
+
+The `@capsidjs/script` package has the types for a [script](/docs/reference/script) that you write in TypeScript.
+It isn't on npm yet, so [build and install it](/docs/reference/typescript-sdk) from a checkout of Capsid.
+
+```ts title="src/index.ts"
+import type { Bucket, CapsidEnv, Script } from '@capsidjs/script';
+
+interface Env extends CapsidEnv {
+  GREETING: string;
+  FILES: Bucket;
+}
+
+export default {
+  async fetch(request, env) {
+    const name = new URL(request.url).pathname.slice(1);
+    await env.FILES.put('latest.txt', name);
+    return new Response(`${env.GREETING}, ${name}`);
+  },
+} satisfies Script<Env>;
+```
+
+It has only types, so `import type` adds nothing to your script.
+Compile the script with `tsc`, and name its output in the script file:
+
+```toml title="script.toml"
+name = "typed"
+main = "dist/index.js"
+modules = ["dist/index.js"]
+
+[vars]
+GREETING = "Hello"
+
+[buckets]
+FILES = "uploads"
+```
+
+These compiler options fit the script host:
+
+```json title="tsconfig.json"
+{
+  "include": ["src"],
+  "compilerOptions": {
+    "strict": true,
+    "module": "ES2022",
+    "moduleResolution": "Bundler",
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM"],
+    "types": [],
+    "verbatimModuleSyntax": true,
+    "outDir": "dist",
+    "rootDir": "src"
+  }
+}
+```
+
+`tsc` doesn't check that `Env` has the names of the script file.
+Durations are in milliseconds, such as `waitMs` and `lifetimeMs`.
+
+## Handlers
+
+| Type                         | For                                                                                    |
+| ---------------------------- | -------------------------------------------------------------------------------------- |
+| `Script<Env>`                | The default export                                                                     |
+| `Handlers<Env>`              | The same: an object with any of `fetch`, `scheduled`, `event`, and `reconcile`         |
+| `ExecutionContext`           | The `ctx` of the [handlers](/docs/reference/script-runtime#handlers), with `waitUntil` |
+| `ScheduledEvent`             | The event of `scheduled`, with `cron` and `scheduledTime`                              |
+| `ProjectEvent`               | The [event](/docs/reference/script-runtime#events) of `event`                          |
+| `CustomObject<Spec, Status>` | The object that [`reconcile`](/docs/reference/script-runtime#reconcile) gets           |
+| `ReconcileContext<Status>`   | The `ctx` of `reconcile`, with `status`, `finalize`, and `release`                     |
+| `Reconciled`                 | What `reconcile` returns to run again: `{ after_ms }`                                  |
+| `CapsidEnv`                  | The names that Capsid adds to [`env`](#bindings)                                       |
+| `Json`                       | Any value that JSON can hold                                                           |
+
+## Bindings
+
+`CapsidEnv` has the names that Capsid adds to `env`:
+
+| Name                | Type         | Meaning                                                                                                        |
+| ------------------- | ------------ | -------------------------------------------------------------------------------------------------------------- |
+| `CAPSID`            | `ProjectApi` | The [project API](/docs/reference/script-bindings#the-project-api)                                             |
+| `SANDBOXES`         | `Sandboxes`  | The script's [sandboxes](/docs/reference/script-bindings#sandboxes), if the script file has `[sandboxes]`      |
+| `CAPSID_BROKER_URL` | `string`     | The address of the [broker routes](/docs/reference/egress#broker-route), if the script's egress policy has any |
+
+Extend it with a property for each name in the script file:
+
+| Table in `script.toml` | Type                   | Methods                                                                            |
+| ---------------------- | ---------------------- | ---------------------------------------------------------------------------------- |
+| `[vars]`, `[secrets]`  | `string`               |                                                                                    |
+| `[buckets]`            | `Bucket`               | [Buckets](/docs/reference/script-bindings#buckets)                                 |
+| `[ledgers]`            | `Ledger`               | [Ledgers](/docs/reference/script-bindings#ledgers)                                 |
+| `[kms]`                | `KmsKey`               | [KMS keys](/docs/reference/script-bindings#kms-keys)                               |
+| `[ca]`                 | `CertificateAuthority` | [Certificate authorities](/docs/reference/script-bindings#certificate-authorities) |
+| `[functions]`          | `RemoteFunction`       | [Functions](/docs/reference/script-bindings#functions)                             |
+| `[durables]`           | `DurableNamespace`     | [Durables](/docs/reference/script-bindings#durables)                               |
+
+These are the types of what the methods take and return:
+
+| Types                                                                                            | Used by                                                                       |
+| ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| `ObjectDescription`, `ObjectBody`, `BucketListing`                                               | What a `Bucket` returns for an object, an object with its content, and a list |
+| `BucketValue`, `Conditions`, `Range`                                                             | The value, the `onlyIf`, and the `range` that a `Bucket` takes                |
+| `LedgerEntry`, `LedgerPage`, `LedgerTail`, `Appended`, `Writer`, `SnapshotRef`, `SnapshotObject` | The answers of a `Ledger`, and the objects of `putSnapshotObjects`            |
+| `Data`                                                                                           | The text or bytes that a `Ledger` and a `KmsKey` take                         |
+| `FunctionCalls`                                                                                  | `call`, `stream`, and `spawn` of a `RemoteFunction` or of one of its methods  |
+| `DurableHandle`                                                                                  | A handle on one durable object                                                |
+| `Manifest`                                                                                       | The manifest that `Sandboxes` takes, as JSON                                  |
+
+## Durable objects
+
+A class of [durable objects](/docs/reference/durable-object) implements `DurableObject`, and its constructor gets a `DurableContext`:
+
+```ts title="src/counter.ts"
+import type { DurableContext, DurableObject } from '@capsidjs/script';
+
+export class Counter implements DurableObject {
+  private readonly ctx: DurableContext;
+
+  constructor(ctx: DurableContext) {
+    this.ctx = ctx;
+  }
+
+  async fetch() {
+    const count = (this.ctx.storage.get<number>('count') ?? 0) + 1;
+    this.ctx.storage.put('count', count);
+    return Response.json({ count });
+  }
+}
+```
+
+| Type             | For                                                                                    |
+| ---------------- | -------------------------------------------------------------------------------------- |
+| `DurableObject`  | The [handlers](/docs/reference/durable-object#object-handlers) that the class can have |
+| `DurableContext` | The [`ctx`](/docs/reference/durable-object#ctx) of an object                           |
+| `Storage`        | `ctx.storage`                                                                          |
+| `Step`           | [`ctx.step`](/docs/reference/durable-object#steps)                                     |
+| `AlarmInfo`      | The argument of the [`alarm`](/docs/reference/durable-object#alarms) handler           |
+| `DurableSocket`  | A [WebSocket](/docs/reference/durable-object#websockets) of the object                 |

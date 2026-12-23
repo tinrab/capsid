@@ -627,7 +627,7 @@ async fn follow(
                     output.progress(format_args!("cancelling {group}"));
                 } else {
                     output.progress(format_args!(
-                        "{group} goes on; `capsid dev run --attach {group}` follows it again"
+                        "{group} keeps running; `capsid dev run --attach {group}` follows it again"
                     ));
                     return Ok(ExitCode::from(INTERRUPTED));
                 }
@@ -661,7 +661,7 @@ fn status(inspection: &Inspection) -> String {
 }
 
 // Asks on the terminal whether to cancel the group; without a terminal the
-// group goes on.
+// group keeps running.
 async fn cancel(client: &Client, group: &Selector) -> Result<bool> {
     if !io::stdin().is_terminal() {
         return Ok(false);

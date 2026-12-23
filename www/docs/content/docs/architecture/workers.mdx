@@ -3,71 +3,82 @@ title: Workers and supervisors
 description: How a Capsid worker decides whether it has room, starts a supervisor for each attempt, and finds its VMs again after a restart.
 ---
 
-A worker turns records into running VMs.
-Each `capsid worker` is one, and every daemon runs one for its own host, unless you start it with `--no-worker`.
+A worker turns the controller's records into running instances.
+It checks that its host has room, starts one supervisor process for each attempt, and reports to the controller what happened.
+Supervisors don't depend on the worker, so instances keep running while it restarts.
 
-The daemon's own worker gets no shortcuts.
-It has a certificate of the cluster, opens a session with the leader, and asks what to run, the same as a worker on another host.
-It only tries its own controller first, over a Unix socket, so it needs no network.
-If another controller leads, the worker goes to that one, and its instances stay up.
+On a host that only runs instances, the worker is the program `capsid worker`.
+Every daemon also has a worker for its own host, unless you start it with `--no-worker` or the host offers no runtime.
+
+The daemon's worker works like a worker on another host.
+It has a certificate of the cluster, opens a session with the leader, and asks what to run.
+The one difference is that it tries its own controller first, over a Unix socket, so it needs no network.
+If another controller leads, the worker connects to that one, and its instances keep running.
 
 ## Checking for room
 
-Before it starts an attempt, a worker checks that the host can take it:
+Before a worker starts an attempt, it checks that the host has room for it:
 
-- **CPU:** the vCPUs of everything it runs, added up, can't be more than it promises, which is four for each CPU of the host unless `--cpu-overcommit` says otherwise.
-- **Memory:** everything it runs has to fit in the host's memory, plus what the supervisors and network helpers need. It's never promised twice.
-- **Disk:** the whole writable disk has to fit, because Capsid reserves all of it up front.
+| Resource | What has to fit                                                                                                  | What stays free |
+| -------- | ---------------------------------------------------------------------------------------------------------------- | --------------- |
+| CPU      | The vCPUs of all instances, up to 4 for each CPU of the host. `--cpu-overcommit` changes the 4.                  | nothing         |
+| Memory   | The memory of all instances, plus what their supervisors and network processes need. Memory isn't overcommitted. | 512 MiB         |
+| Disk     | The full size of every writable disk, because Capsid allocates all of it when it creates the disk.               | 512 MiB         |
 
-It counts what you asked for, not what your programs use.
+The worker counts what you asked for, whatever your programs use.
 A host with ten idle VMs can be full.
-In return, ten busy neighbors can't push an instance out of memory.
-They can slow it down: when all CPUs are busy, each instance gets time in proportion to its vCPUs.
+In return, no neighbor can take memory away from an instance.
+Neighbors can slow it down: when all CPUs are busy, each instance gets CPU time in proportion to its vCPUs.
 
-A daemon also builds images and runs publishers.
-It and its worker count against one budget for the host, so they can't both take the last gigabyte.
+The worker also checks the memory and disk that are available at that moment.
+If other programs on the host use a lot of either, it refuses an attempt earlier than the sums suggest.
 
-If there's no room, the attempt stays pending with a reason, and the worker tries again on the next pass.
+A daemon also builds images and publishes ports.
+It shares one budget with its worker, so the two can't both use the last gigabyte.
+
+If there's no room, the attempt stays pending with a reason, and the worker tries again.
 
 ## One supervisor for each attempt
 
-An attempt is one boot of an instance.
+An attempt is one start of an instance.
 The worker writes a file with everything the supervisor needs to know, then starts the supervisor with the attempt's ID.
 
-From then on, the two talk through files in the attempt's directory.
+After that, the two communicate through files in the attempt's directory.
 The supervisor writes its status there, and the worker reads it.
 To stop an attempt, the worker writes a stop request, and the supervisor finds it.
+They use files because a file is still there after either of the two has restarted, and a socket isn't.
 
-Files sound old-fashioned next to a socket, but they have one big advantage: they're still there after either side restarts.
+A supervisor takes these steps:
 
-A supervisor has a simple life:
-
-1. Lock the attempt, so a second supervisor for it can't start.
-2. Claim the disks, and create the writable one if it's missing.
-3. Set up the network.
-4. Start the VM, container, or process.
-5. Ask the guest agent how it's doing every 50 milliseconds, and write down what changes.
-6. When it ends, save the exit status and the last output, give back the disks and the network, and exit.
+1. It locks the attempt, so a second supervisor for it can't start.
+2. It claims the disks, and creates the writable one if it's missing.
+3. It sets up the network.
+4. It starts the VM, the container, or the process.
+5. It asks the guest agent for its status every 50 milliseconds, and records what changes.
+6. When the attempt ends, it saves the exit status and the last output, releases the disks and the network, and exits.
 
 ## After the daemon restarts
 
-Supervisors run as their own systemd services, so they don't stop with the daemon.
-So do publishers, which keep the ports of your services open and connected to their replicas meanwhile.
+Supervisors run as systemd services of their own, so they don't stop with the daemon.
+On a host without a systemd manager, they're processes in sessions of their own.
+They keep running there too, but nothing limits their memory and CPU from outside.
 
-When the worker starts again, it goes through its instances and reads each status file.
-The file names the supervisor by process ID and start time, because an ID alone might have been reused by some other program.
-If that process is still alive, the worker takes the attempt back as if nothing had happened.
+Publishers hold the published ports of your workloads and connect them to the replicas.
+They also run as services of their own if the daemon runs as root.
 
-If the supervisor is gone but its VM isn't, the worker stops the VM.
-Nobody is watching that VM's lifetime or its network rules any more, so it can't be left running.
+When the worker starts again, it reads the status file of each of its instances.
+The file names the supervisor by its process ID and start time, because the ID alone may have been reused by another program.
+If that process is still alive, the worker takes the attempt back, and the program in it notices nothing.
+
+If the supervisor is gone but its VM is still there, the worker stops the VM.
+Without a supervisor, nothing enforces that VM's lifetime or its network rules.
 
 ## When Capsid doesn't know
 
-Suppose the host loses power in the middle of a job.
-Did the job finish?
-There's no exit status to read, so Capsid reports the attempt as `unknown` instead of picking an answer.
+If the host loses power in the middle of a job, there's no exit status to read.
+The job may have finished or not, so Capsid reports the attempt as `unknown`.
 
-What happens next is up to the instance's restart policy:
+The instance's restart policy decides what happens next:
 
 | Policy           | After a failure | After a clean exit | After an unknown end |
 | ---------------- | --------------- | ------------------ | -------------------- |
@@ -78,23 +89,26 @@ What happens next is up to the instance's restart policy:
 `on_failure` doesn't restart after an unknown end, because the program might have finished, and running it twice could do harm.
 Choose `unless_stopped` for programs that are safe to run again.
 
-Restarts wait a little longer each time: 1 second, then 2, 4, and so on up to a minute.
-After a minute of running well, the count starts over.
+The wait before a restart grows: 1 second, then 2, then 4, up to a minute.
+After the instance has run for a minute, the wait starts at 1 second again.
 
-## The worker's own notebook
+## The worker's journal
 
-A worker keeps a small SQLite database, its journal.
-It records which attempts this host is responsible for and how far their cleanup has got.
+Each worker keeps a small SQLite database, its journal.
+It records which attempts this host is responsible for and how far their cleanup has come.
 
 The journal belongs to the host and isn't replicated.
-It answers a question that no controller can: is it certain that this attempt has stopped?
-Only then does the worker free its disks and its share of the host, and only then can the instance start somewhere else.
+It answers a question that a controller can't: whether an attempt has certainly stopped.
+Only when it has does the worker free the attempt's disks and its share of the host, and only then can the instance start on another host.
 
 ## Where the code is
 
 | Crate                   | What it holds                                             |
 | ----------------------- | --------------------------------------------------------- |
 | `capsid-worker`         | Checking for room, starting attempts, and comparing state |
+| `capsid-placement`      | The sums of memory and disk that a check for room uses    |
 | `capsid-supervisor`     | The life of one attempt                                   |
-| `capsid-attempt`        | The files the two share                                   |
+| `capsid-attempt`        | The files that the worker and the supervisor share        |
 | `capsid-worker-journal` | The journal                                               |
+| `capsid-task`           | The start of a helper process, as a service or a child    |
+| `capsid-host`           | The services of systemd, in `systemd`                     |

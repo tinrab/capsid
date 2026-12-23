@@ -1,0 +1,277 @@
+---
+title: Scale workers on a queue
+description: Report the length of a queue to Capsid, so that it starts workers for what waits and stops them when they're idle.
+---
+
+In this guide, a program on the host hands files to workers in sandboxes.
+It reports how many files wait, and Capsid starts up to three workers for them.
+When the queue is empty, Capsid stops the workers one at a time, each only after your program confirmed that it's idle.
+
+Use this when clients don't connect to the workers, so that Capsid has no connections or requests to count.
+If your work is a set of Python calls, a [function](/docs/guides/deploy-python-functions) has a queue and scales without any of this.
+
+## Before you start
+
+You need Python 3 on the host.
+
+## Deploy the workers
+
+```toml title="converters.toml"
+name = "converters"
+kind = "service"
+image = "docker.io/library/alpine:3.22"
+argv = ["/bin/sh", "-c", "touch /tmp/ready; exec sleep infinity"]
+replicas = 0
+
+[resources]
+vcpus = 1
+memory_mib = 128
+writable_mib = 64
+
+[readiness]
+kind = "file"
+path = "/tmp/ready"
+
+[autoscale]
+min_replicas = 0
+max_replicas = 3
+scale_down_window_ms = 15000
+
+[autoscale.source]
+kind = "queue"
+capacity_per_replica = 1
+report_ttl_ms = 10000
+idle_timeout_ms = 60000
+```
+
+```sh
+capsid deploy converters.toml
+```
+
+A worker here only waits for commands, which the program on the host runs in it with `capsid exec`.
+
+- `capacity_per_replica` is how many tasks one worker has at a time.
+  Capsid adds the waiting and the running tasks, and divides them by this number to get the number of replicas.
+- `report_ttl_ms` is how long a report counts.
+  Without a newer one, the number of replicas stays as it is.
+- `idle_timeout_ms` is how long Capsid waits for your program to confirm that a worker is idle.
+  Set it to more than your longest task.
+
+## Write the program that reports
+
+The program does three things each second: it hands files to idle workers, it sends a report, and it answers when Capsid wants to stop a worker.
+
+```python title="dispatch.py"
+import json
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+SERVICE = "converters"
+QUEUE, DONE = Path("queue"), Path("done")
+CONVERT = ["sh", "-c", "sleep 10; tr a-z A-Z"]
+
+running = {}  # the instance, with its file and the `capsid exec` that converts it
+
+
+def capsid(*arguments, value=None):
+    text = None if value is None else json.dumps(value)
+    command = ["capsid", "--json", "workload", *arguments]
+    result = subprocess.run(command, input=text, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip())
+    return json.loads(result.stdout)
+
+
+def control(operation):
+    change = {"request_id": str(uuid.uuid4()), "operation": operation}
+    return capsid("autoscale", "queue", "control", SERVICE, "-", value=change)
+
+
+def collect():
+    for instance, (name, process) in list(running.items()):
+        if process.poll() is None:
+            continue
+        del running[instance]
+        if process.returncode == 0:
+            (QUEUE / name).unlink()
+            print("converted", name, flush=True)
+        else:
+            print("trying again:", name, flush=True)
+
+
+def dispatch(instance, attempt, name):
+    command = ["capsid", "exec", "-i", instance, "--attempt", attempt, "--", *CONVERT]
+    with (QUEUE / name).open("rb") as source, (DONE / name).open("wb") as target:
+        process = subprocess.Popen(
+            command, stdin=source, stdout=target, stderr=subprocess.DEVNULL
+        )
+    running[instance] = name, process
+
+
+def tick():
+    collect()
+    service = capsid("inspect", SERVICE)
+    scaling = service["autoscale"]
+    state = scaling["queue"]
+
+    leaving = state["retirement"]
+    if leaving and leaving["phase"]["kind"] in ("cancelled", "completed"):
+        leaving = None
+    if leaving and leaving["phase"]["kind"] == "cancelling":
+        answer(leaving, "acknowledge_cancellation")
+        return
+
+    # Only a bound replica that is ready can take a file.
+    workers = [
+        {
+            "revision": entry["replica"]["revision"],
+            "instance": entry["instance"]["id"],
+            "attempt": entry["instance"]["attempt"],
+        }
+        for entry in service["replicas"]
+        if entry["replica"]["state"]["kind"] == "bound"
+        and entry["instance"]
+        and entry["instance"]["desired"] == "running"
+        and entry["instance"]["observed"].get("application_ready")
+    ]
+    taken = {name for name, _ in running.values()}
+    files = sorted(QUEUE.iterdir(), key=lambda file: file.stat().st_mtime)
+    waiting = [file for file in files if file.name not in taken]
+    for worker in workers:
+        instance = worker["instance"]
+        stays = not leaving or leaving["target"]["instance"] != instance
+        if waiting and stays and instance not in running:
+            dispatch(instance, worker["attempt"], waiting.pop(0).name)
+
+    reporter = state["authority"]
+    if not reporter or reporter["policy_generation"] != scaling["generation"]:
+        register = {"kind": "replace", "expected": reporter} if reporter else {"kind": "register"}
+        state = control({**register, "reporter": str(uuid.uuid4())})
+
+    report(state, waiting, workers)
+    if leaving and leaving["phase"]["kind"] == "quiescing":
+        if leaving["target"]["instance"] not in running:
+            answer(leaving, "acknowledge_idle")
+
+
+def report(state, waiting, workers):
+    last = state["observation"]
+    busy = [int(worker["instance"] in running) for worker in workers]
+    oldest = waiting[0].stat().st_mtime if waiting else None
+    value = {
+        "authority": state["authority"],
+        "sequence": last["report"]["sequence"] + 1 if last else 1,
+        "queued": len(waiting),
+        "active": sum(busy),
+        "oldest_waiting_ms": max(0, int((time.time() - oldest) * 1000)) if waiting else None,
+        "workers": [{"target": w, "active": n} for w, n in zip(workers, busy)],
+    }
+    capsid("autoscale", "queue", "report", SERVICE, "-", value=value)
+
+
+def answer(leaving, kind):
+    control(
+        {
+            "kind": kind,
+            "authority": leaving["authority"],
+            "retirement": leaving["id"],
+            "target": leaving["target"],
+        }
+    )
+
+
+QUEUE.mkdir(exist_ok=True)
+DONE.mkdir(exist_ok=True)
+while True:
+    try:
+        tick()
+    except RuntimeError as error:
+        print("trying again:", error, flush=True)
+    time.sleep(1)
+```
+
+`capsid workload autoscale queue` has a command for each kind of message, and both take JSON from a file, or from standard input with `-`:
+
+- **`control` registers the program as the reporter.**
+  The answer has its `authority`, which every report repeats.
+  A service has one reporter.
+  Another program can only take over with `replace`, and reports with the old `authority` are then refused.
+  A pause, a resume, and a change of `[autoscale]` also end the `authority`, which `policy_generation` shows.
+- **`report` sends the state of the queue.**
+  `sequence` grows with each report.
+  `queued` is what waits, `active` is what runs, and `workers` lists every ready replica with its share of `active`.
+  A report that names a replica that is gone is refused, so the program reads the service again and sends a new one.
+- **`control` also answers a `retirement`.**
+  When the load needs fewer workers, Capsid picks the one with the fewest tasks and waits.
+  The program gives this worker no more files, and sends `acknowledge_idle` once its last one is done.
+  Capsid then stops the worker.
+  If new files arrive first, or the program doesn't answer within `idle_timeout_ms`, Capsid keeps the worker, and `acknowledge_cancellation` says that the program may use it again.
+
+## Run it
+
+Put six files into the queue, and start the program:
+
+```sh
+mkdir -p queue
+for n in 1 2 3 4 5 6; do echo "text $n" > queue/$n.txt; done
+python3 dispatch.py
+```
+
+```txt
+converted 1.txt
+converted 2.txt
+converted 3.txt
+converted 4.txt
+converted 5.txt
+converted 6.txt
+```
+
+Three workers start at once, since a service without replicas doesn't wait for `scale_up_window_ms`.
+Each takes a file for 10 seconds, and then the next one.
+In another terminal, watch the number of workers:
+
+```sh
+capsid events --follow --kind workload --name converters
+```
+
+When the queue has been empty for 15 seconds, the first worker stops, and the others follow one by one.
+The files in `done` have their text in capitals.
+
+To see the last report and what Capsid waits for:
+
+```sh
+capsid workload autoscale queue inspect converters
+capsid workload inspect converters
+```
+
+In the second output, `status` under `autoscale` has the measured load and `progress`.
+`blocked` with `queue report unavailable, expired, or from a previous reporter` means that no valid report arrived within `report_ttl_ms`.
+
+## Before you use it for real work
+
+- A file can be converted twice.
+  If `capsid exec` fails, because the worker or its host is gone, the program hands the file to another worker.
+  It also starts over with unfinished files after its own restart.
+  Make the work safe to repeat.
+- Run one copy of the program, as a systemd service on the host, or on another machine with a [context](/docs/guides/use-capsid-from-another-machine).
+  While it's down, nothing starts or stops.
+- With a queue server such as Redis, the workers can take tasks themselves.
+  Your reporter then needs to know which worker holds how many tasks, and a way to tell a worker to take no more, before it sends `acknowledge_idle`.
+- `capsid scale` pauses autoscaling, and reports are refused until `capsid workload autoscale resume converters`.
+
+## Clean up
+
+Stop the program with Ctrl-C, then:
+
+```sh
+capsid workload rm converters
+rm -r queue done
+```
+
+## Next
+
+- [Scale a service with its load](/docs/guides/scale-a-service), by connections, requests, or CPU
+- [Run a batch of jobs](/docs/guides/run-a-batch-of-jobs), when you know all the work from the start
+- [`[autoscale]` in the manifest](/docs/reference/manifest#autoscaling)

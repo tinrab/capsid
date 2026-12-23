@@ -1,272 +1,164 @@
 ---
 title: Set up a development environment
-description: Describe what a repository needs in capsid.toml, lock it, run commands on the cluster, and work in an instance of your own with its services, from a laptop or for an agent.
+description: Describe what a repository needs in capsid.toml, run its commands in a VM on a host, and add packages and a build step.
 ---
 
-In this guide, you give a repository a development environment: a file that says what its code needs, so any command you'd run on your laptop runs on the cluster instead.
-You start with one command, add packages and a build step, then take an instance of your own with a database, and push your changes to it as you work.
-The example is a Node.js web service, but nothing below is specific to Node.
+In this guide, you give a repository a file that says what its code needs, and then run its commands in Capsid instead of on your machine.
+You also add packages, and a build step that runs once instead of in every run.
 
-## Write the file
+## Before you start
+
+- The `capsid` command on the machine that has the repository, [connected to a host](/docs/guides/use-capsid-from-another-machine).
+  The host itself works too.
+- `git`, and a repository.
+  The steps use a small Node.js project that you make first, but they work for any language.
+- 2 vCPUs, 3 GiB of memory, and 20 GiB of disk free on the host.
+
+## Make a small project
+
+```sh
+mkdir bookshop
+cd bookshop
+git init
+```
+
+```json title="package.json"
+{
+  "name": "bookshop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "mkdir -p dist && cp price.js dist/",
+    "test": "node --test"
+  },
+  "dependencies": { "pg": "8.16.3" }
+}
+```
+
+```js title="price.js"
+export function price(cents) {
+  return `$${(cents / 100).toFixed(2)}`;
+}
+```
+
+```js title="price.test.js"
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { price } from './price.js';
+
+test('writes a price', () => {
+  assert.equal(price(1999), '$19.99');
+});
+```
+
+```txt title=".gitignore"
+node_modules/
+dist/
+```
+
+## Describe the environment
 
 Put `capsid.toml` at the root of the repository:
 
 ```toml title="capsid.toml"
 [environment]
-name = "shop"
+name = "bookshop"
 image = "docker.io/library/node:24-bookworm"
-vcpus = 4
-memory_mib = 8192
+vcpus = 2
+memory_mib = 2048
+writable_mib = 4096
 ```
 
-`name` names the environment's datasets and tags, and `image` is the base every command starts from.
-`capsid dev` finds the file by walking up from the current directory, so you can run it from any directory of the repository.
+`image` is what every command starts from.
+Capsid stores the environment's files under its `name`.
 
-## Lock it and run a command
+Lock the file, and run a command:
 
 ```sh
 capsid dev lock
-capsid dev run -- node --version
+capsid dev run -- npm test
 ```
 
-`dev lock` writes `capsid.lock`, which pins the base image by its digest; commit it with `capsid.toml`, so everyone gets the same environment.
-`dev run` uploads a snapshot of your tree, runs the command in `/work` in a Firecracker VM, streams its output, and exits with the command's status.
-Only files the project doesn't have yet travel, so the second run uploads only what you changed.
+`capsid dev lock` writes `capsid.lock`, which pins the image by its digest.
+Commit both files, so that everyone gets the same environment.
 
-`dev lock`, `dev run`, and the other commands below work in your instance: a project of your own below the current one, `dev-` and your name, which the first of them creates.
-The snapshots, the image, and the runs go there, so you don't need to be able to write in the team's project; `--instance NAME` picks another instance.
+`capsid dev run` uploads a snapshot of your tree, runs the command in `/work` in a VM, prints its output, and exits with its status.
+The next run uploads only the files that changed.
 
 The snapshot leaves out `.git` and what `.gitignore` names.
-Leave out more, such as build output, with `[sync]`:
+To leave out more, list patterns in [`[sync] exclude`](/docs/reference/dev-file#sync).
+
+## Know where it runs
+
+The first `capsid dev` command makes your **instance**: a project of your own below the current one.
+It's named `dev-` and your name, such as `dev-ana`, or `dev-root` in a root shell on the host.
+Your snapshots and your runs go there, so you don't change anything for others in the project above.
+
+In a team's project, you need a role that may create projects, such as [`developer`](/docs/reference/roles#projects-you-create).
+
+## Add packages
+
+Tools that the image lacks can come from nixpkgs, by their attribute names.
+Add this line to `[environment]`:
 
 ```toml
-[sync]
-exclude = ["node_modules/", "dist/"]
+packages = ["jq"]
 ```
 
-A run can write anywhere in `/work`, but its writes go away with it.
-To keep a directory, name it with `--out`, and it downloads into your tree when the run ends:
+Lock again, because `packages` changed:
 
 ```sh
-capsid dev run --out dist/ -- npm run build
+capsid dev lock
+capsid dev run -- jq .name package.json
 ```
 
-## Add packages and build steps
-
-Tools the base image lacks can come from nixpkgs, by their attribute names:
-
-```toml
-[environment]
-name = "shop"
-image = "docker.io/library/node:24-bookworm"
-packages = ["git", "postgresql_17", "jq"]
+```txt
+"bookshop"
 ```
 
-Run `capsid dev lock` again after changing `image` or `packages`; the other commands refuse a lock that no longer matches the file, and say so.
-Locking runs Nix once, in a sandbox, to find the packages' store paths, then pins every path of their closure with the hash its binary cache signed.
-Nix isn't needed on your machine or on the workers: Capsid fetches the packages itself and puts them ahead of `PATH`.
+`capsid dev lock` runs Nix in a sandbox to find the packages, which takes a few minutes the first time.
+This sandbox is always a Firecracker VM, so it needs a host with KVM.
+You don't need Nix on your machine or on the host.
 
-Work that should happen once rather than in every run, such as installing dependencies, goes in a step:
+## Install dependencies once
+
+The project's dependency, `pg`, isn't installed yet.
+Install it in a **step**, which runs once and not in every run.
+Add the step to the end of `capsid.toml`:
 
 ```toml
 [[environment.steps]]
-run = "npm ci"
-inputs = ["package.json", "package-lock.json"]
-```
-
-A step runs in a sandbox and is saved as a layer of the environment's image.
-It runs again only when its script or the files in `inputs` change, so editing your code reuses it.
-The image is built the first time a command needs it, or with `capsid dev build`, in your instance, and is shared with the projects below it.
-A lead or CI who builds it in the team's project, with `capsid dev prebuild`, saves every instance below from building it again.
-
-## Take an instance
-
-A run starts clean each time.
-For the loop of edit, build, and test, bring up your instance's box, which keeps `/work` between commands.
-
-```sh
-capsid dev up
-capsid dev exec -- npm test
-```
-
-`dev up` creates the instance's project if it's missing, and starts the box from the newest snapshot of your tree.
-Creating the project takes a role that may create projects in the current one.
-With [`developer`](/docs/reference/roles#projects-you-create), you administer the instances you create and only read the rest of the team's project.
-
-`dev exec` pushes what changed since the last push, removes what you deleted, then runs the command in the box with a terminal.
-Your laptop's files win, and paths the snapshot leaves out, such as `node_modules/`, belong to the box, so its build caches stay warm.
-They stay there too when you delete the directory around them: after you remove `web/`, the box still has `web/node_modules/`.
-`capsid dev shell` opens a shell there, and `capsid dev sync --watch` pushes every change you save.
-
-## Leave it
-
-You don't have to stop an instance when you go.
-The box and each of its services [sleep](/docs/guides/let-idle-sandboxes-sleep) after 30 minutes without use, give their memory back, and stop counting against the project's quota for CPUs and memory.
-A box is in use while a command or a shell runs in it, or a connection to one of its ports is open; a dev server that nobody is connected to sleeps with it, and goes on when it wakes.
-
-The next `dev exec`, `dev shell`, or push wakes the box where it was, and the box's first connection to the database wakes the database.
-Connections that were open before the sleep are closed, so a program that keeps one to its database has to open it again, as it would after the database restarts.
-`capsid.lifecycle()` in the [Python SDK](/docs/guides/let-idle-sandboxes-sleep#know-when-it-slept) tells a program that it woke.
-
-```toml
-[dev]
-sleep_after_ms = 7200000 # two hours; 0 for never
-```
-
-A service that works without being called, such as one that reads a queue, sleeps too when nobody connects to it.
-Give it `sleep_after_ms = 0` in its own table to keep it awake.
-A box on a GPU runs under gVisor, which can't sleep, and `dev up` says so.
-
-`capsid dev ls` shows which instances run and which sleep.
-
-## Give it services
-
-Services the code talks to go in the same file, each as a [service manifest](/docs/reference/manifest) without `name` and `kind`:
-
-```toml
-[services.db]
-image = "docker.io/library/postgres:17"
-environment = { POSTGRES_PASSWORD = "dev" }
-exposed_ports = [5432]
-```
-
-Run `capsid dev up` again, and the instance gets its own `db`, which the box reaches as `db:5432` on the instance's private network.
-`dev up` deploys only what changed and leaves `/work` as it is.
-
-## Open it in a browser
-
-List the ports of the servers that run in the box, such as Vite's:
-
-```toml
-[dev]
-forward = [5173]
+run = "npm install && mv node_modules /node_modules"
+inputs = ["package.json"]
+writable_mib = 4096
 ```
 
 ```sh
-capsid dev up
-# default/dev-ana
-# https://box-5173.dev-ana.acme.example
-capsid dev open
+capsid dev run --out dist/ -- npm run build
+ls dist
 ```
 
-With an [edge](/docs/reference/route#edges) running, `dev up` gives each port a URL, and `dev open` opens the first one, or the one you name, in your browser.
-The URL needs a [pass](/docs/reference/route#people), which `dev open` gives your browser for 12 hours.
-Paste the plain URL into a chat, and a teammate who opens it is told to run `capsid open` with it.
-Everyone with `developer` on the team's project can open it; a request wakes a box that sleeps.
+The first run builds the image with the step, and later runs reuse it.
+A step runs again only when its script or a file in `inputs` changes.
 
-Dev servers often refuse host names they don't know.
-In Vite, allow the team's domain:
+The script starts in a temporary copy of its inputs, and in a run, your tree covers `/work`.
+So install to another place, such as `/node_modules`, where Node looks for packages too.
+If the repository has a `package-lock.json`, name both files in `inputs`, and use `npm ci` instead of `npm install`.
 
-```js
-// vite.config.js
-export default { server: { allowedHosts: ['.acme.example'] } };
-```
-
-On one machine without a domain, `capsid daemon --edge 127.0.0.1:8080` serves the box at `http://box-5173.dev-ana.localhost:8080`.
-
-For a team, give the project [a domain](/docs/concepts/routes#names) and the edge a certificate for it.
-A wildcard covers one level, so `*.acme.example` fits `chat.acme.example` and not `box-5173.dev-ana.acme.example`.
-With [`--edge-acme`](/docs/reference/route#certificates), each port of each instance takes a certificate of its own, and Let's Encrypt issues 50 new ones a week for a registered domain.
-Larger teams put certificates in `--edge-certificates` instead, such as one with a wildcard for each instance.
-
-Without an edge, forward the ports to your machine:
-
-```sh
-capsid dev forward
-```
-
-They reach the box's ports of the same number on `localhost` until you stop the command.
-
-## Use what the team shares
-
-A team can run a service once and keep its secrets in one place, in its own project.
-An instance reaches them when the team [shares the service](/docs/guides/connect-services#share-with-projects-below) and [the secret](/docs/guides/pass-secrets#share-with-projects-below) with the projects below:
-
-```toml
-[environment]
-secrets = { STRIPE_KEY = "stripe-test-key" }
-
-[dev]
-import = ["shared/search"]
-```
-
-`secrets` sets variables from secrets in the box and in runs, as `[secrets.environment]` does in a manifest.
-The name resolves to the instance's own secret, or the nearest shared one above it.
-Build steps don't get these variables; a step that needs a secret names it in its own `secrets`, and whatever it writes to disk becomes part of the image that the projects below share.
-
-`import` names services as `NETWORK/SERVICE`.
-The instance's network imports each from the nearest network of that name above that shares it, and the box and the file's services may call it by its name, here `search`.
-
-## Work with an agent
-
-An agent gets an instance of its own by name, and gives its work back as a patch:
-
-```sh
-capsid dev up agent-1
-capsid dev exec --instance agent-1 -- ./run-agent.sh
-capsid dev diff --instance agent-1 > agent-1.patch
-git apply agent-1.patch
-```
-
-`dev diff` shows what changed in the box since the last push, new files included, and needs `git` in the image or in `packages`.
-`dev pull --instance agent-1 PATH` copies one path back instead.
-
-## Copy an instance
-
-`capsid dev fork` copies a running instance into projects below it, each starting where the instance is:
-
-```sh
-capsid dev fork --count 3
-capsid dev exec --instance dev-ana/fork-2 -- ./try-idea.sh
-```
-
-Each copy has the box's `/work` as it was, with its uncommitted changes, so `dev diff --instance dev-ana/fork-2` shows the instance's work and the copy's own.
-Each service starts with a copy of its data, and the copies reach their services at the same addresses as the instance does.
-The instance keeps running; Capsid pauses each box and service only while it saves its memory and copies its disks.
-They are saved one after another, so a service's data is as of its own turn.
-`dev ls` lists the copies under their instance, and `dev down --purge` of the instance removes them too.
-Name them with `capsid dev fork idea-a idea-b`, and copy another instance with `--from NAME`.
-
-## Start boxes warm
-
-Commands that every new box would run, such as fetching dependencies or a first build, can run once ahead of time:
-
-```toml
-[dev]
-prebuild = ["cargo fetch", "cargo build"]
-```
-
-```sh
-capsid dev prebuild
-```
-
-`dev prebuild` runs in the current project, the team's, and needs to be able to write there: it builds the image, starts a box without services, waits for its first start and the commands, saves it, and removes the box.
-A new box below the project, from `dev up`, then starts from the saved one instead of running the commands, with the team's snapshot of the tree it started from, and `dev up` pushes what changed in the tree since.
-The saved box matches only the same image, settings, and commands; after a change to any of them, run `dev prebuild` again.
-An instance that built the image itself before the team did keeps its own build, so its box starts without the prebuild, and `dev up` says so.
-A new prebuild replaces the old one, and `dev prebuild --rm` removes it.
-Boxes that started from a prebuild keep running without it.
-
-## Use bigger machines and GPUs
-
-`vcpus`, `memory_mib`, and `writable_mib` in `[environment]` size every run and the box.
-`--gpu` asks for GPUs, for a run or for the box:
-
-```sh
-capsid dev run --gpu any -- nvidia-smi
-capsid dev up --gpu h100-80gb:1
-```
-
-A command with a GPU runs under gVisor, since Firecracker takes none.
-To run one command per file across many workers, see [Render many files on a cluster](/docs/guides/render-many-files-on-a-cluster).
+What a run writes is lost when it ends, except for the directory that `--out` names, which Capsid downloads into your tree.
 
 ## Clean up
 
+[The next guide](/docs/guides/work-in-a-development-box) uses the `bookshop` directory and your instance again.
+If you stop here, remove the instance with everything in it, and delete the directory:
+
 ```sh
-capsid dev ls                    # the instances below the current project, and who created each
-capsid dev down                  # stop the box and the services, keep /work
-capsid dev down --purge --yes    # remove the instance's project and its volumes
+capsid dev down --purge --yes
 ```
 
-Every sandbox, job, and service that `capsid dev` starts is in its instance's project and tagged with the environment, so `capsid usage --by child` shows what each instance cost.
-The [reference](/docs/reference/dev-file) has every field, option, and limit.
+## Next
+
+- [Work in a development box](/docs/guides/work-in-a-development-box): a sandbox that stays between commands, with a database
+- [Render many files on a cluster](/docs/guides/render-many-files-on-a-cluster): one command for each of many files
+- [Test on a GPU you don't have](/docs/guides/test-on-a-gpu-you-dont-have)
+- [`capsid.toml`](/docs/reference/dev-file): every field and limit

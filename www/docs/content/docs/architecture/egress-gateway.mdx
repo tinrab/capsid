@@ -4,17 +4,25 @@ description: How Capsid enforces an allowlist of hosts, and how it adds an API k
 ---
 
 An [egress policy](/docs/guides/restrict-outbound-traffic) says which hosts an instance may reach.
-Firewall rules can't enforce that well, because they know addresses, not names, and one address can serve thousands of sites.
-So Capsid uses a proxy.
+Capsid enforces it with a proxy outside the guest that asks the controller about every connection.
+Firewall rules alone can't do this, because they see addresses and not names, and one address can serve thousands of sites.
 
-## All roads lead to the proxy
+The same proxy can add an API key to a request, so the key never enters the guest.
 
-Each instance with a policy gets its own proxy process on the host, inside the instance's network namespace.
-The firewall lets the guest reach that proxy and the local DNS server, and nothing else.
+## One proxy for each instance
 
-Capsid sets `HTTP_PROXY` and `HTTPS_PROXY` in the guest, and most programs follow them.
-A program that doesn't can't connect at all.
-The variables are a convenience, and the firewall is the rule.
+Each instance with a policy has its own proxy process on the host, inside the instance's network namespace.
+What else the guest can reach depends on the policy:
+
+| Policy          | What the guest reaches                                                         | What Capsid sets in the guest                        |
+| --------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------- |
+| An allowlist    | The proxy, the local DNS server, and the private services it's allowed to call | `HTTP_PROXY`, `HTTPS_PROXY`, and `CAPSID_BROKER_URL` |
+| `brokered:NAME` | The public internet directly, and the proxy for the policy's broker routes     | `CAPSID_BROKER_URL`                                  |
+
+Most programs use a proxy that `HTTP_PROXY` and `HTTPS_PROXY` name.
+A program under an allowlist that ignores them can't connect to anything, because the firewall drops its packets.
+
+An instance can hold 64 connections to its proxy at once.
 
 ## What happens to a request
 
@@ -26,53 +34,73 @@ sequenceDiagram
   participant Site as pypi.org
   Guest->>Proxy: CONNECT pypi.org:443
   Proxy->>Controller: may this instance do that?
-  Controller-->>Proxy: yes, for this long and this many bytes
+  Controller-->>Proxy: yes, until this time
   Proxy->>Proxy: look up pypi.org, check the address
   Proxy->>Site: connect
+  Proxy->>Controller: may I pass on 4 KiB more?
+  Controller-->>Proxy: yes
   Guest-->>Site: encrypted traffic through the proxy
 ```
 
-The controller decides, and not the proxy, because limits like "1,000 requests" have to add up across restarts and hosts.
-The answer isn't a blank check either.
-The proxy asks for permission to pass on data in small portions, so a limit on bytes can't be overrun.
+1. The guest asks the proxy for a host by name.
+2. The proxy asks the controller whether the policy allows it.
+3. The proxy looks the name up and checks the address.
+   If a hostile DNS server answers with `10.0.0.5` or the host's own address, the proxy refuses.
+4. The proxy connects to the address it checked, so the guest never chooses the address.
+5. The proxy passes the traffic on, and asks the controller for permission for every 4 KiB.
 
-The proxy looks up the name itself and connects to the address it checked.
-If a hostile DNS server answers with `10.0.0.5` or the host's own address, the proxy refuses.
-The guest never chooses the address.
+For HTTPS, the proxy sees the name of the host and how much data passes.
+It decrypts nothing.
 
-For HTTPS, the proxy sees the name of the host and how much data goes by.
-It doesn't decrypt anything.
+## Why the controller decides
 
-If the controller can't be reached, new connections are refused.
+A policy can have limits, such as 1,000 requests or a number of bytes.
+They have to add up over restarts and over all workers, and only the controller sees all of them.
+The 4 KiB portions keep a guest from sending more than its limit before anyone counts.
 
 ## Keys that stay outside
 
-Some programs need an API key, and anything a program can read, it can leak.
-A **broker route** lets a program use a key it never sees.
+A program can leak whatever it can read, including an API key.
+A **broker route** lets a program use a key without reading it.
 
-The program sends a plain request to a local address, such as `$CAPSID_BROKER_URL/model/v1/messages`.
-The proxy then:
+The program sends a plain HTTP request to a local address, such as `$CAPSID_BROKER_URL/model/v1/messages`.
+The proxy then takes these steps:
 
-1. checks the method and path against the route;
-2. asks the controller for the key, for this one request;
-3. opens a TLS connection to the real API and checks its certificate;
-4. drops any headers the route doesn't allow, adds the key, and sends the request.
+1. It checks the method, the path, and the headers against the route.
+2. It asks the controller whether the route's limits allow one more request.
+3. It asks the controller for the key, for this one request.
+4. It opens a TLS connection to the real API and checks the API's certificate.
+5. It adds the key and sends the request, with only the headers that the route allows.
 
-The key is in the proxy's memory for a moment, on the host, and never in the guest.
+The key is in the proxy's memory, on the host, for the length of this request.
 
-A program in the guest can still use the route for anything the route allows.
-A broker stops a key from being stolen, not from being used, which is why routes have limits of their own.
+A broker keeps a key from being stolen, but a program in the guest can still use the route for everything the route allows.
+That's why a route has limits of its own.
+Routes don't support WebSockets or other upgraded connections.
 
 ## In a cluster
 
-The proxy runs on the worker, next to the instance, and the controller may be elsewhere.
-The worker has a small service that passes the proxy's questions on.
-Only the worker that runs the attempt can ask on its behalf, and only while the attempt is running.
+The proxy runs on the worker, beside the instance, and the leader may be on another host.
+A service on the worker passes the proxy's questions to the leader.
+Only the worker that runs the attempt can ask for it, and only while the attempt runs.
+
+## When the controller doesn't answer
+
+The proxy asks the controller four times a second whether the instance's permission is still valid.
+If the answer is no, or if none arrives within 3 seconds, the proxy closes the open connections and refuses new ones with status 503.
+
+It then tries again, first after 250 milliseconds and later after up to 30 seconds.
+After a long outage of the controller, an instance can need 30 more seconds before it connects again.
+
+If the proxy process dies, the supervisor ends the attempt, and the instance's restart policy decides what follows.
 
 ## Where the code is
 
-| Crate                     | What it holds                                  |
-| ------------------------- | ---------------------------------------------- |
-| `capsid-egress`           | Policies, the proxy, the resolver, and brokers |
-| `capsid-egress-authority` | The worker's service that asks the controller  |
-| `capsid-store`            | The controller's records and limits            |
+| Crate                     | What it holds                                                              |
+| ------------------------- | -------------------------------------------------------------------------- |
+| `capsid-egress`           | Policies, the proxy, the resolver, and brokers                             |
+| `capsid-daemon`           | The proxy's process, in `src/helper_process/proxy.rs`                      |
+| `capsid-egress-authority` | The worker's service that asks the controller                              |
+| `capsid-cluster`          | The controller's side of the questions from workers, in `egress_authority` |
+| `capsid-store`            | The controller's records and limits                                        |
+| `capsid-network`          | The rules that decide what the guest reaches besides the proxy             |

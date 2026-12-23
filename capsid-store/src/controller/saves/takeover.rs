@@ -73,7 +73,7 @@ fn cancel_pending(connection: &Connection, instance: &mut Instance, now: UnixMil
         steps::give_up(
             connection,
             &record,
-            &format!("{UNREACHABLE}; it goes on from a save"),
+            &format!("{UNREACHABLE}; it resumes from a save"),
             now,
         )?;
     }

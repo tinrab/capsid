@@ -1,79 +1,92 @@
 ---
 title: Route
-description: Every option of routes, API keys, and edges in Capsid, and what clients get back.
+description: The options of routes and API keys, who can call a route, what your program gets, and the statuses a client sees.
 ---
+
+A route sends the HTTP requests for a host name and a path to a service, a function, a script, a durable class, or the cluster's API.
+You create one with [`capsid route put`](/docs/reference/cli/scripts-and-routes#capsid-route-put), and every [edge](/docs/reference/edge) of the cluster serves it.
 
 ```sh
 capsid route put chat --service chat --port 8000 --concurrency 32
-capsid route ls
-capsid route rm chat
+capsid key create phone-app --route chat --ttl 90d
+curl -H "Authorization: Bearer $KEY" https://chat.acme.example/v1/models
 ```
 
-`put` creates a route, or replaces the one with that name.
+`KEY` is the secret that `key create` prints.
+Putting a route again with the same name replaces all its options.
 
 ## Options
 
-| Option                | Default              | Meaning                                                                                     |
-| --------------------- | -------------------- | ------------------------------------------------------------------------------------------- |
-| `--service`, `--port` |                      | Where requests go. The service has the port in `exposed_ports`                              |
-| `--function`          |                      | Calls a function instead                                                                    |
-| `--script`            |                      | Sends requests to a [script](#scripts) instead                                              |
-| `--durable`           |                      | Sends each request to an object of a [script-backed durable class](#durables) instead       |
-| `--key-header`        | the path             | With `--durable`, takes the object's key from this header, such as `x-room`                 |
-| `--api`               |                      | Sends requests to the cluster's API instead. See [the API](#the-api)                        |
-| `--host`              | the project's domain | A full name in lowercase                                                                    |
-| `--path`              | `/`                  | Takes this path and those below it. The longest one that fits wins                          |
-| `--access`            | `key`                | Who may call: `key`, `people`, or `public`. See [access](#access)                           |
-| `--sticky-header`     | none                 | Requests with the same value of this header go to the same replica while it has room        |
-| `--concurrency`       | 64                   | Requests that one replica gets at once, 1 to 1,024                                          |
-| `--waiting`           | 128                  | Requests that wait at each edge, up to 1,024. For a function, those that have no answer yet |
-| `--wait-timeout`      | `5m`                 | How long a request waits for a replica, 1 second to an hour                                 |
-| `--idle-timeout`      | `5m`                 | How long both sides may be silent, 1 second to an hour                                      |
-| `--request-timeout`   | none                 | How long the whole request may take, 1 second to a day                                      |
-| `--body`              | 32                   | The largest request body in MiB, up to 1,024                                                |
+A route has one target:
 
-Without `--host`, the route's name goes in front of the project's domain.
-If the project can use any name, it goes in front of `localhost`, with the names of the projects below the top one between them, such as `web.dev-ana.localhost`.
+| Target                | Sends requests to                                                                       |
+| --------------------- | --------------------------------------------------------------------------------------- |
+| `--service`, `--port` | The ready replicas of a [service](/docs/reference/kinds), at one of its `exposed_ports` |
+| `--function`          | A [function](#functions), as calls                                                      |
+| `--script`            | The `fetch` handler of a [script](#scripts)                                             |
+| `--durable`           | The object of a script-backed [durable class](#durables) that the request's key names   |
+| `--api`               | The cluster's [API](#the-api)                                                           |
 
-A host belongs to one project.
-Two routes of that project can share it with different paths.
-The path isn't cut off, so a route for `/v1` sends `/v1/models` to the service.
+The other options are:
 
-If several routes lead to one port, the lowest `--concurrency` counts for all of them.
+| Option              | Default              | Range                     | Meaning                                                                      |
+| ------------------- | -------------------- | ------------------------- | ---------------------------------------------------------------------------- |
+| `--host`            | the project's domain | up to 253 bytes           | The host name whose requests the route takes                                 |
+| `--path`            | `/`                  | up to 256 bytes           | The path that the route takes, with all paths below it                       |
+| `--access`          | `key`                | `key`, `people`, `public` | Who can [call the route](#access)                                            |
+| `--concurrency`     | `64`                 | 1 to 1,024                | The most requests that one replica gets at once                              |
+| `--waiting`         | `128`                | 0 to 1,024                | The most requests that wait at each edge                                     |
+| `--wait-timeout`    | `5m`                 | 1 second to 1 hour        | How long a request waits for a replica                                       |
+| `--idle-timeout`    | `5m`                 | 1 second to 1 hour        | How long neither side may send anything                                      |
+| `--request-timeout` | none                 | 1 second to 1 day         | How long the whole request may take                                          |
+| `--body`            | `32`                 | 1 to 1,024                | The largest request body, in MiB                                             |
+| `--sticky-header`   | none                 | 1 to 64 bytes             | A header whose value picks the replica, while that replica has room          |
+| `--key-header`      | none                 | 1 to 64 bytes             | With `--durable`, the header that has the object's key, in place of the path |
 
-A sticky header helps with models: a conversation that stays on one replica finds its prompt in the cache.
+**Rules**
+
+- Without `--host`, the host is the route's name in front of the project's domain, such as `chat.acme.apps.example.com`.
+  With `capsid profile put PROFILE --hosts apps.example.com`, the project `acme` has the domain `acme.apps.example.com`, and the project `shop` below it has `shop.acme.apps.example.com`.
+- In a project that can use any host, the default is the route's name in front of `localhost`.
+  The names of the projects below the top-level one go between them, as in `web.dev-ana.localhost`.
+- A project can also have a domain of its own, which the project above it sets with `capsid project set acme --domain acme.example`.
+  Routes use it with `--host`.
+- A project can't have routes if its [profile](/docs/reference/profiles#policy) gives it no hosts and it has no domain of its own.
+- `--host` takes a full name with at least one dot, in lowercase letters, digits, and hyphens, with up to 63 of them between dots.
+- A host belongs to one project.
+  Routes of that project can share it if their paths differ, and the longest path that fits a request wins.
+- `--path` starts with `/` and doesn't end with one.
+  Its segments have letters, digits, `-`, `.`, and `_`, and can't be `.` or `..`.
+- The path isn't cut off, so a route for `/v1` sends `/v1/models` to the service as it is.
+- Header names have lowercase letters, digits, and hyphens.
+- If several routes lead to one port of a service, the lowest `--concurrency` holds for all of them.
+- For a function, `--waiting` counts the calls that have no answer yet.
+- The target can come after the route.
+  Until it exists, requests get a 503.
+
+`capsid route ls` lists the routes, with the state of each host's [certificate](/docs/reference/edge#certificates), and `capsid route inspect` shows every option of one.
+`capsid route rm` removes a route, and its [counters](/docs/reference/metrics) with it.
 
 ## Access
 
-| `--access` | Lets in                                                                                                                   |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `key`      | An [API key](#keys) of the project, or the identity token of a sandbox in it                                              |
-| `people`   | The same, and browsers of those who hold [`route.act`](/docs/reference/roles#actions), who come in with [a link](#people) |
-| `public`   | Anyone. The [profile](/docs/reference/profiles#policy) must allow it                                                      |
+| `--access` | Who can call the route                                                                                                                         |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key`      | A client with an [API key](#keys) of the project, and a sandbox of the project with its [identity token](/docs/guides/verify-sandbox-identity) |
+| `people`   | The same clients, and the browsers of [people](#people) who hold [`route.act`](/docs/reference/roles#actions)                                  |
+| `public`   | Anyone                                                                                                                                         |
 
-## The API
+**Rules**
 
-```sh
-capsid --project ops route put api --api --access public --host capsid.acme.example
-capsid --project ops token create agent --credentials agent.json --url https://capsid.acme.example
-```
+- A client sends its key or token as `Authorization: Bearer SECRET`.
+- An identity token's audience is the route's origin, such as `https://chat.acme.example`.
+- `public` needs a [profile](/docs/reference/profiles#policy) that allows it.
+  If a profile stops allowing it, the project's public routes work as `key` routes.
+- If a profile stops allowing a route's host, edges stop serving the route.
+- A public route also answers 401 to an API key that is wrong, expired, or for other routes.
+  Other `Authorization` headers reach your program.
 
-A route with `--api` puts the cluster's API at an edge host, for clients that can't reach a controller: a laptop on the internet, or an agent in a hosted product.
-The edge's certificate is one the public trusts, from [ACME](/docs/guides/serve-routes-over-https) or `--edge-certificates`, so a client needs no cluster CA.
-
-| Rule          | Value                                                                                                    |
-| ------------- | -------------------------------------------------------------------------------------------------------- |
-| Who makes one | A cluster administrator, who holds `cluster.write`                                                       |
-| How many      | One for the cluster                                                                                      |
-| Access        | `public`, with the path `/` and no sticky header; the API checks the bearer of each request              |
-| Where it goes | The leading controller, from any edge                                                                    |
-| Limits        | The API's own; the route's `--concurrency`, `--body`, and timeouts don't apply, nor the project's budget |
-
-Commands, copies, and TCP forwards work through it: the controller carries their bytes itself, since a client on the internet can't reach a worker.
-The API sees the client's address as the edge saw it, so the limits on sign-ins hold for each client.
-
-A credentials file with `url` in place of `ca_certificate` and `servers` names the route; `capsid token create --url`, `capsid oidc sign-in-file --url`, and `capsid login --url URL` write one.
-The CLI checks the edge's certificate against the host's trusted roots, or `SSL_CERT_FILE` when it's set.
+To manage routes, you need the role `member`.
+Putting a route to a durable class also needs `durable.read` on the class.
 
 ## People
 
@@ -82,29 +95,30 @@ capsid route put box --service box --port 5173 --access people
 capsid open https://box.acme.example/login
 ```
 
-`capsid open` makes a link to the page, prints it, and opens it in your browser.
-With `--print` it only prints it, for a browser on another machine.
-It takes `route.act` in the route's project, which `developer`, `member`, and `admin` hold, and `viewer` doesn't.
-For a page you may not open you get the same answer as for one that doesn't exist.
-The cluster needs an open [keyring](/docs/concepts/secrets-and-identity), which keeps the key that signs passes.
+[`capsid open`](/docs/reference/cli/scripts-and-routes#capsid-open) prints a link to the page and opens it in your browser.
+With `--print`, it only prints the link, for a browser on another machine.
+You need `route.act` in the route's project, which the roles `developer`, `member`, and `admin` have.
 
-The link works once, and for a minute.
-The edge gives the browser that follows it a cookie, a **pass**, and sends it on to the page.
+The link works once, for 1 minute.
+The edge gives the browser that follows it a cookie, a **pass**, and redirects it to the page.
 
-| A pass                      | Rule                                                                                                          |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Opens                       | The project's routes for people on that host                                                                  |
-| Ends                        | After 12 hours, or with the session or token that asked for the link if that ends first                       |
-| Ends early                  | Within a few seconds, when the session or token is revoked, or the person loses `route.act`                   |
-| Reaches your program        | Never. The edge removes the cookie and leaves the others                                                      |
-| From a page of another host | Reads only. Any method but `GET` and `HEAD`, and any WebSocket, gets a 403 unless its `Origin` is the route's |
+**Rules**
 
-A browser without a pass gets a page with the `capsid open` command for the URL it asked for, so you can send a teammate the plain URL.
-When the cluster has a [route to the API](#the-api) and the edge serves HTTPS, the browser goes to the API's [sign-in](/docs/reference/oauth) instead, through the cluster's providers that allow sign-in in a browser.
-The sign-in comes back to the page with a link as `capsid open` makes, for a new session of the person.
-Other clients get the 401 that a missing key gives.
+- A pass opens the routes for people that the project has on that host.
+- It ends after 12 hours, or earlier with the session or token that asked for the link.
+- When the session or token is revoked, or the person loses `route.act`, the pass stops working within a few seconds.
+- The edge removes the pass from requests and leaves other cookies, so your program never sees it.
+- A page of another host can only read with a pass: any method but `GET` and `HEAD`, and any WebSocket, gets a 403 unless its `Origin` is the route's.
+- The cluster's [keyring](/docs/concepts/secrets-and-identity) has to be open, since it keeps the key that signs passes.
 
-An edge without TLS sets the cookie without `Secure`, which suits one machine and nothing else.
+A browser without a pass gets a page with the `capsid open` command for its URL, so you can send a teammate the plain URL.
+If the cluster has a [route to the API](#the-api) and the edge serves HTTPS, the browser goes to the API's [sign-in](/docs/reference/oauth) instead.
+After the sign-in it returns to the page with a pass for the person's new session.
+
+<Callout type="warn">
+  An edge without TLS sets the cookie without `Secure`, so use such an edge for people only on your
+  own machine.
+</Callout>
 
 ## Keys
 
@@ -112,86 +126,84 @@ An edge without TLS sets the cookie without `Secure`, which suits one machine an
 capsid key create phone-app --route chat --ttl 90d --requests-per-minute 600
 ```
 
-| Option                  | Default | Meaning                                        |
-| ----------------------- | ------- | ---------------------------------------------- |
-| `--route`               | all     | A route that the key opens. Repeat for several |
-| `--ttl`                 | none    | How long it works                              |
-| `--requests-per-minute` | none    | Counted at each edge on its own                |
+| Option                  | Default | Range          | Meaning                                           |
+| ----------------------- | ------- | -------------- | ------------------------------------------------- |
+| `--route`               | all     | up to 64       | A route that the key opens. Repeat it for several |
+| `--ttl`                 | none    |                | How long the key works                            |
+| `--requests-per-minute` | none    | 1 to 1,000,000 | The most requests a minute that each edge lets in |
 
-A key opens routes and nothing else.
-For the Capsid API, use a [token](/docs/reference/roles#tokens).
+**Rules**
 
-A top-level project and those below it can have 512 KiB of routes and keys together.
-That's enough for thousands of them, unless many keys each list many routes.
+- The secret starts with `csk_`, and `key create` prints it once.
+- The routes that `--route` names have to exist.
+  Without `--route`, the key opens every route of the project, including later ones.
+- A key opens routes and nothing else.
+  For the Capsid API, use a [token](/docs/reference/roles#tokens).
 
-Members of a project can manage its routes.
-Keys take the role `admin`.
+`capsid key ls` lists the keys with their routes and IDs, and `capsid key rm` removes one.
+To manage keys, you need the role `admin`.
 
 ## What your program gets
 
-Requests arrive as HTTP/1.1, whatever the client speaks.
+Requests arrive as HTTP/1.1, whichever version the client uses, with these headers:
 
-| Header              | Value                                                                                             |
-| ------------------- | ------------------------------------------------------------------------------------------------- |
-| `host`              | The route's host                                                                                  |
-| `x-forwarded-for`   | The client's address                                                                              |
-| `x-forwarded-host`  | The route's host                                                                                  |
-| `x-forwarded-proto` | `https` or `http`                                                                                 |
-| `capsid-caller`     | `key=NAME`, `instance=NAME`, `person=NAME`, or `token=NAME`. Missing if a public route got no key |
+| Header              | Value                                                                                    |
+| ------------------- | ---------------------------------------------------------------------------------------- |
+| `host`              | The route's host                                                                         |
+| `x-forwarded-for`   | The client's address                                                                     |
+| `x-forwarded-host`  | The route's host                                                                         |
+| `x-forwarded-proto` | `https` or `http`                                                                        |
+| `capsid-caller`     | `key=NAME`, `instance=NAME`, `person=NAME`, or `token=NAME`, and missing for anyone else |
 
-The edge removes everything else that starts with `capsid-` or `x-capsid-`, and the key, token, or pass that let the request in.
-On a public route, an `Authorization` header that isn't Capsid's reaches your program.
+**Rules**
 
-When a client leaves, the edge closes the connection to the replica, so a model can stop writing.
-WebSockets, other upgrades, and server-sent events work.
-Upgrades to HTTP/2 or TLS are refused, because the edge couldn't check the requests inside.
+- The edge removes the key, token, or pass that let the request in.
+- It removes any other header that starts with `capsid-` or `x-capsid-`, and `Forwarded` and `Expect`.
+  It replaces the client's own `X-Forwarded-For`, `X-Forwarded-Host`, and `X-Forwarded-Proto`.
+- WebSockets, other upgrades, and server-sent events work.
+  An upgrade to HTTP/2 or TLS gets a 400, since the edge couldn't check the requests inside it.
+- When a client leaves, the edge closes its connection to the replica, so a model can stop writing.
+- The edge sends a request to one replica only.
+  If that replica fails, the client decides whether to try again.
 
-A client has 15 seconds after it connects to send a request, and can keep a connection without one for 90 seconds.
+A request for a service whose replica [sleeps](/docs/guides/let-idle-sandboxes-sleep#services) wakes the replica and waits for it, for at most `--wait-timeout`.
+An open request or WebSocket keeps the replica awake.
+If the replica can't wake in that time, the client gets a 504.
+`capsid inspect` on the replica shows the reason in `sleep_error`.
 
 ## Functions
 
-| Request                                      | Does                                                         |
-| -------------------------------------------- | ------------------------------------------------------------ |
-| `POST` to the route's path                   | Calls the function, and answers with what it returns         |
-| `POST` to `/NAME` below it                   | Calls that method of a class                                 |
-| The same with `Accept: text/event-stream`    | Sends each value the function yields as an event             |
-| The same with `Accept: application/x-ndjson` | Sends each as a line of JSON                                 |
-| The same with `Prefer: respond-async`        | Answers 202 at once, with the result's address in `Location` |
-| `GET /calls/ID` below it                     | That result, or 202 while the call runs                      |
-| `DELETE /calls/ID` below it                  | Cancels the call                                             |
+| Request                                      | What it does                                                      |
+| -------------------------------------------- | ----------------------------------------------------------------- |
+| `POST` to the route's path                   | Calls the function and answers with what it returns               |
+| `POST` to `/NAME` below it                   | Calls the method `NAME` of a class                                |
+| The same with `Accept: text/event-stream`    | Sends each value that the function yields as an event             |
+| The same with `Accept: application/x-ndjson` | Sends each value as a line of JSON                                |
+| The same with `Prefer: respond-async`        | Answers 202 at once, with the address of the result in `Location` |
+| `GET /calls/ID` below it                     | Answers with that result, or 202 while the call runs              |
+| `DELETE /calls/ID` below it                  | Cancels the call and answers 204                                  |
 
-The body is a JSON object with the keyword arguments, up to 100 MiB, or empty.
-The answer has the call's ID in `capsid-call`.
+**Rules**
 
-A caller can read only the calls it made.
-A public route's callers all count as one, so whoever has the ID can read the result.
-Results stay for a day.
-
-If the client leaves while it waits, the call is cancelled.
-
-If the function raises an exception, the client gets a 500 without the details.
-You find them with `capsid function inspect`.
-
-## Services that sleep
-
-A request for a service whose replica [sleeps](/docs/guides/let-idle-sandboxes-sleep#services) wakes it and waits for it, for at most `--wait-timeout`.
-An open request or WebSocket keeps the replica awake.
-If it can't wake in that time, such as when the project's quota is used up, the client gets a 504, and `capsid inspect` on the replica shows the reason in `sleep_error`.
+- The body is a JSON object with the keyword arguments, or empty.
+  It can be as large as the route's `--body`, and never more than 100 MiB.
+- Every answer has `Cache-Control: no-store`.
+- A 200, 202, or 204 has the call's ID in the header `capsid-call`, and errors don't.
+  A 202 also has it in the body, as `{"call": "ID"}`.
+- A caller can read and cancel only its own calls.
+  Callers of a public route without a key or token count as one, so whoever has the ID can read the result.
+- Results stay for a day.
+- If a client leaves while it waits, its call is cancelled.
+- If the function raises an exception, the client gets a 500 without the details.
+  To see them, send the call with `Prefer: respond-async`, and pass the ID from the 202 to [`capsid function result`](/docs/reference/cli/functions#capsid-function-result), which needs `function.output`.
+- If a call fails after it sent values, a stream of events ends with an event named `error`, and a stream of JSON lines is cut.
 
 ## Scripts
 
-```sh
-capsid route put hello --script hello
-curl -H "Authorization: Bearer $KEY" https://hello.acme.example/?name=Ana
-```
-
-A route with `--script` sends each request to the `fetch` handler of a [script](/docs/reference/script) of the project.
-The script sees the whole path.
-The edge chooses one of the replicas of the project's [script host](/docs/reference/script#the-script-host), as it does for a service, and names the script in a header that it doesn't let clients set.
-`--concurrency` counts the requests of all scripts that a replica runs, and the host adds replicas for them up to its `--max-replicas`.
-
-The script can come after the route; until the project has it and a host replica is ready, requests get a 503.
-While all replicas are busy, a request waits for at most `--wait-timeout`.
+A route with `--script` sends the whole path to the `fetch` handler of a [script](/docs/reference/script) of the project.
+The project's [script host](/docs/reference/script#the-script-host) runs it, and `--concurrency` counts the requests of all scripts that one replica of the host runs.
+Without the script or a script host in the project, requests get a 503.
+If no replica of the host is ready but one can start or wake, requests wait for it for up to the edge's `--wait-timeout`.
 
 ## Durables
 
@@ -200,121 +212,73 @@ capsid route put rooms --durable rooms --path /rooms
 curl -H "Authorization: Bearer $KEY" https://rooms.acme.example/rooms/room-42/messages
 ```
 
-A route with `--durable` leads to a [durable class](/docs/reference/durable-class) backed by a script, and sends each request to the object of its key.
-The key is the first path segment below the route's path, `room-42` above, or the value of `--key-header`.
-A key has 1 to 128 letters, digits, dots, hyphens, or underscores; a request without one, or with the key header twice, gets a 400.
-`--key-header` takes lowercase letters, digits, and hyphens, up to 64 bytes, and can't start with `x-capsid-durable-`.
-The object sees the whole path, `/rooms/room-42/messages` above, and reaches its `fetch` handler.
-The edge removes headers that start with `x-capsid-`, so a client can't call the object's methods.
+A route with `--durable` sends each request to the `fetch` handler of one object of a [durable class](/docs/reference/durable-class), with the whole path.
+The object's key is the first path segment below the route's path, which is `room-42` in this example, or the value of `--key-header`.
 
-A route can't lead to a class backed by an image; putting one is refused.
-Putting the route needs `durable.read` on the class, or on the project while the class doesn't exist, besides what other routes need.
-The class can come after the route; until it exists, requests get a 503.
+**Rules**
 
-The edge finds the key's shard and sends the request to the worker of the script host that owns it, without the controller.
-That worker checks that the host still owns the shard at the generation the edge named.
-While a shard moves to another host, or has no host, a request waits for the edge's next table, for at most 10 seconds or `--wait-timeout`, whichever is shorter, then gets a 503 with `Retry-After`.
-A request that reached a host as the shard left it also gets that 503; the edge doesn't send it again, because its body is gone.
-`--waiting` limits the requests that wait at each edge, and `--concurrency` doesn't apply: an object takes its requests one at a time, and 128 more, or fewer under the profile's `durable_waiting` ceiling, wait at the host before it answers 503 itself.
-`--sticky-header` has no effect on such a route.
+- The class has to be backed by a script.
+  A route to one that an image backs is refused.
+- A key has 1 to 128 letters, digits, dots, hyphens, or underscores, and starts with a letter or digit.
+  A request without a valid key, or with the key header twice, gets a 400.
+- `--key-header` can't start with `x-capsid-durable-`.
+- `--concurrency` and `--sticky-header` don't apply.
+  Up to 128 requests wait at the script host for one object, or fewer under the profile's `durable_waiting` ceiling, and the next ones get a 503.
+- While an object's shard moves to another host, a request waits for 10 seconds or `--wait-timeout`, whichever is shorter, and then gets a 503.
+- An object accepts a WebSocket with [`ctx.sockets.accept`](/docs/reference/durable-object#websockets).
+  The socket stays open while the object sleeps, and closes with the code 1012 when the shard moves.
 
-A WebSocket upgrade reaches the object's `fetch` like any request, and the object accepts it with [`ctx.sockets.accept`](/docs/reference/script#websockets).
-The edge then carries the socket to the owner's host until either side closes it.
-The socket stays open while the object sleeps; the host keeps it, and the next message wakes the object.
-When the shard moves to another host, or the host replica stops, the host closes the socket with 1012, and the client connects again to reach the new owner.
-
-## Errors
-
-When the edge answers itself, the body is `{"error": {"message": "…"}}`.
-
-| Status | Means                                                                                                              |
-| ------ | ------------------------------------------------------------------------------------------------------------------ |
-| 400    | The request is malformed, a function's arguments aren't a JSON object, or a request to a durable has no valid key  |
-| 401    | The key is missing, wrong, or expired, or it's for other routes                                                    |
-| 403    | A page of another host sent the request with a person's pass, or a link was used or is too old                     |
-| 404    | No route has this host and path, or a call or its result is gone                                                   |
-| 410    | The call was cancelled                                                                                             |
-| 413    | The body is larger than the route or the project allows                                                            |
-| 429    | The key has made too many requests, or the project's budget for requests is used up                                |
-| 500    | The function raised an exception                                                                                   |
-| 502    | The replica closed the connection, or the call failed                                                              |
-| 503    | Too many requests wait, nothing runs and nothing can be started, or a durable's shard is moving. Has `Retry-After` |
-| 504    | A replica or an answer took too long                                                                               |
-
-The edge sends a request to one replica only.
-If that one fails, the client decides whether to try again.
-
-## Edges
-
-These are options of `capsid daemon` and `capsid worker`:
-
-| Option                    | Meaning                                                                                                         |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `--edge ADDRESS`          | Serves routes there, such as `0.0.0.0:443`                                                                      |
-| `--edge-certificates DIR` | A directory with `NAME.crt` and `NAME.key` files in PEM. Without it, the edge speaks HTTP                       |
-| `--edge-behind-tls`       | A load balancer ends TLS on port 443, and is the only one that can reach the edge                               |
-| `--edge-acme`             | Serves the certificates that the leader gets from the cluster's [ACME CA](#certificates)                        |
-| `--edge-shared`           | Takes the cluster's [shared addresses](/docs/reference/edge-address) too. Needs `--edge` on `0.0.0.0` or `[::]` |
-
-The edge picks the certificate whose names fit the host, and wildcards work.
-It looks for new files every 5 seconds, so a renewal needs no restart.
-If a new file is broken, it goes on with the old one.
-
-With `--edge-behind-tls`, the edge believes the last address in the load balancer's `X-Forwarded-For`.
-
-The daemon's own edge works at once.
-Another worker first needs your permission, because an edge gets the routes and key hashes of every project:
+## The API
 
 ```sh
-capsid node allow-edge NODE
-capsid node deny-edge NODE
+capsid --project ops route put api --api --access public --host capsid.example.com
+capsid --project ops token create agent --credentials agent.json --url https://capsid.example.com
 ```
 
-It reaches replicas on other hosts through their workers, which need an `--ingress-endpoint`.
+A route with `--api` puts the cluster's API at a host name, for clients that can't reach a controller, such as an agent on the internet.
+`token create --url`, `oidc sign-in-file --url`, and `capsid login --url` write credentials that name this URL.
 
-`--edge-acme` works next to `--edge-certificates`, and a name that the directory covers keeps its certificate from there.
-It can't be used with `--edge-behind-tls`.
+**Rules**
 
-## Certificates
+- A cluster has one such route, and putting it needs `cluster.write`.
+- It needs `--access public`, the path `/`, and no sticky header.
+  The API checks the bearer of each request.
+- `--concurrency`, `--waiting`, `--body`, and the timeouts don't apply, and the project's budget isn't used.
+  The API has its own limits.
+- Give the edge a certificate that the public trusts, from [ACME](/docs/guides/serve-routes-over-https) or `--edge-certificates`.
+  The CLI checks it against the trusted roots of its machine, or against `SSL_CERT_FILE` if that is set.
+- Commands, copies, and TCP forwards work through the route.
+- The API sees the client's address, so the limits on sign-ins hold for each client.
 
-```sh
-capsid certificate acme put \
-  --directory https://acme-v02.api.letsencrypt.org/directory \
-  --contact ops@example.com --agree-terms
-capsid certificate ls
-capsid certificate inspect chat.acme.example
-```
+## Statuses
 
-With an ACME account set and at least one allowed edge started with `--edge-acme`, the leader gets a certificate for the host of every route.
-It skips names under `localhost`, IP addresses, and names that an edge's `--edge-certificates` covers.
-The CA checks each name with TLS-ALPN-01: it connects to port 443 of the name, so the name's DNS has to point at an edge that listens there.
-Wildcard certificates aren't ordered, since they need a DNS challenge.
+When the edge answers a request itself, the body is `{"error": {"message": "…"}}`.
+On a route for people, a browser gets a page instead for a missing pass and for a link that was used before or is too old.
 
-| `certificate acme put` option | Meaning                                                                      |
-| ----------------------------- | ---------------------------------------------------------------------------- |
-| `--directory`                 | The CA's directory URL, over HTTPS                                           |
-| `--contact`                   | An email address the CA may write to                                         |
-| `--agree-terms`               | Agrees to the CA's terms of service. Required                                |
-| `--eab-key-id`                | The key ID of an external account binding, which CAs such as ZeroSSL ask for |
-| `--eab-hmac-key`              | Its HMAC key in base64url, or the `CAPSID_EAB_HMAC_KEY` environment variable |
-| `--roots FILE`                | PEM roots for the directory's own HTTPS certificate, for a private CA        |
+| Status | Meaning                                                                                                           |
+| ------ | ----------------------------------------------------------------------------------------------------------------- |
+| 400    | The request is malformed, a function's arguments aren't a JSON object, or a request to a durable has no valid key |
+| 401    | The key is missing, wrong, or expired, or it's for other routes                                                   |
+| 403    | A page of another host used a person's pass, or the link was used before or is too old                            |
+| 404    | No route has this host and path, or the call or its result is gone                                                |
+| 410    | The call was cancelled                                                                                            |
+| 413    | The body is larger than the route or the project allows                                                           |
+| 429    | The key has sent too many requests this minute, or the project's budget for requests is used up                   |
+| 500    | The function raised an exception, or its result isn't JSON                                                        |
+| 502    | The replica closed the connection, or the call failed                                                             |
+| 503    | Too many requests wait, nothing runs and nothing can start, or a durable's shard is moving                        |
+| 504    | No replica was free in time, or an answer or a call took too long                                                 |
 
-`certificate acme inspect` shows the account and, when the leader orders nothing, why: a sealed keyring, or no edge with `--edge-acme`.
-`set` with another directory replaces every certificate with one from the new CA; the old ones are served until then.
-`certificate acme rm` removes the account; certificates already issued are served until they expire.
-These commands are for the cluster operator.
+A 503, and a 429 for a key's rate, have `Retry-After: 5`.
+A 429 for a used-up budget doesn't have the header.
 
-A certificate is `pending` until its first one is issued, `ready`, `renewing` when a renewal is under way, or `failed` with the CA's error.
-`route ls` shows the state of each route's certificate, so a project sees why its host has no HTTPS.
+## Limits
 
-| Rule                   | Value                                                                                |
-| ---------------------- | ------------------------------------------------------------------------------------ |
-| Renewal                | At a random time in the CA's renewal window, or when a third of the lifetime is left |
-| After a failure        | The next try waits 1 minute, doubling up to a day                                    |
-| Orders at once         | 4, renewals first                                                                    |
-| New orders             | 100 an hour across the cluster                                                       |
-| A host without a route | Its certificate is removed after 7 days                                              |
-
-One certificate serves every route of a host, and stays with the host when it passes to another project.
-A certificate that fails to renew is served until it expires.
-An edge keeps the certificates it has fetched, so it serves them after a restart without a controller.
+| Limit                                                     | Value       |
+| --------------------------------------------------------- | ----------- |
+| Routes in a cluster                                       | 4,096       |
+| API keys in a cluster                                     | 16,384      |
+| Routes and keys of a top-level project and those below it | 512 KiB     |
+| Time to the first request on a connection                 | 15 seconds  |
+| Time that a connection stays open without one             | 90 seconds  |
+| Headers of one request                                    | 128, 32 KiB |

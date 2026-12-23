@@ -1,61 +1,89 @@
 ---
 title: Failures and exit codes
-description: The shape of every failure, its categories, and the exit code of each.
+description: The shape of every failure, its categories, and what each exit code of capsid means.
 ---
 
-Every failure has the same shape, wherever it comes from:
+A failure has the same shape wherever it comes from:
 
 ```json
 { "failure": "not_found", "reason": "instance web not found" }
 ```
 
-`failure` is one of the categories below, and `reason` says what went wrong in words.
-Some failures carry more fields, such as a refused ledger write's `next` and `epoch`.
+`failure` is one of the categories below, and `reason` says what went wrong.
+Some failures have more fields, such as `next` and `epoch` of a refused ledger write.
 
-You get this shape from:
-
-- the API, as the body of any response with a status of 400 or more;
-- the guest API inside a sandbox;
-- `capsid` with `--json`, as one line on stderr;
-- the MCP server, as the text of a failed tool call;
-- the Python SDK, as the exception of the category, with `reason`, `status`, and `details` for the other fields.
+| From                       | How you get it                                                                                                  |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| The API                    | The body of a response with a status of 400 or more, with [a few exceptions](/docs/reference/http-api#failures) |
+| The guest API in a sandbox | The body of a response, as from the API                                                                         |
+| `capsid` with `--json`     | One line on standard error                                                                                      |
+| The MCP server             | The text of a failed tool call                                                                                  |
+| The Python SDK             | An exception of the category's class, with `reason`, `status`, and the other fields in `details`                |
+| The TypeScript SDK         | An error of the class with the same name as in Python, with the same fields                                     |
+| A script                   | An `Error` that a failed call through `env` throws, whose `failure` property is the category                    |
 
 ## Categories
 
-| Category              | Exit code | HTTP status | Python class         | Meaning                                    |
-| --------------------- | --------- | ----------- | -------------------- | ------------------------------------------ |
-| `internal`            | 1         | 500         | `Internal`           | A bug, or a failure in the host            |
-| `invalid_input`       | 2         | 400         | `InvalidInput`       | Something in the request is wrong          |
-| `not_found`           | 3         | 404         | `NotFound`           | It doesn't exist, or you may not see it    |
-| `conflict`            | 4         | 409         | `Conflict`           | It clashes with the current state          |
-| `precondition_failed` | 5         | 412         | `PreconditionFailed` | A condition of the request doesn't hold    |
-| `busy`                | 6         | 503         | `Busy`               | Not now. Try again later                   |
-| `quota_exceeded`      | 7         | 429         | `QuotaExceeded`      | A quota, budget, or rate is used up        |
-| `storage_full`        | 8         | 507         | `StorageFull`        | There's no disk space left                 |
-| `permission_denied`   | 9         | 403         | `PermissionDenied`   | You may not do this                        |
-| `unauthenticated`     | 10        | 401         | `Unauthenticated`    | The token is missing, expired, or revoked  |
-| `unsupported`         | 11        | 501         | `Unsupported`        | This host, runtime, or version can't do it |
-| `timed_out`           | 124       | 504         | `TimedOut`           | It took too long                           |
+| Category              | Exit code | HTTP status | Python class         | Meaning                                           |
+| --------------------- | --------- | ----------- | -------------------- | ------------------------------------------------- |
+| `internal`            | 1         | 500         | `Internal`           | Capsid has a bug, or something on the host failed |
+| `invalid_input`       | 2         | 400         | `InvalidInput`       | Something in the request is wrong                 |
+| `not_found`           | 3         | 404         | `NotFound`           | It doesn't exist, or you may not see it           |
+| `conflict`            | 4         | 409         | `Conflict`           | The request doesn't fit the current state         |
+| `precondition_failed` | 5         | 412         | `PreconditionFailed` | A condition of the request doesn't hold           |
+| `busy`                | 6         | 503         | `Busy`               | It can't be done now; try again later             |
+| `quota_exceeded`      | 7         | 429         | `QuotaExceeded`      | A quota, budget, or rate is used up               |
+| `storage_full`        | 8         | 507         | `StorageFull`        | There's no disk space left                        |
+| `permission_denied`   | 9         | 403         | `PermissionDenied`   | You may not do this                               |
+| `unauthenticated`     | 10        | 401         | `Unauthenticated`    | The token is missing, expired, or revoked         |
+| `unsupported`         | 11        | 501         | `Unsupported`        | This host, runtime, or version can't do it        |
+| `timed_out`           | 124       | 504         | `TimedOut`           | It took too long                                  |
 
 Every Python class derives from `CapsidError`.
 
 ## Exit codes
 
 `capsid` exits with 0 when a command works, and with its category's code when it fails, with or without `--json`.
-A command line that `capsid` can't parse is `invalid_input` and exits with 2.
+A command line that `capsid` can't parse exits with 2.
 
-Commands that run a program pass its status through: `capsid run`, `capsid exec`, and `capsid logs --follow` exit with the program's own code, or 128 plus the signal that ended it.
-When Capsid itself fails before the program has a status, the command exits with the category's code instead.
-The [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh) does the same: `ssh` exits with the command's status, or with the category's code and the reason on stderr when the command never started.
-The two ranges overlap, so a script that has to tell a program's 4 from a `conflict` runs the command with `--json` and reads stderr: a failure of Capsid is a JSON line there.
+These codes aren't the code of a category, or have a second meaning:
 
-A few commands answer a question with their exit code, as `test` does: `capsid doctor` exits with 1 when a check fails, `capsid kms verify` when a signature is invalid, and `capsid recovery inspect` when the state directory isn't quiescent.
+| Exit code | When                                                                                                              |
+| --------- | ----------------------------------------------------------------------------------------------------------------- |
+| 75        | The daemon stopped for a reason that a restart clears                                                             |
+| 124       | A job run reached its `timeout_ms`                                                                                |
+| 125       | A program, a job run, or a job group ended without a known status, or a job run failed before its program had one |
+| 130       | You interrupted a local `capsid run` or `capsid dev run`, or the job run or job group was cancelled               |
+| 143       | The program was stopped because its `[liveness]` check failed                                                     |
+| 255       | The program's status isn't from 0 to 255                                                                          |
 
-## Reading a failure
+### Commands that run a program
+
+`capsid run`, `capsid exec`, `capsid logs --follow`, and the commands that wait for a job run exit with the program's status, or with 128 plus the signal that ended it.
+If Capsid fails before the program has a status, they exit with the category's code.
+Through the [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh), `ssh` exits with the same codes and prints the reason on standard error.
+
+A program's 4 and the 4 of a `conflict` look the same.
+To tell them apart, run the command with `--json` and read standard error, where a failure of Capsid is a JSON line.
+
+### Commands that answer a question
+
+These commands exit with 1 for a negative answer:
+
+| Command                                       | Exits with 1 when                           |
+| --------------------------------------------- | ------------------------------------------- |
+| `capsid doctor`                               | A check fails                               |
+| `capsid kms verify`                           | The signature is invalid                    |
+| `capsid recovery inspect`                     | Something still uses the state directory    |
+| `capsid durable fetch`, `capsid script fetch` | The response's status isn't from 200 to 399 |
+| `capsid job-group wait`                       | The job group failed                        |
+| `capsid dev run` with `--each` or `--count`   | A job failed or was cancelled               |
+
+## Read a failure
 
 From a shell:
 
-```bash
+```sh
 capsid --json rm web 2> failure.json || jq -r .failure failure.json
 ```
 
@@ -69,5 +97,3 @@ try:
 except capsid.NotFound:
     record = None
 ```
-
-In a script, a failed call to the guest API throws an `Error` whose `failure` property names the category.

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 
-import { CallError, Client, NotFound, PreconditionFailed } from '@capsidjs/sdk';
+import { CallError, Client, Conflict, NotFound } from '@capsidjs/sdk';
 
 import { FakeDaemon } from '../src/index.ts';
 
@@ -73,7 +73,7 @@ test('test_objects_apply_at_a_revision_and_their_events_arrive', async () => {
   const counters = client.objects('counter');
   const applied = await counters.apply('one', { target: 3 });
   assert.equal(applied.revision, 1);
-  await assert.rejects(counters.apply('one', { target: 4 }, { ifRevision: 7 }), PreconditionFailed);
+  await assert.rejects(counters.apply('one', { target: 4 }, { ifRevision: 7 }), Conflict);
   await counters.apply('one', { target: 4 }, { ifRevision: 1 });
   assert.deepEqual((await counters.get('one')).spec, { target: 4 });
 

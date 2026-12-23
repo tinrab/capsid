@@ -11,7 +11,7 @@ use std::{
 
 use capsid_core::{ErrorReport, named_enum, poll_until, units::GIB};
 use capsid_host::{
-    effective_capabilities, find_executable,
+    effective_capabilities, find_executable, find_executable_in,
     secret::{KeyDirectory, MEMORY},
     systemd::Units,
     userfault,
@@ -29,6 +29,9 @@ use thiserror::Error;
 
 #[derive(Debug)]
 pub struct DoctorOptions {
+    // Where to look for Firecracker and the jailer before `PATH`.
+    pub release_directories: Vec<PathBuf>,
+
     pub storage_path: PathBuf,
 
     pub docker_socket: Option<PathBuf>,
@@ -224,8 +227,8 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
         "Expose usable /dev/kvm and grant the worker access; a VPS may require nested virtualization.",
     ));
     match mode {
-        RuntimeMode::Jailed => inspect_jailed(report),
-        RuntimeMode::Confined => inspect_confined(report),
+        RuntimeMode::Jailed => inspect_jailed(options, report),
+        RuntimeMode::Confined => inspect_confined(options, report),
     }
 
     for binary in ["systemd-run", "mkfs.ext4"] {
@@ -253,7 +256,7 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
     ));
 }
 
-fn inspect_jailed(report: &mut DoctorReport) {
+fn inspect_jailed(options: &DoctorOptions, report: &mut DoctorReport) {
     report.checks.push(Check::from_result(
         "systemd",
         systemd(),
@@ -272,13 +275,13 @@ fn inspect_jailed(report: &mut DoctorReport) {
     for binary in ["firecracker", "jailer"] {
         report.checks.push(Check::from_result(
             binary,
-            runtime_binary(binary),
-            "Put the Firecracker and jailer from the Nix development shell on PATH (nix develop).",
+            runtime_binary(options, binary),
+            "Install a Capsid release, which has Firecracker and the jailer, or put those of the Nix development shell on PATH (nix develop).",
         ));
     }
 }
 
-fn inspect_confined(report: &mut DoctorReport) {
+fn inspect_confined(options: &DoctorOptions, report: &mut DoctorReport) {
     report.checks.push(Check::from_result(
         "user_namespaces",
         user_namespaces(),
@@ -293,8 +296,8 @@ fn inspect_confined(report: &mut DoctorReport) {
     ));
     report.checks.push(Check::from_result(
         "firecracker",
-        runtime_binary("firecracker"),
-        "Put the Firecracker from the Nix development shell on PATH (nix develop).",
+        runtime_binary(options, "firecracker"),
+        "Install a Capsid release, which has Firecracker, or put the one of the Nix development shell on PATH (nix develop).",
     ));
     report.checks.push(Check::from_result(
         "pasta",
@@ -449,8 +452,20 @@ fn output(program: &Path, args: &[&str]) -> Result<String, ProbeError> {
     Ok(text.trim().to_owned())
 }
 
-fn runtime_binary(name: &str) -> Result<String, ProbeError> {
-    let path = executable(name)?;
+fn runtime_binary(options: &DoctorOptions, name: &str) -> Result<String, ProbeError> {
+    let directories = &options.release_directories;
+    let path = find_executable_in(directories, name)
+        .or_else(|| find_executable(name))
+        .ok_or_else(|| {
+            let searched: Vec<String> = directories
+                .iter()
+                .map(|directory| directory.display().to_string())
+                .collect();
+            ProbeError::Unmet(format!(
+                "{name} is not executable in {} or on PATH",
+                searched.join(", ")
+            ))
+        })?;
     let bytes = fs::read(&path).map_err(failed(format!("read {}", path.display())))?;
     let elf =
         goblin::elf::Elf::parse(&bytes).map_err(failed(format!("parse {}", path.display())))?;

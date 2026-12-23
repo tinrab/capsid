@@ -325,7 +325,7 @@ def hold(seconds: float, client: Client | None = None) -> None:
 
 def handed_over(client: Client | None = None) -> dict[str, Any]:
     """Answer a `stopping` event: the sandbox has handed its work over, so the
-    stop goes on without waiting for its deadline.
+    stop continues without waiting for its deadline.
 
     Returns the stop's `reason`, `deadline_at`, and `answered`.
     """

@@ -148,7 +148,7 @@ enum Command {
         #[arg(long, help = "Where to write the file; standard output by default")]
         output: Option<PathBuf>,
 
-        #[arg(long = "server", value_parser = token::parse_server, conflicts_with = "url", help = "A controller's network API as NODE=HOST:PORT; by default the controllers that answer")]
+        #[arg(long = "server", value_parser = token::parse_server, conflicts_with = "url", help = "A controller's network API as NODE=HOST:PORT; by default the file names every controller whose API address the cluster knows")]
         servers: Vec<Server>,
 
         #[arg(

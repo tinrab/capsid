@@ -6,12 +6,13 @@ use std::{
 
 use capsid_database::{Resource, Result, StoreError, records};
 use capsid_model::{
-    AuthorityId, Instance, OidcId, ProjectId, RequestId, ScriptId, TokenId, WorkloadId,
+    AuthorityId, CallId, Instance, OidcId, ProjectId, RequestId, ScriptId, TokenId, WorkloadId,
     access::{
         Action, ActionPattern, MAX_ROLES, Object, ObjectKind, ObjectTarget, Relationship, Role,
         Subject, SubjectKind, SubjectTarget, Verb,
     },
     ca::{Authority, Kind},
+    function::{Call, Function},
     kind::kind_of_access_id,
     time::UnixMillis,
     workload::{Lifecycle, Workload},
@@ -20,7 +21,7 @@ use rusqlite::{Connection, params, types::FromSql};
 
 use crate::{
     controller::{
-        ControllerStore, oidc,
+        ControllerStore, functions, oidc,
         projects::{self, contents, owner_column, quota},
         workloads,
     },
@@ -131,6 +132,17 @@ const ROLE_IN_USE: &str = concat!(
     "))"
 );
 
+// The grants that may name a role `owner` has, which are in its subtree.
+const LIST_OF_ROLE: &str = concat!(
+    "
+    SELECT record FROM relationships
+    WHERE role = ?1 AND (expires_at IS NULL OR expires_at > ?3)
+        AND (",
+    in_scope!("?2"),
+    ")
+    ORDER BY object_kind, object_id, subject_id"
+);
+
 const TOKEN_BY_ID: &str = concat!(
     "
     SELECT id, name FROM api_tokens
@@ -201,15 +213,6 @@ const CLAIM_BY_ID: &str = concat!(
     ")"
 );
 
-const CALL_BY_ID: &str = concat!(
-    "
-    SELECT f.id, f.project, f.name FROM function_calls c JOIN functions f ON f.id = c.function
-    WHERE c.id = ?1
-        AND (",
-    in_scope!("f.project", "?2"),
-    ")"
-);
-
 // What a subject may do with one action: everything in the scope it asked
 // about, some records of the action's kind, or nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,12 +252,22 @@ impl Roles {
     // The role a grant in the project at the end of `path` names: the
     // nearest project's on the path, then the cluster's or a built-in one.
     fn named(&self, name: &str, path: &[ProjectId]) -> Option<&Role> {
-        path.iter()
-            .rev()
-            .map(|project| Some(*project))
-            .chain([None])
-            .find_map(|owner| self.0.get(&(owner, name.to_owned())))
+        owners(path).find_map(|owner| self.0.get(&(owner, name.to_owned())))
     }
+
+    // Whether that grant names the role of `owner`, once `owner` has one.
+    fn names(&self, name: &str, path: &[ProjectId], owner: Option<ProjectId>) -> bool {
+        owners(path)
+            .find(|on| *on == owner || self.0.contains_key(&(*on, name.to_owned())))
+            .is_some_and(|on| on == owner)
+    }
+}
+
+fn owners(path: &[ProjectId]) -> impl Iterator<Item = Option<ProjectId>> {
+    path.iter()
+        .rev()
+        .map(|project| Some(*project))
+        .chain([None])
 }
 
 // The projects from the top down to `project`; none for the cluster.
@@ -376,6 +389,34 @@ fn holds(
     Ok(patterns(connection, holder, object, project, now)?
         .into_iter()
         .any(|pattern| pattern.matches(action)))
+}
+
+// Whether `granter` may give others `actions` on the object: it needs
+// `access.write` there and every one of the actions. Who holds `access.write`
+// on the cluster gives any action on a project and what is in it, but on the
+// cluster itself no more than it holds.
+fn may_give(
+    connection: &Connection,
+    granter: Holder<'_>,
+    actions: &[ActionPattern],
+    object: &Object,
+    project: Option<ProjectId>,
+    now: UnixMillis,
+) -> Result<bool> {
+    let write = Action::new(ObjectKind::Access, Verb::Write);
+    let held = patterns(connection, granter, object, project, now)?;
+    if !held.iter().any(|pattern| pattern.matches(write)) {
+        return Ok(false);
+    }
+
+    let cluster = Object::cluster();
+    if *object != cluster && holds(connection, granter, write, &cluster, None, now)? {
+        return Ok(true);
+    }
+
+    Ok(actions
+        .iter()
+        .all(|wanted| held.iter().any(|pattern| pattern.covers(*wanted))))
 }
 
 // What the request asked for, as the time it ends moves with the clock.
@@ -664,15 +705,29 @@ impl ControllerStore {
         }
     }
 
-    // The function a call belongs to: a call is reached through its function.
-    pub fn resolve_call(&self, target: &str) -> Result<Resolved> {
-        self.resolve_record(ObjectKind::Function, Resource::Call, CALL_BY_ID, target)
+    // A call, with the function it is reached through, or with the project that
+    // sent it to a function a project above shares.
+    pub fn resolve_call(&self, target: &str) -> Result<(Resolved, Call)> {
+        let id: CallId = target
+            .parse()
+            .map_err(|error| StoreError::missing(Resource::Call, target).with_source(error))?;
+        let call = self.find_call(id)?;
+        let function = functions::find(&self.connection, call.function)?;
+        let resolved = self.resolved_function(&function, call.from)?;
+        Ok((resolved, call))
     }
 
     // A function of the project itself, or the project when one above shares a
     // function with it: who may act on the functions here may call it.
     pub fn resolve_callable(&self, target: &str) -> Result<Resolved> {
         let function = self.find_callable_function(target)?;
+        self.resolved_function(&function, self.project())
+    }
+
+    // `function`, or `below`, the project that calls it, when the function's own
+    // project is out of sight.
+    fn resolved_function(&self, function: &Function, below: ProjectId) -> Result<Resolved> {
+        let name = function.name.to_string();
         Ok(
             if projects::visible(&self.connection, self.scope, function.project)? {
                 Resolved {
@@ -681,14 +736,13 @@ impl ControllerStore {
                         id: function.id.to_string(),
                     },
                     project: Some(function.project),
-                    name: function.name.to_string(),
+                    name,
                 }
             } else {
-                let project = self.project();
                 Resolved {
-                    object: Object::project(project),
-                    project: Some(project),
-                    name: function.name.to_string(),
+                    object: Object::project(below),
+                    project: Some(below),
+                    name,
                 }
             },
         )
@@ -888,9 +942,7 @@ impl ControllerStore {
         }
     }
 
-    // Whether `granter` may grant `role` on the object: it needs
-    // `access.write` there, and either holds every action of the role there
-    // or holds `access.write` on the cluster.
+    // Whether `granter` may grant `role` on the object, by `may_give`.
     pub fn may_grant(
         &self,
         granter: Option<Holder<'_>>,
@@ -904,20 +956,48 @@ impl ControllerStore {
         };
 
         let role = find_role(&tx, resolved.project, role)?;
-        let write = Action::new(ObjectKind::Access, Verb::Write);
-        let held = patterns(&tx, granter, &resolved.object, resolved.project, now)?;
-        if !held.iter().any(|pattern| pattern.matches(write)) {
-            return Ok(false);
-        }
+        let (object, project) = (&resolved.object, resolved.project);
+        may_give(&tx, granter, &role.actions, object, project, now)
+    }
 
-        if holds(&tx, granter, write, &Object::cluster(), None, now)? {
-            return Ok(true);
-        }
+    // An object on which the change that `role` makes to the roles would give
+    // others what `granter` may not grant there. The grants in force that name
+    // the role count, also those that named another owner's until now.
+    pub fn refused_role_change(
+        &self,
+        granter: Option<Holder<'_>>,
+        role: &Role,
+        now: UnixMillis,
+    ) -> Result<Option<Object>> {
+        let tx = self.connection.snapshot()?;
+        let Some(granter) = granter else {
+            return Ok(None);
+        };
 
-        Ok(role
-            .actions
-            .iter()
-            .all(|wanted| held.iter().any(|pattern| pattern.covers(*wanted))))
+        let roles = Roles::load(&tx)?;
+        let name = role.name.as_str();
+        let scope = role.owner.and_then(|owner| Scope::Subtree(owner).glob());
+        let mut allowed = None;
+        let granted: Vec<Relationship> =
+            records::list(&tx, LIST_OF_ROLE, params![name, scope, now])?;
+        for Relationship {
+            object, project, ..
+        } in granted
+        {
+            // The grants of one object follow each other.
+            if allowed.as_ref() == Some(&object)
+                || !roles.names(name, &path(&tx, project)?, role.owner)
+            {
+                continue;
+            }
+
+            if !may_give(&tx, granter, &role.actions, &object, project, now)? {
+                return Ok(Some(object));
+            }
+
+            allowed = Some(object);
+        }
+        Ok(None)
     }
 
     // Writes a relationship the caller was allowed to grant.

@@ -1,0 +1,157 @@
+---
+title: 'Guest API: ledgers'
+description: The routes of the guest API for reading, appending to, claiming, and trimming a ledger from a sandbox, and the statuses they return.
+---
+
+A sandbox reads and writes the [ledgers](/docs/concepts/ledgers) in its `ledgers` setting with these routes.
+A ledger is an ordered list of binary entries on up to three workers.
+An append is answered once a majority of these workers have it on disk.
+[Guest API](/docs/reference/guest-api#conventions) has the address and the conventions of every route.
+
+```sh
+curl -s http://127.0.0.1:7377/v1/ledgers/orders/entries \
+  -H "x-capsid-request-id: $(uuidgen)" -H 'content-type: application/octet-stream' -d 'first entry'
+curl -s http://127.0.0.1:7377/v1/ledgers/orders/tail
+```
+
+## Routes
+
+Every input is in the query, except the entries and the snapshots themselves.
+
+| Route                                  | Input                                                 | Returns                                                                       |
+| -------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `GET /v1/ledgers`                      |                                                       | The sandbox's ledgers, each with `name` and `access`                          |
+| `POST /v1/ledgers/NAME/entries`        | **ID.** Entries; optionally `expect_next` and `epoch` | `start` and `end`, the first and last index of the batch; `tail`; and `epoch` |
+| `GET /v1/ledgers/NAME/entries`         | Optionally `from`, `limit`, `wait_ms`, and `follow`   | A page of [entries](#entries)                                                 |
+| `GET /v1/ledgers/NAME/tail`            | Optionally `linearizable`                             | `first`, `next`, `epoch`, `holder`, and the latest `snapshot`                 |
+| `POST /v1/ledgers/NAME/claim`          | **ID.** Optionally `expect_next`                      | The new `epoch`, and the `index` of the claim's entry                         |
+| `POST /v1/ledgers/NAME/release`        | **ID.** `epoch`                                       | The new `epoch`, and the `index` of the release's entry                       |
+| `PUT /v1/ledgers/NAME/snapshots/INDEX` | **ID.** The snapshot; optionally `epoch`              | The [snapshot's description](#snapshots)                                      |
+| `GET /v1/ledgers/NAME/snapshots`       |                                                       | The descriptions of the snapshots that the ledger keeps, oldest first         |
+| `GET /v1/ledgers/NAME/snapshots/INDEX` | `INDEX` can be `latest`                               | The snapshot's bytes                                                          |
+| `POST /v1/ledgers/NAME/trim`           | **ID.** `through`; optionally `epoch`                 | `first`, the first index left                                                 |
+
+| Parameter      | Default  | Range       | Meaning                                                                           |
+| -------------- | -------- | ----------- | --------------------------------------------------------------------------------- |
+| `from`         | 1        |             | The first index to read                                                           |
+| `limit`        | 1,000    | 1 to 1,000  | The most entries on a page                                                        |
+| `wait_ms`      | 0        | 0 to 30,000 | How long to wait for an entry if there is none                                    |
+| `follow`       | `false`  |             | Keep sending pages as entries are appended, until you close the connection        |
+| `linearizable` | `false`  |             | Ask a majority of the workers, so that `next` covers every append answered before |
+| `expect_next`  | none     |             | Write only if this is the ledger's next index                                     |
+| `epoch`        | none     |             | The epoch of the claim that the writer holds                                      |
+| `through`      | required |             | Delete the entries up to and including this index                                 |
+
+**Rules**
+
+- A ledger that the sandbox doesn't bind gets 404.
+  A write through a `read` binding gets 403.
+- A trim deletes the entries through `through`, or through the oldest snapshot that the ledger keeps, if that is earlier.
+  A `through` past the latest snapshot gets 409.
+
+## Entries
+
+With `content-type: application/x-capsid-entries`, the body of an append is a batch.
+With any other content type, the whole body is one entry.
+A batch is a list of frames, each a 4-byte big-endian length and that many bytes.
+It has 1 to 1,000 entries and up to 1 MiB of data.
+
+A page is a list of frames too.
+The first frame is JSON:
+
+| Field      | Meaning                                                                                    |
+| ---------- | ------------------------------------------------------------------------------------------ |
+| `next`     | The index to read from next                                                                |
+| `tail`     | The index that the next append gets                                                        |
+| `snapshot` | The latest snapshot, if `from` was trimmed. The entries then start at the first index left |
+| `entries`  | The header of each entry on the page                                                       |
+
+One frame follows for each entry, with its bytes.
+A page has up to 1,000 entries and 4 MiB.
+
+The header of an entry has these fields:
+
+| Field                        | Meaning                                                                             |
+| ---------------------------- | ----------------------------------------------------------------------------------- |
+| `index`                      | The entry's place, from 1                                                           |
+| `kind`                       | `data`, `claim`, or `release`                                                       |
+| `epoch`                      | The epoch after the entry                                                           |
+| `generation`                 | The generation of the ledger's sequencer that wrote it                              |
+| `writer`                     | `{"kind": "attempt", "instance", "attempt"}`, or `{"kind": "operator"}` for the CLI |
+| `request_id`, `committed_at` | The request that appended the entry, and when                                       |
+| `size_bytes`                 | The size of the entry's data                                                        |
+
+Claims and releases are entries of their own, so a reader sees them in order with the data.
+
+## Snapshots
+
+A snapshot is the application's state after every entry through an index.
+Its description has these fields:
+
+| Field                  | Meaning                                             |
+| ---------------------- | --------------------------------------------------- |
+| `index`                | The last entry that the snapshot covers             |
+| `size_bytes`, `digest` | The size and SHA-256 of its bytes                   |
+| `epoch`, `holder`      | The epoch and the holder of the claim as of `index` |
+| `objects`              | True if the snapshot is a list of bucket objects    |
+
+The bytes come with the headers `x-capsid-snapshot-index` and `x-capsid-snapshot-digest`.
+
+**Rules**
+
+- The index of a new snapshot is higher than the latest snapshot's, and at most the last committed index.
+- The ledger keeps the newest snapshots, as many as the `keep_snapshots` it was created with: 1 by default, at most 16.
+
+### Snapshots of bucket objects
+
+With `content-type: application/x-capsid-snapshot-objects`, a snapshot is a JSON list of 1 to 10,000 bucket objects, each with `bucket`, `key`, and `etag`.
+Reading the snapshot returns the list with the same content type.
+
+- Each object must have its ETag when the snapshot is stored.
+- While the ledger keeps the snapshot, a put, copy, or delete of these objects gets 409, and so does removing their bucket.
+
+## Claims
+
+A claim makes one attempt the ledger's only writer.
+
+- Until the first claim, every sandbox that binds the ledger for `append` can write, without an `epoch`.
+- After a claim, appends, snapshots, and trims must come from the holder's attempt and name the current `epoch`.
+  Any others get 409.
+- A later claim takes the ledger from any holder and raises the epoch.
+  The old holder's writes are refused from then on.
+- With `expect_next`, a claim succeeds only if the ledger's next index is that one.
+  If several sandboxes try to claim it at the same index, only one succeeds.
+- After a release, the ledger accepts only a claim.
+
+In the answer of `tail`, `holder` has the `writer` that holds the claim, and its `state`: `running`, `stopped`, or `unknown`.
+The state tells other sandboxes when to take over.
+It has no effect on which writes the ledger accepts.
+
+A sandbox that serves reads from its own copy of the state can read `tail` with `linearizable=true`, and wait until it has applied every entry before `next`.
+
+## Retries
+
+If you send a write again with the same request ID within 60 seconds, you get the first answer.
+This also works from a new attempt of the same instance.
+After 60 seconds, the ledger appends the entries a second time, so set `expect_next` if you retry later.
+
+| Status | Meaning                                                                                                                                                               |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 409    | `expect_next` is wrong, the `epoch` is old, the writer isn't the holder, or the request ID was used for other content. The answer has the ledger's `next` and `epoch` |
+| 429    | The ledger got more appends in a second than the profile's `ledger_append_rate`, 200 by default, or the project's budget for ledgers is used up                       |
+| 503    | No worker serves the ledger yet, for example right after its creation or during a fork. Nothing was appended, so try again                                            |
+| 504    | No majority answered in 30 seconds. The entries may have been appended, so try again with the same request ID                                                         |
+| 507    | The ledger reached its `max_mib`, or the project its ledger quota. Appends and claims are refused. Snapshots, trims, reads, and releases still work                   |
+
+## Limits
+
+| What                        | Limit                                                |
+| --------------------------- | ---------------------------------------------------- |
+| A ledger with its snapshots | 1,024 MiB by default, up to 16 GiB with `--max-size` |
+| A snapshot                  | 256 MiB by default                                   |
+| A list of bucket objects    | 4 MiB                                                |
+
+[Profiles](/docs/reference/profiles#ceilings) can change the defaults, and a project's `ledger_mib` quota limits what all its ledgers store together.
+
+Outside a sandbox, [`capsid ledger`](/docs/reference/cli/durables-and-ledgers#capsid-ledger) creates, forks, and removes ledgers, and has a command for each route.
+Those commands write as the operator, who follows the same rules for claims.

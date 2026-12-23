@@ -1,30 +1,40 @@
 ---
 title: Branch a database
-description: Copy a ledger-backed database at an index with capsid ledger fork, and serve the copy with a second workload beside the first.
+description: Copy a database on a ledger as it was at some write, with capsid ledger fork, and run the copy beside the original.
 ---
 
-A database built on a [ledger](/docs/concepts/ledgers) is the ledger's entries and snapshots.
-A fork of the ledger is a copy of the database at an index, which a second workload can serve while the first goes on.
-This guide branches the `sql` service of [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger).
+In this guide, you copy a database that uses a [ledger](/docs/concepts/ledgers), and run the copy as a service of its own.
+You can then try a migration or a bad query on it, and the original doesn't change.
+
+Everything that such a database stores is in its ledger, as entries and snapshots.
+A **fork** is a new ledger with the entries up to an index, so a service that follows it has the database as it was after that write.
+
+## Before you start
+
+Do [Build a database on a ledger](/docs/guides/build-a-database-on-a-ledger) without its clean-up.
+You need its `sql` service, the image `database-examples`, and a shell with `jq`.
 
 ## Fork the ledger
 
-Pick the index to copy, such as one a write answered with, or the tail:
+Choose the index of the last write that the copy should have.
+Here it's 2, the index that the first write in `sql` answered with:
 
 ```sh
-capsid ledger tail sql
-capsid ledger fork sql sql-preview --at 120
+capsid ledger fork sql sql-preview --at 2
 ```
 
-The fork holds every entry and kept snapshot of `sql` through index 120, at the same indexes, then a release.
-It is a new ledger: writes to one don't reach the other.
+Without `--at`, the fork has everything that's in the ledger now.
+`capsid ledger tail sql` shows the index that the next entry gets, as `next`.
 
-The index can't be below the oldest snapshot the ledger keeps, since the entries before it are gone.
-A ledger created with `--keep-snapshots 8` keeps eight, so you can branch further back.
+The fork has the same entries at the same indexes, and one more at its end that releases the claim.
+From then on, the two ledgers are separate.
 
-## Serve the copy
+You can't fork at an index before the oldest snapshot that the ledger keeps, because the entries before it are gone.
+A ledger made with `capsid ledger create --keep-snapshots 8` keeps eight snapshots, so you can go further back.
 
-Add a service for the copy to the network, then deploy a second workload whose replicas bind the fork:
+## Run the copy
+
+The copy gets a network of its own, on which `holder.sql` leads to the holder of the fork:
 
 ```sh
 capsid network create preview --service sql:8080 --ordinals sql=1 --holder sql=sql-preview
@@ -35,26 +45,79 @@ name = "sql-preview"
 kind = "service"
 image = "database-examples"
 replicas = 1
+egress = "none"
 argv = ["python", "/app/sql.py"]
 ledgers = [{ name = "sql-preview", access = "append" }]
 
 [environment]
 SQL_LEDGER = "sql-preview"
 
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 256
+
+[readiness]
+kind = "http"
+port = 8080
+path = "/health"
+
 [private_network]
-network = "PREVIEW-NETWORK-ID"
+network = "preview"
 provide = ["sql:8080"]
 allow = ["sql:8080"]
 ```
 
-`SQL_LEDGER` tells `sql.py` which ledger to follow.
-The replica starts on an empty disk, restores the fork's snapshot, and applies the entries after it.
-The fork ends with a release, so the replica's first claim succeeds, and its writes go into `sql-preview` from index 122 on.
+`SQL_LEDGER` tells the program which ledger to follow.
 
-## Remove the branch
+```sh
+capsid deploy sql-preview.toml
+```
+
+The replica starts with an empty disk, and builds the database from the fork.
+
+## Change the copy
+
+Get the instance of the copy, and change the row that the build guide wrote:
+
+```sh
+PREVIEW=$(capsid --json workload inspect sql-preview | jq -r '.replicas[0].instance.id')
+capsid exec $PREVIEW -- curl -s http://localhost:8080/exec \
+  -d '{"statements": [["UPDATE t SET v = ?", ["changed"]]]}'
+```
+
+```txt
+{"index": 5}
+```
+
+Entry 3 is the release at the end of the fork, and entry 4 the replica's claim.
+If the answer has the `failure` `busy`, the replica hasn't claimed the ledger yet; run the command again.
+
+Read the row in both databases:
+
+```sh
+SQL=$(capsid --json workload inspect sql | jq -r '.replicas[0].instance.id')
+for instance in $PREVIEW $SQL; do
+  capsid exec $instance -- curl -s http://localhost:8080/query -d '{"sql": "SELECT v FROM t"}'
+  echo
+done
+```
+
+The first line has `changed`, and the second still `hello`.
+
+## Clean up
 
 ```sh
 capsid workload rm sql-preview
 capsid ledger rm sql-preview --yes
 capsid network rm preview
+rm sql-preview.toml
 ```
+
+The [clean-up of the build guide](/docs/guides/build-a-database-on-a-ledger#clean-up) removes the rest.
+
+## Next
+
+- [Test a database under faults](/docs/guides/test-a-database-under-faults): break the replicas of `kv` and check its answers
+- [Ledgers](/docs/concepts/ledgers): claims, snapshots, and trims
+- [`capsid ledger fork`](/docs/reference/cli/durables-and-ledgers#capsid-ledger-fork)

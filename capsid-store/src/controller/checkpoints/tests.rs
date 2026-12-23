@@ -646,7 +646,9 @@ fn test_a_fork_gets_its_own_copy_of_each_volume_that_its_restore_fills() -> Resu
     });
     let error = refused.err().ok_or("a save was forked")?;
     assert!(
-        error.to_string().contains("which alone goes on from it"),
+        error
+            .to_string()
+            .contains("only that sandbox resumes from it"),
         "{error}"
     );
     Ok(())

@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, slice};
+use std::{collections::BTreeSet, num::NonZeroU16, slice};
 
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
@@ -14,6 +14,7 @@ use capsid_model::{
     run::RunSource,
     time::UnixMillis,
 };
+use capsid_placement::Candidate;
 use capsid_protocol::ContentDigest;
 
 use crate::{
@@ -566,6 +567,48 @@ fn test_waiting_members_give_way_to_any_work_and_claimed_ones_do_not() -> Result
     Ok(())
 }
 
+// Starts a new member on the worker that placement picks.
+fn place_member(fixture: &mut Fixture, workers: &[Candidate]) -> Result {
+    let member = fixture.allocate()?.ok_or("no member")?;
+    fixture
+        .store
+        .begin_pool_member(&member, UnixMillis::now())?;
+    let intent = fixture
+        .store
+        .get_run_intent(member.run_request)?
+        .ok_or("missing member intent")?;
+    let RunSource::Resolved { manifest, spec } = intent.source else {
+        return Err("wrong member source".into());
+    };
+    let run = NamedCreation {
+        run: intent.run,
+        manifest,
+    };
+    fixture.store.create_instance(
+        new_instance(member.run_request, *spec)
+            .run(run)
+            .scheduled(workers),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn test_a_pool_holds_max_per_worker_for_its_members() -> Result {
+    let mut fixture = Fixture::create()?;
+    let (request, mut sandbox) = deployment('a', |spec| {
+        spec.ready = 3;
+        spec.max_total = 3;
+        spec.placement.max_per_worker = NonZeroU16::new(1);
+    })?;
+    sandbox.placement = request.spec.placement.clone();
+    fixture.pool = fixture.deploy(request, sandbox)?;
+    let workers = [NodeId::new(), NodeId::new()].map(testing::candidate);
+    place_member(&mut fixture, &workers)?;
+    place_member(&mut fixture, &workers)?;
+    assert!(place_member(&mut fixture, &workers).is_err());
+    Ok(())
+}
+
 #[test]
 fn test_members_spread_over_the_workers() -> Result {
     let mut fixture = Fixture::with(|spec| {
@@ -574,26 +617,7 @@ fn test_members_spread_over_the_workers() -> Result {
     })?;
     let workers = [NodeId::new(), NodeId::new()].map(testing::candidate);
     for _ in 0..4 {
-        let member = fixture.allocate()?.ok_or("no member")?;
-        fixture
-            .store
-            .begin_pool_member(&member, UnixMillis::now())?;
-        let intent = fixture
-            .store
-            .get_run_intent(member.run_request)?
-            .ok_or("missing member intent")?;
-        let RunSource::Resolved { manifest, spec } = intent.source else {
-            return Err("wrong member source".into());
-        };
-        let run = NamedCreation {
-            run: intent.run,
-            manifest,
-        };
-        fixture.store.create_instance(
-            new_instance(member.run_request, *spec)
-                .run(run)
-                .scheduled(&workers),
-        )?;
+        place_member(&mut fixture, &workers)?;
     }
     let members = count_by_worker(&fixture.store.connection, fixture.pool.id)?;
     assert_eq!(members.into_values().collect::<Vec<_>>(), [2, 2]);

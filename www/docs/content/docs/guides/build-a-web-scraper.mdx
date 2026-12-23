@@ -1,19 +1,15 @@
 ---
 title: Build a web scraper
-description: Scrape web pages in parallel with Python, with each page in its own Capsid microVM that can't reach your private network.
+description: Fetch and parse web pages in parallel with Python, each in a VM of its own that can reach the internet but not your private network.
 ---
 
-In this guide, you write a Python function that fetches a web page, and run it on many pages at once.
-Each call gets a fresh VM.
-If a page crashes the parser, only that call fails, and no page can trick the scraper into calling your internal services.
+In this guide, you write a Python function that fetches a web page and reads its title, and run it on many pages at once.
+Each call gets a new VM, so a page that crashes the parser fails only its own call.
+No page can make the scraper connect to your private network.
 
-## Install the SDK
+## Before you start
 
-```sh
-pip install "git+https://github.com/tinrab/capsid#subdirectory=sdk/python"
-```
-
-It uses the `capsid` command, which has to be installed and able to reach your daemon.
+You need the [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk) and a daemon whose host has internet access.
 
 ## Write the scraper
 
@@ -55,6 +51,14 @@ if __name__ == "__main__":
             print(result)
 ```
 
+- `pip` installs the packages into the sandbox's image.
+  Your machine doesn't have them, so the function imports them inside its body.
+- `egress="public"` allows public addresses and blocks private ones.
+- `timeout` and `retries` apply to each call, and a retry gets a new VM.
+- `max_sandboxes=4` runs up to four calls at once.
+
+## Run it
+
 ```sh
 python3 scraper.py
 ```
@@ -65,44 +69,66 @@ python3 scraper.py
 {'url': 'https://firecracker-microvm.github.io', 'status': 200, 'title': 'Firecracker', 'links': 53}
 ```
 
-The first run takes longer, because it installs the packages into an image.
+The first run takes longer, because it builds the image with the packages.
+Your numbers can differ, since the pages change.
 
-- `pip` installs the packages into the sandbox's image, not on your machine. That's why the function imports them inside.
-- `egress="public"` allows the internet, but not your private network.
-- `timeout` and `retries` apply to each call. A retry gets a new VM.
-- `max_sandboxes=4` runs up to four calls at once. The results come in the order of your list, or as they finish with `order=False`.
+The results come in the order of the list.
+With `scrape.map(urls, order=False)`, you get each one as soon as it's done.
 
-Return plain data, like strings and numbers.
-Other objects are sent back with `pickle`, so you can't read those of a package that you don't have installed.
+Return plain data, such as strings, numbers, lists, and dictionaries.
+Python sends other objects with `pickle`, and your program can't read an object of a package that it doesn't have.
+
+## Keep going when a page fails
+
+An exception in one call ends the `map` and cancels the remaining calls.
+To get the exception in place of the result instead, change the loop:
+
+```python
+for url, result in zip(urls, scrape.map(urls, return_exceptions=True)):
+    if isinstance(result, Exception):
+        print(url, "failed:", result)
+    else:
+        print(result)
+```
 
 ## Start faster
 
-If you make many calls, keep some VMs ready:
+If you make many calls, keep some VMs started:
 
 ```python
-@app.function(image=..., egress="public", warm=4)
+@app.function(image=..., egress="public", max_sandboxes=4, warm=4)
 def scrape(url):
     ...
 ```
 
-Each VM still handles only one call.
+Each VM still takes only one call, and Capsid starts another in its place.
 
 ## Call it in other ways
+
+`remote` waits for one result, and `spawn` returns a call whose result you get later:
 
 ```python
 with app.run():
     page = scrape.remote("https://example.com")
     call = scrape.spawn("https://www.rust-lang.org")
-    print(call.get())
+    print(page["title"], call.get()["title"])
 ```
 
-`remote` waits for the result.
-`spawn` returns at once, and you get the result later.
+To let other programs call the scraper, replace `app.run()` with `app.deploy()`, as in [Deploy Python functions](/docs/guides/deploy-python-functions).
 
-To let other programs call it, [deploy it](/docs/guides/deploy-python-functions).
-To run it every night, see [Schedule cron jobs](/docs/guides/schedule-cron-jobs#from-python).
+## Clean up
 
-## Pages that need a browser
+`app.run()` removes the function when the program ends.
+If you deployed it, remove it yourself:
 
-Some pages are empty until JavaScript has run.
-[Crawl websites with a swarm of browsers](/docs/guides/crawl-with-a-browser-swarm) loads them in Chromium.
+```sh
+capsid function rm scraper-scrape
+```
+
+The image with the packages stays, so that later runs start quickly.
+
+## Next
+
+- [Crawl websites with a swarm of browsers](/docs/guides/crawl-with-a-browser-swarm) loads pages that need JavaScript.
+- [Schedule cron jobs](/docs/guides/schedule-cron-jobs#from-python) runs a function every night.
+- [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic) limits a sandbox to the sites you name.

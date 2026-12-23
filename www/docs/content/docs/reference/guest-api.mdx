@@ -1,418 +1,332 @@
 ---
 title: Guest API
-description: The HTTP API that a program in a Capsid sandbox can use to learn who it is, get secrets and tokens, post a result, share objects, and start other sandboxes.
+description: The HTTP API that a program in a sandbox uses to learn who it is, get secrets and tokens, post a result, and start other sandboxes.
 ---
 
 Every sandbox can talk to Capsid over HTTP, without a token.
-Capsid knows which sandbox is asking, and answers only for that one.
+Capsid knows which sandbox sent a request, and answers for that sandbox only.
 
 ```sh
 curl -s http://127.0.0.1:7377/v1/self
 curl -s --unix-socket /run/capsid/capsid.sock http://capsid/v1/self
 ```
 
-Both do the same.
+The two commands do the same.
 In the [host runtime](/docs/guides/run-image-locally), only the socket works.
 
-From Python, the [SDK](/docs/reference/python-sdk#inside-a-sandbox) has a function for each of these.
+From Python and TypeScript, the SDKs have functions for most routes: see [Python SDK: inside a sandbox](/docs/reference/python-in-a-sandbox) and [TypeScript SDK: inside a sandbox](/docs/reference/typescript-in-a-sandbox).
+
+## Routes
+
+| Route                                                                        | For                                                                            |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `/v1/self`                                                                   | [Who the sandbox is](#identity)                                                |
+| `/v1/identity`, `/v1/identity/certificate`                                   | [Tokens and certificates of the workload identity](#identity)                  |
+| `/v1/secrets`, `/v1/credentials`, `/v1/brokers`                              | [Secrets, database users, and broker routes](#secrets-credentials-and-brokers) |
+| `/v1/result`                                                                 | [The attempt's result](#results)                                               |
+| `/v1/events`                                                                 | [Changes in the project](#events)                                              |
+| `/v1/self/events`, `/v1/self/hold`, `/v1/self/stop`                          | [The sandbox's own lifecycle](#sleep-and-wake)                                 |
+| `/v1/services/NAME`                                                          | [Private services](#private-services)                                          |
+| `/v1/kms/NAME`                                                               | [KMS keys](#kms-keys)                                                          |
+| `/v1/ca/NAME/…`                                                              | [Certificate authorities](#certificate-authorities)                            |
+| `/v1/children…`                                                              | [Child sandboxes](#child-sandboxes)                                            |
+| `/v1/api/PATH`                                                               | [The project API](#the-project-api)                                            |
+| `/v1/kinds/KIND/…`                                                           | [Reconciling a kind](#reconciling-a-kind)                                      |
+| `/v1/functions/…`, `/v1/calls/…`, `/v1/call-parts`                           | [Guest API: functions](/docs/reference/guest-api-functions)                    |
+| `/v1/durables/CLASS/KEY…`, `/v1/storage/sql`, `/v1/storage/kv…`, `/v1/alarm` | [Guest API: durables](/docs/reference/guest-api-durables)                      |
+| `/v1/ledgers…`                                                               | [Guest API: ledgers](/docs/reference/guest-api-ledgers)                        |
+| `/v1/buckets…`, and every path outside `/v1` as S3                           | [Guest API: buckets](/docs/reference/guest-api-buckets)                        |
 
 ## Conventions
 
-- Bodies and answers are JSON, unless noted.
-- Requests that start or change something, marked with **ID** below, need an `x-capsid-request-id` header with a new UUID. If you repeat a request with the same ID, nothing happens twice.
-- With `wait_ms`, a request waits up to 30 seconds for something new instead of returning at once.
-- A failure is `{"failure": CATEGORY, "reason": ...}`, with the same [categories](/docs/reference/failures) as everywhere else.
+- Bodies and answers are JSON, unless a section says otherwise.
+- A `GET` takes its input in the query, and a `POST` takes it in the body.
+  The tables name the exceptions.
+- Unknown query parameters and unknown fields get 400.
+- A `POST` whose fields are all optional still needs a body, `{}`.
+- Routes marked **ID** need an `x-capsid-request-id` header with a UUID that you make up.
+  If you send a request again with the same ID, it takes effect only once.
+- With `wait_ms`, a request waits for something new instead of returning at once.
+  It waits up to 30 seconds, unless its section gives another limit.
+  A longer time is shortened to the limit.
+- Times such as `expires_at` are in milliseconds since the Unix epoch.
+- Bytes in JSON are in base64.
+
+A failure is `{"failure": CATEGORY, "reason": TEXT}`, with the [categories and statuses](/docs/reference/failures) of the project API.
+Once Capsid has started to stop the sandbox, most requests get 409.
 
 Every process in the sandbox can use the API.
-If you run untrusted code next to your own in one sandbox, it can read the same secrets.
+If you run untrusted code next to your own in one sandbox, the untrusted code can read the same secrets.
 
-## Identity and secrets
+## Identity
 
-| Request                         | Does                                                                                         |
-| ------------------------------- | -------------------------------------------------------------------------------------------- |
-| `GET /v1/self`                  | Returns the instance, attempt, name, workload, replica, node, resources, and what it may use |
-| `POST /v1/identity`             | Returns a signed token for `audience`, optionally with `lifetime_ms`                         |
-| `POST /v1/identity/certificate` | Returns a certificate, its key, and the CA certificates                                      |
-| `POST /v1/secrets`              | Returns the secrets bound to the sandbox                                                     |
-| `POST /v1/credentials`          | Returns the database users issued for it                                                     |
-| `GET /v1/brokers`               | Lists its broker routes, with their URLs and what's left of their limits                     |
+| Route                           | Input                                | Returns                                                       |
+| ------------------------------- | ------------------------------------ | ------------------------------------------------------------- |
+| `GET /v1/self`                  |                                      | The sandbox's description, in the fields below                |
+| `POST /v1/identity`             | `audience`, optionally `lifetime_ms` | A signed `token` for the audience, and `expires_at`           |
+| `POST /v1/identity/certificate` | Optionally `lifetime_ms`             | `spiffe_id`, `certificate`, `key`, `bundle`, and `expires_at` |
+
+`GET /v1/self` returns these fields:
+
+| Field                            | Meaning                                                                                       |
+| -------------------------------- | --------------------------------------------------------------------------------------------- |
+| `instance`, `attempt`, `node`    | The IDs of the instance, its current attempt, and the node it runs on                         |
+| `name`                           | The instance's name                                                                           |
+| `workload`, `replica`, `ordinal` | The workload's name, the replica as `NAME-ORDINAL`, and its number; `null` outside a workload |
+| `resources`, `egress`            | What the sandbox was started with                                                             |
+| `ledgers`                        | The ledgers it binds, each with `name` and `access`                                           |
+| `children`                       | Its budget for child sandboxes, or `null`                                                     |
+
+An audience has 1 to 256 bytes.
+A token or a certificate lasts 15 minutes by default.
+You can ask for 10,000 to 3,600,000 milliseconds (10 seconds to 1 hour), unless the project's [identity settings](/docs/reference/cli/network-and-secrets#capsid-identity) allow less.
 
 ```sh
-curl -s http://127.0.0.1:7377/v1/identity \
-  -H 'content-type: application/json' \
-  -d '{"audience": "sts.amazonaws.com"}'
+curl -s http://127.0.0.1:7377/v1/identity -d '{"audience": "sts.amazonaws.com"}'
 ```
+
+## Secrets, credentials, and brokers
+
+| Route                  | Input                            | Returns                                                                                                             |
+| ---------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/secrets`     | Optionally `known` and `wait_ms` | `values`: the secrets bound to the sandbox, each with `value` in base64, and `held`, its `id` and `revision`        |
+| `POST /v1/credentials` | Optionally `wait_ms`             | `values`: the database users issued for the sandbox, by name, each with `username`, `password`, `url`, `expires_at` |
+| `GET /v1/brokers`      |                                  | The sandbox's broker routes, each with `name`, `url`, `upstream`, `methods`, `paths`, `usage`, and `remaining`      |
+
+Secrets are listed under the selector that the launch used, `NAME` or `NAME@REVISION`.
+To wait for a rotation, pass what you have in `known`.
+The answer then holds only the secrets that differ:
+
+```sh
+curl -s http://127.0.0.1:7377/v1/secrets \
+  -d '{"known": {"api-key": {"id": "SECRET_ID", "revision": 3}}, "wait_ms": 5000}'
+```
+
+`/v1/secrets` and `/v1/credentials` wait up to 5 seconds.
+While a database user isn't ready, `pending` gives the reason.
 
 ## Results
 
-`POST /v1/result` stores up to 1 MiB of any data as the attempt's result.
-Posting again replaces it.
-Read it on the outside with `capsid result NAME`.
+`POST /v1/result` stores up to 1 MiB of any data as the attempt's result, and returns `size_bytes` and `digest`.
+Posting again replaces the result.
+Outside the sandbox, read it with [`capsid result`](/docs/reference/cli/sandboxes#capsid-result).
 
 ## Events
 
-`GET /v1/events` returns changes in the sandbox's project, of the kinds that its `events` setting allows.
-Pass `next` from one page as `after` for the next one.
+`GET /v1/events` returns changes in the sandbox's project, of the kinds in its [`events` setting](/docs/reference/manifest#access-to-capsid-from-inside).
+A sandbox without that setting gets 403.
+
+| Parameter | Default                   | Range       | Meaning                                                       |
+| --------- | ------------------------- | ----------- | ------------------------------------------------------------- |
+| `after`   | the oldest event kept     |             | Return the events after this one: the `next` of the last page |
+| `kinds`   | every kind in the setting |             | The kinds to return, separated by commas                      |
+| `name`    | every name                |             | Return only events of records with this name                  |
+| `limit`   | 100                       | 1 to 1,000  | The most events on a page                                     |
+| `wait_ms` | 0                         | 0 to 30,000 | How long to wait for an event if there is none                |
+
+The answer has the `events`, `next`, and `truncated`.
+If `truncated` is true, Capsid removed events after `after` before you read them.
+It keeps events for a day, and at most the newest 100,000 of the cluster and 25,000 of a top-level project with those below it.
 
 ## Sleep and wake
 
-The guest agent answers these itself, for the sandbox it runs in.
+The guest agent answers the first two of these routes in the sandbox.
 
-| Request                                | Does                                                                                 |
-| -------------------------------------- | ------------------------------------------------------------------------------------ |
-| `GET /v1/self/events?after=N&wait_ms=` | Returns the sandbox's own `events` after sequence `N`, and `next` to pass as `after` |
-| `POST /v1/self/hold`                   | Keeps the sandbox awake for `hold_ms`, at most 3,600,000; `0` lets it go             |
-| `POST /v1/self/stop`                   | Answers a `stopping` event: the stop goes on now                                     |
+| Route                 | Input                              | Returns                                                                       |
+| --------------------- | ---------------------------------- | ----------------------------------------------------------------------------- |
+| `GET /v1/self/events` | Optionally `after` and `wait_ms`   | The sandbox's own `events` after a sequence, and `next` to pass as `after`    |
+| `POST /v1/self/hold`  | `hold_ms`, 0 to 3,600,000 (1 hour) | `hold_ms`. The sandbox stays awake for that long; 0 ends the hold             |
+| `POST /v1/self/stop`  | No body                            | `reason`, `deadline_at`, and `answered`. Tells Capsid to stop the sandbox now |
 
 An event has a `sequence`, numbered from 1 since the sandbox booted, and a `kind`:
 
-| Kind       | When                                                                                                                              |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `sleeping` | The sandbox is about to be captured: it falls asleep, or a checkpoint or a move takes it                                          |
-| `woke`     | It goes on after a capture, with `slept_ms`, how long it was captured by the host's clock                                         |
-| `forked`   | It's a fork that just started from a checkpoint                                                                                   |
-| `resumed`  | A checkpoint was taken and the sandbox went on without stopping                                                                   |
-| `restored` | It went back to its [last save](/docs/guides/survive-the-loss-of-a-host), with `lost_ms`, how long before that the save was taken |
-| `stopping` | Capsid will stop the sandbox, with the `reason` and `deadline_at`, when it stops it anyway; see below                             |
+| Kind       | When                                                                                                                 |
+| ---------- | -------------------------------------------------------------------------------------------------------------------- |
+| `sleeping` | The sandbox is about to be captured, because it falls asleep, is checkpointed, or moves                              |
+| `woke`     | The sandbox resumed after a capture. `slept_ms` is how long it was captured, by the host's clock                     |
+| `forked`   | The sandbox is a fork that started from a checkpoint                                                                 |
+| `resumed`  | A checkpoint was taken, and the sandbox kept running                                                                 |
+| `restored` | The sandbox returned to its [last save](/docs/guides/survive-the-loss-of-a-host). `lost_ms` is how old that save was |
+| `stopping` | Capsid is going to stop the sandbox, for the `reason`, at `deadline_at` at the latest                                |
 
 The agent keeps the newest 64 events.
-Saves of a sandbox with `--standby always` cause no events of their own.
-A program waiting for events when the sandbox is about to be captured gets `sleeping` up to a second before its processes stop; it may handle it only after the wake.
-After a wake, the clock is set from the host and the kernel's random pool gets fresh bytes from the host.
+Saves of a sandbox with `--standby always` cause no events.
+After a wake, the agent sets the clock from the host and adds fresh random bytes to the kernel's pool.
 
-A replica of a workload with [`handover_ms`](/docs/reference/manifest#disruption) gets `stopping` before Capsid stops it for a scale-down or a preemption (`retire`), an `update`, a `drain`, or a `move`.
-`deadline_at` is milliseconds since the epoch.
-The replica keeps running and serving; it hands its work over, such as releasing a ledger's claim, then answers with `POST /v1/self/stop`, which the guest gateway takes to the controller.
-`POST /v1/self/stop` answers with the stop's `reason`, `deadline_at`, and `answered`, and with 409 when Capsid is stopping nothing.
+A program that waits for events receives `sleeping` up to 1 second before the capture stops its processes.
+It may not get to handle the event until the sandbox wakes.
 
-A hold counts as use, so a sandbox with [`--sleep-after`](/docs/guides/let-idle-sandboxes-sleep) doesn't sleep while it lasts.
-Renew it before it runs out to hold longer: a program that crashes then can't keep the sandbox awake.
+A hold counts as use, so a sandbox with [`--sleep-after`](/docs/guides/let-idle-sandboxes-sleep) doesn't sleep during it.
+To hold for longer than an hour, renew the hold before it ends.
 
 ```sh
-curl -s http://127.0.0.1:7377/v1/self/hold -H 'content-type: application/json' -d '{"hold_ms": 600000}'
+curl -s http://127.0.0.1:7377/v1/self/hold -d '{"hold_ms": 600000}'
 curl -s 'http://127.0.0.1:7377/v1/self/events?after=0&wait_ms=30000'
 ```
 
+### Handing over before a stop
+
+A replica of a workload with [`handover_ms`](/docs/reference/manifest#disruption) gets `stopping` before Capsid stops it.
+
+| `reason` | Why Capsid stops the replica                                   |
+| -------- | -------------------------------------------------------------- |
+| `retire` | The workload is scaled down, or another sandbox needs the room |
+| `update` | An update replaces it                                          |
+| `drain`  | Its node is drained                                            |
+| `move`   | It moves to another node                                       |
+
+The replica keeps running and serving.
+It finishes or passes on its work, for example by releasing a ledger's claim, and then calls `POST /v1/self/stop`.
+Capsid stops the replica after that call, or at `deadline_at`.
+If no stop is pending, the status is 409.
+
 ## Private services
 
-`GET /v1/services/NAME` returns the address of a service that the sandbox may call, the ports, and how many backends are ready.
-`wakes` is true when none is ready but a call would wait for one to wake or start.
-A service with [ordinal names](/docs/guides/connect-services#reach-one-replica) lists them in `ordinals`, each with its `address` and whether it is `ready`.
-A service with a [holder name](/docs/guides/connect-services#reach-the-replica-that-writes) has `holder`: the name's `address`, whether a ready backend holds the ledger's claim, and that backend's `ordinal` when the service has ordinal names.
+`GET /v1/services/NAME` returns a service that the sandbox may call.
 To wait for a change, pass the `version` you have as `after`, with `wait_ms`.
 
-## Ledgers
-
-A ledger is an ordered list of binary entries that several sandboxes can share.
-Its entries live on up to three workers, and an append is answered once two of them, or the only one, have written it to disk.
-The sandbox must have the ledger in its `ledgers` setting; a `read` binding can't write.
-
-| Request                                | Does                                                                                                      |
-| -------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `GET /v1/ledgers`                      | Lists the sandbox's ledgers with their access                                                             |
-| `POST /v1/ledgers/NAME/entries`        | **ID.** Appends a batch and returns `start`, `end`, `tail`, and `epoch`. Takes `expect_next` and `epoch`  |
-| `GET /v1/ledgers/NAME/entries`         | Returns a page of entries from `from` (default 1), up to `limit`. Takes `wait_ms`, and `follow=true`      |
-| `GET /v1/ledgers/NAME/tail`            | Returns `first`, `next`, `epoch`, the `holder`, and the latest `snapshot`. Takes `linearizable=true`      |
-| `POST /v1/ledgers/NAME/claim`          | **ID.** Makes this sandbox the holder at a new epoch and returns `epoch` and `index`. Takes `expect_next` |
-| `POST /v1/ledgers/NAME/release`        | **ID.** Gives the claim up at a new epoch. Takes `epoch`                                                  |
-| `PUT /v1/ledgers/NAME/snapshots/INDEX` | **ID.** Stores the body as the application's state through `INDEX`. Takes `epoch`                         |
-| `GET /v1/ledgers/NAME/snapshots`       | Lists the snapshots the ledger keeps, oldest first                                                        |
-| `GET /v1/ledgers/NAME/snapshots/INDEX` | Returns a snapshot's bytes; `INDEX` can be `latest`                                                       |
-| `POST /v1/ledgers/NAME/trim`           | **ID.** Deletes the entries through `through`, which can't pass the oldest kept snapshot. Takes `epoch`   |
-
-### Entries
-
-An append's body is one entry with `content-type: application/octet-stream`, or a batch with `content-type: application/x-capsid-entries`.
-A batch is a list of frames, each a 4-byte big-endian length and that many bytes.
-It holds up to 1,000 entries and 1 MiB.
-
-A page is a list of frames too.
-The first is JSON: `next`, the index to read from next, `tail`, `snapshot` when the read started below the trim point, and `entries`, the header of each entry.
-One frame follows for each entry, with its bytes.
-With `follow=true`, pages keep coming as entries are appended, until the sandbox closes the connection.
-
-An entry's header has its `index`, `generation`, `epoch`, `kind` (`data`, `claim`, or `release`), `writer` (an instance and attempt, or the operator), `request_id`, `committed_at`, and `size_bytes`.
-Claims and releases are entries of their own, so a reader sees them in order with the data.
-
-### Snapshots
-
-A snapshot's reply has its `index`, `size_bytes`, `digest`, `epoch`, the `holder` that stored it, and `objects` when it is a list of objects.
-The ledger keeps the newest snapshots up to the `keep_snapshots` it was created with, 1 by default and at most 16, and a trim stops at the oldest one it keeps.
-`GET` of a snapshot answers with its bytes, and its index and digest in `x-capsid-snapshot-index` and `x-capsid-snapshot-digest`.
-
-A snapshot sent with `content-type: application/x-capsid-snapshot-objects` is a JSON list of up to 10,000 bucket objects, each with `bucket`, `key`, and `etag`.
-Each object must have that ETag when the snapshot is stored, and the sandbox must be able to write the ledger.
-While the ledger keeps the snapshot, a put, copy, or delete of those objects, or removing their bucket, gets 409.
-Reading the snapshot back answers with the same content type.
-
-### Claims
-
-Until a ledger is first claimed, every sandbox that binds it for `append` can write.
-After a claim, appends, snapshots, and trims must come from the holder's attempt and name the current `epoch`; anything else gets 409.
-A later claim takes the ledger from any holder and raises the epoch, so the old holder's writes are refused from then on.
-With `expect_next`, a claim succeeds only if the ledger's next index is that one, which lets several sandboxes race for it and only one win.
-After a release, only a claim is accepted.
-
-`tail` with `linearizable=true` asks a majority of the ledger's workers, so its `next` covers every append answered before it.
-A sandbox that serves reads from its own copy of the state can wait until it has applied that far.
-The holder's `state` is `running`, `stopped`, or `unknown`; it tells other sandboxes when to take over, but it doesn't decide which writes go in.
-
-### Retries
-
-The same request ID from the same sandbox within 60 seconds gets the first answer, even from a new attempt.
-The same ID with other content gets 409.
-A retry after 60 seconds, or of a batch that was trimmed since, appends again.
-
-| Status | Means                                                                                                                               |
-| ------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| 409    | A wrong `expect_next`, a stale `epoch`, a writer that isn't the holder, or a reused request ID. The body has `next` and `epoch`     |
-| 429    | More appends a second to one ledger than the profile's `ledger_append_rate`, 200 unless it sets one, or a used-up budget on ledgers |
-| 503    | The ledger has no worker that answers yet, as right after it's created. Nothing was appended; retry                                 |
-| 504    | No majority answered in 30 seconds. The outcome is unknown; retry with the same ID                                                  |
-| 507    | The ledger reached its `max_mib`. Snapshots, trims, reads, and releases still work                                                  |
-
-A ledger stores 1 GiB unless it was created with `--max-size`, snapshots included, and a snapshot can be 256 MiB; [profiles](/docs/reference/profiles#ceilings) can change both, and the project's `--ledger-size` bounds what all its ledgers store.
-
-Outside a sandbox, `capsid ledger create`, `ls`, `inspect`, `fork`, and `rm` manage ledgers, and `append`, `read`, `tail`, `claim`, `release`, `snapshot put`, `snapshot get`, `snapshot ls`, and `trim` do what the requests above do; `snapshot put --objects` stores a list of objects.
-They write as the operator, which follows the same claim rules: after `capsid ledger claim`, pass its epoch with `--epoch`.
-
-## Buckets
-
-A sandbox reads and writes the objects of the [buckets](/docs/concepts/buckets) in its `buckets` setting; a `read` binding can't write.
-A key travels as the `key` query parameter, because it may contain `/`, `?`, and `..`.
-
-| Request                                 | Does                                                                                                                        |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `GET /v1/buckets`                       | Lists the sandbox's buckets                                                                                                 |
-| `PUT /v1/buckets/NAME/objects?key=K`    | Writes the body as the object and returns it, once two of the three workers that keep it hold its bytes                     |
-| `GET /v1/buckets/NAME/objects?key=K`    | Returns the object's bytes. Takes `range`, `if-match`, and `if-none-match`                                                  |
-| `DELETE /v1/buckets/NAME/objects?key=K` | Deletes the object and returns it; a missing one is a 404 that names the `key`. Takes `if_match` in the query or `if-match` |
-| `GET /v1/buckets/NAME/head?key=K`       | Returns the object without its bytes                                                                                        |
-| `POST /v1/buckets/NAME/copy`            | Writes `source_key` of `source_bucket` under `key`; no bytes move                                                           |
-| `GET /v1/buckets/NAME/list`             | Returns `objects`, `prefixes`, and `next`. Takes `prefix`, `delimiter`, `after`, and `limit` (up to 1,000)                  |
-
-An object is `key`, `digest`, `bytes`, `content_type`, `metadata`, and `written_at`.
-A put takes `content-type`, metadata as `x-capsid-meta-NAME` headers, `if-match: ETAG` to replace only that object, and `if-none-match: *` to write only a key that has none; a condition that fails gets 412.
-With an `x-capsid-request-id`, a put that is sent again succeeds even when its condition no longer holds, because the object is its own earlier write.
-A get answers 206 for a range, and 304 when `if-none-match` names the object.
-
-### S3
-
-Any path that doesn't start with `/v1` is S3, path-style, with the sandbox's buckets.
-The signature isn't checked, so any access key works:
-
-```sh
-export AWS_ENDPOINT_URL=http://127.0.0.1:7377 AWS_ACCESS_KEY_ID=any AWS_SECRET_ACCESS_KEY=any AWS_REGION=us-east-1
-aws s3 cp report.pdf s3://reports/2026/report.pdf
-```
-
-It serves `ListBuckets`, `HeadBucket`, `ListObjectsV2`, `GetObject` with one range, `HeadObject`, `PutObject`, `CopyObject` within the project, `DeleteObject`, `DeleteObjects`, and the multipart upload that boto3 switches to above 8 MiB: `CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, and `AbortMultipartUpload`.
-Anything else, such as `CreateBucket`, answers `NotImplemented`.
-An ETag is the quoted SHA-256 of the object, also after a multipart upload.
-The parts of an upload wait on the leading controller, so a change of leader during an upload answers `NoSuchUpload` and the tool starts over.
-`aws-chunked` bodies aren't accepted; the tools don't send them over plain HTTP.
+| Field             | Meaning                                                                                                                                                                                            |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`, `address` | The service's name and its private address                                                                                                                                                         |
+| `ports`           | The ports that the sandbox may call                                                                                                                                                                |
+| `ready`           | How many backends are ready                                                                                                                                                                        |
+| `wakes`           | True if no backend is ready, but a call would wait for one to wake or start                                                                                                                        |
+| `ordinals`        | The replicas of a service with [ordinal names](/docs/reference/private-network#reach-one-replica), each with its `ordinal`, `address`, and `ready`                                                 |
+| `holder`          | For a service with a [holder name](/docs/reference/private-network#reach-the-replica-that-writes): its `address`, whether a `ready` backend holds the ledger's claim, and that backend's `ordinal` |
+| `version`         | Changes when any other field does                                                                                                                                                                  |
 
 ## KMS keys
 
-A sandbox uses the [KMS keys](/docs/reference/kms) in its `kms` setting with `POST /v1/kms/NAME`.
-The body names the operation in `op`; bytes travel in base64.
+`POST /v1/kms/NAME` uses one of the [KMS keys](/docs/reference/kms) in the sandbox's `kms` setting.
+The body names the operation in `op`, and has its fields next to it.
 
-| `op`         | Fields                  | Answer                                            |
-| ------------ | ----------------------- | ------------------------------------------------- |
-| `encrypt`    | `plaintext`, `context`  | `{"kind": "ciphertext", "ciphertext"}`            |
-| `decrypt`    | `ciphertext`, `context` | `{"kind": "plaintext", "plaintext"}`              |
-| `rewrap`     | `ciphertext`, `context` | `{"kind": "ciphertext", "ciphertext"}`            |
-| `data_key`   | `context`               | `{"kind": "data_key", "plaintext", "ciphertext"}` |
-| `sign`       | `message`               | `{"kind": "signature", "signature"}`              |
-| `verify`     | `message`, `signature`  | `{"kind": "verified", "valid"}`                   |
-| `public_key` |                         | `{"kind": "public_key", "public_key", "version"}` |
+| `op`         | Fields                             | Returns                                           |
+| ------------ | ---------------------------------- | ------------------------------------------------- |
+| `encrypt`    | `plaintext`, optionally `context`  | `{"kind": "ciphertext", "ciphertext"}`            |
+| `decrypt`    | `ciphertext`, optionally `context` | `{"kind": "plaintext", "plaintext"}`              |
+| `rewrap`     | `ciphertext`, optionally `context` | `{"kind": "ciphertext", "ciphertext"}`            |
+| `data_key`   | Optionally `context`               | `{"kind": "data_key", "plaintext", "ciphertext"}` |
+| `sign`       | `message`                          | `{"kind": "signature", "signature"}`              |
+| `verify`     | `message`, `signature`             | `{"kind": "verified", "valid"}`                   |
+| `public_key` |                                    | `{"kind": "public_key", "public_key", "version"}` |
 
-`context` is optional.
-An `encrypt` binding gets 403 for `decrypt` and `sign`, and a key the launch doesn't bind gets 403 too.
+`plaintext`, `context`, and `message` are in base64.
+A ciphertext and a signature are text that starts with `capsid:`.
 
 ```sh
-curl --unix-socket /run/capsid/capsid.sock http://capsid/v1/kms/orders \
+curl -s http://127.0.0.1:7377/v1/kms/orders \
   -d '{"op": "encrypt", "plaintext": "'"$(printf secret | base64)"'"}'
 ```
 
+**Rules**
+
+- One operation takes up to 64 KiB of data and 1 KiB of context.
+- An operation that doesn't suit the key's type gets 400.
+- A key that the sandbox doesn't bind gets 403.
+- With an `encrypt` binding, `decrypt` and `sign` get 403.
+
 ## Certificate authorities
 
-A sandbox issues certificates from the [authorities](/docs/reference/ca) in its `ca` setting, and from those its `[[identity.certificates]]` name, for the names listed there.
+A sandbox gets certificates from the [authorities](/docs/reference/ca) in its `ca` setting.
 
-| Request                      | Does                                                                                                                                                                    |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/ca/NAME/issue`     | Takes `names`, or `csr` in PEM, and optionally `lifetime_ms`. Returns `certificate`, `key` (without a CSR), `bundle`, and `expires_at`                                  |
-| `POST /v1/ca/NAME/sign-host` | For an SSH authority: takes `public_key`, an `authorized_keys` line, `principals`, the host names, and optionally `lifetime_ms`. Returns `certificate` and `expires_at` |
-| `GET /v1/ca/NAME/bundle`     | Returns `bundle`, the roots in PEM                                                                                                                                      |
+| Route                        | Input                                                | Returns                                                                     |
+| ---------------------------- | ---------------------------------------------------- | --------------------------------------------------------------------------- |
+| `POST /v1/ca/NAME/issue`     | `names`, or `csr` in PEM; optionally `lifetime_ms`   | `certificate`, `key` unless you sent a CSR, `bundle`, and `expires_at`      |
+| `POST /v1/ca/NAME/sign-host` | `public_key`, `principals`; optionally `lifetime_ms` | `certificate` and `expires_at`                                              |
+| `GET /v1/ca/NAME/bundle`     |                                                      | `bundle`: the roots in PEM, or `authorized_keys` lines for an SSH authority |
 
-A `trust` binding gets 403 for `issue`.
+`sign-host` is for SSH authorities.
+Its `public_key` is an `authorized_keys` line, and its `principals` are the host names that the certificate is for.
 
-## Function calls
+**Rules**
 
-A sandbox can call the [functions](/docs/reference/function) in its `functions` setting.
-It sends calls to a function by name, and the answer names the function's ID, which the other requests take.
-
-| Request                          | Does                                                                                                      |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `POST /v1/functions/NAME/calls`  | Sends up to 256 `calls`, each with an `id` that you make up and an `input`. Sending one again is harmless |
-| `POST /v1/functions/ID/answers`  | Returns those of the `calls` that have ended. Takes `wait_ms`. Results of `received` calls are deleted    |
-| `POST /v1/functions/ID/cancel`   | Cancels `calls`                                                                                           |
-| `POST /v1/functions/ID/messages` | Sends the message `name` with its `value` to the call `call`, whose wait of that name returns it          |
-
-An `input` has a `format`, which is `json` or `pickle`, and `data` in base64.
-With `json`, the data is an object with `args` and `kwargs`.
-`cancel` and `messages` answer 204.
-
-The sandboxes of a function use these:
-
-| Request                       | Does                                                                                                                                                                                                                                                |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/calls/next`         | Returns `{"call": ...}` with the next call, `"wait"` if there's none yet, or `"stop"`. `holding` lists the calls it still has                                                                                                                       |
-| `POST /v1/calls/ID`           | Reports a call with a `payload` and a `verdict`: `returned`, `raised`, `fatal` for an error that a retry won't fix, `timed_out`, `handed_back` for another sandbox to run, or `suspended` after a sleep or a wait. The last three have no `payload` |
-| `POST /v1/calls/ID/stream`    | Adds `data` in base64 at `offset` to the stream of a call that has `stream` set. Send it again until the answer says `done`. With `ends`, that's once the caller has everything                                                                     |
-| `POST /v1/call-parts`         | Keeps 1 MiB of a larger result, as `data` in base64, and returns its `digest` for the `parts` of the payload                                                                                                                                        |
-| `GET /v1/calls/ID/input/N`    | Returns a part of an input that has `parts`                                                                                                                                                                                                         |
-| `POST /v1/calls/setup-failed` | Says in `error` why the program can't take calls                                                                                                                                                                                                    |
-
-The report of a call and `calls/setup-failed` answer 204.
-
-A call that the sandbox runs keeps [steps](/docs/reference/function#steps) under names, which go in the path with percent-encoding:
-
-| Request                           | Does                                                                                                                                                  |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /v1/calls/ID/steps/NAME`     | Returns the step's recorded result, a value with `format` and `data`, or `null`                                                                       |
-| `PUT /v1/calls/ID/steps/NAME`     | Records a result of at most 1 MiB, without `parts`. The first one counts                                                                              |
-| `POST /v1/calls/ID/sleeps/NAME`   | Starts a sleep of `ms` the first time, and returns its end, `until`, and whether it's `done`                                                          |
-| `POST /v1/calls/ID/messages/NAME` | Waits for the message for up to `timeout_ms` from the first time; returns `{"kind": "message", "value": ...}`, `timed_out`, or `waiting` with `until` |
-
-Recording a step's result answers 204.
-When a sleep isn't `done` or a wait is `waiting`, report the call with the verdict `suspended`: it comes back from `calls/next` once the time is over or the message is there, and runs from the start.
-
-Names have 1 to 256 bytes without control characters, `ms` and `timeout_ms` are at most 30 days, and a call has at most 1,000 steps, sleeps, and waits; the [function reference](/docs/reference/function#steps) has the profile ceilings that lower them.
-These answer 409: a sleep or a wait in a call sent as a stream, a record from an attempt that isn't the call's current one, a message to a call that has ended, and a different message under a name already used.
-
-## Durables
-
-A sandbox can call the keys of the [durable classes](/docs/reference/durable-class#requests) in its `durables` setting, by class name.
-
-| Request                                       | Does                                                                                     |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| Any method on `/v1/durables/CLASS/KEY[/PATH]` | Sends the request to the key's sandbox or object, starting a sandbox that isn't up first |
-
-The request goes with the path below the key, the query, the method, the headers, and the body, up to 32 MiB, and the answer is the durable's.
-A sandbox that is starting is waited for up to 2 minutes, and a request to a key whose sandbox moves is sent again at its new place.
-For a script class, the request is tried again for up to 10 seconds while the key's shard has no owner or moves.
-With `x-capsid-durable-method: NAME` and a JSON array as the body, a request calls the object's method `NAME`, as a handle in a script does; other `x-capsid-durable-` headers are removed.
-A key has 1 to 128 letters, digits, dots, hyphens, or underscores, and starts with a letter or digit.
-A response that Capsid gave instead of the durable has an `x-capsid-durable-failure` header.
-
-## Storage of a durable sandbox
-
-A sandbox of an image class with [`storage_mib`](/docs/reference/durable-class#storage) has a SQLite database for its key, which its guest agent serves.
-Reads run in the sandbox.
-A write is answered once a majority of the key's replicas hold it, and if they don't take it, the answer is 503 and the next request loads the database again from the replicas.
-
-| Request                             | Does                                                                                                     |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `POST /v1/storage/sql`              | Runs `statements`, each `{"sql": ..., "params": [...]}`, in one transaction, and returns their `results` |
-| `GET /v1/storage/kv/KEY`            | Returns the JSON value stored under `KEY`, or 404                                                        |
-| `PUT /v1/storage/kv/KEY`            | Stores the JSON body under `KEY`                                                                         |
-| `DELETE /v1/storage/kv/KEY`         | Deletes `KEY`, and returns whether it was there as `deleted`                                             |
-| `GET /v1/storage/kv?prefix=&limit=` | Returns the `entries` whose keys start with `prefix`, in order, each with `key` and `value`              |
-| `GET /v1/alarm`                     | Returns the alarm's `time`, in milliseconds since the Unix epoch, or `null`                              |
-| `PUT /v1/alarm`                     | Sets the alarm to `time`                                                                                 |
-| `DELETE /v1/alarm`                  | Clears the alarm                                                                                         |
-
-```sh
-curl -s http://127.0.0.1:7377/v1/storage/sql -d '{"statements": [
-  {"sql": "CREATE TABLE IF NOT EXISTS notes (text TEXT)"},
-  {"sql": "INSERT INTO notes VALUES (?1)", "params": ["milk"]},
-  {"sql": "SELECT text FROM notes"}
-]}'
-```
-
-Each result has `columns` and `rows`.
-A parameter or a value is a JSON null, number, or string, or `{"blob": BASE64}` for a blob; true and false are stored as 1 and 0.
-If a statement fails, the transaction rolls back and the answer is 400.
-The statements of one batch run for at most 30 seconds in all; past that, the transaction rolls back and the answer is 504.
-SQL can't name the tables whose names start with `_capsid_`, attach databases, open its own transactions, or change pragmas.
-A request carries a `content-length` and at most 8 MiB, and a batch 1 to 1,024 statements; one transaction can write at most 32 MiB of pages.
-A key of `/v1/storage/kv` has 1 to 2,048 bytes.
-`PUT` on a key and on `/v1/alarm`, and `DELETE /v1/alarm`, answer 204.
-A write past `storage_mib`, or one that grows the database while the project holds its whole `durable_mib` quota, answers 507.
-
-When the alarm is due, the guest agent sends `POST /__capsid/alarm` to the class port, in turn with the key's requests, and clears the alarm when the answer is a 2xx within 15 minutes, or the profile's `durable_alarm_ms` ceiling.
-Otherwise it tries again after 2, 4, 8, 16, and 32 seconds, 6 attempts in all, and then clears it.
-A sandbox that stopped is started for its alarm.
+- A `trust` binding gets 403 for `issue` and `sign-host`.
+- An authority that only [`[[identity.certificates]]`](/docs/reference/manifest#secrets-and-identity) names can be used too.
+  Only `issue` works then, for the names listed there, and without a CSR.
+- A certificate has up to 32 names, or up to 64 principals.
 
 ## Child sandboxes
 
-A sandbox with a `[children]` budget can start others.
+A sandbox with a [`[children]`](/docs/reference/manifest#access-to-capsid-from-inside) budget can start other sandboxes.
 
-| Request                         | Does                                                                            |
-| ------------------------------- | ------------------------------------------------------------------------------- |
-| `GET /v1/children`              | Lists them                                                                      |
-| `POST /v1/children`             | **ID.** Starts one. The body is a [manifest](/docs/reference/manifest), as JSON |
-| `GET /v1/children/NAME`         | Inspects one. With `wait_ms`, waits for a job to finish                         |
-| `DELETE /v1/children/NAME`      | **ID.** Removes one                                                             |
-| `GET /v1/children/NAME/logs`    | Returns output from `offset`                                                    |
-| `GET /v1/children/NAME/result`  | Returns a part of the result that the child posted, from `offset`               |
-| `POST /v1/children/NAME/exec`   | **ID.** Runs a command, given as `argv`                                         |
-| `GET /v1/children/NAME/exec/ID` | Returns the state of that command. Needs the `attempt` from the first answer    |
+| Route                           | Input                                                                | Returns                                                                   |
+| ------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `GET /v1/children`              |                                                                      | The children                                                              |
+| `POST /v1/children`             | **ID.** A [manifest](/docs/reference/manifest) as JSON, up to 64 KiB | The child it starts                                                       |
+| `GET /v1/children/NAME`         | Optionally `wait_ms`, to wait for a job to finish                    | The child: its `name`, and the fields of `capsid workload inspect --json` |
+| `DELETE /v1/children/NAME`      | **ID.**                                                              | The child it removes                                                      |
+| `GET /v1/children/NAME/logs`    | Optionally `replica`, `attempt`, `serial`, `offset`, and `wait_ms`   | `text`, its `offset`, the `next` offset, `attempt`, and `truncated`       |
+| `GET /v1/children/NAME/result`  | Optionally `replica`, `attempt`, and `offset`                        | A part of the posted result: `bytes` in base64, and the whole `size`      |
+| `POST /v1/children/NAME/exec`   | **ID.** `argv`, and optionally `replica`; `wait_ms` in the query     | The command's state, in the fields below                                  |
+| `GET /v1/children/NAME/exec/ID` | Optionally `replica`, `attempt`, and `wait_ms`                       | The state of the command with that request ID                             |
 
-A child gets the runtime of its parent and can't have more than its parent: not more resources than the budget, and no images, ledgers, bundles, or events that the parent doesn't have.
-Children can start children of their own if you let them, up to 4 levels.
-They end when the parent ends.
+`replica` is a replica's number, 0 by default.
+`attempt` is the child's current one by default.
+Pass the attempt that `exec` returned if the child may have restarted since.
+
+`exec` waits 30 seconds for the command by default, and returns:
+
+| Field              | Meaning                                                                                                                |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `request_id`       | The request ID that you sent                                                                                           |
+| `state`            | `running` or `exited`                                                                                                  |
+| `attempt`          | The child's attempt that runs the command                                                                              |
+| `outcome`          | How the command ended, such as `{"kind": "code", "value": 0}` or `{"kind": "signal", "value": 9}`. Only once it exited |
+| `stdout`, `stderr` | The command's output. Only once it exited                                                                              |
+| `truncated`        | Whether a part of the output is missing. Only once it exited                                                           |
+
+**Rules**
+
+- A child runs on its parent's runtime, on nodes with the labels that its parent asked for, and never with a higher priority.
+- Its image has to be in the budget's `images`.
+- It can use only the ledgers, buckets, bundles, functions, and event kinds that its parent has, and no wider egress.
+- It can't publish ports, mount storage or workspaces, join a private network, receive secrets, autoscale, choose its placement, or have a GPU.
+  These get 403.
+- A name that another child has gets 409, and a child that doesn't fit into the budget gets 429.
+- A child with a budget of its own can start children too.
+  The tree has up to 4 levels below the first parent; one more gets 403.
+- Children are removed when their parent ends.
 
 ## The project API
 
-Any method on `/v1/api/PATH` sends the request to the project API's `/v1/PATH`, as the sandbox's workload, with the [roles granted to it](/docs/reference/roles#workloads):
+Any method on `/v1/api/PATH` sends the request to the project API's `/v1/PATH`.
+The request acts as the sandbox's workload, with the [roles granted to it](/docs/reference/roles#workloads).
 
 ```sh
 capsid access grant developer --to workload/deployer
 ```
 
+After that grant, a sandbox of `deployer` can list the project's workloads:
+
 ```sh
-curl -s --unix-socket /run/capsid/capsid.sock http://capsid/v1/api/workloads
+curl -s http://127.0.0.1:7377/v1/api/workloads
 ```
 
-A sandbox of a workload that holds no roles is refused, as a token with no grants is.
-So is a sandbox that belongs to no workload, such as one from `capsid run`, and one that Capsid keeps for itself: a function's or a pool's sandbox, a durable sandbox, a script host, and a child sandbox.
+These sandboxes can't use the project API:
 
-The request goes with its body, `content-type`, `accept`, and `x-capsid-*` headers, never with a bearer, and the answer comes back whole: up to the API's limits, and including long polls such as `GET /v1/api/events?wait_ms=30000`.
-A request that upgrades the connection, such as `capsid exec`, `capsid cp`, `capsid attach`, or `capsid forward`, goes as a stream: the worker opens a connection to the leader for it, and once the API switches protocols the bytes pass both ways until either side closes.
-The leader relays such a connection itself, and never asks the sandbox to reach another worker directly.
+- one whose workload holds no roles;
+- one without a workload, such as a sandbox from `capsid run`;
+- one that Capsid manages: a function's, a pool's, or a durable's sandbox, a script host, or a child sandbox.
 
-The `capsid` command and the [Python SDK](/docs/reference/python-sdk#inside-a-sandbox) use this route by themselves inside a sandbox, unless you name a context, a socket, or a credentials file.
+The request keeps its body and its `content-type`, `accept`, and `x-capsid-*` headers.
+A body can have up to 64 KiB and an answer up to 2 MiB.
+Some routes of the project API take more when you call them from outside, such as the deploy of a script.
+Long polls work, such as `GET /v1/api/events?wait_ms=30000`.
 
-## Kinds
+Requests that upgrade the connection work too, such as those of `capsid exec`, `capsid cp`, and `capsid forward`.
+The leader relays their bytes until either side closes.
 
-A sandbox of a workload that a [kind](/docs/reference/kinds#a-workload-as-the-reconciler) names reconciles the kind's objects through `/v1/kinds/KIND/work`, `/v1/kinds/KIND/objects/ID/status`, and `/v1/kinds/KIND/objects/ID/finalizer`, which need no grant.
+Inside a sandbox, the `capsid` command and the SDKs use this route automatically, unless you name a context, a socket, or a credentials file.
 
-## For script hosts
+## Reconciling a kind
 
-`/v1/scripts`, `/v1/script-versions`, and `/v1/script-meters` are for `capsid-isolate`, and work only in a replica of the project's [script host](/docs/reference/script#the-script-host), which Capsid runs.
-So are these, which [durable objects](/docs/reference/script#durable-objects) use:
+A sandbox of the workload that a [kind](/docs/reference/kinds#a-workload-as-the-reconciler) names reconciles the kind's objects through `/v1/kinds/KIND/work` and `/v1/kinds/KIND/objects/ID/…`.
+These routes need no grant.
 
-| Request                                                      | Does                                                                                                          |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| `POST /v1/storage/commits`                                   | Keeps one commit of an object's database on the worker, and answers once it's kept                            |
-| `GET /v1/storage/objects/CLASS/KEY`                          | Returns the worker's copy of an object's database, with `shard` and `generation`, and claims that generation  |
-| `GET /v1/storage/alarms?class=&shard=&generation=`           | Lists the alarms of the shard's objects, from the worker's index, once the worker has claimed that generation |
-| `GET /v1/storage/object-states/CLASS/KEY?shard=&generation=` | Returns what the worker's copy of an object holds, for `capsid durable inspect`                               |
-| Any method on `/v1/durables/CLASS/KEY[/PATH]`                | Sends the request to the object `KEY` of the class with ID `CLASS`, wherever its shard's host runs            |
+## Limits
 
-A host commits and reads only the shards it owns at their current generation; the worker answers 409 otherwise.
-A request to `/v1/durables` goes to the object with the path below the key, the query, the method, the headers, and the body, up to 32 MiB, and answers with the object's response.
-The worker sends it to the host that owns the key's shard, on this worker or another, and tries again for up to 10 seconds while the shard has no owner or moves.
-A response that Capsid gave instead of the object has an `x-capsid-durable-failure` header.
-
-A host acts for one of its scripts by naming it in `x-capsid-script`.
-`/v1/children`, `/v1/functions`, `/v1/kms`, `/v1/ca`, and `/v1/events` then check what that script's active version binds, and two more routes act as the script:
-
-| Request                        | Does                                                                                                                              |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| Any method on `/v1/api/PATH`   | Sends the request to the project API's `/v1/PATH`, with the [roles granted to the script](/docs/reference/script#the-project-api) |
-| `POST /v1/scripts/NAME/events` | Claims or renews delivering the script's events, with `delivered`, the sequence its last batch reached                            |
-
-The guest agent of a durable sandbox with storage uses `/v1/storage/commits` too, and `/v1/storage/seat`, `/v1/storage/database`, and `/v1/storage/alarm`, for its own key only.
+| What                                                   | Limit                                  |
+| ------------------------------------------------------ | -------------------------------------- |
+| Connections of one sandbox to the guest API            | 16 at a time, with one request on each |
+| The body of a request, unless a section says otherwise | 64 KiB                                 |
+| A result                                               | 1 MiB                                  |

@@ -91,11 +91,19 @@ export type Artifact = {
   size_bytes: number;
 };
 
-export type Attachment = {
+export type AttachmentByNetworkId = {
   allow?: string[];
   callers?: string[];
   http?: HttpRule[];
   network: NetworkId;
+  provide?: string[];
+};
+
+export type AttachmentByNetworkTarget = {
+  allow?: string[];
+  callers?: string[];
+  http?: HttpRule[];
+  network: string;
   provide?: string[];
 };
 
@@ -932,9 +940,9 @@ export type FunctionSpec = {
   pre_stop?: string[];
   preemptible?: boolean;
   priority?: Priority;
-  private_network?: Attachment | null;
+  private_network?: AttachmentByNetworkTarget | null;
   published_ports?: string[];
-  pull_policy?: PullPolicy;
+  pull_policy?: PullPolicy | null;
   readiness?: Probe | null;
   resources?: Resources;
   restart?: RestartPolicy;
@@ -1227,7 +1235,7 @@ export type InstanceSpec = {
   placement?: Rules;
   preemptible?: boolean;
   priority?: Priority;
-  private_network?: Attachment | null;
+  private_network?: AttachmentByNetworkId | null;
   process?: ProcessSettings;
   published_ports?: string[];
   resources: Resources;
@@ -2222,9 +2230,9 @@ export type RunSpec = {
   pre_stop?: string[];
   preemptible?: boolean;
   priority?: Priority;
-  private_network?: Attachment | null;
+  private_network?: AttachmentByNetworkTarget | null;
   published_ports?: string[];
-  pull_policy?: PullPolicy;
+  pull_policy?: PullPolicy | null;
   readiness?: Probe | null;
   resources?: Resources;
   restart?: RestartPolicy;
@@ -2554,9 +2562,9 @@ export type Template = {
   pre_stop?: string[];
   preemptible?: boolean;
   priority?: Priority;
-  private_network?: Attachment | null;
+  private_network?: AttachmentByNetworkTarget | null;
   published_ports?: string[];
-  pull_policy?: PullPolicy;
+  pull_policy?: PullPolicy | null;
   readiness?: Probe | null;
   resources?: Resources;
   restart?: RestartPolicy;

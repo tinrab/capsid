@@ -59,7 +59,7 @@ impl Endpoint {
                 "a credentials endpoint requires an absolute file path",
             )),
             Self::Guest { .. } => Err(Error::invalid(
-                "a context can't name the guest API, which the CLI uses by itself in a sandbox",
+                "a context can't name the guest API, which the CLI finds without a context in a sandbox",
             )),
         }
     }

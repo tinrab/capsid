@@ -1,22 +1,27 @@
-use capsid_core::testing::Result;
+use capsid_core::{Category, testing::Result};
 use capsid_error::Error;
 use capsid_model::{
-    Instance, Name, ProjectId, RequestId, ScriptId, TokenId, Valid,
+    CallId, Instance, Name, ProjectId, RequestId, ScriptId, TokenId, Valid,
     access::{
-        Action, Bearer, CLUSTER_ADMIN, MEMBER, OPERATOR, Object, ObjectKind, Principal,
+        Action, Bearer, CALLER, CLUSTER_ADMIN, MEMBER, OPERATOR, Object, ObjectKind, Principal,
         Relationship, Subject, Token, Verb,
     },
-    ledger,
+    function, ledger,
     script::{Module, ModuleKind, Spec},
     testing::valid_name,
     time::UnixMillis,
 };
+use capsid_protocol::ContentDigest;
 use capsid_store::{
     ChildDefinition, ControllerStore, Parent, Scope,
-    testing::{children, project, sleepers, store},
+    testing::{children, project, sleepers, spec, store},
 };
+use serde_json::json;
 
-use super::{authenticate, authenticate_script, authenticate_workload, creates, secret_digest};
+use super::{
+    Caller, authenticate, authenticate_script, authenticate_workload, creates, require_call,
+    secret_digest,
+};
 use crate::{
     access::{Check, Param},
     testing,
@@ -126,6 +131,70 @@ fn test_a_token_selects_only_projects_it_holds_a_role_in() -> Result {
     Ok(())
 }
 
+// A call of `square` that `caller` sends from the project it acts in.
+fn send_call(store: &mut ControllerStore, caller: &Caller) -> Result<String> {
+    let id = CallId::new();
+    store.set_scope(caller.scope);
+    store.set_actor(Some(caller.principal.clone()));
+    store.submit_calls(
+        "square",
+        &function::SubmitRequest {
+            calls: vec![function::NewCall {
+                id,
+                input: function::Stored {
+                    format: function::Format::Json,
+                    content: function::Content::Inline(b"{}".to_vec()),
+                },
+                parameters: Default::default(),
+                stream: false,
+            }],
+            keep_ms: None,
+            batch: false,
+        },
+        NOW,
+    )?;
+    Ok(id.to_string())
+}
+
+#[test]
+fn test_a_caller_reaches_only_the_calls_it_sent() -> Result {
+    let mut store = store()?;
+    let provider = project(&mut store, "provider")?;
+    let customer = project(&mut store, "provider/customer")?;
+    store.set_scope(Scope::Project(provider));
+    store.deploy_function(
+        &Valid::create(function::DeployRequest {
+            spec: serde_json::from_value(json!({
+                "name": "square", "image": "python", "shared": true,
+                "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32}
+            }))?,
+            lease_ms: None,
+        })?,
+        ContentDigest::of(b"manifest"),
+        spec("square"),
+        NOW,
+    )?;
+    let read = Action::new(ObjectKind::Function, Verb::Read);
+    // From the function's own project, and from one below that it shares the
+    // function with.
+    for project in [provider, customer] {
+        let mut caller = |role| -> Result<Caller> {
+            let bearer = issue(&mut store, Some(project), role, 5_000)?;
+            Ok(authenticate(&mut store, Some(&bearer), None, None, NOW)?)
+        };
+        let (sender, other, member) = (caller(CALLER)?, caller(CALLER)?, caller(MEMBER)?);
+        let call = send_call(&mut store, &sender)?;
+        require_call(&store, &sender, read, &call, NOW)?;
+        require_call(&store, &member, read, &call, NOW)?;
+        let refused = require_call(&store, &other, read, &call, NOW);
+        assert_eq!(
+            refused.err().map(|error| error.category()),
+            Some(Category::PermissionDenied)
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn test_wrong_expired_and_revoked_tokens_are_refused_alike() -> Result {
     let mut store = store()?;
@@ -161,7 +230,7 @@ fn test_wrong_expired_and_revoked_tokens_are_refused_alike() -> Result {
         let Err(error) = refusal else {
             return Err("a bad token was accepted".into());
         };
-        assert_eq!(error.category(), capsid_core::Category::Unauthenticated);
+        assert_eq!(error.category(), Category::Unauthenticated);
         assert_eq!(error.to_string(), Error::invalid_token().to_string());
     }
     Ok(())

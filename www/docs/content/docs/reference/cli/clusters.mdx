@@ -1,0 +1,1028 @@
+---
+title: Clusters
+description: Commands for contexts, clusters and their nodes, proxies, the keyring, and recovery.
+---
+
+Use these commands to reach a cluster from your machine, and to set up and look after its hosts.
+
+## capsid context
+
+Contexts: the daemons and clusters this machine talks to.
+
+### capsid context add
+
+Add a context for a daemon behind SSH, or from a credentials file.
+
+```txt
+capsid context add [OPTIONS] <NAME>
+```
+
+| Option                              | Default                | Meaning                                                                                                                  |
+| ----------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `--endpoint ENDPOINT`               | none                   | The SSH destination of a daemon's host, as ssh://USER@HOST                                                               |
+| `--credentials CREDENTIALS`         | none                   | A credentials file from `capsid token create --credentials`; the context keeps a private copy                            |
+| `--remote-socket REMOTE_SOCKET`     | `/run/capsid/api.sock` | The daemon's socket on that host                                                                                         |
+| `--remote-capsid REMOTE_CAPSID`     | `capsid`               | The capsid command on that host                                                                                          |
+| `--ssh-config SSH_CONFIG`           | none                   | An OpenSSH configuration file to use                                                                                     |
+| `--sudo`                            | none                   | Run capsid with sudo on the far side, for a login that isn't root and needs no password for it                           |
+| `--default-project DEFAULT_PROJECT` | none                   | The project requests through this context use unless `--project` names another; a credentials file already fixes its own |
+
+**Rules**
+
+- `--endpoint` can't be used with `--credentials`.
+- `--credentials` can't be used with `--default-project`.
+
+### capsid context use
+
+Make a context the one that commands use.
+
+```txt
+capsid context use [OPTIONS] <NAME>
+```
+
+### capsid context ls
+
+List the contexts.
+
+```txt
+capsid context ls [OPTIONS]
+```
+
+### capsid context inspect
+
+Show a context, the active one by default.
+
+```txt
+capsid context inspect [OPTIONS] [NAME]
+```
+
+### capsid context rm
+
+Remove a context.
+
+```txt
+capsid context rm [OPTIONS] <NAME>
+```
+
+## capsid ssh
+
+Open a shell, or run a command, on a daemon's host over your own ssh.
+
+```txt
+capsid ssh [OPTIONS] [DESTINATION] [-- <ARGV>...]
+capsid ssh <COMMAND>
+```
+
+### capsid ssh setup
+
+Make an SSH key for the selected sign-in context and certify it for the cluster's SSH gateway, then print the ~/.ssh/config block to use it.
+
+```txt
+capsid ssh setup [OPTIONS] --host <HOST>
+```
+
+| Option        | Default  | Meaning                                                         |
+| ------------- | -------- | --------------------------------------------------------------- |
+| `--host HOST` | required | The name of the cluster's SSH gateway, such as ssh.acme.example |
+| `--port PORT` | none     | The gateway's port, when it isn't 22                            |
+
+## capsid cluster
+
+The cluster: its controllers, its members, and the hosts of a cluster file.
+
+### capsid cluster snapshot
+
+Snapshots of the controllers' state for backups, and restores from them.
+
+#### capsid cluster snapshot save
+
+Write the controllers' replicated state and the cluster CA to FILE, encrypted under a key the keyring's root key seals.
+
+```txt
+capsid cluster snapshot save [OPTIONS] <FILE>
+```
+
+#### capsid cluster snapshot inspect
+
+Print what a snapshot file holds, without opening it.
+
+```txt
+capsid cluster snapshot inspect [OPTIONS] <FILE>
+```
+
+#### capsid cluster snapshot restore
+
+Build a controller from a snapshot file in a new state directory, before any daemon starts there; the root key comes from `--seal-file`, or from Shamir shares piped to standard input, one per line.
+
+```txt
+capsid cluster snapshot restore [OPTIONS] --state-dir <STATE_DIR> <FILE>
+```
+
+| Option                  | Default  | Meaning                               |
+| ----------------------- | -------- | ------------------------------------- |
+| `--state-dir STATE_DIR` | required | The new state directory               |
+| `--seal-file SEAL_FILE` | none     | The seal file that opens the snapshot |
+
+### capsid cluster up
+
+Install and configure hosts to match a cluster file, over your own ssh: install the release, start or join the cluster, and add a context for you.
+
+```txt
+capsid cluster up [OPTIONS] <FILE>
+```
+
+| Argument | Default  | Meaning                                |
+| -------- | -------- | -------------------------------------- |
+| `FILE`   | required | The cluster file, such as cluster.toml |
+
+| Option              | Meaning                                                                                                            |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `--plan`            | Print what would change, and change nothing                                                                        |
+| `--release ARCHIVE` | The release for hosts that don't have it, capsid-VERSION-x86_64-linux.tar.zst                                      |
+| `--upgrade`         | Move a cluster on another release to this one: every daemon stops, then starts on it, while sandboxes keep running |
+| `--yes`             | Upgrade although sandboxes sleep whose memory the new Firecracker can't restore                                    |
+| `--ssh-config FILE` | The ssh configuration to use instead of your own                                                                   |
+
+### capsid cluster down
+
+Stop the cluster of a cluster file, or take one host out of it.
+
+```txt
+capsid cluster down [OPTIONS] <FILE>
+```
+
+| Argument | Default  | Meaning                                |
+| -------- | -------- | -------------------------------------- |
+| `FILE`   | required | The cluster file, such as cluster.toml |
+
+| Option              | Default | Meaning                                                                                  |
+| ------------------- | ------- | ---------------------------------------------------------------------------------------- |
+| `--host HOST`       | none    | Take only this host out: drain it, remove it from the cluster, and remove Capsid from it |
+| `--purge`           | none    | Also stop every sandbox, and remove Capsid and its state from every host                 |
+| `--yes`             | none    | Confirm what can't be undone                                                             |
+| `--timeout TIMEOUT` | `300s`  | How long `--host` waits for the host's work to leave                                     |
+| `--ssh-config FILE` | none    | The ssh configuration to use instead of your own                                         |
+
+**Rules**
+
+- `--host` can't be used with `--purge`.
+
+### capsid cluster init
+
+Open this controller to other hosts.
+
+```txt
+capsid cluster init [OPTIONS] --endpoint <ENDPOINT>
+```
+
+| Option                                  | Default  | Values          | Meaning                                                                                                        |
+| --------------------------------------- | -------- | --------------- | -------------------------------------------------------------------------------------------------------------- |
+| `--endpoint ENDPOINT`                   | required |                 | The private address and port where other hosts reach this controller                                           |
+| `--peer-config PEER_CONFIG`             | none     |                 | The file that sets the controller's peer networking                                                            |
+| `--control-transport CONTROL_TRANSPORT` | none     | `tcp`, `libp2p` | How members reach the controllers; libp2p with `--peer-config`, and else TCP                                   |
+| `--api-listen API_LISTEN`               | none     |                 | The network API address to record for this controller; the daemon's `--api-listen` is used when this is absent |
+
+### capsid cluster inspect
+
+Show the cluster's ID, CA certificate, and controllers.
+
+```txt
+capsid cluster inspect [OPTIONS]
+```
+
+### capsid cluster networking
+
+Show the controller's peer networking.
+
+```txt
+capsid cluster networking [OPTIONS]
+```
+
+### capsid cluster controllers
+
+List the controllers with their place in the replicated log.
+
+```txt
+capsid cluster controllers [OPTIONS]
+```
+
+### capsid cluster controller-remove
+
+Remove a controller from the cluster, by its member number.
+
+```txt
+capsid cluster controller-remove [OPTIONS] <MEMBER>
+```
+
+### capsid cluster relays
+
+List the relays that proxies run.
+
+```txt
+capsid cluster relays [OPTIONS]
+```
+
+### capsid cluster address
+
+Addresses that several edges serve.
+
+#### capsid cluster address put
+
+Create or replace an address that the edges started with `--edge-shared` have in common.
+
+```txt
+capsid cluster address put [OPTIONS] <NAME> <FILE>
+```
+
+| Argument | Default  | Meaning                                                                                      |
+| -------- | -------- | -------------------------------------------------------------------------------------------- |
+| `NAME`   | required |                                                                                              |
+| `FILE`   | required | A TOML file with the address, the labels of its edges, and a \[bgp\] or a \[floating\] table |
+
+| Option                          | Meaning                                                                          |
+| ------------------------------- | -------------------------------------------------------------------------------- |
+| `--password-file PASSWORD_FILE` | A file with the password of the BGP sessions; an address put without it has none |
+
+#### capsid cluster address ls
+
+List the addresses.
+
+```txt
+capsid cluster address ls [OPTIONS]
+```
+
+#### capsid cluster address inspect
+
+Show which edges have an address, and why another doesn't.
+
+```txt
+capsid cluster address inspect [OPTIONS] <TARGET>
+```
+
+#### capsid cluster address rm
+
+Remove an address; its edges withdraw it at once.
+
+```txt
+capsid cluster address rm [OPTIONS] <TARGET>
+```
+
+### capsid cluster ssh-host-key
+
+Show the SSH gateway's host key as a line of OpenSSH's known_hosts.
+
+```txt
+capsid cluster ssh-host-key [OPTIONS] --host <HOST>
+```
+
+| Option        | Default  | Meaning                                               |
+| ------------- | -------- | ----------------------------------------------------- |
+| `--host HOST` | required | The name clients connect to, such as ssh.acme.example |
+| `--port PORT` | none     | The gateway's port, when it isn't 22                  |
+
+### capsid cluster peers
+
+List the peer identities bound to members.
+
+```txt
+capsid cluster peers [OPTIONS]
+```
+
+### capsid cluster replace-peer
+
+Bind a member to a new peer identity, from the proof `capsid node peer-proof` prints.
+
+```txt
+capsid cluster replace-peer [OPTIONS] --expected <EXPECTED> --proof <PROOF>
+```
+
+| Option                | Default  | Meaning                                |
+| --------------------- | -------- | -------------------------------------- |
+| `--expected EXPECTED` | required | The peer identity the member has now   |
+| `--proof PROOF`       | required | The file with the new identity's proof |
+
+### capsid cluster nodes
+
+List the workers and proxies.
+
+```txt
+capsid cluster nodes [OPTIONS]
+```
+
+### capsid cluster token
+
+Write an enrollment file with which one host may join.
+
+```txt
+capsid cluster token [OPTIONS] --output <FILE>
+```
+
+| Option          | Default  | Values                          | Meaning                                                  |
+| --------------- | -------- | ------------------------------- | -------------------------------------------------------- |
+| `--output FILE` | required |                                 | The file to write                                        |
+| `--role ROLE`   | `worker` | `worker`, `proxy`, `controller` | What the host joins as                                   |
+| `--ttl TTL`     | `15m`    |                                 | How long the enrollment token stays valid, from 1s to 1h |
+
+### capsid cluster revoke
+
+Cut a member off at once.
+
+```txt
+capsid cluster revoke [OPTIONS] <NODE>
+```
+
+### capsid cluster forget
+
+Declare a worker gone for good: it is revoked, its executions count as failed, and its volumes as lost, so that sandboxes, services, and jobs can come back elsewhere.
+
+```txt
+capsid cluster forget [OPTIONS] <NODE>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--yes`                   | Confirm what can't be undone                                         |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid cluster proxy-ownership
+
+Show which service's listeners a proxy holds, and the digest `capsid cluster fence-proxy` takes.
+
+```txt
+capsid cluster proxy-ownership [OPTIONS] <NODE>
+```
+
+### capsid cluster fence-proxy
+
+Revoke a proxy whose host you stopped, so that its listeners count as released.
+
+```txt
+capsid cluster fence-proxy [OPTIONS] --expected-sha256 <EXPECTED_SHA256> --evidence <EVIDENCE> <NODE>
+```
+
+| Option                              | Default  | Meaning                                                    |
+| ----------------------------------- | -------- | ---------------------------------------------------------- |
+| `--expected-sha256 EXPECTED_SHA256` | required | The digest `capsid cluster proxy-ownership` shows          |
+| `--evidence EVIDENCE`               | required | How you know that the proxy's host stopped, for the record |
+
+### capsid cluster drain
+
+Move a worker's work elsewhere and place nothing new there.
+
+```txt
+capsid cluster drain [OPTIONS] <NODE>
+```
+
+| Option                    | Default | Meaning                                                              |
+| ------------------------- | ------- | -------------------------------------------------------------------- |
+| `--timeout TIMEOUT`       | `300s`  | How long the drain waits for the node's work to leave, from 1s to 1d |
+| `-d`, `--detach`          | none    | Return without waiting for the drain                                 |
+| `--request-id REQUEST_ID` | none    | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid cluster resume
+
+Place work on a drained worker again.
+
+```txt
+capsid cluster resume [OPTIONS] <NODE>
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid cluster drain-status
+
+Show how far a worker's drain is.
+
+```txt
+capsid cluster drain-status [OPTIONS] <NODE>
+```
+
+### capsid cluster recover
+
+Certify a member whose certificate expired, from the file `capsid node recovery-request` wrote.
+
+```txt
+capsid cluster recover [OPTIONS] --request <REQUEST> --output <FILE> <NODE>
+```
+
+| Option              | Default  | Meaning                                       |
+| ------------------- | -------- | --------------------------------------------- |
+| `--request REQUEST` | required | The file `capsid node recovery-request` wrote |
+| `--output FILE`     | required | The file to write                             |
+
+## capsid node
+
+The cluster's workers, and this host's membership in a cluster.
+
+### capsid node inspect
+
+Show what a worker reports: its capacity, runtimes, and capabilities.
+
+```txt
+capsid node inspect [OPTIONS] [NODE]
+```
+
+| Argument | Meaning                             |
+| -------- | ----------------------------------- |
+| `NODE`   | The worker; the only one by default |
+
+### capsid node gpus
+
+List the GPUs of every worker: their kinds, who holds them, and why one takes no work.
+
+```txt
+capsid node gpus [OPTIONS] [NODE]
+```
+
+| Argument | Meaning                            |
+| -------- | ---------------------------------- |
+| `NODE`   | The worker; all of them by default |
+
+### capsid node withdraw-gpu
+
+Take a GPU out of service: what runs on it keeps running, and nothing else starts there.
+
+```txt
+capsid node withdraw-gpu [OPTIONS] <UUID>
+```
+
+| Argument | Default  | Meaning                                |
+| -------- | -------- | -------------------------------------- |
+| `UUID`   | required | The UUID that `capsid node gpus` lists |
+
+| Option            | Default                    | Meaning              |
+| ----------------- | -------------------------- | -------------------- |
+| `--reason REASON` | `withdrawn by an operator` | The reason to record |
+
+### capsid node return-gpu
+
+Put a GPU back into service.
+
+```txt
+capsid node return-gpu [OPTIONS] <UUID>
+```
+
+### capsid node allow-edge
+
+Let a worker that runs with `--edge` have the routes and API keys of every project.
+
+```txt
+capsid node allow-edge [OPTIONS] <NODE>
+```
+
+### capsid node deny-edge
+
+Take the routes and API keys of every project from a worker.
+
+```txt
+capsid node deny-edge [OPTIONS] <NODE>
+```
+
+### capsid node status
+
+Show this host's worker: its process and its connection to the controllers.
+
+```txt
+capsid node status [OPTIONS] --state-dir <STATE_DIR>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+
+### capsid node networking
+
+Show this host's peer networking.
+
+```txt
+capsid node networking [OPTIONS] --state-dir <STATE_DIR>
+```
+
+| Option                  | Default  | Values                          | Meaning                          |
+| ----------------------- | -------- | ------------------------------- | -------------------------------- |
+| `--state-dir STATE_DIR` | required |                                 | The state directory to act on    |
+| `--role ROLE`           | `worker` | `worker`, `proxy`, `controller` | What this host is in the cluster |
+
+### capsid node configure-peer
+
+Set this host's peer networking from a file.
+
+```txt
+capsid node configure-peer [OPTIONS] --state-dir <STATE_DIR> --config <CONFIG>
+```
+
+| Option                  | Default  | Meaning                                        |
+| ----------------------- | -------- | ---------------------------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on                  |
+| `--config CONFIG`       | required | The file that sets this host's peer networking |
+
+### capsid node activate-peer
+
+Use the peer identity that replaced this host's old one.
+
+```txt
+capsid node activate-peer [OPTIONS] --state-dir <STATE_DIR> --peer-state-dir <PEER_STATE_DIR> --expected <EXPECTED>
+```
+
+| Option                            | Default  | Values                          | Meaning                                      |
+| --------------------------------- | -------- | ------------------------------- | -------------------------------------------- |
+| `--state-dir STATE_DIR`           | required |                                 | The state directory to act on                |
+| `--peer-state-dir PEER_STATE_DIR` | required |                                 | The state directory of the new peer identity |
+| `--expected EXPECTED`             | required |                                 | The peer identity this host has now          |
+| `--role ROLE`                     | `worker` | `worker`, `proxy`, `controller` | What this host is in the cluster             |
+
+### capsid node bind-peer
+
+Bind this host's peer identity to its membership.
+
+```txt
+capsid node bind-peer [OPTIONS] --state-dir <STATE_DIR>
+```
+
+| Option                  | Default  | Values                          | Meaning                          |
+| ----------------------- | -------- | ------------------------------- | -------------------------------- |
+| `--state-dir STATE_DIR` | required |                                 | The state directory to act on    |
+| `--role ROLE`           | `worker` | `worker`, `proxy`, `controller` | What this host is in the cluster |
+
+### capsid node peer-proof
+
+Print the proof that a new peer identity belongs to this host, for `capsid cluster replace-peer`.
+
+```txt
+capsid node peer-proof [OPTIONS] --state-dir <STATE_DIR> --peer-state-dir <PEER_STATE_DIR>
+```
+
+| Option                            | Default  | Values                          | Meaning                                      |
+| --------------------------------- | -------- | ------------------------------- | -------------------------------------------- |
+| `--state-dir STATE_DIR`           | required |                                 | The state directory to act on                |
+| `--peer-state-dir PEER_STATE_DIR` | required |                                 | The state directory of the new peer identity |
+| `--role ROLE`                     | `worker` | `worker`, `proxy`, `controller` | What this host is in the cluster             |
+
+### capsid node join-controller
+
+Join a cluster as another controller, with the file `capsid cluster token` wrote.
+
+```txt
+capsid node join-controller [OPTIONS] --state-dir <STATE_DIR> --enrollment-file <ENROLLMENT_FILE> --address <ADDRESS>
+```
+
+| Option                              | Default  | Meaning                                                                                                                                                                       |
+| ----------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--state-dir STATE_DIR`             | required | The state directory to act on                                                                                                                                                 |
+| `--enrollment-file ENROLLMENT_FILE` | required | The file `capsid cluster token` wrote                                                                                                                                         |
+| `--address ADDRESS`                 | required | The address where other hosts reach this controller                                                                                                                           |
+| `--api-listen API_LISTEN`           | none     | Where this controller's daemon will serve the network API; it is stored with the membership, and the daemon listens there unless its own `--api-listen` names another address |
+
+### capsid node join
+
+Join a cluster with the file `capsid cluster token` wrote.
+
+```txt
+capsid node join [OPTIONS] --state-dir <STATE_DIR> --enrollment-file <ENROLLMENT_FILE>
+```
+
+| Option                              | Default  | Meaning                                        |
+| ----------------------------------- | -------- | ---------------------------------------------- |
+| `--state-dir STATE_DIR`             | required | The state directory to act on                  |
+| `--enrollment-file ENROLLMENT_FILE` | required | The file `capsid cluster token` wrote          |
+| `--peer-config PEER_CONFIG`         | none     | The file that sets this host's peer networking |
+
+### capsid node probe
+
+Check this host's certificate with the controller.
+
+```txt
+capsid node probe [OPTIONS] --state-dir <STATE_DIR>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+
+### capsid node renew
+
+Renew this host's certificate now.
+
+```txt
+capsid node renew [OPTIONS] --state-dir <STATE_DIR>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+
+### capsid node recovery-request
+
+Write a request for a new certificate, once the old one expired.
+
+```txt
+capsid node recovery-request [OPTIONS] --state-dir <STATE_DIR> --output <FILE>
+```
+
+| Option                  | Default  | Meaning                                                 |
+| ----------------------- | -------- | ------------------------------------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on                           |
+| `--output FILE`         | required | The file to write                                       |
+| `--replace-pending`     | none     | Make a new request, instead of the one that still waits |
+
+### capsid node recover
+
+Take the certificate `capsid cluster recover` wrote.
+
+```txt
+capsid node recover [OPTIONS] --state-dir <STATE_DIR> --certificate <CERTIFICATE>
+```
+
+| Option                      | Default  | Meaning                                 |
+| --------------------------- | -------- | --------------------------------------- |
+| `--state-dir STATE_DIR`     | required | The state directory to act on           |
+| `--certificate CERTIFICATE` | required | The file `capsid cluster recover` wrote |
+
+## capsid proxy
+
+Proxies on hosts of their own, which publish a service's ports and relay connections to workers.
+
+### capsid proxy relay
+
+Relay connections between proxies and workers that can't reach each other.
+
+```txt
+capsid proxy relay [OPTIONS] --state-dir <STATE_DIR>
+```
+
+| Option                  | Default  | Meaning                                       |
+| ----------------------- | -------- | --------------------------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on                 |
+| `--listen LISTEN`       | none     | The address to take connections at            |
+| `--advertise ADVERTISE` | none     | The address where other hosts reach the relay |
+| `--libp2p-ingress`      | none     | Take connections through libp2p instead       |
+
+**Rules**
+
+- `--listen` can't be used with `--libp2p-ingress`.
+- `--advertise` can't be used with `--libp2p-ingress`.
+
+### capsid proxy relay-status
+
+Show the relay that runs from a state directory.
+
+```txt
+capsid proxy relay-status [OPTIONS] --state-dir <STATE_DIR>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+
+### capsid proxy release
+
+Give up the listeners of a proxy that stopped.
+
+```txt
+capsid proxy release [OPTIONS] --state-dir <STATE_DIR>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+
+### capsid proxy serve
+
+Publish a service's ports on this host.
+
+```txt
+capsid proxy serve [OPTIONS] --state-dir <STATE_DIR> --service <SERVICE> --publish <[IPv4:]HOST_PORT:GUEST_PORT>
+```
+
+| Option                                  | Default  | Meaning                               |
+| --------------------------------------- | -------- | ------------------------------------- |
+| `--state-dir STATE_DIR`                 | required | The state directory to act on         |
+| `--service SERVICE`                     | required | The service to publish                |
+| `--publish [IPv4:]HOST_PORT:GUEST_PORT` | required | A port to publish; repeat for several |
+
+### capsid proxy status
+
+Show the proxy that runs from a state directory.
+
+```txt
+capsid proxy status [OPTIONS] --state-dir <STATE_DIR>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+
+### capsid proxy join
+
+Join a cluster with the file `capsid cluster token` wrote.
+
+```txt
+capsid proxy join [OPTIONS] --state-dir <STATE_DIR> --enrollment-file <ENROLLMENT_FILE>
+```
+
+| Option                              | Default  | Meaning                                        |
+| ----------------------------------- | -------- | ---------------------------------------------- |
+| `--state-dir STATE_DIR`             | required | The state directory to act on                  |
+| `--enrollment-file ENROLLMENT_FILE` | required | The file `capsid cluster token` wrote          |
+| `--peer-config PEER_CONFIG`         | none     | The file that sets this host's peer networking |
+
+### capsid proxy probe
+
+Check this host's certificate with the controller.
+
+```txt
+capsid proxy probe [OPTIONS] --state-dir <STATE_DIR>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+
+### capsid proxy renew
+
+Renew this host's certificate now.
+
+```txt
+capsid proxy renew [OPTIONS] --state-dir <STATE_DIR>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+
+### capsid proxy recovery-request
+
+Write a request for a new certificate, once the old one expired.
+
+```txt
+capsid proxy recovery-request [OPTIONS] --state-dir <STATE_DIR> --output <FILE>
+```
+
+| Option                  | Default  | Meaning                                                 |
+| ----------------------- | -------- | ------------------------------------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on                           |
+| `--output FILE`         | required | The file to write                                       |
+| `--replace-pending`     | none     | Make a new request, instead of the one that still waits |
+
+### capsid proxy recover
+
+Take the certificate `capsid cluster recover` wrote.
+
+```txt
+capsid proxy recover [OPTIONS] --state-dir <STATE_DIR> --certificate <CERTIFICATE>
+```
+
+| Option                      | Default  | Meaning                                 |
+| --------------------------- | -------- | --------------------------------------- |
+| `--state-dir STATE_DIR`     | required | The state directory to act on           |
+| `--certificate CERTIFICATE` | required | The file `capsid cluster recover` wrote |
+
+## capsid keyring
+
+The cluster's keyring, which seals every secret value: its seals, unsealing, and rotation.
+
+### capsid keyring keygen
+
+Write a new seal file on this machine, for `capsid daemon --seal-file`.
+
+```txt
+capsid keyring keygen [OPTIONS] --output <FILE>
+```
+
+| Option          | Default  | Meaning           |
+| --------------- | -------- | ----------------- |
+| `--output FILE` | required | The file to write |
+
+### capsid keyring inspect
+
+Show the keyring's term and seals.
+
+```txt
+capsid keyring inspect [OPTIONS]
+```
+
+### capsid keyring init
+
+Create the keyring with a Shamir seal, for a cluster whose controllers have no seal file.
+
+```txt
+capsid keyring init [OPTIONS] --shares <SHARES> --threshold <THRESHOLD>
+```
+
+| Option                  | Default  | Meaning                                    |
+| ----------------------- | -------- | ------------------------------------------ |
+| `--shares SHARES`       | required | How many shares to make                    |
+| `--threshold THRESHOLD` | required | How many shares open the root key together |
+
+### capsid keyring unseal
+
+Read one Shamir share from stdin; the controller unseals once a threshold of shares arrived.
+
+```txt
+capsid keyring unseal [OPTIONS]
+```
+
+### capsid keyring seal
+
+What opens the root key: a controller's seal file or Shamir shares.
+
+#### capsid keyring seal file
+
+Seal the keyring with the seal file of the controller that answers.
+
+```txt
+capsid keyring seal file [OPTIONS]
+```
+
+#### capsid keyring seal shamir
+
+Split the root key into new shares, replacing an earlier Shamir seal.
+
+```txt
+capsid keyring seal shamir [OPTIONS] --shares <SHARES> --threshold <THRESHOLD>
+```
+
+| Option                  | Default  | Meaning                                    |
+| ----------------------- | -------- | ------------------------------------------ |
+| `--shares SHARES`       | required | How many shares to make                    |
+| `--threshold THRESHOLD` | required | How many shares open the root key together |
+
+#### capsid keyring seal rm
+
+Remove a kind of seal.
+
+```txt
+capsid keyring seal rm [OPTIONS] <KIND>
+```
+
+| Argument | Default  | Values           |
+| -------- | -------- | ---------------- |
+| `KIND`   | required | `file`, `shamir` |
+
+### capsid keyring rotate
+
+Start a new keyring term; the leader reseals every project key under it in the background.
+
+```txt
+capsid keyring rotate [OPTIONS]
+```
+
+## capsid peer
+
+A libp2p peer of its own, for programs that talk to other hosts.
+
+### capsid peer init
+
+Create a peer identity.
+
+```txt
+capsid peer init [OPTIONS] --state-dir <STATE_DIR>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+
+### capsid peer run
+
+Run the peer until it is stopped.
+
+```txt
+capsid peer run [OPTIONS] --state-dir <STATE_DIR> --config <CONFIG>
+```
+
+| Option                  | Default  | Meaning                                  |
+| ----------------------- | -------- | ---------------------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on            |
+| `--config CONFIG`       | required | The file that sets the peer's networking |
+
+### capsid peer inspect
+
+Show the running peer and its connections.
+
+```txt
+capsid peer inspect [OPTIONS] --state-dir <STATE_DIR>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+
+### capsid peer request
+
+Send a file to a peer as one request and write its answer to a file.
+
+```txt
+capsid peer request [OPTIONS] --state-dir <STATE_DIR> --input <INPUT> --output <FILE> <PEER> <PROTOCOL>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+| `--input INPUT`         | required | The file to send              |
+| `--output FILE`         | required | The file to write             |
+
+### capsid peer stream
+
+Connect standard input and output to a stream with a peer.
+
+```txt
+capsid peer stream [OPTIONS] --state-dir <STATE_DIR> <PEER> <PROTOCOL>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+
+### capsid peer publish
+
+Publish a file on a topic.
+
+```txt
+capsid peer publish [OPTIONS] --state-dir <STATE_DIR> --input <INPUT> <TOPIC>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+| `--input INPUT`         | required | The file to send              |
+
+### capsid peer subscribe
+
+Print the messages of a topic as they arrive.
+
+```txt
+capsid peer subscribe [OPTIONS] --state-dir <STATE_DIR> <TOPIC>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+
+### capsid peer announce
+
+Publish a digest on a topic.
+
+```txt
+capsid peer announce [OPTIONS] --state-dir <STATE_DIR> <TOPIC> <DIGEST>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+
+### capsid peer fetch
+
+Fetch an object from a peer by its digest.
+
+```txt
+capsid peer fetch [OPTIONS] --state-dir <STATE_DIR> --output <FILE> <PEER> <DIGEST>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+| `--output FILE`         | required | The file to write             |
+
+### capsid peer revoke
+
+Refuse a peer from now on.
+
+```txt
+capsid peer revoke [OPTIONS] --state-dir <STATE_DIR> <PEER>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+
+## capsid recovery
+
+What a state directory still holds after a failure.
+
+### capsid recovery inspect
+
+Show what still runs or waits for cleanup; the exit code is 1 while anything does.
+
+```txt
+capsid recovery inspect [OPTIONS] --state-dir <STATE_DIR>
+```
+
+| Option                  | Default  | Meaning                       |
+| ----------------------- | -------- | ----------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on |
+
+## capsid top
+
+Show the sandboxes on each worker and what they belong to, again and again until you stop it.
+
+```txt
+capsid top [OPTIONS]
+```
+
+| Option                | Default | Meaning                                                                                |
+| --------------------- | ------- | -------------------------------------------------------------------------------------- |
+| `--interval INTERVAL` | `1s`    | How often to read it                                                                   |
+| `--once`              | none    | Print it once and exit, which is also what happens without a terminal or with `--json` |

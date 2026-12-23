@@ -1,46 +1,55 @@
 ---
 title: Storage
-description: What an instance keeps, when to use a volume, how backups work, and what a checkpoint saves.
+description: What a sandbox keeps, when to use a volume, how backups work, and where to put files that sandboxes share.
 ---
 
-| You want to keep                      | Use                                  |
-| ------------------------------------- | ------------------------------------ |
-| Files while the instance exists       | Nothing, it just works               |
-| Files after the instance is gone      | A volume                             |
-| Files for new instances to start from | `capsid commit`                      |
-| A running program, for a short time   | A checkpoint                         |
-| Files that many instances read        | A [dataset](/docs/concepts/datasets) |
-| Entries that several sandboxes share  | A [ledger](/docs/concepts/ledgers)   |
-| Files that sandboxes leave for others | A [bucket](/docs/concepts/buckets)   |
+A sandbox keeps the files it writes until you remove it.
+What should live longer, or be shared, goes somewhere else:
+
+| You want to keep                            | Use                                        |
+| ------------------------------------------- | ------------------------------------------ |
+| Files while the sandbox exists              | Its writable disk                          |
+| Files after the sandbox is gone             | A [volume](#volumes)                       |
+| Files that new sandboxes start with         | An [image](/docs/concepts/images)          |
+| A running program with its memory           | A [checkpoint](/docs/concepts/checkpoints) |
+| Large files that many sandboxes read        | A [dataset](/docs/concepts/datasets)       |
+| Files that sandboxes leave for each other   | A [bucket](/docs/concepts/buckets)         |
+| A directory that one writes and others read | A [workspace](#workspaces)                 |
+| Entries in an order that everyone agrees on | A [ledger](/docs/concepts/ledgers)         |
 
 ## The writable disk
 
-Every instance has a disk for its changes, 2 GiB by default.
-The files stay when it stops or restarts, and are deleted with it.
+Every sandbox has a disk for its changes to the image, 2 GiB unless you set `--writable-mib`.
+The files stay when it stops or restarts, and `capsid rm` removes them.
+`capsid commit` makes an image of them.
+
+If the sandbox's host is lost, so is this disk.
 
 ## Volumes
 
-A volume is a disk with a name:
+A volume is a disk with a name, from 32 MiB to 1 TiB:
 
 ```sh
 capsid volume create data --size 10GiB
-capsid run -d --name db --mount volume=data,target=/var/lib/data,mode=rw IMAGE
+capsid run -d --name box --mount volume=data,target=/data,mode=rw \
+  docker.io/library/alpine:3.22 -- sleep infinity
 ```
 
-It exists until you remove it.
-One instance uses it at a time.
+It stays when its sandbox is removed, until you run `capsid volume rm data --yes`.
+Only one sandbox at a time can use it.
+Except in Docker, it takes its full size on the host from the start.
+You can't resize it.
 
-A volume is for one runtime, `firecracker` unless you create it with `--runtime`.
-An instance with another runtime can't mount it.
-A Firecracker volume is encrypted inside the VM, so the host, its backups, and its copies hold only ciphertext; a VM that mounts one waits to start while the [keyring](/docs/guides/pass-secrets#change-the-encryption-keys) is sealed.
+A volume belongs to one runtime, `firecracker` unless you create it with `--runtime`, and only sandboxes of that runtime can mount it.
+The `host` runtime has no volumes.
+A Docker volume is one of Docker's own, so its size isn't enforced, and it can't be backed up or moved.
+A Firecracker volume is encrypted inside the VM, so the host, the backups, and the copies hold only ciphertext.
+A VM that mounts one waits to start while the [keyring](/docs/concepts/secrets-and-identity#the-keyring) is sealed.
+Volumes of gVisor and Docker aren't encrypted.
 
-A Firecracker VM's writes to its disks go through the host's page cache, and a flush in the guest waits until they reach the host's disk.
-So when a VM is killed, as `capsid fault kill` does, what its kernel had already written to a disk survives even without a flush; only what was still in the guest's own cache is lost.
-A crash test on Capsid finds a missing `fsync` only for data the guest hadn't written out yet, and the host's own crash isn't one it can run.
-
-A volume is on one host, and the instance has to run there.
-`capsid volume move` takes it to another worker, if nothing uses it.
-`capsid move` takes an instance together with its volumes.
+A volume is on one host, and its sandbox runs there.
+`capsid move` takes a sandbox to another worker together with its volumes.
+`capsid volume move` takes a volume that nothing refers to, not even a stopped sandbox.
 
 ## Backups
 
@@ -50,38 +59,43 @@ capsid volume backup schedule data --schedule '0 3 * * *' --keep 7
 ```
 
 The schedule makes its first backup right away, and then follows the cron expression.
+To get the data back, make a new volume with `capsid volume create copy --from-backup BACKUP_ID`, or replace what's in the old one with `capsid volume restore`.
+`capsid volume backup ls` prints the ID.
 
-You can back up a volume while a VM is using it.
-The program is held still during the copy, and the result is what you'd have after a power cut.
-Databases can deal with that.
+You can back up a volume while a VM writes to it.
+Writes wait while Capsid copies the disk, for at most 30 seconds, and a backup that takes longer fails.
+The result is what you'd have after a power cut, which databases can recover from.
+A gVisor volume can be backed up only while no running sandbox writes to it, and a Docker volume not at all.
 
 In a cluster, backups are stored on the controllers.
-That matters when a worker is lost for good: its volumes come back from their latest backup, and without one they don't.
 
-## Checkpoints
+<Callout type="warn">
 
-A checkpoint saves a running VM: its memory, its programs, and its writable disk.
+When a worker is lost for good, its volumes come back only from their latest backup.
+A volume without a backup is lost with its worker.
 
-```sh
-capsid checkpoint create box --name ready
-capsid checkpoint fork ready --name copy-1
-```
-
-You can go back to it, or start any number of copies from it.
-That's handy when getting to some state takes a while, such as a loaded model or a logged-in browser.
-
-Creating a checkpoint stops the sandbox, and `capsid restore ready` continues it.
-
-It takes as much disk as the sandbox's memory and the files it wrote.
-Copies share the saved memory, so they only add a disk of their own.
-[Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork) goes through it step by step.
-
-A checkpoint only works on hosts with the same CPU model, kernel, and Firecracker version.
-Don't use it as a backup.
-
-It contains whatever was in memory, secrets too.
+</Callout>
 
 ## Workspaces
 
-A workspace is a directory that several sandboxes can use at once, one of them for writing.
-It needs the Firecracker runtime.
+A workspace is a small directory that several VMs mount at once, one of them for writing.
+Its files are in another sandbox, the storage sandbox, which keeps them on a volume.
+Releases don't include the image of the storage sandbox, so [build and start it](/docs/guides/share-a-directory-between-sandboxes) first, here as `file-store`:
+
+```sh
+capsid workspace create shared --storage file-store --size-mib 64
+capsid run -d --name writer --workspace workspace=shared,target=/workspaces/shared,mode=rw \
+  docker.io/library/alpine:3.22 -- sleep infinity
+```
+
+While `file-store` is stopped, reads and writes in the workspace fail.
+Without other options, a workspace holds 4 MiB in up to 1,024 files, and it can have at most 256 MiB.
+A sandbox that mounts one can't sleep and can't be checkpointed.
+
+## Next
+
+- [Run a database](/docs/guides/run-a-database) keeps one on a volume with backups.
+- [Recover a cluster](/docs/guides/recover-a-cluster) brings volumes back after a host is lost.
+- The [commands](/docs/reference/cli/storage) list every option.
+- [Failures](/docs/architecture/failures) says what survives when a host dies.
+- [How storage works](/docs/architecture/storage) explains disks, encryption, and backups.

@@ -524,7 +524,7 @@ def single(args):
             checkpoints["room-2"],
             "--name",
             "copy",
-            contains="which alone goes on from it",
+            contains="only that sandbox resumes from it",
         )
         removed_name = before["room-2"]["durable"]["instance_name"]
         session.json("durable", "rm", "resume/room-2", "--yes")

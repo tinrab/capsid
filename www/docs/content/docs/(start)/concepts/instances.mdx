@@ -1,9 +1,9 @@
 ---
 title: Instances
-description: What a Capsid instance is, which runtime to pick, and what happens when it starts, stops, and restarts.
+description: What a Capsid instance is, which runtime to pick, and what happens when it starts, stops, sleeps, and restarts.
 ---
 
-An instance is your program in an environment of its own, with its own files, processes, and limits.
+An instance is one sandbox: your program with its own files, processes, and limits, and the record that `capsid ps` lists.
 
 ```sh
 capsid run -d --name box docker.io/library/alpine:3.22 -- sleep infinity
@@ -11,85 +11,99 @@ capsid exec box -- uname -a
 capsid stop box
 ```
 
-A stopped instance keeps its files, and `capsid start` brings it back.
-`capsid rm` deletes it.
+A stopped instance keeps its files, and `capsid start` starts it again with them.
+`capsid rm` removes it with its files.
 
 ## Runtimes
 
-The **runtime** decides what the environment is made of.
+The **runtime** decides how the program is isolated from the host.
 
-| Runtime       | What it is                                          | Use it for                              |
-| ------------- | --------------------------------------------------- | --------------------------------------- |
-| `firecracker` | A small VM with its own kernel. The default         | Anything, and always for untrusted code |
-| `gvisor`      | A container with a kernel of its own, in user space | Untrusted code on hosts without KVM     |
-| `docker`      | A container on the host's kernel                    | Images you trust                        |
-| `host`        | A normal process                                    | Your own tools on your own machine      |
+| Runtime       | What it is                                                                 | Use it for                         |
+| ------------- | -------------------------------------------------------------------------- | ---------------------------------- |
+| `firecracker` | A small VM with its own kernel. The default                                | Everything that doesn't need a GPU |
+| `gvisor`      | A container whose system calls go to gVisor's kernel instead of the host's | Untrusted code that needs a GPU    |
+| `docker`      | A container on the host's kernel                                           | Images you trust                   |
+| `host`        | A process on the host, with no isolation from it                           | Your own tools on your own machine |
 
 Pick one with `--runtime`.
-A daemon offers `gvisor` if it finds gVisor's `runsc`, `docker` if you start it with `--docker-socket`, and `host` with `--allow-host-runtime`.
-A project's profile must allow the runtime too.
+A host offers only `firecracker` until you [add the others](/docs/guides/add-a-runtime), and the project's [profile](/docs/concepts/profiles) has to allow the runtime too.
 
-`capsid run --local` runs an image on your own machine, in a Firecracker VM by default, without root.
-See [Run an image on this machine](/docs/guides/run-image-locally).
+`capsid run --local` runs an image [on your own machine](/docs/guides/run-image-locally), without a daemon that you manage.
 
 ## Starting
 
-When an instance starts, this happens inside it, in order:
+Four things happen in order when an instance starts:
 
-1. **Init steps** run, one after another. Each must succeed.
-2. **Sidecars** start. These are helpers that run next to your program, such as a log shipper.
-3. Your program starts.
-4. The **readiness check** passes, if you have one. Only then does the instance get traffic.
+1. **Init steps** run one after another, and each must succeed.
+2. **Sidecars** start.
+   These are helpers that run next to your program, such as a log shipper.
+3. Your program starts, once the sidecars that have a readiness check are ready.
+4. The **readiness check** passes, if you have one.
+   The instance gets traffic only after that.
 
 Init steps run on every start, so write them so that running them twice does no harm.
-If one fails, the start fails, and the error names the step.
+If a step fails, the start fails, and the error names the step.
 
-If a sidecar exits, it's started again, after 1 second at first and up to 30 seconds later on.
-That doesn't affect your program.
+If a sidecar exits, Capsid starts it again, after 1 second at first and up to 30 seconds after several exits.
+Your program keeps running meanwhile.
 
 ## Stopping
 
 1. The `pre_stop` command runs, if there is one.
 2. Your program gets a signal, usually SIGTERM.
-3. When it has exited, the sidecars get one too.
+3. When your program has exited, the sidecars get the signal.
 
-All of this has 2 seconds, and then whatever is left is killed.
-If your program needs longer, set `stop_grace_ms` in a manifest or `--stop-grace 30s` with `capsid run`.
+All of this has 2 seconds, and then Capsid kills what is left.
+If your program needs longer, set `stop_grace_ms` in a manifest, or `--stop-grace 30s` with `capsid run`.
 
-It's the same whether you stop the instance, an update replaces it, or it moves to another host.
-
-## Sleeping
-
-A Firecracker sandbox started with `--sleep-after 10m` **sleeps** after ten minutes with no command running and no connection open: Capsid saves its memory and programs in a checkpoint and stops its VM, so the worker gets the memory back.
-`capsid sleep NAME` does the same at once.
-A service with one replica does it with `sleep_after_ms` in its manifest.
-
-The next `capsid exec`, `capsid fs`, `capsid cp`, `capsid forward`, SSH session, connection to one of its published ports, or `capsid start` wakes it where it left off, as a new attempt.
-With `--standby asleep`, a second worker keeps a copy of the sleeping sandbox, which wakes there if its own worker is gone.
-With `--standby always`, the same goes for a sandbox that runs: it is saved every few minutes, and [goes on from its last save](/docs/guides/survive-the-loss-of-a-host) on the second worker.
-`capsid stop` throws the saved memory away instead, and the next start boots it afresh.
-See [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep).
-
-A Firecracker sandbox that is awake also gives back the memory its programs free, through a [balloon](/docs/architecture/runtimes#firecracker), though its worker still reserves all of it.
+The steps are the same when you stop the instance, when an update replaces it, and when it moves to another host.
 
 ## Restarting
 
-By default, an instance that ends stays down.
-With a restart policy, Capsid starts it again:
+By default, an instance stays stopped when its program ends.
+A restart policy changes that:
 
-- `on_failure`: when it has failed.
-- `unless_stopped`: always, until you stop it.
+- `on_failure` starts it again when it has failed.
+- `unless_stopped` always starts it again, until you stop it.
 
-Each start is called an **attempt**, and `capsid attempts NAME` lists them.
+Each start is an **attempt**, and `capsid attempts NAME` lists them.
 The files stay from one attempt to the next.
 
-A **liveness check** finds programs that hang instead of crashing.
-When it fails, Capsid stops the program, and the restart policy takes over.
+A **liveness check** finds a program that hangs.
+When the check fails, Capsid stops the program, and the restart policy applies.
+
+## Sleeping
+
+A Firecracker sandbox can **sleep** when nobody uses it:
+
+```sh
+capsid run -d --name agent --sleep-after 10m docker.io/library/alpine:3.22 -- sleep infinity
+```
+
+After 10 idle minutes, Capsid saves the sandbox's memory in a [checkpoint](/docs/concepts/checkpoints) and stops its VM, which frees the memory on the host.
+A sandbox is idle when no `capsid exec` command runs in it and no connection into it is open.
+The work of its main program doesn't count, so a program that computes without either [has to hold the sandbox awake](/docs/reference/sleep-and-standby#what-counts-as-idle).
+
+The next `capsid exec`, `capsid cp`, SSH session, connection to a published port, or `capsid start` wakes it.
+Its programs resume where they were, in another attempt.
+If you run `capsid stop` instead, Capsid throws the saved memory away, and the next start boots the sandbox from its disk.
+
+In a cluster, a second worker can keep a copy of the sandbox, its [standby](/docs/concepts/checkpoints#standby), and take over if the first worker is lost.
 
 ## Output
 
 `capsid logs` shows what your program prints.
 Lines from init steps, sidecars, and `pre_stop` start with their name, such as `[migrate]`.
 
-The [manifest reference](/docs/reference/manifest) has all the settings.
-`capsid run` takes most of them as options, except sidecars.
+## Settings that need a manifest
+
+`capsid run` has no options for sidecars, liveness checks, or child sandboxes, and its readiness check is an HTTP request or a file.
+Describe the program in a [manifest](/docs/reference/manifest) when you need more.
+
+## Next
+
+- [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep)
+- [Survive the loss of a host](/docs/guides/survive-the-loss-of-a-host)
+- [Options of `capsid run`](/docs/reference/cli/sandboxes#capsid-run)
+- [Sleep and standby](/docs/reference/sleep-and-standby): what counts as idle, and what can't sleep
+- [Runtimes](/docs/architecture/runtimes): how each one works

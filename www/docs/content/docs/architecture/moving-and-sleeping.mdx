@@ -1,0 +1,204 @@
+---
+title: Move, sleep, and standby
+description: How Capsid moves a sandbox to another worker, puts it to sleep, wakes it, and keeps a copy elsewhere.
+---
+
+A sandbox that moves, sleeps, or has a standby is saved in a [checkpoint](/docs/architecture/checkpoints) and restored from it, so its programs continue where they were.
+A move is a sleep on one worker and a wake on another.
+A standby is the first half of a move, done ahead of time, and a save is a checkpoint that Capsid takes again and again while the sandbox runs.
+
+## Move
+
+A move takes an instance from one worker to another.
+It stays the same instance, with its ID, machine ID, memory, private disk, and volumes.
+
+```mermaid
+stateDiagram-v2
+  [*] --> placing
+  placing --> sleeping
+  sleeping --> copying
+  copying --> landing
+  landing --> moved
+  sleeping --> returning: a step fails
+  copying --> returning
+  landing --> returning
+  returning --> failed
+```
+
+`capsid moves` shows the step that each move is at:
+
+1. `placing`: the leader looks for a worker that can restore the sandbox and has room for it.
+   Until it finds one, the sandbox runs undisturbed.
+2. `sleeping`: the sandbox falls asleep.
+   One that sleeps already stays asleep.
+3. `copying`: the new worker copies the checkpoint from the old one, and makes a copy of each volume.
+   Such a copy, called a **spare**, has no name yet.
+4. `landing`: the instance changes workers, the spares take the names and backups of the volumes, and the instance starts.
+   All of this but the start is one transaction.
+5. `moved`: the instance runs, and all of its memory has arrived.
+
+A sandbox without volumes starts on the new worker before all of its memory has arrived.
+A sandbox that was asleep stays asleep, and its move ends as soon as everything is copied.
+
+Two workers never run the instance at the same time.
+The leader hands it over only after the old worker has confirmed that the last attempt there ended.
+
+If no other worker can restore the memory, or the sandbox [can't be checkpointed](/docs/architecture/checkpoints#what-cant-be-checkpointed), a sandbox with volumes still moves.
+Capsid stops it, which `capsid moves` shows as `stopping`, and starts it on the new worker with its volumes and a fresh private disk.
+If the old worker is lost, the new one restores each volume from its newest backup, and the move fails if a volume has none.
+
+### When a move fails
+
+The old worker keeps all files until the sandbox has landed.
+
+If the move fails while it's `placing`, nothing has happened to the sandbox.
+If a later step fails, the move is `returning`: the volumes change back, and the sandbox wakes on the old worker from the same checkpoint.
+The move then ends as `failed`.
+
+After a move, the leader keeps a record for the old worker until that worker reports that it removed everything.
+The sandbox can't move back to it before that.
+
+## Sleep
+
+A sandbox sleeps if you gave it `--sleep-after`, and a replica of a service if its manifest has `sleep_after_ms`.
+[Sleep and standby](/docs/reference/sleep-and-standby) lists what counts as idle and what can't sleep.
+
+### How a sandbox falls asleep
+
+1. Every 2 seconds, the supervisor asks the guest agent whether the guest is busy.
+   Every connection from outside goes through the agent, so the agent can tell.
+2. The worker sends the time when each such sandbox was last busy to the leader, which keeps it in memory.
+3. When a sandbox has been idle for long enough, the leader records a checkpoint and the stop that takes it.
+4. The supervisor asks the guest once more.
+   If the guest has been busy since, the sandbox stays awake, and its idle time starts again.
+5. The supervisor closes the published ports, takes the checkpoint in place, and stops the VM.
+
+If the checkpoint fails, the sandbox stays awake too, and Capsid records the reason.
+
+A replica sleeps only when its workload has settled: active, on its current revision, with no rollout or move under way.
+It keeps its place in the workload while it sleeps.
+A rollout, a scale-in, or a removal deletes its checkpoint.
+
+### How a sandbox wakes
+
+A wake is a restore of that checkpoint into the same instance.
+Calls that wake a sandbox at the same time share one restore.
+
+`capsid exec`, a file operation, and a forward ask for the wake first, and then wait up to 2 minutes for the sandbox to run.
+Traffic wakes a sandbox as well: a worker or an edge that holds a connection for it reports that to the leader.
+
+If the sandbox's own worker is draining, unavailable, or out of memory, the leader starts a [move](#move) that ends with the sandbox awake.
+If no worker has room, the sandbox stays asleep, and `capsid inspect` shows the reason.
+A move that has begun to copy continues even if the old worker has room again.
+
+When the sandbox runs, the leader removes the checkpoint.
+These things can prevent that:
+
+| What goes wrong                                 | What happens                                               |
+| ----------------------------------------------- | ---------------------------------------------------------- |
+| The restore fails                               | The sandbox boots afresh, and Capsid records the reason.   |
+| A volume was written to while the sandbox slept | The same, because the memory no longer matches the volume. |
+| The project has no quota left                   | The sandbox stays asleep, and the caller gets the refusal. |
+
+### Published ports of a sleeping sandbox
+
+A sandbox's supervisor holds its published ports, and a sleeping sandbox has no supervisor.
+So once the supervisor has ended, the worker listens on the ports in its place.
+The leader tells each worker which of its sandboxes sleep, including those that moved there asleep.
+
+When a connection arrives, the worker holds it and reports it to the leader.
+It closes its own listeners before it starts the new supervisor, which binds the same ports, and passes on the connections it holds when the guest is ready.
+
+### When the worker of a sleeper drains or is lost
+
+A drain moves the sandboxes that run first, one after another, and then the sleepers, which stay asleep.
+
+A worker that is lost takes its checkpoints with it.
+A sandbox that slept there counts as failed, unless another worker has a standby or a save of it.
+
+## Standbys
+
+When a sandbox with a standby has slept for a minute, another worker copies its checkpoint and makes a spare of each volume.
+If the sandbox's [placement](/docs/reference/manifest#placement) spreads by a label, such as `zone`, the leader prefers a worker with another value of it.
+
+The standby is used in two cases:
+
+- A call wants to wake the sandbox, and its worker is unavailable, which means offline for 30 seconds.
+  A worker counts as offline 10 seconds after its last report.
+- You tell Capsid that the worker is gone, with `capsid cluster forget`.
+  The sandbox then changes workers and stays asleep.
+
+In both cases, the rest is a move that has finished copying.
+If the old worker was only unreachable, it learns that when it returns, and removes its files.
+
+A move to the standby's worker uses the copies that are there.
+A move to another worker deletes them.
+
+### Why the two copies don't conflict
+
+Only one worker may wake the sandbox.
+When the leader asks the sandbox's own worker for the restore, it deletes the standby in the same transaction.
+From then on, only that worker can run the sandbox, even if it dies before the request reaches it.
+
+To avoid losing the standby to a worker that died a moment ago, a wake waits while the worker has missed a report.
+Workers report every 2 seconds.
+The wake continues when the worker reports again, or when it counts as unavailable.
+
+### When a standby is dropped
+
+A standby that isn't completely copied is never used.
+The leader also drops a standby when something else mounts one of its volumes, and when its worker drains or is lost.
+It then looks for another worker.
+
+## Saves
+
+With `standby = "always"`, a sandbox is also captured while it runs.
+A save is a checkpoint that holds the memory, the private disk, and the volumes.
+The volumes are part of it because the memory wouldn't match a volume that changed since.
+
+1. Once a second, the leader looks for sandboxes whose save is due.
+   That's 5 minutes after the last one ended, or the time that `--standby-every` sets.
+2. It picks the second worker by the rules of a move, and keeps it from save to save.
+3. The supervisor captures the sandbox, resumes it, and encrypts the save while the sandbox runs.
+4. The second worker copies the save.
+   Once it's completely there, it replaces the one before, which both workers delete.
+
+Only the sandbox itself can start from a save, and `capsid checkpoint ls` leaves saves out.
+
+A save gives way to a stop, a checkpoint, a move, or a deploy of the sandbox.
+If a save fails, the leader tries again later.
+On a filesystem that can't share blocks between files, a save is refused if it would copy more than 1 GiB of disks; [Survive the loss of a host](/docs/guides/survive-the-loss-of-a-host) says how to avoid that.
+
+### What happens when the sandbox ends
+
+If something other than the program ends the sandbox, Capsid restores it from the latest save:
+
+- If the VM or its supervisor died, or the worker's host restarted, the sandbox is restored on the same worker.
+  Its volumes return to what the save holds.
+- If the worker is [unavailable](/docs/architecture/failures#leases), the second worker takes the sandbox over.
+  In one transaction, the instance changes workers and gets new volumes under the old names, which the restore fills from the save.
+  `capsid moves` shows this as a move that lands.
+
+What the sandbox did after the save is lost.
+
+The first worker may still be alive when the second takes over.
+It can't keep running the sandbox, because the supervisor of a saved sandbox pauses its VM when its [lease](/docs/architecture/failures#leases) runs out, 20 seconds before the second worker may start.
+
+If the program itself exits or fails, Capsid doesn't restore it, since it would do the same again.
+Its restart policy decides what happens.
+The policy also decides if the sandbox ends again before it has a newer save, because each save is used only once.
+
+When a sandbox with saves falls asleep, it keeps its last save until the standby is completely copied.
+
+## Where the code is
+
+| Crate               | What it holds                                                                                                            |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `capsid-relocation` | The steps of moves, wakes on another worker in `wake`, the choice of a standby in `standby`, and when to save in `saves` |
+| `capsid-store`      | The records and their transactions, in `sleep`, `saves`, and `relocations`                                               |
+| `capsid-authority`  | When each sandbox was last busy, in the leader's memory                                                                  |
+| `capsid-agent`      | Whether the guest is busy                                                                                                |
+| `capsid-supervisor` | The last question before a sleep, the capture, and the lease                                                             |
+| `capsid-worker`     | The ports of sleeping sandboxes, in `sleeping_ports`                                                                     |
+| `capsid-volume`     | The copies of volumes                                                                                                    |
+| `capsid-checkpoint` | The capture and the restore                                                                                              |

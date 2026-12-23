@@ -1,0 +1,96 @@
+---
+title: Jobs
+description: Run something until it's done, once, on a schedule, or many at a time, with retries.
+---
+
+A job runs a program until it finishes, once or on a schedule.
+Use one for work that has an end, such as a nightly report, a migration, or a batch of files to convert.
+
+```toml title="report.toml"
+name = "report"
+kind = "job"
+image = "docker.io/library/python:3.13-slim"
+argv = ["python3", "-c", "print('done')"]
+
+[job]
+retry = "on_failure"
+max_attempts = 3
+timeout_ms = 600000
+```
+
+```sh
+capsid deploy report.toml
+```
+
+`capsid deploy` waits until the job has finished, for up to 5 minutes, and exits as the program did.
+With `--detach`, it returns at once, and `capsid workload wait report` waits for the result later.
+
+## When it fails
+
+A run fails when the program exits with a status other than 0, is ended by a signal, reaches its time limit, or can't be started.
+Capsid then does nothing, unless you set `retry = "on_failure"`.
+With it, the program runs again until it succeeds or has used up `max_attempts`.
+The wait between two attempts starts at `backoff_ms` and doubles each time, up to a minute.
+
+`timeout_ms` is for each attempt, not for all of them together, and a job without it can run forever.
+
+A retry starts the same instance again, so the files that the last attempt wrote are still there.
+Write the program so that it can run twice.
+
+## On a schedule
+
+A cron expression makes the job run again and again:
+
+```toml
+[job]
+schedule = "0 3 * * *"
+timezone = "Europe/Berlin"
+```
+
+Deploying it also runs the job once immediately, so you see whether it works.
+
+- If a run is still in progress when the next one is due, Capsid skips the next one.
+  `concurrency` can queue it instead, or replace the run in progress.
+- If several runs were due while no controller was running, Capsid runs the job once for all of them.
+- Every run uses the same instance, so files stay from one run to the next.
+  If you remove the instance, the job can't run until you remove and deploy it again.
+
+`capsid workload runs report` lists the runs.
+`capsid workload inspect report` shows the ID of the instance, and `capsid logs` prints its output.
+
+## When its worker is lost
+
+If a worker stops answering, nobody can tell whether the program finished.
+With `retry = "on_failure"` and attempts left, Capsid starts the job on another worker, with an empty disk.
+The lost worker may still be running the first attempt, so the program can run twice at the same time.
+
+Without a retry, the state of the run becomes `unknown`.
+The same happens if the job mounts a volume, or a workspace that it can write to.
+The run stays `unknown` until the worker returns, or until you run `capsid workload retry --allow-unknown`.
+
+## Many jobs at once
+
+A **job group** holds up to 2,048 jobs and runs a limited number of them at a time:
+
+```sh
+capsid job-group create renders --concurrency 8
+capsid job-group submit renders frame-1.toml
+capsid job-group wait renders
+```
+
+The other jobs wait in the group.
+
+## What a job can't do
+
+You can't change a job by deploying its manifest again.
+Remove it with `capsid workload rm` first, or use another name.
+
+A job has one replica, and no published ports, readiness check, or liveness check.
+For code that takes arguments and returns a value, a [function](/docs/concepts/functions) is less work.
+
+## Next
+
+- [Schedule cron jobs](/docs/guides/schedule-cron-jobs)
+- [Run a batch of jobs](/docs/guides/run-a-batch-of-jobs)
+- [`[job]` in the manifest](/docs/reference/manifest#jobs)
+- [Scheduling](/docs/architecture/scheduling): which worker runs a job, and what waits first

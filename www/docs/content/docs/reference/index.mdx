@@ -6,45 +6,73 @@ description: Every field, limit, and rule of Capsid's files, project settings, g
 Look things up here when you already know what you want to do.
 To learn how to do something, start with the [guides](/docs/guides).
 
-| Page                                             | What it lists                                                     |
-| ------------------------------------------------ | ----------------------------------------------------------------- |
-| [Workload manifest](/docs/reference/manifest)    | The file for `capsid deploy`                                      |
-| [Durable class](/docs/reference/durable-class)   | The file for `capsid durable class create`                        |
-| [Pool](/docs/reference/pool)                     | The file for `capsid pool deploy`                                 |
-| [Function](/docs/reference/function)             | The file for `capsid function deploy`, and how calls run          |
-| [Route](/docs/reference/route)                   | Routes, API keys, and edges, and what clients get back            |
-| [Shared addresses](/docs/reference/edge-address) | The file for `capsid cluster address put`                         |
-| [Script](/docs/reference/script)                 | `script.toml`, handlers, and the JavaScript APIs                  |
-| [Kinds](/docs/reference/kinds)                   | The files for `capsid kind deploy` and `capsid object put`        |
-| [Egress policy](/docs/reference/egress-policy)   | The files for `capsid egress put`                                 |
-| [capsid.toml](/docs/reference/dev-file)          | A repository's environment, its lock, and `capsid dev`            |
-| [Profiles](/docs/reference/profiles)             | Quotas, ceilings, policies, and budgets of a project              |
-| [Roles](/docs/reference/roles)                   | Actions, and the roles that come with Capsid                      |
-| [KMS keys](/docs/reference/kms)                  | Keys that encrypt and sign without leaving the leader             |
-| [Certificate authorities](/docs/reference/ca)    | TLS and SSH authorities of a project, and certificates from them  |
-| [Faults](/docs/reference/faults)                 | Partitions, delays, pauses, kills, clock steps, and ledger faults |
-| [Metrics](/docs/reference/metrics)               | What Prometheus can collect                                       |
-| [Files in a sandbox](/docs/reference/files)      | `capsid fs` and its API route                                     |
-| [Guest API](/docs/reference/guest-api)           | What a program in a sandbox can ask Capsid                        |
-| [Python SDK](/docs/reference/python-sdk)         | Functions, sandboxes, and helpers for guests                      |
-| [TypeScript SDK](/docs/reference/typescript-sdk) | The API client, a fake daemon for tests, and the types of scripts |
+## Files
 
-For commands, run `capsid COMMAND --help`.
+- [Workload manifest](/docs/reference/manifest): the file for `capsid deploy`.
+- [Pool](/docs/reference/pool): the file for `capsid pool deploy`.
+- [Function](/docs/reference/function): the file for `capsid function deploy`, and how calls run.
+- [Durable class](/docs/reference/durable-class): the file for `capsid durable class create`.
+- [Script](/docs/reference/script): `script.toml`, its limits, and access.
+- [Script runtime](/docs/reference/script-runtime): handlers and the JavaScript APIs.
+- [Script bindings](/docs/reference/script-bindings): what a script finds in `env`.
+- [Durable objects](/docs/reference/durable-object): the class behind a script's durables.
+- [Kinds](/docs/reference/kinds): the files for `capsid kind deploy` and `capsid object put`.
+- [Egress](/docs/reference/egress): the files for `capsid egress put` and broker routes.
+- [capsid.toml and capsid.lock](/docs/reference/dev-file): a repository's environment, and its lock.
+- [capsid dev](/docs/reference/dev-commands): runs, instances, and their limits.
+- [cluster.toml](/docs/reference/cluster-file): the file for `capsid cluster up`.
 
 ## Commands
 
-These options mean the same on every command that has them.
+- [Commands](/docs/reference/cli): every command and flag, and the options that mean the same everywhere.
+- [Files in a sandbox](/docs/reference/files): `capsid fs` and its API route.
+- [MCP tools](/docs/reference/mcp): what an agent can do through `capsid mcp`.
+- [Failures and exit codes](/docs/reference/failures): the categories, and the exit code of each.
 
-| Option               | Meaning                                                                                       |
-| -------------------- | --------------------------------------------------------------------------------------------- |
-| `--json`             | Prints the record as JSON; without it, a command that changes something prints its name or ID |
-| `-d`, `--detach`     | Returns at once; without it, the command waits for what it starts                             |
-| `--timeout DURATION` | How long to wait, such as `10m`; what the command started goes on when the time is over       |
-| `--yes`              | Confirms that a command may delete data that can't be brought back                            |
-| `--request-id ID`    | Runs the same change again without doing it twice                                             |
+## Projects
 
-A command that needs `--yes` fails with `invalid_input` without it, and changes nothing.
-`hook put` is the exception for `--timeout`: there it says how long the hook may take to answer.
+- [Profiles](/docs/reference/profiles): quotas, ceilings, policies, and budgets.
+- [Roles](/docs/reference/roles): actions, and the roles that come with Capsid.
+- [OIDC providers and sessions](/docs/reference/oidc): providers and sessions.
+- [OAuth](/docs/reference/oauth): sign-in in a browser.
+- [KMS keys](/docs/reference/kms): keys that encrypt and sign on the leader.
+- [Certificate authorities](/docs/reference/ca): TLS and SSH authorities of a project.
+- [Faults](/docs/reference/faults): partitions, delays, pauses, kills, and clock steps.
+
+## Networks and edges
+
+- [Private networks](/docs/reference/private-network): names, callers, and grants between projects.
+- [Route](/docs/reference/route): hosts, paths, API keys, and what clients get back.
+- [Edges](/docs/reference/edge): the options and limits of an edge.
+- [Shared addresses](/docs/reference/edge-address): the file for `capsid cluster address put`.
+
+## Guest API
+
+- [Guest API](/docs/reference/guest-api): identity, secrets, results, and child sandboxes.
+- [Guest API: functions](/docs/reference/guest-api-functions): calling functions, and running their calls.
+- [Guest API: durables](/docs/reference/guest-api-durables): calls, storage, and alarms.
+- [Guest API: ledgers](/docs/reference/guest-api-ledgers): reading, appending, and claiming.
+- [Guest API: buckets](/docs/reference/guest-api-buckets): objects, and their S3 form.
+
+## HTTP API
+
+- [HTTP API](/docs/reference/http-api): calling the API without an SDK, and every route.
+
+## SDKs
+
+- [Python SDK](/docs/reference/python-sdk): installing it, and clients.
+- [Python SDK: functions](/docs/reference/python-functions): apps, functions, and calls.
+- [Python SDK: sandboxes](/docs/reference/python-sandboxes): sandboxes, their files, and checkpoints.
+- [Python SDK: inside a sandbox](/docs/reference/python-in-a-sandbox): what a program in a sandbox can use.
+- [TypeScript SDK](/docs/reference/typescript-sdk): the client of the HTTP API.
+- [TypeScript SDK: inside a sandbox](/docs/reference/typescript-in-a-sandbox): what a Node program in a sandbox can use.
+- [TypeScript SDK: scripts](/docs/reference/typescript-scripts): the types of scripts.
+- [TypeScript SDK: tests](/docs/reference/typescript-testing): a fake daemon and fake ledgers.
+
+## Operations
+
+- [Sleep and standby](/docs/reference/sleep-and-standby): what counts as idle, what wakes a sandbox, and what a save keeps.
+- [Metrics](/docs/reference/metrics): what Prometheus can collect.
 
 ## Limits
 
@@ -52,19 +80,20 @@ A command that needs `--yes` fails with `invalid_input` without it, and changes 
 A quota in a project's [profile](/docs/reference/profiles) can be lower.
 
 A worker runs up to 1,024 instances at a time.
-Stopped ones don't count, but they keep their disk until you remove them.
+Stopped ones don't count, but they use disk space until you remove them.
 
 ## Request IDs
 
 Commands that start or stop something, such as `run`, `deploy`, and `volume create`, print a request ID.
-Commands that only write or remove a record, such as `profile put`, print none, and you can run them again as they are.
-If a command printed one and you don't know whether it worked, because the connection dropped for example, run it again with `--request-id ID`.
+If you don't know whether such a command worked, for example because the connection broke, run it again with `--request-id ID`.
 You get the first result back, and nothing happens twice.
-
 Capsid remembers a request ID for 24 hours.
-A removed record also stays around for 24 hours, so you can still read the logs of a finished `capsid run --rm`.
+
+Commands that only write or remove a record, such as `profile put`, print none, and you can run them again as they are.
+
+A removed record also stays for 24 hours, so you can still read the logs of a finished `capsid run --rm`.
 
 ## Failures
 
-A failure reads `{"failure": CATEGORY, "reason": ...}` in the API, the guest API, and `capsid --json`, and `capsid` exits with a code for each category.
+A failure is `{"failure": CATEGORY, "reason": TEXT}` in the API, the guest API, and `capsid --json`, and `capsid` exits with a code for each category.
 [Failures and exit codes](/docs/reference/failures) lists them.

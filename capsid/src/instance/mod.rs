@@ -82,7 +82,9 @@ pub(crate) enum Command {
         attempt: Option<AttemptId>,
     },
 
-    #[command(about = "Run a command in a running sandbox, or go back to one that runs there")]
+    #[command(
+        about = "Run a command in a running sandbox, or attach to one that already runs there"
+    )]
     Exec(exec::ExecArgs),
 
     #[command(
@@ -281,7 +283,7 @@ async fn wait_moved(client: &Client, record: Relocation, timeout: Duration) -> R
     .await
 }
 
-// The save that a sandbox went on from, or the backups a move restored lost
+// The save that a sandbox resumed from, or the backups a move restored lost
 // volumes from, with how old each was when listed.
 fn restored_from(record: &Relocation, now: UnixMillis) -> String {
     let age = |taken_at| now.duration_since(taken_at).as_secs();

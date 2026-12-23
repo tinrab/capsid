@@ -1,19 +1,22 @@
 ---
 title: Run steps that survive restarts
-description: Write a Python function call that charges once, sleeps without holding a sandbox, and waits for a message, and that picks up where it was after its sandbox or the daemon restarts.
+description: Write a Python function that charges an order once, sleeps, and waits for an approval, even if its sandbox or the daemon restarts.
 ---
 
-In this guide, you write an order that's charged, waits 30 seconds, then waits for someone to approve it before it ships.
-The charge runs once even if the call runs again, and while the call waits it holds no sandbox.
+In this guide, you write a function that charges an order, sleeps for two minutes, and waits for an approval before it ships.
+The recorded charge isn't repeated when the call runs again, and no sandbox runs while the call waits.
 
-You need the [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk) and a daemon with a worker.
+## Before you start
+
+You need the [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk) and access to a daemon.
+To restart the daemon, as one step does, you need root on its host.
 
 ## Write the function
 
 ```python title="orders.py"
 import capsid
 
-app = capsid.App("shop")
+app = capsid.App("orders")
 
 
 def charge(order):
@@ -24,7 +27,7 @@ def charge(order):
 @app.function(timeout=60)
 def fulfil(order):
     receipt = capsid.step("charge", charge, order)
-    capsid.sleep(30)
+    capsid.sleep(120)
     if not capsid.receive("approval", timeout=3600):
         return "cancelled"
     capsid.step("ship", print, "shipping", order)
@@ -37,12 +40,14 @@ if __name__ == "__main__":
     print(call.id)
 ```
 
-`capsid.step("charge", ...)` runs `charge` and records what it returned under the call and the name `charge`.
-`capsid.sleep(30)` records when the sleep ends and ends the attempt.
-When the time is over, the call runs again from the top: the step returns the recorded receipt without charging, and the sleep is over.
-`capsid.receive("approval", ...)` does the same until a message named `approval` arrives; after an hour without one, it raises `capsid.TimedOut`.
+- `capsid.step("charge", charge, order)` runs `charge(order)` and records what it returned, under the name `charge`.
+- `capsid.sleep(120)` records when the sleep ends, and stops the attempt.
+  After that time, the call runs again from the top.
+  The step then returns the recorded receipt without charging, and the sleep returns at once.
+- `capsid.receive("approval", timeout=3600)` stops the attempt in the same way until a message named `approval` arrives.
+  After an hour without one, it raises `capsid.TimedOut`.
 
-## Start it
+## Start a call
 
 ```sh
 python3 orders.py
@@ -52,26 +57,31 @@ python3 orders.py
 b7d5f7b5-5060-475d-a864-f805d3c5584a
 ```
 
-Keep the call's ID.
-During the sleep, the call is queued again, and no sandbox runs for it:
+This is the ID of the call, which you need later.
+
+While the call sleeps, it's back in the queue, and no sandbox runs for it:
 
 ```sh
 capsid function ls
 ```
 
 ```txt
-NAME         REVISION  STATE   QUEUED  RUNNING  SANDBOXES  NOTE
-shop-fulfil  1         active  1       0        0          -
+NAME           REVISION  STATE   QUEUED  RUNNING  SANDBOXES  NOTE
+orders-fulfil  1         active  1       0        0          -
 ```
 
-Restart the daemon while the call sleeps, as a crash or an upgrade would:
+The first call takes longer to get there if Capsid has to pull the Python image.
+
+## Restart the daemon
+
+Restart it while the call sleeps, as a crash or an upgrade would:
 
 ```sh
-sudo systemctl restart capsid
-capsid function inspect shop-fulfil
+systemctl restart capsid
+capsid function inspect orders-fulfil
 ```
 
-`capsid function inspect` shows what each queued call waits for:
+`inspect` shows what each queued call waits for:
 
 ```txt
     waiting:
@@ -80,8 +90,10 @@ capsid function inspect shop-fulfil
       until: 1796984412778
 ```
 
-The step's result and the sleep's end are kept on the controllers with the call, so the restart changes neither: the call still sleeps until the same time, and the charge doesn't run again.
-After the sleep, the call ran again and now waits for the message:
+The controllers store the step's result and the end of the sleep with the call.
+The restart changes neither, and a restart of the workers doesn't either.
+
+When the two minutes are over, the call runs again and waits for the message:
 
 ```txt
     state:
@@ -93,10 +105,9 @@ After the sleep, the call ran again and now waits for the message:
       until: 1796988014119
 ```
 
-The times are milliseconds since the Unix epoch.
-A restart of the worker, or of every worker, leaves the call waiting the same way.
+The times are in milliseconds since the Unix epoch.
 
-## Send the message
+## Send the approval
 
 ```sh
 capsid function send CALL_ID approval true
@@ -107,18 +118,22 @@ capsid function result CALL_ID
 {"amount":42,"order":"A-1001"}
 ```
 
-The value is JSON, and `null` if you leave it out.
-From Python, `capsid.Call(CALL_ID, function="shop-fulfil").send("approval", True)` does the same.
+The message is JSON, and `null` if you leave it out.
+From Python, use `capsid.Call("CALL_ID", function="orders-fulfil").send("approval", True)`.
 
-`capsid function logs CALL_ID` shows what the last attempt printed:
+The logs hold what the last attempt printed:
+
+```sh
+capsid function logs CALL_ID
+```
 
 ```txt
 shipping A-1001
 ```
 
-`charging A-1001` was printed once, by the first attempt.
+`charging A-1001` isn't there, because the first attempt printed it and no later one charged again.
 
-A message to a call that has ended is refused:
+A call that has ended takes no more messages:
 
 ```sh
 capsid function send CALL_ID approval false
@@ -128,20 +143,32 @@ capsid function send CALL_ID approval false
 capsid: the call has ended
 ```
 
-## Keep the code outside steps the same each time
+## Write code that can run again
 
-Every attempt runs the function from the top, so:
+Every attempt runs the function from the top.
+Follow these rules in your own functions:
 
-- Put anything with an effect outside the call, such as a charge, an email, or a write to another service, in a step.
-- Keep the path through the code the same on each run: decide with the values that steps, sleeps, and `receive` return, not with the clock or random numbers outside a step.
-- Don't rename a step while calls are on their way: the new name has no result, so it runs again.
-- A step can still run twice if its sandbox is lost after the step finished and before its result was recorded, so make it safe to repeat where you can, for example with the order's ID as an idempotency key.
+- Put everything that changes something outside the call into a step, such as a charge, an email, or a write to another service.
+- Give each step of a call its own name.
+  A second step with the same name returns the result of the first.
+- Take the same path through the code each time.
+  Decide with values that steps and messages returned, and read the clock or a random number only inside a step.
+- Don't rename a step while calls are waiting.
+  The new name has no result, so the step would run again.
+- Make steps safe to repeat, for example with the order's ID as an idempotency key.
+  If the sandbox is lost after a step finished and before its result was recorded, the step runs twice.
 
-Sleeps and waits don't use up the function's `retries`; only errors and timeouts do.
-A call can have 1,000 steps, sleeps, and waits, and each sleep or wait can last 30 days; the [function reference](/docs/reference/function#steps) has the rest.
+Sleeps and waits don't use up the function's `retries`, but errors and timeouts do.
+A call can have 1,000 steps, sleeps, and waits together, and one sleep or wait can last 30 days.
 
 ## Clean up
 
 ```sh
-capsid function rm shop-fulfil
+capsid function rm orders-fulfil
 ```
+
+## Next
+
+- [Steps](/docs/reference/function#steps) in the function reference lists the limits.
+- [Steps in the Python SDK](/docs/reference/python-functions#steps-sleeps-and-messages) describes each function.
+- [Functions](/docs/concepts/functions) explains retries and results.

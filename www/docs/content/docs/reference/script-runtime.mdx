@@ -1,0 +1,252 @@
+---
+title: Script runtime
+description: The handlers a script exports, the JavaScript APIs its code can use, how bodies stream, and the statuses a client sees.
+---
+
+The main module of a [script](/docs/reference/script) exports an object of handlers, and the project's script host calls them for requests, cron schedules, events, and objects.
+
+```js title="index.js"
+export default {
+  async fetch(request, env, ctx) {
+    ctx.waitUntil(report(env));
+    return new Response(`${env.GREETING} from ${new URL(request.url).pathname}`);
+  },
+
+  async scheduled(event, env, ctx) {
+    console.log(`${event.cron} at ${new Date(event.scheduledTime).toISOString()}`);
+  },
+
+  async event(event, env, ctx) {
+    console.log(`${event.kind} ${event.name} is ${event.state}`);
+  },
+};
+
+async function report(env) {
+  await fetch('https://metrics.example.com/hits', { method: 'POST', body: env.GREETING });
+}
+```
+
+## Handlers
+
+| Handler                       | Runs for                                                                                        | Returns                    |
+| ----------------------------- | ----------------------------------------------------------------------------------------------- | -------------------------- |
+| `fetch(request, env, ctx)`    | Each request from a [route](/docs/reference/route#scripts) or `capsid script fetch`             | A `Response`               |
+| `scheduled(event, env, ctx)`  | Each due time of `crons`                                                                        | Nothing                    |
+| `event(event, env, ctx)`      | Each of the project's [events](#events) of the kinds in `events`                                | Nothing                    |
+| `reconcile(object, env, ctx)` | Objects of the [kinds](/docs/reference/kinds) that name the script; see [Reconcile](#reconcile) | Nothing, or `{ after_ms }` |
+
+`env` holds the script's variables, secrets, and [bindings](/docs/reference/script-bindings).
+A module can also export the classes of [durable objects](/docs/reference/durable-object).
+
+| On `ctx`                   | What it does                                                                             |
+| -------------------------- | ---------------------------------------------------------------------------------------- |
+| `waitUntil(promise)`       | Keeps the invocation running after the whole response is sent, until the promise settles |
+| `passThroughOnException()` | Nothing. It exists for code from other platforms                                         |
+
+`request.url` always starts with `http://`, followed by the request's host.
+For a request from a route, the client's scheme is in the header `x-forwarded-proto`.
+`request.signal` aborts when the client leaves.
+
+A `scheduled` event has `cron`, the expression, and `scheduledTime`, the time it was due in milliseconds since the Unix epoch.
+Its method `noRetry()` does nothing.
+One replica of the host runs each due time, once.
+If no replica was running for a while, only the latest missed time runs.
+Times that pass while a [budget](/docs/reference/profiles#budgets) of the project's scripts is used up are skipped.
+
+The version's [limits](/docs/reference/script#limits) apply to every handler.
+`scheduled`, `event`, and `reconcile` send no response, so each gets `wall_ms` and `wait_until_ms` added together.
+
+## What a client sees
+
+A client of a route or of `capsid script fetch` gets the status, headers, and body that `fetch` returns.
+Otherwise it gets a plain-text answer with one of these statuses:
+
+| Status | When                                                                                         |
+| ------ | -------------------------------------------------------------------------------------------- |
+| 404    | The project has no script with that name                                                     |
+| 429    | A budget of the project's scripts is used up                                                 |
+| 500    | The handler threw or returned no `Response`, or the version couldn't be loaded               |
+| 502    | The host couldn't read the version from the controllers                                      |
+| 503    | No version is active yet, or the isolate used more than `cpu_ms` or `memory_mib`             |
+| 503    | The [durable object](/docs/reference/durable-object) reset, or too many requests wait for it |
+| 504    | There was no response within `wall_ms`                                                       |
+| 507    | The durable object's project has used up its `durable_mib` quota                             |
+
+The answer doesn't contain the exception.
+`capsid script logs NAME` shows it.
+
+An answer to `HEAD` has no body, whatever the handler returns.
+
+## JavaScript APIs
+
+Besides the language itself, a script has these globals:
+
+- Requests: `fetch`, `Request`, `Response`, `Headers`, `URL`, `URLSearchParams`
+- Streams: `ReadableStream`, `WritableStream`, `TransformStream` with their readers, writers, and controllers, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`
+- Encoding: `TextEncoder`, `TextDecoder`, `TextEncoderStream`, `TextDecoderStream`, `atob`, `btoa`, `structuredClone`
+- Cryptography: `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle.digest`
+- Time: `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`, `queueMicrotask`, `performance.now`, `performance.timeOrigin`
+- Events: `Event`, `CustomEvent`, `EventTarget`, `AbortController`, `AbortSignal`, `DOMException`
+- Others: `console`, `self`, and `navigator.userAgent`, which is `Capsid`
+
+These parts are missing, or do less than in a browser:
+
+| API                             | Difference                                                                                              |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Filesystem, `eval`, WebAssembly | Not available                                                                                           |
+| `FormData`, `Blob`, `File`      | Not available. `formData()` and `blob()` of a request or a response throw                               |
+| `WebSocket`                     | There is no client. A durable object can [accept](/docs/reference/durable-object#websockets) WebSockets |
+| `TextDecoder`                   | Decodes UTF-8 only                                                                                      |
+| `crypto.subtle`                 | Has only `digest`, with SHA-256, SHA-384, and SHA-512                                                   |
+| `crypto.getRandomValues`        | Fills at most 64 KiB in one call                                                                        |
+| `setTimeout`, `setInterval`     | Wait at most a day. An isolate can have 10,000 pending timers                                           |
+| `ReadableStream`                | Has no BYOB readers, so `getReader({ mode: 'byob' })` throws. `type: 'bytes'` is accepted               |
+
+`fetch` differs in these points:
+
+- It takes only `http:` and `https:` URLs.
+- Any `redirect` option other than `follow` returns the redirect itself.
+- A 307 or 308 rejects the call if the request's body was a stream, since the body can't be sent again.
+- It uses the script host's network, so the host's [egress setting](/docs/reference/script#the-script-host) applies to all scripts of the project.
+- With an [egress policy](/docs/reference/egress) that has brokers, the broker's address is in `env.CAPSID_BROKER_URL`.
+
+## Bodies and streams
+
+The body of a request or a response is a stream, which a script can read, change, or pass on while it arrives:
+
+```js title="index.js"
+export default {
+  async fetch(request) {
+    const upstream = await fetch('https://api.example.com/lines', { signal: request.signal });
+    const upper = new TransformStream({
+      transform: (text, controller) => controller.enqueue(text.toUpperCase()),
+    });
+    const body = upstream.body
+      .pipeThrough(new TextDecoderStream())
+      .pipeThrough(upper)
+      .pipeThrough(new TextEncoderStream());
+    return new Response(body, { status: upstream.status });
+  },
+};
+```
+
+`fetch` settles when the headers arrive, and the body follows.
+To send a stream, pass it as the body of a `Response`, a `Request`, or a `fetch`.
+Its pieces must be bytes, so pipe text through a `TextEncoderStream`.
+The sender waits until the receiver has taken a piece, so a slow client slows the script down instead of filling its memory.
+
+**Rules**
+
+- `text()`, `json()`, `bytes()`, and `arrayBuffer()` read at most 32 MiB of a stream, and throw above it.
+- A stream that passes through has no size limit of its own.
+  The route's `--body`, a bucket's object limit, and `stream_ms` still apply.
+- `clone()` and `tee()` keep in memory what one of the two readers hasn't read yet.
+- A `fetch` with a long body that nobody reads keeps its connection until you call `response.body.cancel()` or the invocation ends.
+  Open connections count toward the `concurrent` limit of the host's egress policy.
+- A request and its body end with the invocation that made them.
+  `ctx.waitUntil` keeps the invocation running.
+
+When the client leaves:
+
+- `request.signal` aborts, and the stream that the script was sending is cancelled with everything it is piped from.
+- The handler and the work in `waitUntil` keep running.
+- The invocation's [log line](/docs/reference/script#logs) has the outcome `cancelled`, and the exception if the handler threw one afterwards.
+
+The status is sent before the body.
+If a stream throws or runs longer than `stream_ms`, the connection is cut, so the client can tell the answer is incomplete.
+The connection is also cut if a script sets `content-length` and the stream ends before that length.
+
+## Events
+
+A script that lists kinds in `events` gets the project's [events](/docs/concepts/events-and-metrics#events) of those kinds in its `event` handler, in order.
+It starts with the events that happen after its first version with `events` becomes active.
+
+```js title="index.js"
+export default {
+  async event(event, env) {
+    if (event.kind === 'instance' && event.state === 'failed') {
+      await env.ALERTS.put(`failed/${event.object}`, JSON.stringify(event));
+    }
+  },
+};
+```
+
+| Field          | Meaning                                                                          |
+| -------------- | -------------------------------------------------------------------------------- |
+| `sequence`     | The event's number in the cluster, which grows                                   |
+| `at`           | When it happened, in milliseconds since the Unix epoch                           |
+| `project`      | The ID of its project                                                            |
+| `project_name` | The path of its project, if the project still exists                             |
+| `kind`         | What kind of record changed, one of those in `events`                            |
+| `object`       | The record's ID                                                                  |
+| `name`         | The record's name, if it has one                                                 |
+| `change`       | `created`, `updated`, or `removed`                                               |
+| `state`        | The record's state after the change                                              |
+| `details`      | A list of what else changed, each with a `kind` of its own; absent if it's empty |
+
+The kinds are `instance`, `workload`, `job_run`, `run`, `volume`, `checkpoint`, `backup`, `workspace`, `durable`, `durable_shard`, `ledger`, `job_group`, `function`, `script_version`, `pool`, `route`, `gpu`, `budget`, `admission`, `object`, and `fault`.
+
+One replica of the host delivers a script's events.
+If that replica stops, another one takes over after 30 seconds.
+
+A handler that throws gets the event again.
+The host tries an event 5 times, with 1, 2, 3, and 4 seconds between the tries, and then skips it and logs a warning.
+If the version can't be loaded, that doesn't count as a try, and the host tries again every 5 seconds.
+While a budget of the project's scripts is used up, events wait and aren't skipped.
+
+A handler can get the same event twice, when its replica stops after the handler ran and before it reported that.
+Write handlers that can run again for the same `sequence`.
+Capsid keeps events for at most a day, so a script that falls further behind misses some.
+
+With `events_below = true`, the handler also gets those kinds of events from the projects below the script's own.
+The script then needs a [role](/docs/reference/script-bindings#the-project-api) that lets it read the records, such as one with `instance.read` for `instance` events.
+Without the role, it doesn't get the events of its own project either.
+
+## Reconcile
+
+A [kind](/docs/reference/kinds) names the script that reconciles its objects, and the script exports `reconcile`:
+
+```js title="index.js"
+export default {
+  async reconcile(object, env, ctx) {
+    if (object.removing_since !== null) {
+      await env.SANDBOXES.remove(`counter-${object.name}`).catch(() => {});
+      ctx.release('counter');
+      return;
+    }
+    ctx.finalize('counter');
+    // Start or change what the object's spec asks for here.
+    ctx.status({ ready: true, observed_generation: object.generation });
+    return { after_ms: 60000 };
+  },
+};
+```
+
+`object` has the [fields of an object](/docs/reference/kinds#an-objects-fields) as it is at this moment.
+`status` and `removing_since` are `null`, and `finalizers` is `[]`, when the object has none.
+The handler gets the whole object and no list of what changed.
+It compares the spec with what exists, and does nothing if they match, since it runs again for the same object.
+
+| On `ctx`             | What it does                                                                              |
+| -------------------- | ----------------------------------------------------------------------------------------- |
+| `status(value)`      | Sets the object's status, any JSON up to 64 KiB                                           |
+| `finalize(name)`     | Holds the object's removal under `name` until the script releases it                      |
+| `release(name)`      | Releases that hold; an object that is being removed is gone once the last one is released |
+| `waitUntil(promise)` | As for the other handlers                                                                 |
+
+The host writes the status and the holds after the handler returns, and not if it throws.
+It writes the status only if it differs.
+If the object changed while the handler ran, writing the status fails and the handler runs again.
+
+The handler runs for an object:
+
+- after the object is created, its spec changes, or somebody removes it, but not after the handler's own writes;
+- when a replica of the host starts to reconcile the kind, and every `resync_every_ms` of the kind;
+- `after_ms` milliseconds after it returned `{ after_ms }`;
+- after it threw: 1 second later, then 2, doubling up to 5 minutes, until it returns or the object changes.
+
+One replica of the host reconciles a kind.
+If that replica stops, another one takes over after 30 seconds.
+It takes up to 100 objects at a time and runs their handlers concurrently.
+For one object, the handler runs once at a time, and a change that arrives meanwhile waits for it to end.
+While a budget of the project's scripts is used up, no handler runs.

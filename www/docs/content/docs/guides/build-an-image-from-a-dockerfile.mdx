@@ -1,55 +1,85 @@
 ---
 title: Build an image from a Dockerfile
-description: Build a Dockerfile with BuildKit in a microVM of your project, without Docker on your machine, and run or push the result.
+description: Build a Dockerfile with BuildKit in a VM of your project, without Docker on your machine, and run or push the result.
 ---
 
-`capsid build` runs BuildKit in a Firecracker sandbox of your project.
-The steps of the Dockerfile run there, under your project's quota and egress policy, and the result becomes an image of the project.
-You don't need Docker on your machine.
+`capsid build` runs a Dockerfile's steps with BuildKit in a Firecracker sandbox of your project, under its quota and its egress policies.
+The result becomes an image of the project, and you don't need Docker on your machine.
+
+## Before you start
+
+You need a [host with Capsid](/docs/installation) that has 2 vCPUs, 4 GiB of memory, and 20 GiB of disk to spare while the build runs.
+To push the image, you also need an account at a registry.
 
 ## Build and run
 
-Put a Dockerfile in a folder with the files it copies:
+Put a Dockerfile in a folder, with the files it copies:
 
-```dockerfile title="app/Dockerfile"
+```sh
+mkdir greeting
+echo 'print("hello from a build")' > greeting/main.py
+```
+
+```dockerfile title="greeting/Dockerfile"
 FROM docker.io/library/python:3.13-slim
 COPY main.py /app/main.py
 CMD ["python3", "/app/main.py"]
 ```
 
-Build it, and give the build access to the registry its base image comes from:
+Build it, with access to the registry that its base image comes from:
 
 ```sh
-capsid build app -t hello --egress public
-capsid run --rm hello
+capsid build greeting -t greeting --egress public
+capsid run --rm greeting
+```
+
+```txt
+hello from a build
 ```
 
 BuildKit's output streams to your terminal while it builds.
-When it's done, Capsid imports the image under the name you gave with `-t`, and `capsid run` starts it like any other image.
+Then Capsid imports the image under the name you gave with `-t`, and `capsid run` starts it like any other image.
 
 `-f` names another Dockerfile in the folder, `--target` a stage, and `--build-arg NAME=VALUE` sets an `ARG`.
+The [command reference](/docs/reference/cli/images#capsid-build) lists every flag.
 
 ## Push it
 
-`--push` also pushes the image, with the project's [registry login](/docs/concepts/images#private-registries):
+Store the registry's password as a secret, log the project in, and add `--push`:
 
 ```sh
-capsid build app -t hello --egress public --push registry.example.com/team/hello:v1
+printf '%s' "$PASSWORD" | capsid secret put registry-password
+capsid registry login registry.example.com --username ci --secret registry-password
+capsid build greeting -t greeting --egress public --push registry.example.com/team/greeting:v1
 ```
 
-## What runs where
+## What the build can reach and use
 
-The folder goes to the sandbox as a [code bundle](/docs/concepts/images#code-bundles), so it holds at most 64 MiB, `.git` included; a `.dockerignore` in it leaves files out of the build, but not out of the upload.
-BuildKit, runc, and the wrapper that runs them come from the guest assets on the host, as the guest agent does, so a project can't change the program that builds.
+- The folder travels to the sandbox as a [code bundle](/docs/concepts/images#code-bundles), so it holds at most 64 MiB in 4,096 entries, `.git` included. A `.dockerignore` leaves files out of the build, but not out of the bundle.
+- The build has no network unless you pass `--egress` or `--egress-policy`. One that pulls a base image or installs packages needs `--egress public`, or a policy that reaches them. One that starts `FROM scratch` may need none.
+- The sandbox has 2 vCPUs, 4 GiB of memory, and a 20 GiB disk. `--cpus`, `--memory-mib`, and `--writable-mib` change them.
 
-The sandbox has 2 vCPUs, 4 GiB of memory, and a 20 GiB disk; `--cpus`, `--memory-mib`, and `--writable-mib` change them.
-Its egress is `none` unless you pass `--egress` or `--egress-policy`, so a Dockerfile that starts `FROM scratch` needs none, and one that pulls a base image or installs packages needs a policy that reaches them.
-
-The sandbox goes when the build ends, whether it passed or not.
-If the client goes away first, the sandbox stops after an hour.
+The sandbox is removed when the build ends, whether or not it succeeded.
+If the client disconnects first, the sandbox stops after an hour.
 
 ## Limits
 
-The built image comes back through `capsid cp`, so it can be at most 256 MiB.
-A build has no cache that lasts past it: each build pulls its base image and runs every step again.
-Base images from a private registry don't work yet, because the build has no registry login.
+- The built image comes back as a copied file, so its archive can take at most 256 MiB.
+- Nothing is cached between builds: each one pulls its base image and runs every step again.
+- Base images from a private registry don't work yet, because the build has no registry login.
+
+## Clean up
+
+`capsid image prune --all` removes every image that nothing uses, `greeting` and all others.
+If you logged in to a registry only for this guide, forget the login and its password:
+
+```sh
+capsid registry logout registry.example.com
+capsid secret rm registry-password
+```
+
+## Next
+
+- [Images](/docs/concepts/images): the other ways to make an image, such as from a running sandbox or in cached steps.
+- [Deploy a web service](/docs/guides/deploy-a-web-service): run the image with several replicas.
+- [Pass secrets to a sandbox](/docs/guides/pass-secrets): what a secret is, and how to change it.

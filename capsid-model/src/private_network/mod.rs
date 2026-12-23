@@ -140,11 +140,43 @@ impl fmt::Display for Caller {
     }
 }
 
+// The network of a launch: its ID, or its name in the launch's project, which
+// the controller replaces with the ID when it accepts the launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetworkTarget {
+    Id(NetworkId),
+
+    Name(DnsLabel),
+}
+
+capsid_core::text_serde!(NetworkTarget);
+
+impl FromStr for NetworkTarget {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value.parse() {
+            Ok(id) => Ok(Self::Id(id)),
+            Err(_) => Ok(Self::Name(value.parse()?)),
+        }
+    }
+}
+
+impl fmt::Display for NetworkTarget {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Id(id) => id.fmt(formatter),
+            Self::Name(name) => name.fmt(formatter),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "AttachmentBy{N}"))]
 #[serde(deny_unknown_fields)]
-pub struct Attachment {
-    pub network: NetworkId,
+pub struct Attachment<N = NetworkId> {
+    pub network: N,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provide: Vec<ServicePort>,
@@ -163,6 +195,38 @@ pub struct Attachment {
     pub http: Vec<HttpRule>,
 }
 
+impl From<Attachment> for Attachment<NetworkTarget> {
+    fn from(attachment: Attachment) -> Self {
+        Self {
+            network: NetworkTarget::Id(attachment.network),
+            provide: attachment.provide,
+            allow: attachment.allow,
+            callers: attachment.callers,
+            http: attachment.http,
+        }
+    }
+}
+
+impl TryFrom<Attachment<NetworkTarget>> for Attachment {
+    type Error = Error;
+
+    fn try_from(attachment: Attachment<NetworkTarget>) -> Result<Self> {
+        let NetworkTarget::Id(network) = attachment.network else {
+            return Err(Error::internal(format!(
+                "private network {} was not resolved to its ID",
+                attachment.network
+            )));
+        };
+        Ok(Self {
+            network,
+            provide: attachment.provide,
+            allow: attachment.allow,
+            callers: attachment.callers,
+            http: attachment.http,
+        })
+    }
+}
+
 impl Attachment {
     // The rules of the provided `port`.
     pub fn rules(&self, port: &ServicePort) -> Vec<HttpRule> {
@@ -178,7 +242,7 @@ impl Attachment {
     }
 }
 
-impl Validate for Attachment {
+impl<N> Validate for Attachment<N> {
     fn validate(&self) -> Result<()> {
         if self.provide.len() > MAX_PORTS
             || self.allow.len() > MAX_PORTS
@@ -791,10 +855,10 @@ pub struct ShareRequest {
     pub shared: bool,
 }
 
-pub fn tcp_ports(
+pub fn tcp_ports<N>(
     published_ports: &[PublishedPort],
     exposed_ports: &[NonZeroU16],
-    attachment: Option<&Attachment>,
+    attachment: Option<&Attachment<N>>,
 ) -> Result<BTreeSet<NonZeroU16>> {
     let ports: BTreeSet<_> = published_ports
         .iter()

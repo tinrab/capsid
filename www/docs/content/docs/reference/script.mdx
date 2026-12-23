@@ -1,11 +1,9 @@
 ---
 title: Script
-description: The fields of script.toml, the handlers a script can export, the JavaScript APIs it can use, its limits, what it can bind, how it acts on the cluster, and the API of the durable objects it exports.
+description: The fields and limits of script.toml, the settings of a project's script host, and how versions, registries, and invocation logs work.
 ---
 
-A script is a folder with a `script.toml` and some JavaScript modules.
-Deploy it with `capsid script deploy DIRECTORY`.
-The project's [script host](#the-script-host) runs it.
+A script is a folder with a `script.toml` and some JavaScript modules, which `capsid script deploy DIRECTORY` deploys to the project's [script host](#the-script-host).
 
 ```toml title="script.toml"
 name = "hello"
@@ -24,6 +22,9 @@ ROOMS = "rooms"
 
 [buckets]
 FILES = "uploads"
+
+[ledgers]
+AUDIT = "audit:read"
 
 [kms]
 ORDERS = "orders"
@@ -46,732 +47,228 @@ cpu_ms = 1000
 memory_mib = 64
 ```
 
-| Field          | Meaning                                                                                                         |
-| -------------- | --------------------------------------------------------------------------------------------------------------- |
-| `name`         | Required                                                                                                        |
-| `main`         | The module that exports the handlers, `index.js` by default                                                     |
-| `modules`      | The module files to deploy, relative to `script.toml`; by default every module file in the folder               |
-| `crons`        | Up to 4 cron expressions, in UTC                                                                                |
-| `events`       | The kinds of the project's [events](#events) that the `event` handler gets                                      |
-| `events_below` | Whether the `event` handler also gets those kinds from the projects below, `false` by default                   |
-| `[vars]`       | Plain values for `env`, up to 5 KiB each                                                                        |
-| `[secrets]`    | Secrets for `env`: `NAME`, or `NAME@REVISION` to keep one revision                                              |
-| `[durables]`   | [Durable classes](#durables) for `env`, by class name                                                           |
-| `[buckets]`    | [Buckets](#buckets) for `env`, by bucket name                                                                   |
-| `[ledgers]`    | [Ledgers](#ledgers) for `env`: `NAME`, or `NAME:read` to only read                                              |
-| `[kms]`        | [KMS keys](#kms-keys) for `env`: `NAME`, or `NAME:encrypt` for only what reveals no plaintext and signs nothing |
-| `[ca]`         | [Certificate authorities](#certificate-authorities) for `env`: `NAME`, or `NAME:trust` to only read the roots   |
-| `[functions]`  | [Functions](#functions) for `env`, by function name                                                             |
-| `[sandboxes]`  | A budget for the script's [sandboxes](#sandboxes)                                                               |
-| `[limits]`     | See [Limits](#limits)                                                                                           |
+[Script runtime](/docs/reference/script-runtime) describes the handlers that the modules export.
+[Script bindings](/docs/reference/script-bindings) describes what each table puts in the handlers' `env`.
 
-A script has no routes of its own: a [route](/docs/reference/route#scripts) with `--script` leads to it, and `capsid script fetch` reaches it by name.
+## Fields
 
-Variables, secrets, and durable, bucket, ledger, KMS, authority, and function bindings together can be at most 128, and their names are identifiers of up to 128 bytes that can't start with `CAPSID_`.
-A name can be bound only once, and `CAPSID` and `SANDBOXES` are Capsid's own: see [The project API](#the-project-api) and [Sandboxes](#sandboxes).
+| Field          | Default               | Range                                                | Meaning                                                                                        |
+| -------------- | --------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `name`         | required              | 1 to 63 characters                                   | The script's name in its project                                                               |
+| `main`         | `"index.js"`          | a `.js` or `.mjs` module                             | The module that exports the handlers                                                           |
+| `modules`      | all in the folder     | 1 to 256 files                                       | The module files to deploy, relative to `script.toml`                                          |
+| `crons`        | none                  | up to 4 expressions of five fields                   | When the `scheduled` handler runs, in UTC                                                      |
+| `events`       | none                  | [event kinds](/docs/reference/script-runtime#events) | The kinds of the project's events that the `event` handler gets                                |
+| `events_below` | `false`               | `true`, `false`                                      | Whether the `event` handler also gets those kinds from the projects below                      |
+| `[vars]`       | none                  | up to 5 KiB each                                     | Plain values for `env`                                                                         |
+| `[secrets]`    | none                  | `NAME`, `NAME@REVISION`                              | [Secrets](/docs/concepts/secrets-and-identity) for `env`                                       |
+| `[durables]`   | none                  | names of classes                                     | [Durable classes](/docs/reference/script-bindings#durables) for `env`                          |
+| `[buckets]`    | none                  | names of buckets                                     | [Buckets](/docs/reference/script-bindings#buckets) for `env`                                   |
+| `[ledgers]`    | none                  | `NAME`, `NAME:read`                                  | [Ledgers](/docs/reference/script-bindings#ledgers) for `env`                                   |
+| `[kms]`        | none                  | `NAME`, `NAME:encrypt`                               | [KMS keys](/docs/reference/script-bindings#kms-keys) for `env`                                 |
+| `[ca]`         | none                  | `NAME`, `NAME:trust`                                 | [Certificate authorities](/docs/reference/script-bindings#certificate-authorities) for `env`   |
+| `[functions]`  | none                  | names of functions                                   | [Functions](/docs/reference/script-bindings#functions) for `env`                               |
+| `[sandboxes]`  | none                  |                                                      | The budget of [sandboxes](/docs/reference/script-bindings#sandboxes) that the script may start |
+| `[limits]`     | see [Limits](#limits) |                                                      | What one invocation may use                                                                    |
 
-## The script host
+**Rules**
 
-Capsid runs one service for each project that has a script or a durable class backed by one, and removes it with the last of them.
-Its replicas run `capsid-isolate` from an image that comes with Capsid, and each one runs all of the project's scripts.
-`capsid script host` shows and changes how it runs:
+- An unknown field is an error.
+- Without `modules`, Capsid deploys every module file in the folder and its subfolders.
+  It skips `node_modules` and names that start with `.`.
+- `events_below` needs `events`.
+- A secret without `@REVISION` is read at its latest revision each time a host loads the version.
+- The names in the tables are the names in `env`.
+  They have letters, digits, and `_`, up to 128 bytes, and can't start with a digit or with `CAPSID_`.
+- A name can be bound once in all the tables together.
+  `CAPSID` and `SANDBOXES` are reserved.
+- Variables, secrets, and bindings together can be at most 128, with at most 16 ledgers, 16 KMS keys, and 16 certificate authorities.
+- One version can bind a ledger, a KMS key, or an authority under one name only.
+- Every durable class, bucket, ledger, key, authority, and function that the file names must exist when you deploy.
 
-| Option            | Default       | Meaning                                                                              |
-| ----------------- | ------------- | ------------------------------------------------------------------------------------ |
-| `--replicas`      | 1             | The replicas it keeps, 1 to 256                                                      |
-| `--max-replicas`  | `replicas`    | Up to how many it adds for edge requests, 64 at once on each replica, and at 70% CPU |
-| `--cpus`          | 1             | vCPUs of each replica, 1 to 64                                                       |
-| `--memory-mib`    | 512           | Memory of each replica, 256 to 65,536, which its isolates share                      |
-| `--egress`        | `none`        | Where `fetch` may go: `none` or `public`                                             |
-| `--egress-policy` |               | An [egress policy](/docs/guides/restrict-outbound-traffic) of the project instead    |
-| `--runtime`       | `firecracker` | `firecracker` or `gvisor`                                                            |
-
-Without options, it shows the settings and the host's replicas.
-The host is a workload named `script-host`, which `capsid workload` commands show but don't change, and no workload of yours can take that name.
+A script has no address of its own.
+A [route](/docs/reference/route#scripts) with `--script` sends requests from the internet to it, and `capsid script fetch NAME PATH` sends one from your machine.
 
 ## Modules
 
-A script can import only its own files, by relative path.
-Files ending in `.js` or `.mjs` are modules, `.json` files are parsed, and `.txt`, `.html`, `.css`, `.md`, and `.svg` are imported as text.
-There can be at most 256 files, with 1 MiB in total.
+A module imports other files of the script by a path that starts with `./`, `../`, or `/`, where `/` is the folder of `script.toml`.
 
-To use packages from npm, bundle them into your files first.
+| Files                                  | Imported as                    |
+| -------------------------------------- | ------------------------------ |
+| `.js`, `.mjs`                          | A JavaScript module            |
+| `.json`                                | The parsed value, as `default` |
+| `.txt`, `.html`, `.css`, `.md`, `.svg` | The text, as `default`         |
 
-## Handlers
+**Rules**
 
-```js title="index.js"
-export default {
-  async fetch(request, env, ctx) {
-    ctx.waitUntil(report(env));
-    return new Response(`${env.GREETING} from ${new URL(request.url).pathname}`);
-  },
-
-  async scheduled(event, env, ctx) {
-    console.log(`${event.cron} at ${new Date(event.scheduledTime).toISOString()}`);
-  },
-
-  async event(event, env, ctx) {
-    console.log(`${event.kind} ${event.name} is ${event.state}`);
-  },
-};
-```
-
-`fetch` gets each request and must return a `Response`.
-`scheduled` runs for each cron, once, on one of the host's replicas.
-If no replica was up for a while, only the latest missed time runs.
-`event` gets the project's [events](#events) of the kinds `events` lists.
-`reconcile` gets the objects of the [kinds](/docs/reference/kinds) whose `script` names this one, as [Reconcile](#reconcile) describes.
-
-`ctx.waitUntil(promise)` lets work go on after the response is sent, with its body.
-`request.signal` aborts when the client leaves.
-
-## JavaScript APIs
-
-Besides the language itself, a script has:
-
-- `fetch`, `Request`, `Response`, `Headers`, `URL`, `URLSearchParams`
-- `ReadableStream`, `WritableStream`, `TransformStream`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`
-- `TextEncoder`, `TextDecoder`, `TextEncoderStream`, `TextDecoderStream`, `atob`, `btoa`, `structuredClone`
-- `crypto.getRandomValues`, `crypto.randomUUID`, and `crypto.subtle.digest`
-- `setTimeout`, `setInterval`, `queueMicrotask`, `performance.now`
-- `Event`, `EventTarget`, `CustomEvent`, `AbortController`, `AbortSignal`, `DOMException`
-- `console`
-
-There's no file system, no `eval`, and no WebAssembly.
-
-`fetch` uses the script host's network, so the host's egress setting applies to all scripts of the project.
-With a brokered policy, the broker's address is in `env.CAPSID_BROKER_URL`.
-
-## Bodies and streams
-
-The body of a request or a response is a stream, which a script can read, change, or pass on while it arrives:
-
-```js title="index.js"
-export default {
-  async fetch(request) {
-    const upstream = await fetch('https://api.example.com/lines', { signal: request.signal });
-    const upper = new TransformStream({
-      transform: (text, controller) => controller.enqueue(text.toUpperCase()),
-    });
-    const body = upstream.body
-      .pipeThrough(new TextDecoderStream())
-      .pipeThrough(upper)
-      .pipeThrough(new TextEncoderStream());
-    return new Response(body, { status: upstream.status });
-  },
-};
-```
-
-`fetch` settles when the headers arrive, and the body follows.
-`new Response(stream)`, `new Request(url, { method, body: stream })`, and `fetch(url, { method, body: stream })` send a stream, whose pieces must be bytes: pipe text through a `TextEncoderStream`.
-The sender waits until the receiver has taken a piece, so a slow client slows the script down instead of filling its memory.
-
-`text()`, `json()`, `bytes()`, and `arrayBuffer()` read at most 32 MiB, and throw above it.
-A stream has no such limit: the route's `--body`, the bucket's object limit, and time bound it.
-`clone()` and `tee()` keep what one of the two readers hasn't read yet in memory.
-
-A `fetch` whose body nobody reads keeps its connection until the body is cancelled, with `response.body.cancel()`, or the invocation ends.
-An open connection counts toward the `concurrent` limit of the host's egress policy.
-A request and its body belong to the invocation that made them, and end with it; `ctx.waitUntil` keeps it running.
-
-When the client leaves:
-
-- `request.signal` aborts, and the stream that the script was sending is cancelled, with everything that it's piped from.
-- The handler isn't stopped, and neither is work in `waitUntil`.
-- The log line of the request has the outcome `cancelled`, and the exception if the handler then threw one.
-
-The status is sent before the body, so a stream that throws, or runs longer than `stream_ms`, ends with a broken connection.
-A client can tell this from a complete answer.
-If the script sets `content-length` on a streamed response, one that ends short of it is broken off too.
-
-The streams follow the WHATWG standard, with one part missing: there are no BYOB readers, so `getReader({ mode: 'byob' })` throws.
-`type: 'bytes'` is accepted.
-
-A script that has an open stream stays in memory, also after a newer version took over.
-If yours hold streams for minutes, give the host more memory with `capsid script host --memory-mib`; at 512 MiB, three isolates of the default size fit.
+- The files have at most 1 MiB in total.
+- A file's path has up to 256 bytes, without spaces or backslashes.
+- Packages can't be imported by name.
+  Bundle packages from npm into your files before you deploy.
+- `import()` inside a function fails; only `import` statements work.
 
 ## Limits
 
-| Field           | Default | Range               | Limits                                             | Over the limit |
-| --------------- | ------- | ------------------- | -------------------------------------------------- | -------------- |
-| `cpu_ms`        | 30,000  | 1 to 300,000        | CPU time for one request, without waiting          | 503            |
-| `memory_mib`    | 128     | 16 to 512           | Memory of the isolate, shared by its requests      | 503            |
-| `wall_ms`       | 60,000  | 1 to 600,000        | Time until the response                            | 504            |
-| `subrequests`   | 1,000   | 0 to 10,000         | Calls to `fetch`, handles, and `env` bindings      | The call fails |
-| `stream_ms`     | 600,000 | 1,000 to 86,400,000 | Time for the body of the response, after its start | It breaks off  |
-| `wait_until_ms` | 30,000  | 0 to 600,000        | Work after the end of the response                 | It's stopped   |
+These are the fields of `[limits]`:
 
-A project's profile can set other defaults, and ceilings.
-A deploy that asks for more than the ceiling is refused, and lowering a ceiling affects versions that are already running.
-A script that takes more than a second of CPU to load fails to deploy.
+| Field           | Default              | Range                                   | Meaning                                                         |
+| --------------- | -------------------- | --------------------------------------- | --------------------------------------------------------------- |
+| `cpu_ms`        | 30,000               | 1 to 300,000 (5 minutes)                | The CPU time of one invocation, without waiting                 |
+| `memory_mib`    | 128                  | 16 to 512                               | The memory of the isolate, which concurrent invocations share   |
+| `wall_ms`       | 60,000 (1 minute)    | 1 to 600,000 (10 minutes)               | The time until the response                                     |
+| `subrequests`   | 1,000                | 0 to 10,000                             | The requests one invocation sends, through `fetch` or a binding |
+| `stream_ms`     | 600,000 (10 minutes) | 1,000 to 86,400,000 (1 second to 1 day) | The time for the body of a streamed response, from its start    |
+| `wait_until_ms` | 30,000               | 0 to 600,000 (10 minutes)               | The time for `waitUntil` work after the end of the response     |
 
-Waiting for the next piece of a stream takes no CPU time, so a script that passes on a model's answer uses little.
-`memory_mib` covers the JavaScript heap and, apart from it, the bytes in `ArrayBuffer`s, such as the pieces of a stream that a script keeps.
+An **isolate** is a separate JavaScript heap in a replica's process.
+A loaded version has one on each vCPU that runs it, and concurrent invocations share it.
+Every other limit applies to one invocation.
 
-A replica gives isolates at most three quarters of its memory.
-It drops idle ones to make room.
+| Over            | What happens                                                                           |
+| --------------- | -------------------------------------------------------------------------------------- |
+| `cpu_ms`        | The host stops the isolate, and every invocation in it that hasn't answered gets a 503 |
+| `memory_mib`    | The same as for `cpu_ms`                                                               |
+| `wall_ms`       | The client gets a 504                                                                  |
+| `subrequests`   | The call throws                                                                        |
+| `stream_ms`     | The connection is cut                                                                  |
+| `wait_until_ms` | The work is stopped                                                                    |
+
+**Rules**
+
+- `memory_mib` limits the JavaScript heap.
+  The same limit applies a second time to the bytes in `ArrayBuffer`s, such as the pieces of a stream that a script keeps.
+- Waiting for the next piece of a stream takes no CPU time.
+- A project's [profile](/docs/reference/profiles#ceilings) can set other defaults, and ceilings below these ranges.
+  A deploy that asks for more than a ceiling is refused.
+- When a ceiling is lowered, it applies to the next invocation of versions that are already deployed.
+  An isolate that is already loaded keeps its memory limit.
+- Loading a version can take 1 second of CPU time.
+  A version that needs more fails to deploy.
+
+## The script host
+
+Capsid runs one service for each project that has a script, or a durable class backed by one.
+It removes the service when the last of them is removed.
+Every replica of this **script host** runs all of the project's scripts, from an image that comes with Capsid.
+
+`capsid script host` shows its settings and replicas, and [its options](/docs/reference/cli/scripts-and-routes#capsid-script-host) change them:
+
+| Option            | Default       | Range                   | Meaning                                                           |
+| ----------------- | ------------- | ----------------------- | ----------------------------------------------------------------- |
+| `--replicas`      | 1             | 1 to 256                | The replicas that always run                                      |
+| `--max-replicas`  | `--replicas`  | `--replicas` to 256     | The most replicas that autoscaling may start                      |
+| `--cpus`          | 1             | 1 to 64                 | The vCPUs of each replica                                         |
+| `--memory-mib`    | 512           | 256 to 65,536           | The memory of each replica, which its isolates share              |
+| `--egress`        | `none`        | `none`, `public`        | Where `fetch` can connect to                                      |
+| `--egress-policy` | none          | a policy of the project | The [egress policy](/docs/reference/egress) that `fetch` is under |
+| `--runtime`       | `firecracker` | `firecracker`, `gvisor` | The runtime of the replicas                                       |
+
+**Rules**
+
+- `--egress` and `--egress-policy` exclude each other.
+  Either one applies to every script of the project.
+- With `--max-replicas`, Capsid adds replicas above 64 concurrent edge requests on each, or above 70% CPU.
+- A replica that is being replaced gets 60 seconds to finish its streamed answers.
+- The host is a workload named `script-host`.
+  `capsid workload` commands show it and refuse to change it, and no workload of yours can have that name.
+
+A replica gives its isolates at most three quarters of its memory.
+It unloads the ones that have been idle the longest to make room.
+It loads at most 64 on each vCPU.
+An isolate with an open stream or a running invocation can't be unloaded, even after a newer version is active.
+At 512 MiB, a Firecracker replica has room for two isolates of the default size, so give the host more memory if your scripts hold streams for minutes.
+A version whose `memory_mib` is above the whole share fails to load.
 
 ## Versions
 
-Each deploy makes a version, named by a hash of its files.
-A version takes over when a replica of the host has loaded it without an error.
-The host's replicas look for changes every second, so the old version can answer for a moment longer.
+Each deploy makes a version, named by a hash of its `script.toml` and its modules.
+A changed limit therefore makes a new version, and deploying the same content again reuses the old one.
 
-Deploying the same files again reuses their version.
-`capsid script rollback` goes back to the previous one, `--version N` to another, and a script keeps its latest 16.
-`capsid script deploy` waits up to `--timeout`, 120 seconds by default, for the version to take over, and `--detach` returns at once.
+| State        | Meaning                                                                  |
+| ------------ | ------------------------------------------------------------------------ |
+| `validating` | No replica of the host has loaded it yet                                 |
+| `ready`      | A replica loaded it, so it is active or you can roll back to it          |
+| `failed`     | A replica couldn't load it; `capsid script inspect NAME` shows the error |
+
+A version becomes active when the first replica has loaded it.
+The replicas look for changes every second, so another replica can answer with the old version for a moment longer.
+The version fails if its main module exports neither handlers nor a class, or if a top-level `await` waits for something outside, such as a `fetch`.
+
+`capsid script deploy` waits up to `--timeout`, 120 seconds by default, until the version is ready or failed.
+`--detach` returns at once.
+
+`capsid script rollback NAME` activates the latest `ready` version before the active one, and `--version N` any other `ready` one.
+A script keeps its latest 16 versions, and the active one.
 
 A replica reads secrets when it loads a version, and keeps those values while the version is loaded.
 
 ## Registries
 
-`capsid script push NAME REF` pushes the active version to a registry, and `--version N` another one.
-The registry gets an OCI artifact of type `application/vnd.capsid.script.v1`: the spec from `script.toml` as its config, and the modules as one tar layer.
-`capsid script deploy REF` deploys it, in this project or another, and the version has the same hash it had when it was pushed:
+`capsid script push NAME REFERENCE` pushes the active version to a registry, and `--version N` another one.
+`capsid script deploy REFERENCE` deploys it, in this project or another:
 
 ```sh
 capsid script push hello registry.example.com/team/hello:v3
 capsid --project staging script deploy registry.example.com/team/hello:v3
 ```
 
-`deploy` reads its argument as a registry reference when no file or folder has that name.
-Both log in with the project's [registry login](/docs/concepts/images#private-registries).
-Secrets, durable classes, and buckets the spec names must exist in the project that deploys it.
+The artifact is an OCI artifact of type `application/vnd.capsid.script.v1`.
+Its config is the content of `script.toml`, and its one layer is a tar of the modules.
+
+**Rules**
+
+- `deploy` reads its argument as a registry reference if no file or folder has that name.
+- Both commands use the project's [registry login](/docs/concepts/images#private-registries).
+- The secrets, classes, buckets, and other records that the version names must exist in the project that deploys it.
+- A version that binds ledgers gets another hash in another project, since a version names its ledgers by their IDs.
 
 ## Logs
 
-Each request writes one line of JSON to its host's output.
-`capsid script logs NAME` collects them from all of the host's replicas.
-A line has the outcome, the status, CPU and wall time, what the script wrote to `console`, and the exception if there was one.
-The outcome is one of:
-
-- `ok`, `exception`, or `timeout`
-- `cancelled`, when the client left before it had the whole answer
-- `exceeded_cpu` or `exceeded_memory`
-- `load_failed`, when the version didn't load
-- `reset`, when the durable object it ran on reset
-- `budget`, when a budget of the project was used up
-
-A request, alarm, or WebSocket event of a [durable object](#durable-objects) also has `durable`, its class and key as `CLASS/KEY`.
-`capsid script logs NAME --durable CLASS/KEY` prints only that object's lines.
-
-## Durables
-
-`[durables]` binds names in `env` to [durable classes](/docs/reference/durable-class) of the script's project.
-Each class must exist and be backed by a script, this one or another in the project, when the version deploys; otherwise the deploy fails.
-A class can name a script that doesn't exist yet, so create the class first and then deploy the script that binds it.
-
-The host gets each bound class with the version: its ID and its number of shards.
-
-## Buckets
-
-`[buckets]` binds names in `env` to [buckets](/docs/concepts/buckets) of the script's project, which can read and write them.
-Each bucket must exist when the version deploys, and a bucket can't be removed while a version of a script binds it.
-
-A binding has the methods of Cloudflare R2's binding, through the host's [guest API](/docs/reference/guest-api#buckets):
-
-```js title="index.js"
-export default {
-  async fetch(request, env) {
-    const written = await env.FILES.put('notes/a.txt', 'hello', {
-      httpMetadata: { contentType: 'text/plain' },
-      customMetadata: { author: 'script' },
-      onlyIf: { etagDoesNotMatch: '*' },
-    });
-    const object = await env.FILES.get('notes/a.txt', { range: { offset: 0, length: 3 } });
-    const page = await env.FILES.list({ prefix: 'notes/', delimiter: '/', limit: 100 });
-    await env.FILES.delete('notes/a.txt');
-    return new Response(object ? await object.text() : 'missing');
-  },
-};
-```
-
-| Method                  | Returns                                                                                                             |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `head(key)`             | The object's description, or `null`                                                                                 |
-| `get(key, options)`     | The description with `body`, a stream, and `text`, `json`, `arrayBuffer`, and `bytes`, or `null` when there is none |
-| `put(key, value, opts)` | The new object's description, or `null` when `onlyIf` fails                                                         |
-| `delete(keys)`          | Nothing; it takes one key or a list                                                                                 |
-| `list(options)`         | `objects`, `delimitedPrefixes`, `truncated`, and `cursor` when `truncated`                                          |
-
-A description has `key`, `size`, `etag` (the SHA-256 in hex), `httpEtag`, `uploaded`, `httpMetadata.contentType`, and `customMetadata`.
-`onlyIf` takes `etagMatches` and `etagDoesNotMatch`, or `Headers` with `If-Match` and `If-None-Match`; `etagDoesNotMatch: "*"` writes only a key that holds nothing.
-`range` takes `offset` and `length`, or `suffix`; a `get` whose `onlyIf` fails gives the description without a body.
-`list` takes `prefix`, `delimiter`, `cursor`, `startAfter`, and `limit`, up to 1000.
-
-A value is a string, an `ArrayBuffer`, a typed array, a stream, a `Request`, or a `Response`.
-A stream needs no length, and one that fails during a `put` writes nothing.
-To serve an object of any size, return its `body`:
-
-```js
-const object = await env.FILES.get('video.mp4');
-return new Response(object.body, { headers: { 'content-length': String(object.size) } });
-```
-
-If the object is replaced or deleted while a script reads its `body`, the read throws, and never mixes two versions.
-Each call counts as one of the invocation's subrequests.
-A version reaches only the buckets it binds, though every script of a project runs in the same host.
-
-## Ledgers
-
-`[ledgers]` binds names in `env` to [ledgers](/docs/concepts/ledgers) of the script's project.
-`NAME:read` allows only `read`, `follow`, `tail`, `snapshot`, and `snapshots`.
-Each ledger must exist when the version deploys, and the version keeps the ledger's ID, so a ledger created again under the name isn't the one it binds.
-A version binds each ledger under one name only, and a ledger can't be removed while a version of a script binds it.
-
-```toml title="script.toml"
-[ledgers]
-EVENTS = "events"
-AUDIT = "audit:read"
-```
-
-```js title="index.js"
-export default {
-  async fetch(request, env) {
-    const { epoch } = await env.EVENTS.claim();
-    const appended = await env.EVENTS.append(['first', 'second'], { epoch });
-    await env.EVENTS.release({ epoch });
-    const page = await env.AUDIT.read({ from: 1, limit: 10 });
-    return Response.json({ appended, audited: page.entries.length });
-  },
-};
-```
-
-| Method                                               | Returns                                                                     |
-| ---------------------------------------------------- | --------------------------------------------------------------------------- |
-| `append(entries, { epoch, expectNext, requestId })`  | `start`, `end`, `tail`, and `epoch`; `entries` is one entry or a list       |
-| `read({ from, limit, waitMs })`                      | `next`, `tail`, `snapshot` when `from` was trimmed, and `entries`           |
-| `follow({ from })`                                   | An async iterator of entries, after `{ snapshot }` when `from` was trimmed  |
-| `tail({ linearizable })`                             | `first`, `next`, `epoch`, the `holder`, and the latest `snapshot`           |
-| `claim({ expectNext, requestId })`                   | `epoch` and `index`                                                         |
-| `release({ epoch, requestId })`                      | `epoch` and `index`                                                         |
-| `trim(through, { epoch, requestId })`                | `first`, the first index the ledger keeps                                   |
-| `putSnapshot(index, data, { epoch, requestId })`     | The snapshot's `index`, `size_bytes`, `digest`, and `epoch`                 |
-| `putSnapshotObjects(index, objects, { epoch, ... })` | The same, for a list of `bucket`, `key`, and `etag` the ledger keeps intact |
-| `snapshot(index)`                                    | `index`, `digest`, `objects`, and `data`; `index` is `latest` by default    |
-| `snapshots()`                                        | The snapshots the ledger keeps, oldest first                                |
-
-An entry has `index`, `epoch`, `kind`, `writer`, `committed_at`, and `data`, a `Uint8Array`; `waitMs` is at most 30,000.
-Every invocation shares the binding, so it keeps no epoch: a write under a claim names the epoch the claim returned.
-A write without `requestId` gets a new one, and a busy ledger's refusal is thrown; the [guest API](/docs/reference/guest-api#retries) says which refusals are safe to retry with the same ID.
-Each call counts as one of the invocation's subrequests.
-
-## KMS keys
-
-`[kms]` binds names in `env` to [KMS keys](/docs/reference/kms) of the script's project, which must exist when the version deploys.
-`NAME:encrypt` allows only what reveals nothing: `encrypt`, `rewrap`, `dataKey`, `verify`, and `publicKey`.
-A version binds each key under one name only.
-
-```js title="index.js"
-export default {
-  async fetch(request, env) {
-    const sealed = await env.ORDERS.encrypt('card on file', { context: 'order-7' });
-    const plain = await env.ORDERS.decrypt(sealed, { context: 'order-7' });
-    const signature = await env.SIGNER.sign(await request.text());
-    return Response.json({ sealed, text: new TextDecoder().decode(plain), signature });
-  },
-};
-```
-
-| Method                             | Returns                                                                |
-| ---------------------------------- | ---------------------------------------------------------------------- |
-| `encrypt(data, { context })`       | The ciphertext, `capsid:v<N>:...`                                      |
-| `decrypt(ciphertext, { context })` | The plaintext as a `Uint8Array`                                        |
-| `rewrap(ciphertext, { context })`  | The ciphertext encrypted again under the newest version                |
-| `dataKey({ context })`             | `plaintext`, a new 256-bit key as a `Uint8Array`, and its `ciphertext` |
-| `sign(data)`                       | The signature                                                          |
-| `verify(data, signature)`          | Whether the signature holds                                            |
-| `publicKey()`                      | `publicKey` in PEM and its `version`                                   |
-
-Data and contexts are strings, sent as UTF-8, or an `ArrayBuffer` or a typed array.
-Each call counts as one of the invocation's subrequests.
-
-## Certificate authorities
-
-`[ca]` binds names in `env` to [certificate authorities](/docs/reference/ca) of the script's project, which must exist when the version deploys.
-`NAME:trust` allows only `bundle`.
-
-```js title="index.js"
-export default {
-  async fetch(request, env) {
-    const issued = await env.INTERNAL.issue({ names: ['api.internal.acme.example'] });
-    return Response.json({ certificate: issued.certificate, roots: await env.INTERNAL.bundle() });
-  },
-};
-```
-
-`issue({ names, csr, lifetimeMs })` returns `certificate`, `key` (`null` for a CSR), `bundle`, and `expiresAt` in milliseconds; `bundle()` returns the roots in PEM.
-
-## Functions
-
-`[functions]` binds names in `env` to [functions](/docs/reference/function) of the project, or ones shared with it, which must exist when the version deploys.
-The script calls them with JSON, as an edge route does:
-
-```js title="index.js"
-export default {
-  async fetch(request, env) {
-    const vector = await env.EMBED.call('a sentence to embed');
-    const handle = await env.EMBED.spawn('a long document');
-    return Response.json({ vector, handle });
-  },
-
-  async scheduled(event, env) {
-    const result = await env.EMBED.result(await readHandle(env), { waitMs: 1000 });
-  },
-};
-```
-
-| Method                     | Returns                                                                             |
-| -------------------------- | ----------------------------------------------------------------------------------- |
-| `call(...args)`            | The function's JSON result, after waiting for it                                    |
-| `stream(...args)`          | A `ReadableStream` of the values the function yields                                |
-| `method(name)`             | `call`, `stream`, and `spawn` for one method of a [class](/docs/reference/function) |
-| `spawn(...args)`           | A handle on the call, which is a string                                             |
-| `result(handle, {waitMs})` | The result, waiting up to `waitMs`, or `undefined` while the call runs              |
-| `done(handle)`             | Whether the call has ended                                                          |
-
-The arguments are the function's positional arguments.
-A function's own exception, a timeout, or a cancelled call throws an `Error`.
-A result can have up to 32 MiB.
-`call` waits as long as the invocation's `wall_ms` allows; use `spawn` and read the result from a later request or cron for longer work.
-
-`stream` makes the call when the stream is first read, and gives each value while the function still runs.
-Its values are JSON values, not bytes, so turn them into text before you send them:
-
-```js
-const events = new TransformStream({
-  transform: (value, controller) => controller.enqueue(`data: ${JSON.stringify(value)}\n\n`),
-});
-const body = env.CHAT.method('tell')
-  .stream(question)
-  .pipeThrough(events)
-  .pipeThrough(new TextEncoderStream());
-return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
-```
-
-Cancelling the stream cancels the call, also when the client of such a response leaves.
-What ends the call early, such as its exception, is the stream's error.
-
-## The project API
-
-`env.CAPSID.fetch(path, init)` sends a request to the [project API](/docs/reference/roles), as the CLI does, and returns the `Response`.
-The path starts with `/v1/`, and `x-capsid-project` selects a project below the script's own.
-
-```js title="index.js"
-export default {
-  async fetch(request, env) {
-    const created = await env.CAPSID.fetch('/v1/projects', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ request_id: crypto.randomUUID(), path: 'platform/acme' }),
-    });
-    return new Response(created.body, { status: created.status });
-  },
-};
-```
-
-The script acts as itself, with the roles granted to `script/NAME`; with none, routes that need a role answer 403:
-
-```sh
-capsid role put tenants --action project.write --action profile.read --action usage.read
-capsid access grant tenants --to script/backend
-```
-
-A kind's script sends `x-capsid-owner: OBJECT_ID` when it creates a workload, a volume, or a bucket, so that the record goes with the object, as [Owners](/docs/reference/kinds#owners) describes.
-
-Like a token of its project, a script sees that project and the ones below it.
-The [activity log](/docs/concepts/usage-and-events) names it as `script NAME (ID)`.
-A grant belongs to the script, not a version, so a deploy or a rollback keeps it, and removing the script removes its grants.
-A request body can have up to 64 KiB and the response 2 MiB, and the API has 25 seconds to answer, so routes that stream, such as following logs or `exec`, don't work through it.
-Each call counts as one subrequest.
-
-## Sandboxes
-
-`[sandboxes]` gives the script a budget of sandboxes, which `env.SANDBOXES` starts and manages:
-
-| Field        | Meaning                                                        |
-| ------------ | -------------------------------------------------------------- |
-| `max`        | How many it can have at once, up to 256                        |
-| `vcpus`      | The vCPUs of all of them together                              |
-| `memory_mib` | Their memory together                                          |
-| `images`     | The images they can run, by the reference their manifest names |
-
-```js title="index.js"
-export default {
-  async fetch(request, env) {
-    await env.SANDBOXES.create('tool-1', {
-      kind: 'job',
-      image: 'python',
-      argv: ['python3', '-c', 'print(2 + 2)'],
-      resources: { vcpus: 1, memory_mib: 256 },
-    });
-    const child = await env.SANDBOXES.get('tool-1', { waitMs: 20000 });
-    const output = await env.SANDBOXES.logs('tool-1');
-    return new Response(output.text);
-  },
-};
-```
-
-| Method                                      | What it does                                                                  |
-| ------------------------------------------- | ----------------------------------------------------------------------------- |
-| `create(name, manifest, {owner})`           | Starts a sandbox from a [manifest](/docs/reference/manifest) as JSON          |
-| `get(name, {waitMs})`                       | Its inspection; for a job, waits up to `waitMs` for it to finish              |
-| `list()`                                    | The script's sandboxes                                                        |
-| `logs(name, {offset, waitMs})`              | `text` and `next` of its output from `offset`                                 |
-| `exec(name, argv, {waitMs})`                | Runs a command, waiting up to `waitMs`, 30 seconds by default, for it to exit |
-| `command(name, request, attempt, {waitMs})` | The state of a command that `exec` left running                               |
-| `remove(name)`                              | Removes it                                                                    |
-
-These are the [guest API's children](/docs/reference/guest-api#child-sandboxes), and the same rules hold, except that a script's sandboxes belong to the script, not to a replica of the host: every replica sees the same ones, the budget counts them all, and they stay when a replica restarts.
-They can bind only the buckets and functions the script binds, read only the event kinds it lists, and reach no further than the host's egress.
-Removing the script removes its sandboxes.
-A kind's script can pass `owner`, the ID of one of the kind's objects, and the sandbox then also goes when the object goes, as [Owners](/docs/reference/kinds#owners) describes.
-
-## Events
-
-A script that lists event kinds in `events` gets each of the project's [events](/docs/concepts/usage-and-events) of those kinds in its `event` handler, in order and at least once.
-It starts with the events after the version that first lists them takes over.
-
-```js title="index.js"
-export default {
-  async event(event, env) {
-    if (event.kind === 'instance' && event.state === 'failed') {
-      await env.ALERTS.put(`failed/${event.object}`, JSON.stringify(event));
-    }
-  },
-};
-```
-
-An event has `sequence`, `at`, `kind`, `object`, `name`, `change`, `state`, and `details`, as `capsid events` shows them.
-One replica of the host delivers a script's events at a time; another takes over 30 seconds after it stops asking.
-A handler that throws gets the same event again, up to 5 times, a second longer each time, and then the host skips it and logs a warning.
-A handler can get an event twice when its replica stops after the handler and before it reports how far it got, so write handlers that can run again.
-
-With `events_below = true`, the handler also gets those kinds of events from the projects below the script's own.
-It then gets only the kinds whose records the script's [roles](#the-project-api) let it read in its own project, such as `instance` events with `instance.read`, and that holds for its own project's events too.
-`events_below` needs `events`.
-
-## Reconcile
-
-A [kind](/docs/reference/kinds) names the script that reconciles its objects, and the script exports `reconcile`:
-
-```js title="index.js"
-export default {
-  async reconcile(object, env, ctx) {
-    if (object.removing_since !== null) {
-      await env.SANDBOXES.remove(`counter-${object.name}`).catch(() => {});
-      ctx.release('counter');
-      return;
-    }
-    ctx.finalize('counter');
-    // Start or change what the object's spec asks for here.
-    ctx.status({ ready: true, observed_generation: object.generation });
-    return { after_ms: 60000 };
-  },
-};
-```
-
-`object` has the fields of an [object](/docs/reference/kinds#an-objects-fields) as it is now, with `status` and `removing_since` set to `null` and `finalizers` to `[]` when it has none.
-Reconciling is level-triggered: the handler gets the whole object, not what changed, and does whatever it takes to make the cluster match its spec.
-It should do nothing when the cluster matches already, since it runs again for the same object.
-
-| On `ctx`         | Does                                                                   |
-| ---------------- | ---------------------------------------------------------------------- |
-| `status(value)`  | Sets the object's status, any JSON up to 64 KiB                        |
-| `finalize(name)` | Holds the object's removal under `name` until the script releases it   |
-| `release(name)`  | Lets go of the removal under `name`; the object goes with the last one |
-| `waitUntil`      | As for the other handlers                                              |
-
-The host writes the status and the finalizers once the handler returns, and only if it returns without throwing.
-It writes the status only if it differs, and with the object's revision as the handler saw it, so a status written for an object that changed in the meantime fails, and the handler runs again.
-Returning `{ after_ms }` asks for the handler to run for the object again after that many milliseconds.
-
-The handler runs for an object:
-
-- after its spec changes, after it's created, and after someone removes it, but not after its own status or finalizer writes;
-- for every object of the kind when a replica of the host takes the kind over, and again every `resync_every_ms` of the kind;
-- when the `after_ms` it returned has passed;
-- after it threw: a second later, then two, doubling up to five minutes, separately for each object, until it returns or the object changes.
-
-One replica of the host reconciles a kind at a time, and holds it for 30 seconds after it last asked for objects; another takes over after that.
-The replica gets up to 100 changed objects at once and starts each handler on its own, so a handler that takes long holds up only its own object.
-The handler runs for one object at a time: a change that arrives while it runs waits for it to end.
-While a [budget](/docs/reference/profiles#budgets) of the project's scripts is used up, no handler runs.
-
-## Durable objects
-
-A script class backs each of its keys with an instance of a JavaScript class that the script exports, named by the class's `export`.
-The instance is an **object**: one per key, on the host that owns the key's shard.
-
-```js title="index.js"
-export class Room {
-  constructor(ctx, env) {
-    this.ctx = ctx;
-  }
-
-  async fetch(request) {
-    const name = new URL(request.url).searchParams.get('name');
-    const { socket, response } = this.ctx.sockets.accept(request, {
-      tags: ['member'],
-      attachment: { name },
-    });
-    this.ctx.alarm.set(Date.now() + 60_000);
-    return response;
-  }
-
-  socketMessage(socket, data) {
-    for (const other of this.ctx.sockets.list('member')) {
-      other.send(`${socket.attachment.name}: ${data}`);
-    }
-  }
-
-  async alarm(info) {
-    this.ctx.storage.put('last-alarm', info.scheduledTime);
-  }
-
-  count() {
-    return this.ctx.storage.get('count') ?? 0;
-  }
-}
-```
-
-The constructor gets `ctx` and the script's `env`.
-An object leaves memory after the class's `idle_ms` without an event, and the next event builds a new instance from storage.
-
-### Object handlers
-
-| Method                                        | Called for                                                     |
-| --------------------------------------------- | -------------------------------------------------------------- |
-| `fetch(request)`                              | A request from a route, the CLI, or a handle's `fetch`         |
-| `alarm(info)`                                 | The object's alarm                                             |
-| `socketMessage(socket, data)`                 | A message on an accepted socket: a string, or an `ArrayBuffer` |
-| `socketClose(socket, code, reason, wasClean)` | The client closed the socket, or its connection ended          |
-| `socketError(socket, error)`                  | The socket failed, such as on a message over the limit         |
-| Any other method                              | A call by name from a handle, with JSON arguments and result   |
-
-Callers can't call the handlers by name.
-
-An object runs one event at a time, in **turns**: a turn is the handler and the promises it waits on.
-Everything a turn writes is one transaction, committed when the turn ends.
-The response, and any socket message the turn sent, leave the host only after that commit is acknowledged by the shard's replicas, as [durable storage](/docs/architecture/durable-storage) describes.
-If the commit fails, the object resets: its events in flight fail, its sockets close with 1011, and the next event builds it again from storage.
-It also resets when a storage read or commit takes over 30 seconds, when an `exclusive` section fails, and when its project holds its whole `durable_mib` quota and the turn would grow it, which answers 507.
-If the isolate breaks its CPU or memory limit, every object in it resets.
-One turn's commit writes at most 32 MiB of pages.
-
-An object can answer with a [stream](#bodies-and-streams).
-Each piece leaves the host once the writes made before it are acknowledged, and if such a commit fails, the answer breaks off before that piece.
-Other events of the object run between two pieces.
-When a new version takes over, the key is deleted, or the shard moves to another host, an open answer gets 10 seconds to finish and is then broken off, so that it doesn't hold up the next event.
-
-Up to 128 events wait for an object, or fewer under the profile's `durable_waiting` ceiling; the next ones get a 503.
-An object leaves memory only when nothing waits for it and nothing it sent is held.
-
-### `ctx`
-
-| Member                                            | What it does                                                                                           |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `ctx.key`                                         | The object's key                                                                                       |
-| `ctx.storage.sql(query, ...params)`               | Runs one SQL statement on the object's SQLite database and returns the rows as objects                 |
-| `ctx.storage.get(key)`                            | The value stored under `key`, or `undefined`                                                           |
-| `ctx.storage.put(key, value)`                     | Stores a value that JSON can encode                                                                    |
-| `ctx.storage.delete(key)`                         | Removes `key`, and returns whether it was there                                                        |
-| `ctx.storage.list({prefix, limit})`               | A `Map` of the keys that start with `prefix`, in order, at most `limit`                                |
-| `ctx.alarm.set(time)`                             | Sets the object's one alarm to a `Date` or milliseconds since the Unix epoch, replacing the one before |
-| `ctx.alarm.get()`                                 | The alarm's time in milliseconds, or `null`                                                            |
-| `ctx.alarm.delete()`                              | Clears the alarm                                                                                       |
-| `ctx.sockets.accept(request, {tags, attachment})` | Accepts a WebSocket upgrade, and returns `{socket, response}`; the handler returns `response`          |
-| `ctx.sockets.list(tag)`                           | The object's open sockets, those with `tag` if given                                                   |
-| `ctx.exclusive(callback)`                         | Holds the object's other events until `callback`'s promise settles, and returns it                     |
-| `ctx.waitUntil(promise)`                          | Lets work go on after the response                                                                     |
-| `ctx.step(name, fn)`                              | Runs `fn` once for `name` and returns its JSON result; later calls of the name return the recorded one |
-| `ctx.step.delete(name)`                           | Forgets the step's result, so the name runs again; returns whether it was there                        |
-
-`get`, `put`, `delete`, and `list` keep their values in a table of the same database, so `sql` and they share one transaction.
-SQL can't name tables that start with `_capsid_`, which hold those values, steps, the alarm, and the commit's sequence, and it can't attach databases, open transactions or savepoints, or change pragmas.
-A string or blob in one value can be at most 2 MiB, a statement at most 100,000 bytes, and the database at most the class's `storage_mib`.
-The time a statement takes counts toward the script's CPU limit, and a statement still running when the limit is reached ends and resets the object.
-
-`ctx.exclusive` nests, and the outermost one holds for at most 30 seconds.
-If its callback throws, or the time runs out, the object resets.
-
-### Steps
-
-`await ctx.step(name, fn)` keeps work that must not run twice, such as a charge, in the object's storage.
-The result is written with the rest of the turn after `fn`'s promise resolves, and a request that runs the same name later, also after the object reset or moved, gets the recorded result without calling `fn`.
-If `fn` throws, nothing is recorded.
-A step's name has 1 to 256 bytes, and its result at most 1 MiB of JSON.
-
-```js
-async fetch(request) {
-  const order = new URL(request.url).searchParams.get("order");
-  const charge = await this.ctx.step(`charge-${order}`, () => chargeCard(order));
-  return Response.json(charge);
-}
-```
-
-Names are the object's, not one request's, so put an ID in them, and delete them with `ctx.step.delete` when the work is done; they stay until then.
-A step runs twice if the object resets after `fn` returned and before the turn's commit.
-Objects have no sleep of their own: an alarm wakes an object at a time, and a [Python function call](/docs/reference/function#steps) can sleep and wait for messages.
-
-### Alarms
-
-Each object has at most one alarm, which `ctx.alarm.set` stores with the rest of the turn's writes, so it is set only once that turn commits.
-Only a class with an `alarm` method can set one.
-At its time, or right away if the time has passed, the host runs `alarm(info)` as a turn of its own, waking the object if it has left memory.
-`info` has `scheduledTime`, `retryCount`, and `isRetry`.
-
-The alarm is cleared by the turn that ran it, when that turn succeeds and commits, unless the handler set a new one.
-Inside the handler, `ctx.alarm.get()` gives `null` until the handler sets another.
-An alarm runs at least once: if the handler throws or runs longer than 15 minutes, or the profile's `durable_alarm_ms` ceiling if it is lower, it runs again after 2 seconds, doubling up to 64 seconds, 6 retries in all.
-After the last retry the alarm is cleared.
-
-Alarms survive moves.
-The worker keeps an index of each shard's alarms, built from the commits, and a host that takes a shard reads it and runs what is due.
-A shard has an owner whenever the script host has a ready replica, so an alarm runs as long as the host does; with no replica, it runs once one is up again.
-
-### WebSockets
-
-`ctx.sockets.accept` accepts a WebSocket upgrade that reached `fetch`, from a [route](/docs/reference/route#durables) or another script's handle.
-The host holds the socket, not the object: an object with open sockets still leaves memory after its idle time, and the next message builds it again.
-Each socket keeps its tags and its **attachment**, a JSON value that the host keeps while the object sleeps.
-
-A socket has `id`, `tags`, `attachment`, `setAttachment(value)`, `send(data)`, and `close(code, reason)`.
-`send` takes a string, an `ArrayBuffer`, or a typed array, and does nothing once the socket is closed.
-`close` takes 1000, the default, or a code from 3000 to 4999, and a reason of up to 123 bytes.
-
-| Limit                            | Value                                                                        |
-| -------------------------------- | ---------------------------------------------------------------------------- |
-| Open sockets of one object       | 32,768, or the profile's `durable_sockets` ceiling; past it, `accept` throws |
-| Open sockets of one host replica | 65,536                                                                       |
-| One message                      | 1 MiB                                                                        |
-| One attachment, as JSON          | 16 KiB                                                                       |
-| Tags of one socket               | 10, of up to 256 bytes each                                                  |
-| Messages waiting to be sent      | 1,024, or 8 MiB of them; past that, the socket closes with 1008              |
-
-Messages reach the object one at a time, as turns, in the order the client sent them.
-A message the object sends waits for the commits of the turns before it.
-When the client leaves, `socketClose` gets its code, or 1005 if it sent none, or 1006 if the connection dropped.
-
-The host closes sockets itself in these cases:
-
-| Code | When                                                                                      |
-| ---- | ----------------------------------------------------------------------------------------- |
-| 1000 | `capsid durable rm` deleted the object                                                    |
-| 1011 | The object reset                                                                          |
-| 1012 | The shard moved to another host, or the host replica stopped; the client should reconnect |
-
-### Handles
-
-A binding in `env` gives a handle on any object of the class: `env.ROOMS.get(key)`.
-`handle.fetch(request)` sends a request to the object's `fetch`, or `handle.fetch(url, init)` a new one, and `await handle.count()` calls its `count` method with JSON arguments, returning its JSON result.
-Only the class's own methods can be called; a method that throws rejects the call with an `Error` that carries its message.
-Each call counts as a subrequest.
-The body of a request to an object is sent whole, up to 32 MiB, and its response is a stream.
-A call from a turn waits until that turn's own writes so far are acknowledged.
-
-### Deleting a key
-
-`capsid durable rm CLASS/KEY --yes` deletes the storage of one object.
-The host that owns its shard commits an empty database in its place, fenced by the shard's generation like any write, clears its alarm, and closes its sockets with 1000.
-The next event for the key starts from an empty database.
+Each invocation writes one line of JSON to the output of its host's replica.
+An invocation is a request, a cron, an event, a reconcile, or an event of a [durable object](/docs/reference/durable-object).
+`capsid script logs NAME` collects the lines from all replicas, and `--durable CLASS/KEY` prints only those of one object.
+A replica keeps its recent output only.
+
+| Field         | Meaning                                                                                                             |
+| ------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `finished_at` | When the invocation ended, in milliseconds since the Unix epoch                                                     |
+| `script`      | The script's name                                                                                                   |
+| `version`     | The version's hash                                                                                                  |
+| `event`       | `fetch`, `scheduled`, `event`, `reconcile`, `durable-fetch`, `durable-alarm`, `durable-socket`, or `durable-delete` |
+| `durable`     | The object's `CLASS/KEY`, for an event of an object                                                                 |
+| `outcome`     | How it ended, from the next table                                                                                   |
+| `status`      | The status of the response, if there was one                                                                        |
+| `cpu_ms`      | The CPU time                                                                                                        |
+| `wall_ms`     | The time from start to end                                                                                          |
+| `subrequests` | The requests it sent                                                                                                |
+| `logs`        | What the script wrote to `console`: a list of `level` and `message`, up to 1,024 lines of 16 KiB                    |
+| `truncated`   | `true` if `logs` lacks lines or parts of them                                                                       |
+| `error`       | The exception or the reason, if there was one                                                                       |
+
+| Outcome           | Meaning                                                        |
+| ----------------- | -------------------------------------------------------------- |
+| `ok`              | The handler finished                                           |
+| `exception`       | The handler threw, or returned no `Response`                   |
+| `timeout`         | It took longer than `wall_ms`, `stream_ms`, or `wait_until_ms` |
+| `cancelled`       | The client left before it had the whole answer                 |
+| `exceeded_cpu`    | It used more than `cpu_ms`                                     |
+| `exceeded_memory` | The isolate used more than `memory_mib`                        |
+| `load_failed`     | The version couldn't be loaded                                 |
+| `reset`           | The durable object it ran on reset                             |
+| `budget`          | A budget of the project was used up, so it didn't run          |
+
+## Removal
+
+`capsid script rm NAME` removes a script with its versions, its [sandboxes](/docs/reference/script-bindings#sandboxes), and the roles granted to it.
+It fails while a durable class or a [kind](/docs/reference/kinds) names the script.
+
+## Access
+
+| To                                                             | You need                            |
+| -------------------------------------------------------------- | ----------------------------------- |
+| List and inspect scripts, and show the script host             | `script.read`                       |
+| Deploy, push, roll back, or remove, and change the script host | `script.write`                      |
+| Use `capsid script fetch`                                      | `script.read` and `instance.exec`   |
+| Use `capsid script logs`                                       | `script.read` and `instance.output` |
+
+A cluster has at most 1,024 scripts in all its projects, and a project's profile can lower that with the quota `scripts`.

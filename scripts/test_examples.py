@@ -424,7 +424,7 @@ def databases(report, state, args):
     session.import_image(DATABASE_IMAGE, "database-examples")
     for name in ("kv", "sql"):
         session.command("ledger", "create", name)
-    store = session.json(
+    session.command(
         "network",
         "create",
         "store",
@@ -432,14 +432,13 @@ def databases(report, state, args):
         *("--service", "sql:8080", "--ordinals", "sql=3", "--holder", "sql=sql"),
     )
 
-    def deploy(manifest, network):
-        manifest["private_network"]["network"] = network["id"]
+    def deploy(manifest):
         path = write_manifest(report.root, manifest)
         session.command("deploy", path, "-d")
 
     for name in ("kv", "sql"):
         environment = {f"{name.upper()}_SNAPSHOT_EVERY": SNAPSHOT_EVERY}
-        deploy(example(f"databases/{name}.toml", environment=environment), store)
+        deploy(example(f"databases/{name}.toml", environment=environment))
 
     def running(name, count=3):
         live = {}
@@ -571,7 +570,7 @@ def databases(report, state, args):
     fork_at, before_fork = index, rows(sql[0], index)
     session.command("ledger", "fork", "sql", "sql-copy", "--at", str(fork_at))
     execute(sql[0], ["INSERT INTO t VALUES ('later', 'not in the copy')", []])
-    preview = session.json(
+    session.command(
         "network",
         "create",
         "preview",
@@ -585,7 +584,8 @@ def databases(report, state, args):
         environment={"SQL_LEDGER": "sql-copy"},
     )
     manifest["disruption"]["ledger"] = "sql-copy"
-    deploy(manifest, preview)
+    manifest["private_network"]["network"] = "preview"
+    deploy(manifest)
     copy = session.wait(
         lambda: running("sql-copy", 1), timeout=600, description="the copy"
     )

@@ -4,7 +4,8 @@ description: How a packet leaves a Capsid guest, why destinations are checked tw
 ---
 
 An instance starts with no network.
-If you give it one, it gets a network of its own, not a place on a shared bridge.
+If you give it one, the instance gets a network namespace of its own, and every packet that leaves passes firewall rules that the guest can't reach.
+Connections into a guest don't use that network: they arrive through the guest agent.
 
 ## The way out
 
@@ -20,46 +21,53 @@ flowchart LR
 ```
 
 A network namespace is a separate copy of Linux's network stack, with its own interfaces, routes, and firewall.
-Each attempt has one to itself.
-That's why every guest can have the same address, `172.30.0.2`: they never meet.
+Each attempt has one to itself, so every guest can have the same address, `172.30.0.2`.
 
-Two guests can't see each other's traffic, or even find each other.
-When they should talk, use a private network.
+Two guests can't see each other's traffic or reach each other's address.
+To connect instances, use a [private network](/docs/reference/private-network).
+
+The host runtime is the exception: its programs use the host's network directly, and nothing on this page but the ports applies to them.
 
 ## Two sets of rules
 
-Packets pass two nftables rule sets.
+On a worker whose daemon runs as root, packets pass two sets of nftables rules.
 
-The first is inside the instance's namespace.
-It drops anything with a false source address, all IPv6, and any destination on the blocked list: private ranges, loopback, link-local addresses with the cloud metadata service, and the host's own addresses.
+The first set is in the instance's namespace.
+It lets out only TCP, UDP, and ICMP over IPv4, and drops:
+
+- packets with a false source address;
+- packets to the blocked list: private ranges, loopback, multicast and reserved ranges, and link-local addresses, where cloud metadata services are;
+- packets to the host's own addresses;
+- packets into the guest that aren't replies.
+
 It then translates the guest's address, so all traffic leaves under the namespace's address.
 
-The second is on the host, and checks the destination again.
+The second set is on the host, and checks the destination again.
+It's there because the host may have rules of its own that rewrite addresses.
+If the host forwards a public address to `10.0.0.1`, for example, the first set sees the public address and lets the packet through.
+The second set runs after the host has rewritten the address, sees `10.0.0.1`, and drops the packet.
 
-Why twice?
-Because the host may have rules of its own.
-Say it forwards a public address to `10.0.0.1`.
-The first check sees the public address and lets it through.
-The second check runs after the host has rewritten the address, sees `10.0.0.1`, and drops it.
-
-The guest can't touch either rule set, since both are outside the VM.
-
-Capsid's rules only match interfaces that Capsid made, and it never clears or edits anyone else's tables.
+The guest can't change either set, because both are outside the VM.
+Capsid's rules match only interfaces that Capsid made, and Capsid never clears or edits the tables of other programs.
 
 ## Without root
 
-A [confined](/docs/architecture/runtimes#firecracker) worker, one whose daemon isn't root, can't add rules or interfaces on the host.
-Its supervisor gives the instance's network namespace a user namespace of its own, where the supervisor is root, and connects it to the host through [pasta](https://passt.top/), one for each attempt.
-pasta is an ordinary process on the host that turns the namespace's packets into the host's sockets, so it needs no privileges.
-It forwards no ports in, and doesn't map the host's own address into the namespace, so a guest can't reach services on the host's loopback.
+A [confined](/docs/architecture/runtimes#confined-when-the-daemon-runs-as-another-user) worker, one whose daemon isn't root, can't add rules or interfaces to the host.
+Its supervisor puts the instance's network namespace in a user namespace, and connects it to the host through [pasta](https://passt.top/).
+pasta is an ordinary process that turns the namespace's packets into connections of its own, so it needs no privileges.
+Each attempt has one.
 
-There is only the first rule set, in the instance's namespace, and it holds the host's addresses that the supervisor read when the attempt started.
-A confined worker's traffic leaves through pasta's sockets, so the host's rules for forwarded packets never see it.
-Rules on the host that rewrite what its own programs send, such as a DNAT in the `output` hook, also apply to pasta, and no second check catches them; a server should run jailed.
+pasta forwards no ports in, and doesn't map the host's address into the namespace.
+A guest can't reach services on the host's loopback.
+
+Only the first set of rules exists here.
+It holds the host's addresses as they were when the attempt started.
+If the host has rules that rewrite what its own programs send, they also apply to pasta, and no second check follows.
+For code you don't trust, run the worker's daemon as root.
 
 ## Limits for each instance
 
-So that one guest can't swamp the host, each network has limits:
+Each network has limits, so one guest can't use up what the host has:
 
 | Limit               | Value                                |
 | ------------------- | ------------------------------------ |
@@ -71,42 +79,61 @@ So that one guest can't swamp the host, each network has limits:
 A [profile](/docs/reference/profiles) can set another bandwidth with `--network-speed`.
 The `default` project has 1 GiB a second.
 
+An instance with an egress policy has a lower limit on [connections through its proxy](/docs/architecture/egress-gateway#one-proxy-for-each-instance).
+
 ## DNS
 
-The guest's resolver is `172.30.0.1`, a small DNS server that runs in the instance's namespace.
-It forwards public names, and answers the names of private services itself.
+The guest's resolver is `172.30.0.1`, a DNS server that runs in the instance's namespace.
+With public egress, it forwards public names.
+With an allowlist or only a private network, it answers no public name; under an allowlist, the proxy looks names up.
+
+It answers the names of private services itself.
 
 ## Published ports
 
-`-p 8080:80` works even for an instance with no network.
+`-p 8080:80` works even for an instance with no network, because the connection never becomes a packet in the guest's network.
 
-The connection never becomes a packet in the guest's network.
-The supervisor listens on port 8080 on the host, and passes each connection to the guest agent over vsock.
-The agent then connects to port 80 on the guest's own loopback interface.
+1. The supervisor listens on port 8080 of the host.
+2. It passes each connection to the guest agent, over vsock in a VM and over a Unix socket in gVisor and Docker.
+3. The agent connects to port 80 on the guest's own loopback interface.
 
-So opening a port in doesn't open a way out.
+A port that you publish therefore gives the guest no way out.
 
-For a service with several replicas, one publisher process holds the port and picks a ready replica for each connection.
-It's a separate process, so your traffic doesn't pass through the daemon, and goes on while the daemon restarts.
+In the host runtime, the program itself binds the port on the host, so both port numbers have to be the same.
+
+While a sandbox [sleeps](/docs/architecture/moving-and-sleeping#sleep), it has no supervisor.
+Its worker listens on the port and holds each connection until the sandbox is awake.
+
+For a workload with several replicas, one publisher process holds the port and picks a ready replica for each connection.
+The traffic doesn't pass through the daemon.
+If the daemon runs as root, the publisher is a service of its own, and the port stays open while the daemon restarts.
 
 ## Policies and private networks
 
-With an egress policy, the guest can reach only a proxy in its own namespace, which decides about each connection.
-See [The egress gateway](/docs/architecture/egress-gateway).
+With an allowlist, the guest can reach only the DNS server, the private services it's allowed to call, and a proxy in its own namespace.
+The proxy decides about each connection to the internet.
+[The egress gateway](/docs/architecture/egress-gateway) describes it.
 
-Private services work in a similar way.
-Their addresses lead to a gateway in the namespace, which carries the connection to the right backend.
+Private services have addresses in `198.19.0.0/16`.
+The namespace's rules redirect connections to those addresses to a private gateway, a process in the same namespace.
+The gateway carries each connection to a [replica of the service](/docs/architecture/private-services).
 
-## Cleaning up
+## When a part fails
 
-The supervisor takes down the network when the attempt ends.
-If the supervisor was killed, the worker does it.
-Each interface and table carries the ID of its attempt, so there's no guessing about what belongs to whom.
+If the supervisor dies, the worker stops the instance and removes its network.
+Each interface and table carries the ID of its attempt, so the worker removes only what belonged to that attempt.
+The supervisor does the same cleanup itself when an attempt ends normally.
+
+If the DNS server, the proxy, or the private gateway of an instance dies, the supervisor ends the attempt.
+The instance's [restart policy](/docs/architecture/workers#when-capsid-doesnt-know) decides whether it starts again.
 
 ## Where the code is
 
-| Crate                | What it holds                                                        |
-| -------------------- | -------------------------------------------------------------------- |
-| `capsid-network`     | Namespaces, links, and rules; `rules/` has the nftables templates    |
-| `capsid-publication` | Published ports                                                      |
-| `capsid-daemon`      | The DNS server, proxy, and private gateway, in `src/helper_process/` |
+| Crate                | What it holds                                                                |
+| -------------------- | ---------------------------------------------------------------------------- |
+| `capsid-network`     | Namespaces, links, pasta, and rules; `rules/` has the nftables templates     |
+| `capsid-attempt`     | The blocked list that both sets share, in `rules/blocked4.nft`               |
+| `capsid-publication` | Published ports                                                              |
+| `capsid-worker`      | The ports of sleeping sandboxes, in `sleeping_ports`                         |
+| `capsid-workload`    | Starting a publisher for each workload that publishes ports, in `publishers` |
+| `capsid-daemon`      | The DNS server, proxy, and private gateway, in `src/helper_process/`         |

@@ -1,130 +1,72 @@
 ---
 title: Let idle sandboxes sleep
-description: Make a Capsid sandbox give its memory back after it sits idle, and wake it on the next command, file operation, SSH session, or connection to one of its ports.
+description: Make a Capsid sandbox give its memory back after it sits idle, and wake it with the next command, file operation, SSH session, or connection.
 ---
 
-A sandbox that waits between an agent's tool calls holds its whole memory on a worker the whole time.
-With `--sleep-after`, it **sleeps** once it has been idle that long: Capsid saves it, with its memory and programs, and stops its VM.
-The next command against it wakes it from where it was, so the caller sees a slower first call and nothing else.
+A sandbox holds all its memory on a worker, even while it only waits for an agent's next tool call.
+With `--sleep-after`, it **sleeps** once it has been idle that long: Capsid saves it with its memory and programs, and stops its VM.
+The next command wakes it, and its programs continue where they were.
 
-Sleeping works for standalone Firecracker sandboxes, and for [services with one replica](#services).
+## Before you start
+
+You need a host with 25 GiB of free disk space in `/var/lib`, because a sleeping sandbox is a [checkpoint](/docs/concepts/checkpoints) on its disk.
+For the part on losing a host, you need a [cluster](/docs/guides/set-up-a-cluster) with two workers that have the same CPU model, kernel, and Firecracker version.
 
 ## Start a sandbox that sleeps
 
 ```sh
-capsid run -d --name box --sleep-after 10m docker.io/library/python:3.13-slim -- sleep infinity
+capsid run -d --name napper --sleep-after 10m docker.io/library/python:3.13-slim -- sleep infinity
 ```
 
 `--sleep-after` takes 1 minute to 30 days.
-Without it, a sandbox never sleeps on its own.
 
-Leave something running in it, so you can see it come back:
-
-```sh
-capsid exec box -- sh -c 'echo hello > /root/note; setsid sleep 1d </dev/null >/dev/null 2>&1 & echo $! > /root/pid'
-```
-
-## What counts as idle
-
-A sandbox is busy while any of these is true:
-
-- a command runs in it, including one started with `capsid exec -d` and an SSH shell;
-- a TCP connection from outside into one of its ports is open, such as one from `capsid forward`, SSH port forwarding, a published port, or a [private service](/docs/guides/connect-services);
-- a program in it holds it awake.
-
-Ten minutes after the last of these ends, the sandbox sleeps.
-Its worker checks every 2 seconds, and a sandbox that just started or woke counts as idle from then.
-
-Programs that use the CPU on their own don't count, nor do health checks and connections between the sandbox's own programs, such as a web server's to a Redis beside it.
-To keep a background job awake, run it with `capsid exec -d`, or let it hold the sandbox awake itself:
-
-```python
-import capsid
-
-capsid.hold(600)  # ten minutes; call again before they run out
-```
-
-A hold lasts at most an hour, and `capsid.hold(0)` lets the sandbox go.
-
-## See it sleep
+Leave a file and a program in it, so you can see both again later:
 
 ```sh
+capsid exec napper -- sh -c 'echo hello > /root/note; setsid sleep 1d </dev/null >/dev/null 2>&1 & echo $! > /root/pid'
+```
+
+## Let it sleep
+
+After ten minutes without a command or a connection, the sandbox sleeps.
+You don't have to wait for that:
+
+```sh
+capsid sleep napper
 capsid ps
 ```
 
-```
-NAME  STATE     RUNTIME      PORTS  ID  ATTEMPT
-box   sleeping  firecracker  -      …   …
+```txt
+NAME    STATE     RUNTIME      PORTS  ID        ATTEMPT
+napper  sleeping  firecracker         INSTANCE  ATTEMPT
 ```
 
-`capsid inspect box` shows `sleep`: since when, and why, `idle` or `requested`.
+`capsid inspect napper` shows under `sleep` when it fell asleep, and the reason: `idle`, or `requested` by `capsid sleep`.
 
-To put it to sleep now, whether or not it has `--sleep-after`:
-
-```sh
-capsid sleep box
-```
+A program that uses the CPU doesn't keep its sandbox awake, but a running `capsid exec` does.
+[Sleep and standby](/docs/reference/sleep-and-standby#what-counts-as-idle) has the rules, and shows how a program holds its sandbox awake.
 
 ## Wake it
 
 Use it as if it were running:
 
 ```sh
-capsid exec box -- sh -c 'cat /root/note; kill -0 $(cat /root/pid) && echo still running'
+capsid exec napper -- sh -c 'cat /root/note; kill -0 $(cat /root/pid) && echo still running'
 ```
 
-```
+```txt
 hello
 still running
 ```
 
-`capsid exec`, `capsid fs`, `capsid cp`, `capsid forward`, SSH and SFTP through the [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh), and `capsid start` all wake a sleeping sandbox and wait for it.
-A connection to a port published with `-p` wakes it too, and so does a call to a [private service](/docs/guides/connect-services) that it provides.
-`capsid logs` and `capsid inspect` don't.
-
-A wake counts against the project's [quota](/docs/reference/profiles) as a start does.
-If the project has no room left for the sandbox, the call fails with `quota_exceeded`, and the sandbox stays asleep with its memory saved.
-
-It wakes on the worker it slept on.
-If that one has no memory free for it, the sandbox [moves](/docs/architecture/checkpoints#move) to another worker with the same kind of CPU and wakes there, with its ID, memory, files, and volumes.
-One that you pinned with `--node` waits for room on its own worker.
-
-The call waits up to 2 minutes.
-If no worker has room by then, or a large volume is still being copied, it fails with the reason.
-The sandbox stays asleep, and the next call tries again.
-
-When its worker is [drained](/docs/guides/drain-or-replace-a-host), the sandbox moves to another one without waking, and `capsid move box` does the same at any time.
-
-A wake starts a new attempt of the same instance, with the same name, files, and memory.
-Its clock is set again, and its kernel gets fresh random bytes.
-
-## Survive the loss of its host
-
-A sleeping sandbox is a set of files on one worker, so while that worker is down, nobody can wake it.
-With `--standby asleep`, a second worker keeps a copy of those files, a **standby**:
-
-```sh
-capsid run -d --name box --sleep-after 10m --standby asleep docker.io/library/python:3.13-slim -- sleep infinity
-```
-
-Capsid makes the copy once the sandbox has slept for a minute, so one that naps between two calls costs nothing extra.
-`capsid inspect box` shows it under `sleep.standby`: the worker, and `whole_since` once all of it is there.
-If there is none, `sleep.standby_error` says why.
-
-When the sandbox's worker has been away for about 40 seconds, the next call wakes the sandbox at its standby, with the memory, files, and volumes it fell asleep with.
-When the old worker returns, it deletes what it has.
-If you [forget](/docs/guides/drain-or-replace-a-host#when-it-isnt-coming-back) the worker instead, the sandbox goes on sleeping at its standby, and gets a new one on a third worker.
-
-A standby takes as much disk on the second worker as the sleeping sandbox's checkpoint and volumes, and the project's [quota](/docs/reference/profiles) counts both copies.
-The worker needs the same kind of CPU.
-If the sandbox's [placement rules](/docs/reference/manifest#placement) spread by a label, such as `zone`, a worker with another value of it is preferred.
-
-The standby is gone as soon as the sandbox wakes.
-A sandbox that is awake when its host dies loses its memory, unless it has `--standby always`, which [saves it while it runs](/docs/guides/survive-the-loss-of-a-host) as well.
+Copying files, `capsid forward`, SSH, and connections to its published ports wake it as well.
+A command or a copy waits up to 2 minutes for the sandbox to run.
+If its worker has no memory free, the sandbox wakes on another worker of the cluster, with its files and volumes.
 
 ## Know when it slept
 
-A program in the sandbox can follow its own sleeps and wakes, for example to reconnect to a database after a long sleep:
+A program in the sandbox can follow its own sleeps and wakes, for example to reconnect to a database after a long sleep.
+With the [Python SDK](/docs/reference/python-in-a-sandbox) in the sandbox's image:
 
 ```python
 import capsid
@@ -134,67 +76,78 @@ for event in capsid.lifecycle():
         print("slept for", event["slept_ms"], "ms")
 ```
 
-The [guest API](/docs/reference/guest-api#sleep-and-wake) has the events.
+Without the SDK, read the same events from the [guest API](/docs/reference/guest-api#sleep-and-wake).
 
 ## Services
 
 A service with one replica sleeps too, with `sleep_after_ms` in its [manifest](/docs/reference/manifest):
 
-```toml
-name = "db"
+```toml title="napping-web.toml"
+name = "napping-web"
 kind = "service"
-image = "docker.io/library/postgres:17"
-sleep_after_ms = 600000 # ten minutes
-standby = "asleep" # optional: a copy on a second worker
+image = "docker.io/library/nginx:alpine"
+published_ports = ["8088:80"]
+sleep_after_ms = 60000 # one minute
+
+[resources]
+vcpus = 1
+memory_mib = 256
+
+[readiness]
+kind = "http"
+port = 80
+path = "/"
 ```
-
-The replica keeps its place in the service while it sleeps, with its volumes and its instance ID, and nothing starts another one for it.
-`capsid ps` shows it as `sleeping`, under the name `wl-` and an ID.
-
-Anyone who uses the service wakes it: a request through a [route](/docs/reference/route), a connection to a published port, or a call from a [private network](/docs/guides/connect-services), by the service's name or the replica's numbered name.
-The caller's connection waits until the replica runs, for up to `--wait-timeout` on a route and a minute elsewhere, so a client with a short timeout of its own may have to try again.
-`capsid exec` with the instance ID wakes it as well.
-
-Deploying a new revision while the replica sleeps starts a new one, awake, and throws the saved memory away.
-A service can't take `sleep_after_ms` together with `autoscale` or more than one replica.
-To stop a stateless service that nobody calls, scale it to zero with `min_replicas = 0` instead, as [Deploy a web service](/docs/guides/deploy-a-web-service#stop-it-when-nobody-uses-it) shows.
-
-## Lifetimes
-
-A sandbox started with `--lifetime 2h` stops two hours after it was started, asleep or awake: a wake doesn't start the time again.
-One whose lifetime ends while it sleeps stays stopped, and its saved memory is thrown away.
-
-## Published ports
-
-While a sandbox sleeps, its worker listens on the ports it published with `-p`.
-It accepts up to 32 connections, wakes the sandbox, and passes them on once the sandbox is ready, with everything they sent in the meantime.
-A connection that has waited for a minute is closed.
-If the sandbox wakes on another worker, its ports open there, and the connections to the old worker end.
-
-Once the wake starts, the worker gives the ports back, and the sandbox takes them when it runs again.
-A connection that comes between the two is refused, so a client should try again.
-A service has no such gap, because its published ports aren't the replica's own; give a program that must never refuse a connection a [service](#services) instead.
-
-## Stop or remove it
 
 ```sh
-capsid stop box
+capsid deploy napping-web.toml
+curl http://127.0.0.1:8088
 ```
 
-Stopping a sleeping sandbox throws its saved memory away.
-The files stay, and the next `capsid start` boots it afresh.
-`capsid rm` removes it, sleeping or not.
+About a minute after the `curl`, `capsid ps` shows the replica as `sleeping`, under a name that starts with `wl-`.
+The next `curl` wakes it, and waits until it answers.
 
-## What can't sleep
+Any use of the service wakes it: a request through a [route](/docs/reference/route), a connection to a published port, or a call on a [private network](/docs/guides/connect-services).
+A client that gives up sooner than that has to try again.
 
-A sandbox can sleep only if it could be [checkpointed](/docs/guides/checkpoint-and-fork) in place:
+The replica keeps its volumes and its place in the service while it sleeps, and nothing starts another one for it.
+To stop a stateless service that nobody calls, without keeping its memory, [scale it to zero](/docs/guides/scale-a-service#stop-it-when-nobody-uses-it) instead.
 
-- it runs in Firecracker;
-- no pool or job owns it, and a service that owns it has one replica;
-- it wasn't started with `--rm`;
-- it has no shared workspace or issued database users.
+## Survive the loss of its host
 
-Volumes are fine: they are where the sandbox wakes, or go there with it.
-If another sandbox wrote to one of them meanwhile, the memory no longer matches the disk, so the sandbox boots afresh instead of waking.
+A sleeping sandbox is a set of files on one worker, so nobody can wake it while that worker is down.
+With `--standby asleep`, a second worker keeps a copy of those files, a **standby**:
 
-A private network is fine too: the sandbox wakes into a new attempt with its routes, and connections through the network that were open when it fell asleep end.
+```sh
+capsid run -d --name napper-2 --sleep-after 10m --standby asleep \
+  docker.io/library/python:3.13-slim -- sleep infinity
+capsid sleep napper-2
+```
+
+Capsid makes the copy once the sandbox has slept for a minute.
+`capsid inspect napper-2` then shows it under `sleep.standby`, with `whole_since` once all of it is there.
+If there is none, `sleep.standby_error` says why.
+
+When the sandbox's worker has been unreachable for about 40 seconds, the next call wakes the sandbox at its standby, with everything it fell asleep with.
+In a manifest, the field is `standby = "asleep"`.
+
+The standby is removed as soon as the sandbox wakes.
+A sandbox that is awake when its host dies loses its memory, unless it has [`--standby always`](/docs/guides/survive-the-loss-of-a-host).
+
+## Clean up
+
+`capsid rm` removes a sandbox that sleeps, with its saved memory and its files, but one that's awake has to stop first:
+
+```sh
+capsid stop napper
+capsid rm napper
+capsid stop napper-2
+capsid rm napper-2
+capsid workload rm napping-web
+```
+
+## Next
+
+- [Sleep and standby](/docs/reference/sleep-and-standby): every rule, from what can't sleep to published ports.
+- [Survive the loss of a host](/docs/guides/survive-the-loss-of-a-host): save a sandbox while it runs.
+- [Move, sleep, and standby](/docs/architecture/moving-and-sleeping): how it works.

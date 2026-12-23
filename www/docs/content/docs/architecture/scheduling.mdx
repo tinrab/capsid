@@ -1,14 +1,15 @@
 ---
 title: Scheduling
-description: How Capsid picks a worker for each instance, what goes first when the cluster is full, and how updates, autoscaling, preemption, and drains build on that choice.
+description: How Capsid picks a worker for each instance, what goes first when the cluster is full, and how updates, preemption, and drains use that choice.
 ---
 
-The leader decides which worker runs each instance: a plain `capsid run`, a job, or a replica of a service.
-On a single host, there's only one worker to pick, but the decision is made in the same place.
+The leader decides which worker runs each instance, whether it's a sandbox, a job, or a replica of a service.
+It leaves out the workers that can't take the instance, ranks the others, and picks the first.
+An instance that fits on no worker waits in a queue.
 
 ## Picking a worker
 
-First, Capsid crosses out the workers that can't take the instance:
+First, Capsid leaves out a worker for any of these reasons:
 
 - no room for its CPU, memory, disk, or GPUs;
 - for an instance without a GPU, room that the worker [keeps for GPU work](#gpus);
@@ -17,42 +18,43 @@ First, Capsid crosses out the workers that can't take the instance:
 - a taint on the worker that the instance doesn't tolerate;
 - a published port that another instance on the worker already has;
 - a rule of the workload, such as a maximum number of replicas on one worker, or another workload to stay away from;
-- the worker is offline or draining, or the instance's volume is on another one.
+- it's offline or draining, or the instance's volume is on another worker.
 
-Then it ranks what's left, in this order:
+Then it ranks the others, in this order:
 
 1. the kind of GPU that you named first, if you named several;
-2. the highest total weight of your preferences that it meets;
+2. the highest total weight of your preferences that the worker meets;
 3. the fewest replicas of this workload in the same group, if you spread by a label such as `zone`;
 4. the fewest replicas of this workload on the worker;
-5. the fewest GPUs it would have left;
+5. the fewest GPUs that the worker would have left;
 6. whether the instance gets CPUs of its own, or has to share them;
-7. whether the worker already has the image;
-8. the smallest part of its vCPUs already promised to others.
+7. how much of the instance's datasets the worker still has to copy;
+8. whether the worker already has the image;
+9. the smallest part of the worker's vCPUs already promised to others.
 
 A later step only breaks a tie in the ones before it, and the same situation always gives the same answer.
 
 A worker counts four vCPUs for each CPU it has, unless it was started with another `--cpu-overcommit`.
-An instance that stopped and won't start again by itself takes no CPU or memory, only its disk.
+A stopped instance that won't restart automatically takes no CPU or memory, only its disk.
 
-If no worker is left, the instance waits, and `capsid workload inspect` tells you why each worker was crossed out.
+If no worker is left, the instance waits, and `capsid workload inspect` says why each worker was left out.
 
-The controller decides from what the workers last reported, so it can be wrong by a moment.
-The worker checks for room again before it starts anything, and has the last word.
+The leader decides from what the workers last reported, which may have changed since.
+So the worker checks for room again before it starts anything, and refuses the instance if there isn't any.
 
 ### GPUs
 
-Because the worker with the fewest GPUs left goes first, small requests fill up one worker before they touch the next.
-Whole servers stay free for those who need 8 GPUs at once.
+Because the worker with the fewest GPUs left goes first, small requests fill up one worker before they use the next.
+Whole hosts stay free for an instance that needs 8 GPUs at once.
 For the same reason, work without a GPU goes to a worker that has none.
 
-If it has to share a worker with GPUs, it can't take everything.
+If work without a GPU has to share a worker with GPUs, it can't take everything.
 A quarter of the worker's CPUs and memory is for its GPUs, split evenly among them, and the part of each free GPU stays free.
 `--gpu-headroom` on the worker sets another part, in percent.
 
 When no GPU is free, the reason lists every kind you asked for:
 
-```text
+```txt
 placement blocked: compatible workers lack free GPUs (a100-80gb: none, h100-80gb: 0 of 6 free); waiting for capacity
 ```
 
@@ -63,7 +65,7 @@ Service replicas and function sandboxes on it are replaced, and their calls run 
 
 ## When there's no room
 
-What finds no room waits, and tries again about once a second.
+An instance that fits on no worker waits, and the leader tries again about once a second.
 The leader keeps the waiting requests in memory, so a new leader knows them after a few seconds too.
 `capsid pending` lists them in the order in which they start.
 
@@ -76,44 +78,49 @@ There are three classes, and an earlier one goes first:
 | `spare`  | Sandboxes that refill a pool                                                                      |
 
 Within a class, the higher priority goes first.
-Between equals, it's the project that uses the smaller part of the cluster, then whoever came first.
-The part is that of the CPUs, the memory, or one kind of GPU, whichever is largest.
+Between equals, the project that uses the smaller share of the cluster goes first, and then whoever came first.
+A project's share is that of the CPUs, the memory, or one kind of GPU, whichever is largest.
 So a project that sends 1,000 jobs doesn't keep out one that sends 4.
 
 Projects are compared from the top of the tree down.
-First come the two projects at the top, with everything below them, and only between projects of the same customer does it matter who of them uses more.
-A customer gains nothing by splitting their work into ten projects.
+First come the two projects at the top, each with everything below it.
+How much each project uses matters only between projects of the same customer.
+So a customer gains nothing by splitting their work into ten projects.
 
-Work that's passed over rises.
+Work moves up in the queue while it waits.
 Its priority goes up by 1 every 30 seconds, and after 10 minutes, `batch` work counts as `urgent`.
 Only `spare` work can wait forever.
 
-The time starts again whenever the project gets a place for something similar.
-Otherwise, the oldest of those 1,000 jobs would soon go before everything that others send, though the project's queue is moving all the time.
+This waiting time starts again at zero whenever similar work of the same project starts.
+Otherwise, the oldest of those 1,000 jobs would go before everything that others send, although the project's own jobs keep starting.
 
 ### Small and large
 
-Before a request gets a worker, Capsid sets aside the room that up to 64 requests ahead of it would take right now.
-It may use what's left.
+Before a request gets a worker, Capsid sets aside the room that up to 64 requests ahead of it would take now.
+The request may use what's left.
 A small job can therefore start while a large one waits, as long as the large one couldn't have started anyway.
 
-On a busy cluster, the small ones could go on like that forever.
-So once the large one has been passed over for 5 minutes, Capsid picks a worker for it and gives it nothing else until there's enough room.
-It only picks a worker where enough work ends by itself, such as jobs and function calls, and never keeps more than half of the workers free this way.
+On a busy cluster, small jobs could keep a large one waiting forever.
+So once the large one has waited for 5 minutes while others started, Capsid picks a worker for it and gives that worker nothing else until there's enough room.
+It picks only a worker where enough of the work ends without being stopped, such as jobs and function calls.
+It never keeps more than half of the workers, rounded up, free this way.
 
 A function sandbox with `reuse` could also hold its place for a long time.
-It stops between two calls if its room is needed by a project that uses less, or by something that was passed over for 5 minutes.
+It stops between two calls if its room is needed by a project that uses less, or by a request that has waited for 5 minutes while others started.
 
 ## Updates
 
 A new version of a service replaces its replicas one at a time, unless you allow more at once.
 
-For each replica, Capsid starts the new one, waits until it's ready, sends traffic to it, lets the old one finish its connections, and removes it.
-If the new one doesn't get ready, the update stops there, and the old replica never left.
-With `auto_revert`, Capsid also takes back the replicas it had already replaced.
+1. Capsid starts the new replica and waits until it's ready.
+2. It sends traffic to the new replica, and lets the old one finish its connections.
+3. It removes the old one.
+
+If the new replica doesn't become ready, the update stops there, and the old replica keeps running.
+With `auto_revert`, Capsid also reverts the replicas that it had already replaced.
 
 Workloads with volumes do it the other way around.
-A volume has one writer, so the old replica has to stop before the new one starts, and there's a short gap.
+A volume has one writer, so the old replica has to stop before the new one starts, and the service has a gap.
 
 A canary update stops after the first few replicas and waits for `capsid workload promote`.
 
@@ -123,18 +130,18 @@ Four times a second, the leader looks at how busy a service is: its open connect
 From that it works out how many replicas the service should have.
 
 It adds replicas after about 5 seconds of high load, and removes them after a minute of low load.
-[Elasticity](/docs/architecture/elasticity#following-the-load) has the details.
+[Elasticity](/docs/architecture/elasticity#following-the-load) says how it counts.
 
 ## Preemption
 
-When the cluster is full, an important replica can take the place of a less important one.
+When the cluster is full, a replica with a high priority can take the place of a less important instance.
 Only work with a lower priority can be stopped, and only if it's a service replica in the same project or one below it, or marked `preemptible`.
 Jobs and instances with volumes are never stopped this way.
 
-Sandboxes that [wait in a pool](/docs/architecture/elasticity#giving-way) go before all of these, whatever the priority of the new one.
+Sandboxes that [wait in a pool](/docs/architecture/elasticity#when-other-work-needs-the-room) go before all of these, whatever the priority of the new one.
 So do idle function sandboxes beyond the `warm` ones.
 
-Capsid looks for the worker where it has to stop the fewest instances, and keeps the room free for up to five minutes while the new one moves in.
+Capsid looks for the worker where it has to stop the fewest instances, and keeps the room free for up to 5 minutes until the new one starts.
 
 ## Drains
 
@@ -142,12 +149,12 @@ Capsid looks for the worker where it has to stop the fewest instances, and keeps
 The worker gets nothing new, and what it has moves away:
 
 - Service replicas are replaced elsewhere first, then stopped.
-- Sandboxes, and service replicas with volumes, [move](/docs/architecture/checkpoints#move) with their memory and volumes, one at a time, and those that run before those that sleep.
+- Sandboxes, and service replicas with volumes, [move](/docs/architecture/moving-and-sleeping#move) with their memory and volumes, one at a time, and those that run before those that sleep.
 - Volumes that nothing uses are copied to another worker.
-- Jobs get to finish.
+- Jobs run to their end.
 
 What can't move is listed as a blocker, and waits for you.
-A drain never kills anything to meet its deadline.
+A drain that reaches its deadline stops nothing to meet it.
 
 A workload can have a **disruption budget**, such as "keep at least two replicas running".
 Drains and preemption both respect it.
@@ -155,14 +162,15 @@ Drains and preemption both respect it.
 ## Sleeping sandboxes
 
 A sleeping sandbox holds disk on its worker, and no memory or CPU.
-A wake asks for room again, first on the worker it slept on, then on the others that can [restore its memory](/docs/architecture/checkpoints#sleep) under its placement rules.
-A [standby](/docs/architecture/checkpoints#standbys) is placed like a move of the sleeping sandbox, and prefers another value of the `spread` label.
+A wake asks for room again, first on the worker it slept on, then on the others that can [restore its memory](/docs/architecture/moving-and-sleeping#sleep) under its placement rules.
+A [standby](/docs/architecture/moving-and-sleeping#standbys) is placed like a move of the sleeping sandbox, and prefers another value of the `spread` label.
 
 ## Where the code is
 
-| Crate               | What it holds                                                                     |
-| ------------------- | --------------------------------------------------------------------------------- |
-| `capsid-placement`  | The choice itself, as functions without a database, which makes them easy to test |
-| `capsid-store`      | What the choice is based on, the waiting requests, and the records of drains      |
-| `capsid-workload`   | Updates and autoscaling                                                           |
-| `capsid-relocation` | Moves                                                                             |
+| Crate               | What it holds                                                                |
+| ------------------- | ---------------------------------------------------------------------------- |
+| `capsid-placement`  | The choice itself, as functions without a database                           |
+| `capsid-store`      | What the choice is based on, the waiting requests, and the records of drains |
+| `capsid-workload`   | Updates and autoscaling                                                      |
+| `capsid-worker`     | The worker's own check for room, in `src/admission/`                         |
+| `capsid-relocation` | Moves                                                                        |

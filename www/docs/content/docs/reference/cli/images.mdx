@@ -1,0 +1,197 @@
+---
+title: Images
+description: Commands that pull, build, commit, import, and remove images, and logins at registries.
+---
+
+Use these commands to get the images that sandboxes start from, and to make your own.
+
+## capsid image
+
+Images in the catalog, and the cache of what workers prepared from them.
+
+### capsid image import
+
+Import an OCI layout archive under a name.
+
+```txt
+capsid image import [OPTIONS] --name <NAME> <ARCHIVE>
+```
+
+| Option                    | Default       | Values                                    | Meaning                                                              |
+| ------------------------- | ------------- | ----------------------------------------- | -------------------------------------------------------------------- |
+| `--name NAME`             | required      |                                           | The name to import the image under                                   |
+| `--reference REFERENCE`   | none          |                                           | The image to take from an archive with several                       |
+| `--runtime RUNTIME`       | `firecracker` | `firecracker`, `gvisor`, `docker`, `host` | The runtime to prepare the image for                                 |
+| `--timeout TIMEOUT`       | none          |                                           | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | none          |                                           | Give the request this ID, which a retry repeats to have it done once |
+
+### capsid image ls
+
+List the images.
+
+```txt
+capsid image ls [OPTIONS]
+```
+
+### capsid image inspect
+
+Show an image.
+
+```txt
+capsid image inspect [OPTIONS] <NAME>
+```
+
+### capsid image export
+
+Write an image's source, an OCI layout tar that `image import` and `docker load` read, to a new file.
+
+```txt
+capsid image export [OPTIONS] <NAME> <FILE>
+```
+
+### capsid image push
+
+Push an image to a registry tag, with the project's login for that registry.
+
+```txt
+capsid image push [OPTIONS] <NAME> <REFERENCE>
+```
+
+### capsid image share
+
+Share a name of the selected project with the projects below it, or with every project, which takes a cluster admin; `private` stops sharing.
+
+```txt
+capsid image share [OPTIONS] <NAME>
+```
+
+| Option        | Default   | Values                          | Meaning              |
+| ------------- | --------- | ------------------------------- | -------------------- |
+| `--with WITH` | `subtree` | `private`, `subtree`, `cluster` | Who may use the name |
+
+### capsid image build-steps
+
+Run each step of a file that no image holds yet, on the image of the step before, and save it as `step-<key>`, then print the last step's image.
+
+```txt
+capsid image build-steps [OPTIONS] --base <BASE> --steps <STEPS>
+```
+
+| Option              | Default       | Values                                    | Meaning                                                                                         |
+| ------------------- | ------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `--base BASE`       | required      |                                           | The image the first step starts from: a name the project sees, or a registry reference to pull  |
+| `--steps STEPS`     | required      |                                           | A TOML file of \[\[steps\]\] tables; their inputs are paths and globs relative to its directory |
+| `--runtime RUNTIME` | `firecracker` | `firecracker`, `gvisor`, `docker`, `host` | The runtime to prepare the images for                                                           |
+
+### capsid image usage
+
+Show how much of the image cache is in use.
+
+```txt
+capsid image usage [OPTIONS]
+```
+
+### capsid image prune
+
+Remove the images that nothing uses and no name points to.
+
+```txt
+capsid image prune [OPTIONS]
+```
+
+| Option                    | Meaning                                                              |
+| ------------------------- | -------------------------------------------------------------------- |
+| `--all`                   | Remove the named images that nothing uses too                        |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once |
+
+## capsid pull
+
+Pull an image from a registry and prepare it for a runtime.
+
+```txt
+capsid pull [OPTIONS] <IMAGE>
+```
+
+| Option                    | Default       | Values                                    | Meaning                                                              |
+| ------------------------- | ------------- | ----------------------------------------- | -------------------------------------------------------------------- |
+| `--runtime RUNTIME`       | `firecracker` | `firecracker`, `gvisor`, `docker`, `host` | The runtime to prepare the image for                                 |
+| `--timeout TIMEOUT`       | none          |                                           | How long to wait, such as 10m                                        |
+| `--request-id REQUEST_ID` | none          |                                           | Give the request this ID, which a retry repeats to have it done once |
+
+## capsid build
+
+Build a Dockerfile with BuildKit in a sandbox of the project and import the result as an image.
+
+```txt
+capsid build [OPTIONS] --tag <NAME> <DIRECTORY>
+```
+
+| Argument    | Default  | Meaning                                                             |
+| ----------- | -------- | ------------------------------------------------------------------- |
+| `DIRECTORY` | required | The build context, a directory that goes to the sandbox as a bundle |
+
+| Option                          | Default      | Meaning                                                                      |
+| ------------------------------- | ------------ | ---------------------------------------------------------------------------- |
+| `-t`, `--tag NAME`              | required     | The name to import the built image under                                     |
+| `-f`, `--file DOCKERFILE`       | `Dockerfile` | The Dockerfile, relative to the context                                      |
+| `--target TARGET`               | none         | The Dockerfile stage to build                                                |
+| `--build-arg NAME=VALUE`        | none         | A build argument of the Dockerfile; repeat for several                       |
+| `--push PUSH`                   | none         | Also push the built image to this registry reference                         |
+| `--egress EGRESS`               |              | Where the build may connect, for base images and packages; `none` by default |
+| `--egress-policy EGRESS_POLICY` | none         | The egress policy of the build, by name or ID:REVISION                       |
+| `--cpus CPUS`                   | `2`          | The virtual CPUs of the build                                                |
+| `--memory-mib MEMORY_MIB`       | `4096`       | The memory of the build                                                      |
+| `--writable-mib WRITABLE_MIB`   | `20480`      | The sandbox's writable disk                                                  |
+
+**Rules**
+
+- `--egress` can't be used with `--egress-policy`.
+
+## capsid commit
+
+Save a running Firecracker or gVisor sandbox's changes as an image with its command, working directory, and user; the environment stays the base image's.
+
+```txt
+capsid commit [OPTIONS] <SANDBOX> <NAME>
+```
+
+| Option                    | Values                                    | Meaning                                                                             |
+| ------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------- |
+| `--runtime RUNTIME`       | `firecracker`, `gvisor`, `docker`, `host` | The runtime to prepare the image for; the sandbox's own by default                  |
+| `--base-process`          |                                           | Keep the base image's command, working directory, and user instead of the sandbox's |
+| `--timeout TIMEOUT`       |                                           | How long to wait, such as 10m                                                       |
+| `--request-id REQUEST_ID` |                                           | Give the request this ID, which a retry repeats to have it done once                |
+
+## capsid registry
+
+Logins of the project at image registries.
+
+### capsid registry login
+
+Use a username and a secret at a registry.
+
+```txt
+capsid registry login [OPTIONS] --username <USERNAME> --secret <SECRET> <REGISTRY>
+```
+
+| Option                | Default  | Meaning                                                    |
+| --------------------- | -------- | ---------------------------------------------------------- |
+| `--username USERNAME` | required | The username at the registry                               |
+| `--secret SECRET`     | required | The secret of the project that holds the password or token |
+
+### capsid registry logout
+
+Forget the login at a registry.
+
+```txt
+capsid registry logout [OPTIONS] <REGISTRY>
+```
+
+### capsid registry ls
+
+List the logins.
+
+```txt
+capsid registry ls [OPTIONS]
+```

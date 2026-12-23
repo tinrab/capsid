@@ -1,106 +1,191 @@
 ---
 title: OIDC providers and sessions
-description: The settings of an OpenID Connect provider, how the controller checks an ID token, and the limits of sessions.
+description: The settings of an OpenID Connect provider, how Capsid checks an ID token, the sign-in route, and the limits of sessions.
 ---
 
-An OIDC provider lets people sign in with `capsid login`.
+An OIDC provider is an OpenID Connect service, such as Okta or Keycloak, that people sign in through with `capsid login`.
 [Sign in with your identity provider](/docs/guides/sign-in-with-your-identity-provider) sets one up.
+
+```sh
+capsid --project shop oidc create corp \
+  --issuer https://acme.okta.example \
+  --client-id 0oa1capsid \
+  --client-secret-file client-secret \
+  --scope groups --groups-claim groups \
+  --domain acme.example
+```
 
 ## Providers
 
-`capsid oidc create|set|ls|inspect|rm|sign-in-file` manage providers.
 A provider belongs to the selected project, or with `--cluster` to the cluster.
+[`capsid oidc`](/docs/reference/cli/projects-and-access#capsid-oidc) manages providers.
 
-| Setting                 | Flag                   | Default               | Limit                                  |
-| ----------------------- | ---------------------- | --------------------- | -------------------------------------- |
-| Name                    | `NAME`                 |                       | A Capsid name, unique where it belongs |
-| Issuer                  | `--issuer`             |                       | An `https` URL of at most 2048 bytes   |
-| Client ID               | `--client-id`          |                       | 1 to 256 bytes, no spaces              |
-| Client secret           | `--client-secret-file` | None, a public client | 1 to 1024 bytes                        |
-| Extra scopes            | `--scope`, repeated    | None                  | 16; `openid email profile` always      |
-| Claim that names people | `--name-claim`         | `email`               | 1 to 256 bytes, no spaces              |
-| Claim that lists groups | `--groups-claim`       | None                  | 1 to 256 bytes, no spaces              |
-| Email domains           | `--domain`, repeated   | Any                   | 32                                     |
-| Roots for a private CA  | `--ca-file`            | The platform's        | PEM, 64 KiB                            |
-| Session lifetime        | `--session-ttl`        | 12h                   | 5m to 7d                               |
-| Sign-in in a browser    | `--browser`            | Off                   |                                        |
+| Setting                | Default  | Range                                 | Meaning                                                                                                     |
+| ---------------------- | -------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `NAME`                 | required | A Capsid name, unique in its project  | The provider in `person/PROVIDER/NAME` and `group/PROVIDER/NAME`                                            |
+| `--issuer`             | required | An `https` URL of at most 2,048 bytes | The issuer, exactly as the provider names itself                                                            |
+| `--client-id`          | required | 1 to 256 bytes without spaces         | The client that you registered at the provider                                                              |
+| `--client-secret-file` | none     | 1 to 1,024 bytes                      | A file with the client's secret; without it, the client is public                                           |
+| `--scope`              | none     | up to 16                              | A scope to ask for besides `openid`, `email`, and `profile`                                                 |
+| `--name-claim`         | `email`  | 1 to 256 bytes without spaces         | The claim that names a person                                                                               |
+| `--groups-claim`       | none     | 1 to 256 bytes without spaces         | The claim that lists a person's groups                                                                      |
+| `--domain`             | none     | up to 32                              | A domain that a person's name must end in, after the `@`; without one, any name works                       |
+| `--ca-file`            | none     | PEM, up to 64 KiB                     | Roots of a private CA to trust besides the platform's                                                       |
+| `--session-ttl`        | `12h`    | `5m` to `7d`                          | How long a session lasts                                                                                    |
+| `--browser`            | Off      |                                       | Whether people can also sign in through a browser, at the [route to the API](/docs/reference/route#the-api) |
 
-A project or the cluster has at most 16 providers.
-The controller seals the client secret under the keyring's root, and no command shows it; a sealed keyring makes sign-in through a provider with a secret answer `busy`.
+**Rules**
 
-`capsid oidc set` changes a provider: a list given replaces the old one, an empty `--groups-claim` removes the claim, and `--no-ca-file` goes back to the platform's roots.
-`capsid oidc rm` removes the provider, its sessions, and every grant to its people and groups.
-
-`capsid oidc sign-in-file NAME` writes the cluster's CA certificate, the controllers' API addresses, and the provider's name and project as JSON, for `capsid login FILE`.
-With `--url https://HOST`, the file names the cluster's [route to the API](/docs/reference/route#the-api) instead of the CA and the controllers.
-It holds no secret.
-
-With `--browser`, people also sign in through the provider in a browser, at the cluster's [route to the API](/docs/reference/route#the-api); `capsid oidc set --no-browser` turns it off.
-Its application at the provider must list `https://HOST/oauth/callback` as a redirect URI, with the route's host and the edge's port if it isn't 443.
-[OAuth](/docs/reference/oauth) describes that sign-in.
-
-`capsid login --url https://HOST` signs in in a browser through the route to the API, without a sign-in file.
-With `--provider NAME` it signs in with a device code instead; `--provider-project` names the project of a project's provider.
-In a browser, `--provider-project` offers that project's providers besides the cluster's.
+- A project can have 16 providers, and so can the cluster.
+- `capsid oidc set` changes every setting but the name and the issuer.
+  For another issuer, create another provider.
+- With `oidc set`, the `--scope` or `--domain` options replace the whole list.
+  The CLI can't empty a list.
+- `oidc set --groups-claim ""` removes the claim, `--no-ca-file` removes the private roots, and `--no-browser` turns off `--browser`.
+  You can replace a client secret but not remove it.
+- `capsid oidc rm` also removes the provider's sessions and every grant to its people and groups.
+- The controller seals the client secret under the keyring's root, and no command shows it.
+  While the keyring is sealed, sign-in through a provider with a secret answers `busy`.
+- With `--browser`, the application at the provider must list `https://HOST/oauth/callback` as a redirect URI, with the host of the route to the API, and the edge's port if it isn't 443.
 
 ## Discovery
 
-The controller reads `ISSUER/.well-known/openid-configuration` and refuses it unless:
+At the first sign-in, the controller reads `ISSUER/.well-known/openid-configuration`.
+It refuses the document unless:
 
-- its `issuer` is the configured issuer, character for character;
-- it names a `device_authorization_endpoint`, an `authorization_endpoint`, or both.
+- `issuer` is the configured issuer, character for character.
+- `token_endpoint` and `jwks_uri` are there.
+- `device_authorization_endpoint`, `authorization_endpoint`, or both are there.
+  Sign-in with a device code needs the first, and sign-in through a browser the second.
 
-A sign-in with a device code needs the first, and one in a browser the second.
+The controller keeps the document until the provider's settings change or the controller restarts.
+If the provider moves an endpoint, set any setting to another value, or restart the leader.
 
-It reads the keys at `jwks_uri` when it first needs one, and again when a token names a key ID it lacks, at most once a minute.
+It reads the keys at `jwks_uri` when it first needs one.
+It reads them again when a token names a key that it doesn't have, at most once a minute.
+
+A request to the provider takes at most 10 seconds, reads at most 256 KiB, and follows no redirect.
 
 ## ID tokens
 
-The controller accepts an ID token when:
+The controller accepts an ID token of at most 16 KiB when:
 
-- it is signed with RS256 or ES256 by a key of the provider's key set; `none`, HMAC, and other algorithms are refused;
-- `iss` is the issuer;
-- `aud` contains the client ID, and `azp`, when present or when there are several audiences, is the client ID;
-- `exp` is in the future and `iat` is not in the future, each within 60 seconds of the controller's clock.
+- It is signed with RS256 or ES256 by one of the provider's keys.
+  Other algorithms, including `none` and HMAC, are refused.
+- `iss` is the issuer.
+- `aud` contains the client ID.
+  `azp` is the client ID too, if it is there or `aud` names several audiences.
+- `exp` isn't past and `iat` isn't in the future, each within 60 seconds of the controller's clock.
 
-The person's name is the name claim, a string of at most 256 bytes.
-With the default `email` claim, `email_verified` must be `true`.
-With domains, the name must end in `@` and one of them; with another name claim, that claim is checked, verified or not.
-Groups are the groups claim's strings, at most 256.
+The name claim must be a string of 1 to 256 bytes.
+With the default claim, `email`, the claim `email_verified` must be `true`.
+Other claims have no such check, so use one that people can't change.
+
+With `--domain`, the part after the last `@` of the name must be one of the domains, in upper or lower case.
+A subdomain doesn't match.
+
+The groups claim must be a list of at most 256 strings.
+A longer list, or a claim that isn't a list, refuses the sign-in.
+Empty names and names over 256 bytes are left out.
+A token without the claim gives the person no groups.
 
 ## Sign-in
 
-`POST /v1/sign-in` takes `{"provider": NAME, "project": PATH}`, without the project for a cluster's provider, and needs no bearer.
-Its reply is newline-delimited JSON: a `code` line with `user_code`, `verification_uri`, `verification_uri_complete`, and `expires_at`, then a `session` line with the session and its bearer, or a `failed` line with `failure` and `reason`.
-Only the leader runs sign-ins, at most 32 at once and 4 from one address; a follower answers `not_leader`.
-The controller waits at most 30 minutes for a code to be approved, and polls the provider at least once a minute, whatever the provider asks for.
+| Command                                                                      | Signs in                                                                           |
+| ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `capsid login FILE`                                                          | With a device code, through the provider in a file from `capsid oidc sign-in-file` |
+| `capsid login --url https://HOST`                                            | In a browser, at the route to the API                                              |
+| `capsid login --url https://HOST --provider NAME`                            | With a device code, through a provider of the cluster                              |
+| `capsid login --url https://HOST --provider NAME --provider-project PROJECT` | With a device code, through a provider of a project                                |
+| `capsid login`                                                               | Again, as the active context did                                                   |
 
-| Failure             | When                                                           |
-| ------------------- | -------------------------------------------------------------- |
-| `permission_denied` | The person declined, holds no role, or is outside the domains  |
-| `timed_out`         | The code expired before anyone approved it                     |
-| `unauthenticated`   | The ID token or its claims failed a check above                |
-| `busy`              | The provider was unreachable, or too many sign-ins are running |
+**Rules**
+
+- A person needs a role, alone or through a group, or the sign-in is refused.
+- `capsid oidc sign-in-file NAME` writes the provider's name and project, the cluster's CA certificate, and the controllers' API addresses.
+  With `--url https://HOST`, it writes that URL in place of the certificate and the addresses.
+  The file holds no secret.
+- In a browser, people see the providers of the cluster that have `--browser`.
+  `--provider-project PROJECT` adds those of a project.
+  [OAuth](/docs/reference/oauth) describes that sign-in.
+
+### The sign-in route
+
+`POST /v1/sign-in` needs no bearer and has this body, without `project` for a provider of the cluster:
+
+```json
+{ "provider": "corp", "project": "shop" }
+```
+
+The response is newline-delimited JSON of two lines.
+The first has the code for the person to approve:
+
+```json
+{
+  "kind": "code",
+  "user_code": "WDJB-MJHT",
+  "verification_uri": "https://acme.okta.example/activate",
+  "verification_uri_complete": "https://acme.okta.example/activate?user_code=WDJB-MJHT",
+  "expires_at": 1797573600000
+}
+```
+
+The second comes when the sign-in ends.
+Its `kind` is `session`, with `session` and `bearer`, or `failed`, with `failure` and `reason`.
+A failure before the first line is an HTTP error with the same category.
+
+| Failure             | When                                                                                                                 |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `permission_denied` | The person declined, holds no role, or isn't in one of the domains                                                   |
+| `timed_out`         | The code expired before anyone approved it                                                                           |
+| `unauthenticated`   | The provider refused the sign-in, or the ID token failed a check                                                     |
+| `unsupported`       | The provider has no device grant, or sent no ID token                                                                |
+| `invalid_input`     | The discovery document names another issuer, or the private roots don't parse                                        |
+| `busy`              | The provider didn't answer, the keyring is sealed, too many sign-ins are running, or the controller isn't the leader |
+
+The leader runs at most 32 sign-ins at once, and 4 from one address.
+It waits for approval as long as the provider's code lasts, at most 30 minutes.
+It polls at the interval that the provider asks for, between 1 second and a minute, and 5 seconds slower after each `slow_down` or failed request.
 
 ## Sessions
 
-A session acts as `person/PROVIDER/NAME` with the groups it had at sign-in, at home in the provider's project.
-A change of groups at the provider shows at the next sign-in.
-Its bearer is `capsid_session_ID_SECRET`; the controller keeps only the secret's SHA-256.
+A session acts as `person/PROVIDER/NAME`, with the groups that the person had at sign-in.
+Its own project is the provider's project.
 
-A person keeps at most 16 live sessions, and the next sign-in revokes the oldest.
+**Rules**
 
-| Command                    | Route                                       | Needs                                    |
-| -------------------------- | ------------------------------------------- | ---------------------------------------- |
-| `capsid session ls`        | `GET /v1/sessions`                          | Your own; everyone's with `session.read` |
-| `capsid session revoke ID` | `POST /v1/sessions/ID/revoke`               | Your own; anyone's with `session.write`  |
-| `capsid logout`            | `POST /v1/sessions/current/revoke`          | A session                                |
-| `capsid ssh setup`         | `POST /v1/sessions/current/ssh-certificate` | A session                                |
+- A change of a person's groups at the provider applies from the next sign-in.
+- A person can have 16 live sessions, and the next sign-in revokes the oldest.
+- A revoked session stops at its next request.
+- The bearer has the form `capsid_session_ID_SECRET`.
+  The controller keeps only the SHA-256 of the secret.
+
+| Command                    | Route                                       | Who can use it                                                                                |
+| -------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `capsid session ls`        | `GET /v1/sessions`                          | Everyone for their own; with `session.read`, all sessions of the selected project's providers |
+| `capsid session revoke ID` | `POST /v1/sessions/ID/revoke`               | Everyone for their own; with `session.write`, any session of the project's providers          |
+| `capsid logout`            | `POST /v1/sessions/current/revoke`          | A signed-in person                                                                            |
+| `capsid ssh setup`         | `POST /v1/sessions/current/ssh-certificate` | A signed-in person                                                                            |
+
+To see the sessions of the cluster's providers too, use `--all-projects` with a role on the cluster.
 
 ## SSH certificates
 
-The leader makes an Ed25519 key for sessions beside the [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh)'s host key.
-A session's certificate has the session's ID as its key ID and the person's name as its principal, and ends when the session does.
-The gateway looks the session up on every channel, so a revoked session stops at the next one.
+`capsid ssh setup` gets a certificate for the [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh), signed by an Ed25519 key that the leader makes for sessions.
+The certificate has the session's ID as its key ID and the person's name as its principal, and expires with the session.
+The gateway checks the session on every channel, so a revoked session can't open another one.
 
-The login is `SANDBOX`, in the session's project, or `PROJECT/SANDBOX`.
+The login name is `SANDBOX` for a sandbox in the session's project, or `PROJECT/SANDBOX`.
+
+## Access
+
+| Action          | Allows                                               |
+| --------------- | ---------------------------------------------------- |
+| `oidc.read`     | List and inspect providers, and write a sign-in file |
+| `oidc.write`    | Create, change, and remove providers                 |
+| `session.read`  | List everyone's sessions                             |
+| `session.write` | Revoke anyone's session                              |
+
+The [roles](/docs/reference/roles) `admin` and `cluster-admin` have them all.
+`operator` has all but `oidc.write`.
+A provider of the cluster needs them on the cluster.

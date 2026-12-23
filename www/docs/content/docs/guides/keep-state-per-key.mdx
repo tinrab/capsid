@@ -1,18 +1,29 @@
 ---
 title: Keep state per key
-description: Give every chat room, user, or document its own Capsid sandbox with its own files, started by the first request and stopped when nobody needs it.
+description: Give every room, user, or document its own sandbox with its own data, which the first request starts and which stops when nobody uses it.
 ---
 
-In this guide, you build a counter with a separate count for each chat room.
-Each room gets its own VM and its own disk, and the VM is on only while someone uses it.
-Each room is a [durable](/docs/concepts/durables) of a class backed by an image, which runs it in a sandbox of its own.
+In this guide, you build a counter with a separate count for each room.
+Each room gets a VM and a disk of its own, and its VM runs only while someone uses it.
+Then you keep data on several workers instead, and write a durable as a Python class.
+
+A room here is a [durable](/docs/concepts/durables): the one place in the cluster that runs a certain key.
+
+## Before you start
+
+The counter needs only a host with Capsid.
+Two later sections need more:
+
+- [Keep the data on several workers](#keep-the-data-on-several-workers) needs a cluster with [three workers](/docs/guides/add-workers) or more to survive the loss of one.
+  The steps work on fewer.
+- [Write the class in Python](#write-the-class-in-python) needs the [Python SDK](/docs/guides/deploy-python-functions#install-the-sdk).
 
 ## Write the class
 
 A class file describes the sandbox that each room gets:
 
-```toml title="counter.toml"
-name = "counter"
+```toml title="visits.toml"
+name = "visits"
 image = "docker.io/library/python:3.13-slim"
 port = 8080
 idle_ms = 30000
@@ -63,81 +74,95 @@ size_mib = 64
 path = "/data"
 ```
 
-- `port` is where requests go. It isn't open on the host.
+- `port` is where requests go.
+  It isn't open on the host.
 - `idle_ms` stops a sandbox after 30 seconds without a request.
-- `[readiness]` makes the first request wait until the server is up.
+- `[readiness]` makes the first request wait until the server answers.
 - `[volume]` gives each room 64 MiB for its files.
 
-The program has two counters.
-`/count` is stored in a file, and `/hits` only in memory.
+The program has two counters: `/count` in a file on the volume, and `/hits` only in memory.
 
 A class doesn't pull its image, so do that first:
 
 ```sh
 capsid pull docker.io/library/python:3.13-slim
-capsid durable class create counter.toml
+capsid durable class create visits.toml
 ```
 
 ## Send requests
 
+A request names the class and the key:
+
 ```sh
-capsid durable fetch counter/room-42 /count   # 1
-capsid durable fetch counter/room-42 /count   # 2
-capsid durable fetch counter/room-7 /count    # 1
+capsid durable fetch visits/room-42 /count
+capsid durable fetch visits/room-42 /count
+capsid durable fetch visits/room-7 /count
 ```
 
-The first request to a room takes a few seconds, because its VM starts.
-`room-7` has its own VM, so it has its own count.
+They print `1`, `2`, and `1`, because each room has its own count.
+The first request to a room takes a few seconds, while its VM starts.
 
-`fetch` takes `-X` for the method and `-d` for a body.
-For anything other than HTTP, or to use your own client, open a local port:
+`-X` sets the method and `-d` the body.
+To use your own client, or a protocol other than HTTP, open a local port, and leave the command running:
 
 ```sh
-capsid durable forward counter/room-42 9000
+capsid durable forward visits/room-42 9000
+```
+
+Then, in another terminal:
+
+```sh
 curl http://127.0.0.1:9000/count
 ```
 
-## Watch it sleep
+This prints `3`.
+Stop the first command with Ctrl+C.
 
-Wait 30 seconds and look:
+## See it stop
+
+Wait 40 seconds, and list the rooms:
 
 ```sh
-capsid durable inspect counter/room-42
+capsid durable ls visits
 ```
 
-The state is now `stopped`.
-Send another request, and the count goes on at 3, because it's on the volume.
+The `STATE` of both is `stopped`.
+Send `/count` to `room-42` again, and it prints `4`, because the count is on the volume.
 
 ## Keep the memory too
 
 `/hits` starts again at 1 after each stop.
-To keep what's in memory, save a checkpoint instead of stopping.
-Add this line to the class, above the tables:
+To keep what's in memory, let Capsid save a checkpoint of the VM instead of stopping it.
+Add this line above the tables:
 
-```toml title="counter.toml"
+```toml title="visits.toml"
 idle = "checkpoint"
 ```
 
 ```sh
-capsid durable class set counter counter.toml
-capsid durable fetch counter/room-42 /hits   # 1
-# wait 30 seconds
-capsid durable fetch counter/room-42 /hits   # 2
+capsid durable class set visits visits.toml
+capsid durable fetch visits/room-42 /hits
+sleep 40
+capsid durable fetch visits/room-42 /hits
 ```
 
-The program continues where it was, and doesn't notice the break.
+The first request prints `1` and the second `2`: the program continued where it was.
 This needs the Firecracker runtime.
 
 ## Change the class
 
-Edit the file and run `capsid durable class set counter counter.toml` again.
-A sandbox that's running keeps the old version until it has stopped.
-To not wait for that, run `capsid durable restart counter/room-42`.
+To change the program or its resources, edit the file and run `capsid durable class set visits visits.toml` again.
+A sandbox that runs keeps the old version until it has stopped.
+To change it at once, restart it:
 
-## Protect the data
+```sh
+capsid durable restart visits/room-42
+```
 
-The volume is on one host.
-Add backups, so a room can start again on another host if that one is lost:
+You can't change the volume of a class that exists, so choose its size and its backups before you create the class.
+
+A volume is on one worker.
+With backups, a room can start on another worker after its own is lost, with the data of the last backup:
 
 ```toml
 [volume]
@@ -146,16 +171,15 @@ path = "/data"
 backups = { schedule = "0 * * * *", keep = 24 }
 ```
 
-You can't change the volume of an existing class, so decide this at the beginning.
+## Keep the data on several workers
 
-## Keep the data on three workers
+A backup is only as new as its schedule.
+For data that has to survive the loss of a worker, give a class `storage_mib` instead of a volume.
+Each key then gets a SQLite database that its sandbox uses through the [guest API](/docs/reference/guest-api-durables#storage-of-a-durable-sandbox).
+In a cluster, up to three workers have a copy, and a write is on a majority of them before the program gets its answer.
 
-A volume is on one host, and a backup is only as new as its schedule.
-For data that must survive the loss of a host without an operator, give the class `storage_mib` instead of a volume.
-Each room then gets a SQLite database that its sandbox reaches on the [guest API](/docs/reference/guest-api#storage-of-a-durable-sandbox), and each write is on a majority of three workers before the sandbox gets its answer.
-
-`examples/durable/notes.toml` in the repository is such a class.
-Its program keeps notes in a table:
+`notes.toml` in the repository is such a class.
+Its program keeps notes in a table, which it reads and writes with an HTTP request:
 
 ```python
 def sql(*statements):
@@ -167,12 +191,6 @@ def sql(*statements):
     )
     with urllib.request.urlopen(request) as response:
         return json.loads(response.read())["results"]
-
-
-sql(
-    ("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL)", []),
-    ("INSERT INTO notes (text) VALUES (?1)", ["milk"]),
-)
 ```
 
 The class has no `[volume]`, and this line above the tables:
@@ -182,23 +200,28 @@ storage_mib = 16
 ```
 
 ```sh
-capsid durable class create notes.toml
-capsid durable fetch notes/kitchen '/notes?text=milk' -X POST   # 1
-capsid durable fetch notes/kitchen /notes                        # milk
+git clone --depth 1 https://github.com/tinrab/capsid capsid-source
+capsid durable class create capsid-source/examples/durable/notes.toml
+capsid durable fetch notes/kitchen '/notes?text=milk' -X POST
+capsid durable fetch notes/kitchen /notes
 ```
 
-If the worker of `kitchen` is lost, the leader starts the key on another worker 20 seconds after that worker's last heartbeat, and the notes are there.
-The sandbox can also set an alarm with `PUT /v1/alarm`; when it's due, Capsid starts the sandbox if it stopped and sends it `POST /__capsid/alarm`.
-With `serial = true`, the sandbox gets one request at a time.
+The first request prints the number of notes, `1`, and the second the notes, `milk`.
+
+If the worker that runs `kitchen` is lost, the key can start on another one 20 seconds after the worker's last report.
+It starts there at its next request, or at once if it was still handling one, and has every write that was answered.
+
+Such a sandbox can also set an [alarm](/docs/reference/guest-api-durables#the-alarm), a time at which Capsid starts it if necessary and sends it a request.
+With `serial = true`, it gets one request at a time.
 
 ## Write the class in Python
 
-The [Python SDK](/docs/reference/python-sdk#appdurable) makes such a class from a Python class, with your code, your image, `storage_mib`, and `serial = true`:
+The Python SDK makes a class like `notes` from a Python class, with your code, an image, storage, and `serial = true`:
 
-```python title="rooms.py"
+```python title="forum.py"
 import capsid
 
-app = capsid.App("chat")
+app = capsid.App("forum")
 
 
 @app.durable(storage_mib=16, idle=30)
@@ -216,32 +239,43 @@ class Room:
 
 if __name__ == "__main__":
     app.deploy()
-    print(Room.get("room-42").post.remote("ana", "hi"))  # 1
-    print(Room.get("room-42").history.remote())  # [{'who': 'ana', 'text': 'hi'}]
+    print(Room.get("room-42").post.remote("ana", "hi"))
+    print(Room.get("room-42").history.remote())
 ```
 
 ```sh
-python3 rooms.py
+python3 forum.py
 ```
 
-The class is called `chat-room` in the cluster, so `capsid durable inspect chat-room/room-42` shows the room's sandbox.
-Each room gets a sandbox that takes one call at a time, and its messages are on three workers.
-The app's functions can call `Room.get(key)` too, and any program on your machine can use `capsid.Durable("chat-room", key)`.
-A sandbox reaches only the classes its launch lists in `durables`, which for an app are its own classes and those in `App(durables=...)`.
+```txt
+1
+[{'who': 'ana', 'text': 'hi'}]
+```
+
+In the cluster, the class is called `forum-room`, after the app and the class.
+Any program that can reach the daemon can call it with `capsid.Durable("forum-room", key)`.
+A sandbox can call only the classes that its manifest or its app lists in `durables`; an app's own classes are always among them.
 
 ## Clean up
 
+Removing a key removes its files and its database.
+A class can be removed once it has no keys:
+
 ```sh
-capsid durable rm counter/room-42 --yes
-capsid durable rm counter/room-7 --yes
-capsid durable class rm counter
+capsid durable rm visits/room-42 --yes
+capsid durable rm visits/room-7 --yes
+capsid durable class rm visits
 capsid durable rm notes/kitchen --yes
 capsid durable class rm notes
-capsid durable rm chat-room/room-42 --yes
-capsid durable class rm chat-room
+capsid durable rm forum-room/room-42 --yes
+capsid durable class rm forum-room
 ```
 
-This deletes the rooms' files and databases too.
-If the last command says that the class still holds sandboxes, wait a few seconds and try again.
+If a command says that the class still holds sandboxes, wait a few seconds and run it again.
+Then delete `visits.toml`, `forum.py`, and `capsid-source`.
 
-The [class reference](/docs/reference/durable-class) has all fields.
+## Next
+
+- [Build a chat room with durable scripts](/docs/guides/build-a-chat-room-with-durable-scripts): keys as JavaScript objects, which start in milliseconds
+- [Durable class](/docs/reference/durable-class): every field, and what happens when a worker is lost
+- [Durable classes in Python](/docs/reference/python-functions#durable-classes): the options of `@app.durable`

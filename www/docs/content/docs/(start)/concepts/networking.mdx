@@ -1,62 +1,97 @@
 ---
 title: Networking
-description: How traffic gets into and out of an instance, and how instances talk to each other.
+description: How traffic gets into and out of a sandbox, and how sandboxes reach each other on a private network.
 ---
 
-An instance starts without any network.
+A sandbox starts without any network.
 You open what it needs, and each direction is separate.
-
-## Out
-
-| Option                 | The instance can reach                                        |
-| ---------------------- | ------------------------------------------------------------- |
-| `--egress none`        | Nothing. This is the default                                  |
-| `--egress public`      | The public internet, but not your private network or the host |
-| `--egress-policy NAME` | Only the hosts in the policy                                  |
-
-An **egress policy** is a list of host names.
-It can also have **broker routes**, which add an API key to requests on the way out, so the key never enters the sandbox.
-See [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic).
-
-Only IPv4 works today.
-
-## In
-
-Publish a port to reach an instance from the host:
 
 ```sh
 capsid run -d --name web -p 8080:80 docker.io/library/nginx:1.29
 curl http://127.0.0.1:8080
 ```
 
+This nginx answers on port 8080 of the host, and can't connect to anything itself.
+
+## Out
+
+| Option                 | The sandbox can reach                                         |
+| ---------------------- | ------------------------------------------------------------- |
+| `--egress none`        | Nothing. This is the default                                  |
+| `--egress public`      | The public internet, but not your private network or the host |
+| `--egress-policy NAME` | Only the hosts in the policy                                  |
+
+`capsid run --local` is the exception: it runs an image on your own machine, and gives it `public`.
+
+An **egress policy** is a list of host names that you store under a name.
+It can also have **broker routes**, which add an API key to requests on the way out, so the key never enters the sandbox.
+See [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic).
+
+A project's [profile](/docs/concepts/profiles) can allow only policies, or nothing at all.
+The profile `default` allows all three, at up to 8 MiB/s for each sandbox and direction.
+
+Sandboxes have IPv4 only.
+
+## In
+
+`-p HOST_PORT:GUEST_PORT` publishes a port of the sandbox on the host that runs it.
 The port is on `127.0.0.1` unless you give an address, as in `-p 0.0.0.0:8080:80`.
-In a cluster, it's on the worker that runs the instance, and Capsid doesn't pick a worker where the port is taken by another instance.
-A service's port is on the leading controller's host instead, wherever its replicas are.
 It works without `--egress`, since answering isn't the same as calling out.
 
-For HTTP from the internet, with names, keys, and TLS, use [routes](/docs/concepts/routes).
+In a cluster, Capsid doesn't pick a worker where another instance has the port.
+A service's port is on the leader's host instead, wherever its replicas are.
 
-For a quick look, you don't need to publish anything.
-`capsid forward` connects a port on your machine to one in the instance, also when the instance is on another host.
-Any port on the instance's loopback works, except the [guest API](/docs/reference/guest-api)'s 7377.
-
-## Between instances
-
-Two instances can't reach each other, even on the same host.
-If they should, put them on a **private network**.
-There, an instance offers a service under a name, and others call it by that name:
+Publishing is allowed in the project `default`.
+In a project you create, it's refused until its profile allows it:
 
 ```sh
-capsid network create app --service db:5432
-capsid run -d --name db --network app --private-service db:5432 IMAGE
-capsid run -d --name api --network app --allow-service db:5432 IMAGE
+capsid profile put web-team --host-ports 20000-20999 --public-bind true
+capsid project set shop --profile web-team
 ```
 
-Now `api` can connect to `db:5432`.
-Being on the network isn't enough: `api` has to say that it calls `db`, and `db` can say who may call it.
+`--public-bind true` allows addresses other than `127.0.0.1`.
 
-If a service has several replicas, each connection goes to a ready one.
-It works across hosts too.
+For HTTP from the internet, with names, keys, and TLS, use a [route](/docs/concepts/routes).
 
+### Without publishing
+
+For a quick look, connect a port on your machine to one in the sandbox, also when the sandbox is on another host:
+
+```sh
+capsid forward web 9000:80
+```
+
+It works until you stop the command.
+It reaches any port on the sandbox's loopback, except the [guest API](/docs/reference/guest-api)'s 7377, and needs no change to the profile.
+
+## Between sandboxes
+
+Two sandboxes can't reach each other, even on the same host.
+If they should, put them on a **private network**.
+There, a sandbox offers a service under a name, and others connect to that name:
+
+```sh
+capsid network create app --service cache:6379
+capsid run -d --name cache --network app --private-service cache:6379 \
+  docker.io/library/redis:8-alpine
+capsid run -d --name api --network app --allow-service cache:6379 \
+  docker.io/library/python:3.13-slim -- sleep infinity
+```
+
+Programs in `api` can connect to `cache:6379`.
+Being on the network isn't enough: `api` has to say that it calls `cache`, and `cache` can say who may call it.
+
+If a service has several replicas, each connection goes to a ready one, on any host of the cluster.
 You can also allow only certain HTTP requests, such as `GET /v1/*`.
-[Connect services on a private network](/docs/guides/connect-services) goes through all of this.
+
+## What a connection survives
+
+A TCP connection ends when the sandbox on either side stops, moves to another host, or is restored from a [checkpoint](/docs/concepts/checkpoints).
+Your program has to connect again.
+
+## Next
+
+- [Connect services on a private network](/docs/guides/connect-services) sets one up with rules.
+- [Restrict outbound traffic](/docs/guides/restrict-outbound-traffic) writes an egress policy.
+- The [egress reference](/docs/reference/egress) and the [private network reference](/docs/reference/private-network) list every field and limit.
+- [Networking](/docs/architecture/networking) explains how packets travel.

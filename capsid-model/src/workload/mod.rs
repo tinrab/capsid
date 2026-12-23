@@ -200,7 +200,7 @@ impl Validate for Spec {
             && self.template.standby() == Standby::Always
         {
             return Err(Error::invalid(
-                "a service with standby = \"always\" goes on from its standby when its worker is unreachable; leave failover unset",
+                "a service with standby = \"always\" resumes from its standby when its worker is unreachable; leave failover unset",
             ));
         }
 

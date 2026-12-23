@@ -2,7 +2,7 @@
 # that follows the `sql` ledger page by page; sql.py describes the API.
 #
 # capsid ledger create sql
-# capsid deploy sql.toml         # with the network of kv.toml's ID below
+# capsid deploy sql.toml         # on the network that kv.toml describes
 name = "sql"
 kind = "service"
 image = "database-examples"
@@ -28,6 +28,6 @@ handover_ms = 30000
 ledger = "sql"
 
 [private_network]
-network = "00000000-0000-0000-0000-000000000000"
+network = "store"
 provide = ["sql:8080"]
 allow = ["sql:8080"]

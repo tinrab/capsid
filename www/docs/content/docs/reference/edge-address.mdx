@@ -1,12 +1,13 @@
 ---
 title: Shared addresses
-description: Every field, state, and limit of an address that several Capsid edges share, what it changes on a host, and how fast it moves.
+description: The fields and states of an address that several edges share, what it changes on a host, and how fast it moves to another edge.
 ---
 
-An operator puts a shared address with `capsid cluster address put NAME FILE`, and every edge it selects serves it.
-[Share an address between edges](/docs/guides/share-an-address-between-edges) shows how.
+A shared address is an IP address that several [edges](/docs/reference/edge) serve, so clients still reach the cluster when one of them fails.
+[`capsid cluster address put NAME FILE`](/docs/reference/cli/clusters#capsid-cluster-address-put) reads its fields from a TOML file.
+[Share an address between edges](/docs/guides/share-an-address-between-edges) goes through it step by step.
 
-```toml
+```toml title="address.toml"
 address = "203.0.113.10"
 edges = { site = "ams" }
 
@@ -16,111 +17,190 @@ peers = [{ address = "169.254.169.254", asn = 64515, multihop = 2 }]
 communities = ["64515:100"]
 ```
 
-## Commands
-
-| Command                                                           | What it does                                         |
-| ----------------------------------------------------------------- | ---------------------------------------------------- |
-| `capsid cluster address put NAME FILE [--password-file PASSWORD]` | Creates the address, or replaces it                  |
-| `capsid cluster address ls`                                       | Lists addresses, with how many edges have each       |
-| `capsid cluster address inspect NAME`                             | Shows each edge's state, its reason, and BGP session |
-| `capsid cluster address rm NAME`                                  | Removes it; its edges withdraw it                    |
-
-They take the same access as `capsid cluster nodes`, since an address carries the routes of all projects.
-A cluster has at most 16 of them.
-
-`put` replaces everything, the password too: without `--password-file`, the address has none afterwards.
+```sh
+capsid cluster address put web address.toml --password-file password.txt
+```
 
 ## Fields
 
-| Field        | Default          | Meaning                                                                                          |
-| ------------ | ---------------- | ------------------------------------------------------------------------------------------------ |
-| `address`    | required         | One IPv4 or IPv6 address                                                                         |
-| `edges`      | all shared edges | Labels that a worker must have to take it. Only allowed edges started with `--edge-shared` count |
-| `[bgp]`      |                  | Every edge announces it. Give either this table or the next                                      |
-| `[floating]` |                  | One edge holds it on a local network                                                             |
+| Field        | Default          | Range                   | Meaning                                                 |
+| ------------ | ---------------- | ----------------------- | ------------------------------------------------------- |
+| `address`    | required         | an IPv4 or IPv6 address | The address that the edges share                        |
+| `edges`      | all shared edges |                         | Labels that a worker must have to take the address      |
+| `[bgp]`      | none             |                         | Every edge announces the address to its routers         |
+| `[floating]` | none             |                         | One edge at a time holds the address on a local network |
 
-Two BGP records may have the same address, if their labels select different edges.
-That's how one address gets other peers in each region.
-An edge that both select takes it from neither, and says so.
-A floating address can be in one record only.
+**Rules**
+
+- A file has either `[bgp]` or `[floating]`.
+- `address` is one that other hosts reach, so it can't be a loopback, link-local, multicast, broadcast, or IPv4-mapped address, or one in `0.0.0.0/8`.
+- Only allowed edges that run with `--edge-shared` take the address.
+- Two records with `[bgp]` can have the same address if their labels select different edges.
+  That gives one address different peers in each region.
+  An edge that both records select announces neither and shows the reason.
+- A floating address can be in one record only.
+- Putting an address again replaces everything, the password too.
+  Without `--password-file`, the address then has none.
 
 ### `[bgp]`
 
-| Field          | Default           | Meaning                                                                                       |
-| -------------- | ----------------- | --------------------------------------------------------------------------------------------- |
-| `asn`          | required          | The AS number of the edges                                                                    |
-| `peers`        | required          | 1 to 8 routers, in the table below                                                            |
-| `announce`     | the address alone | The prefix to announce, which must contain the address. The internet takes a `/24` or a `/48` |
-| `hold_seconds` | 9                 | How long a router keeps the route of an edge it no longer hears, from 3 to 240                |
-| `bfd`          | false             | Finds a dead host in less than a second, if the router speaks BFD too                         |
-| `communities`  | none              | Up to 32 tags for the provider, `64515:100` or the large form `64515:1:2`                     |
+| Field          | Default           | Range                     | Meaning                                                     |
+| -------------- | ----------------- | ------------------------- | ----------------------------------------------------------- |
+| `asn`          | required          | 1 to 4,294,967,295        | The AS number of the edges                                  |
+| `peers`        | required          | 1 to 8                    | The routers that edges announce the address to              |
+| `announce`     | the address alone | a prefix with the address | The prefix to announce, such as `203.0.113.0/24`            |
+| `hold_seconds` | `9`               | 3 to 240                  | How long a router keeps the route of an edge that is silent |
+| `bfd`          | `false`           | `true`, `false`           | Finds a dead host in less than a second, with BFD           |
+| `communities`  | none              | up to 32                  | Tags for the provider, such as `64515:100` or `64515:1:2`   |
 
-| Field of a peer | Meaning                                                                                      |
-| --------------- | -------------------------------------------------------------------------------------------- |
-| `address`       | An IP address of the same family as the shared one, or `gateway`, the host's default gateway |
-| `asn`           | The router's AS number                                                                       |
-| `multihop`      | How many hops away it is, from 2 to 255, if it's on none of the host's links                 |
+Each entry of `peers` has these fields:
 
-`gateway` works for IPv4 only, and follows the default route when it changes.
-The password for the sessions comes from a file, has up to 80 printable ASCII characters without quotes and backslashes, and is sealed under the controllers' keyring.
+| Field      | Default  | Range                      | Meaning                                                              |
+| ---------- | -------- | -------------------------- | -------------------------------------------------------------------- |
+| `address`  | required | an IP address or `gateway` | The router's address, where `gateway` is the host's default gateway  |
+| `asn`      | required | 1 to 4,294,967,295         | The router's AS number                                               |
+| `multihop` | none     | 2 to 255                   | How many hops away the router is, if none of the host's links has it |
+
+**Rules**
+
+- `announce` can't have bits set after its length, and can't be `/0`.
+  Most networks on the internet accept nothing smaller than a `/24` for IPv4 or a `/48` for IPv6.
+- A peer's address has the family of the shared address, and appears once.
+- `gateway` works for IPv4 only and takes no `multihop`.
+  It follows the default route when that changes.
+- With `bfd`, the router has to support BFD too.
+- The password for the sessions is 1 to 80 printable ASCII characters, without spaces, quotes, or backslashes.
+  It's sealed under the controllers' [keyring](/docs/concepts/secrets-and-identity), so putting one needs an open keyring.
+- Records that name the same peer share one session.
+  They have to agree on both AS numbers, `multihop`, `hold_seconds`, `bfd`, and the password.
+  Otherwise one of them isn't announced to that peer and shows "another record has other settings for the BGP peer".
 
 ### `[floating]`
 
-| Field         | Default  | Meaning                                                                             |
-| ------------- | -------- | ----------------------------------------------------------------------------------- |
-| `router_id`   | required | The VRRP group, from 1 to 255, which no other group on the network may use          |
-| `interval_ms` | 1000     | The time between two signs of life of the holder, from 100 to 10000, in steps of 10 |
+| Field         | Default  | Range         | Meaning                                                                     |
+| ------------- | -------- | ------------- | --------------------------------------------------------------------------- |
+| `router_id`   | required | 1 to 255      | The number of the VRRP group that the edges form                            |
+| `interval_ms` | `1000`   | 100 to 10,000 | The time between two VRRP advertisements of the edge that holds the address |
 
-The edges find each other by multicast, with VRRP version 3.
+An edge that holds the address sends **VRRP advertisements**, small multicast packets that tell the others it's alive.
+When three in a row are missing, another edge takes the address.
+
+**Rules**
+
+- No other VRRP group on the network can have the same `router_id`, and neither can another record of the cluster.
+- `interval_ms` is a multiple of 10.
+- The network has to carry multicast between the edges, which use VRRP version 3.
+- An interface of each host needs an address in the network of the shared one.
+  Otherwise the edge shows "no network of this host has" the address.
+- A floating address takes no password.
 
 ## States
 
-| State       | Meaning                                                                         |
-| ----------- | ------------------------------------------------------------------------------- |
-| `announced` | Clients reach this edge at the address                                          |
-| `standby`   | Another edge holds the floating address, and this one would take it over        |
-| `withdrawn` | The edge can't serve clients there now, for the reason shown                    |
-| `left`      | The node is being drained, and gave the address up                              |
-| `failed`    | The host's side doesn't work, for the reason shown, such as a missing interface |
+`capsid cluster address ls` lists each address with the number of edges that its record selects, and how many of them announce it.
+`capsid cluster address inspect NAME` shows the state of each edge, since when it holds, the open connections, the reason, and the BGP sessions.
 
-An edge takes the address while all of these hold:
+```sh
+capsid cluster address inspect web
+```
 
-- its accept loop takes a connection that the daemon opens to the address, each second, within 2 seconds;
-- it has certificates from the leader, if it runs with `--edge-acme` and a route needs them;
-- its node isn't being drained;
-- it has the BGP password, if the address has one.
+| State       | Meaning                                                                                                    |
+| ----------- | ---------------------------------------------------------------------------------------------------------- |
+| `announced` | Clients reach this edge at the address                                                                     |
+| `standby`   | Another edge holds the floating address, and this one is ready to take it                                  |
+| `withdrawn` | The edge can't serve clients at the address, or it's offline or runs without `--edge-shared`               |
+| `left`      | The node is being drained and has given the address up                                                     |
+| `failed`    | The edge can't announce the address, such as when no BGP session is established or an interface is missing |
 
-None of them needs a controller, so edges keep the address while none answers, and take it again after a restart.
+With BGP, an edge is `announced` while at least one session is `Established`.
+An address that another interface of the host already has is `failed`.
+
+An edge serves the address while all of these hold:
+
+- The edge accepts a connection that the daemon opens to the address each second, within 2 seconds.
+- It has certificates from the leader, if it runs with `--edge-acme` and a route needs them.
+- Its node isn't being drained.
+- It has the BGP password, if the address has one.
+
+None of them needs a controller, so edges keep the address while no controller answers, and take it again after a restart.
+
+With `--json`, `inspect` adds these fields for each edge:
+
+| Field            | Meaning                                                                  |
+| ---------------- | ------------------------------------------------------------------------ |
+| `links`          | The edge's own addresses, at which other edges on its network reach it   |
+| `neighbors`      | The other edges on its network                                           |
+| `passes_to`      | The edge that gets the packets of connections that this one doesn't know |
+| `passed_packets` | How many packets it has passed on                                        |
+| `sessions`       | Each BGP peer, with the state of the session as BIRD names it            |
+
+### Reasons
+
+An edge that doesn't have the address says why:
+
+| Reason                                                     | What to do                                                                                                                                                                   |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `the worker is offline`                                    | Start its daemon, or see why the leader can't reach it                                                                                                                       |
+| `the worker runs without --edge-shared`                    | Install it again with the flag                                                                                                                                               |
+| `the edge has yet to get the address`                      | Wait a few seconds                                                                                                                                                           |
+| `the edge has yet to get its certificates from the leader` | Wait, or see [why a certificate fails](/docs/guides/serve-routes-over-https#when-it-fails)                                                                                   |
+| `the edge takes no connections at the address`             | The daemon hangs, or a firewall on the host drops connections from the host to itself                                                                                        |
+| `the keyring is sealed, so the edge has no password …`     | Open the [keyring](/docs/concepts/secrets-and-identity#the-keyring)                                                                                                          |
+| `… has the same address and selects this edge too`         | Two records name this edge for one address. Change the labels of one                                                                                                         |
+| `another record has other settings for the BGP peer …`     | Two records name one router. Give both the same BGP settings and password                                                                                                    |
+| `no network of this host has …`                            | Give an interface of the host an address in the shared address's network                                                                                                     |
+| `the host has no default gateway`                          | Add a default route, or name the router's address in `peers`                                                                                                                 |
+| `the host has no route to the BGP peer …`                  | Add a route, or set `multihop` for a router that is on none of the host's links                                                                                              |
+| `no BGP session is up`                                     | The router refuses the session or can't be reached: check both AS numbers, the password, and `multihop`. Some routers also refuse an edge for a minute after a session broke |
 
 ## How fast it moves
 
-| What happens                          | BGP                                           | Floating             |
-| ------------------------------------- | --------------------------------------------- | -------------------- |
-| The daemon stops                      | At once                                       | Under a second       |
-| The daemon is killed                  | Under a second                                | Under a second       |
-| BIRD or keepalived is killed          | Under a second                                | 3 to 4 signs of life |
-| The host freezes or loses its network | After `hold_seconds`, or in a second with BFD | 3 to 4 signs of life |
-| The edge or the daemon hangs          | About 5 seconds                               | About 6 seconds      |
+| What happens                          | BGP                                                 | Floating               |
+| ------------------------------------- | --------------------------------------------------- | ---------------------- |
+| The daemon stops                      | At once                                             | Under a second         |
+| The daemon is killed                  | Under a second                                      | Under a second         |
+| BIRD or keepalived is killed          | Under a second                                      | After 3 to 4 intervals |
+| The host freezes or loses its network | After `hold_seconds`, or in under a second with BFD | After 3 to 4 intervals |
+| The edge or the daemon hangs          | About 5 seconds                                     | About 6 seconds        |
+
+The times for a floating address hold for the default `interval_ms`, and an interval is one `interval_ms`.
+BIRD or keepalived starts again 5 seconds after a crash.
 
 Connections to an edge that fails are lost.
-Those to an edge that's [drained](/docs/guides/drain-or-replace-a-host#edges-with-a-shared-address) go on if the edges have a common link.
+Connections to an edge that you [drain](/docs/guides/drain-or-replace-a-host#edges-with-a-shared-address) stay open if the edges are on the same network.
 
 ## What changes on the host
 
-Only with `--edge-shared`, and only while the edge has an address to serve:
+An edge with `--edge-shared` changes its host's network while it has an address to serve:
 
-| What                                              | Why                                                                                        |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| The address on `lo`                               | The edge takes connections there, also on standby or while it leaves                       |
-| `arp_ignore=1` and `arp_announce=2` on interfaces | The host mustn't answer for an address that another edge holds                             |
-| `rp_filter=2` on a link with other edges          | Only where it was 1: packets that another edge passes on come from clients elsewhere       |
-| The nftables table `capsid_edge_address`          | Lets only the edge's port and ICMP in at the address, and passes on packets to other edges |
-| `bird` or `keepalived`                            | With a configuration under `edge-address` in the state directory                           |
+| What                                              | Why                                                                                                    |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| The address on `lo`                               | The edge accepts connections there, also in `standby` and while it leaves                              |
+| `arp_ignore=1` and `arp_announce=2` on interfaces | The host mustn't answer for an address that another edge holds                                         |
+| `rp_filter=2` on a link with other edges          | Packets that another edge passes on come from clients elsewhere. It changes only where the value was 1 |
+| The nftables table `capsid_edge_address`          | It lets only the edge's port and ICMP in at the address, and passes packets on to other edges          |
+| `bird` or `keepalived`                            | It announces the address, with a configuration under `edge-address` in the state directory             |
 
-All of it is undone when the daemon stops or dies, or when the last address is removed.
+The edge undoes all of it when the daemon stops or dies, or when its last address is removed.
 BIRD takes no routes from its peers and never changes the host's own.
 
-The daemon needs `CAP_NET_ADMIN`, `CAP_NET_RAW`, and `CAP_NET_BIND_SERVICE`, and `--edge` on `0.0.0.0` or `[::]`.
-BIRD listens on port 179 of the address that it peers from, so nothing else on the host can speak BGP there.
+**Rules**
 
-A sandbox on an edge's host can't reach a shared address, as it can't reach the host's others.
+- The host needs `ip`, `nft`, `setpriv`, `bird`, `birdc`, and `keepalived`, whichever way you share the address.
+- The daemon needs `CAP_NET_ADMIN`, `CAP_NET_RAW`, and `CAP_NET_BIND_SERVICE`.
+- BIRD listens on port 179 of the address that it peers from, so no other program on the host can use BGP there.
+- A sandbox on an edge's host can't reach a shared address, as it can't reach the host's other addresses.
+
+Capsid leaves two other settings to you:
+
+- With many connections, raise `net.netfilter.nf_conntrack_max`.
+  The kernel tracks each connection to a shared address, and drops new ones when its table is full.
+- If transfers hang for clients behind a tunnel or a VPN, set `net.ipv4.tcp_mtu_probing = 1`.
+  With BGP, the message that a packet is too big can reach another edge than the one that sent the packet.
+
+## Access
+
+Seeing addresses needs `cluster.read`, and putting or removing them needs `cluster.write`, since an address carries the routes of every project.
+
+## Limits
+
+A cluster has at most 16 shared addresses.

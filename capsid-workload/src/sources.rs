@@ -124,7 +124,7 @@ fn select(context: &mut Context<'_>, revision: &Revision, source: &Acquisition) 
             &context.store.lineage(workload.project)?,
             &launch.image,
             launch.runtime,
-            launch.pull_policy,
+            launch.pull_policy.unwrap_or_default(),
             source.request_id,
         )?,
     };

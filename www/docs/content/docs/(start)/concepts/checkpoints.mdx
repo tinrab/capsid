@@ -1,0 +1,99 @@
+---
+title: Checkpoints
+description: What a checkpoint saves, and how restore, fork, sleep, and standby use it to stop, copy, and protect a running sandbox.
+---
+
+A checkpoint is a running sandbox saved to disk: its memory, its programs, its writable disk, and its volumes.
+You can go back to it, or start any number of copies from it.
+
+```sh
+capsid checkpoint create box --name ready
+capsid checkpoint fork ready --name copy
+```
+
+The copy continues in the middle of whatever `box` was doing.
+That helps when getting to some state takes a while, such as a loaded model or a browser that's signed in.
+
+Capsid also takes checkpoints for you, to let an idle sandbox [sleep](#sleep) and to survive the [loss of a host](#standby).
+
+## Restore
+
+Creating a checkpoint stops the sandbox, unless you pass `--keep-running`.
+Then it pauses only while its memory and disks are copied.
+
+```sh
+capsid restore ready
+```
+
+This starts the stopped sandbox again from the checkpoint, with the same name and ID.
+Its disk and its volumes go back too, so it loses what it wrote after the checkpoint.
+You can restore the same checkpoint again later.
+
+## Fork
+
+A fork is a new sandbox that starts from the checkpoint.
+It has a disk of its own and copies of the volumes, so nothing that it does reaches the original.
+
+```sh
+capsid checkpoint fork ready --name idea --count 3
+```
+
+This starts `idea-1`, `idea-2`, and `idea-3`, or none if one of them can't start.
+Forks share the memory they haven't changed, so three of them take much less than three times the memory.
+They start on the worker that keeps the checkpoint, unless you pass `--anywhere` or `--node`.
+
+A fork is an exact copy, secrets and random numbers included.
+A program that makes keys or tokens should draw new randomness after a fork.
+
+## Sleep
+
+With `--sleep-after`, Capsid checkpoints a sandbox that has been idle that long, and stops it:
+
+```sh
+capsid run -d --name box --sleep-after 10m \
+  docker.io/library/python:3.13-slim -- sleep infinity
+```
+
+A sleeping sandbox takes disk, but no memory or CPU, and doesn't count toward the project's vCPUs and memory.
+The next `capsid exec`, copy, SSH session, or connection to a published port wakes it, and waits until it runs.
+Its programs, files, and name are as they were.
+`capsid sleep box` puts it to sleep now.
+
+`capsid stop` is different: the files stay, and the memory is lost.
+
+## Standby
+
+A checkpoint is on one host, and so is a sleeping sandbox.
+A **standby** is a copy on a second worker:
+
+| Option             | What the second worker keeps                                   | When the host is lost                          |
+| ------------------ | -------------------------------------------------------------- | ---------------------------------------------- |
+| `--standby asleep` | The memory and disks of a sandbox that sleeps                  | The sandbox wakes there as if nothing happened |
+| `--standby always` | Also a save of the running sandbox, every 5 minutes by default | It continues there from the last save          |
+
+With `--standby always`, Capsid starts the sandbox on the second worker once its host has been gone for about 40 seconds.
+What a running sandbox did after its last save is lost, or happens a second time.
+
+## What it needs
+
+Only VMs can be checkpointed, so all of this needs the `firecracker` runtime.
+It doesn't work for a sandbox that runs with `--rm`, mounts a [workspace](/docs/concepts/storage#workspaces), or has a [database user](/docs/guides/connect-to-a-database) from Capsid.
+
+A checkpoint works only on hosts with the same CPU model, kernel, and Firecracker version.
+Don't use it as a backup: after an upgrade, it may not start.
+
+A checkpoint takes disk for the memory in use, the files the sandbox wrote, and a full copy of each volume.
+You can't remove a sandbox while it has checkpoints.
+
+Connections to other machines break in a restore or a fork, so programs have to connect again.
+
+A checkpoint is encrypted, so you can't create or restore one while the [keyring](/docs/concepts/secrets-and-identity#the-keyring), which holds its key, is sealed.
+It contains whatever was in memory, so whoever can fork it can read the secrets in it.
+
+## Next
+
+- [Checkpoint and fork a sandbox](/docs/guides/checkpoint-and-fork) goes through it step by step.
+- [Let idle sandboxes sleep](/docs/guides/let-idle-sandboxes-sleep) sets up sleep for a sandbox and a service.
+- [Survive the loss of a host](/docs/guides/survive-the-loss-of-a-host) keeps a standby and measures what's lost.
+- [Sleep and standby](/docs/reference/sleep-and-standby) lists the fields, defaults, and limits.
+- [How checkpoints work](/docs/architecture/checkpoints) explains capture, restore, and matching hosts.

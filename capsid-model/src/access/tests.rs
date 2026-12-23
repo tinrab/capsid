@@ -31,6 +31,11 @@ fn test_built_in_roles_grant_in_order() -> Result<()> {
     assert!(admin.allows(profiles) && !member.allows("profile.read".parse()?));
     assert!(admin.allows(restrict) && !member.allows(restrict));
     assert!(viewer.allows("restriction.read".parse()?));
+    // Whoever writes a sign-in provider decides who signs in as whom, so only a
+    // cluster admin writes the cluster's, and an admin those of its project.
+    let providers: Action = "oidc.write".parse()?;
+    assert!(operator.allows("oidc.read".parse()?) && !operator.allows(providers));
+    assert!(admin.allows(providers) && role(CLUSTER_ADMIN)?.allows(providers));
     // A member runs a workload's declared actions; a viewer does not.
     let act: Action = "workload.act".parse()?;
     assert!(member.allows(act) && !viewer.allows(act));

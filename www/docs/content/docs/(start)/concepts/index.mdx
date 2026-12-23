@@ -1,46 +1,87 @@
 ---
 title: Concepts
-description: The words you'll meet in Capsid, and how the things behind them fit together.
+description: Which part of Capsid fits what you want to do, and what its words mean.
 icon: Shapes
 ---
 
-You give Capsid an **image**, and it starts an **instance** from it: a small VM, usually, with your program inside.
-Everything else is about running instances in different ways, or about what they can keep, reach, and use.
-
-## The words
-
-| Word                                             | Meaning                                                                             |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| [Instance](/docs/concepts/instances)             | One running or stopped copy of an image. `capsid run` makes one                     |
-| Sandbox                                          | An instance that you use interactively: run commands in it, copy files, and so on   |
-| Attempt                                          | One start of an instance. If it restarts, that's a new attempt                      |
-| [Image](/docs/concepts/images)                   | The files and settings an instance starts from, the same as for Docker              |
-| [Workload](/docs/concepts/workloads)             | A service or a job that you describe in a file                                      |
-| [Volume](/docs/concepts/storage)                 | A disk with a name, which stays when instances go                                   |
-| [Checkpoint](/docs/concepts/storage#checkpoints) | A running VM saved to disk, memory included                                         |
-| [Egress policy](/docs/concepts/networking)       | The hosts an instance may reach                                                     |
-| [Route](/docs/concepts/routes)                   | A host name that leads clients to a service, a function, a script, or a durable     |
-| [Durable](/docs/concepts/durables)               | One copy of your code per key, with its own database, started when someone calls it |
-| [Ledger](/docs/concepts/ledgers)                 | An ordered list of entries that sandboxes share, for building replicated state      |
-| [Script](/docs/concepts/scripts)                 | A JavaScript handler that runs without a VM of its own                              |
-| [Kind](/docs/concepts/kinds)                     | A type of record that a project adds, which a script brings about                   |
-| [Project](/docs/concepts/projects)               | A space for all of these, with its own limits and access                            |
+You give Capsid an **image**, and it starts a **sandbox** from it with your program inside.
+The other parts of Capsid run sandboxes in different ways, or decide what they keep, what they reach, and who may use them.
 
 ## Which one do I need?
 
-- **Try something, or let an agent work:** a sandbox, with `capsid run`.
-- **Keep a server running:** a service.
-- **Run something until it's done, or every night:** a job.
-- **Keep state for each user or chat room:** durables.
-- **Share an order of events between sandboxes, or replicate your own store:** a ledger.
-- **Answer many small HTTP requests:** scripts.
-- **Run a repository's code on bigger machines or GPUs, from a laptop:** a [development environment](/docs/concepts/development-environments), with `capsid dev`.
+| You want to                                                        | Use                                                                                     |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| Try something, or let an agent work                                | A sandbox, with [`capsid run`](/docs/quickstart#work-in-a-sandbox)                      |
+| Hand out sandboxes without waiting for a start                     | A [pool](/docs/concepts/pools)                                                          |
+| Keep a server running                                              | A [service](/docs/concepts/workloads#services)                                          |
+| Run an image until it's done, once or every night                  | A [job](/docs/concepts/jobs)                                                            |
+| Call your Python code on other hosts                               | A [function](/docs/concepts/functions)                                                  |
+| Answer many small HTTP requests                                    | A [script](/docs/concepts/scripts)                                                      |
+| Keep state for each user or chat room                              | A [durable](/docs/concepts/durables)                                                    |
+| Run a repository's code with more cores or GPUs than you have      | A [development environment](/docs/concepts/development-environments), with `capsid dev` |
+| Keep one program's files on a disk                                 | A [volume](/docs/concepts/storage)                                                      |
+| Give many sandboxes the same large files, such as a model          | A [dataset](/docs/concepts/datasets)                                                    |
+| Store and fetch single files by name, as with S3                   | A [bucket](/docs/concepts/buckets)                                                      |
+| Share an order of events between sandboxes, or replicate your data | A [ledger](/docs/concepts/ledgers)                                                      |
 
-## One host or many
+## What runs
 
-On one host, the **daemon** does everything.
+| Word                                                               | Meaning                                                                          |
+| ------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| Sandbox                                                            | The isolated place where a program runs: a VM, or a container                    |
+| [Instance](/docs/concepts/instances)                               | The record of a sandbox, which `capsid ps` lists. It stays when the program ends |
+| [Attempt](/docs/concepts/instances#restarting)                     | One start of an instance                                                         |
+| [Image](/docs/concepts/images)                                     | The files and settings that a sandbox starts from, the same as for Docker        |
+| [Bundle](/docs/concepts/images#code-bundles)                       | A folder of code that Capsid copies into a sandbox before it starts              |
+| [Workload](/docs/concepts/workloads)                               | A service, a job, or a system workload, described in a file                      |
+| Manifest                                                           | The file that describes a workload                                               |
+| [Service](/docs/concepts/workloads#services)                       | A program that Capsid keeps running                                              |
+| Replica                                                            | One of the identical instances of a service                                      |
+| [Job](/docs/concepts/jobs)                                         | A program that runs until it finishes, once or on a schedule                     |
+| [Function](/docs/concepts/functions)                               | Code that runs in a sandbox for each call                                        |
+| [Script](/docs/concepts/scripts)                                   | JavaScript that answers requests, without a sandbox of its own                   |
+| [Durable](/docs/concepts/durables)                                 | One running object or sandbox for each key, with state that stays                |
+| [Pool](/docs/concepts/pools)                                       | Sandboxes that are started and wait for somebody to claim them                   |
+| [GPU](/docs/concepts/gpus)                                         | An NVIDIA GPU of a host, which a sandbox can have to itself                      |
+| [Development environment](/docs/concepts/development-environments) | What a repository's code needs to run, described in `capsid.toml`                |
 
-In a [cluster](/docs/concepts/clusters), the hosts have roles: **controllers** make decisions and **workers** run instances.
-You use the same commands either way.
+## What is kept
 
-To see how it works underneath, read the [architecture](/docs/architecture) pages.
+| Word                                           | Meaning                                                                          |
+| ---------------------------------------------- | -------------------------------------------------------------------------------- |
+| [Volume](/docs/concepts/storage)               | A disk with a name, which stays when instances are removed                       |
+| [Workspace](/docs/concepts/storage#workspaces) | A small directory that several sandboxes use at once                             |
+| [Checkpoint](/docs/concepts/checkpoints)       | A running VM saved to disk, with its memory                                      |
+| [Dataset](/docs/concepts/datasets)             | Files in versions, which many sandboxes read at the same time                    |
+| [Bucket](/docs/concepts/buckets)               | Files stored by name, which programs read and write over HTTP or the S3 protocol |
+| [Ledger](/docs/concepts/ledgers)               | An ordered list of entries that sandboxes append to and follow                   |
+
+## What is reachable
+
+| Word                                             | Meaning                                                                          |
+| ------------------------------------------------ | -------------------------------------------------------------------------------- |
+| [Egress policy](/docs/concepts/networking)       | The rules for what a sandbox may connect to                                      |
+| [Private network](/docs/concepts/networking)     | A network on which services and sandboxes reach each other by name               |
+| [Route](/docs/concepts/routes)                   | A host name that leads requests to a service, a function, a script, or a durable |
+| [Edge](/docs/concepts/routes)                    | A daemon that takes HTTP requests from outside and passes them on by their route |
+| [Cluster](/docs/concepts/clusters)               | Several hosts that act as one                                                    |
+| [Controller and worker](/docs/concepts/clusters) | The hosts that decide what runs where, and the hosts that run it                 |
+
+## Who may do what
+
+| Word                                                     | Meaning                                                                                         |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| [Project](/docs/concepts/projects)                       | A space for all of these, with its own names, limits, and access                                |
+| [Profile](/docs/concepts/profiles)                       | What sandboxes in a project may use, such as runtimes, GPUs, and ports on the host              |
+| [Token and role](/docs/concepts/access)                  | How a program proves who it is, and the list of what it may do                                  |
+| [Secret](/docs/concepts/secrets-and-identity)            | A value that Capsid stores encrypted and gives only to the sandboxes that you name it for       |
+| [Identity](/docs/concepts/secrets-and-identity#identity) | A token or a certificate that proves to other services which sandbox is calling                 |
+| [Kind](/docs/concepts/kinds)                             | A type of record that you define. A script or a service of yours does what each record asks for |
+| [Budget](/docs/concepts/usage-and-budgets)               | A limit on what a project uses in a day or a month                                              |
+| [Event and metric](/docs/concepts/events-and-metrics)    | What happened in a project, and the numbers that show how it's doing                            |
+
+## Next
+
+- [Quickstart](/docs/quickstart): use the most common ones
+- [Guides](/docs/guides): get one thing done, step by step
+- [Architecture](/docs/architecture): how it works underneath

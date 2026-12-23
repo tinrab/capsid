@@ -1,24 +1,31 @@
 ---
 title: Durable storage
-description: How the storage of durables is kept on three workers, how a commit is acknowledged, how generations fence an old owner or an old sandbox, and how a shard or a key moves on its own when its worker is lost.
+description: How the storage of durables is kept on up to three workers, how a commit is acknowledged, and how it survives the loss of a worker.
 ---
 
-An [object](/docs/reference/script#durable-objects) of a script-backed class keeps its data in a SQLite database inside the script host, and a [durable sandbox with storage](/docs/reference/durable-class#storage) in one inside its sandbox.
-Each commit of that database also reaches the disks of up to three workers before the object answers.
-When the worker of a shard's owner is lost, the shard comes back on another worker without an operator, with every commit that an object was told had succeeded.
+An object of a script class keeps its data in a SQLite database of its own, and so does a durable sandbox with `storage_mib`.
+Every commit reaches the disks of most of up to three workers before the durable answers.
+When a worker is lost, the storage it served moves to another worker without an operator, with every commit that was acknowledged.
+Generations, numbers that only grow, keep the old side from writing after that.
+
+[Objects](/docs/reference/durable-object) and durable sandboxes with [storage](/docs/reference/durable-class#storage) [differ in who writes](#durable-sandboxes-with-storage).
 
 ## Where the data is
 
-An object's database is a SQLite file in the guest of the host that owns its shard.
-At the end of each turn, the host sends the pages that the turn's writes changed to its worker, as one commit, and holds every response the object gave in that turn until the worker answers.
-The worker never opens the database; it writes the pages into its own copy of the file.
+A class splits its keys into **shards**, and one replica of the project's script host owns each shard.
+The database of an object is a SQLite file in the guest of that script host.
 
 Each shard has up to three **replicas**: workers that keep a copy of every object of the shard.
-The first is the worker of the owner's host, and `capsid durable shards CLASS` lists them under `REPLICAS`.
-A copy lives under the worker's state directory, in `durables/CLASS/SHARD/`, as one database file per object, named by the SHA-256 of its key, and a record of the last commit it holds.
+The first is the worker of the owner.
+`capsid durable shards CLASS` lists them under `REPLICAS`.
+A copy lives under the worker's state directory, in `durables/CLASS/SHARD/`, as one database file for each object, named by the SHA-256 of its key, and a record of the last commit that it holds.
+These files are [not encrypted](/docs/architecture/security#durables).
 
-The script host also keeps the database of an object that left its memory, so the object opens again without reading it from the worker.
-Each of the host's executor threads keeps up to 512 MiB of them and removes the longest unused first, and a host removes those of a shard it no longer owns.
+The worker never opens a database.
+It writes the pages that a commit changed into its copy of the file.
+
+The script host also keeps the database of an object that left its memory, so it can open the object again without reading it from the worker.
+Each of the script host's threads keeps up to 512 MiB of them, and removes the longest unused first.
 
 ## How a commit is acknowledged
 
@@ -28,7 +35,7 @@ sequenceDiagram
   participant Owner as Owner's worker
   participant B as Replica B
   participant C as Replica C
-  Host->>Owner: commit: pages of one transaction
+  Host->>Owner: commit: pages of one turn
   Owner->>Owner: write and sync its copy
   par to every other replica
     Owner->>B: the commit, at the shard's generation
@@ -44,70 +51,79 @@ sequenceDiagram
   Host->>Host: release the held responses
 ```
 
-The owner's worker writes the commit to its own copy first, syncs it, and then sends it to the other replicas over a TLS connection between the workers.
-It answers the host once a majority of the shard's replicas have written and synced it, itself among them: 2 of 3, 2 of 2, or 1 of 1.
+1. At the end of each turn of an object, the script host sends the changed pages to its worker as one commit.
+   It holds every response that the object gave in that turn.
+2. The worker writes the commit to its own copy, syncs it, and sends it to the other replicas over TLS.
+3. Once a majority of the replicas have written and synced it, the worker answers: 2 of 3, 2 of 2, or 1 of 1, itself among them.
+   It doesn't wait for the third.
+4. The script host releases the responses.
 
-An object that answers with a [stream](/docs/reference/script#bodies-and-streams) can commit between two pieces of its answer.
-The host holds each piece until the commits before it are acknowledged, so a client never sees a piece whose writes could still be lost.
+An object that answers with a [stream](/docs/reference/script-runtime#bodies-and-streams) can commit between two pieces of its answer.
+The script host holds each piece until the commits before it are acknowledged, so a client never sees a piece whose writes could still be lost.
 If one of those commits fails, the object resets, and the answer breaks off before that piece.
-It doesn't wait for the third.
 
-Each commit names the version of the object it follows: the writer of that version, by its generation, and its sequence number.
-A replica whose copy is another version, because it was down or a message was lost, answers that it is behind.
+Each commit names the version of the object that it follows.
+A replica that has another version, because it was down or a message was lost, answers that it's behind.
 The owner's worker then sends it the object's whole file, which counts as having the commit.
-It does this even after the host has its answer, so a slow replica catches up with the next file it gets.
+It does this even after the script host has its answer, so a slow replica catches up.
 
-If fewer than a majority take a commit, because the others refuse it or don't answer within 10 seconds, the commit fails, and the object resets: its requests in flight fail, and the next one opens it again from the worker's copy.
-The host gives up on its own after 30 seconds without an answer to a commit or a read, and resets the object the same way.
-Whether a failed commit stays is decided later, as for any write whose answer was lost.
+A commit fails if most replicas refuse it or don't answer within 10 seconds.
+The object then resets: its open requests fail, and the next one opens it again from the worker's copy.
+The commit may or may not be there afterwards, as with any write whose answer was lost.
+The script host does the same if its worker gives no answer for 30 seconds.
 
 ## Generations
 
 Every time a shard gets a new owner or new replicas, the leader raises its **generation** by one.
-A replica takes a commit only at the generation its own routes from the leader give the shard, and never at a lower one than it has taken before; it records the highest one on disk.
+A replica takes a commit only at the generation that its own routes from the leader give the shard.
+It records the highest generation that it has taken on disk, and refuses any lower one.
 
-Before the new owner's host reads or writes any object, its worker **claims** the generation at the replicas.
-A claim raises each replica's generation, and each answers with the objects it holds and their versions.
-The claim needs a majority of the replicas.
-When the replicas just changed, the route also names the replicas before the change, under `previous` in `capsid durable shards --json`, and the claim needs a majority of those too.
+Before the script host of a new owner reads or writes an object, its worker **claims** the generation:
 
-Then the owner's worker takes the newest version of each object among the answers, copies it to its own copy if it lacks it, and to every replica that answered without it.
-Only when a majority of the replicas hold every object does the host get to read one.
-If `previous` was named, the worker then tells the leader, which drops it, and the host waits until the worker's routes no longer name it.
+1. It asks the replicas to accept the new generation.
+   Each one that does answers with the objects that it holds and their versions, and refuses the old owner from then on.
+2. It waits for a majority of the replicas.
+   If the shard got new replicas, it also needs a majority of the ones before, which the route names as `previous`.
+3. It takes the newest version of each object among the answers, and stamps it with the new generation.
+4. It copies the stamped versions to its own copy and to every replica that lacks them, until a majority holds every object.
+5. If `previous` was named, it tells the leader, which drops it.
 
-This is why an acknowledged commit survives a move.
-It is on a majority of the replicas of its generation.
-The next claim reaches a majority of the same workers, and two majorities of one set share at least one worker, so the claim sees the commit, or a newer version made from it.
-The claimant copies that version to a majority of its own replicas before it serves, so the same holds at the move after.
+Only then does the script host read an object.
 
-The claim also fences the old owner.
-A majority of the replicas no longer take its generation, so none of its later commits can be acknowledged, even if its worker never hears that the shard moved.
-When the old owner tries, the commit fails and its object resets.
+An acknowledged commit survives this, because it's on a majority of the replicas, and the claim reaches a majority of the same workers.
+Two majorities of one set share at least one worker, so the claim sees the commit, or a newer version made from it.
+The claimant copies that version to a majority before it serves, so the same holds at the next move.
+
+The stamp is needed because versions are ordered by generation first.
+Without it, a commit that reached only one replica before a move, and that nobody was told about, could later win over a version that the claim served.
+
+The claim also stops the old owner.
+Most of the replicas no longer take its generation, so none of its later commits can be acknowledged, even if its worker never hears that the shard moved.
 
 ## Alarms
 
-An object's [alarm](/docs/reference/script#alarms) is a column of its database, so it changes only with a commit.
-Each commit also names the alarm the object has after it, and every replica keeps an index of the shard's alarms, one entry per object, in `alarms.json` beside the objects.
-A replica updates the index from each commit it writes, from each whole file it receives, and when it removes an object.
-It writes the index before the commit's record, so after a crash the index can name an alarm that a commit never finished, but it never misses one that finished.
+An object's [alarm](/docs/reference/durable-object#alarms) is a column of its database, so it changes only with a commit.
+Each commit also names the alarm that the object has after it, and every replica keeps an index of the shard's alarms.
+A replica updates the index from each commit that it writes and from each whole file that it receives.
+It writes the index before the commit's record, so after a crash the index can name an alarm of a commit that never finished, but it never misses one that did.
 
-The host that owns a shard reads the index from its worker once for each generation it owns, with `GET /v1/storage/alarms?class=&shard=&generation=` on the guest API.
-The worker answers after it has claimed the shard at that generation, so the index holds every acknowledged commit; a read that fails is tried again a second later.
-It keeps the earliest time of each object in memory and runs the alarm then.
-An entry in the index only says when to look: before running the handler, the host opens the object and reads the alarm from its database, and skips the run if the object no longer has one.
+The script host that owns a shard reads the index from its worker once for each generation, after the claim.
+It keeps the earliest time of each object in memory.
+When an alarm is due, it opens the object and reads the alarm from the database, and does nothing if there isn't one any more.
 
-The turn that ran the alarm clears it in the same commit as its writes, unless the handler set a new one.
-If the turn fails, the alarm stays stored, and the host tries again after 2, 4, 8, 16, 32, and 64 seconds, then clears it.
-An alarm the host couldn't deliver at all, because the object's storage wouldn't open, is tried again every 2 seconds without counting.
-So an alarm whose host is lost runs on the next owner, possibly a second time if the old owner ran it but couldn't commit.
+Once the handler and its `waitUntil` work are done, a commit of its own clears the alarm, unless the handler set a new one.
+So if the owner is lost between the handler's last commit and this one, the alarm runs again on the next owner.
+A handler that fails is [tried again](/docs/reference/durable-object#alarms) a few times.
+An alarm whose script host is lost runs on the next owner.
 
-Nothing on the leader watches alarms.
-A shard always has an owner while the project's script host has a ready replica, and that owner reads the index, so alarms need no wake-up from the controller.
+For script classes, nothing on the leader watches alarms.
+A shard has an owner for as long as the script host has a ready replica, and that owner reads the index.
 
 ## Durable sandboxes with storage
 
-An image class with `storage_mib` uses the same shards, replicas, and messages, with one difference: no host owns a shard, and each key's sandbox writes its own object.
-The replicas fence by the key's generation instead of the shard's.
+An image class with `storage_mib` uses the same shards, replicas, and messages.
+But no script host owns a shard: each key has its own sandbox, and that sandbox writes the key's database.
+So the replicas compare the generation of the key.
 
 ```mermaid
 sequenceDiagram
@@ -126,129 +142,112 @@ sequenceDiagram
   Worker-->>Agent: acknowledged
 ```
 
-The leader gives the key's durable a new generation every time a new instance serves it, as after a failover or a class update.
-A replica records the highest generation it saw for each object, and refuses a claim, a commit, or a whole copy sent for a commit at a lower one.
-So once the new sandbox's worker has claimed the key at a majority, the old sandbox, wherever it still runs, can't get a commit acknowledged.
-A generation never goes back for a key name: one removed and made again starts above the class's highest generation, and its database starts empty, past what the removed key left on the replicas.
-
-A sandbox whose commit failed opens its storage again, which claims the object again at the same generation.
-The failed commit may still sit on a replica that the claim didn't reach, while the sandbox writes another commit with the same sequence number.
-So each claim also has a number, higher than the one before it, and a version is the generation, the claim's number, and the sequence, compared in that order.
-The replica with the failed commit is then behind and takes the newer one, and no later claim can mistake one for the other.
-The number starts at the worker's clock, so it grows across a restart of the worker too.
-
-A claim of one object goes on 250 ms after a majority of the replicas answered, since the next commit brings the others up to date.
+The leader gives a key a new generation every time a new instance serves it, as after a failover or a class update.
+Once the new sandbox's worker has claimed the key at a majority, the old sandbox can't get a commit acknowledged, wherever it still runs.
+A key that is removed and made again starts above the class's highest generation, with an empty database.
 
 The sandbox's worker doesn't need to be a replica.
 It sends each commit to every replica and answers once a majority applied it.
-A replica that is behind gets the object's whole file from one that applied the commit.
+A claim of one key waits at most 250 milliseconds more once a majority of the replicas have answered, since the next commit brings the others up to date.
 
-The first replica of a shard is its **keeper**.
-When the replicas change, the keeper claims the whole shard at the new generation, as an owner does for a script class, copies every object to the new replicas, and tells the leader, which drops `previous`.
+A sandbox whose commit failed claims its key again at the same generation.
+The failed commit may still be on a replica that the claim didn't reach.
+So each claim also has a number that is higher than the one before it, and a later version always wins over the failed one.
+
+When a shard's replicas change, its first replica, the **keeper**, claims the whole shard as an owner does, and copies every object to the new replicas.
 Until then, sandboxes of the shard's keys wait before they load or commit.
 
-The guest agent, PID 1 in the sandbox, holds the database file on the sandbox's own disk and answers `/v1/storage/sql`, `/v1/storage/kv`, and `/v1/alarm` from it.
-After a failed commit it drops the file, and the next request loads it again through the worker.
-It also delivers the alarm: when it's due, it asks its worker, which sends `POST /__capsid/alarm` to the class port in turn with the key's other requests.
+The guest agent keeps the database file on the sandbox's own disk and answers the [storage routes](/docs/reference/guest-api-durables#storage-of-a-durable-sandbox) of the guest API from it.
+It also delivers the alarm, through its worker, in turn with the key's other requests.
+If the handler fails, the agent tries again after 2, 4, 8, 16, and 32 seconds, and then clears the alarm.
 
-The worker counts the requests that reach each of its sandboxes, and holds the turn of a serial one, without the controller.
-Every 2 seconds it reports which sandboxes had requests or open connections, and the alarm each one's storage now holds.
-The leader keeps those sandboxes up for their idle time from then, and starts a stopped one when its alarm is due.
-Only starting a stopped sandbox is a write on the controller.
-
-When the worker of a sandbox with storage and no volume has been silent for 20 seconds, the leader creates a new instance of the key on another worker, which raises its generation.
-It does that at once if a request keeps the key up; an idle key just stops, and starts elsewhere at its next request.
-The old instance is told to stop, and is removed once its worker says it stopped.
+Every 2 seconds, the worker reports which sandboxes had requests or open connections, and the alarm of each one.
+The leader keeps those sandboxes running for their idle time, and starts a stopped one when its alarm is due.
 
 ## The worker's lease
 
-A worker counts its lease from when it sent the last heartbeat its controller answered, which is before the controller saw it.
-When 10 seconds pass without one, it refuses its hosts' requests to their objects, their commits, and their reads of stored objects.
-A worker cut off from the cluster therefore stops serving its shards on its own.
+A worker counts its lease from when it sent the last heartbeat that a leader answered.
+After 10 seconds without one, it refuses requests to the objects of its shards, their commits, and reads of stored objects.
+So a worker that is cut off from the cluster stops serving its shards without being told.
 
-The lease isn't what keeps writes safe; the replicas' generations are.
-What the lease bounds is how long an old owner, cut off and not yet told, can answer reads from what it last held.
+The replicas' generations keep writes safe.
+The lease limits how long an old owner can answer reads from what it last held.
 
 ## When a worker is lost
 
-The leader hears from each worker every 2 seconds, and lists one as offline after 10 seconds without a heartbeat.
-It moves the shards whose owner runs on that worker once the worker has been silent for the lease and a margin, 20 seconds in all, so the old worker has fenced itself first.
+| After the worker's last heartbeat | What happens                                                                                 |
+| --------------------------------- | -------------------------------------------------------------------------------------------- |
+| 10 seconds                        | Its lease ends, and it refuses its shards' requests. The leader shows it as offline          |
+| 20 seconds                        | Its shards move to script hosts on other workers, and its durable sandboxes to other workers |
+| 1 to 2 seconds later              | The new owner's worker has claimed each shard, and requests reach it                         |
+| 40 seconds                        | The project's script host gets a replacement replica on another worker                       |
+
+The leader waits the 10 seconds after the lease so that the old worker has stopped first.
 A new leader doesn't know when the old one last heard from a worker, so it counts the silence from when it first found the worker offline.
+
+A shard moves only to a script host that runs.
+With one replica of the script host, its shards are served again after its replacement is ready; with two or more on different workers, they move after 20 seconds.
 
 A shard moves only when a majority of its replicas, and of `previous`, answer the leader.
 Until then it stays with its old owner, and `capsid durable shards` says why under `WAITING`.
 
-The new owner is a ready host of the project on a live worker, one that is enrolled, online, and not draining.
-The new replicas are the new owner's worker first, then the old replicas that are still live, then other live workers that keep the fewest replicas, up to three.
-A replica that is silent for 20 seconds, or forgotten, is replaced the same way, even when the owner stays; the owner claims the new generation and copies every object to the new replica.
+A durable sandbox starts elsewhere at once if a request keeps it running, and otherwise at its next request.
+The old instance is told to stop, and is removed once its worker says that it has.
 
-| After the worker's last heartbeat | What happens                                                                |
-| --------------------------------- | --------------------------------------------------------------------------- |
-| 10 s                              | Its lease runs out, and it refuses its shards' requests                     |
-| 10 s                              | The leader lists it as offline                                              |
-| 20 s                              | Its shards move to hosts on other workers, if a majority of replicas answer |
-| A second or two later             | The new owner's worker has claimed each shard, and requests reach it        |
-| 40 s                              | The script host gets a replacement replica on another worker                |
-
-A shard can move only to a host that runs.
-The script host is a service with `failover = "replace_unreachable"`, so after 40 seconds it gets a replacement replica on another worker.
-With one host replica, that is when its shards come back; with two or more on different workers, they move after 20.
+A replica that is silent for 20 seconds, or forgotten, is replaced even when the owner stays.
+The owner claims the new generation and copies every object to the new replica.
 
 ## Moves, drains, and forgetting a worker
 
-When a host joins, the leader spreads shards to it, as the [durable class reference](/docs/reference/durable-class#shards) describes.
-A shard can now go to a host on any live worker: that worker becomes its first replica and gets each object in the claim.
-The other replicas are the best two of the old ones, so at most one copy moves.
+When a script host starts, the leader spreads shards to it, as the [durable class reference](/docs/reference/durable-class#shards) describes.
+Its worker becomes the shard's first replica and gets each object in the claim.
+The other two replicas are kept from the old ones, so at most one copy moves.
 A shard whose copy to new replicas hasn't finished doesn't move again.
 
-A host that is being replaced, by a new revision, a scale-down, or a [drain](/docs/guides/drain-or-replace-a-host), stops being a candidate, so its shards move to another host while it still runs.
-Its replica stops only after it owns no shard, or when its drain timeout passes.
-A request the old host was running when its shard moved fails if it writes, and its object starts again on the new host.
+A script host that is being replaced, by a new revision, a scale-down, or a [drain](/docs/guides/drain-or-replace-a-host), loses its shards to others while it still runs.
+It stops once it owns no shard, or when its drain timeout passes.
+A request that it was running when a shard moved fails if it writes.
 
-`capsid cluster forget NODE` removes the worker from every shard's replicas.
-A majority of the rest still hold every acknowledged commit, because the commit reached a majority of all of them, and at most this one is gone from it.
-The leader then picks a replacement replica.
+A draining worker's replicas move to other workers too.
+A worker that other workers can't reach, one with `--control-only`, keeps no replicas.
 
-A worker deletes the copy of a shard as soon as its routes no longer name it as a replica.
-Removing a class reaches every worker the same way, including one that was down at the time and later returns.
+`capsid cluster forget NODE` removes the worker from every shard's replicas, and the leader picks a replacement.
+A worker deletes its copy of a shard as soon as its routes no longer name it, also when it was down at the time and returns later.
 
 ## One or two workers
 
-A cluster of one worker keeps one copy of each shard, and acknowledges a commit when that worker has it.
-Losing the worker's disk loses the data.
+A cluster of one worker keeps one copy of each shard.
+If it loses the disk, the data is lost.
 
 A cluster of two keeps two copies, and both must have a commit before it's acknowledged.
-When one worker is lost, commits to its shards stop, and so does failover, since one of two isn't a majority.
+When one worker is lost, commits stop, and so does failover, since one of two isn't a majority.
 They resume when the worker returns, or when you forget it, which leaves one copy.
 
-Three or more workers keep three copies and lose nothing acknowledged when any one worker is lost.
+With three or more workers, no acknowledged commit is lost with any one of them.
 
 ## Sizes and the quota
 
-The worker that keeps a shard first, the first of its replicas, adds up the sizes of the shard's object files every 30 seconds and sends them with its counts of requests and commits in its report to the leader.
-The leader keeps the size on the shard's record, sums the shards of each project, and compares the sum with the `durable_mib` quota of the project and of each level above it.
-When a project is at a quota, the routes it sends to workers mark its shards full, and a worker refuses a commit that would make an object bigger than the version it holds, before the commit goes to any replica.
-Since the sizes are up to 30 seconds old, a project can pass its quota by what it writes in that time.
+The worker of a shard's first replica adds up the sizes of the shard's files every 30 seconds and reports them.
+When a project is at its [`durable_mib` quota](/docs/reference/durable-class#storage-limits), the routes that workers get mark its shards as full.
+A worker then refuses a commit that would make an object bigger, before the commit reaches any replica.
 
-## What isn't fenced
+## What isn't protected
 
-- A side effect outside storage, such as a `fetch` to another service, can run twice: once from the old owner before its lease ran out, and again on the new one.
-- An old owner cut off from the cluster can answer reads from what it last held until its lease runs out, up to 10 seconds.
-- A failed commit resets the object, and its requests in flight fail.
-  The commit may or may not be there afterwards.
-- An alarm can run twice for the same reason: the old owner ran it, and its commit that cleared it failed.
-- A replica gets a whole object at a time when it is behind or new, so an object of several hundred megabytes takes a while to copy, and the claim of a shard full of them takes longer.
+- A side effect outside storage, such as a `fetch` to another service, can happen twice: once from the old owner, and again on the new one.
+- An alarm can run twice, if the old owner ran it but was lost before the commit that clears it.
+- An old owner that is cut off can answer reads from what it last held until its lease ends, up to 10 seconds.
+- A replica that is behind or new gets a whole object at a time, so an object of several hundred megabytes makes a claim longer.
 
 ## Where the code is
 
-| Crate                    | What it holds                                                                                                                                                                                                                                                     |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capsid-durable-storage` | A shard's files and their crash order in `src/shard/`, the replica protocol and its simulation in `src/replica/`, a worker's shards in `src/shards/`, the requests and alarms of its sandboxes in `src/keys/`, and what it reports to the leader in `src/meters/` |
-| `capsid-quorum`          | The generations, majorities, claims, and requests that durables and ledgers share                                                                                                                                                                                 |
-| `capsid-isolate`         | The host's side: an object's turns, gates, and commits in `src/executor/durable.rs`, alarms in `src/alarms/`, and WebSockets in `src/sockets.rs`                                                                                                                  |
-| `capsid-durable-sqlite`  | The SQLite database of one durable and the pages of each commit, which the script host and the guest agent share                                                                                                                                                  |
-| `capsid-agent`           | A durable sandbox's storage and alarm, in `src/storage/`                                                                                                                                                                                                          |
-| `capsid-cluster`         | The connections between replicas in `src/replicas.rs`, and the report of settled shards to the leader                                                                                                                                                             |
-| `capsid-guest-gateway`   | The guest API's commit and read routes, in `src/gateway/storage.rs`                                                                                                                                                                                               |
-| `capsid-store`           | Owners, replicas, failover, and settling, in `src/controller/durables/shards/`, and the failover of sandboxes in `src/controller/durables/`                                                                                                                       |
-| `capsid-daemon`          | How long each worker has been silent, in `src/contacts.rs`                                                                                                                                                                                                        |
+| Crate                    | What it holds                                                                                                                                                                                                             |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid-durable-storage` | A shard's files in `src/shard/`, the replica protocol and its simulation in `src/replica/`, a worker's shards in `src/shards/`, the requests and alarms of its sandboxes in `src/keys/`, and its reports in `src/meters/` |
+| `capsid-quorum`          | The generations, majorities, claims, and requests that durables and ledgers share                                                                                                                                         |
+| `capsid-isolate`         | The script host's side: turns and commits in `src/executor/durable.rs`, alarms in `src/alarms/`, and WebSockets in `src/sockets.rs`                                                                                       |
+| `capsid-durable-sqlite`  | The SQLite database of one durable and the pages of each commit, which the script host and the guest agent share                                                                                                          |
+| `capsid-agent`           | A durable sandbox's storage and alarm, in `src/storage/`                                                                                                                                                                  |
+| `capsid-cluster`         | The connections between replicas in `src/replicas.rs`, and requests from other workers in `src/durables.rs`                                                                                                               |
+| `capsid-guest-gateway`   | The guest API's commit and read routes, in `src/gateway/storage.rs`                                                                                                                                                       |
+| `capsid-store`           | Owners, replicas, and failover of shards in `src/controller/durables/shards/`, and of sandboxes in `src/controller/durables/`                                                                                             |
+| `capsid-daemon`          | How long each worker has been silent, in `src/contacts.rs`                                                                                                                                                                |

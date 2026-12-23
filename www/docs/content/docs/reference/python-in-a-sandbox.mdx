@@ -1,0 +1,386 @@
+---
+title: 'Python SDK: inside a sandbox'
+description: What a Python program in a sandbox can use, from its identity and result to child sandboxes, ledgers, buckets, keys, and operators.
+---
+
+A Python program in a sandbox uses the [guest API](/docs/reference/guest-api) through functions and classes of the [`capsid` package](/docs/reference/python-sdk).
+The program needs the package, but neither the `capsid` command nor a token.
+
+```python
+import json
+
+import capsid
+
+me = capsid.identity()
+print(me["name"], me["node"])
+capsid.result(json.dumps({"rows": 128}).encode())
+```
+
+What a sandbox can use depends on its [settings](/docs/reference/manifest#access-to-capsid-from-inside).
+A name that the settings don't list raises `NotFound` or `PermissionDenied`.
+
+## Functions
+
+| Function                                             | Meaning                                                                                                             |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `identity()`                                         | Returns [who the sandbox is](/docs/reference/guest-api#identity), as a dictionary                                   |
+| `token(audience, lifetime=None)`                     | Returns a signed token for another service                                                                          |
+| `certificate()`                                      | Returns a certificate of the sandbox's identity, with its key                                                       |
+| `result(data)`                                       | Posts up to 1 MiB of bytes as the result                                                                            |
+| `broker(name)`                                       | Returns the URL of a [broker route](/docs/reference/egress#broker-route)                                            |
+| `brokers()`                                          | Returns the sandbox's broker routes                                                                                 |
+| `events(kinds=None, after=None, name=None, wait=30)` | Yields the [events](/docs/reference/guest-api#events) of the project, forever                                       |
+| `lifecycle(after=0, wait=30)`                        | Yields the sandbox's own [events](/docs/reference/guest-api#sleep-and-wake), such as `woke` and `restored`, forever |
+| `hold(seconds)`                                      | Keeps the sandbox awake for up to 3,600 seconds (1 hour). `hold(0)` ends the hold                                   |
+| `handed_over()`                                      | Tells Capsid, after a `stopping` event, that it can stop the sandbox                                                |
+| `service(name)`                                      | Returns a [`Service`](#services)                                                                                    |
+| `spawn(name, image, argv=None, ...)`                 | Starts a child sandbox, and returns a [`Child`](#child-sandboxes)                                                   |
+| `children()`                                         | Returns the current children, as dictionaries                                                                       |
+| `buckets()`                                          | Returns the names of the sandbox's [buckets](#buckets)                                                              |
+
+`after` is the `sequence` of the last event that you have, and `wait` is how many seconds one request waits.
+`/v1/secrets` and `/v1/credentials` have no function.
+Use a [`Client`](#client) for them.
+
+### Client
+
+Every function on this page takes `client=`, and so does every class that sends requests.
+Without it, they share one `Client`, which connects to the sandbox's guest API.
+
+`Client(socket_path=None, timeout=45, prefix="/v1")` sends requests to a Unix socket.
+
+| Method                                                                 | Meaning                                                                              |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `call(method, path, query=None, body=None, headers=None, raw=None)`    | Sends a request, and returns its JSON answer. A failure raises its `CapsidError`     |
+| `request(method, path, query=None, body=None, headers=None, raw=None)` | Returns the status, the headers, and the bytes of the answer, whatever the status is |
+| `stream(method, path, query=None, headers=None)`                       | Returns the response, from which you read the body                                   |
+
+`path` is without `/v1`, `body` is sent as JSON, and `raw` is sent as bytes:
+
+```python
+answer = capsid.Client().call("POST", "/secrets", body={"wait_ms": 0})
+print(list(answer["values"]))
+```
+
+## Services
+
+A `Service` is a [private service](/docs/reference/guest-api#private-services) that the sandbox may call.
+It has the attributes `name`, `address`, `ports`, `ready`, `wakes`, `ordinals`, `holder`, and `version`.
+`follow(wait=30)` yields the service each time it changes.
+
+```python
+import capsid
+
+database = capsid.service("database")
+print(database.address, database.ready)
+```
+
+## Child sandboxes
+
+`capsid.spawn` starts a sandbox within the sandbox's [children budget](/docs/reference/guest-api#child-sandboxes).
+
+```python
+import capsid
+
+child = capsid.spawn("resize", "docker.io/library/alpine:3.22", ["echo", "done"])
+child.wait()
+print(child.logs()["text"])
+child.remove()
+```
+
+| Argument     | Default     | Meaning                                                                               |
+| ------------ | ----------- | ------------------------------------------------------------------------------------- |
+| `name`       | required    | The child's name                                                                      |
+| `image`      | required    | One of the images in the budget                                                       |
+| `argv`       | the image's | The program and its arguments                                                         |
+| `kind`       | `"job"`     | `"job"` or `"service"`                                                                |
+| `replicas`   | 1           | The replicas of a service                                                             |
+| `env`        | none        | Environment variables                                                                 |
+| `resources`  | none        | The [`[resources]`](/docs/reference/manifest#resources) of the manifest               |
+| `egress`     | `"none"`    | `"public"` for internet access, if the parent has it                                  |
+| `ledgers`    | none        | Ledgers of the parent, each with `"read"` or `"append"`, such as `{"orders": "read"}` |
+| `restart`    | none        | `"on_failure"` or `"unless_stopped"`                                                  |
+| `children`   | none        | A budget for the child's own children: `max`, `vcpus`, `memory_mib`, and `images`     |
+| `bundles`    | none        | Bundles of the parent, such as `[{"bundle": "BUNDLE_ID", "target": "/app"}]`          |
+| `workdir`    | the image's | The working directory                                                                 |
+| `job`        | none        | The [`[job]`](/docs/reference/manifest#jobs) settings of the manifest                 |
+| `request_id` | made up     | If you call `spawn` again with the same ID, you get the first child                   |
+
+A `Child` has these methods.
+`replica` is the number of a replica.
+
+| Method                                                          | Meaning                                                                                                                  |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `inspect(wait=0)`                                               | Returns the child, as a dictionary. For a job, it waits up to `wait` seconds for the end                                 |
+| `wait(poll=30)`                                                 | Waits for the end of a job, and returns the child                                                                        |
+| `logs(replica=0, attempt=None, serial=False, offset=0, wait=0)` | Returns a part of the output: `text`, `offset`, `next`, `attempt`, and `truncated`                                       |
+| `follow(replica=0, offset=0)`                                   | Yields the output as text as it arrives, forever                                                                         |
+| `exec(argv, replica=0, wait=30, request_id=None)`               | Runs a command, and returns its [state](/docs/reference/guest-api#child-sandboxes) once it exits or after `wait` seconds |
+| `command(request, attempt, replica=0, wait=30)`                 | Returns the state of a command that `exec` started. Pass the `request_id` and `attempt` that `exec` returned             |
+| `result(replica=0, attempt=None)`                               | Returns the bytes that the child posted with `capsid.result`, or raises `NotFound`                                       |
+| `remove(request_id=None)`                                       | Removes the child                                                                                                        |
+
+## Ledgers
+
+`capsid.Ledger(name)` is a [ledger](/docs/reference/guest-api-ledgers) of the sandbox.
+
+```python
+import capsid
+
+ledger = capsid.Ledger("orders")
+with ledger.holding():
+    ledger.append(b"first", "second")
+for entry in ledger.read().entries:
+    print(entry.index, entry.kind, entry.data)
+```
+
+| Name                                   | Meaning                                                                                                                          |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `append(*entries, expect_next=None)`   | Appends bytes or text as one batch, and returns an `Appended`                                                                    |
+| `read(start=1, limit=None, wait=0)`    | Returns a `Page` of entries                                                                                                      |
+| `follow(start=1)`                      | Yields each `Entry`, forever. If `start` was trimmed, a `SnapshotRef` comes first                                                |
+| `tail(linearizable=False)`             | Returns a `Tail`                                                                                                                 |
+| `claim(expect_next=None)`              | Claims the ledger, and returns a `Claimed`                                                                                       |
+| `release()`                            | Releases the claim, and returns a `Claimed`                                                                                      |
+| `holding(expect_next=None)`            | A `with` block that claims the ledger, gives you the epoch, and releases the claim at its end                                    |
+| `put_snapshot(index, data)`            | Stores bytes as the application's state through `index`, and returns a `SnapshotRef`                                             |
+| `put_snapshot_objects(index, objects)` | Stores a list of [bucket objects](/docs/reference/guest-api-ledgers#snapshots-of-bucket-objects) as the snapshot                 |
+| `snapshots()`                          | Returns the `SnapshotRef` of each snapshot that the ledger keeps, oldest first                                                   |
+| `snapshot(index="latest")`             | Returns a `Snapshot`                                                                                                             |
+| `trim(through)`                        | Deletes entries through `through`, or through the oldest snapshot that the ledger keeps, if that is earlier. Returns a `Trimmed` |
+| `epoch`                                | The epoch of this object's claim, or `None`. The ledger sends it with every write                                                |
+
+| Class         | Attributes                                                                                                               |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `Appended`    | `start`, `end`, `tail`, `epoch`                                                                                          |
+| `Page`        | `entries`, `next`, `tail`, and `snapshot`, which is set if `start` was trimmed                                           |
+| `Entry`       | `data`, and the [fields of its header](/docs/reference/guest-api-ledgers#entries). `text()` and `json()` decode the data |
+| `Tail`        | `first`, `next`, `epoch`, `holder`, `snapshot`                                                                           |
+| `Claimed`     | `epoch`, and the `index` of the claim's or release's entry                                                               |
+| `SnapshotRef` | `index`, `size_bytes`, `digest`, `epoch`, `holder`, `objects`                                                            |
+| `Snapshot`    | `index`, `digest`, `data`, `objects`                                                                                     |
+| `Trimmed`     | `first`, the first index left                                                                                            |
+
+**Rules**
+
+- A write is sent again for 30 seconds after a 503, a 504, or a lost connection.
+  Then it raises `UnknownOutcome`, and the entries may or may not be in the ledger.
+- Every method that writes takes `request_id=`.
+  To repeat a write from another process, such as a restarted sandbox, pass the ID of the first try within 60 seconds.
+- A wrong `expect_next` or an old epoch raises `Conflict`, with the ledger's `next` and `epoch` in `details`.
+- If you start `holding()` on the main thread, SIGTERM releases the claim and ends the process with status 143.
+
+### Replicas
+
+A `Replica` follows a ledger and keeps an application's state up to date with it.
+It claims the ledger when nobody holds it, so that one of several replicas writes.
+
+| Argument         | Default      | Meaning                                                                        |
+| ---------------- | ------------ | ------------------------------------------------------------------------------ |
+| `ledger`         | required     | A `Ledger`                                                                     |
+| `state`          | required     | The application's [state](#the-state-of-a-replica)                             |
+| `snapshot_every` | 1,000        | How many entries the holder applies between two snapshots                      |
+| `claim`          | `True`       | Whether to claim the ledger. Use `False` with a `read` binding                 |
+| `interval`       | 1.0          | Seconds between two attempts to claim, and before a failed step is tried again |
+| `client`         | the ledger's | The `Client` for lifecycle events                                              |
+
+| Name                            | Meaning                                                                                                                |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `start()`, `close()`            | Start and stop the replica's threads. `close()` releases the claim. A `with` block calls both                          |
+| `holding`                       | Whether this replica holds the claim                                                                                   |
+| `propose(*entries, timeout=30)` | Appends entries, waits until the state has applied them, and returns the index that the state has reached              |
+| `writing()`                     | A `with` block for the holder that gives you a `ReplicaWriter`                                                         |
+| `wait_for(index, timeout=30)`   | Waits until the state has applied `index`, and returns the index that it has reached                                   |
+| `barrier(timeout=30)`           | Waits until the state has every entry that was acknowledged before the call, and returns the index that it has reached |
+| `catch_up(wait=0, until=None)`  | Applies the next page of entries now, and returns the index that the state reached                                     |
+| `store_snapshot()`              | Stores a snapshot now, trims the ledger, and returns the snapshot's index                                              |
+| `hand_over()`                   | Releases the claim for good, and calls `capsid.handed_over()`                                                          |
+
+In a `writing()` block, the state has applied every entry.
+`ReplicaWriter.append(*entries, request_id=None)` appends right after them, and `next` is the index that it uses next.
+
+**Rules**
+
+- A replica doesn't hold the claim right after `start()`.
+  The first attempt to claim comes after `interval` seconds.
+- A write on a replica without the claim raises [`NotHolder`](/docs/reference/python-sdk#errors).
+  A server then forwards the request to the [holder name](/docs/reference/private-network#reach-the-replica-that-writes) of its service.
+- `propose`, `wait_for`, and `barrier` raise `TimedOut` after `timeout` seconds.
+- The holder stores a snapshot every `snapshot_every` entries, and trims the ledger to the oldest snapshot that it keeps.
+- On `stopping`, a replica calls `hand_over()`.
+  After `woke`, `forked`, and `restored`, it checks whether it still holds the claim.
+- If you start the replica on the main thread, SIGTERM releases the claim and ends the process with status 143.
+- A failure in a thread, such as one that the state raises, is printed to standard error and tried again.
+
+### The state of a replica
+
+The state is an object with the four methods of the protocol `capsid.State`:
+
+| Method              | Meaning                                                                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied()`         | Returns the index of the last entry that the state has applied. A state that is only in memory starts at 0                            |
+| `apply(entries)`    | Applies the entries, and records the index of the last one in the same step. If it can't, applying an entry twice must change nothing |
+| `snapshot()`        | Returns the state as of `applied()`, as bytes or as a list of bucket objects                                                          |
+| `restore(snapshot)` | Replaces the state with a `Snapshot`                                                                                                  |
+
+`apply` also gets the entries of claims and releases, which have no data.
+
+`capsid.SQLiteState(path)` is a state in a SQLite file.
+The holder runs a write as a transaction.
+The transaction is committed once the ledger has the pages that it changed.
+
+```python
+import time
+
+import capsid
+
+state = capsid.SQLiteState("/var/lib/app/app.sqlite")
+with capsid.Replica(capsid.Ledger("app"), state) as replica:
+    # Only one of the replicas gets the claim. The others wait here.
+    while not replica.holding:
+        time.sleep(0.1)
+    with state.transaction(replica) as write:
+        write.execute("CREATE TABLE IF NOT EXISTS t (n INTEGER)")
+        write.execute("INSERT INTO t VALUES (?)", (1,))
+    # Pass write.index to wait_for on another replica to read this write there.
+    print(write.index, state.query("SELECT * FROM t"))
+```
+
+| Name                        | Meaning                                                                                                    |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `transaction(replica)`      | A `with` block for one transaction, with `execute(sql, parameters)`. After the block, `index` is its entry |
+| `query(sql, parameters=())` | Runs a query, and returns its rows as tuples                                                               |
+| `connection()`              | Returns the read-only `sqlite3` connection. Hold `state.lock` while you use it                             |
+
+- If the append fails, or its outcome is unknown, the file returns to what the ledger had before.
+- A transaction can change as many pages as fit into one entry, 1,020 KiB after compression.
+- The state's index is in the file `PATH.applied`.
+
+### Testing without Capsid
+
+The module `capsid.testing` keeps ledgers in memory, with the rules of the guest API:
+
+```python
+import capsid
+import capsid.testing
+
+ledgers = capsid.testing.FakeLedgers(["orders"], seed=7)
+first = capsid.Ledger("orders", client=ledgers.client("a"))
+second = capsid.Ledger("orders", client=ledgers.client("b"))
+first.append(b"one")
+print(second.read().entries[0].data)
+```
+
+`FakeLedgers(names, seed=None, chance=0.05)` answers every write without a fault if you give no `seed`.
+With a seed, it answers some writes with 503 or 504, before or after they took effect, takes the claim away, and trims to a snapshot.
+`chance` is how often each of these happens.
+The same seed gives the same faults.
+
+| Method                                              | Meaning                                                                      |
+| --------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `client(sandbox)`                                   | Returns the `Client` of a sandbox with this name, for `Ledger` and `Replica` |
+| `stop(sandbox, reason="retire", deadline_at=60000)` | Sends the sandbox a `stopping` event                                         |
+| `handed_over(sandbox)`                              | Whether the sandbox has answered it                                          |
+| `event(sandbox, kind, **fields)`                    | Sends the sandbox another lifecycle event, such as `woke`                    |
+| `take_claim(name)`                                  | Takes the claim of a ledger away, so that its holder's next write is refused |
+
+## Buckets
+
+`capsid.Bucket(name)` is a [bucket](/docs/reference/guest-api-buckets) of the sandbox.
+
+```python
+import capsid
+
+reports = capsid.Bucket("reports")
+reports.put("2026/report.txt", b"all is well", content_type="text/plain")
+for found in reports.list("2026/"):
+    print(found.key, found.size, reports.get(found.key))
+```
+
+| Method                                                                                              | Meaning                                                                                                               |
+| --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `put(key, data, content_type=None, metadata=None, if_match=None, if_absent=False, request_id=None)` | Writes bytes as the object, and returns its description                                                               |
+| `get(key, range=None, if_match=None)`                                                               | Returns the bytes. `range=(0, 99)` returns the first 100                                                              |
+| `open(key, range=None, if_match=None)`                                                              | Returns a stream of the bytes. Close it when you're done                                                              |
+| `download(key, destination)`                                                                        | Writes the bytes to a file                                                                                            |
+| `head(key)`                                                                                         | Returns the description without the bytes                                                                             |
+| `copy(source, key, source_bucket=None, if_absent=False)`                                            | Writes the object `source` under `key`, and returns the description. `source_bucket` is another bucket of the sandbox |
+| `remove(key, if_match=None)`                                                                        | Removes the object, and returns its description, or `None` if there was none                                          |
+| `list(prefix="", delimiter=None)`                                                                   | Yields the description of every object under the prefix. With a `delimiter`, it leaves out the objects below it       |
+| `page(prefix="", delimiter=None, after=None, limit=None)`                                           | Returns one page with `objects`, the `prefixes` up to a `delimiter`, and `next`, which you pass as `after`            |
+
+A description has `key`, `etag`, `size`, `content_type`, `written_at`, and `metadata`.
+`if_match` is the ETag that the object must have, and `if_absent=True` writes only if the key has no object.
+If the condition fails, the method raises `PreconditionFailed`.
+
+If the answer of a `put` was lost, repeat it with the same `request_id`.
+The second one succeeds even if its condition fails by now, because the object is the first one's.
+
+## KMS keys
+
+`capsid.KmsKey(name)` is a [KMS key](/docs/reference/kms) of the sandbox.
+Data and contexts are bytes, or text, which is sent as UTF-8.
+
+| Method                              | Meaning                                                                                              |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `encrypt(plaintext, context=None)`  | Returns the ciphertext, which starts with `capsid:`                                                  |
+| `decrypt(ciphertext, context=None)` | Returns the plaintext, as bytes                                                                      |
+| `rewrap(ciphertext, context=None)`  | Returns the ciphertext encrypted again with the key's newest version                                 |
+| `data_key(context=None)`            | Returns a `DataKey`: a random 256-bit key as `plaintext`, and the same key encrypted as `ciphertext` |
+| `sign(message)`                     | Returns the signature                                                                                |
+| `verify(message, signature)`        | Returns whether the signature is valid                                                               |
+| `public_key()`                      | Returns the public key of the newest version, in PEM                                                 |
+
+An operation that the binding doesn't allow raises `PermissionDenied`.
+
+## Certificate authorities
+
+`capsid.CertificateAuthority(name)` is a [certificate authority](/docs/reference/ca) of the sandbox.
+
+| Method                                        | Meaning                                                                                                  |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `issue(names=None, csr=None, lifetime=None)`  | Returns an `Issued` with `certificate`, `key`, `bundle`, and `expires_at`. With a `csr`, `key` is `None` |
+| `sign_host(public_key, names, lifetime=None)` | Returns an SSH host certificate for the key and the host names, as the line of a `-cert.pub` file        |
+| `bundle()`                                    | Returns the roots in PEM, or `authorized_keys` lines for an SSH authority                                |
+
+## Operators
+
+`capsid.operator(kind, reconcile, workers=8, stop=None)` reconciles the objects of a [kind](/docs/reference/kinds#a-workload-as-the-reconciler) that names the sandbox's workload.
+It runs until `stop`, a `threading.Event`, is set.
+
+```python
+import capsid
+
+
+def reconcile(counter, ctx):
+    if counter["removing_since"] is not None:
+        ctx.release("counter")
+        return None
+    ctx.finalize("counter")
+    ctx.status({"ready": True, "observed_generation": counter["generation"]})
+    return None
+
+
+capsid.operator("counter", reconcile)
+```
+
+`reconcile` gets the object, with its [fields](/docs/reference/kinds#an-objects-fields), and a context.
+It returns `None`, or the seconds after which to run again.
+
+| Method of the context | Meaning                                             |
+| --------------------- | --------------------------------------------------- |
+| `status(value)`       | Sets the object's status                            |
+| `finalize(name)`      | Adds a finalizer, which delays the object's removal |
+| `release(name)`       | Removes a finalizer                                 |
+
+**Rules**
+
+- `reconcile` runs after an object changes, and for every object when the sandbox starts to hold the kind and every `resync_every_ms`.
+- It runs once at a time for each object, and for up to `workers` objects at once.
+- What the context got is written after `reconcile` returns.
+  If `reconcile` raises, nothing is written, and it runs again after 1 second.
+  The wait doubles with each failure, up to 5 minutes.
+- One sandbox holds the kind at a time.
+  The others ask for it every 5 seconds.
+
+[Run an operator in a sandbox](/docs/guides/run-an-operator-in-a-sandbox) deploys one.

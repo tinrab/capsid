@@ -406,7 +406,7 @@ enum Command {
     Inspect { name: Name },
 
     #[command(
-        about = "Create a profile from `default` as Capsid ships it, or change one; every project that uses it gets the change at once"
+        about = "Create a profile, which starts with the values of a new cluster's `default`, or change one; every project that uses it gets the change at once"
     )]
     Put {
         name: Name,

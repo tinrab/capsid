@@ -1,10 +1,10 @@
 ---
 title: cluster.toml
-description: Every field of the file that capsid cluster up takes, its defaults, and what each action changes on a host.
+description: Every field of the file that capsid cluster up reads, what each action does to a host, and what is refused.
 ---
 
-`capsid cluster up FILE` brings hosts to what the file says.
-[Set up a cluster from one file](/docs/guides/set-up-a-cluster) shows how.
+`cluster.toml` lists the hosts of a cluster and what each one runs.
+[`capsid cluster up`](/docs/reference/cli/clusters#capsid-cluster-up) installs and configures the hosts to match it, over your own SSH, and [`capsid cluster down`](/docs/reference/cli/clusters#capsid-cluster-down) stops or removes them.
 
 ```toml title="cluster.toml"
 name = "prod"
@@ -32,79 +32,148 @@ role = "worker"
 args = ["--cpu-overcommit", "2"]
 ```
 
-An unknown field is an error.
+An unknown field is an error, and the file has at most 256 KiB.
+
+To write your first one, follow [Set up a cluster from one file](/docs/guides/set-up-a-cluster).
 
 ## The cluster
 
-| Field              | Default       | What it is                                                                |
-| ------------------ | ------------- | ------------------------------------------------------------------------- |
-| `name`             | Required      | The name of your context for the cluster                                  |
-| `api.host`         | None          | The host name of [the route to the API](/docs/reference/route#the-api)    |
-| `acme.email`       | Required      | Where the CA may write about the certificates                             |
-| `acme.agree_terms` | Required      | `true` when you agree to the CA's terms of service; nothing else is taken |
-| `acme.directory`   | Let's Encrypt | The CA's directory URL                                                    |
+| Field              | Default       | Range            | Meaning                                                                |
+| ------------------ | ------------- | ---------------- | ---------------------------------------------------------------------- |
+| `name`             | required      | a name           | Names the cluster in the output, and your context for it               |
+| `api.host`         | none          | a host name      | The host name of the [route to the API](/docs/reference/route#the-api) |
+| `acme.email`       | required      | an email address | Where the CA can write to you about the certificates                   |
+| `acme.agree_terms` | required      | `true`           | Says that you agree to the CA's terms of service                       |
+| `acme.directory`   | Let's Encrypt | an `https` URL   | The directory of the ACME CA                                           |
 
-`[api]` and `[acme]` need a host with `edge = true`.
-`cluster up` sets them and never removes them: `capsid route rm api` and `capsid certificate acme rm` do.
-A CA that wants an account binding, or has private roots, is set with [`capsid certificate acme put`](/docs/guides/serve-routes-over-https) instead.
+**Rules**
 
-## Hosts
+- `[api]` and `[acme]` are optional, and each needs a host with `edge = true`.
+  `acme.email` and `acme.agree_terms` are required in `[acme]`.
+- Without `[api]`, your context uses the controllers' own addresses.
+- `cluster up` sets the route and the ACME account, and never removes them.
+  To remove them, run `capsid route rm api` and `capsid certificate acme rm`.
+- For a CA that needs an account binding or has private roots, leave out `[acme]` and run [`capsid certificate acme put`](/docs/guides/serve-routes-over-https#cas-that-need-an-account-binding).
 
-| Field          | Default        | What it is                                                                                |
-| -------------- | -------------- | ----------------------------------------------------------------------------------------- |
-| `name`         | Required       | What the output and `--host` call it                                                      |
-| `address`      | Required       | The IP address where the other hosts reach it                                             |
-| `role`         | Required       | `controller` or `worker`                                                                  |
-| `ssh`          | `root@ADDRESS` | Where you reach it: `[user@]host`, `ssh://[user@]host:port`, or a host of `~/.ssh/config` |
-| `worker`       | `true`         | `false` for a controller that runs no instances                                           |
-| `edge`         | `false`        | Whether it [serves routes](/docs/reference/route#edges)                                   |
-| `edge_listen`  | `0.0.0.0:443`  | Where the edge listens                                                                    |
-| `labels`       | None           | The labels of its worker                                                                  |
-| `taints`       | None           | The taints of its worker                                                                  |
-| `cluster_port` | 7000           | The port on `address` where a controller serves the other hosts                           |
-| `api_port`     | 7443           | The port on `address` where a controller serves the API                                   |
-| `ingress_port` | 7001           | The port on `address` where the other hosts reach a worker                                |
-| `args`         | None           | More flags for `capsid daemon` or `capsid worker`, such as `["--runsc", "/opt/runsc"]`    |
+## `[[host]]`
 
-- A cluster has 1, 3, or 5 controllers, and the file names at most 256 hosts.
-- Names, addresses, and `ssh` destinations are unique.
-- `args` can't have a flag that another field sets, such as `--label`.
-- An edge serves certificates from the CA when the file has `[acme]`, and plain HTTP otherwise, unless `args` names `--edge-certificates` or `--edge-behind-tls`.
+| Field          | Default          | Range                                       | Meaning                                                                                  |
+| -------------- | ---------------- | ------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `name`         | required         | a name                                      | What the output and `--host` call the host                                               |
+| `address`      | required         | a private IP address                        | Where the other hosts reach it                                                           |
+| `role`         | required         | `controller`, `worker`                      | What it runs                                                                             |
+| `ssh`          | `"root@ADDRESS"` | `[USER@]HOST` or `ssh://[USER@]HOST:PORT`   | Where you reach it; `HOST` can be a host of your `~/.ssh/config`                         |
+| `worker`       | `true`           | `true`, `false`                             | Whether a controller also runs instances                                                 |
+| `edge`         | `false`          | `true`, `false`                             | Whether it runs an [edge](/docs/reference/edge)                                          |
+| `edge_listen`  | `"0.0.0.0:443"`  | an IP address and a port                    | Where the edge listens                                                                   |
+| `labels`       | none             | up to 32                                    | The [labels](/docs/concepts/clusters) of the host's worker                               |
+| `taints`       | none             | up to 32                                    | The taints of the host's worker                                                          |
+| `cluster_port` | 7000             | 1 to 65,535                                 | The port on `address` where a controller serves the other hosts                          |
+| `api_port`     | 7443             | 1 to 65,535                                 | The port on `address` where a controller serves the API                                  |
+| `ssh_listen`   | none             | an IP address and a port                    | Where a controller serves [SSH to sandboxes](/docs/guides/connect-to-a-sandbox-over-ssh) |
+| `ingress_port` | 7001             | 1 to 65,535                                 | The port on `address` where the other hosts reach a worker                               |
+| `args`         | none             | flags of `capsid daemon` or `capsid worker` | More flags for the host's daemon                                                         |
 
-## What it does to a host
+**Rules**
 
-| Action in `--plan`                | When                                                                      |
-| --------------------------------- | ------------------------------------------------------------------------- |
-| copy the release                  | The host doesn't have this version under `/opt/capsid/releases`           |
-| install                           | It isn't in the cluster yet, or its daemon is stopped and its service old |
-| upgrade                           | It runs another release, and you passed `--upgrade`                       |
-| start the cluster                 | No controller of the file is in a cluster; the first one starts it        |
-| join the cluster                  | The cluster exists, and the host isn't in it                              |
-| change the service and restart it | The file or the host's service changed                                    |
-| start                             | Only its daemon is stopped                                                |
+- A file has 1, 3, or 5 controllers, and at most 256 hosts.
+- `name`, `address`, and `ssh` are unique.
+- `address` is in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, or `fc00::/7`.
+- The SSH user is root, or can run `sudo` without a password.
+- `cluster_port`, `api_port`, `ssh_listen`, and `worker = false` are for controllers, and `ingress_port` is for workers.
+- A controller with `worker = false` can't have `edge`, `labels`, or `taints`.
+- `edge_listen` needs `edge = true`.
+- With `[acme]`, an edge serves certificates from that CA.
+  Without it, the edge serves plain HTTP, unless `args` has `--edge-certificates` or `--edge-behind-tls`.
+- `cluster up` allows each host with `edge = true` to serve routes, and never withdraws this.
+- A key in `labels` or `taints` has at most 63 bytes, and a value has 1 to 127.
 
-On the host, `capsid install` does the work, and [Installation](/docs/installation#install) lists what it changes there.
-`cluster up` refuses, before it changes any host:
+`args` can't have a flag that Capsid writes itself:
 
-- a host that isn't x86-64, runs no systemd, has no `/dev/kvm`, or lacks packages on another distribution than Debian and Ubuntu;
-- a host that runs another version of Capsid, without `--upgrade` or with other formats;
-- a host whose role changed, that belongs to another cluster, or that runs a Capsid of its own and isn't the file's first controller.
+| Flags                                                      | Instead                                    |
+| ---------------------------------------------------------- | ------------------------------------------ |
+| `--label`, `--taint`                                       | `labels`, `taints`                         |
+| `--edge`, `--edge-acme`                                    | `edge` and `edge_listen`, and `[acme]`     |
+| `--api-listen`, `--ingress-endpoint`, `--ssh-listen`       | `api_port`, `ingress_port`, `ssh_listen`   |
+| `--no-worker`                                              | `worker = false`                           |
+| `--state-dir`, `--guest-assets`, `--seal-file`, `--socket` | None; `cluster up` needs the paths it sets |
 
-## Secrets
+## What `cluster up` does
 
-The seal file and the enrollment credentials pass through the memory of your `capsid` from one SSH connection to another, and are never written to your disk.
-An enrollment credential works once, for 15 minutes.
-Your context's token is in your configuration directory, readable only by you.
+`capsid cluster up FILE --plan` prints the actions for each host and changes nothing.
 
-## Commands
+| Action                            | When                                                                                 |
+| --------------------------------- | ------------------------------------------------------------------------------------ |
+| copy the release                  | The host doesn't have this version in `/opt/capsid/releases`                         |
+| install                           | The host isn't in the cluster, or its daemon is stopped and its service has changed  |
+| start the cluster                 | The host is the file's first controller, and none of the controllers is in a cluster |
+| join the cluster                  | The host isn't in the cluster, and isn't the one that starts it                      |
+| change the service and restart it | The host's part of the file has changed, or someone changed its service              |
+| start                             | Only the host's daemon is stopped                                                    |
+| upgrade                           | The host runs another release, and you use `--upgrade`                               |
 
-| Command                                                      | What it does                                                             |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| `capsid cluster up FILE --plan`                              | Prints the actions and changes nothing                                   |
-| `capsid cluster up FILE [--release ARCHIVE]`                 | Applies the file; a host without the release needs the archive           |
-| `capsid cluster up FILE --upgrade --release ARCHIVE`         | Moves the cluster to another release with the same formats               |
-| `capsid cluster down FILE`                                   | Stops every daemon and keeps the rest                                    |
-| `capsid cluster down FILE --purge --yes`                     | Stops every sandbox, and removes Capsid and its state from every host    |
-| `capsid cluster down FILE --host NAME --yes [--timeout 10m]` | Drains one host, takes it out of the cluster, and removes Capsid from it |
+**Rules**
 
-`--ssh-config FILE` makes them all use another `ssh` configuration than yours.
+- On each host, [`capsid install`](/docs/installation#install) does the work.
+- Copying a release needs `--release ARCHIVE`, and so does an upgrade.
+  The archive has to have the same version as the `capsid` that you run.
+- Controllers are installed one at a time, and before the workers.
+- An upgrade stops all daemons before it starts one on the new release.
+  Sandboxes keep running.
+- If the upgrade brings another version of Firecracker, it can't restore the memory of sandboxes that sleep.
+  `cluster up` then changes nothing and names them; wake them, or use `--yes` and lose their memory.
+- A host that you take out of the file stays in the cluster.
+  `cluster up` prints its node with the commands that remove it.
+- If `cluster up` stops halfway, run it again; it continues from what each host has.
+
+## What it refuses
+
+`cluster up` first asks every host what it has.
+If one can't match the file, it names each such host with the reason and changes nothing:
+
+- a host that isn't x86-64, doesn't run systemd, or has no `/dev/kvm`;
+- a host that lacks programs that Capsid needs, on a distribution other than Debian and Ubuntu;
+- a host in the cluster that runs another release, without `--upgrade`;
+- a host in the cluster whose release stores its data in other formats, even with `--upgrade`;
+- a host that isn't in the cluster and has another release; upgrade it there with `capsid install --upgrade`;
+- a host with another role than in the file;
+- a host that belongs to another cluster;
+- a worker that the cluster doesn't know, such as one that was removed from it;
+- a host with a Capsid of its own, unless it's the first controller of a new cluster.
+
+While a controller of the cluster is stopped, `cluster up` can't ask it about its workers.
+It then finds a worker that the cluster doesn't know only at the end, after it has changed the other hosts.
+
+To change a host's role, take the host out with `cluster down --host` while the file still has the old role, and then add it with the new one.
+
+## What `cluster down` leaves
+
+| Command                                      | What stops                            | What stays                                            |
+| -------------------------------------------- | ------------------------------------- | ----------------------------------------------------- |
+| `capsid cluster down FILE`                   | The daemons                           | Sandboxes, which keep running, and everything on disk |
+| `capsid cluster down FILE --host NAME --yes` | The daemon of one host, after a drain | The rest of the cluster                               |
+| `capsid cluster down FILE --purge --yes`     | All daemons and sandboxes             | The packages it installed from the distribution       |
+
+**Rules**
+
+- After the first command, `capsid cluster up` starts the daemons again.
+- `--host` waits 5 minutes for the host's work to move away, or as long as `--timeout`.
+  If work is left, it stops, and the host stays in the cluster.
+- `--host` can't take out the only controller, and can't be used with `--purge`.
+- `--host` doesn't edit the file, so remove the host's entry too.
+
+<Callout type="warn">
+
+`--purge` deletes every volume of the cluster, and `--host` removes Capsid with its state from the host.
+
+</Callout>
+
+## Keys and tokens
+
+- The key that seals the cluster's secrets travels from one controller to the next through the memory of your `capsid`.
+  It's never written to your disk.
+- The credential that a host joins with works once, for 15 minutes.
+- `cluster up` creates a token with the role `cluster-admin`, which is valid for 90 days, and stores it in a context named after the cluster.
+  It makes this context the active one.
+- When the token has expired, the next `cluster up` creates another.
+- The context is in your configuration directory, and only you can read it.

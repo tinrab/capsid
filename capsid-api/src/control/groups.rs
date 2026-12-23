@@ -69,8 +69,14 @@ impl Request for Submit {
     }
 
     fn run(self, context: Context<'_>) -> Result<workload::Inspection> {
-        let Self { target, request } = self;
+        let Self {
+            target,
+            mut request,
+        } = self;
         let request_id = request.request_id;
+        context
+            .store
+            .resolve_private_network(&mut request.spec.template.launch)?;
         let spec = Valid::create(request.spec)?;
         // Resolve accepted identities before consulting mutable live prerequisites.
         let workload = if let Some(workload) = context
@@ -82,7 +88,7 @@ impl Request for Submit {
             let launch = &spec.template.launch;
             context
                 .store
-                .validate_private_attachment(launch.private_network.as_ref())?;
+                .validate_private_attachment(launch.private_attachment()?.as_ref())?;
             require_no_restart(&launch.secrets)?;
             context.store.check_bindings(&launch.secrets)?;
 

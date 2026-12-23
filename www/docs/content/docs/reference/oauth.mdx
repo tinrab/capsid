@@ -1,79 +1,164 @@
 ---
 title: OAuth
-description: The endpoints, clients, tokens, and limits of sign-in in a browser at the route to the API.
+description: The endpoints, clients, steps, tokens, errors, and limits of browser sign-in at the route to the API.
 ---
 
-The API is an OAuth 2.1 authorization server at the cluster's [route to the API](/docs/reference/route#the-api).
-People sign in through the cluster's providers that have [`--browser`](/docs/reference/oidc#providers), and allow an app to act for them.
-Each endpoint answers only through an edge that serves HTTPS, since its URLs must be ones that browsers and apps trust; elsewhere it answers `not_found`.
-Only the leader runs them; an edge always reaches the leader.
+At the cluster's [route to the API](/docs/reference/route#the-api), Capsid is an OAuth 2.1 authorization server.
+People sign in through a provider that has [`--browser`](/docs/reference/oidc#providers), and let an app, such as an MCP client, act for them with their roles.
+
+```sh
+curl https://capsid.example.com/.well-known/oauth-authorization-server
+```
+
+```json
+{
+  "issuer": "https://capsid.example.com",
+  "authorization_endpoint": "https://capsid.example.com/oauth/authorize",
+  "token_endpoint": "https://capsid.example.com/oauth/token",
+  "revocation_endpoint": "https://capsid.example.com/oauth/revoke",
+  "registration_endpoint": "https://capsid.example.com/oauth/register",
+  "response_types_supported": ["code"],
+  "grant_types_supported": ["authorization_code", "refresh_token"],
+  "code_challenge_methods_supported": ["S256"],
+  "token_endpoint_auth_methods_supported": ["none"],
+  "scopes_supported": ["capsid"],
+  "client_id_metadata_document_supported": true,
+  "authorization_response_iss_parameter_supported": true
+}
+```
 
 ## Endpoints
 
-| Endpoint                                      | What it does                                                                |
-| --------------------------------------------- | --------------------------------------------------------------------------- |
-| `GET /.well-known/oauth-authorization-server` | The server's metadata, RFC 8414, with `https://HOST` as its issuer          |
-| `GET /.well-known/oauth-protected-resource`   | The resource's metadata, RFC 9728, also below it for a path such as `/v1/x` |
-| `GET /oauth/authorize`                        | Starts a sign-in for an app                                                 |
-| `POST /oauth/token`                           | Turns a code or a refresh token into tokens                                 |
-| `POST /oauth/revoke`                          | Ends the session of an access or refresh token, RFC 7009                    |
-| `POST /oauth/register`                        | Registers a public app, RFC 7591                                            |
+| Endpoint                                      | What it does                                           | Standard |
+| --------------------------------------------- | ------------------------------------------------------ | -------- |
+| `GET /.well-known/oauth-authorization-server` | Returns the server's metadata                          | RFC 8414 |
+| `GET /.well-known/oauth-protected-resource`   | Returns the API's metadata                             | RFC 9728 |
+| `GET /oauth/authorize`                        | Starts a sign-in for an app                            | RFC 6749 |
+| `POST /oauth/token`                           | Exchanges a code or a refresh token for tokens         | RFC 6749 |
+| `POST /oauth/revoke`                          | Ends the session of an access token or a refresh token | RFC 7009 |
+| `POST /oauth/register`                        | Registers an app                                       | RFC 7591 |
 
-`/oauth/provider`, `/oauth/callback`, and `/oauth/consent` are the steps of the sign-in in the browser.
+**Rules**
 
-A request through the edge without a valid bearer answers `401` with `WWW-Authenticate: Bearer resource_metadata="https://HOST/.well-known/oauth-protected-resource/PATH"`, where `PATH` is the request's own, so an MCP client finds the server from the URL it was given.
+- The metadata and `/oauth/authorize` answer only through an edge that serves HTTPS, since browsers and apps must be able to trust their URLs.
+  Elsewhere they answer `not_found`.
+- The metadata comes from any controller.
+  Only the leader answers the other endpoints, and an edge always reaches the leader.
+- The API's metadata is also at the path of each resource, such as `/.well-known/oauth-protected-resource/v1/mcp`.
+- The only scope is `capsid`.
+  What an app can do comes from the person's [roles](/docs/reference/roles).
+- `/oauth/provider`, `/oauth/callback`, and `/oauth/consent` are steps of the sign-in in the browser, not for apps.
+
+A request through the edge without a valid bearer gets this response, so an MCP client finds the server from the URL that it was given:
+
+```http
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer resource_metadata="https://capsid.example.com/.well-known/oauth-protected-resource/v1/mcp"
+```
 
 ## Apps
 
-An app's `client_id` is one of four kinds.
+An app is a public client: it has no secret, and proves itself with PKCE.
+Its `client_id` is one of four kinds:
 
-| Client ID              | App                                                                                                    |
-| ---------------------- | ------------------------------------------------------------------------------------------------------ |
-| `capsid`               | The CLI's `capsid login --url`, which redirects to `http://127.0.0.1:PORT/callback`                    |
-| `edge`                 | An edge, for a browser on a [route for people](/docs/reference/route#people); it redirects to the page |
-| An `https` URL         | An app's client metadata document at that URL, which names the URL as its `client_id`                  |
-| From `/oauth/register` | An app that registered itself, with `token_endpoint_auth_method` `none`                                |
+| Client ID              | App                                                                                                        |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `capsid`               | `capsid login --url`, with the redirect URI `http://127.0.0.1:PORT/callback`                               |
+| `edge`                 | An edge, for a browser on a [route for people](/docs/reference/route#people); the redirect URI is the page |
+| An `https` URL         | An app with a client metadata document at that URL                                                         |
+| From `/oauth/register` | An app that registered itself                                                                              |
 
-The controller fetches a metadata document once per sign-in: at most 5 KiB, within 5 seconds, without following redirects, and only from a public address.
-A document whose `token_endpoint_auth_method` is anything but `none` is refused, and so is one at the API's own address.
+**Redirect URIs**
 
-A registration lists 1 to 8 redirect URIs and a name of at most 128 bytes.
-A cluster keeps at most 1,024 registrations, and drops one unused for 30 days.
-When it has 1,024, a new registration takes the place of the one that was unused for longest and has no session.
+- An app has 1 to 8 redirect URIs.
+- A redirect URI is `https`, or `http` on `localhost`, `127.0.0.1`, or `[::1]`, and has no fragment.
+- The URI in a request must equal one of the app's.
+  On a loopback address, only the port can differ.
+- If an app has one URI, a request can leave it out.
 
-A redirect URI is `https`, or `http` on `localhost`, `127.0.0.1`, or `[::1]`.
-The one a request names must equal one the app listed, except that a loopback address matches on any port.
+**Metadata documents**
+
+- The URL has a path, and no credentials, fragment, or `.` and `..` segments.
+- The document names its own URL as `client_id`, and lists `redirect_uris`.
+  Its `token_endpoint_auth_method`, if it has one, is `none`.
+- The controller fetches it at each sign-in: at most 5 KiB, within 5 seconds, without following redirects, and only from a public address.
+- A URL at the API's own address is refused.
+
+**Registrations**
+
+- `/oauth/register` answers 201 with the `client_id`.
+- A cluster keeps 1,024 registrations.
+  One that is unused for 30 days is removed.
+- When there are 1,024, a new registration replaces the one that was unused for longest and has no session.
+  If all have sessions, it fails with `quota_exceeded`.
+
+An app without a name, or with one over 128 bytes, is shown as "An unnamed client".
 
 ## A sign-in
 
-1. The app sends the browser to `/oauth/authorize` with `response_type=code`, its `client_id`, a `redirect_uri`, a `state`, and a PKCE `code_challenge` with `code_challenge_method=S256`.
-   A `resource` is optional and must be the API or a path below it.
-   A resource of `https://HOST/v1/mcp/PROJECT` also offers the providers of that project, by its path or ID.
-   A request with an unknown app or redirect URI gets a page that says so; any other fault goes back to the app as an `error`.
-2. The person picks a provider, which is skipped when there is one, and signs in there.
-3. The controller checks the ID token as for [any sign-in](/docs/reference/oidc#id-tokens), and that the person holds a role.
-4. A page names the app, where its document lives or that it registered itself, where it sends the person back, and who they signed in as; the person allows or denies it.
-   The CLI and the edge skip this page.
-5. The browser goes back to the app with `code`, `state`, and `iss`.
-   For the edge, it goes back to the route's `/.capsid/enter` with a ticket for the page instead, which the edge changes for a pass.
+1. The app opens `/oauth/authorize` in the browser with these parameters:
 
-A cookie ties the steps to the browser that began them.
-A sign-in lasts 10 minutes; a cluster holds at most 1,024 at once, and 16 from one address.
+   | Parameter               | Default            | Meaning                               |
+   | ----------------------- | ------------------ | ------------------------------------- |
+   | `response_type`         | required           | `code`                                |
+   | `client_id`             | required           | The app                               |
+   | `redirect_uri`          | the app's only one | Where the browser returns to          |
+   | `code_challenge`        | required           | The PKCE challenge                    |
+   | `code_challenge_method` | required           | `S256`                                |
+   | `state`                 | none               | A value that Capsid returns unchanged |
+   | `resource`              | the API            | The API's URL or a path below it      |
+
+2. The person picks a provider and signs in there.
+   With only one provider, the browser opens it at once.
+   People see the providers of the cluster; a resource of `https://HOST/v1/mcp/PROJECT` adds those of that project, by path or ID.
+3. The controller checks the ID token as for [any sign-in](/docs/reference/oidc#id-tokens), and that the person holds a role.
+4. The person allows or denies the app on a page that shows the app's name, whether it has a document and where or registered itself, the host that the browser returns to, and who signed in.
+   The CLI and the edge skip this page.
+5. The browser returns to the app with `code`, `state`, and `iss`.
+   For the edge, it returns to the route's `/.capsid/enter` with a ticket, which the edge exchanges for a pass.
+
+**Rules**
+
+- A cookie ties the steps to the browser that started them.
+- A person has 10 minutes to finish.
+- A cluster runs at most 1,024 browser sign-ins at once, and 16 from one address.
 
 ## Tokens
 
-`POST /oauth/token` takes a form.
-With `grant_type=authorization_code` it needs `code`, `redirect_uri`, `client_id`, and `code_verifier`; a code works once, for 60 seconds.
-With `grant_type=refresh_token` it needs `refresh_token` and `client_id`.
+`POST /oauth/token` takes a form:
 
-An app's tokens are a [session](/docs/reference/oidc#sessions) of the person, which `capsid session ls` shows with the app's name.
+| `grant_type`         | Other fields                                         |
+| -------------------- | ---------------------------------------------------- |
+| `authorization_code` | `code`, `redirect_uri`, `client_id`, `code_verifier` |
+| `refresh_token`      | `refresh_token`, `client_id`                         |
 
-| Token         | Lasts                                                                                       |
-| ------------- | ------------------------------------------------------------------------------------------- |
-| Access token  | An hour, and no longer than the session; a refresh replaces it                              |
-| Refresh token | Until the session ends; each refresh gives a new one, and using an old one ends the session |
+The response is JSON with `access_token`, `token_type` (`Bearer`), `expires_in` in seconds, `refresh_token`, and `scope`.
 
-The CLI's session has no refresh token, and its access token lasts as long as the session.
-An app's access token works only through the edge's address it was granted at, or on the controllers' own API.
+| Token         | Lasts                                                |
+| ------------- | ---------------------------------------------------- |
+| Code          | 60 seconds, and works once                           |
+| Access token  | An hour, or until the session ends if that is sooner |
+| Refresh token | Until the session ends, and works once               |
 
-A refused token request answers `400` with `error`: `invalid_request`, `invalid_grant`, or `unsupported_grant_type`.
+**Rules**
+
+- An app's tokens belong to a [session](/docs/reference/oidc#sessions) of the person, which `capsid session ls` shows with the app's name.
+  The session lasts as long as the provider's `--session-ttl`.
+- Each refresh replaces both tokens.
+  Using an old refresh token ends the session, since someone else may have it.
+- An app's access token works only at the address that granted it, and on the controllers' own API.
+- The CLI gets no refresh token: its access token lasts as long as its session.
+- `/oauth/revoke` takes the form field `token`, and answers 200 also for a token that it doesn't know.
+
+## Errors
+
+| Endpoint           | Response                                                          | `error`                                                                                                                      |
+| ------------------ | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `/oauth/authorize` | A page, for an unknown app or a redirect URI that isn't the app's |                                                                                                                              |
+| `/oauth/authorize` | A redirect to the app, with `error` and `error_description`       | `unsupported_response_type`, `invalid_request`, `invalid_target`, `temporarily_unavailable`, `access_denied`, `server_error` |
+| `/oauth/token`     | 400                                                               | `invalid_request`, `invalid_grant`, `unsupported_grant_type`                                                                 |
+| `/oauth/register`  | 400                                                               | `invalid_client_metadata`, `invalid_redirect_uri`                                                                            |
+| `/oauth/revoke`    | 400, only for a body that isn't a form                            | `invalid_request`                                                                                                            |
+
+`access_denied` means that the provider or the person refused, or that the person holds no role.
+`temporarily_unavailable` also means that no provider has `--browser`.

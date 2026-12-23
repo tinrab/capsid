@@ -1,65 +1,121 @@
 ---
 title: Faults
-description: The faults a project injects into its instances, the private calls between them, and its ledgers, with their fields, limits, and what each one does.
+description: The faults a project injects into its instances, the private calls between them, and its ledgers, with their targets, fields, and limits.
 ---
 
-A fault belongs to a project and breaks one thing for a while, so you can see what your services do when it happens.
-Capsid undoes it when its time runs out or when you remove it, and the workers that apply it stop at its end even if they don't hear from a controller.
+A fault breaks one thing in a project for a while, so you can see what your services do when it happens.
+You start one with a `capsid fault` command, and Capsid undoes it when its time ends or when you remove it.
+[Test a database under faults](/docs/guides/test-a-database-under-faults) shows them in use.
 
 ```sh
-capsid fault partition --between workload/kv/0 --and workload/kv/1 workload/kv/2 --for 30s
+capsid fault partition --between workload/kv/0 \
+  --and workload/kv/1 workload/kv/2 --for 30s
 capsid fault ls
-capsid fault rm 0b7c5d6e-1f2a-4b3c-8d9e-0a1b2c3d4e5f
+capsid fault rm FAULT_ID
 ```
+
+The first command prints the fault's ID, which goes in place of `FAULT_ID`.
+Workers stop applying a fault at its end even if they can't reach a controller.
 
 ## Kinds
 
-| Kind             | Command                                                    | What it does                                                                                       |
-| ---------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `partition`      | `capsid fault partition --between T... --and T...`         | Refuses private calls between the two sets of instances, both ways, and cuts the open ones         |
-| `delay`          | `capsid fault delay --between T... --and T... --by 200ms`  | Holds each piece of the private calls between the two sets for the delay, both ways                |
-| `pause`          | `capsid fault pause T`                                     | Pauses the instance's VM; it answers nothing and isn't ready until the fault ends                  |
-| `kill`           | `capsid fault kill T`                                      | Kills the instance's attempt without a handover or its `pre_stop`; it restarts by its policy       |
-| `clock`          | `capsid fault clock T --by 1h`                             | Steps the guest's wall clock by the offset, forward or back with `-`, and back when the fault ends |
-| `ledger_move`    | `capsid fault ledger-move LEDGER`                          | Gives the ledger a new generation, sequenced by its next replica                                   |
-| `ledger_replica` | `capsid fault ledger-replica LEDGER --node NODE [--by MS]` | Stops the ledger's sequencer sending to the replica on `NODE`, or delays each send by `--by`       |
+| Kind             | Command                                                       | What it does                                                                                 |
+| ---------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `partition`      | `capsid fault partition --between T... --and T...`            | Refuses private calls between two sets of instances, both ways, and cuts the open ones       |
+| `delay`          | `capsid fault delay --between T... --and T... --by 200ms`     | Holds each piece of the private calls between two sets of instances for this time, both ways |
+| `pause`          | `capsid fault pause T`                                        | Pauses the instance's VM, which answers nothing and isn't ready until the fault ends         |
+| `kill`           | `capsid fault kill T`                                         | Kills the instance's attempt without its `pre_stop`, and it restarts by its policy           |
+| `clock`          | `capsid fault clock T --by 1h`                                | Steps the guest's clock, back with a `-` as in `--by -1h`, and undoes the step at the end    |
+| `ledger_move`    | `capsid fault ledger-move LEDGER`                             | Gives the ledger a new generation, with another replica as the sequencer                     |
+| `ledger_replica` | `capsid fault ledger-replica LEDGER --node NODE [--by 200ms]` | Stops the ledger's sequencer sending to the replica on `NODE`, or delays each send by `--by` |
 
-A target `T` is an instance by name or ID, `workload/NAME` for every replica of a workload, or `workload/NAME/ORDINAL` for one replica.
-Capsid resolves targets when the fault starts: a replica that replaces one later isn't reached.
-`pause`, `kill`, and `clock` name one instance, and `pause` and `clock` need a Firecracker one.
+`T` is a target:
 
-A `kill` ends once the instance runs another attempt, and a `ledger_move` as soon as the new generation is recorded; neither is undone.
-Partitions and delays reach the private calls of [connected services](/docs/guides/connect-services), including holder names; they don't touch a sandbox's egress or its calls to the guest API.
+| Target                  | What it names                           |
+| ----------------------- | --------------------------------------- |
+| `NAME` or an ID         | One instance                            |
+| `workload/NAME`         | Every replica of a workload             |
+| `workload/NAME/ORDINAL` | One replica of a workload, such as `/0` |
+
+**Rules**
+
+- Capsid resolves targets when the fault starts.
+  The fault doesn't apply to a replica that starts later.
+- A target without an instance is refused, and `pause`, `kill`, and `clock` need a running one.
+- `pause`, `kill`, and `clock` take one instance, which can have only one of these faults at a time.
+- `pause` and `clock` need an instance of the `firecracker` runtime.
+- No instance can be on both sides of a partition or a delay.
+- Partitions and delays apply to the private calls of [connected services](/docs/guides/connect-services), including calls to holder names.
+  A sandbox's egress and its calls to the guest API aren't affected.
+- If a partition and a delay cover the same pair of instances, the partition wins.
+  Of two delays for one pair, or two faults of one ledger replica, the older one holds.
+- `NODE` is the ID of a worker that keeps a replica of the ledger and isn't its sequencer.
+  `capsid ledger inspect` shows them.
+- A `ledger_move` is refused while the ledger's last move isn't settled, and for a ledger with one replica.
+- What a killed VM's kernel had written to its disks survives, even without a flush.
+  So a `kill` finds a missing `fsync` only for data that was still in the guest's memory.
+
+## Durations
+
+| Value                                  | Default | Range                          |
+| -------------------------------------- | ------- | ------------------------------ |
+| `--for`                                | `1m`    | 1 ms to 1 hour                 |
+| `--by` of `delay` and `ledger-replica` | none    | 1 ms to 10 seconds             |
+| `--by` of `clock`                      | none    | 1 ms to 1 day, forward or back |
+
+**Rules**
+
+- A duration is a whole number with a unit: `ms`, `s`, `m`, `h`, or `d`.
+- `ledger-move` takes no `--for`, since it's done as soon as the new generation is recorded.
+- A `kill` ends when the instance runs another attempt.
+  If its policy doesn't restart it, the fault stays `active` until `--for` ends.
+- `kill` and `ledger_move` aren't undone.
+- A guest that doesn't answer when its `clock` fault ends keeps the wrong time.
 
 ## Fields
 
-`capsid fault ls` and `capsid fault inspect ID` show:
+`capsid fault ls` shows each fault's `ID`, `KIND`, `STATE`, and `ENDS`, where the state of an ended fault is its reason.
+`capsid fault inspect ID`, and `--json` with every command, show these fields:
 
-| Field        | Meaning                                                                                                       |
-| ------------ | ------------------------------------------------------------------------------------------------------------- |
-| `spec`       | The kind and its fields, and `duration_ms`                                                                    |
-| `reach`      | The instances or the ledger the fault reached when it started                                                 |
-| `created_at` | When it started                                                                                               |
-| `ends_at`    | When it ends unless you remove it first                                                                       |
-| `state`      | `active`, or `ended` with `at` and a `reason`: `expired`, `removed`, `done`, or `gone` (its target went away) |
+| Field              | Meaning                                                                                    |
+| ------------------ | ------------------------------------------------------------------------------------------ |
+| `id`, `project`    | The IDs of the fault and its project                                                       |
+| `spec.kind`        | The kind                                                                                   |
+| `spec.duration_ms` | How long the fault lasts                                                                   |
+| `reach`            | What the targets were at the start: an `instance`, `calls` between two sets, or a `ledger` |
+| `created_at`       | When the fault started                                                                     |
+| `ends_at`          | When it ends, unless you remove it first                                                   |
+| `state`            | `active`, or `ended` with the time in `at` and a `reason`                                  |
 
-## Limits
+`spec` also has the fields of its kind:
 
-| Limit                     | Value                                         |
-| ------------------------- | --------------------------------------------- |
-| Duration (`--for`)        | 1 ms to 1 hour; the CLI's default is 1 minute |
-| Delay (`--by` of a delay) | 1 ms to 10 s                                  |
-| Clock offset              | Not zero, at most a day either way            |
-| Targets on one side       | 1 to 64                                       |
-| Faults on one instance    | One at a time of `pause`, `kill`, and `clock` |
-| Ended faults kept         | A day                                         |
+| Kind             | Fields                                            |
+| ---------------- | ------------------------------------------------- |
+| `partition`      | `between` and `and`, each a list of targets       |
+| `delay`          | `between`, `and`, and the delay in `ms`           |
+| `pause`, `kill`  | `instance`                                        |
+| `clock`          | `instance` and `offset_ms`, negative to step back |
+| `ledger_move`    | `ledger`                                          |
+| `ledger_replica` | `ledger`, `node`, and `ms` if it delays           |
 
-An instance on both sides of a partition or a delay is refused.
-A `ledger_move` is refused while the ledger's last move hasn't settled, and when it has one replica.
-A `ledger_replica` fault must name a worker that keeps a replica and isn't the sequencer.
+A fault ends for one of these reasons:
+
+| `reason`  | Meaning                                                    |
+| --------- | ---------------------------------------------------------- |
+| `expired` | Its time ended                                             |
+| `removed` | You removed it                                             |
+| `done`    | It has done all that it does, for `kill` and `ledger_move` |
+| `gone`    | Its instance or ledger was removed                         |
+
+[Events](/docs/guides/watch-a-cluster#follow-events) of the kind `fault` record each start and end.
 
 ## Access
 
-A fault is an object of kind `fault`.
-`member` and `admin` create and remove faults, and `viewer` and `developer` list them; see [roles](/docs/reference/roles).
-The [events](/docs/guides/watch-a-cluster) of kind `fault` record each start and end.
+A fault is an object of the kind `fault` in a project.
+The roles `member` and `admin` can start and remove faults, and `viewer` and `developer` can only list them.
+[Roles](/docs/reference/roles) lists what each role has.
+
+## Limits
+
+Each side of a partition or a delay has 1 to 64 targets.
+Capsid keeps ended faults for 1 day.
