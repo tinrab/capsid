@@ -24,6 +24,8 @@ If a program ends, the [restart policy](/docs/architecture/workers#when-capsid-d
 The instance keeps its files and starts as a new attempt, after a delay that grows with each failure.
 Its memory is gone, and so is what it hadn't written to disk.
 
+If the DNS server, the egress proxy, or the private gateway of an instance dies, its supervisor ends the attempt, and the restart policy decides here too.
+
 If a supervisor dies, the worker stops its VM, since nothing watches the VM's lifetime and network rules any more.
 Nobody knows how the program ended, so the attempt ends as `unknown`.
 An instance with `unless_stopped` starts again, and one with `on_failure` doesn't.
@@ -95,8 +97,8 @@ If the worker returns, it continues with what it has, and nothing was lost.
 
 ### What you can lose
 
-Durables and ledgers keep their data on three workers, and answer a write once two of them have it.
-So no write that was answered is lost with one worker.
+Durables and ledgers keep their data on up to three workers, and answer a write once most of them have it.
+With three, no write that was answered is lost with one worker.
 What you can lose is a request that was in progress, and what it did outside its storage may happen a second time when it's sent again.
 A retry of a ledger's append with the same request ID gets the first one's answer.
 
@@ -145,7 +147,7 @@ Tell Capsid, with [`capsid cluster forget NODE --yes`](/docs/reference/cli/clust
 Make sure that the host is off first.
 The command can't stop VMs on a host that it can't reach, so if the host is still running, you'll have two copies of everything.
 You lose what was written to a volume after its last backup, and the private disks of the instances that were there.
-A volume without a backup is lost.
+A volume without a backup is lost, and Docker volumes never have one.
 
 </Callout>
 
@@ -155,7 +157,7 @@ After that:
 - jobs run again, if their retry policy allows it;
 - sandboxes with a restart policy start again elsewhere;
 - sandboxes with `--standby always` resume from their last save;
-- sleeping sandboxes stay asleep, on the worker that has their [standby](/docs/architecture/moving-and-sleeping#standbys), and those without one lose their memory;
+- sleeping sandboxes stay asleep, on the worker that has their [standby](/docs/architecture/moving-and-sleeping#standbys) or last save, and those with neither lose their memory;
 - volumes are restored from their newest backup, unless a standby brought them along;
 - other workers get copies of the replicas of durables and ledgers that were there.
 

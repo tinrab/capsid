@@ -68,6 +68,7 @@ The worker also reports when it has the new table, since after that no new call 
 
 A service can allow a caller only certain requests, such as `GET /orders/*`.
 Then the backend's worker reads the HTTP requests and checks each one.
+It answers 400 to a path that two programs could read differently, such as one with an encoded slash.
 The caller's worker doesn't do it, so a worker that is taken over can't skip the rules for services that run elsewhere.
 
 On such a port, the backend's worker also names the caller to the backend, in a `capsid-caller` header.

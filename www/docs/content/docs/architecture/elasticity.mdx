@@ -131,7 +131,7 @@ A connection to a service or a private call waits for up to a minute, and a requ
 
 A service with `sleep_after_ms` keeps its one replica, and its memory, in a [checkpoint](/docs/architecture/moving-and-sleeping#sleep) while nobody uses it.
 Its callers are held in the same places as those of a service at zero, and the leader restores the replica as soon as anyone waits.
-All who wait share that one restore.
+All who wait share [that one restore](/docs/architecture/moving-and-sleeping#how-a-sandbox-wakes).
 
 When the restore can't start, because the project's quota is used up, the replica keeps sleeping, with the reason in `sleep_error` of `capsid inspect`.
 The leader tries again for as long as someone waits.

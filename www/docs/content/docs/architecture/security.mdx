@@ -141,7 +141,8 @@ What a running sandbox uses is plain on its worker.
 | The cluster's certificate authority                      | Controllers                               | No                 |                                       |
 | A snapshot of the controllers                            | Where you save it                         | Yes                | Its own, sealed by the keyring's root |
 | Firecracker volumes, with their backups and copies       | Workers and controllers                   | Yes                | Its own, sealed by the project's      |
-| gVisor and Docker volumes, with their backups            | Workers and controllers                   | No                 |                                       |
+| gVisor volumes, with their backups                       | Workers and controllers                   | No                 |                                       |
+| Docker volumes                                           | The worker's Docker Engine                | No                 |                                       |
 | Shared workspaces                                        | A Firecracker volume                      | Yes                | The volume's                          |
 | Private disks of sandboxes                               | Their worker                              | No                 |                                       |
 | Checkpoints, saves, and exports                          | Workers and controllers                   | Yes                | Its own, sealed by the project's      |
@@ -198,7 +199,7 @@ A checkpoint holds a sandbox's memory and disk, and so any secret that the sandb
 Its files are encrypted on every host that has one, also the saves of a sandbox with `--standby always`.
 The manifest beside them, with the sandbox's specification, isn't.
 
-To start sandboxes from a checkpoint, a worker makes an [opened copy](/docs/architecture/checkpoints) of it: plain files with its memory, CPU state, and disk.
+To start sandboxes from a checkpoint, a worker makes an [opened copy](/docs/architecture/checkpoints#opened-copies) of it: plain files with its memory, CPU state, and disk.
 A checkpoint that you asked for leaves such a copy behind on the worker that captured it.
 The copy stays for 10 minutes after the last sandbox that uses it stops, unless the checkpoint is removed first or the worker needs the space.
 A restore on a host with a userfaultfd decrypts memory straight into the VM if there is no opened copy, so then only the disk and the CPU state are written unencrypted.
