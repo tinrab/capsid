@@ -1,10 +1,10 @@
 ---
 title: Profiles
-description: Every quota, ceiling, default, policy setting, and budget that a Capsid profile can set for a project, and how they add up across the project tree.
+description: Every quota, ceiling, default, policy setting, budget, and rate of a profile, and how the levels of the project tree combine.
 ---
 
-A profile is a set of limits with a name, like a plan that a provider sells.
-Every project at the top of the tree has one.
+A profile is a named set of limits that projects use.
+Every top-level project has one, and [`capsid profile put`](/docs/reference/cli/projects-and-access#capsid-profile-put) creates and changes them.
 
 ```sh
 capsid profile put free \
@@ -16,190 +16,239 @@ capsid profile put free \
 capsid project create acme --profile free
 ```
 
-A change to a profile applies at once to all projects that use it.
+A change to a profile applies at once to every project that uses it.
+`profile put` changes only what you name.
+
+## Built-in profiles
+
+| Profile        | Used by                                               | Can change |
+| -------------- | ----------------------------------------------------- | ---------- |
+| `default`      | Top-level projects that are created without a profile | Yes        |
+| `unrestricted` | The project named `default`                           | No         |
+
+**Rules**
+
+- A new profile starts from `default` as Capsid ships it, not as you changed it.
+  Until you change them, it allows no Docker, no GPUs, and no host ports, and its `instance_priority` ceiling is 50.
+- The project and the cluster can each have 256 profiles of their own.
+- You can't remove a built-in profile, or a profile that a project uses.
+- A project below another uses one of its parent's profiles, or none.
 
 ## Quota
 
-How much a project can have at one time.
+The quota is how much a project and every project below it can hold together.
 
-| Option              | Limits                                            | If it isn't set |
-| ------------------- | ------------------------------------------------- | --------------- |
-| `--vcpus`           | vCPUs of its instances                            | No limit        |
-| `--memory`          | Memory of its instances                           | No limit        |
-| `--gpus`            | GPUs, in all or of one kind                       | No limit        |
-| `--instances`       | Instances                                         | No limit        |
-| `--disk`            | Volumes and writable disks                        | No limit        |
-| `--snapshots`       | Backups and checkpoints                           | No limit        |
-| `--logs`            | Logs of instances that ended                      | 64 MiB          |
-| `--sessions`        | Open terminals and similar streams on each daemon | 8               |
-| `--networks`        | Private networks                                  | 16              |
-| `--ledgers`         | Ledgers                                           | 32              |
-| `--pools`           | Pools                                             | 4               |
-| `--datasets`        | Datasets                                          | 512             |
-| `--dataset-size`    | What datasets hold together                       | No limit        |
-| `--buckets`         | Buckets                                           | 512             |
-| `--bucket-size`     | What buckets hold together                        | No limit        |
-| `--secrets`         | Named secrets                                     | 2,048           |
-| `--functions`       | Functions                                         | 128             |
-| `--durable-classes` | Durable classes                                   | 8               |
-| `--durable-size`    | What the durables of its classes store together   | No limit        |
-| `--ledger-size`     | What its ledgers store together, with snapshots   | No limit        |
-| `--scripts`         | Scripts                                           | 128             |
-| `--workloads`       | Workloads, without the jobs of job groups         | 512             |
-| `--job-groups`      | Job groups                                        | 16              |
-| `--workspaces`      | Workspaces                                        | 64              |
-| `--routes`          | Routes                                            | 512             |
-| `--api-keys`        | API keys for routes                               | 2,048           |
-| `--tokens`          | API tokens                                        | 512             |
-| `--projects`        | Projects below it, at all levels                  | 2,048           |
+| Option              | API name          | Default          | Limits                                            |
+| ------------------- | ----------------- | ---------------- | ------------------------------------------------- |
+| `--vcpus`           | `vcpus`           | none             | vCPUs of instances                                |
+| `--memory`          | `memory_mib`      | none             | Memory of instances                               |
+| `--gpus`            | `gpus`            | none             | GPUs, of all kinds together or of one kind        |
+| `--instances`       | `instances`       | none             | Instances, until they are removed                 |
+| `--disk`            | `disk_mib`        | none             | Volumes and writable disks                        |
+| `--snapshots`       | `snapshot_mib`    | none             | Backups and checkpoints                           |
+| `--logs`            | `log_mib`         | 64 MiB           | Logs of instances that ended                      |
+| `--sessions`        | `sessions`        | 8 on each daemon | Open terminals and other attached streams         |
+| `--networks`        | `networks`        | 16               | Private networks                                  |
+| `--routes`          | `routes`          | 512              | Routes                                            |
+| `--api-keys`        | `api_keys`        | 2,048            | API keys for routes                               |
+| `--ledgers`         | `ledgers`         | 512              | Ledgers                                           |
+| `--ledger-size`     | `ledger_mib`      | none             | What ledgers store together, with their snapshots |
+| `--buckets`         | `buckets`         | 512              | Buckets                                           |
+| `--bucket-size`     | `bucket_mib`      | none             | What buckets hold together                        |
+| `--datasets`        | `datasets`        | 512              | Datasets                                          |
+| `--dataset-size`    | `dataset_mib`     | none             | What datasets hold together                       |
+| `--secrets`         | `secrets`         | 2,048            | Named secrets                                     |
+| `--pools`           | `pools`           | 4                | Pools                                             |
+| `--functions`       | `functions`       | 128              | Functions                                         |
+| `--scripts`         | `scripts`         | 128              | Scripts                                           |
+| `--durable-classes` | `durable_classes` | 8                | Durable classes                                   |
+| `--durable-size`    | `durable_mib`     | none             | What durables store together                      |
+| `--workloads`       | `workloads`       | 512              | Workloads, without the jobs of job groups         |
+| `--job-groups`      | `job_groups`      | 16               | Job groups                                        |
+| `--workspaces`      | `workspaces`      | 64               | Workspaces                                        |
+| `--tokens`          | `tokens`          | 512              | API tokens                                        |
+| `--projects`        | `projects`        | 2,048            | Projects below this one, at all levels            |
 
-Where there's a number in the last column, the whole cluster can hold eight times as many, except for sessions, where a daemon has 16.
-The project named `default` can use all of it.
+**Rules**
 
-`--durable-size` counts what the workers that keep each shard last reported, about every 30 seconds.
-Past it, commits that would make a durable bigger answer 507, as [Storage limits](/docs/reference/durable-class#storage-limits) describes.
-
-`--ledger-size` counts what each ledger's sequencer last reported, about every 2 seconds.
-Past it, appends and claims answer 507 while reads, snapshots, trims, and releases still work, so a project gets back under it by storing a snapshot and trimming.
-
-`--logs` doesn't refuse anything.
-When it's used up, the project's oldest logs go.
-
-A sleeping sandbox doesn't count toward `--vcpus` and `--memory`, and its checkpoint counts toward `--snapshots`.
-Waking it counts as a start, so it stays asleep while the project has no room for it.
-
-`--unset NAME` clears a limit.
-
-`--gpus 8` limits GPUs of all kinds together, and `--gpus h100-80gb=4` those of one kind.
-You can give both, and repeat the option for more kinds.
-`--gpus h100-80gb=none` clears the limit of a kind.
-A request that names several kinds gets the first one that the project still has room for.
+- The defaults apply to a top-level project.
+  Each is an eighth of what the whole cluster can hold, except for sessions, of which a daemon has 16.
+  The project named `default` can use all of it.
+- A limit above what the cluster can hold is refused.
+- `--unset NAME` removes a limit, and takes the API name.
+- Sizes are a number with `MiB`, `GiB`, or `TiB`, or a bare number of MiB.
+- vCPUs, memory, and GPUs count while an instance runs or waits for a worker.
+  A stopped Docker container keeps counting its GPUs.
+- A sleeping sandbox counts its checkpoint under `--snapshots`.
+  Waking it counts as a start, so it stays asleep while the project has no room for it.
+- The copies of a [standby](/docs/reference/sleep-and-standby) count under `--snapshots` on both workers that keep them.
+- `--gpus 8` limits all GPUs together, and `--gpus h100-80gb=4` limits one kind.
+  Repeat the option for more kinds.
+  `--gpus none` and `--gpus h100-80gb=none` remove these limits.
+- A request that names several GPU kinds gets the first one that the project has room for.
+- `--logs` refuses nothing: when it's used up, the project's oldest logs are deleted.
+- Past `--durable-size`, commits that make a durable bigger answer 507, as [Storage limits](/docs/reference/durable-class#storage-limits) describes.
+  The size is what workers last reported, about every 30 seconds.
+- Past `--ledger-size`, appends and claims answer 507.
+  Reads, snapshots, trims, and releases work, so storing a snapshot and trimming makes room.
+  The size is what each ledger's sequencer last reported, about every 2 seconds.
 
 ## Ceilings
 
-The largest single thing a project can create, as `--ceiling NAME=VALUE`.
-Without a value, `--ceiling NAME` clears it.
+A ceiling is the largest value that one object in the project can have.
+`--ceiling NAME=VALUE` sets it, and `--ceiling NAME` clears it.
 
-| Name                        | Most that Capsid allows            |
-| --------------------------- | ---------------------------------- |
-| `instance_vcpus`            | 255                                |
-| `instance_memory_mib`       | 16,777,216, 16 TiB                 |
-| `instance_writable_mib`     | 16,777,216, 16 TiB                 |
-| `instance_gpus`             | 64                                 |
-| `instance_priority`         | 100                                |
-| `image_mib`                 | 65,536, 64 GiB unpacked            |
-| `dataset_mib`               | 16,777,216, 16 TiB for one version |
-| `object_mib`                | 1,048,576, 1 TiB for one object    |
-| `workload_replicas`         | 256                                |
-| `function_sandboxes`        | 256                                |
-| `function_warm`             | 256                                |
-| `function_timeout_ms`       | 86,400,000, a day                  |
-| `function_value_mib`        | 100                                |
-| `function_setup_timeout_ms` | 3,600,000, an hour                 |
-| `function_idle_ms`          | 86,400,000, a day                  |
-| `function_steps`            | 1,000 steps a call                 |
-| `function_sleep_ms`         | 2,592,000,000, 30 days             |
-| `job_timeout_ms`            | 86,400,000, a day                  |
-| `job_attempts`              | 16                                 |
-| `script_cpu_ms`             | 300,000                            |
-| `script_memory_mib`         | 512                                |
-| `script_wall_ms`            | 600,000                            |
-| `script_subrequests`        | 10,000                             |
-| `script_stream_ms`          | 86,400,000, a day, at least 1 s    |
-| `script_wait_until_ms`      | 600,000                            |
-| `durable_shards`            | 1,024 shards of a class            |
-| `durable_storage_mib`       | 10,240 for one durable             |
-| `durable_waiting`           | 128 requests waiting for one       |
-| `durable_alarm_ms`          | 900,000, 15 minutes, at least 1 s  |
-| `durable_sockets`           | 32,768 WebSockets to one object    |
-| `ledger_storage_mib`        | 16,384 for one ledger              |
-| `ledger_batch_kib`          | 1,024 for one append               |
-| `ledger_append_rate`        | 10,000 appends a second            |
-| `ledger_snapshot_mib`       | 4,096 for one snapshot             |
+For jobs, scripts, durable classes, and ledgers, the Default column says what an object gets when it leaves the value out and no profile sets a [default](#defaults).
 
-A ceiling is checked when something is created or changed.
-`function_steps` and `function_sleep_ms` are checked when a call records a step or starts to sleep or wait, and `function_steps` also when a message is sent, against the messages the call holds.
-Lowering one doesn't stop what's there, with three exceptions: a job's timeout is cut to the ceiling when its next attempt runs, scripts get the lower limits with their next request, and the `durable_` ceilings other than `durable_shards` and `durable_storage_mib` apply to every class with the next routes its hosts and workers get, a few seconds later.
+### Instances, workloads, and stored objects
 
-`durable_shards` and `durable_storage_mib` are checked when a [durable class](/docs/reference/durable-class) is created or changed.
-`durable_waiting` bounds the requests that wait for a script object or a serial sandbox.
-`durable_alarm_ms` is how long one alarm of a script object, or the `POST /__capsid/alarm` of a sandbox, can run.
-`durable_sockets` bounds the WebSockets a script object keeps.
+| Name                    | Range                      | Limits                                                          |
+| ----------------------- | -------------------------- | --------------------------------------------------------------- |
+| `instance_vcpus`        | 1 to 255                   | vCPUs of an instance; a Firecracker VM has at most 32           |
+| `instance_memory_mib`   | 128 to 16,777,216 (16 TiB) | Memory of an instance                                           |
+| `instance_writable_mib` | 32 to 16,777,216 (16 TiB)  | Writable disk of an instance                                    |
+| `instance_gpus`         | 0 to 64                    | GPUs of an instance                                             |
+| `instance_priority`     | 0 to 100                   | [Priority](/docs/reference/manifest#placement) of an instance   |
+| `workload_replicas`     | 1 to 256                   | Replicas of a service, also the most that autoscaling can start |
+| `image_mib`             | 1 to 65,536 (64 GiB)       | An image, unpacked                                              |
+| `dataset_mib`           | 1 to 16,777,216 (16 TiB)   | One version of a dataset                                        |
+| `object_mib`            | 1 to 1,048,576 (1 TiB)     | One object of a bucket                                          |
 
-`ledger_storage_mib` is checked when a ledger is created, against its `--max-size`.
-The other `ledger_` ceilings apply to every ledger of the project with the next routes its workers get, a few seconds later.
-Without them, a ledger takes appends of up to 1,024 KiB, 200 appends a second, and snapshots of up to 256 MiB.
+### Functions
 
-Some limits of durables are the same for every project:
+| Name                        | Range                        | Limits                                                     |
+| --------------------------- | ---------------------------- | ---------------------------------------------------------- |
+| `function_sandboxes`        | 1 to 256                     | Sandboxes of a function                                    |
+| `function_warm`             | 0 to 256                     | Sandboxes that a function keeps ready                      |
+| `function_value_mib`        | 1 to 100                     | The input or the result of one call                        |
+| `function_timeout_ms`       | 100 to 86,400,000 (a day)    | How long a call runs                                       |
+| `function_setup_timeout_ms` | 1,000 to 3,600,000 (an hour) | How long a sandbox gets for its setup                      |
+| `function_idle_ms`          | 1,000 to 86,400,000 (a day)  | How long a sandbox waits for the next call before it stops |
+| `function_steps`            | 1 to 1,000                   | Steps that a call records, and messages that it holds      |
+| `function_sleep_ms`         | 0 to 2,592,000,000 (30 days) | How long a call sleeps or waits for a message              |
 
-| Limit                                                    | Value         |
-| -------------------------------------------------------- | ------------- |
-| How long a script object's commit waits for its replicas | 30 seconds    |
-| A WebSocket's attachment                                 | 16 KiB        |
-| A WebSocket's tags, and the length of one                | 10, 256 bytes |
-| A WebSocket message                                      | 1 MiB         |
-| WebSockets on one script host, of all its objects        | 65,536        |
-| Durable classes in a cluster                             | 64            |
-| Keys of one image class                                  | 4,096         |
-| Replicas of a shard                                      | 3             |
-| Pages one commit writes                                  | 32 MiB        |
+### Jobs
+
+| Name             | Default | Range                     | Limits                             |
+| ---------------- | ------- | ------------------------- | ---------------------------------- |
+| `job_timeout_ms` | none    | 100 to 86,400,000 (a day) | How long one attempt at a job runs |
+| `job_attempts`   | 1       | 1 to 16                   | Attempts at a job                  |
+
+### Scripts
+
+| Name                   | Default              | Range                       | Limits                                                   |
+| ---------------------- | -------------------- | --------------------------- | -------------------------------------------------------- |
+| `script_cpu_ms`        | 30,000               | 1 to 300,000 (5 minutes)    | CPU time of one request                                  |
+| `script_memory_mib`    | 128                  | 16 to 512                   | Memory of one isolate                                    |
+| `script_wall_ms`       | 60,000 (a minute)    | 1 to 600,000 (10 minutes)   | Time until the response starts                           |
+| `script_subrequests`   | 1,000                | 0 to 10,000                 | Requests that one request sends                          |
+| `script_stream_ms`     | 600,000 (10 minutes) | 1,000 to 86,400,000 (a day) | How long a response streams                              |
+| `script_wait_until_ms` | 30,000               | 0 to 600,000 (10 minutes)   | How long work in `ctx.waitUntil` runs after the response |
+
+### Durables
+
+| Name                  | Default | Range                         | Limits                                                     |
+| --------------------- | ------- | ----------------------------- | ---------------------------------------------------------- |
+| `durable_shards`      | 64      | 1 to 1,024                    | Shards of a class                                          |
+| `durable_storage_mib` | 1,024   | 1 to 10,240 (10 GiB)          | What one durable stores                                    |
+| `durable_waiting`     | 128     | 1 to 128                      | Requests that wait for one script object or serial sandbox |
+| `durable_alarm_ms`    | 900,000 | 1,000 to 900,000 (15 minutes) | How long one alarm runs                                    |
+| `durable_sockets`     | 32,768  | 0 to 32,768                   | WebSockets of one script object                            |
+
+The limits that no profile changes are in [Durable class](/docs/reference/durable-class) and [Durable object](/docs/reference/durable-object).
+
+### Ledgers
+
+| Name                  | Default | Range                | Limits                         |
+| --------------------- | ------- | -------------------- | ------------------------------ |
+| `ledger_storage_mib`  | 1,024   | 1 to 16,384 (16 GiB) | What one ledger stores         |
+| `ledger_batch_kib`    | 1,024   | 1 to 1,024           | One append                     |
+| `ledger_append_rate`  | 200     | 1 to 10,000          | Appends to one ledger a second |
+| `ledger_snapshot_mib` | 256     | 1 to 4,096 (4 GiB)   | One snapshot of a ledger       |
+
+### When a ceiling is checked
+
+Capsid checks a ceiling when you create or change an object, and when an instance starts.
+These are checked at another time:
+
+- `object_mib`, at each upload.
+- `function_value_mib`, at each call and each result.
+- `function_steps`, when a call records a step or gets a message.
+- `function_sleep_ms`, when a call starts to sleep or wait.
+
+Lowering a ceiling doesn't stop what runs, but these ceilings also reach what exists:
+
+- `job_timeout_ms`, from the job's next attempt.
+- The `script_` ceilings, from the script's next request.
+- `durable_waiting`, `durable_alarm_ms`, and `durable_sockets`, a few seconds later for every class.
+- `ledger_batch_kib`, `ledger_append_rate`, and `ledger_snapshot_mib`, a few seconds later for every ledger.
 
 ## Defaults
 
-`--default NAME=VALUE` fills in a value that a job, a script, or a durable class leaves out.
-It works for `job_timeout_ms`, the `script_` names above, `durable_shards`, whose default is 64, `durable_storage_mib`, whose default is 1,024, and `ledger_storage_mib`, whose default is 1,024.
-The `durable_storage_mib` default fills only script classes, since an image class without `storage_mib` has no storage.
-Ceilings of counts and sizes, such as `function_steps`, `durable_shards`, `durable_storage_mib`, and `durable_waiting`, are at least 1.
+`--default NAME=VALUE` sets the value that a job, a script, a durable class, or a ledger gets when it leaves it out.
+`--default NAME` clears it.
+The names are `job_timeout_ms`, the six `script_` names, `durable_shards`, `durable_storage_mib`, and `ledger_storage_mib`.
+
+**Rules**
+
+- A default can't be above the same profile's ceiling.
+- If another level has a lower ceiling, the object gets that ceiling.
+- If no level sets a default but one has a ceiling, the object's value is never above the ceiling.
+  A job without a timeout, for example, gets the ceiling as its timeout.
+- `durable_storage_mib` applies only to script classes, since an image class without `storage_mib` has no storage.
 
 ## Policy
 
-What a project may do.
+The policy is what a project may do.
 
-| Option            | Values                                                                                                                           | `default` profile       | `unrestricted` profile |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------- | ----------------------- | ---------------------- |
-| `--runtimes`      | `firecracker`, `gvisor`, `docker`, `host`                                                                                        | `firecracker`, `gvisor` | All but `host`         |
-| `--gpu-kinds`     | `all`, `none`, or kinds such as `h100-80gb,l4-24gb`                                                                              | `none`                  | `all`                  |
-| `--gpu-runtimes`  | Where an instance can have a GPU: `gvisor`, `docker`                                                                             | `gvisor`                | `gvisor`, `docker`     |
-| `--host-ports`    | A range such as `20000-20999`, or `none`                                                                                         | `none`                  | All                    |
-| `--public-bind`   | Whether ports can be published on addresses other than loopback                                                                  | `false`                 | `true`                 |
-| `--egress`        | `none`, `policies`, or `public`                                                                                                  | `public`                | `public`               |
-| `--network-speed` | What an instance can send, and receive, in a second, up to `1GiB`                                                                | `8MiB`                  | `1GiB`                 |
-| `--placement`     | Labels that workers must have                                                                                                    | None                    | None                   |
-| `--tolerations`   | Taints its instances tolerate: a list, `any`, or `none`                                                                          | `none`                  | `any`                  |
-| `--destination`   | Where Capsid may connect for it: `any`, `public`, or `HOST:PORT`                                                                 | Nowhere                 | `any`                  |
-| `--hosts`         | Names for its [routes](/docs/concepts/routes#names): `any`, `none`, or a domain                                                  | `none`                  | `any`                  |
-| `--public-routes` | Whether a route can work without a key                                                                                           | `true`                  | `true`                 |
-| `--standby`       | The most a sandbox or a service may ask of its [standby](/docs/guides/survive-the-loss-of-a-host): `none`, `asleep`, or `always` | `always`                | `always`               |
-| `--standby-every` | The shortest time from one save of a running sandbox to the next, 1 minute to 1 day                                              | `1m`                    | `1m`                   |
+| Option            | Values                                               | `default`               | `unrestricted`     | Meaning                                                                                                    |
+| ----------------- | ---------------------------------------------------- | ----------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `--runtimes`      | A list of `firecracker`, `gvisor`, `docker`, `host`  | `firecracker`, `gvisor` | All but `host`     | [Runtimes](/docs/reference/manifest#runtime) that instances can use                                        |
+| `--gpu-kinds`     | `all`, `none`, or a list such as `h100-80gb,l4-24gb` | `none`                  | `all`              | GPUs that instances can have                                                                               |
+| `--gpu-runtimes`  | A list of `gvisor`, `docker`                         | `gvisor`                | `gvisor`, `docker` | Runtimes in which an instance can have a GPU                                                               |
+| `--host-ports`    | `none`, a port, or a range such as `20000-20999`     | `none`                  | All                | Host ports that can be published                                                                           |
+| `--public-bind`   | `true`, `false`                                      | `false`                 | `true`             | Whether ports can be published on addresses other than loopback                                            |
+| `--egress`        | `none`, `policies`, `public`                         | `public`                | `public`           | What instances can reach: nothing, what an [egress policy](/docs/reference/egress) allows, or the internet |
+| `--network-speed` | `1MiB` to `1GiB`                                     | `8MiB`                  | `1GiB`             | What an instance can send, and receive, in a second                                                        |
+| `--placement`     | `KEY=VALUE`                                          | none                    | none               | Labels that workers must have                                                                              |
+| `--tolerations`   | `any`, `none`, or a list of `KEY=VALUE`              | `none`                  | `any`              | Taints of workers that every instance tolerates                                                            |
+| `--destination`   | `any`, `public`, or `HOST:PORT`                      | none                    | `any`              | Where Capsid connects for the project's database issuers and log sinks                                     |
+| `--hosts`         | `any`, `none`, or a domain                           | `none`                  | `any`              | Host names of the project's routes                                                                         |
+| `--public-routes` | `true`, `false`                                      | `true`                  | `true`             | Whether a route can work without a key                                                                     |
+| `--standby`       | `none`, `asleep`, `always`                           | `always`                | `always`           | The most that a sandbox or service can ask of its [standby](/docs/reference/sleep-and-standby)             |
+| `--standby-every` | `1m` to `1d`                                         | `1m`                    | `1m`               | The shortest time between two saves of a running sandbox                                                   |
 
-With `--hosts DOMAIN`, each project gets its own name below the domain, such as `acme.apps.example`, and a project below that one gets `shop.acme.apps.example`.
-For a domain that belongs to one customer, use `capsid project set acme --domain NAME`.
-Only the project above can do that, and only with a domain that it has itself.
+**Rules**
 
-`--destination` is for [database issuers](/docs/guides/connect-to-a-database) and [log sinks](/docs/guides/watch-a-cluster#send-logs-to-your-own-system).
-It doesn't change what instances can reach; that's `--egress`.
-
-A new network speed applies to each instance from its next start.
-
-If a change stops a function from starting sandboxes, its calls wait until the profile allows them again, and `capsid function inspect` says why.
-
-Each save of a sandbox with `standby = "always"` counts toward `--snapshots` on both workers that keep it.
-If a profile stops allowing `always`, the saves end and the sandbox runs on without them, with the reason in `capsid inspect`.
-A shorter interval than `--standby-every` is stretched to it.
-
-With a list of tolerations, all instances of the project tolerate those taints without asking.
+- Capsid checks the policy when you create, change, or start something.
+  A running instance keeps what it has, and a restart doesn't check again.
+- `--network-speed` applies to each instance from its next start.
+- `--placement` can be repeated, and `--clear-placement` removes all labels.
+- `--destination` can be repeated up to 16 times, and `--clear-destinations` removes them all.
+  It doesn't change what instances can reach: `--egress` does.
+- With `--hosts apps.example.com`, the project `acme` gets the name `acme.apps.example.com`, and its project `shop` gets `shop.acme.apps.example.com`.
+- For a domain that belongs to one customer, use `capsid project set acme --domain acme.example`.
+  Only the project above can do that, with a domain that it can use itself.
+- If the profile stops allowing public routes, routes without a key require one.
+  If it stops allowing a route's host name, the edges stop serving the route.
+- If a change stops a function from starting sandboxes, its calls wait until the profile allows them again.
+  `capsid function inspect` shows the reason.
+- If the profile stops allowing `always`, Capsid stops saving the sandbox, which keeps running.
+  `capsid inspect` shows the reason.
+- A save interval shorter than `--standby-every` is raised to it.
 
 To give a customer workers of their own, put a label and a taint on the workers, and both in the profile:
 
 ```sh
-capsid worker --state-dir /var/lib/capsid-worker --label pool=x --taint pool=x
-capsid profile put pool-x --placement pool=x --tolerations pool=x
-capsid project set x --profile pool-x
+capsid worker --state-dir /var/lib/capsid-worker --label pool=acme --taint pool=acme
+capsid profile put pool-acme --placement pool=acme --tolerations pool=acme
+capsid project set acme --profile pool-acme
 ```
 
 ## Budgets
 
-How much a project can use in a day or a month, as `--budget MEASURE=AMOUNT/PERIOD`:
+A budget is how much a project and the projects below it can use in a day or a month.
+Its form is `--budget MEASURE=AMOUNT/PERIOD`, where the period is `day` or `month`:
 
 ```sh
 capsid profile put team \
@@ -212,66 +261,81 @@ capsid profile put team \
 | ---------------------- | ------------------------------------------------------------------------------ |
 | `vcpu_seconds`         | vCPUs of running instances, and what they reserve for child sandboxes          |
 | `memory_mib_seconds`   | Memory of running instances                                                    |
-| `gpu_seconds`          | GPUs of running instances, or only those of one kind with `gpu_seconds.KIND`   |
+| `gpu_seconds`          | GPUs of running instances, or only one kind with `gpu_seconds.KIND`            |
 | `instance_seconds`     | Running instances                                                              |
 | `disk_mib_seconds`     | Volumes and writable disks, also of stopped instances                          |
 | `snapshot_mib_seconds` | Backups and checkpoints                                                        |
-| `dataset_mib_seconds`  | Datasets, equal files of a project once, however many hosts have them          |
-| `bucket_mib_seconds`   | Buckets, equal objects of a project once                                       |
+| `dataset_mib_seconds`  | Datasets; equal files of a project count once, however many hosts have them    |
+| `bucket_mib_seconds`   | Buckets; equal objects of a project count once                                 |
 | `bucket_writes`        | Puts and copies of objects                                                     |
 | `function_calls`       | Calls that functions accepted                                                  |
-| `route_requests`       | Requests that a route passed on                                                |
-| `route_mib`            | The bodies of those requests and their answers                                 |
+| `route_requests`       | Requests that a route passed to its backend                                    |
+| `route_mib`            | The bodies of those requests and their responses                               |
 | `script_invocations`   | Script requests                                                                |
 | `script_cpu_ms`        | CPU time of scripts                                                            |
 | `durable_mib_seconds`  | What durables store, as their workers report it                                |
 | `durable_requests`     | Requests, alarm runs, and WebSocket messages that reached durables             |
-| `ledger_mib_seconds`   | What ledgers store, snapshots included, as their sequencers report it          |
+| `ledger_mib_seconds`   | What ledgers store, with snapshots, as their sequencers report it              |
 | `ledger_append_mib`    | The entries appended to ledgers                                                |
 | `ledger_appends`       | Appends to ledgers, one for each batch                                         |
 | `cost`                 | What all of it costs, at the [prices](/docs/concepts/usage-and-budgets#prices) |
 
-When a budget is used up, anything that would use more of it is refused.
-Everything else still starts.
-With `cost`, that means nothing starts, and if requests or their bytes have a price, the edges answer 429.
+**Rules**
 
-With `:stop`, the project is also suspended until the next period begins or the budget is raised.
-For the script meters, the script hosts answer 429 until the next period, and for the route meters, the edges do.
-For the durable meters, the script hosts answer 429 to requests for objects, and the controller refuses to start or reach durable sandboxes.
-
-Days and months are in UTC.
-Usage is added up once a minute, so a project can go over by about that much.
-`--budget` replaces all budgets of the profile, and `--clear-budgets` removes them.
-A profile can have 16.
+- When a budget is used up, Capsid refuses what would use more of that measure, with `quota_exceeded`.
+  Everything else still starts.
+- When a `cost` budget is used up, nothing starts.
+- The edges answer 429 to requests over a route budget, and to all route requests over a `cost` budget if route requests or their bytes have a price.
+- The script hosts answer 429 over a script budget, and to requests for script objects over a durable budget.
+  Over a durable budget, durable sandboxes don't start either.
+- With `:stop`, Capsid also suspends the project until the next period begins or you raise the budget.
+- Capsid adds up usage once a minute, so a project can go over a budget by what it uses in about a minute.
+- Days and months are in UTC.
+- A `budget` event is recorded at 50, 80, and 100 percent.
+- `--budget` replaces all budgets of the profile, and `--clear-budgets` removes them.
+  A profile can have 16.
 
 ## Request rates
 
-`--requests-per-minute` limits the API requests of a project, and `--token-requests-per-minute` those of each token.
-Each daemon counts for itself, so with three controllers a client can get up to three times as many.
+| Option                        | Default | Limits                                     |
+| ----------------------------- | ------- | ------------------------------------------ |
+| `--requests-per-minute`       | none    | API requests of a project and all below it |
+| `--token-requests-per-minute` | none    | API requests of each token                 |
 
-## Profiles that come with Capsid
-
-`default` is for projects at the top that don't name another.
-You can change it.
-It also sets the `instance_priority` ceiling to 50, so its projects can't push others aside.
-
-`unrestricted` is what the project named `default` uses.
-You can't change it.
+Each daemon counts for itself, so with three controllers a client can send up to three times as many.
+`none` removes a rate.
+Root on the daemon's host has no limit.
 
 ## Several levels
 
 In a tree of projects, every level counts:
 
-- For each limit, the lowest one on the path applies.
-- A quota covers everything below it. If a parent has 16 vCPUs, its children share them.
+- The lowest quota, ceiling, budget, and rate on the path applies.
+- A quota or budget covers everything below it.
+  If a parent has 16 vCPUs, its children share them.
 - Something is allowed only if all levels allow it.
 - A default comes from the nearest level that has one.
 
-A project below another can use one of its parent's profiles, or none, and is then limited only by what's above it.
-A project can't write a profile that gives more than it has itself.
+A project's profile can't set a quota or a ceiling above the project's own.
+A wider policy is accepted, but has no effect.
 
-A project's own admins can lower its limits further, with `capsid project restrict`.
-It takes the options for quotas, ceilings, budgets, and rates.
-Setting something higher than the profile has no effect.
+A project's admins can lower its limits with [`capsid project restrict`](/docs/reference/cli/projects-and-access#capsid-project-restrict), which has the options for quotas, ceilings, budgets, and rates.
+A value above the profile's has no effect.
+A restriction can have 16 budgets, and the project named `default` can't have a restriction.
 
-`capsid project inspect` shows each limit and the level it comes from, and `capsid project usage` shows how much is used.
+## What applies to a project
+
+`capsid project inspect` shows each limit with the level that it comes from.
+`capsid project usage` shows how much of each quota is used.
+
+## Access
+
+| Action              | Allows                                                  |
+| ------------------- | ------------------------------------------------------- |
+| `profile.read`      | List and inspect profiles                               |
+| `profile.write`     | Create, change, and remove profiles                     |
+| `project.write`     | Set the profile of the projects below                   |
+| `restriction.read`  | Read a project's limits                                 |
+| `restriction.write` | Lower a project's limits with `capsid project restrict` |
+
+[Roles](/docs/reference/roles) lists the roles that have them.
