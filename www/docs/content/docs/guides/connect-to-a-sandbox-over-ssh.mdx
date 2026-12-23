@@ -4,7 +4,7 @@ description: Open a shell, run a command, copy files, or forward a port in a san
 ---
 
 A controller can serve SSH for its sandboxes.
-`ssh workbench@acme` then opens a shell in the sandbox `workbench`, `scp` and `sftp` copy files, and `ssh -L` reaches a port on the sandbox's loopback.
+`ssh studio@acme` then opens a shell in the sandbox `studio`, `scp` and `sftp` copy files, and `ssh -L` reaches a port on the sandbox's loopback.
 
 The sandbox runs no `sshd`: the **SSH gateway** of the controller does the work.
 People sign in with a certificate from their project's [SSH authority](/docs/reference/ca#ssh), and need no Capsid token and no `capsid` command.
@@ -35,8 +35,8 @@ If a [cluster file](/docs/reference/cluster-file) describes the hosts, set `ssh_
 ## Start a sandbox
 
 ```sh
-capsid run -d --name workbench docker.io/library/python:3.13-slim -- sleep infinity
-capsid fs mkdir workbench /work
+capsid run -d --name studio docker.io/library/python:3.13-slim -- sleep infinity
+capsid fs mkdir studio /work
 ```
 
 ## Make a certificate
@@ -61,7 +61,7 @@ It lives 8 hours unless you pass `--lifetime`, and a day at most.
 A principal holds roles as a token does, under the name `ssh/AUTHORITY/PRINCIPAL`:
 
 ```sh
-capsid access grant member --on instance/workbench --to ssh/crew/alice
+capsid access grant member --on instance/studio --to ssh/crew/alice
 ```
 
 Everything over SSH needs `instance.exec` on the sandbox, which `member` has.
@@ -96,8 +96,8 @@ Every controller presents the same host key, so one line is enough for a cluster
 The login name is the sandbox, by name or ID:
 
 ```sh
-ssh workbench@acme
-ssh workbench@acme 'python3 --version'
+ssh studio@acme
+ssh studio@acme 'python3 --version'
 ```
 
 | What the client asks for   | What runs in the sandbox                                                    |
@@ -115,9 +115,9 @@ When the client disconnects first, the command gets `SIGHUP`.
 
 ```sh
 echo 'a,b' > report.csv
-scp report.csv workbench@acme:/work/
-scp -r workbench@acme:/work ./work
-sftp workbench@acme
+scp report.csv studio@acme:/work/
+scp -r studio@acme:/work ./work
+sftp studio@acme
 ```
 
 New files belong to the sandbox's user, with the mode the client asks for, less `022`.
@@ -129,8 +129,8 @@ You can't change a file's owner, or make symlinks and hard links.
 Start a web server in the sandbox, and reach it on your machine:
 
 ```sh
-ssh workbench@acme 'cd /work && nohup python3 -m http.server 8080 > /dev/null 2>&1 &'
-ssh -N -L 8080:localhost:8080 workbench@acme
+ssh studio@acme 'cd /work && nohup python3 -m http.server 8080 > /dev/null 2>&1 &'
+ssh -N -L 8080:localhost:8080 studio@acme
 ```
 
 `curl http://localhost:8080` in another terminal lists `/work`.
@@ -147,7 +147,7 @@ Agent forwarding, X11 forwarding, and remote forwarding (`ssh -R`) are refused t
 A certificate that signs in but can't use the sandbox gets the reason, and `ssh` exits with the same status as `capsid` would:
 
 ```txt
-capsid: no principal of the certificate (alice) of crew may instance.exec on instance workbench
+capsid: no principal of the certificate (alice) of crew may instance.exec on instance studio
 ```
 
 | Status | Failure                                                            |
@@ -165,8 +165,8 @@ A revoked grant stops the next one, and one that's already running continues unt
 
 ```sh
 capsid ca rm crew --yes
-capsid stop workbench
-capsid rm workbench
+capsid stop studio
+capsid rm studio
 ```
 
 Removing the authority also removes the grants of its principals.
