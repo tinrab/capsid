@@ -1,176 +1,272 @@
 ---
 title: Roles
-description: The actions that Capsid checks, the roles that come with it, and how to write and grant your own.
+description: The built-in roles, every action that Capsid checks and what needs it, where a grant applies, and who can hold a role.
 ---
 
-A role is a list of actions.
-You grant it to a person or a group of an OIDC provider, a token, a script, or a principal of an SSH authority, on the cluster, a project, or a single object.
+A role is a list of actions, and a grant gives it to someone on an object.
+Capsid checks the caller's grants on every request, whether it comes from the CLI, an SDK, or the [HTTP API](/docs/reference/http-api).
+
+```sh
+capsid access grant member --on project/shop --to group/corp/devs
+capsid access grant viewer --on instance/web --to token/support --ttl 7d
+capsid access ls --subject token/support
+```
+
+Commands on the daemon's own Unix socket need no grant and can do everything.
+Only the daemon's user can open that socket.
 
 ## Built-in roles
 
-| Role            | What it can do                                                                                                                                        |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `caller`        | Call functions and durables, and read and cancel its own calls                                                                                        |
-| `viewer`        | See everything in a project, but no logs or other output                                                                                              |
-| `developer`     | What `viewer` can do, open routes for [people](/docs/reference/route#people), and create projects below, each of which it then administers            |
-| `member`        | Everything with a project's instances, workloads, volumes, secrets, and so on, including `exec`                                                       |
-| `admin`         | What `member` can do, and manage tokens, API keys, access, hooks, restrictions, and the projects, profiles, and roles below, and read activity        |
-| `operator`      | Manage projects, profiles, hooks, tokens, and access, and read roles, restrictions, usage, metrics, and activity. It can't see what's in the projects |
-| `cluster-admin` | Everything                                                                                                                                            |
+| Role            | Allows                                                                                                                                                             |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `caller`        | Call functions and durables, and read, message, and cancel its own calls                                                                                           |
+| `viewer`        | `read` on everything [in a project](#in-a-project), and on its usage, restriction, and hooks                                                                       |
+| `developer`     | What `viewer` allows, opening [routes for people](/docs/reference/route#people), and creating projects below, which it then administers                            |
+| `member`        | Every action on everything in a project, including `exec` and `output`, and `read` on its usage, restriction, and hooks                                            |
+| `admin`         | What `member` allows, and managing tokens, API keys, sign-in providers, sessions, access, hooks, restrictions, projects, profiles, and roles; also `activity.read` |
+| `operator`      | Managing projects, profiles, hooks, tokens, sign-in providers, sessions, and access, and `read` on roles, restrictions, usage, metrics, and activity               |
+| `cluster-admin` | Every action                                                                                                                                                       |
 
-You can't change or remove these.
+**Rules**
 
-`capsid token create` gives the token `member` on the current project, unless you use `--role` and `--on`.
+- You can't change or remove a built-in role.
+- `viewer` can't read logs, results, command output, or the values of secrets.
+  It can read what buckets, datasets, ledgers, and durables hold.
+- `operator` can't see what is in the projects.
+  It can grant itself a role on a project that does, as [Granting](#granting) describes, so treat it as an administrator of every project.
 
 ## Actions
 
 An action is a kind and a verb, such as `instance.exec`.
+`*` stands for all: `volume.*`, `*.read`, or `*`.
 
-| Verb     | Allows                                                                                                                                                                                                                                                                                                                                                         |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `read`   | Listing and inspecting                                                                                                                                                                                                                                                                                                                                         |
-| `write`  | Creating, changing, and removing                                                                                                                                                                                                                                                                                                                               |
-| `output` | Logs, results, and command output, which often contain secrets                                                                                                                                                                                                                                                                                                 |
-| `exec`   | Running commands, copying files, and connecting to any port on the sandbox's loopback                                                                                                                                                                                                                                                                          |
-| `act`    | Running the [actions](/docs/reference/manifest#actions) of a workload, calling a function or a durable, claiming from a pool, using a [KMS key](/docs/reference/kms), or issuing from a [certificate authority](/docs/reference/ca), as `route.act`, opening a [route for people](/docs/reference/route#people), or, as `project.act`, creating projects below |
+| Verb     | Allows                                                                                             |
+| -------- | -------------------------------------------------------------------------------------------------- |
+| `read`   | Listing and inspecting                                                                             |
+| `write`  | Creating, changing, and removing                                                                   |
+| `output` | Logs, results, and command output, which often contain secrets; only for `instance` and `function` |
+| `exec`   | Access into a sandbox; only for `instance`                                                         |
+| `act`    | Using an object without changing it; only for the kinds in the next table                          |
 
-`durable.act` lets a caller send requests to the keys of a durable class with `capsid durable fetch`, which starts an image class's sandbox if needed, without the rest of `durable.write`; the [class reference](/docs/reference/durable-class#access) lists what each verb allows.
+A role can also list another pair, such as `volume.exec`, which allows nothing.
 
-The kinds are:
+| Action         | Allows                                                                                                                 |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `workload.act` | Run the [actions](/docs/reference/manifest#actions) of a workload and read their status                                |
+| `function.act` | Call a function, and read, message, and cancel your own calls                                                          |
+| `durable.act`  | Send requests to the keys of a [durable class](/docs/reference/durable-class#access), which starts a sandbox if needed |
+| `pool.act`     | Claim a sandbox from a pool, and renew, cancel, and release the claim                                                  |
+| `kms.act`      | Encrypt, decrypt, and sign with a [KMS key](/docs/reference/kms)                                                       |
+| `ca.act`       | Issue and sign with a [certificate authority](/docs/reference/ca)                                                      |
+| `route.act`    | Open the pages of a [route for people](/docs/reference/route#people)                                                   |
+| `project.act`  | [Create projects](#projects-you-create) below                                                                          |
 
-- **In a project:** `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `image`, `artifact`, `bundle`, `network`, `ledger`, `dataset`, `bucket`, `workspace`, `secret`, `kms`, `ca`, `egress`, `route`, `fault`
-- **To manage it:** `project`, `token`, `oidc`, `session`, `api_key`, `access`, `role`, `profile`, `restriction`, `hook`, `activity`, `usage`
-- **For the whole cluster:** `cluster`, `metrics`
+### In a project
 
-A `*` stands for all: `volume.*`, `*.read`, or just `*`.
+| Kind         | What `read` and `write` cover                                                                                                           |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `instance`   | Sandboxes, runs, `capsid top`, and pending work. `output` reads logs, results, and the list of exec sessions; `exec` is described below |
+| `workload`   | Services and jobs, their rollouts, and moves of their replicas                                                                          |
+| `job_group`  | Job groups                                                                                                                              |
+| `pool`       | Pools and their claims                                                                                                                  |
+| `function`   | Functions and calls. `output` reads the results of everyone's calls                                                                     |
+| `durable`    | Durable classes and their keys                                                                                                          |
+| `script`     | Scripts and their versions                                                                                                              |
+| `kind`       | [Kinds](/docs/reference/kinds)                                                                                                          |
+| `object`     | Objects of kinds                                                                                                                        |
+| `volume`     | Volumes, with their moves, backups, and restores                                                                                        |
+| `backup`     | Listing and removing backups                                                                                                            |
+| `checkpoint` | Checkpoints, with their creation, restores, forks, and exports                                                                          |
+| `image`      | Images, with pulls, builds, imports, and package layers                                                                                 |
+| `artifact`   | Uploads of image archives and other files                                                                                               |
+| `bundle`     | Code bundles, with pushes and pulls                                                                                                     |
+| `network`    | Private networks                                                                                                                        |
+| `route`      | Routes                                                                                                                                  |
+| `ledger`     | Ledgers; `read` also reads their entries and snapshots                                                                                  |
+| `bucket`     | Buckets; `read` also reads their objects                                                                                                |
+| `dataset`    | Datasets; `read` also reads their files                                                                                                 |
+| `workspace`  | Workspaces                                                                                                                              |
+| `secret`     | Secrets, database issuers, and registry logins; `read` never shows a value                                                              |
+| `kms`        | KMS keys                                                                                                                                |
+| `ca`         | Certificate authorities                                                                                                                 |
+| `egress`     | Egress policies and log sinks                                                                                                           |
+| `fault`      | [Injected faults](/docs/reference/faults)                                                                                               |
 
-### Calls
+`instance.exec` runs commands, copies files, connects to any port on the sandbox's loopback, and wakes a sleeping sandbox.
 
-With `function.act`, a token sees the results of the calls it sent itself.
-With `function.output` too, it sees those of all callers.
+### To manage a project
 
-For an app that only calls one function:
+| Kind          | What `read` and `write` cover                                                                  |
+| ------------- | ---------------------------------------------------------------------------------------------- |
+| `project`     | Projects. Creating, changing, and suspending one needs `project.write` on the project above it |
+| `token`       | API tokens                                                                                     |
+| `api_key`     | API keys for routes                                                                            |
+| `oidc`        | [Sign-in providers](/docs/reference/oidc)                                                      |
+| `session`     | Other people's sessions; your own need no action                                               |
+| `access`      | Grants                                                                                         |
+| `role`        | Changing custom roles; anyone with a credential can read them                                  |
+| `profile`     | [Profiles](/docs/reference/profiles)                                                           |
+| `restriction` | A project's own limits, set with `capsid project restrict`                                     |
+| `hook`        | Admission hooks                                                                                |
+| `activity`    | The requests that everyone sent; without `activity.read`, you see your own                     |
+| `usage`       | `capsid usage`, its export, the project's metrics, and prices                                  |
 
-```sh
-capsid token create shop --role caller --on function/resize
-```
+### For the cluster
 
-## Your own roles
+These work only in a role that is granted on the cluster.
 
-```sh
-capsid role put log-reader --action instance.read --action instance.output
-capsid access grant log-reader --on instance/web --to token/support --ttl 7d
-capsid access ls --subject token/support
-```
+| Kind      | What `read` and `write` cover                                                                                         |
+| --------- | --------------------------------------------------------------------------------------------------------------------- |
+| `cluster` | Nodes, drains, GPUs, addresses, certificates, the keyring, the identity issuer, egress grants, and the artifact cache |
+| `metrics` | The cluster's metrics                                                                                                 |
 
-A role can have up to 64 actions.
-It belongs to the project you create it in, and you can grant it there and below.
+### Requests that need more than one action
+
+| Request                                  | Needs                                                                        |
+| ---------------------------------------- | ---------------------------------------------------------------------------- |
+| Commit a sandbox to an image             | `instance.exec` and `image.write`                                            |
+| Share an image with the whole cluster    | `image.write` on the cluster                                                 |
+| Put a route in front of a durable class  | `route.write` and `durable.read` on the class                                |
+| Put a route in front of Capsid's own API | `route.write` and `cluster.write`                                            |
+| `capsid object rm --force`               | `object.write`, and `kind.write` on the kind in the project that declares it |
+| `capsid price set`                       | `project.write` on the project above, or on the cluster                      |
+| `capsid events`                          | `read` on the kind of each event; you don't see the others                   |
+| `capsid token create`                    | `token.write`, and what [granting](#granting) the token's role needs         |
 
 ## Where a grant applies
 
-| Granted on                  | Applies to                          |
-| --------------------------- | ----------------------------------- |
-| `cluster`                   | Every project                       |
-| `project` or `project/NAME` | That project, and the ones below it |
-| `instance/web`, for example | That one object                     |
+| `--on`                      | Applies to                                                         |
+| --------------------------- | ------------------------------------------------------------------ |
+| `cluster`                   | The cluster and every project                                      |
+| `project` or `project/NAME` | That project and every project below it                            |
+| `KIND/NAME`                 | That one object                                                    |
+| `kind/NAME`                 | The kind, and its objects in the project and the projects below it |
+| `object/KIND/NAME`          | That one object of a kind                                          |
 
-You can grant on single objects of these kinds: `instance`, `workload`, `job_group`, `pool`, `function`, `durable`, `script`, `kind`, `object`, `volume`, `backup`, `checkpoint`, `hook`, `network`, `route`, `api_key`, `ledger`, `dataset`, `bucket`, `workspace`, `secret`, `kms`, `ca`, `egress`, and `fault`.
-A token with grants only on some objects sees only those in lists.
-Opening a page behind a route for people takes `route.act` on the project, because a pass opens every page of the host.
+**Rules**
 
-You can't give away more than you have.
-Granting a role takes `access.write` on the object, and every action in the role.
+- Without `--on`, a grant is on the current project.
+- `KIND` is any kind [in a project](#in-a-project) but `image`, `artifact`, and `bundle`, or `hook` or `api_key`.
+- Someone with grants only on some objects sees only those in lists.
+- Opening a route for people needs `route.act` on the project, because one sign-in opens every page of the host.
 
-## Projects you create
-
-With `project.act` on a project, you create projects below it without being able to change it.
-Capsid then grants you `admin` on each project you create, and only on those.
-You do everything inside one, including creating projects below it, tokens, and grants, but its terms stay with the project above: you can't pick a profile when you create it, and you can't update or suspend it.
-You can remove it, as long as you still hold `project.act` above it.
-The admins of the project above see the grant with `capsid access ls` and can revoke it, and they can change or remove the project as they can any project below theirs.
-
-This is how a team gives each developer their own instance with `capsid dev up`:
-
-```sh
-capsid access grant developer --on project --to group/sso/engineers
-```
-
-## Tokens
-
-A token lasts 90 days unless you set another time, and at most a year.
-
-Commands on the daemon's own Unix socket need no token and can do everything.
-Only the daemon's user can open that socket.
-
-## People and groups
-
-A person who signed in through an [OIDC provider](/docs/reference/oidc) holds roles as `person/PROVIDER/NAME`, and a group the provider puts people in as `group/PROVIDER/NAME`, with the provider by name or ID:
-
-```sh
-capsid access grant member --to group/corp/devs
-capsid access grant admin --on instance/web --to person/corp/alice@acme.example
-```
-
-A person acts with their own roles and those of every group they had at sign-in.
-People of a project's provider see that project and the ones below; those of the cluster's provider reach any project where they hold a role.
-Removing a provider removes the grants to its people and groups.
-
-`admin` and `operator` include `oidc.*` and `session.*`, to manage providers and end anyone's session.
-
-## Kinds and objects
-
-`kind.read` and `kind.write` cover declaring and removing [kinds](/docs/reference/kinds), and `object.read` and `object.write` cover the objects of every kind.
-`viewer` reads both, and `member` and `admin` write both.
-
-A grant on `kind/NAME` applies to the kind and to its objects in the project you grant it in and the projects below.
-A grant on `object/KIND/NAME` applies to that one object.
-To let a tenant write the objects of one kind and nothing else:
+To let a token write the objects of one kind and nothing else:
 
 ```sh
 capsid --project platform role put counter-writer --action object.read --action object.write
 capsid --project platform/acme token create acme --role counter-writer --on kind/counter
 ```
 
-The kind's script writes an object's status and finalizers through its script host, without a grant.
-`capsid object rm --force`, which drops finalizers, also takes `kind.write` on the kind in the project that declares it.
+A kind's own script writes the status and finalizers of its objects without a grant.
 
-## Scripts
+## Granting
 
-A [script](/docs/reference/script-bindings#the-project-api) holds roles as a token does, and uses them through `env.CAPSID`:
+`capsid access grant` and `capsid access revoke` need `access.write` on the object, and every action of the role there.
+With `access.write` on the cluster, you can grant any role on a project or on something in it.
+On the cluster itself, you can grant only a role whose actions you hold.
+
+- A grant without `--ttl` never expires, and `--ttl` is at most 365 days.
+- The cluster holds at most 16,384 grants.
+
+## Projects you create
+
+With `project.act` on a project, you can create projects below it but not change it.
+Capsid grants you `admin` on each project that you create, and only on those.
+
+- Inside your project you can do everything, including creating projects, tokens, and grants.
+- You can't choose its profile, update it, or suspend it: that needs `project.write` on the project above.
+- You can remove it while you hold `project.act` on the project above.
+- The admins of the project above see your grant with `capsid access ls`, and can revoke it, or change or remove the project.
+
+This gives each developer their own [development environment](/docs/guides/set-up-a-development-environment):
 
 ```sh
-capsid access grant operator --to script/backend
-capsid access revoke operator --from script/backend
+capsid access grant developer --on project --to group/corp/engineers
 ```
 
-Name a script as `script/NAME` or `script/ID`.
-It sees its own project and the ones below, and removing it removes its grants.
+## Your own roles
 
-## Workloads
+```sh
+capsid role put log-reader --action instance.read --action instance.output
+capsid access grant log-reader --on instance/web --to token/support
+```
 
-A service or a job holds roles too, and its sandboxes use them through the [guest API](/docs/reference/guest-api#the-project-api), with no token:
+**Rules**
+
+- A role has 1 to 64 actions.
+- It belongs to the project that you create it in, and can be granted there and below.
+- If two projects on the path have a role with the same name, the nearest one applies.
+- A project can have 64 roles, and so can the cluster.
+- `capsid role put` with an existing name replaces the role, and changes what everyone who holds it can do.
+  It needs only `role.write`, so someone with `role.write` can add actions to a role that they hold.
+  Of the built-in roles, only `admin` and `cluster-admin` have it.
+- You can't remove a role that is still granted.
+
+## Who can hold a role
+
+`--to`, `--from`, and `--subject` name who holds a role.
+A name in the middle or at the end can also be the ID.
+
+| Subject                   | Who                                                                                                                              |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `token/NAME`              | An API token                                                                                                                     |
+| `person/PROVIDER/NAME`    | A person who signed in through an [OIDC provider](/docs/reference/oidc)                                                          |
+| `group/PROVIDER/NAME`     | Everyone whom the provider puts in the group                                                                                     |
+| `script/NAME`             | A script, through [`env.CAPSID`](/docs/reference/script-bindings#the-project-api)                                                |
+| `workload/NAME`           | The sandboxes of a service or a job, through the [guest API](/docs/reference/guest-api#the-project-api)                          |
+| `ssh/AUTHORITY/PRINCIPAL` | A principal of an [SSH authority](/docs/reference/ca#ssh), through the [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh) |
+
+A subject sees its own project and the projects below it.
+Removing the token, provider, script, workload, or authority also removes its grants.
+
+### Tokens
+
+`capsid token create` grants the token a role as it creates it: `member` on the current project, unless you use `--role` and `--on`.
+A token expires after 90 days, or after `--ttl`, which is at most 365 days.
+A cluster can have 4,096 tokens.
+
+A token with `function.act` can read the results of its own calls.
+With `function.output`, it can read those of every caller.
+For an app that only calls one function:
+
+```sh
+capsid token create shop --role caller --on function/resize
+```
+
+### People and groups
+
+```sh
+capsid access grant member --to group/corp/devs
+capsid access grant admin --on instance/web --to person/corp/alice@acme.example
+```
+
+A person has their own roles and those of every group that they were in when they signed in.
+People of a project's provider reach that project and the ones below it.
+People of a provider of the cluster reach any project where they hold a role.
+
+### Workloads
 
 ```sh
 capsid access grant developer --on project/acme --to workload/deployer
 capsid access revoke developer --on project/acme --from workload/deployer
 ```
 
-Name a workload as `workload/NAME` or `workload/ID`.
-Every replica acts with the grants, also after a restart or a move, and the activity log names the sandbox and its workload.
-Every process in those sandboxes can use them, so grant a workload only the roles its code needs, and don't run code you don't trust in it.
-It sees its own project and the ones below, and removing it removes its grants.
+- Every replica has the grants, also after a restart or a move.
+- Every process in those sandboxes can use them.
+  Grant only the roles that the code needs, and don't run code that you don't trust there.
+- The activity log names the sandbox and its workload.
+- Script hosts and child sandboxes can't hold a role, nor can the sandboxes of functions, pools, durables, and `capsid run`, which belong to no workload.
 
-Capsid refuses grants to the workloads it keeps for itself, script hosts, and to child sandboxes, which act for their parent only within its budget.
-Function, pool, and durable sandboxes, and those from `capsid run`, belong to no workload and hold no roles.
-
-## SSH principals
-
-A principal of a project's [SSH authority](/docs/reference/ca#ssh) holds roles for the [SSH gateway](/docs/guides/connect-to-a-sandbox-over-ssh), named `ssh/AUTHORITY/PRINCIPAL`, with the authority by name or ID:
+### SSH principals
 
 ```sh
 capsid access grant member --on instance/box --to ssh/ops/alice
 ```
 
-The principal has to be in the authority's `--principal` list.
-A certificate that names several principals acts as the first of them that holds `instance.exec` on the sandbox.
-The principal sees only the authority's project, and removing the authority removes its principals' grants.
+The principal must be in the authority's `--principal` list, and sees only the authority's project.
+A certificate with several principals acts as the first one that holds `instance.exec` on the sandbox.
+
+## The activity log
+
+`capsid activity` lists the requests that changed something, with who sent them.
+It records every request but reads and the uses of KMS keys.
