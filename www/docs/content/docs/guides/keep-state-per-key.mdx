@@ -209,7 +209,7 @@ capsid durable fetch notes/kitchen /notes
 The first request prints the number of notes, `1`, and the second the notes, `milk`.
 
 If the worker that runs `kitchen` is lost, the key can start on another one 20 seconds after the worker's last report.
-It starts at once if a request keeps it running, and otherwise at its next request, with every note that was answered.
+It starts at once if a request keeps it running, and otherwise at its next request, with every write that was answered.
 
 Such a sandbox can also set an [alarm](/docs/reference/guest-api-durables#the-alarm), a time at which Capsid starts it if necessary and sends it a request.
 With `serial = true`, it gets one request at a time.

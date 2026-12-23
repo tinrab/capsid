@@ -158,7 +158,8 @@ capsid dev exec -- npm test
 ```
 
 `capsid dev up` prints the instance's path, such as `default/dev-ana`.
-`capsid dev exec` sends what you changed or deleted since the last time, then runs the command in the box.
+It copies your files only when it makes the box.
+After that, `capsid dev exec` sends what you changed or deleted since the last time, then runs the command in the box.
 
 For a file that you changed in both places, your machine's version wins.
 Paths that the snapshot leaves out, such as `dist/`, belong to the box, and nothing removes them there.
@@ -174,8 +175,11 @@ Services that the code talks to go in the same file, each as a [service manifest
 ```toml
 [services.db]
 image = "docker.io/library/postgres:17"
-environment = { POSTGRES_PASSWORD = "dev" }
 exposed_ports = [5432]
+
+[services.db.environment]
+POSTGRES_PASSWORD = "dev"
+POSTGRES_INITDB_ARGS = "--auth-host=scram-sha-256"
 
 [services.db.resources]
 vcpus = 1
@@ -186,6 +190,9 @@ writable_mib = 1024
 kind = "tcp"
 port = 5432
 ```
+
+Capsid delivers connections to a sandbox from its own `127.0.0.1`, which this image trusts without a password.
+`POSTGRES_INITDB_ARGS` makes it ask for the password there too.
 
 Add a test that uses it:
 
@@ -214,7 +221,7 @@ Commands of `capsid dev run` aren't on it.
 
 <Callout type="warn">
 
-Once the instance has services, you can't add or remove one, or change its ports, without making the instance again: `capsid dev down --purge --yes`, then `capsid dev up`.
+Once the instance has a service with `exposed_ports`, you can't add or remove such a service, or change its ports, without making the instance again: `capsid dev down --purge --yes`, then `capsid dev up`.
 This removes `/work` and the services' data, so save what you need with `capsid dev diff` or `capsid dev pull` first.
 
 </Callout>
@@ -247,7 +254,8 @@ It needs `git` in the box, which this image has.
 ## Clean up
 
 `capsid dev ls` lists the instances.
-`capsid dev down` stops the box and the services and keeps `/work`, but a service loses its data unless it's on a volume.
+`capsid dev down` removes the box, the services, and any other workload in the instance's project.
+It keeps `/work`, but a service loses its data unless it's on a volume.
 
 To remove the instances with everything in them, add `--purge`:
 
