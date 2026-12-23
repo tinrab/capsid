@@ -124,7 +124,7 @@ async fn serve(
     }
 
     let bearer = access::bearer(headers)?.ok_or_else(|| {
-        Error::unsupported("MCP over HTTP acts with a bearer; run capsid mcp on this host")
+        Error::unsupported("MCP over HTTP acts with a bearer; run `capsid mcp` on this host")
     })?;
     let connector = state.loopback.connector(peer.loopback())?;
     let client = Client::connected(Arc::new(connector), bearer.encode(), project);

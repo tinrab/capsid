@@ -306,6 +306,7 @@ impl ControllerStore {
 
     // Creates a project at `request.path` from the caller's own project; at
     // the top of the tree only for a caller on the cluster.
+    #[cfg(any(test, feature = "testing"))]
     pub fn create_project(&mut self, request: &CreateRequest, now: UnixMillis) -> Result<Project> {
         self.insert_project(request, now, None, None)
     }

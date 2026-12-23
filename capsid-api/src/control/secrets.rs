@@ -96,7 +96,7 @@ impl Request for Share {
 pub(crate) fn require_no_restart(secrets: &Delivery) -> Result<()> {
     if restarts_on_change(secrets) {
         return Err(Error::invalid(
-            "a secret that restarts on change needs a service; deploy it with capsid deploy",
+            "a secret that restarts on change needs a service; deploy it with `capsid deploy`",
         ));
     }
     Ok(())

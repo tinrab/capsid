@@ -179,7 +179,7 @@ fn describe(id: &ContentDigest, path: &Path) -> Result<Bundle> {
 fn missing(id: &ContentDigest, error: io::Error) -> Error {
     if error.kind() == ErrorKind::NotFound {
         Error::not_found(format!(
-            "bundle {id} is not on this node; import it with capsid bundle import"
+            "bundle {id} is not on this node; import it with `capsid bundle import`"
         ))
     } else {
         error.into()

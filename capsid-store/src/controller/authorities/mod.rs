@@ -312,7 +312,7 @@ impl ControllerStore {
         let authority: Authority = named::find_named(&tx, scope, target)?;
         if authority.kind != Kind::Tls {
             return Err(StoreError::invalid(format!(
-                "{} is an SSH authority; it signs keys with capsid ca sign",
+                "{} is an SSH authority; it signs keys with `capsid ca sign`",
                 authority.name
             )));
         }
@@ -367,7 +367,7 @@ impl ControllerStore {
         let authority: Authority = named::find_named(&tx, scope, target)?;
         if authority.kind != Kind::Ssh {
             return Err(StoreError::invalid(format!(
-                "{} is a TLS authority; it issues certificates with capsid ca issue",
+                "{} is a TLS authority; it issues certificates with `capsid ca issue`",
                 authority.name
             )));
         }

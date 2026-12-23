@@ -387,7 +387,7 @@ async fn handle(context: Arc<Context>, target: &Target, request: Request) -> Res
             Method::GET => list_objects(&context, &bucket, target).await,
             Method::POST if target.has("delete") => delete_objects(&context, &bucket, body).await,
             _ => Err(unsupported(
-                "bucket changes; create buckets with capsid bucket create",
+                "bucket changes; create buckets with `capsid bucket create`",
             )),
         };
     };
