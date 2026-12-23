@@ -1,6 +1,160 @@
 ---
 title: Share a directory between sandboxes
-description: Mount one directory in several sandboxes with a workspace, where one writes and the others read.
+description: Mount one directory in several sandboxes with a workspace, where one writes and the others read, also when they run on different workers.
 ---
 
-In this guide, one sandbox writes files into a workspace and others read them.
+A **workspace** is a small directory that several sandboxes mount at once, also from different workers.
+In this guide, one sandbox writes files into a workspace, and another one reads them as they arrive.
+
+The files live in a **storage sandbox**, which runs the workspace service on a volume and can store many workspaces.
+You build its image, start it, and create a workspace in it.
+
+## Before you start
+
+You need:
+
+- a [host with Capsid](/docs/installation), since workspaces only work between Firecracker sandboxes;
+- a checkout of Capsid at the version that the host runs, with Nix and Rust as in [Get a release](/docs/installation#get-a-release), because no release has the image of the storage sandbox yet.
+
+For large data that doesn't change, use a [dataset](/docs/guides/share-a-model).
+For files that are written once and read by name, use a [bucket](/docs/guides/share-files-with-a-bucket).
+
+## Build the storage image
+
+In the checkout, build the workspace service and a static SFTP server into a folder:
+
+```sh
+nix develop
+cargo build --release --locked --target x86_64-unknown-linux-musl -p capsid-workspace
+nix build '.#workspace-sftp^out'
+mkdir workspace-storage
+install -m 0755 target/x86_64-unknown-linux-musl/release/capsid-workspace workspace-storage/
+install -m 0755 result/libexec/sftp-server workspace-storage/
+```
+
+Add a Dockerfile to the folder:
+
+```dockerfile title="workspace-storage/Dockerfile"
+FROM docker.io/library/alpine:3.22
+COPY capsid-workspace sftp-server /bin/
+ENTRYPOINT ["/bin/capsid-workspace", "serve"]
+```
+
+Copy the folder to the host if you built it elsewhere, and make an image from it there:
+
+```sh
+capsid build workspace-storage -t workspace-storage --egress public
+```
+
+## Start the storage sandbox
+
+It keeps the files on a volume with quotas, which limit how much each workspace holds:
+
+```sh
+capsid volume create shared-files --size 1GiB --filesystem ext4_quota
+capsid run -d --name file-store --mount volume=shared-files,target=/storage \
+  --readiness-file /ready workspace-storage
+```
+
+The volume has to be mounted at `/storage`.
+Wait until `capsid ps` shows `file-store` as `ready`.
+
+## Create a workspace
+
+```sh
+capsid workspace create handbook --storage file-store --size-mib 64
+capsid workspace ls
+```
+
+It's `creating` at first.
+Wait until the list shows it as `ready`.
+
+## Mount it in two sandboxes
+
+One gets it for writing, with `mode=rw`, and the other for reading, which is the default:
+
+```sh
+capsid run -d --name scribe --workspace workspace=handbook,target=/workspaces/handbook,mode=rw \
+  docker.io/library/alpine:3.22 -- sleep infinity
+capsid run -d --name reader --workspace workspace=handbook,target=/workspaces/handbook \
+  docker.io/library/alpine:3.22 -- sleep infinity
+```
+
+A workspace is mounted below `/workspaces`, before the sandbox's program starts.
+Neither sandbox needs network access for it.
+
+Write a file in one, and read it in the other:
+
+```sh
+capsid exec scribe -- sh -c 'echo "chapter one" > /workspaces/handbook/draft.txt'
+capsid exec reader -- cat /workspaces/handbook/draft.txt
+```
+
+```txt
+chapter one
+```
+
+Reads aren't cached, so a reader sees each write at once.
+A write in `reader` fails.
+
+In a [manifest](/docs/reference/manifest), the same mount is:
+
+```toml
+[[workspaces]]
+workspace = "handbook"
+target = "/workspaces/handbook"
+access = "read_only"
+```
+
+You can also attach a workspace to a sandbox that's already running, with [`capsid workspace attach`](/docs/reference/cli/storage#capsid-workspace-attach).
+
+## Change the writer
+
+A workspace has one writer at a time.
+While `scribe` has it, another sandbox that asks for `mode=rw` is refused with `workspace writer is still reserved or awaiting confirmed revocation`.
+Stop and remove the first writer, and start the next one:
+
+```sh
+capsid stop scribe
+capsid rm scribe
+capsid run -d --name editor --workspace workspace=handbook,target=/workspaces/handbook,mode=rw \
+  docker.io/library/alpine:3.22 -- sleep infinity
+```
+
+If the refusal is still there right after `capsid rm`, the storage sandbox hasn't confirmed yet that the old writer is cut off.
+Try again after a few seconds.
+
+## Limits
+
+- A workspace holds 4 MiB and 1,024 files and directories by default. `--size-mib` takes up to 256, and `--inodes` 16 to 65,536.
+- The workspaces of a storage sandbox share its volume, and together they can take about 70% of it.
+- While the storage sandbox is stopped, reads and writes in its workspaces fail, and a sandbox that mounts one can't start. The mounts return with the storage sandbox.
+- A sandbox with a workspace can't sleep, have a standby, or be checkpointed.
+- The storage sandbox has to run the workspace service of the same release as the daemon. Build its image again when you upgrade Capsid.
+
+## Clean up
+
+Remove the sandboxes that mount the workspace, then the workspace while its storage still runs:
+
+```sh
+capsid stop reader
+capsid rm reader
+capsid stop editor
+capsid rm editor
+capsid workspace rm handbook
+```
+
+Wait until `capsid workspace ls` no longer lists `handbook`, and remove the storage:
+
+```sh
+capsid stop file-store
+capsid rm file-store
+capsid volume rm shared-files --yes
+```
+
+The image `workspace-storage` stays until `capsid image prune --all`, which removes every image that nothing uses.
+
+## Next
+
+- [Storage](/docs/concepts/storage): volumes, backups, and the writable disk.
+- [Share files with a bucket](/docs/guides/share-files-with-a-bucket): files for many writers, over HTTP.
