@@ -84,7 +84,7 @@ pub(crate) struct InstallArgs {
         hide = true,
         conflicts_with_all = SETUP_FLAGS,
         conflicts_with_all = ["receive", "upgrade"],
-        help = "Read what to install from standard input, as capsid cluster up sends it"
+        help = "Read what to install from standard input, as `capsid cluster up` sends it"
     )]
     request: bool,
 
@@ -98,7 +98,7 @@ pub(crate) struct InstallArgs {
     #[arg(
         long,
         value_name = "FILE",
-        help = "Join a cluster with an enrollment file from capsid cluster token, as the worker or the controller the file is for"
+        help = "Join a cluster with an enrollment file from `capsid cluster token`, as the worker or the controller the file is for"
     )]
     join: Option<PathBuf>,
 
@@ -157,7 +157,7 @@ pub(crate) struct InstallArgs {
     #[arg(
         last = true,
         value_name = "DAEMON_FLAGS",
-        help = "More flags for capsid daemon, such as --runsc PATH or --docker-socket PATH, after --"
+        help = "More flags for `capsid daemon`, such as --runsc PATH or --docker-socket PATH, after --"
     )]
     args: Vec<String>,
 }

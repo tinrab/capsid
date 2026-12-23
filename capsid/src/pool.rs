@@ -44,10 +44,13 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "List the pools")]
     Ls,
 
+    #[command(about = "Show a pool with its members")]
     Inspect(TargetArgs),
 
+    #[command(about = "Start no new sandboxes in a pool")]
     Pause {
         target: Selector,
 
@@ -55,6 +58,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "Fill a paused pool again")]
     Resume {
         target: Selector,
 
@@ -62,6 +66,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "Change how many sandboxes wait in a pool and how many it may have")]
     Resize {
         target: Selector,
 
@@ -75,6 +80,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "Remove a pool once its claims ended, or at once with --force")]
     Rm {
         target: Selector,
 
@@ -85,11 +91,9 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "Take a sandbox from a pool under a lease, and print its instance")]
     Claim {
         target: Selector,
-
-        #[command(flatten)]
-        request: RequestArgs,
 
         #[arg(
             long,
@@ -107,6 +111,9 @@ pub(crate) enum Command {
 
         #[command(flatten)]
         settings: Box<SettingsArgs>,
+
+        #[command(flatten)]
+        request: RequestArgs,
     },
 
     #[command(about = "Start a claim's lease anew")]
@@ -122,10 +129,10 @@ pub(crate) enum Command {
         length: Option<Duration>,
     },
 
-    Lease {
-        lease: RequestId,
-    },
+    #[command(about = "Show a claim")]
+    Lease { lease: RequestId },
 
+    #[command(about = "End a claim, which removes its sandbox")]
     Release {
         lease: RequestId,
 
@@ -133,9 +140,8 @@ pub(crate) enum Command {
         expected_attempt: Option<AttemptId>,
     },
 
-    Cancel {
-        lease: RequestId,
-    },
+    #[command(about = "Cancel a claim, whether or not it has its sandbox yet")]
+    Cancel { lease: RequestId },
 }
 
 // What a claim brings to its sandbox.
@@ -149,18 +155,24 @@ pub(crate) struct SettingsArgs {
     )]
     environment: Vec<String>,
 
-    #[arg(long = "secret-env", help = "ENV=SECRET or ENV=SECRET@REVISION")]
+    #[arg(
+        long = "secret-env",
+        value_name = "ENV=SECRET[@REVISION]",
+        help = "A variable whose value is a secret of the project"
+    )]
     secret_environment: Vec<String>,
 
     #[arg(
         long = "secret-file",
-        help = "FILE=SECRET[@REVISION] under /run/capsid/secrets"
+        value_name = "FILE=SECRET[@REVISION]",
+        help = "A secret as a file under /run/capsid/secrets"
     )]
     secret_files: Vec<String>,
 
     #[arg(
         long = "credential",
-        help = "NAME=ISSUER: a database user the issuer creates for the claim, in /run/capsid/credentials/NAME"
+        value_name = "NAME=ISSUER",
+        help = "A database user the issuer creates for the claim, in /run/capsid/credentials/NAME"
     )]
     credentials: Vec<String>,
 

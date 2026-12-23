@@ -22,9 +22,6 @@ use crate::{
 const CLEAR_SCREEN: &str = "\x1b[H\x1b[2J";
 
 #[derive(Args)]
-#[command(
-    about = "Show the sandboxes on each worker and what they belong to, again and again until you stop it"
-)]
 pub(crate) struct TopArgs {
     #[arg(long, default_value = "1s", value_parser = parse::duration, help = "How often to read it")]
     interval: Duration,

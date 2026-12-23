@@ -90,7 +90,7 @@ pub(crate) enum Command {
     LedgerReplica {
         ledger: Name,
 
-        #[arg(long, help = "The worker of the replica, from capsid ledger inspect")]
+        #[arg(long, help = "The worker of the replica, from `capsid ledger inspect`")]
         node: NodeId,
 
         #[arg(long, value_parser = parse::duration, help = "Delay each send by this much instead")]
@@ -100,16 +100,14 @@ pub(crate) enum Command {
         lasting: Lasting,
     },
 
+    #[command(about = "List the faults")]
     Ls,
 
-    Inspect {
-        id: FaultId,
-    },
+    #[command(about = "Show a fault")]
+    Inspect { id: FaultId },
 
     #[command(about = "End a fault before its time")]
-    Rm {
-        id: FaultId,
-    },
+    Rm { id: FaultId },
 }
 
 #[derive(Args)]

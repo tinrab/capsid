@@ -17,11 +17,11 @@ pub(crate) enum Command {
     #[command(subcommand, about = "The cluster's account with the ACME CA")]
     Acme(AcmeCommand),
 
+    #[command(about = "List the certificates")]
     Ls,
 
-    Inspect {
-        host: String,
-    },
+    #[command(about = "Show the certificate of a host")]
+    Inspect { host: String },
 }
 
 #[derive(Subcommand)]
@@ -31,6 +31,7 @@ pub(crate) enum AcmeCommand {
     )]
     Put(PutArgs),
 
+    #[command(about = "Show the account")]
     Inspect,
 
     #[command(

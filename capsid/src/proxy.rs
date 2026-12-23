@@ -12,6 +12,7 @@ use crate::{cli::StateDirArgs, membership, output::Output};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Relay connections between proxies and workers that can't reach each other")]
     Relay {
         #[arg(long)]
         state_dir: StateRoot,
@@ -31,10 +32,13 @@ pub(crate) enum Command {
         libp2p_ingress: bool,
     },
 
+    #[command(about = "Show the relay that runs from a state directory")]
     RelayStatus(StateDirArgs),
 
+    #[command(about = "Give up the listeners of a proxy that stopped")]
     Release(StateDirArgs),
 
+    #[command(about = "Publish a service's ports on this host")]
     Serve {
         #[arg(long)]
         state_dir: StateRoot,
@@ -46,6 +50,7 @@ pub(crate) enum Command {
         ports: Vec<PublishedPort>,
     },
 
+    #[command(about = "Show the proxy that runs from a state directory")]
     Status(StateDirArgs),
 
     #[command(flatten)]

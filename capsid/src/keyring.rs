@@ -26,6 +26,7 @@ pub(crate) enum Command {
 
 #[derive(Subcommand)]
 pub(crate) enum DaemonCommand {
+    #[command(about = "Show the keyring's term and seals")]
     Inspect,
 
     #[command(
@@ -38,7 +39,10 @@ pub(crate) enum DaemonCommand {
     )]
     Unseal,
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "What opens the root key: a controller's seal file or Shamir shares"
+    )]
     Seal(SealCommand),
 
     #[command(
@@ -55,9 +59,8 @@ pub(crate) enum SealCommand {
     #[command(about = "Split the root key into new shares, replacing an earlier Shamir seal")]
     Shamir(Split),
 
-    Rm {
-        kind: SealKind,
-    },
+    #[command(about = "Remove a kind of seal")]
+    Rm { kind: SealKind },
 }
 
 #[derive(Args)]

@@ -85,10 +85,13 @@ pub(crate) struct RestoreArgs {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Create a volume, empty or from a backup")]
     Create(Box<CreateArgs>),
 
+    #[command(about = "List the volumes")]
     Ls,
 
+    #[command(about = "Show a volume with its backups and what uses it")]
     Inspect(TargetArgs),
 
     #[command(about = "Remove a volume with its data, which needs --yes; its backups stay")]
@@ -124,12 +127,13 @@ pub(crate) enum Command {
     )]
     Restore(RestoreArgs),
 
-    #[command(subcommand)]
+    #[command(subcommand, about = "Backups of volumes")]
     Backup(BackupCommand),
 }
 
 #[derive(Subcommand)]
 pub(crate) enum BackupCommand {
+    #[command(about = "Back a volume up")]
     Create {
         volume: Selector,
 
@@ -143,12 +147,13 @@ pub(crate) enum BackupCommand {
         request: RequestArgs,
     },
 
-    Ls {
-        volume: Option<Selector>,
-    },
+    #[command(about = "List the backups, of every volume or of one")]
+    Ls { volume: Option<Selector> },
 
+    #[command(about = "Show a backup")]
     Inspect(TargetArgs),
 
+    #[command(about = "Remove a backup")]
     Rm {
         target: Selector,
 
@@ -267,7 +272,7 @@ async fn create(client: &Client, args: CreateArgs, output: Output) -> Result<()>
 
 async fn list(client: &Client, output: Output) -> Result<()> {
     let volumes: Vec<Volume> = client.get(route::VOLUMES).await?;
-    let mut table = Table::listing(client, "NAME\tSIZE MIB\tSTATE\tOWNER\tVOLUME").await?;
+    let mut table = Table::listing(client, "NAME\tSIZE MIB\tSTATE\tOWNER\tID").await?;
     for volume in &volumes {
         let owner = volume
             .owner
@@ -351,7 +356,7 @@ async fn run_backup(command: BackupCommand, client: &Client, output: Output) -> 
                 Some(volume) => client.get(&route::volume_backups(&volume)).await?,
                 None => client.get(route::BACKUPS).await?,
             };
-            let mut table = Table::new("BACKUP\tNAME\tVOLUME\tSTATE\tTAKEN AT");
+            let mut table = Table::new("ID\tNAME\tVOLUME\tSTATE\tTAKEN AT");
             for backup in &backups {
                 table.row(format_args!(
                     "{}\t{}\t{}\t{}\t{}",

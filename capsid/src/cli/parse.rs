@@ -12,7 +12,7 @@ use serde_json::Value;
 const MILLISECOND_MS: u64 = 1;
 
 // Longest suffixes first, so `ms` is not read as minutes.
-const UNITS: [(&str, u64); 5] = [
+pub(crate) const UNITS: [(&str, u64); 5] = [
     ("ms", MILLISECOND_MS),
     ("s", SECOND_MS),
     ("m", MINUTE_MS),

@@ -70,6 +70,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "List the buckets")]
     Ls,
 
     #[command(about = "Show a bucket with how many objects it holds")]
@@ -311,7 +312,7 @@ async fn source_name(client: &Client, bucket: &Selector) -> Result<Name> {
 
 async fn list(client: &Client, output: Output) -> Result<()> {
     let buckets: Vec<Bucket> = client.get(route::BUCKETS).await?;
-    let mut table = Table::listing(client, "NAME\tCREATED\tBUCKET").await?;
+    let mut table = Table::listing(client, "NAME\tCREATED\tID").await?;
     for bucket in &buckets {
         table.project_row(
             bucket.project,

@@ -15,7 +15,7 @@ use clap::Subcommand;
 
 use crate::{
     cli::parse,
-    output::{Output, Table},
+    output::{Output, Table, span},
 };
 
 #[derive(Subcommand)]
@@ -55,15 +55,14 @@ pub(crate) enum Command {
         guest_address: Option<String>,
     },
 
+    #[command(about = "List the issuers")]
     Ls,
 
-    Inspect {
-        name: Name,
-    },
+    #[command(about = "Show an issuer")]
+    Inspect { name: Name },
 
-    Rm {
-        name: Name,
-    },
+    #[command(about = "Remove an issuer")]
+    Rm { name: Name },
 }
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
@@ -92,7 +91,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Ls => {
             let issuers: Vec<Issuer> = client.get(route::ISSUERS).await?;
-            let mut table = Table::listing(client, "NAME\tKIND\tADMIN SECRET\tLEASE MS").await?;
+            let mut table = Table::listing(client, "NAME\tKIND\tADMIN SECRET\tLEASE").await?;
             for issuer in &issuers {
                 table.project_row(
                     issuer.project,
@@ -101,7 +100,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                         issuer.name,
                         issuer.spec.kind,
                         issuer.spec.admin_secret,
-                        issuer.spec.lease_ms
+                        span(issuer.spec.lease_ms)
                     ),
                 );
             }

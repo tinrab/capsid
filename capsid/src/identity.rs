@@ -22,8 +22,10 @@ const MAX_TOKEN_BYTES: u64 = 16 * KIB;
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Show the identity settings and the signing keys")]
     Inspect,
 
+    #[command(about = "Change the issuer, the trust domain, or how long tokens last")]
     Set(Set),
 
     #[command(

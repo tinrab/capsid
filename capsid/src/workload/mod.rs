@@ -29,11 +29,15 @@ use crate::{
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(
+        about = "Create or update the workload of a manifest, or run its job, and wait for the result"
+    )]
     Deploy(DeployArgs),
 
-    #[command(subcommand)]
+    #[command(subcommand, about = "Services and jobs from manifests")]
     Workload(WorkloadCommand),
 
+    #[command(about = "Change how many replicas a service has")]
     Scale(ScaleArgs),
 }
 
@@ -81,11 +85,13 @@ pub(crate) struct ScaleArgs {
 
 #[derive(Subcommand)]
 pub(crate) enum WorkloadCommand {
-    #[command(subcommand)]
+    #[command(subcommand, about = "Autoscaling of a service")]
     Autoscale(autoscale::Command),
 
+    #[command(about = "List the runs of a job")]
     Runs(TargetArgs),
 
+    #[command(about = "Wait for a run of a job, the last one by default, and exit as it did")]
     Wait {
         target: Selector,
 
@@ -96,6 +102,7 @@ pub(crate) enum WorkloadCommand {
         timeout: TimeoutArgs,
     },
 
+    #[command(about = "Run a failed job again")]
     Retry {
         target: Selector,
 
@@ -109,10 +116,13 @@ pub(crate) enum WorkloadCommand {
         request: RequestArgs,
     },
 
+    #[command(about = "List the workloads")]
     Ls,
 
+    #[command(about = "Show a workload")]
     Inspect(TargetArgs),
 
+    #[command(about = "List a workload's revisions")]
     Revisions(TargetArgs),
 
     #[command(
@@ -120,6 +130,7 @@ pub(crate) enum WorkloadCommand {
     )]
     Move(MoveArgs),
 
+    #[command(about = "Deploy an earlier revision again")]
     Rollback {
         target: Selector,
 
@@ -156,6 +167,7 @@ pub(crate) enum WorkloadCommand {
     #[command(about = "Run one of the actions the workload's manifest declares")]
     Action(ActionArgs),
 
+    #[command(about = "Remove a workload with its instances; its volumes stay unless --volumes")]
     Rm {
         target: Selector,
 

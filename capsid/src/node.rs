@@ -64,7 +64,7 @@ pub(crate) enum DaemonCommand {
         about = "Take a GPU out of service: what runs on it goes on, and nothing else starts there"
     )]
     WithdrawGpu {
-        #[arg(help = "The UUID that capsid node gpus lists")]
+        #[arg(help = "The UUID that `capsid node gpus` lists")]
         uuid: String,
 
         #[arg(long, default_value = "withdrawn by an operator")]
@@ -85,8 +85,10 @@ pub(crate) enum DaemonCommand {
 
 #[derive(Subcommand)]
 pub(crate) enum HostCommand {
+    #[command(about = "Show this host's worker: its process and its connection to the controllers")]
     Status(StateDirArgs),
 
+    #[command(about = "Show this host's peer networking")]
     Networking {
         #[arg(long)]
         state_dir: StateRoot,
@@ -95,6 +97,7 @@ pub(crate) enum HostCommand {
         role: Role,
     },
 
+    #[command(about = "Set this host's peer networking from a file")]
     ConfigurePeer {
         #[arg(long)]
         state_dir: StateRoot,
@@ -103,6 +106,7 @@ pub(crate) enum HostCommand {
         config: PathBuf,
     },
 
+    #[command(about = "Use the peer identity that replaced this host's old one")]
     ActivatePeer {
         #[arg(long)]
         state_dir: StateRoot,
@@ -117,6 +121,7 @@ pub(crate) enum HostCommand {
         role: Role,
     },
 
+    #[command(about = "Bind this host's peer identity to its membership")]
     BindPeer {
         #[arg(long)]
         state_dir: StateRoot,
@@ -125,6 +130,9 @@ pub(crate) enum HostCommand {
         role: Role,
     },
 
+    #[command(
+        about = "Print the proof that a new peer identity belongs to this host, for `capsid cluster replace-peer`"
+    )]
     PeerProof {
         #[arg(long)]
         state_dir: StateRoot,
@@ -136,6 +144,9 @@ pub(crate) enum HostCommand {
         role: Role,
     },
 
+    #[command(
+        about = "Join a cluster as another controller, with the file `capsid cluster token` wrote"
+    )]
     JoinController {
         #[arg(long)]
         state_dir: StateRoot,

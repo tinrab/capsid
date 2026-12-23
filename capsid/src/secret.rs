@@ -19,6 +19,7 @@ use crate::{
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Create or change a secret from standard input")]
     Put {
         name: SecretName,
 
@@ -29,15 +30,14 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "List the secrets, without their values")]
     Ls,
 
-    Inspect {
-        name: SecretName,
-    },
+    #[command(about = "Show a secret, without its value")]
+    Inspect { name: SecretName },
 
-    Rm {
-        name: SecretName,
-    },
+    #[command(about = "Remove a secret")]
+    Rm { name: SecretName },
 
     #[command(
         about = "Let the projects below bind a secret by its name, or no longer; any code they run that binds it reads its value"
@@ -71,7 +71,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .await?;
             output.line(
                 &metadata,
-                format_args!("{} {}", metadata.name, metadata.reference),
+                format_args!("{}\t{}", metadata.name, metadata.reference),
             )?;
         }
         Command::Ls => {

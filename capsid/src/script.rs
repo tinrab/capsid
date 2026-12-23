@@ -61,7 +61,7 @@ pub(crate) enum Command {
         about = "Push a version to a registry as an OCI artifact: the active one, or the numbered one"
     )]
     Push {
-        name: Selector,
+        target: Selector,
 
         reference: RegistryReference,
 
@@ -69,15 +69,17 @@ pub(crate) enum Command {
         version: Option<u64>,
     },
 
+    #[command(about = "List the scripts")]
     Ls,
 
+    #[command(about = "Show a script with its versions")]
     Inspect(TargetArgs),
 
     #[command(
         about = "Activate an earlier version: the numbered one, or the ready version before the active one"
     )]
     Rollback {
-        name: Selector,
+        target: Selector,
 
         #[arg(long)]
         version: Option<u64>,
@@ -86,6 +88,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "Remove a script")]
     Rm(TargetArgs),
 
     #[command(about = "Send one HTTP request to the script through a script host")]
@@ -208,7 +211,7 @@ impl HostArgs {
 #[derive(Args)]
 pub(crate) struct DeployArgs {
     #[arg(
-        help = "A directory, a script.toml, or a registry reference that capsid script push wrote"
+        help = "A directory, a script.toml, or a registry reference that `capsid script push` wrote"
     )]
     source: String,
 
@@ -284,7 +287,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
     match command {
         Command::Deploy(args) => return deploy(client, args, output).await,
         Command::Push {
-            name,
+            target,
             reference,
             version,
         } => {
@@ -292,7 +295,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 .post(
                     route::SCRIPT_PUSHES,
                     &PushRequest {
-                        name: name.into(),
+                        name: target.into(),
                         reference,
                         version,
                     },
@@ -306,7 +309,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             output.show(&inspection, |out| describe(out, &inspection))?;
         }
         Command::Rollback {
-            name,
+            target,
             version,
             request,
         } => {
@@ -315,7 +318,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 version,
             };
             let script: Script = client
-                .post(&route::script_rollback(&name), &request)
+                .post(&route::script_rollback(&target), &request)
                 .await?;
             output.line(
                 &script,

@@ -16,6 +16,7 @@ use crate::{
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Join a cluster with the file `capsid cluster token` wrote")]
     Join {
         #[arg(long)]
         state_dir: StateRoot,
@@ -27,10 +28,13 @@ pub(crate) enum Command {
         peer_config: Option<PathBuf>,
     },
 
+    #[command(about = "Check this host's certificate with the controller")]
     Probe(StateDirArgs),
 
+    #[command(about = "Renew this host's certificate now")]
     Renew(StateDirArgs),
 
+    #[command(about = "Write a request for a new certificate, once the old one expired")]
     RecoveryRequest {
         #[arg(long)]
         state_dir: StateRoot,
@@ -42,6 +46,7 @@ pub(crate) enum Command {
         replace_pending: bool,
     },
 
+    #[command(about = "Take the certificate `capsid cluster recover` wrote")]
     Recover {
         #[arg(long)]
         state_dir: StateRoot,

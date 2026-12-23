@@ -49,7 +49,7 @@ pub(crate) enum Command {
 
     #[command(about = "Publish a directory as the next version; a broken upload goes on")]
     Put {
-        dataset: Selector,
+        target: Selector,
 
         directory: PathBuf,
 
@@ -59,7 +59,7 @@ pub(crate) enum Command {
 
     #[command(about = "Download a version into a directory, skipping files it holds already")]
     Get {
-        dataset: Selector,
+        target: Selector,
 
         directory: PathBuf,
 
@@ -73,6 +73,7 @@ pub(crate) enum Command {
         delete: bool,
     },
 
+    #[command(about = "List the datasets")]
     Ls,
 
     #[command(about = "Show a dataset with its versions")]
@@ -80,7 +81,7 @@ pub(crate) enum Command {
 
     #[command(about = "Let the projects below read a dataset, or no longer")]
     Share {
-        dataset: Selector,
+        target: Selector,
 
         #[arg(long, value_enum)]
         with: Audience,
@@ -88,7 +89,7 @@ pub(crate) enum Command {
 
     #[command(about = "Remove a dataset, or one version of it, which needs --yes")]
     Rm {
-        dataset: Selector,
+        target: Selector,
 
         #[arg(long)]
         version: Option<u32>,
@@ -109,21 +110,21 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             output.line(&dataset, &dataset.name)?;
         }
         Command::Put {
-            dataset,
+            target,
             directory,
             request,
-        } => put(client, &dataset, directory, request, output).await?,
+        } => put(client, &target, directory, request, output).await?,
         Command::Get {
-            dataset,
+            target,
             directory,
             version,
             delete,
         } => {
-            let got = get(client, &dataset, &directory, version, delete).await?;
+            let got = get(client, &target, &directory, version, delete).await?;
             output.line(
                 &got,
                 format_args!(
-                    "{dataset}:{} into {}: {} files fetched, {} kept, {} removed",
+                    "{target}:{} into {}: {} files fetched, {} kept, {} removed",
                     got.version,
                     directory.display(),
                     got.fetched,
@@ -137,16 +138,16 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let found: Inspection = client.get(&route::dataset(&args.target)).await?;
             output.describe(&found)?;
         }
-        Command::Share { dataset, with } => {
+        Command::Share { target, with } => {
             let request = ShareRequest {
                 shared: with == Audience::Subtree,
             };
-            let path = route::dataset_share(&dataset);
+            let path = route::dataset_share(&target);
             let dataset: Dataset = client.post(&path, &request).await?;
             output.line(&dataset, &dataset.name)?;
         }
         Command::Rm {
-            dataset,
+            target,
             version,
             confirm,
         } => {
@@ -154,7 +155,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 Some(_) => "the version and the files that only it has",
                 None => "the dataset with every version",
             })?;
-            let path = route::dataset_remove(&dataset);
+            let path = route::dataset_remove(&target);
             let dataset: Dataset = client.post(&path, &RemoveRequest { version }).await?;
             output.line(&dataset, &dataset.name)?;
         }
@@ -164,7 +165,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
 
 async fn list(client: &Client, output: Output) -> Result<()> {
     let datasets: Vec<Dataset> = client.get(route::DATASETS).await?;
-    let mut table = Table::listing(client, "NAME\tNEWEST\tSHARED\tDATASET").await?;
+    let mut table = Table::listing(client, "NAME\tNEWEST\tSHARED\tID").await?;
     for dataset in &datasets {
         table.project_row(
             dataset.project,

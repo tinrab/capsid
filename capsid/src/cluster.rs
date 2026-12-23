@@ -70,18 +70,22 @@ pub(crate) enum Command {
 
 #[derive(Subcommand)]
 pub(crate) enum DaemonCommand {
+    #[command(about = "Open this controller to other hosts")]
     Init(InitArgs),
 
+    #[command(about = "Show the cluster's ID, CA certificate, and controllers")]
     Inspect,
 
+    #[command(about = "Show the controller's peer networking")]
     Networking,
 
+    #[command(about = "List the controllers with their place in the replicated log")]
     Controllers,
 
-    ControllerRemove {
-        member: u64,
-    },
+    #[command(about = "Remove a controller from the cluster, by its member number")]
+    ControllerRemove { member: u64 },
 
+    #[command(about = "List the relays that proxies run")]
     Relays,
 
     #[command(subcommand, about = "Addresses that several edges serve")]
@@ -90,8 +94,12 @@ pub(crate) enum DaemonCommand {
     #[command(about = "Show the SSH gateway's host key as a line of OpenSSH's known_hosts")]
     SshHostKey(SshHostKeyArgs),
 
+    #[command(about = "List the peer identities bound to members")]
     Peers,
 
+    #[command(
+        about = "Bind a member to a new peer identity, from the proof `capsid node peer-proof` prints"
+    )]
     ReplacePeer {
         #[arg(long)]
         expected: PeerId,
@@ -100,13 +108,14 @@ pub(crate) enum DaemonCommand {
         proof: PathBuf,
     },
 
+    #[command(about = "List the workers and proxies")]
     Nodes,
 
+    #[command(about = "Write an enrollment file with which one host may join")]
     Token(TokenArgs),
 
-    Revoke {
-        node: NodeId,
-    },
+    #[command(about = "Cut a member off at once")]
+    Revoke { node: NodeId },
 
     #[command(
         about = "Declare a worker gone for good: it is revoked, its executions count as failed, and its volumes as lost, so that sandboxes, services, and jobs can come back elsewhere"
@@ -121,14 +130,20 @@ pub(crate) enum DaemonCommand {
         request: RequestArgs,
     },
 
-    ProxyOwnership {
-        node: NodeId,
-    },
+    #[command(
+        about = "Show which service's listeners a proxy holds, and the digest `capsid cluster fence-proxy` takes"
+    )]
+    ProxyOwnership { node: NodeId },
 
+    #[command(
+        about = "Revoke a proxy whose host you stopped, so that its listeners count as released"
+    )]
     FenceProxy(FenceArgs),
 
+    #[command(about = "Move a worker's work elsewhere and place nothing new there")]
     Drain(DrainArgs),
 
+    #[command(about = "Place work on a drained worker again")]
     Resume {
         node: NodeId,
 
@@ -136,10 +151,12 @@ pub(crate) enum DaemonCommand {
         request: RequestArgs,
     },
 
-    DrainStatus {
-        node: NodeId,
-    },
+    #[command(about = "Show how far a worker's drain is")]
+    DrainStatus { node: NodeId },
 
+    #[command(
+        about = "Certify a member whose certificate expired, from the file `capsid node recovery-request` wrote"
+    )]
     Recover(RecoverArgs),
 }
 
@@ -210,11 +227,11 @@ pub(crate) struct DrainArgs {
     )]
     timeout: Duration,
 
+    #[arg(short = 'd', long, help = "Return without waiting for the drain")]
+    detach: bool,
+
     #[command(flatten)]
     request: RequestArgs,
-
-    #[arg(short = 'd', long)]
-    detach: bool,
 }
 
 #[derive(Args)]

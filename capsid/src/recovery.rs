@@ -7,6 +7,9 @@ use crate::{cli::StateDirArgs, output::Output};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(
+        about = "Show what still runs or waits for cleanup; the exit code is 1 while anything does"
+    )]
     Inspect(StateDirArgs),
 }
 

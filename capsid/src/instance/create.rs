@@ -89,21 +89,32 @@ pub(crate) struct RunArgs {
     #[arg(long)]
     entrypoint: Option<String>,
 
-    #[arg(short = 'e', long = "env")]
+    #[arg(
+        short = 'e',
+        long = "env",
+        value_name = "NAME=VALUE",
+        help = "A variable for the command; repeat for several"
+    )]
     environment: Vec<String>,
 
-    #[arg(long = "secret-env", help = "ENV=SECRET or ENV=SECRET@REVISION")]
+    #[arg(
+        long = "secret-env",
+        value_name = "ENV=SECRET[@REVISION]",
+        help = "A variable whose value is a secret of the project"
+    )]
     secret_environment: Vec<String>,
 
     #[arg(
         long = "secret-file",
-        help = "FILE=SECRET[@REVISION] under /run/capsid/secrets, with :SIGNAL to signal the process when it changes"
+        value_name = "FILE=SECRET[@REVISION][:SIGNAL]",
+        help = "A secret as a file under /run/capsid/secrets, with a signal the process gets when it changes"
     )]
     secret_files: Vec<String>,
 
     #[arg(
         long = "credential",
-        help = "NAME=ISSUER: a database user the issuer creates for each attempt, in /run/capsid/credentials/NAME"
+        value_name = "NAME=ISSUER",
+        help = "A database user the issuer creates for each attempt, in /run/capsid/credentials/NAME"
     )]
     credentials: Vec<String>,
 
@@ -217,7 +228,11 @@ pub(crate) struct RunArgs {
     #[arg(long, conflicts_with = "egress")]
     egress_policy: Option<String>,
 
-    #[arg(short = 'd', long)]
+    #[arg(
+        short = 'd',
+        long,
+        help = "Return once the instance started, without following it"
+    )]
     detach: bool,
 
     #[arg(long = "rm")]

@@ -30,20 +30,28 @@ const EXPORT_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Checkpoints of Firecracker sandboxes: their memory and disks, to go on from later or to copy"
+    )]
     Checkpoint(CheckpointCommand),
 
+    #[command(about = "Start a stopped sandbox again where its checkpoint left it")]
     Restore(RestoreArgs),
 }
 
 #[derive(Subcommand)]
 pub(crate) enum CheckpointCommand {
+    #[command(about = "Capture a running sandbox, which then stops unless --keep-running")]
     Create(CreateArgs),
 
+    #[command(about = "List the checkpoints")]
     Ls,
 
+    #[command(about = "Show a checkpoint")]
     Inspect(TargetArgs),
 
+    #[command(about = "Start new sandboxes from a checkpoint")]
     Fork(ForkArgs),
 
     #[command(about = "Copy a checkpoint to the controllers, where it outlives its worker")]
@@ -64,6 +72,7 @@ pub(crate) enum CheckpointCommand {
         with: Audience,
     },
 
+    #[command(about = "Remove a checkpoint")]
     Rm {
         target: Selector,
 
@@ -150,17 +159,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let request_id = args.request.announce("restore", output);
             let timeout = args.timeout.or(RESTORE_TIMEOUT);
             let restored = resume(client, &args.target, request_id, timeout).await?;
-            let attempt = restored
-                .operation
-                .attempt
-                .ok_or_else(|| Error::internal("restore receipt has no attempt identity"))?;
-            output.line(
-                &restored,
-                format_args!(
-                    "Restored instance {} attempt {attempt}",
-                    restored.operation.instance
-                ),
-            )?;
+            output.line(&restored, restored.operation.instance)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -179,7 +178,7 @@ async fn run_checkpoint(command: CheckpointCommand, client: &Client, output: Out
                 Some(timeout) => capture(client, &request, timeout).await?,
                 None => client.post(route::CHECKPOINTS, &request).await?,
             };
-            output.line(&record, summary(&record))?;
+            output.line(&record, record.id)?;
         }
         CheckpointCommand::Ls => list(client, output).await?,
         CheckpointCommand::Inspect(args) => {
@@ -195,7 +194,7 @@ async fn run_checkpoint(command: CheckpointCommand, client: &Client, output: Out
                 record = exported(client, &record, timeout).await?;
             }
 
-            output.line(&record, summary(&record))?;
+            output.line(&record, record.id)?;
         }
         CheckpointCommand::Share { target, with } => {
             let request = ShareRequest {
@@ -204,7 +203,7 @@ async fn run_checkpoint(command: CheckpointCommand, client: &Client, output: Out
             let record: Checkpoint = client
                 .post(&route::checkpoint_share(&target), &request)
                 .await?;
-            output.line(&record, summary(&record))?;
+            output.line(&record, record.id)?;
         }
         CheckpointCommand::Rm {
             target,
@@ -213,7 +212,7 @@ async fn run_checkpoint(command: CheckpointCommand, client: &Client, output: Out
         } => {
             let request_id = request.announce("checkpoint removal", output);
             let record = discard(client, &target, request_id, wait.or(REMOVE_TIMEOUT)).await?;
-            output.line(&record, summary(&record))?;
+            output.line(&record, record.id)?;
         }
     }
     Ok(())
@@ -450,24 +449,4 @@ fn state_name(state: &State) -> &'static str {
 
 fn stored_bytes(record: &Checkpoint) -> u64 {
     record.manifest.as_ref().map_or(0, Manifest::size_bytes)
-}
-
-fn summary(record: &Checkpoint) -> String {
-    let export = match record.export {
-        None => "",
-        Some(Export::Requested) => " export=requested",
-        Some(Export::Ready) => " export=controllers",
-    };
-    format!(
-        "{} {} {} instance={} bytes={}{export}{}",
-        record.id,
-        or_dash(record.name.as_ref()),
-        state_name(&record.state),
-        record.instance,
-        stored_bytes(record),
-        record
-            .last_error
-            .as_ref()
-            .map_or(String::new(), |error| format!(" error={error}"))
-    )
 }

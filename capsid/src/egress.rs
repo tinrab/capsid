@@ -23,8 +23,10 @@ const BROKERED: &str = "brokered:";
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Show an instance's egress grant and what is left of its limits")]
     Status(TargetArgs),
 
+    #[command(about = "Show a grant, with --details its policy and open operations too")]
     Grant {
         id: EgressGrantId,
 
@@ -32,6 +34,7 @@ pub(crate) enum Command {
         details: bool,
     },
 
+    #[command(about = "List the operations of a grant")]
     Operations {
         id: EgressGrantId,
 
@@ -42,6 +45,7 @@ pub(crate) enum Command {
         state: OperationFilter,
     },
 
+    #[command(about = "Revoke a grant, which ends the instance's egress under it")]
     Revoke {
         id: EgressGrantId,
 
@@ -49,6 +53,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "Create or change an egress entry from a JSON file")]
     Put {
         name: Name,
 
@@ -62,13 +67,13 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "List the egress entries")]
     Ls,
 
     #[command(about = "Show an egress entry, by name or as ID:REVISION for one revision")]
-    Inspect {
-        entry: EgressSelector,
-    },
+    Inspect { entry: EgressSelector },
 
+    #[command(about = "Remove an egress entry at the revision you name")]
     Rm {
         reference: PolicyReference,
 
@@ -145,7 +150,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                 definition,
             };
             let entry: Entry = client.post(&route::egress_name(&name), &request).await?;
-            output.line(&entry, format_args!("{} {}", entry.name, entry.reference))?;
+            output.line(&entry, format_args!("{}\t{}", entry.name, entry.reference))?;
         }
         Command::Ls => {
             let entries: Vec<Entry> = client.list(route::EGRESS).await?;

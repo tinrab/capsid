@@ -94,11 +94,16 @@ pub(crate) enum Commands {
     )]
     Uninstall(install::UninstallArgs),
 
+    #[command(about = "Start this host's Capsid service and wait until it is ready")]
     Up(service::UpArgs),
 
+    #[command(about = "Run the controller, with a worker on the same host")]
     Daemon(Box<daemon::DaemonArgs>),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Contexts: the daemons and clusters this machine talks to"
+    )]
     Context(context::Command),
 
     #[command(
@@ -109,27 +114,48 @@ pub(crate) enum Commands {
     #[command(about = "End the selected context's session and forget its bearer")]
     Logout,
 
+    #[command(about = "Open a shell, or run a command, on a daemon's host over your own ssh")]
     Ssh(ssh::SshArgs),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "The cluster's workers, and this host's membership in a cluster"
+    )]
     Node(node::Command),
 
+    #[command(about = "Run a worker of a cluster this host joined")]
     Worker(Box<daemon::WorkerArgs>),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Proxies on hosts of their own, which publish a service's ports and relay connections to workers"
+    )]
     Proxy(proxy::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "The cluster: its controllers, its members, and the hosts of a cluster file"
+    )]
     Cluster(cluster::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "A libp2p peer of its own, for programs that talk to other hosts"
+    )]
     Peer(peer::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "What a state directory still holds after a failure"
+    )]
     Recovery(recovery::Command),
 
+    #[command(about = "Check whether this host can run Capsid")]
     Doctor(doctor::DoctorArgs),
 
+    #[command(
+        about = "Print the version of this binary, and with --json the formats it reads and writes"
+    )]
     Version,
 
     #[command(hide = true)]
@@ -151,28 +177,46 @@ pub(crate) enum DaemonCommands {
     #[command(flatten)]
     Workload(workload::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Groups of jobs, of which a limited number run at once"
+    )]
     JobGroup(job_group::Command),
 
     #[command(subcommand, about = "Functions that run each call in a sandbox")]
     Function(function::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Pools of sandboxes that wait, started, for a claim"
+    )]
     Pool(pool::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Durables: sandboxes or script objects by key, each with storage of its own"
+    )]
     Durable(durable::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "JavaScript that answers requests, events, and schedules in the project's script host"
+    )]
     Script(script::Command),
 
     #[command(flatten)]
     Image(image::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Named disks that outlive the instances that mount them"
+    )]
     Volume(volume::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Directories of code, named by their contents, that sandboxes mount"
+    )]
     Bundle(bundle::Command),
 
     #[command(
@@ -198,10 +242,13 @@ pub(crate) enum DaemonCommands {
     )]
     Bucket(bucket::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Private networks, on which instances provide and call services"
+    )]
     Network(private_network::Command),
 
-    #[command(subcommand)]
+    #[command(subcommand, about = "Replicated logs with one writer at a time")]
     Ledger(ledger::Command),
 
     #[command(
@@ -210,7 +257,7 @@ pub(crate) enum DaemonCommands {
     )]
     Fault(fault::Command),
 
-    #[command(subcommand)]
+    #[command(subcommand, about = "Secret values that instances bind by name")]
     Secret(secret::Command),
 
     #[command(
@@ -276,16 +323,25 @@ pub(crate) enum DaemonCommands {
     )]
     LogSink(log_sink::Command),
 
-    #[command(subcommand)]
+    #[command(subcommand, about = "Logins of the project at image registries")]
     Registry(registry::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Egress policies and broker routes, and what instances did under them"
+    )]
     Egress(egress::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Directories that several instances share, each attached to a path in the guest"
+    )]
     Workspace(workspace::Command),
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Projects, which hold everything else and may hold projects"
+    )]
     Project(Box<project::Command>),
 
     #[command(
@@ -293,7 +349,7 @@ pub(crate) enum DaemonCommands {
     )]
     Profile(Box<profile::ProfileArgs>),
 
-    #[command(subcommand)]
+    #[command(subcommand, about = "API tokens")]
     Token(token::Command),
 
     #[command(about = "OpenID Connect providers that people sign in through")]
@@ -313,6 +369,7 @@ pub(crate) enum DaemonCommands {
     )]
     Role(access::RoleArgs),
 
+    #[command(about = "Show who the daemon takes you for and what you may do")]
     Whoami,
 
     #[command(
@@ -335,6 +392,9 @@ pub(crate) enum DaemonCommands {
     )]
     Mcp,
 
+    #[command(
+        about = "Show the sandboxes on each worker and what they belong to, again and again until you stop it"
+    )]
     Top(top::TopArgs),
 
     #[command(about = "List what waits for room on a worker, in the order in which it starts")]

@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_attachment::LOG_WAIT_TIMEOUT as FOLLOW_WAIT;
+use capsid_attachment::LOG_WAIT_TIMEOUT;
 use capsid_client::{Client, Query};
 use capsid_core::{len_u64, millis};
 use capsid_error::{Error, Result};
@@ -39,7 +39,7 @@ pub(crate) struct LogsArgs {
     #[arg(long)]
     attempt: Option<AttemptId>,
 
-    #[arg(short = 'f', long)]
+    #[arg(short = 'f', long, help = "Keep printing the output as it is written")]
     follow: bool,
 
     #[arg(long, default_value_t = 0)]
@@ -195,7 +195,7 @@ pub(crate) async fn follow(
         // The worker answers when there is more output or the attempt ends.
         let started = Instant::now();
         let page = tokio::select! {
-            page = log.read(client, offset, FOLLOW_WAIT) => Some(page?),
+            page = log.read(client, offset, LOG_WAIT_TIMEOUT) => Some(page?),
             _ = interrupt.recv() => None,
         };
         let Some(page) = page else {
@@ -243,7 +243,7 @@ pub(crate) async fn follow(
         }
 
         // The controller hears of the end a moment after the worker.
-        if page.bytes.is_empty() && started.elapsed() < FOLLOW_WAIT {
+        if page.bytes.is_empty() && started.elapsed() < LOG_WAIT_TIMEOUT {
             time::sleep(wait::POLL_INTERVAL).await;
         }
     }

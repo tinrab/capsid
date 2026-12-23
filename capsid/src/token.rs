@@ -65,10 +65,13 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "List the tokens")]
     Ls,
 
+    #[command(about = "Show a token")]
     Inspect(TargetArgs),
 
+    #[command(about = "Revoke a token")]
     Revoke(TargetArgs),
 }
 

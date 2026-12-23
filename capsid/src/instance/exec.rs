@@ -12,7 +12,7 @@ use capsid_model::{
     api::{ExecRequest, ExecSessionRequest, route},
     bundle,
 };
-use capsid_protocol::{ExecOverrides, ExecState, GuestResult, VERSION, session};
+use capsid_protocol::{ExecOverrides, ExecState, GuestResult, Signal, VERSION, session};
 use clap::Args;
 use serde::Serialize;
 use tokio::time::{self, Instant};
@@ -46,7 +46,12 @@ pub(crate) struct ExecArgs {
     #[arg(long, default_value_t = 0)]
     output_offset: u64,
 
-    #[arg(short = 'd', long, conflicts_with_all = ["interactive", "tty", "bundles", "attach"])]
+    #[arg(
+        short = 'd',
+        long,
+        conflicts_with_all = ["interactive", "tty", "bundles", "attach"],
+        help = "Return once the command started; --attach goes back to it"
+    )]
     detach: bool,
 
     #[arg(long, value_name = "REQUEST_ID", conflicts_with_all = ["interactive", "tty", "bundles"])]
@@ -55,9 +60,9 @@ pub(crate) struct ExecArgs {
     #[arg(
         long,
         requires = "attach",
-        help = "Send the attached command this signal, such as 15 for SIGTERM"
+        help = "Send the attached command this signal, such as TERM or 15"
     )]
-    signal: Option<i32>,
+    signal: Option<Signal>,
 
     #[arg(short = 'w', long = "workdir")]
     working_directory: Option<String>,
@@ -65,7 +70,12 @@ pub(crate) struct ExecArgs {
     #[arg(short = 'u', long)]
     user: Option<String>,
 
-    #[arg(short = 'e', long = "env")]
+    #[arg(
+        short = 'e',
+        long = "env",
+        value_name = "NAME=VALUE",
+        help = "A variable for the command; repeat for several"
+    )]
     environment: Vec<String>,
 
     #[arg(long = "bundle", conflicts_with_all = ["interactive", "tty"])]
@@ -140,7 +150,7 @@ pub(crate) async fn run(args: ExecArgs, client: &Client, output: Output) -> Resu
         };
         let terminal = Terminal::prepare(false, false)?
             .sink(Sink::of(output))
-            .signal(args.signal);
+            .signal(args.signal.map(Signal::number));
         return reattach(client, &selected, terminal, args.output_offset).await;
     }
 

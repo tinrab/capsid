@@ -20,6 +20,7 @@ use crate::{
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Create a network from the services its members provide")]
     Create {
         name: DnsLabel,
 
@@ -56,10 +57,13 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "List the networks")]
     Ls,
 
+    #[command(about = "Show a network with its members")]
     Inspect(TargetArgs),
 
+    #[command(about = "Remove a network")]
     Rm(TargetArgs),
 
     #[command(

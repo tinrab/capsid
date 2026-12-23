@@ -39,6 +39,7 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Create a ledger")]
     Create {
         name: Name,
 
@@ -65,8 +66,10 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "List the ledgers")]
     Ls,
 
+    #[command(about = "Show a ledger with its replicas")]
     Inspect(TargetArgs),
 
     #[command(about = "Remove a ledger with its entries and snapshots, which needs --yes")]
@@ -111,7 +114,7 @@ pub(crate) enum Command {
         #[arg(long)]
         limit: Option<usize>,
 
-        #[arg(long)]
+        #[arg(short = 'f', long, help = "Keep printing entries as they are written")]
         follow: bool,
     },
 
@@ -174,7 +177,10 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Snapshots, which let a ledger drop the entries before them"
+    )]
     Snapshot(SnapshotCommand),
 }
 
@@ -354,7 +360,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
 
 async fn list(client: &Client, output: Output) -> Result<()> {
     let ledgers: Vec<Ledger> = client.get(route::LEDGERS).await?;
-    let mut table = Table::listing(client, "NAME\tNEXT\tSTORED\tSEQUENCER\tLEDGER").await?;
+    let mut table = Table::listing(client, "NAME\tNEXT\tBYTES\tSEQUENCER\tID").await?;
     for ledger in &ledgers {
         let next = ledger.reported.as_ref().map_or(1, |reported| reported.next);
         table.project_row(
@@ -531,13 +537,13 @@ async fn snapshot(client: &Client, command: SnapshotCommand, output: Output) -> 
                 retried(|| client.ledger_put_snapshot(&path, id, &file, objects)).await?;
             output.line(
                 &snapshot,
-                format_args!("{} {}", snapshot.index, snapshot.digest),
+                format_args!("{}\t{}", snapshot.index, snapshot.digest),
             )?;
         }
         SnapshotCommand::Ls { target } => {
             let path = route::ledger_snapshots(&target);
             let snapshots: Vec<SnapshotRef> = retried(|| client.get(&path)).await?;
-            let mut table = Table::new("INDEX\tSIZE\tEPOCH\tOBJECTS\tDIGEST");
+            let mut table = Table::new("INDEX\tBYTES\tEPOCH\tOBJECTS\tDIGEST");
             for snapshot in &snapshots {
                 table.row(format_args!(
                     "{}\t{}\t{}\t{}\t{}",

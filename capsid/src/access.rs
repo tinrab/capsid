@@ -45,6 +45,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "Take a role on an object from a subject")]
     Revoke {
         role: Name,
 
@@ -92,15 +93,14 @@ enum RoleCommand {
         actions: Vec<ActionPattern>,
     },
 
+    #[command(about = "List the owner's roles")]
     Ls,
 
-    Inspect {
-        name: Name,
-    },
+    #[command(about = "Show a role with its actions")]
+    Inspect { name: Name },
 
-    Rm {
-        name: Name,
-    },
+    #[command(about = "Remove a custom role")]
+    Rm { name: Name },
 }
 
 fn show(output: Output, relationships: &[Relationship]) -> Result<()> {

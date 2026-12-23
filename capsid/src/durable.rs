@@ -55,34 +55,28 @@ impl fmt::Display for Target {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Durable classes: what runs for a key, and how its storage is kept"
+    )]
     Class(ClassCommand),
 
     #[command(about = "List the sandboxes of a class")]
-    Ls {
-        class: Selector,
-    },
+    Ls { class: Selector },
 
     #[command(about = "List the shards of a class with storage, with their owners and replicas")]
-    Shards {
-        class: Selector,
-    },
+    Shards { class: Selector },
 
-    Inspect {
-        target: Target,
-    },
+    #[command(about = "Show the durable of a key")]
+    Inspect { target: Target },
 
     #[command(
         about = "Start the sandbox for a key, creating it on first use, and wait until it is ready"
     )]
-    Activate {
-        target: Target,
-    },
+    Activate { target: Target },
 
     #[command(about = "Replace the sandbox's instance; its volume stays")]
-    Restart {
-        target: Target,
-    },
+    Restart { target: Target },
 
     #[command(
         about = "Remove the sandbox with its instance and volume, or delete a script durable's storage"
@@ -123,6 +117,7 @@ pub(crate) enum Command {
 
 #[derive(Subcommand)]
 pub(crate) enum ClassCommand {
+    #[command(about = "Create a class from a file")]
     Create {
         file: PathBuf,
 
@@ -145,10 +140,13 @@ pub(crate) enum ClassCommand {
         request: RequestArgs,
     },
 
+    #[command(about = "List the classes")]
     Ls,
 
+    #[command(about = "Show a class")]
     Inspect(TargetArgs),
 
+    #[command(about = "Remove a class")]
     Rm(TargetArgs),
 }
 

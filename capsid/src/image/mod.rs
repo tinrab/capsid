@@ -32,9 +32,13 @@ const PRUNE_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    #[command(subcommand)]
+    #[command(
+        subcommand,
+        about = "Images in the catalog, and the cache of what workers prepared from them"
+    )]
     Image(ImageCommand),
 
+    #[command(about = "Pull an image from a registry and prepare it for a runtime")]
     Pull(PullArgs),
 
     #[command(
@@ -104,22 +108,19 @@ pub(crate) struct ImportArgs {
 
 #[derive(Subcommand)]
 pub(crate) enum ImageCommand {
+    #[command(about = "Import an OCI layout archive under a name")]
     Import(ImportArgs),
 
+    #[command(about = "List the images")]
     Ls,
 
-    Inspect {
-        name: ImageName,
-    },
+    #[command(about = "Show an image")]
+    Inspect { name: ImageName },
 
     #[command(
         about = "Write an image's source, an OCI layout tar that `image import` and `docker load` read, to a new file"
     )]
-    Export {
-        name: ImageName,
-
-        file: PathBuf,
-    },
+    Export { name: ImageName, file: PathBuf },
 
     #[command(
         about = "Push an image to a registry tag, with the project's login for that registry"
@@ -145,8 +146,10 @@ pub(crate) enum ImageCommand {
     )]
     BuildSteps(steps::BuildStepsArgs),
 
+    #[command(about = "Show how much of the image cache is in use")]
     Usage,
 
+    #[command(about = "Remove the images that nothing uses and no name points to")]
     Prune {
         #[arg(long)]
         all: bool,

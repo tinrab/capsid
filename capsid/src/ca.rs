@@ -19,7 +19,7 @@ use clap::Subcommand;
 
 use crate::{
     cli::{ConfirmArgs, RequestArgs, TargetArgs, parse},
-    output::{Output, Table, seconds},
+    output::{Output, Table, joined, span},
 };
 
 #[derive(Subcommand)]
@@ -33,13 +33,13 @@ pub(crate) enum Command {
 
         #[arg(
             long = "domain",
-            help = "A domain the authority certifies, with the names under it. Repeat for several"
+            help = "A domain the authority certifies, with the names under it; repeat for several"
         )]
         domains: Vec<String>,
 
         #[arg(
             long = "principal",
-            help = "A user an SSH authority may certify. Repeat for several"
+            help = "A user an SSH authority may certify; repeat for several"
         )]
         principals: Vec<String>,
 
@@ -58,8 +58,10 @@ pub(crate) enum Command {
         max_lifetime: Option<Duration>,
     },
 
+    #[command(about = "List the authorities")]
     Ls,
 
+    #[command(about = "Show an authority with its roots")]
     Inspect(TargetArgs),
 
     #[command(about = "Make a new root; the bundle keeps the old one while its leaves live")]
@@ -82,7 +84,7 @@ pub(crate) enum Command {
 
         #[arg(
             long = "principal",
-            help = "Replace the users an SSH authority may certify. Repeat for several"
+            help = "Replace the users an SSH authority may certify; repeat for several"
         )]
         principals: Vec<String>,
     },
@@ -103,7 +105,7 @@ pub(crate) enum Command {
             long = "name",
             conflicts_with = "csr",
             required_unless_present = "csr",
-            help = "A DNS name for the certificate. Repeat for several"
+            help = "A DNS name for the certificate; repeat for several"
         )]
         names: Vec<String>,
 
@@ -133,7 +135,7 @@ pub(crate) enum Command {
         #[arg(
             long = "principal",
             required = true,
-            help = "A user the certificate logs in as. Repeat for several"
+            help = "A user the certificate logs in as; repeat for several"
         )]
         principals: Vec<String>,
 
@@ -197,9 +199,9 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                         "{}\t{}\t{}\t{}\t{}",
                         authority.name,
                         authority.kind,
-                        authority.domains.join(","),
+                        joined(&authority.domains),
                         authority.roots.first().map_or(0, |root| root.number),
-                        seconds(authority.default_lifetime_ms)
+                        span(authority.default_lifetime_ms)
                     ),
                 );
             }

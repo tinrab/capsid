@@ -15,7 +15,7 @@ use clap::Subcommand;
 use crate::{
     cli::RequestArgs,
     definition::read_toml,
-    output::{Output, Table, joined, or_dash},
+    output::{Output, Table, joined, or_dash, span},
 };
 
 #[derive(Subcommand)]
@@ -23,23 +23,18 @@ pub(crate) enum Command {
     #[command(
         about = "Declare a kind, or change it, from a TOML file with its name, the script that reconciles its objects, and the JSON Schema of their specs; this project and the projects below it may then create objects of it"
     )]
-    Deploy {
-        file: PathBuf,
-    },
+    Deploy { file: PathBuf },
 
     #[command(
         about = "List the kinds this project may use: its own and those of the projects above"
     )]
     Ls,
 
-    Inspect {
-        name: KindName,
-    },
+    #[command(about = "Show a kind")]
+    Inspect { name: KindName },
 
     #[command(about = "Remove a kind of this project, once it has no objects")]
-    Rm {
-        name: KindName,
-    },
+    Rm { name: KindName },
 }
 
 #[derive(Subcommand)]
@@ -57,15 +52,11 @@ pub(crate) enum ObjectCommand {
         request: RequestArgs,
     },
 
-    Ls {
-        kind: KindName,
-    },
+    #[command(about = "List the objects of a kind")]
+    Ls { kind: KindName },
 
-    Inspect {
-        kind: KindName,
-
-        name: Name,
-    },
+    #[command(about = "Show an object")]
+    Inspect { kind: KindName, name: Name },
 
     #[command(
         about = "Remove an object; it goes once the kind's script lets it go, or at once with --force"
@@ -94,7 +85,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Ls => {
             let kinds: Vec<Kind> = client.get(route::KINDS).await?;
-            let mut table = Table::listing(client, "NAME\tRECONCILER\tRESYNC MS").await?;
+            let mut table = Table::listing(client, "NAME\tRECONCILER\tRESYNC").await?;
             for kind in &kinds {
                 let reconciler = kind.spec.reconciler().ok();
                 table.project_row(
@@ -103,7 +94,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                         "{}\t{}\t{}",
                         kind.name,
                         or_dash(reconciler),
-                        kind.spec.resync_every_ms()
+                        span(kind.spec.resync_every_ms())
                     ),
                 );
             }

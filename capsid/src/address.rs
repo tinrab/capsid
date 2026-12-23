@@ -41,17 +41,14 @@ pub(crate) enum Command {
         password_file: Option<PathBuf>,
     },
 
+    #[command(about = "List the addresses")]
     Ls,
 
     #[command(about = "Show which edges have an address, and why another doesn't")]
-    Inspect {
-        target: Selector,
-    },
+    Inspect { target: Selector },
 
     #[command(about = "Remove an address; its edges withdraw it at once")]
-    Rm {
-        target: Selector,
-    },
+    Rm { target: Selector },
 }
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {

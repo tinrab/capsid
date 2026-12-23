@@ -28,7 +28,7 @@ use clap::{Args, Subcommand};
 use crate::{
     cli::{MoveArgs, RequestArgs, TargetArgs, TimeoutArgs, WaitArgs},
     instance::terminal::Sink,
-    output::{self, Output, Table, or_dash},
+    output::{self, Output, Table, joined, or_dash},
     wait,
 };
 
@@ -41,10 +41,13 @@ const MOVE_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Run an image in a new sandbox and follow it to its end")]
     Run(Box<create::RunArgs>),
 
+    #[command(about = "List the instances")]
     Ps,
 
+    #[command(about = "Show an instance, one of its attempts, or the request that created it")]
     Inspect {
         target: Selector,
 
@@ -62,10 +65,13 @@ pub(crate) enum Command {
         credentials: bool,
     },
 
+    #[command(about = "List an instance's starts and how each ended")]
     Attempts(TargetArgs),
 
+    #[command(about = "Print what an instance wrote")]
     Logs(logs::LogsArgs),
 
+    #[command(about = "Print the result an instance's program left")]
     Result {
         target: Selector,
 
@@ -73,8 +79,12 @@ pub(crate) enum Command {
         attempt: Option<AttemptId>,
     },
 
+    #[command(about = "Run a command in a running sandbox, or go back to one that runs there")]
     Exec(exec::ExecArgs),
 
+    #[command(
+        about = "Copy files between this machine and a sandbox, as INSTANCE:/absolute/path on one side"
+    )]
     Cp(copy::CopyArgs),
 
     #[command(
@@ -82,8 +92,10 @@ pub(crate) enum Command {
     )]
     Fs(files::FsArgs),
 
+    #[command(about = "Forward a local port to a port in the guest until Ctrl-C")]
     Forward(forward::ForwardArgs),
 
+    #[command(about = "Start a stopped instance, or wake a sleeping one")]
     Start {
         #[arg(short = 'a', long)]
         attach: bool,
@@ -92,6 +104,7 @@ pub(crate) enum Command {
         change: ChangeArgs,
     },
 
+    #[command(about = "Stop an instance; its files stay")]
     Stop(ChangeArgs),
 
     #[command(
@@ -99,10 +112,10 @@ pub(crate) enum Command {
     )]
     Sleep(ChangeArgs),
 
-    Cancel {
-        request: RequestId,
-    },
+    #[command(about = "Cancel a run request that has not created its instance yet")]
+    Cancel { request: RequestId },
 
+    #[command(about = "Remove a stopped instance with its files")]
     Rm(ChangeArgs),
 
     #[command(
@@ -110,6 +123,7 @@ pub(crate) enum Command {
     )]
     Move(MoveArgs),
 
+    #[command(about = "List the moves of sandboxes and workloads between workers")]
     Moves,
 }
 
@@ -281,11 +295,7 @@ fn restored_from(record: &Relocation, now: UnixMillis) -> String {
             None => restored.backup.to_string(),
         })
         .collect();
-    if restored.is_empty() {
-        "-".to_owned()
-    } else {
-        restored.join(",")
-    }
+    joined(restored)
 }
 
 fn relocation_state(state: &State) -> String {
@@ -375,8 +385,7 @@ async fn inspect(
 async fn list(client: &Client, output: Output) -> Result<ExitCode> {
     let mut instances: Vec<Instance> = client.list(route::INSTANCES).await?;
     instances.sort_by(|one, other| one.spec.name.cmp(&other.spec.name));
-    let mut table =
-        Table::listing(client, "NAME\tSTATE\tRUNTIME\tPORTS\tINSTANCE\tATTEMPT").await?;
+    let mut table = Table::listing(client, "NAME\tSTATE\tRUNTIME\tPORTS\tID\tATTEMPT").await?;
     for instance in &instances {
         table.project_row(
             instance.project,

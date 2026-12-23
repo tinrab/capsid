@@ -30,8 +30,10 @@ pub(crate) enum Command {
         headers: Vec<String>,
     },
 
+    #[command(about = "Show the project's sink")]
     Inspect,
 
+    #[command(about = "Remove the project's sink")]
     Rm,
 }
 

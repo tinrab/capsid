@@ -16,7 +16,7 @@ use clap::Subcommand;
 use crate::{
     cli::parse,
     conversion::to_u32,
-    output::{Output, Table, joined, or_dash},
+    output::{Output, Table, joined, or_dash, span},
 };
 
 #[derive(Subcommand)]
@@ -60,11 +60,11 @@ pub(crate) enum Command {
         failure: Failure,
     },
 
+    #[command(about = "List the hooks")]
     Ls,
 
-    Rm {
-        name: Name,
-    },
+    #[command(about = "Remove a hook")]
+    Rm { name: Name },
 }
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
@@ -103,7 +103,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             let now = UnixMillis::now();
             let mut table = Table::listing(
                 client,
-                "NAME\tTARGET\tON\tMODE\tTIMEOUT MS\tFAILURE\tLAST FAILURE",
+                "NAME\tTARGET\tON\tMODE\tTIMEOUT\tFAILURE\tLAST FAILURE",
             )
             .await?;
             for hook in &hooks {
@@ -127,7 +127,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                         hook.name,
                         joined(on),
                         hook.spec.mode,
-                        hook.spec.timeout_ms,
+                        span(hook.spec.timeout_ms),
                         hook.spec.failure,
                     ),
                 );

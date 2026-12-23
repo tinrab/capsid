@@ -18,7 +18,7 @@ use clap::{Args, Subcommand};
 
 use crate::{
     cli::{ConfirmArgs, RequestArgs, TargetArgs, parse},
-    output::{Output, Table, seconds},
+    output::{Output, Table, span},
 };
 
 #[derive(Subcommand)]
@@ -41,8 +41,10 @@ pub(crate) enum Command {
         rotate_every: Option<Duration>,
     },
 
+    #[command(about = "List the keys")]
     Ls,
 
+    #[command(about = "Show a key with its versions")]
     Inspect(TargetArgs),
 
     #[command(about = "Add a version, which new operations use")]
@@ -111,13 +113,12 @@ pub(crate) struct SetArgs {
 
     #[arg(
         long,
-        requires = "yes",
-        help = "Delete the versions below it, so what they encrypted can't be decrypted"
+        help = "Delete the versions below it, which needs --yes; what they encrypted can no longer be decrypted"
     )]
     min_decrypt_version: Option<u32>,
 
-    #[arg(long, help = "Confirm deleting versions")]
-    yes: bool,
+    #[command(flatten)]
+    confirm: ConfirmArgs,
 }
 
 #[derive(Args)]
@@ -217,7 +218,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
                         key.version,
                         key.min_decrypt_version,
                         key.rotate_every_ms
-                            .map_or_else(|| "manual".to_owned(), seconds)
+                            .map_or_else(|| "manual".to_owned(), span)
                     ),
                 );
             }
@@ -238,6 +239,10 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
             output.line(&key, &key.name)?;
         }
         Command::Set(args) => {
+            if args.min_decrypt_version.is_some() {
+                args.confirm.require("the key's versions below that one")?;
+            }
+
             let update = KeyUpdate {
                 rotate_every_ms: args.rotate_every.map(millis),
                 manual_rotation: args.manual_rotation,

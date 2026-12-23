@@ -19,9 +19,7 @@ use crate::{
 #[derive(Subcommand)]
 pub(crate) enum Command {
     #[command(about = "Import a directory's contents into the project as a bundle")]
-    Import {
-        directory: PathBuf,
-    },
+    Import { directory: PathBuf },
 
     #[command(about = "Push a bundle to a registry as an OCI artifact")]
     Push {
@@ -30,16 +28,14 @@ pub(crate) enum Command {
         reference: RegistryReference,
     },
 
-    #[command(about = "Pull a bundle that capsid bundle push wrote to a registry")]
-    Pull {
-        reference: RegistryReference,
-    },
+    #[command(about = "Pull a bundle that `capsid bundle push` wrote to a registry")]
+    Pull { reference: RegistryReference },
 
+    #[command(about = "List the bundles")]
     Ls,
 
-    Rm {
-        bundle: ContentDigest,
-    },
+    #[command(about = "Remove a bundle")]
+    Rm { bundle: ContentDigest },
 }
 
 pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Result<ExitCode> {
@@ -62,7 +58,7 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
         }
         Command::Ls => {
             let bundles: Vec<Bundle> = client.get(route::BUNDLES).await?;
-            let mut table = Table::new("BUNDLE\tSIZE BYTES");
+            let mut table = Table::new("ID\tBYTES");
             for bundle in &bundles {
                 table.row(format_args!("{}\t{}", bundle.id, bundle.size_bytes));
             }

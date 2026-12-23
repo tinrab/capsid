@@ -130,8 +130,10 @@ enum Command {
         settings: Settings,
     },
 
+    #[command(about = "List the providers")]
     Ls,
 
+    #[command(about = "Show a provider")]
     Inspect(TargetArgs),
 
     #[command(about = "Remove a provider, its sessions, and the grants to its people and groups")]

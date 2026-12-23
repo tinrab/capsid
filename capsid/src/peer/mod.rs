@@ -49,8 +49,10 @@ pub(crate) async fn profile(path: &Path) -> Result<Config> {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Create a peer identity")]
     Init(StateDirArgs),
 
+    #[command(about = "Run the peer until it is stopped")]
     Run {
         #[command(flatten)]
         state: StateDirArgs,
@@ -62,8 +64,10 @@ pub(crate) enum Command {
         demo: DemoArgs,
     },
 
+    #[command(about = "Show the running peer and its connections")]
     Inspect(StateDirArgs),
 
+    #[command(about = "Send a file to a peer as one request and write its answer to a file")]
     Request {
         #[command(flatten)]
         state: StateDirArgs,
@@ -79,6 +83,7 @@ pub(crate) enum Command {
         file: PathBuf,
     },
 
+    #[command(about = "Connect standard input and output to a stream with a peer")]
     Stream {
         #[command(flatten)]
         state: StateDirArgs,
@@ -88,6 +93,7 @@ pub(crate) enum Command {
         protocol: String,
     },
 
+    #[command(about = "Publish a file on a topic")]
     Publish {
         #[command(flatten)]
         state: StateDirArgs,
@@ -98,6 +104,7 @@ pub(crate) enum Command {
         input: PathBuf,
     },
 
+    #[command(about = "Print the messages of a topic as they arrive")]
     Subscribe {
         #[command(flatten)]
         state: StateDirArgs,
@@ -105,6 +112,7 @@ pub(crate) enum Command {
         topic: String,
     },
 
+    #[command(about = "Publish a digest on a topic")]
     Announce {
         #[command(flatten)]
         state: StateDirArgs,
@@ -114,6 +122,7 @@ pub(crate) enum Command {
         digest: String,
     },
 
+    #[command(about = "Fetch an object from a peer by its digest")]
     Fetch {
         #[command(flatten)]
         state: StateDirArgs,
@@ -126,6 +135,7 @@ pub(crate) enum Command {
         file: PathBuf,
     },
 
+    #[command(about = "Refuse a peer from now on")]
     Revoke {
         #[command(flatten)]
         state: StateDirArgs,

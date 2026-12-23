@@ -32,10 +32,13 @@ pub(crate) enum Command {
     )]
     Put(Box<PutArgs>),
 
+    #[command(about = "List the routes")]
     Ls,
 
+    #[command(about = "Show a route")]
     Inspect(TargetArgs),
 
+    #[command(about = "Remove a route")]
     Rm(TargetArgs),
 }
 
@@ -283,7 +286,7 @@ pub(crate) enum KeyCommand {
 
         #[arg(
             long = "route",
-            help = "A route that the key opens; repeat for several. Without one, it opens all of the project's"
+            help = "A route that the key opens; repeat for several, or leave it out for all of the project's"
         )]
         routes: Vec<Name>,
 
@@ -301,8 +304,10 @@ pub(crate) enum KeyCommand {
         request: RequestArgs,
     },
 
+    #[command(about = "List the keys, without their secrets")]
     Ls,
 
+    #[command(about = "Remove a key")]
     Rm(TargetArgs),
 }
 

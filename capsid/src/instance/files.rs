@@ -253,7 +253,7 @@ pub(crate) async fn run(args: FsArgs, client: &Client, output: Output) -> Result
         }
         FsCommand::Ls { target, path } => {
             let entries = files(target).list(&path).await?;
-            let mut table = Table::new("NAME\tKIND\tSIZE\tMODE\tOWNER");
+            let mut table = Table::new("NAME\tKIND\tBYTES\tMODE\tOWNER");
             for entry in &entries {
                 table.row(format_args!(
                     "{}\t{}\t{}\t{:o}\t{}:{}",

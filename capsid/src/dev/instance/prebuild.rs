@@ -98,7 +98,7 @@ pub(crate) async fn seed(
     let image = &boxed.image;
     if !same_image(client, &target.client, image).await? {
         output.progress(format_args!(
-            "up: the instance built its own {image}, so the box starts without the prebuild"
+            "{UP}: the instance built its own {image}, so the box starts without the prebuild"
         ));
         return Ok(None);
     }
@@ -207,17 +207,18 @@ pub(crate) async fn prebuild(
 
     let version = snapshot::take(client, found, output).await?;
     let name = format!("{PREBUILD}-{key}-{}", version.number);
-    if let Some((record, _)) = older
+    if older
         .iter()
-        .find(|(record, _)| record.name.as_deref() == Some(name.as_str()))
+        .any(|(record, _)| record.name.as_deref() == Some(name.as_str()))
     {
         let prebuilt = Prebuilt {
             checkpoint: name,
             snapshot: version.number,
         };
-        output.show(&prebuilt, |out| {
-            writeln!(out, "{} is up to date", record.id)
-        })?;
+        output.line(
+            &prebuilt,
+            format_args!("{} is up to date", prebuilt.checkpoint),
+        )?;
         return Ok(ExitCode::SUCCESS);
     }
 

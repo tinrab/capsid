@@ -13,6 +13,7 @@ use crate::output::{Output, Table};
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Use a username and a secret at a registry")]
     Login {
         registry: String,
 
@@ -23,10 +24,10 @@ pub(crate) enum Command {
         secret: SecretName,
     },
 
-    Logout {
-        registry: String,
-    },
+    #[command(about = "Forget the login at a registry")]
+    Logout { registry: String },
 
+    #[command(about = "List the logins")]
     Ls,
 }
 

@@ -395,9 +395,8 @@ enum Command {
     #[command(about = "List the profiles and how many child projects use each")]
     Ls,
 
-    Inspect {
-        name: Name,
-    },
+    #[command(about = "Show a profile")]
+    Inspect { name: Name },
 
     #[command(
         about = "Create a profile from `default` as Capsid ships it, or change one; every project that uses it gets the change at once"
@@ -416,9 +415,7 @@ enum Command {
     },
 
     #[command(about = "Remove a profile that no project uses")]
-    Rm {
-        name: Name,
-    },
+    Rm { name: Name },
 }
 
 pub(crate) async fn run(args: ProfileArgs, client: &Client, output: Output) -> Result<ExitCode> {

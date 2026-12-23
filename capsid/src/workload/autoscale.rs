@@ -32,20 +32,25 @@ const STDIN: &str = "-";
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Keep the number of replicas as it is")]
     Pause(Selection),
 
+    #[command(about = "Let autoscaling change the number of replicas again")]
     Resume(Selection),
 
-    #[command(subcommand)]
+    #[command(subcommand, about = "The queue that a workload scales by")]
     Queue(QueueCommand),
 }
 
 #[derive(Subcommand)]
 pub(crate) enum QueueCommand {
+    #[command(about = "Show the queue's reporter and its last report")]
     Inspect(TargetArgs),
 
+    #[command(about = "Send a report from a JSON file, or standard input with -")]
     Report(QueueFile),
 
+    #[command(about = "Change who reports, from a JSON file or standard input with -")]
     Control(QueueFile),
 }
 

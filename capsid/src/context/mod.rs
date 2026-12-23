@@ -102,6 +102,7 @@ impl Endpoint {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Add a context for a daemon behind SSH, or from a credentials file")]
     Add {
         name: String,
         #[arg(
@@ -134,19 +135,17 @@ pub(crate) enum Command {
         default_project: Option<String>,
     },
 
-    Use {
-        name: String,
-    },
+    #[command(about = "Make a context the one that commands use")]
+    Use { name: String },
 
+    #[command(about = "List the contexts")]
     Ls,
 
-    Inspect {
-        name: Option<String>,
-    },
+    #[command(about = "Show a context, the active one by default")]
+    Inspect { name: Option<String> },
 
-    Rm {
-        name: String,
-    },
+    #[command(about = "Remove a context")]
+    Rm { name: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

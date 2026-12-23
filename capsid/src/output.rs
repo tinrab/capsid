@@ -10,11 +10,12 @@ use std::{
 };
 
 use capsid_client::Client;
-use capsid_core::units::SECOND_MS;
 use capsid_error::{Error, Result};
 use capsid_model::{ProjectId, RequestId, api::route, project::Project};
 use serde::Serialize;
 use serde_json::{Map, Value};
+
+use crate::cli::parse;
 
 #[derive(Debug)]
 struct ClosedStdout;
@@ -178,9 +179,15 @@ pub(crate) fn joined(values: impl IntoIterator<Item = impl fmt::Display>) -> Str
     or_dash((!values.is_empty()).then(|| values.join(",")))
 }
 
-// A time in a table, such as how often a key rotates.
-pub(crate) fn seconds(ms: u64) -> String {
-    format!("{}s", ms / SECOND_MS)
+// A length of time in a table, as the flag that sets it takes it: a whole
+// number of the largest unit that fits.
+pub(crate) fn span(ms: u64) -> String {
+    let (unit, length) = parse::UNITS
+        .into_iter()
+        .rev()
+        .find(|(_, length)| ms.is_multiple_of(*length))
+        .unwrap_or(("ms", 1));
+    format!("{}{unit}", ms / length)
 }
 
 // Tab-separated rows under a header. A listing across every project starts
@@ -375,7 +382,7 @@ fn closed_io(error: &io::Error) -> bool {
 mod tests {
     use std::os::unix::net::UnixStream;
 
-    use capsid_core::testing::Result;
+    use capsid_core::{millis, testing::Result};
 
     use super::*;
 
@@ -413,6 +420,15 @@ mod tests {
             String::from_utf8(out)?,
             "labels: none\nname: web\nowner: -\nplacement:\n  node: a\n  zones: none\nports: 80, 443\nreplicas:\n  -\n    id: 1\n    ready: true\n"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_span_is_the_duration_a_flag_takes() -> Result {
+        for (ms, text) in [(1500, "1500ms"), (90_000, "90s"), (86_400_000, "1d")] {
+            assert_eq!(span(ms), text);
+            assert_eq!(millis(parse::duration(text)?), ms);
+        }
         Ok(())
     }
 

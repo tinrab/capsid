@@ -60,8 +60,10 @@ pub(crate) enum Command {
         placement: PlacementArgs,
     },
 
+    #[command(about = "List the functions")]
     Ls,
 
+    #[command(about = "Show a function")]
     Inspect(TargetArgs),
 
     #[command(about = "Change how many sandboxes a function has, until its next deploy")]
@@ -129,9 +131,7 @@ pub(crate) enum Command {
     },
 
     #[command(about = "Wait for a call and print what it returns")]
-    Result {
-        call: CallId,
-    },
+    Result { call: CallId },
 
     #[command(about = "Print what a call wrote")]
     Logs {
@@ -146,9 +146,7 @@ pub(crate) enum Command {
     },
 
     #[command(about = "Stop a call")]
-    Cancel {
-        call: CallId,
-    },
+    Cancel { call: CallId },
 
     #[command(about = "Send a call a message, which its wait of the same name receives")]
     Send {

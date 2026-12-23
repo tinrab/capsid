@@ -1,4 +1,4 @@
-use std::{io, num::NonZeroU16, path::PathBuf, process::ExitCode, time::Duration};
+use std::{num::NonZeroU16, path::PathBuf, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
 use capsid_error::{Error, Result};
@@ -22,6 +22,7 @@ const MAX_WAIT_SECONDS: u64 = 86_400;
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Create a group that runs a limited number of its jobs at once")]
     Create {
         name: Name,
 
@@ -32,6 +33,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "Add the job of a manifest to a group")]
     Submit {
         target: Selector,
 
@@ -41,10 +43,13 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "List the groups")]
     Ls,
 
+    #[command(about = "Show a group with its jobs")]
     Inspect(TargetArgs),
 
+    #[command(about = "Wait until every job of a group ended")]
     Wait {
         target: Selector,
 
@@ -57,6 +62,7 @@ pub(crate) enum Command {
         timeout: Duration,
     },
 
+    #[command(about = "Cancel the jobs of a group that have not ended")]
     Cancel {
         target: Selector,
 
@@ -64,6 +70,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "Remove a group")]
     Rm {
         target: Selector,
 
@@ -109,20 +116,20 @@ pub(crate) async fn run(command: Command, client: &Client, output: Output) -> Re
 
 async fn finish(client: &Client, path: &str, request_id: RequestId, output: Output) -> Result<()> {
     let response: Inspection = client.post(path, &IdempotentRequest { request_id }).await?;
-    show(&response, output)?;
+    output.line(&response, &response.group.spec.name)?;
     Ok(())
 }
 
 async fn list(client: &Client, output: Output) -> Result<()> {
     let mut groups: Vec<Group> = client.list(route::JOB_GROUPS).await?;
     groups.sort_by(|one, other| one.spec.name.cmp(&other.spec.name));
-    let mut table = Table::listing(client, "ID\tNAME\tLIMIT\tSTATE").await?;
+    let mut table = Table::listing(client, "NAME\tLIMIT\tSTATE\tID").await?;
     for group in &groups {
         table.project_row(
             group.project,
             format_args!(
                 "{}\t{}\t{}\t{}",
-                group.id, group.spec.name, group.spec.concurrency, group.state
+                group.spec.name, group.spec.concurrency, group.state, group.id
             ),
         );
     }
@@ -144,13 +151,7 @@ async fn submit(
     };
     let path = route::job_group_submit(&target);
     let response: WorkloadInspection = client.post(&path, &request).await?;
-    output.line(
-        &response,
-        format_args!(
-            "{} {} accepted",
-            response.workload.id, response.workload.name
-        ),
-    )?;
+    output.line(&response, &response.workload.name)?;
     Ok(())
 }
 
@@ -168,7 +169,7 @@ async fn create(
         spec,
     };
     let response: Inspection = client.post(route::JOB_GROUPS, &request).await?;
-    show(&response, output)?;
+    output.line(&response, &response.group.spec.name)?;
     Ok(())
 }
 
@@ -196,25 +197,20 @@ async fn wait_for(
     })
     .await?;
     if let Some(response) = &last {
-        show(response, output)?;
+        output.line(
+            response,
+            format_args!(
+                "{} {}: {}/{} occupied, {} queued, {} members",
+                response.group.spec.name,
+                response.progress,
+                response.occupied,
+                response.group.spec.concurrency,
+                response.queued,
+                response.members.len()
+            ),
+        )?;
     }
     settled.ok_or_else(|| {
         Error::timed_out("job-group wait timed out; accepted execution and queue remain unchanged")
     })
-}
-
-fn show(inspection: &Inspection, output: Output) -> io::Result<()> {
-    output.line(
-        inspection,
-        format_args!(
-            "{} {} {}: {}/{} occupied, {} queued, {} members",
-            inspection.group.id,
-            inspection.group.spec.name,
-            inspection.progress,
-            inspection.occupied,
-            inspection.group.spec.concurrency,
-            inspection.queued,
-            inspection.members.len()
-        ),
-    )
 }

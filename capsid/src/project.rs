@@ -72,14 +72,13 @@ pub(crate) enum Command {
         depth: Option<usize>,
     },
 
-    Inspect {
-        target: Option<ProjectTarget>,
-    },
+    #[command(about = "Show a project with its terms")]
+    Inspect { target: Option<ProjectTarget> },
 
-    Usage {
-        target: Option<ProjectTarget>,
-    },
+    #[command(about = "Show what a project holds of each limit")]
+    Usage { target: Option<ProjectTarget> },
 
+    #[command(about = "Change a project's profile, kind, or domains")]
     Set {
         target: ProjectTarget,
 
@@ -128,21 +127,15 @@ pub(crate) enum Command {
     #[command(
         about = "Refuse new instances, runs, deploys, and claims in the project and stop what runs; reads still work"
     )]
-    Suspend {
-        target: ProjectTarget,
-    },
+    Suspend { target: ProjectTarget },
 
     #[command(about = "Start again what suspension stopped")]
-    Resume {
-        target: ProjectTarget,
-    },
+    Resume { target: ProjectTarget },
 
     #[command(
         about = "Give the project a new data key and reseal its secret values under it in the background"
     )]
-    RotateKey {
-        target: ProjectTarget,
-    },
+    RotateKey { target: ProjectTarget },
 
     #[command(
         about = "Remove an empty project. With `--purge`, remove everything in it first, which needs `--yes`: the controller stops and removes its instances and its other records, then the project"

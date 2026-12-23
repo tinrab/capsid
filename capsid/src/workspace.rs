@@ -21,6 +21,7 @@ use crate::{
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
+    #[command(about = "Create a workspace in an instance that stores workspaces")]
     Create {
         name: Name,
 
@@ -37,10 +38,13 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "List the workspaces")]
     Ls,
 
+    #[command(about = "Show a workspace with its attachments")]
     Inspect(TargetArgs),
 
+    #[command(about = "Attach a workspace to an instance's attempt at a path")]
     Attach {
         workspace: Selector,
 
@@ -60,10 +64,10 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
-    Attachment {
-        id: WorkspaceAttachmentId,
-    },
+    #[command(about = "Show an attachment")]
+    Attachment { id: WorkspaceAttachmentId },
 
+    #[command(about = "Detach a workspace once nothing uses it, or at once with --revoke")]
     Detach {
         id: WorkspaceAttachmentId,
 
@@ -74,6 +78,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
+    #[command(about = "Remove a workspace")]
     Rm {
         target: Selector,
 

@@ -12,7 +12,10 @@ use crate::{cli::parse, output::Output};
 
 #[derive(Clone, Copy, Args)]
 pub(crate) struct RequestArgs {
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Give the request this ID, which a retry repeats to have it done once"
+    )]
     request_id: Option<RequestId>,
 }
 
@@ -125,20 +128,22 @@ impl MoveArgs {
 // Which workers an instance may start on.
 #[derive(Args)]
 pub(crate) struct PlacementArgs {
-    #[arg(long, help = "The worker it runs on, from capsid cluster nodes")]
+    #[arg(long, help = "The worker it runs on, from `capsid cluster nodes`")]
     pub(crate) node: Option<NodeId>,
 
     #[arg(
         long = "label",
+        value_name = "KEY=VALUE",
         value_parser = parse::label,
-        help = "Only a worker with this label, as KEY=VALUE; repeat for several"
+        help = "Only a worker with this label; repeat for several"
     )]
     pub(crate) labels: Vec<(String, String)>,
 
     #[arg(
         long = "tolerate",
+        value_name = "KEY=VALUE",
         value_parser = parse::label,
-        help = "A worker taint, as KEY=VALUE, that the instance tolerates"
+        help = "A worker taint that the instance tolerates; repeat for several"
     )]
     pub(crate) tolerate: Vec<(String, String)>,
 }
@@ -171,7 +176,7 @@ impl PlacementArgs {
 
 #[derive(Args)]
 pub(crate) struct StateDirArgs {
-    #[arg(long)]
+    #[arg(long, help = "The state directory to act on")]
     pub(crate) state_dir: StateRoot,
 }
 
