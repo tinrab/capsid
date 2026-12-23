@@ -243,7 +243,6 @@ def main():
             )
             assert copy["token"] == source["token"], (source, copy)
             report.check("a copy has what was on the GPU")
-
         report.succeed()
 
 

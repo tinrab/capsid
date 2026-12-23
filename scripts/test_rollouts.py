@@ -188,7 +188,6 @@ def main():
             30,
         )
         report.check("a command readiness check gates the replica")
-
         report.succeed()
 
 

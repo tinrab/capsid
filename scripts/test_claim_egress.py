@@ -105,7 +105,6 @@ def main():
         assert before[1] > 0 and after[1] == before[1], report["pages"]
         assert after[0] > before[0], report["pages"]
         report.check("the program that was already running loses it too")
-
         report.succeed()
 
 

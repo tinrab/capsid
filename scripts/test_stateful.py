@@ -222,7 +222,6 @@ def main():
             120,
         )
         session.command("workload", "rm", "src", "--volumes", "--yes")
-
         report.succeed()
 
 

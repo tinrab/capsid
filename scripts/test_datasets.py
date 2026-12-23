@@ -12,9 +12,9 @@ killed while it copies.
 Requires `runsc` and KVM.
 """
 
+import concurrent.futures
 import hashlib
 import os
-from concurrent.futures import ThreadPoolExecutor
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
@@ -102,7 +102,7 @@ def main():
         assert read.stdout == "first weights\n", read
         report.check("a sandbox reads a version and can't change it")
 
-        with ThreadPoolExecutor(READERS) as pool:
+        with concurrent.futures.ThreadPoolExecutor(READERS) as pool:
             answers = list(
                 pool.map(
                     lambda _: run(
@@ -219,7 +219,7 @@ def main():
                 file.write(block)
         session.command("dataset", "create", "large")
         session.command("dataset", "put", "large", large)
-        with ThreadPoolExecutor(1) as pool:
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
             summed = pool.submit(
                 run, "--node", second, "--dataset", "large=/m",
                 script="/bin/busybox sha256sum /m/weights", timeout=300,

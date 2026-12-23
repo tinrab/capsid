@@ -4,12 +4,12 @@
 With a fault-injection binary, supervisors also die during the network's setup.
 """
 
+import concurrent.futures
 import http.client
 import json
 import socket
 import subprocess
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 
 from acceptance_arguments import POSTGRES_LAYOUT, PRIVATE_LAYOUT, suite_parser
 from acceptance_http import unused_port
@@ -443,7 +443,7 @@ def discovery(lab, caller, service):
     assert {event["kind"] for event in page["events"]} == {"workload"}, page
     # A read past the end waits for the next commit; scaling down to one replica
     # changes the ready set the waiting caller sees.
-    with ThreadPoolExecutor(1) as pool:
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
         waiting = pool.submit(
             api, f"/services/echo?after={view['version']}&wait_ms=30000"
         )

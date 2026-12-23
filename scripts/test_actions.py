@@ -111,7 +111,6 @@ def main():
         viewer.refused("workload", "action", "web", "greet", contains="may not")
         assert actions()[-1]["by"].startswith("token actor"), actions()
         report.check("workload act runs actions without exec")
-
         report.succeed()
 
 

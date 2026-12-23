@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Exercise declared replica counts, routing, draining, and recovery through real KVM."""
 
+import concurrent.futures
 import http.client
 import socket
 import uuid
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 
 from acceptance_arguments import IDENTITY_LAYOUT, LAYOUT, suite_parser
 from acceptance_http import fetch_ready as fetch
@@ -157,7 +157,7 @@ def main():
         replay = deploy(definition(0), "--request-id", request)
         assert replay["submission"]["replicas"] == 0
         assert replay["workload"]["desired_replicas"] == 3
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             replayed = list(
                 pool.map(lambda _: scale(3, "--request-id", scale_request), range(4))
             )

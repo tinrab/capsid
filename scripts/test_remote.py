@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise SSH contexts against real daemons, OpenSSH, HTTP upgrades, and KVM."""
 
+import concurrent.futures
 import fcntl
 import json
 import os
@@ -14,7 +15,6 @@ import subprocess
 import termios
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from acceptance_arguments import suite_parser
@@ -188,7 +188,7 @@ def main():
             json.loads(command("--context", "quoted", "--json", "ps").stdout) == [],
         )
 
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             list(
                 pool.map(
                     lambda n: command(

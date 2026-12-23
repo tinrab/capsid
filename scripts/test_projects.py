@@ -909,7 +909,6 @@ def main():
         totals = session.json("--all-projects", "usage")
         assert alpha_id in {total["project"] for total in totals}, totals
         report.check("a purge removes every record, then the project and its tokens")
-
         report.succeed()
 
 
