@@ -309,7 +309,7 @@ fn response(response: Response) -> Result<Receipt> {
         Response::Uncertain { message } => Err(Error::internal(format!(
             "copy outcome uncertain; original request will not replay: {message}"
         ))),
-        Response::Ready => Err(Error::internal("unexpected copy completion response")),
+        Response::Ready => Err(Error::unexpected_reply("the guest agent")),
     }
 }
 

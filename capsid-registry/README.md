@@ -4,4 +4,4 @@
 [![Documentation](https://docs.rs/capsid-registry/badge.svg)](https://docs.rs/capsid-registry)
 ![License](https://img.shields.io/crates/l/capsid-registry.svg)
 
-A read-only OCI registry client for Capsid, anonymous or with credentials.
+An OCI registry client for Capsid that pulls and pushes images, anonymous or with credentials.
