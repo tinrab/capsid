@@ -6,15 +6,14 @@ use capsid_error as error;
 use capsid_host::StateRoot;
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AgentId, AgentTag, EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState, OperationKind,
-    RequestId, Valid, cluster::WorkerSession, egress, execution::Command, time::UnixMillis,
-    versions,
+    EgressPolicy, Instance, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId, Valid,
+    cluster::WorkerSession, egress, execution::Command, time::UnixMillis, versions,
 };
 use capsid_placement::node::Capability;
 use capsid_store::testing::{new_instance, reporting, spec, valid_name};
 
 use super::*;
-use crate::testing::Cluster;
+use crate::testing::{Cluster, tag};
 
 struct Fixture {
     cluster: Cluster,
@@ -393,10 +392,7 @@ fn test_replaced_worker_session_cannot_issue_a_grant() -> Result {
         &fixture.peer,
         &sessions::Connect {
             protocol: versions::CLUSTER_PROTOCOL,
-            agent: AgentTag {
-                id: AgentId::new(),
-                generation: NonZeroU64::new(2).ok_or("zero generation")?,
-            },
+            agent: tag(2)?,
             boot_id: capsid_host::boot_id()?,
             last_controller_epoch: fixture.epoch.get(),
         },

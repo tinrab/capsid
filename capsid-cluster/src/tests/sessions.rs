@@ -7,14 +7,14 @@ use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_identity::PeerDigest;
 use capsid_model::{
-    AgentId, AgentTag, AttemptId, NodeId, RequestId,
+    AgentTag, AttemptId, NodeId, RequestId,
     cluster::{Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,
 };
 use capsid_placement::node::{Ingress, Report};
 
-use crate::testing::Cluster;
+use crate::testing::{Cluster, tag};
 
 #[test]
 fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_report() -> Result {
@@ -76,10 +76,7 @@ impl Fixture {
             peer: worker.peer,
             node: worker.node,
             cluster,
-            tag: AgentTag {
-                id: AgentId::new(),
-                generation: NonZeroU64::new(1).ok_or("zero")?,
-            },
+            tag: tag(1)?,
             current,
         })
     }
@@ -244,10 +241,7 @@ fn test_newer_worker_incarnations_fence_delayed_messages_and_closed_sessions_can
             .heartbeat(&mut registry, &heartbeat, epoch, 101)
             .is_err()
     );
-    hello.agent = AgentTag {
-        id: AgentId::new(),
-        generation: NonZeroU64::new(2).ok_or("zero")?,
-    };
+    hello.agent = tag(2)?;
     let second = registry
         .connect(&fixture.peer, &hello, epoch, fixture.at(0))?
         .session;

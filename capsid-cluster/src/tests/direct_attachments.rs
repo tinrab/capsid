@@ -1,6 +1,5 @@
 use std::{
     net::IpAddr,
-    num::NonZeroU64,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -13,11 +12,12 @@ use capsid_attachment::{
 };
 use capsid_cluster_protocol::{Binding, relay::Plan};
 use capsid_core::{Category, testing::Result};
+use capsid_error::{self as error, Error};
 use capsid_host::net::{read_frame, write_frame};
 use capsid_identity::{PeerDigest, ScopedGrant, SigningRequest};
 use capsid_membership::testing::origin;
 use capsid_model::{
-    AgentId, AgentTag, AttemptId, ClusterId, InstanceId, NodeId, TicketId,
+    AttemptId, ClusterId, InstanceId, NodeId, TicketId,
     cluster::{Role, WorkerSession},
     logs::LogStream,
     time::UnixMillis,
@@ -28,9 +28,8 @@ use capsid_store::testing::reporting;
 use rustls::pki_types;
 use tokio::{io, time};
 use uuid::Uuid;
-use {capsid_error as error, capsid_error::Error};
 
-use crate::testing::Cluster;
+use crate::testing::{Cluster, tag};
 
 #[tokio::test]
 async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> Result {
@@ -171,13 +170,6 @@ impl Fixture {
             action: Action::Claim,
         })
     }
-}
-
-fn tag(generation: u64) -> Result<AgentTag> {
-    Ok(AgentTag {
-        id: AgentId::new(),
-        generation: NonZeroU64::new(generation).ok_or_else(|| Error::internal("zero"))?,
-    })
 }
 
 struct Scope(Arc<AtomicBool>);

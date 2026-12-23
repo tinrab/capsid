@@ -12,7 +12,7 @@ use capsid_error::Error;
 use capsid_host::{StateRoot, testing::free_address};
 use capsid_identity::{ControlTransport, Credentials, Identity, PeerDigest, SigningRequest};
 use capsid_model::{
-    AgentId, AgentTag, NodeId, RequestId,
+    NodeId, RequestId,
     cluster::{Role, WorkerSession},
     time::{BootId, UnixMillis},
     versions,
@@ -20,7 +20,7 @@ use capsid_model::{
 use capsid_placement::node::{Capability, Ingress, NodeAddress};
 use capsid_store::testing::reporting;
 
-use crate::testing::Cluster;
+use crate::testing::{Cluster, tag};
 
 struct Fixture {
     cluster: Cluster,
@@ -92,13 +92,6 @@ impl Fixture {
         let mut registry = self.cluster.registry()?;
         Ok(registry.poll_relay(&self.proxy_peer, self.epoch, poll.clone(), Moment::now()?)?)
     }
-}
-
-fn tag(generation: u64) -> Result<AgentTag> {
-    Ok(AgentTag {
-        id: AgentId::new(),
-        generation: NonZeroU64::new(generation).ok_or_else(|| Error::internal("zero"))?,
-    })
 }
 
 #[test]

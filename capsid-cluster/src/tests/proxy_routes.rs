@@ -8,7 +8,7 @@ use capsid_error as error;
 use capsid_host::{StateRoot, testing::free_address};
 use capsid_identity::{Identity, PeerDigest, private_read};
 use capsid_model::{
-    AgentId, AgentTag, AttemptId, NodeId, PublishedPort, RequestId, Valid, WorkloadId,
+    AttemptId, NodeId, PublishedPort, RequestId, Valid, WorkloadId,
     publication::{Publication, Route},
     time::UnixMillis,
     versions, workload,
@@ -20,7 +20,7 @@ use capsid_publication::save_route;
 use capsid_store::ControllerStore;
 use capsid_workload::publishers;
 
-use crate::testing::Cluster;
+use crate::testing::{Cluster, tag};
 
 struct Fixture {
     cluster: Cluster,
@@ -77,10 +77,7 @@ impl Fixture {
     fn poll(&self) -> RoutePoll {
         RoutePoll {
             version: versions::CLUSTER_PROTOCOL,
-            agent: AgentTag {
-                id: AgentId::new(),
-                generation: NonZeroU64::MIN,
-            },
+            agent: tag(1)?,
             sequence: NonZeroU64::MIN,
             last_controller_epoch: 0,
             service: self.workload.to_string(),
@@ -209,10 +206,7 @@ fn test_proxy_and_controller_incarnations_reject_stale_messages_without_releasin
     let mut first = fixture.poll();
     fixture.send(&first)?;
     let mut next: RoutePoll = serde_json::from_slice(&serde_json::to_vec(&first)?)?;
-    next.agent = AgentTag {
-        id: AgentId::new(),
-        generation: NonZeroU64::new(2).ok_or("generation")?,
-    };
+    next.agent = tag(2)?;
     fixture.send(&next)?;
     assert!(fixture.send(&first).is_err());
     assert!(fixture.close(&first).is_err());
@@ -311,10 +305,7 @@ fn test_proxy_bindings_and_guest_ports_cannot_change_an_accepted_assignment() ->
     );
     poll.ports = vec!["127.0.0.1:9000:8080".parse()?];
     fixture.send(&poll)?;
-    poll.agent = AgentTag {
-        id: AgentId::new(),
-        generation: NonZeroU64::new(2).ok_or("generation")?,
-    };
+    poll.agent = tag(2)?;
     poll.ports = vec!["127.0.0.1:9001:8080".parse()?];
     assert!(fixture.send(&poll).is_err());
     let registry = fixture.cluster.registry()?;
@@ -338,10 +329,7 @@ fn test_a_lost_initial_reply_can_release_only_the_same_nodes_accepted_actor() ->
     let mut registry = fixture.cluster.registry()?;
     let mut request = Close {
         version: versions::CLUSTER_PROTOCOL,
-        agent: AgentTag {
-            id: AgentId::new(),
-            generation: poll.agent.generation,
-        },
+        agent: tag(poll.agent.generation.get())?,
         workload: None,
     };
     assert!(
@@ -396,10 +384,7 @@ fn test_a_newer_stopped_actor_can_release_older_ownership_but_cannot_reopen_its_
     )?);
     assert!(fixture.send(&restarted).is_err());
     fixture.close(&first)?;
-    restarted.agent = AgentTag {
-        id: AgentId::new(),
-        generation: NonZeroU64::new(3).ok_or("generation")?,
-    };
+    restarted.agent = tag(3)?;
     fixture.send(&restarted)?;
     assert!(!stopped(
         &StateRoot::new(fixture.cluster.path()),
@@ -464,10 +449,7 @@ fn test_external_fencing_releases_only_the_inspected_actor_and_persists_exact_re
     )?);
     assert!(fixture.publication()?.bound);
     assert!(fixture.send(&poll).is_err());
-    poll.agent = AgentTag {
-        id: AgentId::new(),
-        generation: NonZeroU64::new(2).ok_or("generation")?,
-    };
+    poll.agent = tag(2)?;
     poll.sequence = NonZeroU64::MIN;
     assert!(fixture.send(&poll).is_err());
     drop(registry);

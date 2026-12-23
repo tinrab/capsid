@@ -64,6 +64,15 @@ pub(crate) fn enroll(
     registry.enroll(&enrollment(&grant, NodeId::new(), role)?, current)
 }
 
+// A new agent that has started `generation` times.
+pub(crate) fn tag(generation: u64) -> Result<AgentTag, Error> {
+    Ok(AgentTag {
+        id: AgentId::new(),
+        generation: NonZeroU64::new(generation)
+            .ok_or_else(|| Error::invalid("generation is zero"))?,
+    })
+}
+
 // A bootstrapped controller over a fresh state directory.
 pub(crate) struct Cluster {
     pub authority: Authority,
@@ -167,10 +176,7 @@ impl Cluster {
                 &member.peer,
                 &Connect {
                     protocol: versions::CLUSTER_PROTOCOL,
-                    agent: AgentTag {
-                        id: AgentId::new(),
-                        generation: NonZeroU64::MIN,
-                    },
+                    agent: tag(1)?,
                     boot_id: report.boot_id,
                     last_controller_epoch: 0,
                 },

@@ -289,7 +289,7 @@ impl Transfers {
             let lane = &mut self.lanes[kind as usize];
             match next {
                 Ok(Some(transfer)) => lane.start(transfer),
-                Ok(None) => {}
+                Ok(None) => lane.error = None,
                 Err(error) => lane.error = Some(error.report().to_string()),
             }
         }
@@ -814,7 +814,8 @@ fn still_wanted(root: &StateRoot, instance: InstanceId) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use std::{
-        fs, num,
+        fs,
+        num::NonZeroU64,
         sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
@@ -823,8 +824,10 @@ mod tests {
 
     use capsid_artifact::{image, testing};
     use capsid_core::testing::Result;
+    use capsid_model::ClusterId;
 
     use super::*;
+    use crate::testing::tag;
 
     #[test]
     fn test_a_download_goes_on_while_the_journal_cannot_tell_about_its_instance() -> Result {
@@ -881,13 +884,10 @@ mod tests {
                     restores_lazily: false,
                 },
                 session: WorkerSession {
-                    cluster: capsid_model::ClusterId::new(),
+                    cluster: ClusterId::new(),
                     node: NodeId::new(),
-                    agent: capsid_model::AgentTag {
-                        id: capsid_model::AgentId::new(),
-                        generation: num::NonZeroU64::MIN,
-                    },
-                    controller_epoch: num::NonZeroU64::MIN,
+                    agent: tag(1)?,
+                    controller_epoch: NonZeroU64::MIN,
                 },
             };
             leader.install(&image).await?;
