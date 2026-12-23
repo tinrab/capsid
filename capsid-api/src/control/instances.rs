@@ -189,11 +189,11 @@ impl Request for GetOperation {
     }
 }
 
-pub(crate) struct Attempts {
+pub(crate) struct ListAttempts {
     pub target: String,
 }
 
-impl Request for Attempts {
+impl Request for ListAttempts {
     type Reply = Vec<Attempt>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<Attempt>> {

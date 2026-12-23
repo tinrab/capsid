@@ -38,6 +38,40 @@ impl Request for Deploy {
     }
 }
 
+pub(crate) struct List;
+
+impl Request for List {
+    type Reply = Vec<Summary>;
+
+    fn run(self, context: Context<'_>) -> Result<Vec<Summary>> {
+        Ok(context.store.summarize_functions()?)
+    }
+}
+
+pub(crate) struct Get {
+    pub target: String,
+}
+
+impl Request for Get {
+    type Reply = Inspection;
+
+    fn run(self, context: Context<'_>) -> Result<Inspection> {
+        Ok(context.store.inspect_function(&self.target)?)
+    }
+}
+
+pub(crate) struct Renew {
+    pub target: String,
+}
+
+impl Request for Renew {
+    type Reply = Function;
+
+    fn run(self, context: Context<'_>) -> Result<Function> {
+        Ok(context.store.renew_function(&self.target, context.wall)?)
+    }
+}
+
 pub(crate) struct Scale {
     pub target: String,
 
@@ -74,40 +108,6 @@ impl Request for Rollback {
             self.request.revision,
             context.wall,
         )?)
-    }
-}
-
-pub(crate) struct List;
-
-impl Request for List {
-    type Reply = Vec<Summary>;
-
-    fn run(self, context: Context<'_>) -> Result<Vec<Summary>> {
-        Ok(context.store.summarize_functions()?)
-    }
-}
-
-pub(crate) struct Get {
-    pub target: String,
-}
-
-impl Request for Get {
-    type Reply = Inspection;
-
-    fn run(self, context: Context<'_>) -> Result<Inspection> {
-        Ok(context.store.inspect_function(&self.target)?)
-    }
-}
-
-pub(crate) struct Renew {
-    pub target: String,
-}
-
-impl Request for Renew {
-    type Reply = Function;
-
-    fn run(self, context: Context<'_>) -> Result<Function> {
-        Ok(context.store.renew_function(&self.target, context.wall)?)
     }
 }
 

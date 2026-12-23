@@ -74,8 +74,8 @@ async fn find_class(state: &ApiState, class: &str) -> Result<DurableClass> {
         .await
 }
 
-async fn shards(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Shard>>> {
-    state.reply(control::Shards { target }).await
+async fn list_shards(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Shard>>> {
+    state.reply(control::ListShards { target }).await
 }
 
 async fn list(state: ApiState, Path(class): Path<String>) -> Result<Json<Vec<Durable>>> {
@@ -371,7 +371,7 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::DURABLE_CLASS_SHARDS,
             record(ObjectKind::Durable),
-            get(shards),
+            get(list_shards),
         )
         .route(route::DURABLES, record(ObjectKind::Durable), get(list))
         .route(route::DURABLE, record(ObjectKind::Durable), get(inspect))

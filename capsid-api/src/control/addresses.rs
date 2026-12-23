@@ -24,18 +24,6 @@ impl Request for Put {
     }
 }
 
-pub(crate) struct Remove {
-    pub name: String,
-}
-
-impl Request for Remove {
-    type Reply = SharedAddress;
-
-    fn run(self, context: Context<'_>) -> Result<SharedAddress> {
-        Ok(context.store.remove_address(&self.name)?)
-    }
-}
-
 pub(crate) struct List;
 
 impl Request for List {
@@ -60,6 +48,18 @@ impl Request for Get {
         Ok(Reported::load(context.root, context.store)?
             .addresses(context.store)?
             .inspect(&address))
+    }
+}
+
+pub(crate) struct Remove {
+    pub name: String,
+}
+
+impl Request for Remove {
+    type Reply = SharedAddress;
+
+    fn run(self, context: Context<'_>) -> Result<SharedAddress> {
+        Ok(context.store.remove_address(&self.name)?)
     }
 }
 

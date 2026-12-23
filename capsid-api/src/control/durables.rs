@@ -52,6 +52,28 @@ impl Request for CreateClass {
     }
 }
 
+pub(crate) struct ListClasses;
+
+impl Request for ListClasses {
+    type Reply = Vec<DurableClass>;
+
+    fn run(self, context: Context<'_>) -> Result<Vec<DurableClass>> {
+        Ok(context.store.list_durable_classes()?)
+    }
+}
+
+pub(crate) struct GetClass {
+    pub target: String,
+}
+
+impl Request for GetClass {
+    type Reply = DurableClass;
+
+    fn run(self, context: Context<'_>) -> Result<DurableClass> {
+        Ok(context.store.find_durable_class(self.target.as_str())?)
+    }
+}
+
 pub(crate) struct UpdateClass {
     pub target: String,
 
@@ -88,28 +110,6 @@ impl Request for UpdateClass {
     }
 }
 
-pub(crate) struct ListClasses;
-
-impl Request for ListClasses {
-    type Reply = Vec<DurableClass>;
-
-    fn run(self, context: Context<'_>) -> Result<Vec<DurableClass>> {
-        Ok(context.store.list_durable_classes()?)
-    }
-}
-
-pub(crate) struct GetClass {
-    pub target: String,
-}
-
-impl Request for GetClass {
-    type Reply = DurableClass;
-
-    fn run(self, context: Context<'_>) -> Result<DurableClass> {
-        Ok(context.store.find_durable_class(self.target.as_str())?)
-    }
-}
-
 pub(crate) struct RemoveClass {
     pub target: String,
 }
@@ -122,11 +122,11 @@ impl Request for RemoveClass {
     }
 }
 
-pub(crate) struct Shards {
+pub(crate) struct ListShards {
     pub target: String,
 }
 
-impl Request for Shards {
+impl Request for ListShards {
     type Reply = Vec<Shard>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<Shard>> {

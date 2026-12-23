@@ -131,7 +131,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.hidden(
         &[route::ROLES],
         dispatch(
-            access::Roles {
+            access::ListRoles {
                 caller: world.caller.clone(),
                 owner: owner(),
             },

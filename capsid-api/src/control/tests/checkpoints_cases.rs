@@ -55,7 +55,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             checkpoints::Share {
                 target: snapshot(),
-                shared: true,
+                request: checkpoint::ShareRequest { shared: true },
             },
             &mut world.core,
         ),

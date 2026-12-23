@@ -81,7 +81,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             authorities::Rotate {
                 target: internal(),
-                request_id: RequestId::new(),
+                request: idempotent(),
             },
             &mut world.core,
         ),
@@ -130,7 +130,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
         dispatch(
             kms_keys::Rotate {
                 target: orders(),
-                request_id: RequestId::new(),
+                request: idempotent(),
             },
             &mut world.core,
         ),

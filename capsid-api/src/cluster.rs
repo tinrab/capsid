@@ -138,11 +138,14 @@ async fn allow_edge(state: ApiState, Json(request): Json<AllowEdge>) -> Result<J
     state.reply(control::AllowEdge { request }).await
 }
 
-async fn addresses(state: ApiState) -> Result<Json<Vec<AddressInspection>>> {
+async fn list_addresses(state: ApiState) -> Result<Json<Vec<AddressInspection>>> {
     state.reply(addresses::List).await
 }
 
-async fn address(state: ApiState, Path(name): Path<String>) -> Result<Json<AddressInspection>> {
+async fn inspect_address(
+    state: ApiState,
+    Path(name): Path<String>,
+) -> Result<Json<AddressInspection>> {
     state.reply(addresses::Get { name }).await
 }
 
@@ -322,11 +325,11 @@ pub(crate) fn routes() -> Routes {
         )
         .route(route::CLUSTER_GPUS, CLUSTER_WIDE, post(withdraw_gpu))
         .route(route::CLUSTER_EDGES, CLUSTER_WIDE, post(allow_edge))
-        .route(route::CLUSTER_ADDRESSES, CLUSTER_WIDE, get(addresses))
+        .route(route::CLUSTER_ADDRESSES, CLUSTER_WIDE, get(list_addresses))
         .route(
             route::CLUSTER_ADDRESS,
             CLUSTER_WIDE,
-            get(address).post(put_address),
+            get(inspect_address).post(put_address),
         )
         .route(
             route::CLUSTER_ADDRESS_REMOVE,

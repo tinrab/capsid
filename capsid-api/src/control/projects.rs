@@ -137,6 +137,54 @@ fn readable(context: &Context<'_>, caller: &Caller, project: &Project) -> Result
     caller.holds(context.store, READ, &object, Some(project.id), context.wall)
 }
 
+pub(crate) struct Create {
+    pub caller: Caller,
+
+    pub request: CreateRequest,
+}
+
+impl Request for Create {
+    type Reply = Project;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<Project> {
+        let parent = match self.request.path.rsplit_once('/') {
+            Some((parent, _)) => Some(context.store.find_project(parent)?.id),
+            None => None,
+        };
+        if holds_on_parent(&context, &self.caller, WRITE, parent)? {
+            return Ok(context.store.create_project_by(
+                &self.request,
+                context.wall,
+                &self.caller.principal,
+                None,
+            )?);
+        }
+
+        // With `project.act`, the creator administers what it creates, under
+        // its parent's terms.
+        let subject = match &self.caller.subject {
+            Some(subject) if holds_on_parent(&context, &self.caller, ACT, parent)? => subject,
+            _ => return Err(self.caller.denied(WRITE, &Object::scope(parent))),
+        };
+        if self.request.profile.is_some() {
+            return Err(Error::denied(
+                "a project created with project.act takes its parent's terms; leave out the profile",
+            ));
+        }
+
+        Ok(context.store.create_project_by(
+            &self.request,
+            context.wall,
+            &self.caller.principal,
+            Some(subject),
+        )?)
+    }
+}
+
 pub(crate) struct List {
     pub caller: Caller,
 
@@ -205,54 +253,6 @@ impl Request for Restrict {
     fn run(self, context: Context<'_>) -> Result<Terms> {
         let project = context.store.restrict_project(&self.update)?;
         Ok(context.store.project_terms(project.id)?)
-    }
-}
-
-pub(crate) struct Create {
-    pub caller: Caller,
-
-    pub request: CreateRequest,
-}
-
-impl Request for Create {
-    type Reply = Project;
-
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
-    }
-
-    fn run(self, context: Context<'_>) -> Result<Project> {
-        let parent = match self.request.path.rsplit_once('/') {
-            Some((parent, _)) => Some(context.store.find_project(parent)?.id),
-            None => None,
-        };
-        if holds_on_parent(&context, &self.caller, WRITE, parent)? {
-            return Ok(context.store.create_project_by(
-                &self.request,
-                context.wall,
-                &self.caller.principal,
-                None,
-            )?);
-        }
-
-        // With `project.act`, the creator administers what it creates, under
-        // its parent's terms.
-        let subject = match &self.caller.subject {
-            Some(subject) if holds_on_parent(&context, &self.caller, ACT, parent)? => subject,
-            _ => return Err(self.caller.denied(WRITE, &Object::scope(parent))),
-        };
-        if self.request.profile.is_some() {
-            return Err(Error::denied(
-                "a project created with project.act takes its parent's terms; leave out the profile",
-            ));
-        }
-
-        Ok(context.store.create_project_by(
-            &self.request,
-            context.wall,
-            &self.caller.principal,
-            Some(subject),
-        )?)
     }
 }
 

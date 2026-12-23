@@ -67,7 +67,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     );
     cases.hidden(
         &[route::CLAIM_CANCEL],
-        dispatch(pools::ClaimCancel { target: claimed() }, &mut world.core),
+        dispatch(pools::CancelClaim { target: claimed() }, &mut world.core),
     );
     cases.hidden(
         &[route::CLAIM_RENEW],

@@ -62,12 +62,12 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     );
     cases.hidden(
         &[route::WORKLOAD_REVISIONS],
-        dispatch(workloads::Revisions { target: web() }, &mut world.core),
+        dispatch(workloads::ListRevisions { target: web() }, &mut world.core),
     );
     cases.hidden(
         &[route::WORKLOAD_RUNS],
         dispatch(
-            workloads::JobRuns {
+            workloads::ListRuns {
                 target: web(),
                 after: None,
             },
@@ -77,7 +77,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.hidden(
         &[route::WORKLOAD_RUN],
         dispatch(
-            workloads::JobRun {
+            workloads::GetRun {
                 target: web(),
                 run: JobRunId::new(),
             },
@@ -87,7 +87,7 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     cases.hidden(
         &[route::WORKLOAD_RETRY],
         dispatch(
-            workloads::JobRetry {
+            workloads::Retry {
                 target: web(),
                 request: RetryRequest {
                     request_id: RequestId::new(),

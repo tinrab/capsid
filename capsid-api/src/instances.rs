@@ -110,7 +110,10 @@ async fn inspect(state: ApiState, Path(target): Path<String>) -> Result<Json<Ins
     state.reply(control::Get { target }).await
 }
 
-async fn operation(state: ApiState, Path(id): Path<OperationId>) -> Result<Json<Operation>> {
+async fn inspect_operation(
+    state: ApiState,
+    Path(id): Path<OperationId>,
+) -> Result<Json<Operation>> {
     state.reply(control::GetOperation { id }).await
 }
 
@@ -168,11 +171,11 @@ async fn wake(state: ApiState, Path(target): Path<String>) -> Result<Json<Instan
     state.awake(&target).await.map(Json)
 }
 
-async fn attempts(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Attempt>>> {
-    state.reply(control::Attempts { target }).await
+async fn list_attempts(state: ApiState, Path(target): Path<String>) -> Result<Json<Vec<Attempt>>> {
+    state.reply(control::ListAttempts { target }).await
 }
 
-async fn attempt(
+async fn inspect_attempt(
     state: ApiState,
     Path((target, attempt)): Path<(String, AttemptId)>,
 ) -> Result<Json<Attempt>> {
@@ -604,12 +607,12 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::INSTANCE_ATTEMPTS,
             record(ObjectKind::Instance),
-            get(attempts),
+            get(list_attempts),
         )
         .route(
             route::INSTANCE_ATTEMPT,
             record(ObjectKind::Instance),
-            get(attempt),
+            get(inspect_attempt),
         )
         .route(
             route::INSTANCE_REMOVE,
@@ -664,6 +667,6 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::OPERATION,
             collection(ObjectKind::Project),
-            get(operation),
+            get(inspect_operation),
         )
 }

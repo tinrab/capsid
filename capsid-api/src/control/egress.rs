@@ -33,26 +33,6 @@ impl Request for Put {
     }
 }
 
-pub(crate) struct Remove {
-    pub request: RemoveRequest,
-}
-
-impl Request for Remove {
-    type Reply = Entry;
-
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request.request_id)
-    }
-
-    fn run(self, context: Context<'_>) -> Result<Entry> {
-        Ok(context.store.remove_egress(
-            self.request.request_id,
-            self.request.reference,
-            context.wall,
-        )?)
-    }
-}
-
 pub(crate) struct List {
     pub after: Option<String>,
 }
@@ -89,6 +69,26 @@ impl Request for Revision {
 
     fn run(self, context: Context<'_>) -> Result<Entry> {
         Ok(context.store.find_egress_revision(self.reference)?)
+    }
+}
+
+pub(crate) struct Remove {
+    pub request: RemoveRequest,
+}
+
+impl Request for Remove {
+    type Reply = Entry;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<Entry> {
+        Ok(context.store.remove_egress(
+            self.request.request_id,
+            self.request.reference,
+            context.wall,
+        )?)
     }
 }
 

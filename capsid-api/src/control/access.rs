@@ -169,13 +169,13 @@ const ROLE_WRITE: Action = Action::new(ObjectKind::Role, Verb::Write);
 
 // The roles grants in the owner may name: its own, those of the projects
 // above it, the cluster's, and the built-in ones.
-pub(crate) struct Roles {
+pub(crate) struct ListRoles {
     pub caller: Caller,
 
     pub owner: Option<String>,
 }
 
-impl Request for Roles {
+impl Request for ListRoles {
     type Reply = Vec<Role>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<Role>> {

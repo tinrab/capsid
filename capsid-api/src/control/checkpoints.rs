@@ -246,14 +246,16 @@ fn attachment(
 pub(crate) struct Share {
     pub target: String,
 
-    pub shared: bool,
+    pub request: checkpoint::ShareRequest,
 }
 
 impl Request for Share {
     type Reply = Checkpoint;
 
     fn run(self, context: Context<'_>) -> Result<Checkpoint> {
-        Ok(context.store.share_checkpoint(&self.target, self.shared)?)
+        Ok(context
+            .store
+            .share_checkpoint(&self.target, self.request.shared)?)
     }
 }
 

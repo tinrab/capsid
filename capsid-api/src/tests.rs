@@ -23,7 +23,7 @@ use crate::control::{
     instances::{Create, Run},
 };
 
-fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply, Error> {
+pub(crate) fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply, Error> {
     execute(request, core.context()?)
 }
 

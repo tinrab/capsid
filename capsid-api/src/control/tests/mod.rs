@@ -21,7 +21,7 @@ use std::{collections::BTreeSet, fs};
 
 use axum::http::Method;
 use capsid_attachment::selection::Purpose;
-use capsid_controller::{Core, Request, execute, testing};
+use capsid_controller::{Core, testing};
 use capsid_core::{Category, testing::Result};
 use capsid_egress::access::{
     Definition, Destination, Entry as EgressEntry, Limits, Operation,
@@ -99,6 +99,7 @@ use crate::{
     },
     server,
     testing::{caller, root},
+    tests::dispatch,
     tokens::Caller,
 };
 
@@ -192,10 +193,6 @@ impl Coverage {
         assert!(result.is_err(), "{routes:?}");
         self.covered.extend(routes);
     }
-}
-
-fn dispatch<R: Request>(request: R, core: &mut Core) -> Result<R::Reply, Error> {
-    execute(request, core.context()?)
 }
 
 // Any host, so that only another project's route can refuse one.

@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    RequestId, Valid,
+    IdempotentRequest, RequestId, Valid,
     kms::{Answer, KeySpec, KeyUpdate, KmsKey, Operation},
 };
 
@@ -42,29 +42,6 @@ impl Request for Get {
     }
 }
 
-pub(crate) struct Rotate {
-    pub target: String,
-
-    pub request_id: RequestId,
-}
-
-impl Request for Rotate {
-    type Reply = KmsKey;
-
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
-    }
-
-    fn run(self, context: Context<'_>) -> Result<KmsKey> {
-        Ok(context.store.rotate_kms_key(
-            context.keyring,
-            &self.target,
-            self.request_id,
-            context.wall,
-        )?)
-    }
-}
-
 pub(crate) struct Update {
     pub target: String,
 
@@ -77,6 +54,29 @@ impl Request for Update {
     fn run(self, context: Context<'_>) -> Result<KmsKey> {
         let update = Valid::create(self.update)?;
         Ok(context.store.update_kms_key(&self.target, update)?)
+    }
+}
+
+pub(crate) struct Rotate {
+    pub target: String,
+
+    pub request: IdempotentRequest,
+}
+
+impl Request for Rotate {
+    type Reply = KmsKey;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<KmsKey> {
+        Ok(context.store.rotate_kms_key(
+            context.keyring,
+            &self.target,
+            self.request.request_id,
+            context.wall,
+        )?)
     }
 }
 

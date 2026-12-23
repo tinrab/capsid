@@ -511,7 +511,8 @@ pub(crate) async fn authenticate(
 const MAX_FILTERED_BYTES: usize = bytes_usize(64 * MIB);
 
 // Keeps the items of a listed kind that the caller holds the action on, by
-// their ID, which a secret has inside its reference. A reply that is not a list is refused.
+// their ID, which a secret has inside its reference. A reply that is not a
+// list is refused.
 async fn only_visible(response: Response, visible: &BTreeSet<String>) -> Result<Response> {
     if !response.status().is_success() {
         return Ok(response);

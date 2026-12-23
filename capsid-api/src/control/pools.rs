@@ -188,11 +188,11 @@ impl Request for Renew {
     }
 }
 
-pub(crate) struct ClaimCancel {
+pub(crate) struct CancelClaim {
     pub target: String,
 }
 
-impl Request for ClaimCancel {
+impl Request for CancelClaim {
     type Reply = PoolClaim;
 
     fn run(self, context: Context<'_>) -> Result<PoolClaim> {

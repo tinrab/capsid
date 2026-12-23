@@ -38,17 +38,17 @@ async fn revoke(state: ApiState, Json(request): Json<RevokeRequest>) -> Result<S
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn roles(state: ApiState, Query(query): Query<OwnerQuery>) -> Result<Json<Vec<Role>>> {
+async fn list_roles(state: ApiState, Query(query): Query<OwnerQuery>) -> Result<Json<Vec<Role>>> {
     let caller = state.caller()?.clone();
     state
-        .reply(control::Roles {
+        .reply(control::ListRoles {
             caller,
             owner: query.owner,
         })
         .await
 }
 
-async fn role(
+async fn inspect_role(
     state: ApiState,
     Path(name): Path<Name>,
     Query(query): Query<OwnerQuery>,
@@ -101,7 +101,11 @@ pub(crate) fn routes() -> Routes {
     Routes::new()
         .route(route::ACCESS, Access::Authenticated, get(list).post(grant))
         .route(route::ACCESS_REVOKE, Access::Authenticated, post(revoke))
-        .route(route::ROLES, Access::Authenticated, get(roles))
-        .route(route::ROLE, Access::Authenticated, get(role).post(put_role))
+        .route(route::ROLES, Access::Authenticated, get(list_roles))
+        .route(
+            route::ROLE,
+            Access::Authenticated,
+            get(inspect_role).post(put_role),
+        )
         .route(route::ROLE_REMOVE, Access::Authenticated, post(remove_role))
 }

@@ -47,14 +47,6 @@ async fn fork(
     state.reply(control::Fork { target, request }).await
 }
 
-async fn remove(
-    state: ApiState,
-    Path(target): Path<String>,
-    Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Checkpoint>> {
-    state.reply(control::Remove { target, request }).await
-}
-
 async fn export(state: ApiState, Path(target): Path<String>) -> Result<Json<Checkpoint>> {
     state.reply(control::Export { target }).await
 }
@@ -64,12 +56,15 @@ async fn share(
     Path(target): Path<String>,
     Json(request): Json<ShareRequest>,
 ) -> Result<Json<Checkpoint>> {
-    state
-        .reply(control::Share {
-            target,
-            shared: request.shared,
-        })
-        .await
+    state.reply(control::Share { target, request }).await
+}
+
+async fn remove(
+    state: ApiState,
+    Path(target): Path<String>,
+    Json(request): Json<IdempotentRequest>,
+) -> Result<Json<Checkpoint>> {
+    state.reply(control::Remove { target, request }).await
 }
 
 pub(crate) fn routes() -> Routes {

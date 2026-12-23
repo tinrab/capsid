@@ -171,11 +171,11 @@ impl Request for Get {
     }
 }
 
-pub(crate) struct Revisions {
+pub(crate) struct ListRevisions {
     pub target: String,
 }
 
-impl Request for Revisions {
+impl Request for ListRevisions {
     type Reply = Vec<RevisionInspection>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<RevisionInspection>> {
@@ -193,13 +193,13 @@ impl Request for Revisions {
     }
 }
 
-pub(crate) struct JobRuns {
+pub(crate) struct ListRuns {
     pub target: String,
 
     pub after: Option<String>,
 }
 
-impl Request for JobRuns {
+impl Request for ListRuns {
     type Reply = Page<Run>;
 
     fn run(self, context: Context<'_>) -> Result<Page<Run>> {
@@ -209,13 +209,13 @@ impl Request for JobRuns {
     }
 }
 
-pub(crate) struct JobRun {
+pub(crate) struct GetRun {
     pub target: String,
 
     pub run: JobRunId,
 }
 
-impl Request for JobRun {
+impl Request for GetRun {
     type Reply = Run;
 
     fn run(self, context: Context<'_>) -> Result<Run> {
@@ -223,13 +223,13 @@ impl Request for JobRun {
     }
 }
 
-pub(crate) struct JobRetry {
+pub(crate) struct Retry {
     pub target: String,
 
     pub request: RetryRequest,
 }
 
-impl Request for JobRetry {
+impl Request for Retry {
     type Reply = Inspection;
 
     fn request_id(&self) -> Option<RequestId> {

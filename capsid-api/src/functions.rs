@@ -219,7 +219,7 @@ async fn send(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn find_call(state: ApiState, Path(call): Path<CallId>) -> Result<Json<Call>> {
+async fn inspect_call(state: ApiState, Path(call): Path<CallId>) -> Result<Json<Call>> {
     state.reply(control::GetCall { call }).await
 }
 
@@ -256,5 +256,5 @@ pub(crate) fn routes() -> Routes {
             callable(),
             post(send.layer(DefaultBodyLimit::max(MAX_SUBMIT_BYTES))),
         )
-        .route(route::CALL, function_call(), get(find_call))
+        .route(route::CALL, function_call(), get(inspect_call))
 }

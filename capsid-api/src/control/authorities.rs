@@ -1,7 +1,7 @@
 use capsid_controller::{Context, Request};
 use capsid_error::Result;
 use capsid_model::{
-    RequestId, Valid,
+    IdempotentRequest, RequestId, Valid,
     ca::{Authority, AuthoritySpec, AuthorityUpdate, Bundle, CertificateKind, SignRequest, Signed},
 };
 use capsid_protocol::identity::{IssueRequest, Issued};
@@ -43,26 +43,6 @@ impl Request for Get {
     }
 }
 
-pub(crate) struct Rotate {
-    pub target: String,
-
-    pub request_id: RequestId,
-}
-
-impl Request for Rotate {
-    type Reply = Authority;
-
-    fn request_id(&self) -> Option<RequestId> {
-        Some(self.request_id)
-    }
-
-    fn run(self, context: Context<'_>) -> Result<Authority> {
-        Ok(context
-            .store
-            .rotate_ca(context.keyring, &self.target, self.request_id, context.wall)?)
-    }
-}
-
 pub(crate) struct Update {
     pub target: String,
 
@@ -74,6 +54,29 @@ impl Request for Update {
 
     fn run(self, context: Context<'_>) -> Result<Authority> {
         Ok(context.store.update_ca(&self.target, &self.update)?)
+    }
+}
+
+pub(crate) struct Rotate {
+    pub target: String,
+
+    pub request: IdempotentRequest,
+}
+
+impl Request for Rotate {
+    type Reply = Authority;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, context: Context<'_>) -> Result<Authority> {
+        Ok(context.store.rotate_ca(
+            context.keyring,
+            &self.target,
+            self.request.request_id,
+            context.wall,
+        )?)
     }
 }
 

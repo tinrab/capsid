@@ -76,27 +76,30 @@ async fn remove(
     state.reply(control::Remove { target, request }).await
 }
 
-async fn revisions(
+async fn list_revisions(
     state: ApiState,
     Path(target): Path<String>,
 ) -> Result<Json<Vec<RevisionInspection>>> {
-    state.reply(control::Revisions { target }).await
+    state.reply(control::ListRevisions { target }).await
 }
 
-async fn runs(
+async fn list_runs(
     state: ApiState,
     Path(target): Path<String>,
     Query(query): Query<PageQuery>,
 ) -> Result<Listed<Run>> {
     let after = query.after;
     state
-        .call(control::JobRuns { target, after })
+        .call(control::ListRuns { target, after })
         .await
         .map(Listed)
 }
 
-async fn run(state: ApiState, Path((target, run)): Path<(String, JobRunId)>) -> Result<Json<Run>> {
-    state.reply(control::JobRun { target, run }).await
+async fn inspect_run(
+    state: ApiState,
+    Path((target, run)): Path<(String, JobRunId)>,
+) -> Result<Json<Run>> {
+    state.reply(control::GetRun { target, run }).await
 }
 
 async fn retry(
@@ -104,7 +107,7 @@ async fn retry(
     Path(target): Path<String>,
     Json(request): Json<RetryRequest>,
 ) -> Result<Json<Inspection>> {
-    state.reply(control::JobRetry { target, request }).await
+    state.reply(control::Retry { target, request }).await
 }
 
 async fn rollback(
@@ -244,14 +247,18 @@ pub(crate) fn routes() -> Routes {
         .route(
             route::WORKLOAD_REVISIONS,
             record(ObjectKind::Workload),
-            get(revisions),
+            get(list_revisions),
         )
         .route(
             route::WORKLOAD_RUNS,
             record(ObjectKind::Workload),
-            get(runs),
+            get(list_runs),
         )
-        .route(route::WORKLOAD_RUN, record(ObjectKind::Workload), get(run))
+        .route(
+            route::WORKLOAD_RUN,
+            record(ObjectKind::Workload),
+            get(inspect_run),
+        )
         .route(
             route::WORKLOAD_RETRY,
             record(ObjectKind::Workload),

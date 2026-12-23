@@ -227,11 +227,11 @@ impl Request for RemoveKey {
     }
 }
 
-pub(crate) struct SetAcme {
+pub(crate) struct PutAcme {
     pub spec: AcmeSpec,
 }
 
-impl Request for SetAcme {
+impl Request for PutAcme {
     type Reply = AcmeAccount;
 
     fn run(self, context: Context<'_>) -> Result<AcmeAccount> {
@@ -270,9 +270,9 @@ impl Request for RemoveAcme {
     }
 }
 
-pub(crate) struct Certificates;
+pub(crate) struct ListCertificates;
 
-impl Request for Certificates {
+impl Request for ListCertificates {
     type Reply = Vec<Certificate>;
 
     fn run(self, context: Context<'_>) -> Result<Vec<Certificate>> {

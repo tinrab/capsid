@@ -43,12 +43,7 @@ async fn rotate(
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Authority>> {
-    state
-        .reply(control::Rotate {
-            target,
-            request_id: request.request_id,
-        })
-        .await
+    state.reply(control::Rotate { target, request }).await
 }
 
 async fn remove(state: ApiState, Path(target): Path<String>) -> Result<Json<Authority>> {
