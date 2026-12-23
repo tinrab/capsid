@@ -49,8 +49,13 @@ flowchart TB
 | Where ledgers keep their entries     | `capsid-segment-log`, with `capsid-ledger-storage` on top                               |
 | How replicas agree                   | `capsid-quorum`, which both of these use                                                |
 | Buckets                              | `capsid-artifact` for the bytes, `capsid-store/src/controller/buckets/` for the records |
+| Volumes and datasets                 | `capsid-volume` and `capsid-dataset`                                                    |
+| Shared workspaces                    | `capsid-workspace-host` on workers, `capsid-workspace` in the guest that serves them    |
+| Pulling and unpacking images         | `capsid-registry`, `capsid-image`, and `capsid-preparation`                             |
+| Development environments             | `capsid/src/dev/`, with `capsid-nix` for the packages                                   |
 | Secrets and the keyring              | `capsid-host/src/secret/`, and `capsid-store/src/controller/`                           |
 | KMS keys and certificate authorities | `capsid-kms` and `capsid-identity`                                                      |
+| Database users for sandboxes         | `capsid-issuer`                                                                         |
 | Firewall rules                       | `capsid-network/rules/`                                                                 |
 | Egress policies and brokers          | `capsid-egress`                                                                         |
 | Private services                     | `capsid-cluster/src/private_services.rs`                                                |

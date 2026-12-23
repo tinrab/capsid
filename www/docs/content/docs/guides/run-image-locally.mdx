@@ -94,7 +94,7 @@ The daemon has to offer it, and the project's profile has to list it.
 sudo capsid install -- --allow-host-runtime
 sudo capsid profile put trusted-tools --runtimes host --host-ports 8000-8999
 sudo capsid project create tools --profile trusted-tools
-sudo capsid --project tools run -d --name listing --runtime host --egress public -p 8000:8000 \
+sudo capsid --project tools run -d --name local-files --runtime host --egress public -p 8000:8000 \
   docker.io/library/python:3.13-alpine -- python -m http.server 8000
 curl http://127.0.0.1:8000
 ```
@@ -113,8 +113,8 @@ rm -rf ~/.local/state/capsid
 On the host with the daemon, remove the sandbox, the project, and the profile, and run `capsid install` without the flag:
 
 ```sh
-sudo capsid --project tools stop listing
-sudo capsid --project tools rm listing
+sudo capsid --project tools stop local-files
+sudo capsid --project tools rm local-files
 sudo capsid project rm tools
 sudo capsid profile rm trusted-tools
 sudo capsid install
