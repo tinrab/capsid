@@ -14,7 +14,7 @@ use crate::{
     grants::Target,
 };
 
-const MAX_HEADERS: usize = 64;
+pub(crate) const MAX_HEADERS: usize = 64;
 
 const MAX_HEADER_BYTES: usize = bytes_usize(16 * KIB);
 

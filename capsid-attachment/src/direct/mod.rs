@@ -278,11 +278,11 @@ impl Broker {
             target: Destination::Attempt(target),
             operation,
         };
-        let current = UnixMillis::now();
+        let now = UnixMillis::now();
         let issued = capsid_identity::issue_grant(
             identity,
             DirectGrant::create(identity.info.id, &ticket, plan.proxy)?.uri(),
-            current,
+            now,
             GRANT_TTL,
         )?;
         let fingerprint = issued.fingerprint()?;

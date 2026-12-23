@@ -232,9 +232,9 @@ fn check(claims: &Map<String, Value>, expected: Expected<'_>, now: UnixMillis) -
             .and_then(Value::as_u64)
             .map(UnixMillis::from_secs)
     };
-    let expires =
+    let expires_at =
         time("exp").ok_or_else(|| Error::unauthenticated("the ID token has no expiry"))?;
-    if expires + CLOCK_MARGIN <= now {
+    if expires_at + CLOCK_MARGIN <= now {
         return Err(Error::unauthenticated("the ID token has expired"));
     }
 

@@ -51,15 +51,13 @@ use crate::{
     error::{Error, Result},
     gateway::{
         AUTHORITY_TIMEOUT, Authority, Metered, broker,
-        request::{self, Handling, Prepared},
+        request::{self, Handling, MAX_HEADERS, Prepared},
     },
     grants::{Action, Grant, OperationState, Outcome, Reply, State, Target},
     resolver::Resolver,
 };
 
 const MAX_CONNECTIONS: usize = 64;
-
-const MAX_HEADERS: usize = 64;
 
 const MAX_BUFFER_BYTES: usize = bytes_usize(32 * KIB);
 

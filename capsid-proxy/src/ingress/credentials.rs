@@ -225,7 +225,7 @@ pub fn prepare(
     ports: &[PublishedPort],
 ) -> Result<()> {
     let identity = Identity::load(root)?;
-    let current = UnixMillis::now();
+    let now = UnixMillis::now();
     let path = root.publisher(workload).ingress_route(target.attempt);
     let wanted: BTreeSet<_> = ports.iter().map(|p| p.guest_port).collect();
     if let Some(old) = private_read::<Configuration>(&path).ignore_not_found()?
@@ -234,13 +234,13 @@ pub fn prepare(
         && old.ingress == ingress
         && old.workload == workload
         && old.target == *target
-        && old.expires_at > current + REISSUE_MARGIN
+        && old.expires_at > now + REISSUE_MARGIN
         && old.ports.keys().copied().collect::<BTreeSet<_>>() == wanted
     {
         return Ok(());
     }
 
-    let expires_at = capsid_identity::whole_seconds(current + GRANT_TTL);
+    let expires_at = capsid_identity::whole_seconds(now + GRANT_TTL);
     let mut credentials = BTreeMap::new();
     for port in wanted {
         let grant = IngressGrant {
@@ -254,7 +254,7 @@ pub fn prepare(
         };
         credentials.insert(
             port,
-            capsid_identity::issue_grant(&identity, grant.uri(), current, GRANT_TTL)?,
+            capsid_identity::issue_grant(&identity, grant.uri(), now, GRANT_TTL)?,
         );
     }
 

@@ -24,13 +24,9 @@ use crate::{
 
 const AUTHORITY_TTL: Duration = Duration::from_hours(5 * 365 * 24);
 
-pub fn bootstrap(
-    node: NodeId,
-    endpoint: Option<Endpoint>,
-    current: UnixMillis,
-) -> Result<Identity> {
+pub fn bootstrap(node: NodeId, endpoint: Option<Endpoint>, now: UnixMillis) -> Result<Identity> {
     let key = KeyPair::generate()?;
-    let params = params::authority("Capsid cluster CA", current, AUTHORITY_TTL)?;
+    let params = params::authority("Capsid cluster CA", now, AUTHORITY_TTL)?;
     let certificate = params.self_signed(&key)?;
     Ok(Identity {
         info: Info {
@@ -79,7 +75,7 @@ pub fn sign(
     node: NodeId,
     role: Role,
     csr: &[u8],
-    current: UnixMillis,
+    now: UnixMillis,
 ) -> Result<Certificate> {
     let mut request = CertificateSigningRequestParams::from_der(&csr.into())
         .map_err(|error| Error::invalid("invalid certificate request").with_source(error))?;
@@ -93,7 +89,7 @@ pub fn sign(
             ExtendedKeyUsagePurpose::ClientAuth,
             ExtendedKeyUsagePurpose::ServerAuth,
         ],
-        current,
+        now,
         CERT_TTL,
     )?;
     let certificate = request.signed_by(&issuer(identity)?)?;
@@ -102,7 +98,7 @@ pub fn sign(
             cluster: identity.info.id,
             node,
             role,
-            expires_at: whole_seconds(current + CERT_TTL),
+            expires_at: whole_seconds(now + CERT_TTL),
             certificate_sha256: PeerDigest::of(certificate.der()),
         },
         certificate: certificate.pem(),

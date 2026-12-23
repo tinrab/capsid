@@ -1,6 +1,7 @@
 use std::{num::NonZeroU64, time::Instant};
 
 use capsid_cluster_registry::Registry;
+use capsid_core::units::{KIB, bytes_usize};
 use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_model::{AgentTag, NodeId, WorkloadId, load::Reporter, time::UnixMillis};
@@ -18,7 +19,7 @@ const FENCE_BY_NODE: &str = "SELECT request, receipt FROM proxy_fences WHERE nod
 
 const INSERT_FENCE: &str = "INSERT INTO proxy_fences (node, request, receipt) VALUES (?1, ?2, ?3)";
 
-const MAX_EVIDENCE_BYTES: usize = 1024;
+const MAX_EVIDENCE_BYTES: usize = bytes_usize(KIB);
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
