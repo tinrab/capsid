@@ -1,4 +1,4 @@
-use std::{iter, path::Path};
+use std::iter;
 
 use proc_macro2::Ident;
 use syn::{
@@ -62,7 +62,7 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
         }
     }
 
-    if context.path.starts_with(Path::new(OPEN_CRATE)) {
+    if context.path.starts_with(OPEN_CRATE) {
         return Vec::new();
     }
 

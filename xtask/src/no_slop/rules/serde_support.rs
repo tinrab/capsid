@@ -1,5 +1,7 @@
 use syn::{Attribute, Meta, Path, Token, punctuated::Punctuated};
 
+use super::path_name;
+
 pub(crate) fn derives_deserialize(attributes: &[Attribute]) -> bool {
     derives(attributes, "Deserialize")
 }
@@ -32,6 +34,6 @@ pub(crate) fn serde_options(attributes: &[Attribute]) -> Vec<String> {
                 .ok()
         })
         .flatten()
-        .map(|option| super::path_name(option.path()))
+        .map(|option| path_name(option.path()))
         .collect()
 }
