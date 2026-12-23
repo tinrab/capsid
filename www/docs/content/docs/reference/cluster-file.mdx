@@ -57,36 +57,36 @@ To write your first one, follow [Set up a cluster from one file](/docs/guides/se
 
 ## `[[host]]`
 
-| Field          | Default        | Range                                       | Meaning                                                                                  |
-| -------------- | -------------- | ------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `name`         | required       | a name                                      | What the output and `--host` call the host                                               |
-| `address`      | required       | a private IP address                        | Where the other hosts reach it                                                           |
-| `role`         | required       | `controller`, `worker`                      | What it runs                                                                             |
-| `ssh`          | `root@ADDRESS` | `[USER@]HOST` or `ssh://[USER@]HOST:PORT`   | Where you reach it; `HOST` can be a host of your `~/.ssh/config`                         |
-| `worker`       | `true`         | `true`, `false`                             | Whether a controller also runs instances                                                 |
-| `edge`         | `false`        | `true`, `false`                             | Whether it runs an [edge](/docs/reference/edge)                                          |
-| `edge_listen`  | `0.0.0.0:443`  | an IP address and a port                    | Where the edge listens                                                                   |
-| `labels`       | none           | up to 32                                    | The [labels](/docs/concepts/clusters) of the host's worker                               |
-| `taints`       | none           | up to 32                                    | The taints of the host's worker                                                          |
-| `cluster_port` | `7000`         | 1–65,535                                    | The port on `address` where a controller serves the other hosts                          |
-| `api_port`     | `7443`         | 1–65,535                                    | The port on `address` where a controller serves the API                                  |
-| `ssh_listen`   | none           | an IP address and a port                    | Where a controller serves [SSH to sandboxes](/docs/guides/connect-to-a-sandbox-over-ssh) |
-| `ingress_port` | `7001`         | 1–65,535                                    | The port on `address` where the other hosts reach a worker                               |
-| `args`         | none           | flags of `capsid daemon` or `capsid worker` | More flags for the host's daemon                                                         |
+| Field          | Default          | Range                                       | Meaning                                                                                  |
+| -------------- | ---------------- | ------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `name`         | required         | a name                                      | What the output and `--host` call the host                                               |
+| `address`      | required         | a private IP address                        | Where the other hosts reach it                                                           |
+| `role`         | required         | `controller`, `worker`                      | What it runs                                                                             |
+| `ssh`          | `"root@ADDRESS"` | `[USER@]HOST` or `ssh://[USER@]HOST:PORT`   | Where you reach it; `HOST` can be a host of your `~/.ssh/config`                         |
+| `worker`       | `true`           | `true`, `false`                             | Whether a controller also runs instances                                                 |
+| `edge`         | `false`          | `true`, `false`                             | Whether it runs an [edge](/docs/reference/edge)                                          |
+| `edge_listen`  | `"0.0.0.0:443"`  | an IP address and a port                    | Where the edge listens                                                                   |
+| `labels`       | none             | up to 32                                    | The [labels](/docs/concepts/clusters) of the host's worker                               |
+| `taints`       | none             | up to 32                                    | The taints of the host's worker                                                          |
+| `cluster_port` | 7000             | 1 to 65,535                                 | The port on `address` where a controller serves the other hosts                          |
+| `api_port`     | 7443             | 1 to 65,535                                 | The port on `address` where a controller serves the API                                  |
+| `ssh_listen`   | none             | an IP address and a port                    | Where a controller serves [SSH to sandboxes](/docs/guides/connect-to-a-sandbox-over-ssh) |
+| `ingress_port` | 7001             | 1 to 65,535                                 | The port on `address` where the other hosts reach a worker                               |
+| `args`         | none             | flags of `capsid daemon` or `capsid worker` | More flags for the host's daemon                                                         |
 
 **Rules**
 
 - A file has 1, 3, or 5 controllers, and at most 256 hosts.
 - `name`, `address`, and `ssh` are unique.
 - `address` is in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, or `fc00::/7`.
-- You log in as root, or as a user who can run `sudo` without a password.
+- The SSH user is root, or can run `sudo` without a password.
 - `cluster_port`, `api_port`, `ssh_listen`, and `worker = false` are for controllers, and `ingress_port` is for workers.
 - A controller with `worker = false` can't have `edge`, `labels`, or `taints`.
 - `edge_listen` needs `edge = true`.
 - With `[acme]`, an edge serves certificates from that CA.
   Without it, the edge serves plain HTTP, unless `args` has `--edge-certificates` or `--edge-behind-tls`.
 - `cluster up` allows each host with `edge = true` to serve routes, and never withdraws this.
-- A key in `labels` or `taints` has at most 63 bytes, and a value has 1–127.
+- A key in `labels` or `taints` has at most 63 bytes, and a value has 1 to 127.
 
 `args` can't have a flag that Capsid writes itself:
 
@@ -138,6 +138,7 @@ If one can't match the file, it names each such host with the reason and changes
 - a host that isn't in the cluster and has another release; upgrade it there with `capsid install --upgrade`;
 - a host with another role than in the file;
 - a host that belongs to another cluster;
+- a worker that the cluster doesn't know, such as one that was removed from it;
 - a host with a Capsid of its own, unless it's the first controller of a new cluster.
 
 While a controller of the cluster is stopped, `cluster up` can't ask it about its workers.

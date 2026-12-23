@@ -43,7 +43,8 @@ capsid:v3:9mJ0c1Yx...
   Use it to tie a ciphertext to the record that it belongs to, such as an order ID.
 - `capsid kms verify` exits with 1 if the signature isn't valid.
 
-`capsid kms public-key` prints the newest version's public key in PEM, so other programs can verify a signature without Capsid:
+`capsid kms public-key` prints the newest version's public key in PEM, so other programs can verify the signatures of that version without Capsid.
+Keep the public key of each version before you rotate, since the command never prints an older one.
 
 ```sh
 capsid kms sign signer --input message > signature.txt

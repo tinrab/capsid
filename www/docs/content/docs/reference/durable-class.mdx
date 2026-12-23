@@ -113,7 +113,7 @@ In a script class, each shard also has an owner: the replica of the project's [s
 The leader reassigns a shard when it has no owner, when the owner's attempt has ended, or when the owner's worker has been silent for 20 seconds.
 The shard goes to the replica of the script host that has the fewest shards of the class and runs on a live worker.
 When a replica of the script host starts, shards move to it until the counts differ by at most one.
-Each of these shards has been with its owner for at least 30 seconds.
+Only shards that have been with their owner for at least 30 seconds move this way.
 A replica that is being replaced or drained gives its shards to others before it stops.
 
 [`capsid durable shards CLASS`](/docs/reference/cli/durables-and-ledgers#capsid-durable-shards) prints a row for each shard:

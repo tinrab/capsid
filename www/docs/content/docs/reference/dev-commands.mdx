@@ -61,6 +61,7 @@ With `--each` or `--count`, the command **fans out**: it starts a [job group](/d
   `*` doesn't match a `/`, and a glob that matches no file is an error.
 - The jobs of a fan-out can be [preempted](/docs/concepts/jobs), and a single run is urgent, so it starts before them.
 - `--out` takes a directory relative to the root of the tree.
+  It doesn't work with `runtime = "docker"`, which can't write a new version of a dataset.
   A single run downloads it only if the command succeeded.
   A fan-out downloads the files of each job when that job ends.
 - If two jobs write different contents to one path, `capsid dev run` fails with `conflict` and keeps the copy it downloaded last.

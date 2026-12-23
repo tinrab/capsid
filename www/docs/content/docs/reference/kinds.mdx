@@ -113,6 +113,8 @@ count = 3
 | `created_at`     | When it was created, in milliseconds since the Unix epoch                                          |
 | `updated_at`     | When it last changed, in milliseconds since the Unix epoch                                         |
 
+`status`, `finalizers`, and `removing_since` are left out while they are empty.
+
 Putting the same spec again changes nothing and returns the object as it is.
 Each change is an event of the kind `object`, named `KIND/NAME`, which `capsid events --kind object` prints.
 

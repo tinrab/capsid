@@ -609,24 +609,26 @@ To store an object, send the pieces of its data to `blobs`, then name their dige
 #### Projects
 
 To create, change, or remove a project, you need `project.write` on the project above it, or on the cluster for a top-level project.
+With only `project.act` there, you can create projects and remove [those that you created](/docs/reference/roles#projects-you-create).
 A list shows only what you may read.
 
-| Route                                 | Input                    | Returns               | Action              | Meaning                                                        |
-| ------------------------------------- | ------------------------ | --------------------- | ------------------- | -------------------------------------------------------------- |
-| `GET /v1/projects`                    | Query: `selector`        | List of `Project`     | bearer              | List the projects                                              |
-| `POST /v1/projects`                   | `ProjectCreateRequest`   | `Project`             | bearer              | Create a project. `project.act` on the project above is enough |
-| `GET /v1/projects/TARGET`             |                          | `project::Inspection` | bearer              | Read a project with its terms                                  |
-| `POST /v1/projects/TARGET`            | `project::UpdateRequest` | `Project`             | bearer              | Change a project                                               |
-| `POST /v1/projects/TARGET/suspend`    |                          | `project::Transition` | bearer              | Stop what runs in a project, and refuse new work               |
-| `POST /v1/projects/TARGET/resume`     |                          | `project::Transition` | bearer              | End a suspension                                               |
-| `POST /v1/projects/TARGET/rotate-key` |                          | `keyring::ProjectKey` | bearer              | Give a project a new encryption key                            |
-| `POST /v1/projects/TARGET/remove`     | `project::RemoveRequest` | `Project`             | bearer              | Remove a project                                               |
-| `GET /v1/restriction`                 |                          | `profile::Terms`      | `restriction.read`  | Read the limits of the project and of those above it           |
-| `POST /v1/restriction`                | `profile::LimitsUpdate`  | `profile::Terms`      | `restriction.write` | Set the project's own limits                                   |
+| Route                                 | Input                    | Returns               | Action              | Meaning                                              |
+| ------------------------------------- | ------------------------ | --------------------- | ------------------- | ---------------------------------------------------- |
+| `GET /v1/projects`                    | Query: `selector`        | List of `Project`     | bearer              | List the projects                                    |
+| `POST /v1/projects`                   | `ProjectCreateRequest`   | `Project`             | bearer              | Create a project                                     |
+| `GET /v1/projects/TARGET`             |                          | `project::Inspection` | bearer              | Read a project with its terms                        |
+| `POST /v1/projects/TARGET`            | `project::UpdateRequest` | `Project`             | bearer              | Change a project                                     |
+| `POST /v1/projects/TARGET/suspend`    |                          | `project::Transition` | bearer              | Stop what runs in a project, and refuse new work     |
+| `POST /v1/projects/TARGET/resume`     |                          | `project::Transition` | bearer              | End a suspension                                     |
+| `POST /v1/projects/TARGET/rotate-key` |                          | `keyring::ProjectKey` | bearer              | Give a project a new encryption key                  |
+| `POST /v1/projects/TARGET/remove`     | `project::RemoveRequest` | `Project`             | bearer              | Remove a project                                     |
+| `GET /v1/restriction`                 |                          | `profile::Terms`      | `restriction.read`  | Read the limits of the project and of those above it |
+| `POST /v1/restriction`                | `profile::LimitsUpdate`  | `profile::Terms`      | `restriction.write` | Set the project's own limits                         |
 
 #### Profiles and prices
 
-`owner` is the project that owns the profile, or the cluster without it.
+`owner` is the project that owns the profile.
+Without it, the owner is the caller's own project, or the cluster if the caller has none.
 Profiles need `profile.read` or `profile.write` there.
 Reading prices needs `usage.read`, and setting them `project.write` on the project above.
 

@@ -20,7 +20,7 @@ Some failures have more fields, such as `next` and `epoch` of a refused ledger w
 | The MCP server             | The text of a failed tool call                                                                   |
 | The Python SDK             | An exception of the category's class, with `reason`, `status`, and the other fields in `details` |
 | The TypeScript SDK         | An error of the class with the same name as in Python, with the same fields                      |
-| A script                   | An `Error` that the guest API's call throws, whose `failure` property is the category            |
+| A script                   | An `Error` that a failed call through `env` throws, whose `failure` property is the category     |
 
 ## Categories
 
@@ -48,14 +48,14 @@ A command line that `capsid` can't parse exits with 2.
 
 These codes aren't the code of a category, or have a second meaning:
 
-| Exit code | When                                                                                                |
-| --------- | --------------------------------------------------------------------------------------------------- |
-| 75        | The daemon stopped for a reason that a restart clears                                               |
-| 124       | A job run reached its `timeout_ms`                                                                  |
-| 125       | A program or a job run ended without a known status, or a job run failed before its program had one |
-| 130       | You interrupted a local `capsid run` or `capsid dev run`, or the job run or job group was cancelled |
-| 143       | The program was stopped because its `[liveness]` check failed                                       |
-| 255       | The program's status isn't from 0 to 255                                                            |
+| Exit code | When                                                                                                              |
+| --------- | ----------------------------------------------------------------------------------------------------------------- |
+| 75        | The daemon stopped for a reason that a restart clears                                                             |
+| 124       | A job run reached its `timeout_ms`                                                                                |
+| 125       | A program, a job run, or a job group ended without a known status, or a job run failed before its program had one |
+| 130       | You interrupted a local `capsid run` or `capsid dev run`, or the job run or job group was cancelled               |
+| 143       | The program was stopped because its `[liveness]` check failed                                                     |
+| 255       | The program's status isn't from 0 to 255                                                                          |
 
 ### Commands that run a program
 
@@ -77,6 +77,7 @@ These commands exit with 1 for a negative answer:
 | `capsid recovery inspect`                     | Something still uses the state directory    |
 | `capsid durable fetch`, `capsid script fetch` | The response's status isn't from 200 to 399 |
 | `capsid job-group wait`                       | The job group failed                        |
+| `capsid dev run` with `--each` or `--count`   | A job failed or was cancelled               |
 
 ## Read a failure
 

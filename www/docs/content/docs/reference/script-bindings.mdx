@@ -323,7 +323,7 @@ images = ["python"]
 | Field        | Default  | Range              | Meaning                                                       |
 | ------------ | -------- | ------------------ | ------------------------------------------------------------- |
 | `max`        | required | 1 to 256           | The sandboxes the script can have at once                     |
-| `vcpus`      | required | 1 or more          | The vCPUs of all of them together                             |
+| `vcpus`      | required | 1 to 65,535        | The vCPUs of all of them together                             |
 | `memory_mib` | required | 1 or more          | The memory of all of them together                            |
 | `images`     | required | at least one image | The images they can run, written as in the manifest's `image` |
 

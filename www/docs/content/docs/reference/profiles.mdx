@@ -19,6 +19,11 @@ capsid project create acme --profile free
 A change to a profile applies at once to every project that uses it.
 `profile put` changes only what you name.
 
+A profile belongs to a project, whose children can use it, or to the cluster, for top-level projects.
+`--owner` names that project.
+Without it, the profile belongs to your own project, or to the cluster if you have none, as on the daemon's socket.
+`--project` doesn't change the owner.
+
 ## Built-in profiles
 
 | Profile        | Used by                                               | Can change |
@@ -30,7 +35,7 @@ A change to a profile applies at once to every project that uses it.
 
 - A new profile starts from `default` as Capsid ships it, not as you changed it.
   Until you change them, it allows no Docker, no GPUs, and no host ports, and its `instance_priority` ceiling is 50.
-- The project and the cluster can each have 256 profiles of their own.
+- A project can have 256 profiles of its own, and so can the cluster.
 - You can't remove a built-in profile, or a profile that a project uses.
 - A project below another uses one of its parent's profiles, or none.
 

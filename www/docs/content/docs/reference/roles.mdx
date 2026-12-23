@@ -146,14 +146,14 @@ These work only in a role that is granted on the cluster.
 **Rules**
 
 - Without `--on`, a grant is on the current project.
-- `KIND` is any kind [in a project](#in-a-project) but `image`, `artifact`, and `bundle`, or `hook` or `api_key`.
+- `KIND` is `hook`, `api_key`, or any kind [in a project](#in-a-project) except `image`, `artifact`, and `bundle`.
 - Someone with grants only on some objects sees only those in lists.
 - Opening a route for people needs `route.act` on the project, because one sign-in opens every page of the host.
 
 To let a token write the objects of one kind and nothing else:
 
 ```sh
-capsid --project platform role put counter-writer --action object.read --action object.write
+capsid role put counter-writer --owner platform --action object.read --action object.write
 capsid --project platform/acme token create acme --role counter-writer --on kind/counter
 ```
 
@@ -194,7 +194,9 @@ capsid access grant log-reader --on instance/web --to token/support
 **Rules**
 
 - A role has 1 to 64 actions.
-- It belongs to the project that you create it in, and can be granted there and below.
+- It belongs to the project in `--owner`, and can be granted there and below.
+  Without `--owner`, it belongs to your own project, or to the cluster if you have none, as on the daemon's socket.
+  `--project` doesn't change the owner.
 - If two projects on the path have a role with the same name, the nearest one applies.
 - A project can have 64 roles, and so can the cluster.
 - `capsid role put` with an existing name replaces the role, and changes what everyone who holds it can do.
@@ -271,4 +273,4 @@ A certificate with several principals acts as the first one that holds `instance
 ## The activity log
 
 `capsid activity` lists the requests that changed something, with who sent them.
-It records every request but reads and the uses of KMS keys.
+It leaves out reads, the uses of KMS keys, and connections to a port of a sandbox.

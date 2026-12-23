@@ -46,18 +46,18 @@ To write your first one, follow [Set up a development environment](/docs/guides/
 
 These fields apply to every run and to the box of an instance.
 
-| Field               | Default          | Range                                     | Meaning                                                                   |
-| ------------------- | ---------------- | ----------------------------------------- | ------------------------------------------------------------------------- |
-| `name`              | required         | a name                                    | Names the environment, and its datasets `dev-src-NAME` and `dev-out-NAME` |
-| `image`             | required         |                                           | A registry reference, or the name of an image that the project can use    |
-| `packages`          | none             | up to 256                                 | Packages of nixpkgs for `x86_64-linux`, by attribute path                 |
-| `variables`         | none             | up to 128                                 | Environment variables                                                     |
-| `secrets`           | none             | variable to secret name                   | Variables whose values are secrets                                        |
-| `working_directory` | `/work`          | an absolute path below `/`                | Where the tree is mounted, and where commands start                       |
-| `runtime`           | see the rules    | `firecracker`, `gvisor`, `docker`, `host` | The [runtime](/docs/concepts/instances)                                   |
-| `vcpus`             | `2`              | 1–255, or 1–32 in Firecracker             | Virtual CPUs                                                              |
-| `memory_mib`        | `4096` (4 GiB)   | at least 1, or 128 in Firecracker         | Memory                                                                    |
-| `writable_mib`      | `16384` (16 GiB) | at least 1                                | The writable disk of a run, and the size of the box's volume at `/work`   |
+| Field               | Default         | Range                                     | Meaning                                                                   |
+| ------------------- | --------------- | ----------------------------------------- | ------------------------------------------------------------------------- |
+| `name`              | required        | a name                                    | Names the environment, and its datasets `dev-src-NAME` and `dev-out-NAME` |
+| `image`             | required        |                                           | A registry reference, or the name of an image that the project can use    |
+| `packages`          | none            | up to 256                                 | Packages of nixpkgs for `x86_64-linux`, by attribute path                 |
+| `variables`         | none            | up to 128                                 | Environment variables                                                     |
+| `secrets`           | none            | variable to secret name                   | Variables whose values are secrets                                        |
+| `working_directory` | `"/work"`       | an absolute path below `/`                | Where the tree is mounted, and where commands start                       |
+| `runtime`           | see the rules   | `firecracker`, `gvisor`, `docker`, `host` | The [runtime](/docs/concepts/instances)                                   |
+| `vcpus`             | 2               | 1 to 255, or 1 to 32 in Firecracker       | Virtual CPUs                                                              |
+| `memory_mib`        | 4,096 (4 GiB)   | 128 to 16,777,216 (16 TiB)                | Memory                                                                    |
+| `writable_mib`      | 16,384 (16 GiB) | 32 to 16,777,216 (16 TiB)                 | The writable disk of a run, and the size of the box's volume at `/work`   |
 
 **Rules**
 
@@ -69,16 +69,18 @@ These fields apply to every run and to the box of an instance.
 - A name in `secrets` resolves to a secret of the instance's project, or else to one that the nearest project above [shares](/docs/guides/pass-secrets#share-with-projects-below).
   Steps don't get these variables.
 - Without `runtime`, a run or a box is a Firecracker VM, or a gVisor sandbox with `--gpu`, because Firecracker can't use GPUs.
+- With `runtime = "host"`, runs and boxes fail, because the host runtime mounts no datasets or volumes.
+- `capsid dev up` fails with a `writable_mib` above 1,048,576 (1 TiB), the largest size of a volume.
 
 ## `[environment.nix]`
 
 These fields choose where `packages` come from.
 
-| Field          | Default       | Range                     | Meaning                                                           |
-| -------------- | ------------- | ------------------------- | ----------------------------------------------------------------- |
-| `nixpkgs`      | `nixos-25.11` | a branch, tag, or commit  | The version of `github:NixOS/nixpkgs`, whose commit the lock pins |
-| `allow_unfree` | `false`       |                           | Allows packages with an unfree license, such as CUDA              |
-| `caches`       | none          | up to 8 of `{ url, key }` | Binary caches, asked in this order before `cache.nixos.org`       |
+| Field          | Default         | Range                     | Meaning                                                           |
+| -------------- | --------------- | ------------------------- | ----------------------------------------------------------------- |
+| `nixpkgs`      | `"nixos-25.11"` | a branch, tag, or commit  | The version of `github:NixOS/nixpkgs`, whose commit the lock pins |
+| `allow_unfree` | `false`         |                           | Allows packages with an unfree license, such as CUDA              |
+| `caches`       | none            | up to 8 of `{ url, key }` | Binary caches, asked in this order before `cache.nixos.org`       |
 
 **Rules**
 
@@ -95,17 +97,17 @@ These fields choose where `packages` come from.
 Each step is a shell script that runs in a sandbox of the image so far.
 Capsid commits the result as an image, which the next step starts from.
 
-| Field          | Default            | Range                                                           | Meaning                                            |
-| -------------- | ------------------ | --------------------------------------------------------------- | -------------------------------------------------- |
-| `run`          | required           | 1 byte–64 KiB                                                   | The script, run with `/bin/sh -ec`                 |
-| `inputs`       | none               | up to 64 paths or globs                                         | Files of the tree that the script gets             |
-| `egress`       | `public`           | `none`, `public`, or an [access policy](/docs/reference/egress) | What the step can reach                            |
-| `secrets`      | none               | variable to secret name                                         | Variables of the step whose values are secrets     |
-| `vcpus`        | `2`                | as in `[environment]`                                           | Virtual CPUs                                       |
-| `memory_mib`   | `2048` (2 GiB)     | as in `[environment]`                                           | Memory                                             |
-| `writable_mib` | `16384` (16 GiB)   | at least 1                                                      | The writable disk                                  |
-| `gpu`          | none               | as `--gpu` takes, such as `any`                                 | GPUs                                               |
-| `timeout_ms`   | `1800000` (30 min) | at least 1                                                      | How long the script can run before the build fails |
+| Field          | Default                | Range                                                           | Meaning                                            |
+| -------------- | ---------------------- | --------------------------------------------------------------- | -------------------------------------------------- |
+| `run`          | required               | 1 byte to 64 KiB                                                | The script, run with `/bin/sh -ec`                 |
+| `inputs`       | none                   | up to 64 paths or globs                                         | Files of the tree that the script gets             |
+| `egress`       | `"public"`             | `none`, `public`, or an [egress policy](/docs/reference/egress) | What the step can reach                            |
+| `secrets`      | none                   | variable to secret name                                         | Variables of the step whose values are secrets     |
+| `vcpus`        | 2                      | as in `[environment]`                                           | Virtual CPUs                                       |
+| `memory_mib`   | 2,048 (2 GiB)          | as in `[environment]`                                           | Memory                                             |
+| `writable_mib` | 16,384 (16 GiB)        | as in `[environment]`                                           | The writable disk                                  |
+| `gpu`          | none                   | as `--gpu` takes, such as `any`                                 | GPUs                                               |
+| `timeout_ms`   | 1,800,000 (30 minutes) | at least 1                                                      | How long the script can run before the build fails |
 
 **Rules**
 
@@ -153,14 +155,14 @@ It has the fields of a [service manifest](/docs/reference/manifest) without `nam
 
 These fields apply to instances, and not to `capsid dev run`.
 
-| Field              | Default            | Range                                      | Meaning                                                                                                       |
-| ------------------ | ------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| `forward`          | none               | up to 16 ports                             | Ports of the box that get a [URL](/docs/reference/dev-commands#urls), and that `capsid dev forward` forwards  |
-| `prebuild`         | none               | up to 32 shell commands                    | What a new box runs in its working directory at its first start                                               |
-| `import`           | none               | up to 16 of `NETWORK/SERVICE`              | Services of projects above that the box and the services can call                                             |
-| `sleep_after_ms`   | `1800000` (30 min) | 0, or 60,000–2,592,000,000 (1 min–30 days) | How long the box or a service is idle before it [sleeps](/docs/reference/sleep-and-standby); 0 keeps it awake |
-| `standby`          | `none`             | `none`, `asleep`, `always`                 | When a second worker keeps a [copy of the box and the services](/docs/reference/sleep-and-standby)            |
-| `standby_every_ms` | `300000` (5 min)   | 60,000–86,400,000 (1 min–1 day)            | How long after one save the next one starts, with `standby = "always"`                                        |
+| Field              | Default                | Range                                               | Meaning                                                                                                       |
+| ------------------ | ---------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `forward`          | none                   | up to 16 ports                                      | Ports of the box that get a [URL](/docs/reference/dev-commands#urls), and that `capsid dev forward` forwards  |
+| `prebuild`         | none                   | up to 32 shell commands                             | What a new box runs in its working directory at its first start                                               |
+| `import`           | none                   | up to 16 of `NETWORK/SERVICE`                       | Services of projects above that the box and the services can call                                             |
+| `sleep_after_ms`   | 1,800,000 (30 minutes) | 0, or 60,000 to 2,592,000,000 (1 minute to 30 days) | How long the box or a service is idle before it [sleeps](/docs/reference/sleep-and-standby); 0 keeps it awake |
+| `standby`          | `"none"`               | `none`, `asleep`, `always`                          | When a second worker keeps a [copy of the box and the services](/docs/reference/sleep-and-standby)            |
+| `standby_every_ms` | 300,000 (5 minutes)    | 60,000 to 86,400,000 (1 minute to 1 day)            | How long after one save the next one starts, with `standby = "always"`                                        |
 
 **Rules**
 

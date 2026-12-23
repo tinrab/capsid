@@ -26,10 +26,10 @@ A provider belongs to the selected project, or with `--cluster` to the cluster.
 | `--issuer`             | required | An `https` URL of at most 2,048 bytes | The issuer, exactly as the provider names itself                                                            |
 | `--client-id`          | required | 1 to 256 bytes without spaces         | The client that you registered at the provider                                                              |
 | `--client-secret-file` | none     | 1 to 1,024 bytes                      | A file with the client's secret; without it, the client is public                                           |
-| `--scope`              | none     | 16                                    | A scope to ask for besides `openid`, `email`, and `profile`                                                 |
+| `--scope`              | none     | up to 16                              | A scope to ask for besides `openid`, `email`, and `profile`                                                 |
 | `--name-claim`         | `email`  | 1 to 256 bytes without spaces         | The claim that names a person                                                                               |
 | `--groups-claim`       | none     | 1 to 256 bytes without spaces         | The claim that lists a person's groups                                                                      |
-| `--domain`             | Any      | 32                                    | A domain that a person's name must end in, after the `@`                                                    |
+| `--domain`             | none     | up to 32                              | A domain that a person's name must end in, after the `@`; without one, any name works                       |
 | `--ca-file`            | none     | PEM, up to 64 KiB                     | Roots of a private CA to trust besides the platform's                                                       |
 | `--session-ttl`        | `12h`    | `5m` to `7d`                          | How long a session lasts                                                                                    |
 | `--browser`            | Off      |                                       | Whether people can also sign in through a browser, at the [route to the API](/docs/reference/route#the-api) |
@@ -122,11 +122,11 @@ The first has the code for the person to approve:
 
 ```json
 {
-    "kind": "code",
-    "user_code": "WDJB-MJHT",
-    "verification_uri": "https://acme.okta.example/activate",
-    "verification_uri_complete": "https://acme.okta.example/activate?user_code=WDJB-MJHT",
-    "expires_at": 1797573600000
+  "kind": "code",
+  "user_code": "WDJB-MJHT",
+  "verification_uri": "https://acme.okta.example/activate",
+  "verification_uri_complete": "https://acme.okta.example/activate?user_code=WDJB-MJHT",
+  "expires_at": 1797573600000
 }
 ```
 
