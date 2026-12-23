@@ -872,7 +872,9 @@ pub(crate) fn resumable(
 pub(crate) fn drop_save(connection: &Connection, id: CheckpointId) -> Result<()> {
     let record = find(connection, id)?;
     if matches!(record.state, State::Restoring { .. }) {
-        return Err(StoreError::busy("the sandbox is still resuming from the save"));
+        return Err(StoreError::busy(
+            "the sandbox is still resuming from the save",
+        ));
     }
     drop_record(connection, record)
 }
