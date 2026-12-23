@@ -162,11 +162,18 @@ def main():
             status = inspect()["autoscale"]["status"]
             return status and not status["missing"] and status
 
-        idle = session.wait(measured, timeout=10)
+        # The fetch above may still be counted.
+        idle = session.wait(
+            lambda: (
+                (status := measured())
+                and status["measured"] == {"waiting": 0, "active": 0}
+                and status
+            ),
+            timeout=10,
+        )
         report.check(
             "an idle service needs no replica and keeps its minimum",
-            idle["measured"] == {"waiting": 0, "active": 0}
-            and idle["target"] == 0
+            idle["target"] == 0
             and idle["progress"] == {"kind": "at_limit", "direction": "down"},
         )
         if faults:

@@ -582,6 +582,8 @@ def main():
         )
         report["successor_seconds"] = time.monotonic() - started
         report.check("an edge reaches the leader that follows a stopped one")
+        # A sandbox on the stopped node ends only once its worker runs again.
+        current.start()
         report.succeed()
 
 

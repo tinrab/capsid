@@ -568,9 +568,12 @@ def cluster(args):
             "a new leader reads the object after the old one stops", read == data
         )
 
-        # The old leader's worker stopped with it; at least one of the three
-        # holders is gone once a worker that holds the object is killed too.
-        killed = [w for w in cluster.workers if w in holders]
+        # The old leader's worker stopped with it. Of the holders that still run,
+        # one has to live, since nothing else has the object yet.
+        running = [holder for holder in holders if holder.running]
+        killed = [w for w in cluster.workers if w in running]
+        if len(killed) == len(running):
+            killed.pop()
         for worker in killed:
             cluster.kill(cluster.workers.index(worker))
         report.check("a holder is lost", bool(killed) or current in holders)
