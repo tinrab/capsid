@@ -623,11 +623,6 @@ impl ControllerStore {
         Ok(current)
     }
 
-    pub fn get_secret(&self, name: &str) -> Result<Option<SecretMetadata>> {
-        SECRET_NAME.validate(name)?;
-        get(&self.connection, self.project(), name)
-    }
-
     pub fn inspect_secret(&self, name: &str) -> Result<SecretInspection> {
         let tx = self.connection.snapshot()?;
         let metadata = find(&tx, self.project(), name)?;

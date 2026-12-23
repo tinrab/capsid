@@ -237,6 +237,6 @@ fn test_a_sealed_keyring_and_a_missing_keyring_refuse_secrets() -> Result {
             )
             .is_err()
     );
-    assert_eq!(store.get_secret("credential")?, None);
+    assert_eq!(store.list_secrets()?, []);
     Ok(())
 }

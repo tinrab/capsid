@@ -16,6 +16,10 @@ fn wrong() -> Result<Keyring> {
     Ok(Keyring::unsealed(SealingKey::random()?))
 }
 
+fn current(store: &ControllerStore, name: &str) -> Result<Option<SecretMetadata>> {
+    Ok(get(&store.connection, store.project(), name)?)
+}
+
 #[test]
 fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisions() -> Result {
     let root = tempfile::tempdir()?;
@@ -53,7 +57,7 @@ fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisi
         )?,
         first
     );
-    assert_eq!(store.get_secret("database")?, Some(second.clone()));
+    assert_eq!(current(&store, "database")?, Some(second.clone()));
     assert_eq!(
         store
             .resolve_secret(&key, Scope::All, first.reference)?
@@ -71,7 +75,7 @@ fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisi
     drop(store);
     fs::remove_file(&path)?;
     let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    assert_eq!(store.get_secret("database")?, Some(second.clone()));
+    assert_eq!(current(&store, "database")?, Some(second.clone()));
     assert_eq!(
         store.put_secret(
             create,
@@ -177,8 +181,8 @@ fn test_changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue(
             )
             .is_err()
     );
-    assert_eq!(store.get_secret("credential")?, Some(second));
-    assert_eq!(store.get_secret("other-name")?, None);
+    assert_eq!(current(&store, "credential")?, Some(second));
+    assert_eq!(current(&store, "other-name")?, None);
     let count: i64 =
         store
             .connection
@@ -247,8 +251,8 @@ fn test_wrong_key_cannot_create_a_new_name_update_replay_or_resolve() -> Result 
             .resolve_secret(&wrong, Scope::All, first.reference)
             .is_err()
     );
-    assert_eq!(store.get_secret("another")?, None);
-    assert_eq!(store.get_secret("credential")?, Some(first));
+    assert_eq!(current(&store, "another")?, None);
+    assert_eq!(current(&store, "credential")?, Some(first));
     Ok(())
 }
 
@@ -342,7 +346,7 @@ fn test_tampered_ciphertext_and_missing_keyring_fail_closed() -> Result {
             )
             .is_err()
     );
-    assert_eq!(store.get_secret("another")?, None);
+    assert_eq!(current(&store, "another")?, None);
     Ok(())
 }
 
@@ -391,7 +395,7 @@ fn test_rejected_names_and_oversize_values_leave_no_catalogue_or_project_key() -
             .connection
             .query_row("SELECT COUNT(*) FROM project_keys", [], |row| row.get(0))?;
     assert_eq!(count, 0);
-    assert_eq!(store.get_secret("credential")?, None);
+    assert_eq!(current(&store, "credential")?, None);
     Ok(())
 }
 

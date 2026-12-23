@@ -841,7 +841,7 @@ impl World {
         );
         assert_eq!(self.core.store.list_durables("chat")?.len(), 1);
         assert!(self.core.store.find_workspace("files").is_ok());
-        assert!(self.core.store.get_secret("token")?.is_some());
+        assert!(self.core.store.inspect_secret("token").is_ok());
         assert_eq!(self.core.store.find_route("web")?.spec, web_route("/")?);
         assert_eq!(self.core.store.list_api_keys()?.len(), 1);
         assert!(self.core.store.inspect_issuer("orders").is_ok());
