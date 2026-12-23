@@ -177,9 +177,7 @@ def main():
         )
         manifest = (REPO / "examples/databases/kv.toml").read_text()
         path = report.root / "kv.toml"
-        path.write_text(
-            manifest + '\n[environment]\nKV_SNAPSHOT_EVERY = "20"\n'
-        )
+        path.write_text(manifest + '\n[environment]\nKV_SNAPSHOT_EVERY = "20"\n')
         session.command("deploy", path, "-d")
         store = Store(session)
         session.wait(store.running, timeout=600, description="three kv replicas")
