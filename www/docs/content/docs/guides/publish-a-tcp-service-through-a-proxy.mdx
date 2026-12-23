@@ -113,6 +113,7 @@ PONG
 
 - **The leader:** the proxy keeps its list of ready replicas, so connections and new calls work while the controllers elect another leader.
   Then it follows the new one.
+  Without a leader, it takes [no new connections after 1 to 5 minutes](/docs/architecture/failures#most-controllers-or-all-of-them), but keeps the open ones.
 - **A worker:** its connections break.
   The proxy sends new ones to a replica elsewhere, as soon as one is ready.
 - **The proxy's host:** its address is gone.

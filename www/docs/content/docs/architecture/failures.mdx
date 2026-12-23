@@ -218,13 +218,16 @@ An edge and a private call use the worker's own certificate, which is valid for 
 All of this resumes with the next leader.
 Connections through an egress policy can take up to 30 seconds more, since the gateway asks less often the longer it gets no answer.
 
-Don't leave it like this for a day.
+Don't leave it like this for more than an hour.
 Workers and proxies need a controller to renew their certificates, which are valid for 24 hours, and they stop working without a valid one.
-Their VMs keep running, but you then have to [recover](/docs/guides/recover-a-cluster) each host by hand.
+A host renews its certificate an hour before the end, so the first ones can expire after an hour, and the last ones after a day.
+Their VMs keep running, but you then have to [recover](/docs/guides/recover-a-cluster) each of these hosts by hand.
 
 If enough controllers come back in time, everything continues without you.
 If they don't, restore a [snapshot](/docs/guides/back-up-the-controllers) into a new controller.
-The workers connect to it, and it learns from them what's running.
+On another host, that also needs the [`worker.db`](/docs/guides/back-up-the-controllers#restore-on-another-host) of the controller that made it.
+Workers whose certificate is older than the snapshot connect to it, and it learns from them what's running.
+The others you [bring back](/docs/guides/recover-a-cluster#bring-back-a-worker) by hand, because the new controller doesn't know their certificates.
 
 Take snapshots regularly, and keep the seal file somewhere else.
 Without it, the secrets in a snapshot can't be opened.
