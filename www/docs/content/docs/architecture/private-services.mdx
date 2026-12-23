@@ -5,7 +5,7 @@ description: How one Capsid instance calls another by name across hosts, why tha
 
 On a private network, an instance calls another by name, such as `http://db:5432`, and Capsid finds a ready replica on whichever worker it runs.
 The two guests share no network and never exchange a packet: their workers pass the connection on, over mutual TLS.
-Both workers decide from tables on their own disks, so calls work without a controller.
+Both workers decide from tables on their disks, so calls work without a controller.
 
 ## Following one call
 
