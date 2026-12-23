@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, iter};
 
 use capsid_core::testing::Result;
 use clap::{
@@ -174,9 +174,9 @@ fn capsid(words: Vec<Word>) -> Option<Vec<Word>> {
                     words.next();
                 }
             }
-            "capsid" => return Some([word].into_iter().chain(words).collect()),
+            "capsid" => return Some(iter::once(word).chain(words).collect()),
             _ if text.ends_with("/capsid") => {
-                return Some([word].into_iter().chain(words).collect());
+                return Some(iter::once(word).chain(words).collect());
             }
             _ => return None,
         }
@@ -202,7 +202,7 @@ fn assignment(word: &Word) -> Option<(String, Word)> {
         let value = Part::Text(value.to_owned());
         (
             name.to_owned(),
-            Word([value].into_iter().chain(rest.iter().cloned()).collect()),
+            Word(iter::once(value).chain(rest.iter().cloned()).collect()),
         )
     })
 }
@@ -247,13 +247,12 @@ impl Checker {
                 .zip(&choices)
                 .map(|(word, choice)| written(word, *choice, variables))
                 .collect();
-            let error = match self
+            let Err(error) = self
                 .command
                 .try_get_matches_from_mut(with_options(&words, &exported))
                 .and_then(|matches| Cli::from_arg_matches(&matches))
-            {
-                Ok(_) => return None,
-                Err(error) => error,
+            else {
+                return None;
             };
             if !error.use_stderr() || example.is_part && is_unfinished(&error) {
                 return None;

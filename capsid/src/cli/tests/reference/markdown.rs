@@ -1,4 +1,4 @@
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 // A Markdown table padded the way oxfmt pads it. A column without text in any
 // row is left out.
@@ -29,7 +29,7 @@ impl Table {
         self.rows.iter().any(|row| !row[column].is_empty())
     }
 
-    pub(crate) fn render(&self) -> String {
+    pub(crate) fn render(&self) -> Result<String, fmt::Error> {
         let columns: Vec<usize> = (0..self.heads.len())
             .filter(|column| {
                 self.rows
@@ -49,25 +49,26 @@ impl Table {
             })
             .collect();
         let mut text = String::new();
-        let mut line = |cells: Vec<&str>, fill: char| {
+        let mut line = |cells: Vec<&str>, fill: char| -> fmt::Result {
             for (cell, width) in cells.iter().zip(&widths) {
                 let padding = fill.to_string().repeat(width - cell.chars().count());
-                write!(text, "| {cell}{padding} ").expect("a string takes any text");
+                write!(text, "| {cell}{padding} ")?;
             }
             text.push_str("|\n");
+            Ok(())
         };
         line(
             columns.iter().map(|column| self.heads[*column]).collect(),
             ' ',
-        );
-        line(vec![""; columns.len()], '-');
+        )?;
+        line(vec![""; columns.len()], '-')?;
         for row in &self.rows {
             line(
                 columns.iter().map(|column| row[*column].as_str()).collect(),
                 ' ',
-            );
+            )?;
         }
-        text
+        Ok(text)
     }
 }
 
@@ -133,11 +134,12 @@ fn test_help_text_becomes_markdown() {
 }
 
 #[test]
-fn test_tables_leave_out_empty_columns() {
+fn test_tables_leave_out_empty_columns() -> fmt::Result {
     let mut table = Table::new(["Option", "Default", "Meaning"]);
     table.row(["`--a`".to_owned(), "none".to_owned(), "x | y".to_owned()]);
     assert_eq!(
-        table.render(),
+        table.render()?,
         "| Option | Meaning |\n| ------ | ------- |\n| `--a`  | x \\| y  |\n"
     );
+    Ok(())
 }

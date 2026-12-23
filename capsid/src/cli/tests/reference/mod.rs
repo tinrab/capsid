@@ -11,7 +11,11 @@ use std::{
 };
 
 use capsid_core::testing::Result;
-use clap::{Arg, ArgAction, Command, CommandFactory, builder::StyledStr, error::ErrorKind};
+use clap::{
+    Arg, ArgAction, Command, CommandFactory,
+    builder::{PossibleValue, StyledStr},
+    error::ErrorKind,
+};
 
 use self::{
     groups::{COMMON_OPTIONS, GROUPS, INDEX},
@@ -31,7 +35,7 @@ const MAX_LISTED: usize = 8;
 #[test]
 fn test_command_reference_matches_the_commands() -> Result {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(FOLDER);
-    let pages = pages();
+    let pages = pages()?;
     if env::var_os(WRITE).is_some() {
         fs::create_dir_all(&folder)?;
         for file in written(&folder)? {
@@ -117,12 +121,12 @@ fn difference(file: &str, kept: &str, text: &str) -> Option<String> {
     ))
 }
 
-fn pages() -> BTreeMap<String, String> {
+fn pages() -> Result<BTreeMap<String, String>> {
     let mut root = Cli::command();
     root.build();
     let mut pages = BTreeMap::from([
-        ("index.mdx".to_owned(), index(&root)),
-        ("meta.json".to_owned(), meta()),
+        ("index.mdx".to_owned(), index(&root)?),
+        ("meta.json".to_owned(), meta()?),
     ]);
     for group in GROUPS {
         let mut page = format!(
@@ -131,43 +135,43 @@ fn pages() -> BTreeMap<String, String> {
         );
         for name in group.commands {
             if let Some(command) = root.find_subcommand(name) {
-                describe(&mut page, command, &format!("capsid {name}"), 2);
+                describe(&mut page, command, &format!("capsid {name}"), 2)?;
             }
         }
         pages.insert(format!("{}.mdx", group.file), page);
     }
-    pages
+    Ok(pages)
 }
 
-fn meta() -> String {
+fn meta() -> Result<String> {
     let mut text = "{\n  \"title\": \"Commands\",\n  \"pages\": [\n    \"index\"".to_owned();
     for group in GROUPS {
-        write!(text, ",\n    \"{}\"", group.file).expect("a string takes any text");
+        write!(text, ",\n    \"{}\"", group.file)?;
     }
     text.push_str("\n  ]\n}\n");
-    text
+    Ok(text)
 }
 
-fn index(root: &Command) -> String {
+fn index(root: &Command) -> Result<String> {
     let own: Vec<&Arg> = root
         .get_arguments()
         .filter(|argument| !argument.is_hide_set())
         .collect();
     let mut page = INDEX.to_owned();
     page.push_str("\n## Options of every command\n\n");
-    options(&mut page, root, &own);
+    options(&mut page, root, &own)?;
     page.push_str(COMMON_OPTIONS);
     for group in GROUPS {
-        write!(page, "\n## {}\n\n", group.title).expect("a string takes any text");
+        write!(page, "\n## {}\n\n", group.title)?;
         let mut table = Table::new(["Command", "What it does"]);
         for name in group.commands {
             if let Some(command) = root.find_subcommand(name) {
                 rows(&mut table, command, &format!("capsid {name}"), group.file);
             }
         }
-        page.push_str(&table.render());
+        page.push_str(&table.render()?);
     }
-    page
+    Ok(page)
 }
 
 fn rows(table: &mut Table, command: &Command, path: &str, file: &str) {
@@ -199,50 +203,47 @@ fn about(command: &Command) -> String {
 }
 
 fn plain(text: Option<&StyledStr>) -> String {
-    text.map(ToString::to_string).unwrap_or_default()
+    text.map_or_default(ToString::to_string)
 }
 
-fn describe(page: &mut String, command: &Command, path: &str, level: usize) {
+fn describe(page: &mut String, command: &Command, path: &str, level: usize) -> Result {
     write!(
         page,
         "\n{} {path}\n\n{}\n",
         "#".repeat(level),
         sentence(&about(command))
-    )
-    .expect("a string takes any text");
+    )?;
 
-    let own: Vec<&Arg> = command
-        .get_arguments()
-        .filter(|argument| {
-            !argument.is_hide_set() && !is_built_in(argument) && !inherited(argument, path)
-        })
-        .collect();
     let has_children = visible(command).next().is_some();
     if !has_children || !command.is_subcommand_required_set() {
         let usage = command.clone().render_usage().to_string();
         page.push_str("\n```txt\n");
         for line in usage.trim_start_matches("Usage:").lines() {
-            writeln!(page, "{}", line.trim()).expect("a string takes any text");
+            writeln!(page, "{}", line.trim())?;
         }
         page.push_str("```\n");
     }
 
-    let (positional, named): (Vec<&Arg>, Vec<&Arg>) = own
-        .into_iter()
+    let (positional, named): (Vec<&Arg>, Vec<&Arg>) = command
+        .get_arguments()
+        .filter(|argument| {
+            !argument.is_hide_set() && !is_built_in(argument) && !inherited(argument, path)
+        })
         .partition(|argument| argument.is_positional());
-    arguments(page, command, &positional);
+    arguments(page, command, &positional)?;
     if !named.is_empty() {
         page.push_str(if has_children {
             "\nThese options work with each of its subcommands.\n\n"
         } else {
             "\n"
         });
-        options(page, command, &named);
+        options(page, command, &named)?;
     }
 
     for sub in visible(command) {
-        describe(page, sub, &format!("{path} {}", sub.get_name()), level + 1);
+        describe(page, sub, &format!("{path} {}", sub.get_name()), level + 1)?;
     }
+    Ok(())
 }
 
 // Whether a command above this one declares the option.
@@ -271,7 +272,7 @@ fn inherited(argument: &Arg, path: &str) -> bool {
     }
 }
 
-fn arguments(page: &mut String, command: &Command, positional: &[&Arg]) {
+fn arguments(page: &mut String, command: &Command, positional: &[&Arg]) -> Result {
     let mut table = Table::new(["Argument", "Default", "Values", "Meaning"]);
     for (index, argument) in positional.iter().enumerate() {
         let values = if index == 0 {
@@ -290,11 +291,12 @@ fn arguments(page: &mut String, command: &Command, positional: &[&Arg]) {
     // The usage line has the names and says which are required.
     if table.has_text(2) || table.has_text(3) {
         page.push('\n');
-        page.push_str(&table.render());
+        page.push_str(&table.render()?);
     }
+    Ok(())
 }
 
-fn options(page: &mut String, command: &Command, named: &[&Arg]) {
+fn options(page: &mut String, command: &Command, named: &[&Arg]) -> Result {
     let mut table = Table::new(["Option", "Default", "Values", "Meaning"]);
     let mut long = Vec::new();
     for argument in named {
@@ -310,16 +312,17 @@ fn options(page: &mut String, command: &Command, named: &[&Arg]) {
             escape(&plain(argument.get_help())),
         ]);
     }
-    page.push_str(&table.render());
+    page.push_str(&table.render()?);
 
     let mut rules = rules(command, named);
     rules.extend(long);
     if !rules.is_empty() {
         page.push_str("\n**Rules**\n\n");
         for rule in rules {
-            writeln!(page, "- {rule}").expect("a string takes any text");
+            writeln!(page, "- {rule}")?;
         }
     }
+    Ok(())
 }
 
 fn takes_value(argument: &Arg) -> bool {
@@ -402,7 +405,7 @@ fn values(command: &Command, argument: &Arg) -> String {
 
     let possible = argument.get_possible_values();
     if !possible.is_empty() {
-        return list(possible.iter().map(|value| value.get_name()));
+        return list(possible.iter().map(PossibleValue::get_name));
     }
 
     for probe in ["?", "0", "9223372036854775807", "-9223372036854775808"] {
