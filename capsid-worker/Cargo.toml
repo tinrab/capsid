@@ -50,9 +50,6 @@ capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-authority.workspace = true
 capsid-database.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }
-# Path only, so that packaging drops this dev-dependency: capsid-recovery
-# depends on this crate.
-capsid-recovery = { path = "../capsid-recovery" }
 capsid-runtime = { workspace = true, features = ["testing"] }
 capsid-store = { workspace = true, features = ["testing"] }
 rusqlite.workspace = true
