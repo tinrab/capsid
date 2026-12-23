@@ -515,7 +515,16 @@ def cluster(args):
         current.command("bucket", "create", "shared")
         project = current.json("bucket", "inspect", "shared")["bucket"]["project"]
         data = os.urandom(3 * MIB)
-        raw(current, "bucket", "object", "put", "shared", "one", "-", input=data)
+
+        def written():
+            result = raw(
+                current, "bucket", "object", "put", "shared", "one", "-",
+                input=data, expected=None,
+            )  # fmt: skip
+            return result.returncode == 0
+
+        # The leader gets its routes to workers that just joined a moment later.
+        current.wait(written, 30, description="a write once the workers have routes")
         # The controllers' own workers hold blobs too: other hosts reach them
         # through their controller's address.
         nodes = [*controllers, *cluster.workers]
