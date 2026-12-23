@@ -7,7 +7,7 @@ An edge is a daemon that accepts the HTTP requests for the cluster's [routes](/d
 You start one by giving [`capsid daemon`](/docs/reference/cli/host#capsid-daemon) or [`capsid worker`](/docs/reference/cli/host#capsid-worker) the option `--edge`.
 
 ```sh
-capsid worker --edge 0.0.0.0:443 --edge-acme
+capsid worker --state-dir /var/lib/capsid-worker --edge 0.0.0.0:443 --edge-acme
 ```
 
 ## Daemon options
@@ -36,7 +36,7 @@ An enrolled worker first needs your permission, since an edge gets the routes an
 capsid node allow-edge NODE
 ```
 
-`NODE` is a node's name or ID from `capsid node ls`, and [`capsid node deny-edge`](/docs/reference/cli/clusters#capsid-node-deny-edge) takes the permission back.
+`NODE` is a node's name or ID from `capsid cluster nodes`, and [`capsid node deny-edge`](/docs/reference/cli/clusters#capsid-node-deny-edge) takes the permission back.
 An edge reaches replicas on other hosts through their workers, and each of those needs an `--ingress-endpoint`.
 
 ## A certificate directory

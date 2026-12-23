@@ -45,7 +45,7 @@ A worker that joined the cluster also needs your permission, because an edge get
 capsid node allow-edge NODE
 ```
 
-`NODE` is the worker's name or ID from `capsid node ls`.
+`NODE` is the worker's name or ID from `capsid cluster nodes`.
 Workers whose replicas an edge on another host should reach need [an `--ingress-endpoint`](/docs/reference/edge).
 
 You can run several edges, and each serves every route.

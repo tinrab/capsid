@@ -313,7 +313,7 @@ A body can have up to 64 KiB and an answer up to 2 MiB.
 Some routes of the project API take more when you call them from outside, such as the deploy of a script.
 Long polls work, such as `GET /v1/api/events?wait_ms=30000`.
 
-Requests that upgrade the connection work too, such as those of `capsid exec`, `capsid cp`, `capsid attach`, and `capsid forward`.
+Requests that upgrade the connection work too, such as those of `capsid exec`, `capsid cp`, and `capsid forward`.
 The leader relays their bytes until either side closes.
 
 Inside a sandbox, the `capsid` command and the SDKs use this route automatically, unless you name a context, a socket, or a credentials file.
