@@ -8,13 +8,16 @@ use capsid_core::{
 use capsid_egress::grants::Action as Accounting;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{ServiceTask, StateRoot, net};
+use capsid_host::{
+    ServiceTask, StateRoot,
+    net::{self, read_body},
+};
 use capsid_membership::MemberLink;
 use capsid_model::{
     RequestId,
     api::{CREDENTIAL_VERSION, CREDENTIAL_VERSION_HEADER, route},
 };
-use http_body_util::{BodyExt as _, Full, Limited};
+use http_body_util::Full;
 use hyper::{
     body::{Bytes, Incoming},
     http::{
@@ -79,11 +82,12 @@ async fn request(source: Source, request: HttpRequest<Incoming>) -> Result<Respo
     }
 
     let path = request.uri().path().to_owned();
-    let bytes = Limited::new(request.into_body(), bytes_usize(MAX_EGRESS_BODY_BYTES))
-        .collect()
-        .await
-        .map_err(|error| Error::invalid("unreadable network authority request").with_source(error))?
-        .to_bytes();
+    let bytes = read_body(
+        request.into_body(),
+        bytes_usize(MAX_EGRESS_BODY_BYTES),
+        "a network authority request",
+    )
+    .await?;
     let credential = path == route::EGRESS_CREDENTIAL;
     let action = match path.as_str() {
         route::EGRESS_LOCAL => Action::Account {

@@ -7,7 +7,7 @@ use std::{
 };
 
 use capsid_core::{len_u64, units::KIB};
-use capsid_host::net::Activity;
+use capsid_host::net::{Activity, Tracked};
 use capsid_model::{EgressGrantId, RequestId, time::UnixMillis};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
@@ -26,7 +26,7 @@ const CREDIT_CHUNK_BYTES: u64 = 4 * KIB;
 type Pending = Pin<Box<dyn Future<Output = Result<Authorized>> + Send>>;
 
 pub(crate) struct Metered<S, A> {
-    inner: S,
+    inner: Tracked<S>,
 
     authority: Arc<A>,
 
@@ -43,8 +43,6 @@ pub(crate) struct Metered<S, A> {
     used: u64,
 
     pending: Option<Pending>,
-
-    activity: Activity,
 }
 
 impl<S, A: Authority> Metered<S, A> {
@@ -61,7 +59,7 @@ impl<S, A: Authority> Metered<S, A> {
             ));
         }
         Ok(Self {
-            inner,
+            inner: Tracked::new(inner, activity),
             authority,
             operation: reservation.id,
             grant: reservation.grant,
@@ -70,7 +68,6 @@ impl<S, A: Authority> Metered<S, A> {
             reserved: 0,
             used: 0,
             pending: None,
-            activity,
         })
     }
 
@@ -149,9 +146,6 @@ impl<S: AsyncRead + Unpin, A: Authority> AsyncRead for Metered<S, A> {
         let length = limited.filled().len();
         buffer.advance(length);
         this.used += len_u64(length);
-        if length != 0 {
-            this.activity.touch();
-        }
         Poll::Ready(Ok(()))
     }
 }
@@ -171,9 +165,6 @@ impl<S: AsyncWrite + Unpin, A: Authority> AsyncWrite for Metered<S, A> {
         let length =
             ready!(Pin::new(&mut this.inner).poll_write(cx, &bytes[..credit.min(bytes.len())]))?;
         this.used += len_u64(length);
-        if length != 0 {
-            this.activity.touch();
-        }
         Poll::Ready(Ok(length))
     }
 
