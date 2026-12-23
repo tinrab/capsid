@@ -1,113 +1,147 @@
 ---
 title: Metrics
-description: Every Prometheus metric of a Capsid daemon, for projects, functions, routes, durables, ledgers, shared addresses, workers, and GPUs, with its labels.
+description: Every Prometheus metric of projects, functions, routes, durables, ledgers, shared addresses, workers, and GPUs, with its type and labels.
 ---
 
-There are two addresses, both in the text format of Prometheus:
+Every daemon serves metrics about the cluster in the text format of Prometheus, which reads them from one of two paths of the API:
 
-| Address               | What it has                                      | Who can read it                                    |
-| --------------------- | ------------------------------------------------ | -------------------------------------------------- |
-| `/v1/metrics`         | All projects, the workers, the GPUs, and the API | A token with `metrics.read`, such as an `operator` |
-| `/v1/project-metrics` | One project and those below it, without the rest | A token with `usage.read` in that project          |
+| Path                  | What it has                                                            | Access                                        |
+| --------------------- | ---------------------------------------------------------------------- | --------------------------------------------- |
+| `/v1/metrics`         | All projects, shared addresses, workers, GPUs, and requests to the API | `metrics.read`, which the role `operator` has |
+| `/v1/project-metrics` | One project and those below it, without the metrics of the cluster     | `usage.read` in the project                   |
+
+```sh
+sudo curl -s --unix-socket /run/capsid/api.sock http://capsid/v1/metrics
+```
+
+```txt
+capsid_instances{project="acme/shop",state="running"} 3
+capsid_function_calls{project="acme/shop",function="embed",state="queued"} 12
+capsid_function_call_seconds_bucket{project="acme/shop",function="embed",le="0.5"} 840
+```
 
 [Watch a cluster](/docs/guides/watch-a-cluster#collect-metrics) shows how to collect them.
 
-Metrics that end in `_total` only go up.
-They keep their value when a controller restarts, or another one takes over.
-The exception is `capsid_api_requests_total`, which each daemon counts for itself from its start.
+**Rules**
 
-Metrics that end in `_seconds` without `oldest` in the name are histograms, so they come as `_bucket`, `_sum`, and `_count`.
+- A **counter** only goes up, and a **gauge** is a value at this moment.
+- Counters keep their value when a controller restarts or another one leads.
+  Only `capsid_api_requests_total` starts from 0 with each daemon, which counts its own requests.
+- Removing a route, a durable class, or a ledger deletes its counters.
+  A new one of the same name starts from 0.
+- A **histogram** comes as `NAME_bucket`, `NAME_sum`, and `NAME_count`.
+  The buckets end at 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300, and 1,800 seconds, and at `+Inf`.
+- A state, a kind, or a result appears only while there is something to count, except in `capsid_function_calls`, which always has both states.
 
 ## Projects
 
-Each has the label `project`, which is the path, such as `acme/shop`.
+These have the label `project`, the project's path, such as `acme/shop`.
 
-| Metric                     | Other labels   | Meaning                                                                                                 |
-| -------------------------- | -------------- | ------------------------------------------------------------------------------------------------------- |
-| `capsid_instances`         | `state`        | Instances                                                                                               |
-| `capsid_gpus_held`         | `kind`         | GPUs that its instances have                                                                            |
-| `capsid_project_suspended` |                | 1 if it's suspended                                                                                     |
-| `capsid_usage_total`       | `meter`, `gpu` | What it has used, in the unit of the [meter](/docs/concepts/usage-and-budgets). Only GPU time has `gpu` |
+| Metric                     | Type    | Other labels   | Meaning                                                                                                 |
+| -------------------------- | ------- | -------------- | ------------------------------------------------------------------------------------------------------- |
+| `capsid_instances`         | gauge   | `state`        | Instances of the project                                                                                |
+| `capsid_gpus_held`         | gauge   | `kind`         | GPUs that its instances have                                                                            |
+| `capsid_project_suspended` | gauge   |                | 1 if the project is suspended, else 0                                                                   |
+| `capsid_usage_total`       | counter | `meter`, `gpu` | What the project has used, in the unit of the [meter](/docs/concepts/usage-and-budgets#what-is-counted) |
+
+Only the meter `gpu_seconds` has the label `gpu`.
 
 ## Functions
 
-Each has the labels `project` and `function`.
+These have the labels `project` and `function`.
 
-| Metric                                | Other labels | Meaning                                                            |
-| ------------------------------------- | ------------ | ------------------------------------------------------------------ |
-| `capsid_function_calls`               | `state`      | Calls that are `queued` or `running`                               |
-| `capsid_function_oldest_call_seconds` |              | How long the first call in the queue has waited                    |
-| `capsid_function_sandboxes`           | `state`      | Sandboxes                                                          |
-| `capsid_function_calls_ended_total`   | `result`     | Calls that ended                                                   |
-| `capsid_function_call_seconds`        |              | How long calls ran, without the time in the queue                  |
-| `capsid_function_setup_seconds`       |              | How long a sandbox took from its placement until it asked for work |
+| Metric                                | Type      | Other labels | Meaning                                                            |
+| ------------------------------------- | --------- | ------------ | ------------------------------------------------------------------ |
+| `capsid_function_calls`               | gauge     | `state`      | Calls that wait or run                                             |
+| `capsid_function_oldest_call_seconds` | gauge     |              | How long the oldest call in the queue has waited, or 0             |
+| `capsid_function_sandboxes`           | gauge     | `state`      | Sandboxes of the function                                          |
+| `capsid_function_calls_ended_total`   | counter   | `result`     | Calls that ended                                                   |
+| `capsid_function_call_seconds`        | histogram |              | How long the last try of a call ran, without the time in the queue |
+| `capsid_function_setup_seconds`       | histogram |              | How long a sandbox took from its placement until it asked for work |
 
 ## Routes
 
-Each has the labels `project` and `route`.
+These have the labels `project` and `route`.
 
-| Metric                         | Other labels | Meaning                                                |
-| ------------------------------ | ------------ | ------------------------------------------------------ |
-| `capsid_route_requests_total`  | `status`     | Requests, also those that the edge refused             |
-| `capsid_route_request_seconds` |              | How long requests took until the whole answer was sent |
+| Metric                         | Type      | Other labels | Meaning                                                |
+| ------------------------------ | --------- | ------------ | ------------------------------------------------------ |
+| `capsid_route_requests_total`  | counter   | `status`     | Requests, also those that the edge refused             |
+| `capsid_route_request_seconds` | histogram |              | How long requests took until the whole answer was sent |
+
+Edges report these every 10 seconds.
 
 ## Durables
 
-Each has the labels `project` and `class`, and all but `capsid_durable_commit_seconds` have `shard`, the shard's index.
+These have the labels `project` and `class`, and exist for [durable classes](/docs/reference/durable-class) with storage.
+All but `capsid_durable_commit_seconds` also have `shard`, the shard's index.
 
-| Metric                               | Meaning                                                                         |
-| ------------------------------------ | ------------------------------------------------------------------------------- |
-| `capsid_durable_requests_total`      | Requests, alarm runs, and WebSocket messages that reached its durables          |
-| `capsid_durable_commits_total`       | Commits that a majority of its replicas acknowledged                            |
-| `capsid_durable_commit_seconds`      | How long a commit took until a majority acknowledged it                         |
-| `capsid_durable_resets_total`        | Script objects that were reset, such as after a failed commit or a broken limit |
-| `capsid_durable_alarms_total`        | Alarms of script objects that ran                                               |
-| `capsid_durable_failed_alarms_total` | Those that threw or timed out; each retry counts again                          |
-| `capsid_durable_stored_bytes`        | What its durables store, as the worker that keeps the shard last reported       |
-| `capsid_durable_sockets`             | WebSockets open to its script objects, as the owner last reported               |
-| `capsid_durable_shard_generation`    | The shard's generation, which rises with each new owner or set of replicas      |
+| Metric                               | Type      | Meaning                                                                        |
+| ------------------------------------ | --------- | ------------------------------------------------------------------------------ |
+| `capsid_durable_requests_total`      | counter   | Requests, alarm runs, and WebSocket messages that reached the shard's durables |
+| `capsid_durable_commits_total`       | counter   | Commits that a majority of the shard's replicas acknowledged                   |
+| `capsid_durable_commit_seconds`      | histogram | How long a commit took until a majority acknowledged it                        |
+| `capsid_durable_resets_total`        | counter   | Script objects that were reset, such as after a failed commit                  |
+| `capsid_durable_alarms_total`        | counter   | Alarm runs of script objects, also those that failed                           |
+| `capsid_durable_failed_alarms_total` | counter   | Alarm runs that threw or timed out, where each retry counts again              |
+| `capsid_durable_stored_bytes`        | gauge     | What the shard's durables store                                                |
+| `capsid_durable_sockets`             | gauge     | WebSockets open to the shard's script objects                                  |
+| `capsid_durable_shard_generation`    | gauge     | The shard's generation, which rises with each new owner or set of replicas     |
 
 Workers report requests, commits, and sizes about every 30 seconds, and script hosts report theirs once a minute.
-A shard of an image class counts the requests that reach its sandboxes and the commits of their storage.
+For a class that an image backs, a shard counts the requests that reach its sandboxes and the commits of their storage.
 
 ## Ledgers
 
-Each has the labels `project` and `ledger`.
+These have the labels `project` and `ledger`.
 
-| Metric                             | Meaning                                                                    |
-| ---------------------------------- | -------------------------------------------------------------------------- |
-| `capsid_ledger_appends_total`      | Appends that a majority of its replicas acknowledged, one for each batch   |
-| `capsid_ledger_append_bytes_total` | The bytes of the entries appended                                          |
-| `capsid_ledger_stored_bytes`       | What it stores, snapshots included, as its sequencer last reported         |
-| `capsid_ledger_generation`         | Its generation, which rises each time its sequencer or its replicas change |
+| Metric                             | Type    | Meaning                                                                             |
+| ---------------------------------- | ------- | ----------------------------------------------------------------------------------- |
+| `capsid_ledger_appends_total`      | counter | Appends that a majority of the ledger's replicas acknowledged, one for each batch   |
+| `capsid_ledger_append_bytes_total` | counter | The bytes of the appended entries                                                   |
+| `capsid_ledger_stored_bytes`       | gauge   | What the ledger stores, with snapshots, as its sequencer last reported              |
+| `capsid_ledger_generation`         | gauge   | The ledger's generation, which rises each time its sequencer or its replicas change |
 
 The sequencer's worker reports appends and sizes about every 2 seconds.
 
 ## Shared addresses
 
-Only at `/v1/metrics`.
+Only `/v1/metrics` has this metric.
 
-| Metric                          | Labels            | Meaning                                                                                    |
-| ------------------------------- | ----------------- | ------------------------------------------------------------------------------------------ |
-| `capsid_edge_address_announced` | `address`, `node` | 1 if clients reach this edge at the [shared address](/docs/reference/edge-address), else 0 |
+| Metric                          | Type  | Labels            | Meaning                                                                                    |
+| ------------------------------- | ----- | ----------------- | ------------------------------------------------------------------------------------------ |
+| `capsid_edge_address_announced` | gauge | `address`, `node` | 1 if clients reach this edge at the [shared address](/docs/reference/edge-address), else 0 |
 
-The sum over `node` is how many edges have an address.
-For a floating address it's 1.
+It has a value for every edge that the address's record selects, and an edge that is offline has 0.
+The sum over `node` is the number of edges that have the address, which is 1 for a floating address.
 
 ## Workers and GPUs
 
-Only at `/v1/metrics`.
+Only `/v1/metrics` has these metrics.
 
-| Metric                           | Labels                  | Meaning                                                     |
-| -------------------------------- | ----------------------- | ----------------------------------------------------------- |
-| `capsid_worker_online`           | `node`                  | 1 if the controller hears from the worker                   |
-| `capsid_gpus`                    | `node`, `kind`, `state` | GPUs that are `free`, `held`, or can't be used              |
-| `capsid_gpu_busy_percent`        | `node`, `gpu`, `kind`   | How much of the time the GPU was busy                       |
-| `capsid_gpu_memory_used_mib`     | `node`, `gpu`, `kind`   | Memory in use on the GPU                                    |
-| `capsid_gpu_power_watts`         | `node`, `gpu`, `kind`   | Power draw                                                  |
-| `capsid_gpu_temperature_celsius` | `node`, `gpu`, `kind`   | Temperature                                                 |
-| `capsid_gpu_waiting`             | `kinds`                 | Instances that wait for a GPU, by the kinds they would take |
-| `capsid_gpu_oldest_wait_seconds` | `kinds`                 | How long the first of them has waited                       |
-| `capsid_api_requests_total`      | `route`, `status`       | Requests that this daemon answered                          |
+| Metric                           | Type    | Labels                  | Meaning                                                      |
+| -------------------------------- | ------- | ----------------------- | ------------------------------------------------------------ |
+| `capsid_worker_online`           | gauge   | `node`                  | 1 if a controller hears from the worker, else 0              |
+| `capsid_gpus`                    | gauge   | `node`, `kind`, `state` | GPUs of the worker                                           |
+| `capsid_gpu_busy_percent`        | gauge   | `node`, `gpu`, `kind`   | How much of the time the GPU was busy                        |
+| `capsid_gpu_memory_used_mib`     | gauge   | `node`, `gpu`, `kind`   | Memory in use on the GPU, in MiB                             |
+| `capsid_gpu_power_watts`         | gauge   | `node`, `gpu`, `kind`   | The power that the GPU draws                                 |
+| `capsid_gpu_temperature_celsius` | gauge   | `node`, `gpu`, `kind`   | The GPU's temperature                                        |
+| `capsid_gpu_waiting`             | gauge   | `kinds`                 | Instances that wait for a GPU, by the kinds that they accept |
+| `capsid_gpu_oldest_wait_seconds` | gauge   | `kinds`                 | How long the first of them has waited                        |
+| `capsid_api_requests_total`      | counter | `route`, `status`       | Requests that this daemon answered                           |
 
-Workers measure their GPUs every 10 seconds.
+Workers measure their GPUs every 10 seconds, and a GPU that doesn't report its power or temperature has no value for it.
+`capsid_worker_online` leaves out workers that you revoked.
+
+## Label values
+
+| Metric                              | Label    | Values                                                                     |
+| ----------------------------------- | -------- | -------------------------------------------------------------------------- |
+| `capsid_instances`                  | `state`  | `pending`, `running`, `stopped`, `failed`, `unknown`, `deleting`           |
+| `capsid_function_calls`             | `state`  | `queued`, `running`                                                        |
+| `capsid_function_sandboxes`         | `state`  | `starting`, `idle`, `busy`, `retiring`                                     |
+| `capsid_function_calls_ended_total` | `result` | `returned`, `raised`, `timed_out`, `failed`, `cancelled`                   |
+| `capsid_route_requests_total`       | `status` | An HTTP status, such as `200`                                              |
+| `capsid_gpus`                       | `state`  | `free`, `held`, `unhealthy`, `withdrawn`, `unknown`                        |
+| `capsid_gpu_waiting`                | `kinds`  | The kinds of GPU that the instances ask for, or `any`                      |
+| `capsid_api_requests_total`         | `route`  | The pattern of the API path. Requests that match no pattern aren't counted |

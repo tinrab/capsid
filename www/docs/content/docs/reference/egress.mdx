@@ -1,14 +1,11 @@
 ---
-title: Egress policy
-description: Every field of the JSON files for egress policies and broker routes, with their limits.
+title: Egress
+description: The values of egress, the fields of egress policies and broker routes, what their limits count, and the answers a blocked program sees.
 ---
 
-An egress policy lists the hosts an instance may reach.
-A broker route sends requests to one API and adds a credential on the way.
-Both are JSON files that you store with `capsid egress put NAME --file FILE`.
-[Restrict outbound traffic](/docs/guides/restrict-outbound-traffic) shows them in use.
-
-## Policy
+`egress` in a [manifest](/docs/reference/manifest#network), and `--egress` or `--egress-policy` on the command line, say what a sandbox can reach outside.
+An **egress policy** lists the hosts that a sandbox may reach, and a **broker route** sends requests to one API and adds a credential on the way.
+[Restrict outbound traffic](/docs/guides/restrict-outbound-traffic) shows both in use.
 
 ```json title="pypi.json"
 {
@@ -31,21 +28,58 @@ Both are JSON files that you store with `capsid egress put NAME --file FILE`.
 }
 ```
 
-| Field         | Meaning                                                                          |
-| ------------- | -------------------------------------------------------------------------------- |
-| `permissions` | Up to 128 entries. The list is required, but may be empty if you have brokers    |
-| `brokers`     | Up to 8 broker routes: a name for the guest, and the route's `id` and `revision` |
-| `limits`      | See [Limits](#limits). Required                                                  |
+```sh
+capsid egress put pypi --file pypi.json
+capsid run --egress-policy pypi docker.io/library/python:3.13-slim -- pip download requests
+```
 
-Each permission has:
+## Values
 
-| Field              | Meaning                                                               |
-| ------------------ | --------------------------------------------------------------------- |
-| `destination.host` | An exact host name. There are no wildcards, and no IP addresses       |
-| `destination.port` | The port                                                              |
-| `operation`        | `connect` for HTTPS and other tunnels, `http` for plain HTTP requests |
+| In a manifest                                | On the command line             | The sandbox can reach                                      |
+| -------------------------------------------- | ------------------------------- | ---------------------------------------------------------- |
+| `egress = "none"`                            | `--egress none`                 | Nothing outside, which is the default                      |
+| `egress = "public"`                          | `--egress public`               | The public internet, without private networks and the host |
+| `egress = { restricted = { id, revision } }` | `--egress-policy NAME`          | The hosts that the policy lists, and its broker routes     |
+| `egress = { brokered = { id, revision } }`   | `--egress-policy brokered:NAME` | The public internet, and the policy's broker routes        |
 
-`pypi.org` doesn't include `files.pypi.org` or any other name below it.
+`capsid run`, `capsid deploy`, `capsid build`, and `capsid script host` take `--egress-policy`.
+
+**Rules**
+
+- In place of `NAME`, you can write `ID:REVISION`.
+- A manifest names a policy by the ID and revision that `capsid egress inspect NAME` prints:
+
+  ```toml
+  egress = { restricted = { id = "POLICY_ID", revision = 1 } }
+  ```
+
+- `brokered` ignores the policy's `permissions`, since the sandbox reaches the public internet without the policy.
+- A sandbox keeps the revision that it was created with.
+
+## Policy
+
+| Field         | Default  | Range     | Meaning                                                          |
+| ------------- | -------- | --------- | ---------------------------------------------------------------- |
+| `permissions` | required | up to 128 | The destinations that the sandbox may reach                      |
+| `limits`      | required |           | The [limits](#limits) of everything that goes through the policy |
+| `brokers`     | none     | up to 8   | Broker routes, each under the name that the sandbox uses for it  |
+
+Each entry of `permissions` has these fields:
+
+| Field              | Default  | Range             | Meaning                                                      |
+| ------------------ | -------- | ----------------- | ------------------------------------------------------------ |
+| `destination.host` | required | up to 253 bytes   | An exact host name                                           |
+| `destination.port` | required | 1 to 65,535       | The port                                                     |
+| `operation`        | required | `connect`, `http` | `connect` for HTTPS and other tunnels, `http` for plain HTTP |
+
+**Rules**
+
+- `permissions` can be empty, for a sandbox that uses only broker routes.
+- A host has at least one dot, and can't be a wildcard or an IP address.
+  `pypi.org` doesn't cover `files.pypi.org` or any other name below it.
+- A host that leads to a private address can't be reached.
+- An entry of `brokers` has the `id` and `revision` of a broker route: `{ "model": { "id": "ROUTE_ID", "revision": 1 } }`.
+- No permission and no broker route appears twice.
 
 ## Broker route
 
@@ -59,7 +93,7 @@ Each permission has:
     "secret": { "id": "SECRET_ID", "revision": 1 },
     "credential_header": "x-api-key",
     "credential_prefix": "",
-    "request_headers": ["anthropic-version", "content-type"],
+    "request_headers": ["anthropic-version"],
     "limits": {
       "concurrent": 4,
       "requests": 1000,
@@ -71,50 +105,114 @@ Each permission has:
 }
 ```
 
-| Field               | Meaning                                                                     |
-| ------------------- | --------------------------------------------------------------------------- |
-| `upstream`          | The API's `host` and `port`. The connection always uses TLS                 |
-| `methods`           | Up to 8 of `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS`   |
-| `paths`             | Up to 64 exact paths. A path doesn't include the ones below it              |
-| `secret`            | The `id` and `revision` of the secret with the credential                   |
-| `credential_header` | `authorization` or `x-api-key`                                              |
-| `credential_prefix` | Text before the credential, such as `"Bearer "`. Required, but may be empty |
-| `request_headers`   | Up to 16 more headers to pass to the API, in lowercase                      |
-| `response_headers`  | Up to 16 more headers to pass back                                          |
-| `limits`            | See [Limits](#limits). Required                                             |
+`SECRET_ID` comes from `capsid secret put`, and `capsid secret inspect` shows it again.
 
-Headers with credentials or routing, such as `cookie`, `host`, and `x-forwarded-for`, can't be passed.
+| Field               | Default  | Range                        | Meaning                                                     |
+| ------------------- | -------- | ---------------------------- | ----------------------------------------------------------- |
+| `upstream`          | required | a `host` and a `port`        | The API, which Capsid always reaches over TLS               |
+| `methods`           | required | 1 to 8                       | The methods that pass                                       |
+| `paths`             | required | 1 to 64                      | The exact paths that pass                                   |
+| `secret`            | required | an `id` and a `revision`     | The [secret](/docs/guides/pass-secrets) with the credential |
+| `credential_header` | required | `authorization`, `x-api-key` | The header that gets the credential                         |
+| `credential_prefix` | required | up to 64 bytes               | Text before the credential, such as `"Bearer "`, or `""`    |
+| `limits`            | required |                              | The [limits](#limits) of the requests through this route    |
+| `request_headers`   | none     | up to 16                     | More headers to pass to the API                             |
+| `response_headers`  | none     | up to 16                     | More headers to pass back                                   |
+
+**Rules**
+
+- Methods are `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS`.
+- A path has up to 2,048 bytes of letters, digits, and `/-._~`, without `.` and `..` segments.
+  It doesn't cover the paths below it, and the query of a request passes unchecked.
+- `accept`, `content-type`, and `content-length` always pass to the API.
+- `content-type`, `content-length`, `content-encoding`, `cache-control`, and `retry-after` always pass back.
+- The names in both lists are lowercase, with up to 64 bytes.
+  Headers with credentials or routing can't be listed: the credential headers, `cookie`, `set-cookie`, `host`, `location`, `via`, `forwarded`, and names that start with `proxy-`, `sec-`, or `x-forwarded-`.
+- The credential has 1 to 4,096 visible ASCII characters.
+- The secret's revision has to exist when you put the route.
 
 ## Limits
 
-All five fields are required.
+A policy and a broker route each have all five fields:
 
-| Field         | Range             | Limits                               |
-| ------------- | ----------------- | ------------------------------------ |
-| `concurrent`  | 1 to 64           | Connections at the same time         |
-| `requests`    | 1 to 1,000,000    | Connections and requests in total    |
-| `bytes`       | 1 to 1 TiB        | Data in both directions, in total    |
-| `lifetime_ms` | 1 to 3,600,000    | How long one connection may last     |
-| `idle_ms`     | 1 to the lifetime | How long one connection may be quiet |
+| Field         | Range                   | Meaning                                         |
+| ------------- | ----------------------- | ----------------------------------------------- |
+| `concurrent`  | 1 to 64                 | Connections at the same time                    |
+| `requests`    | 1 to 1,000,000          | Connections and requests in total               |
+| `bytes`       | 1 to 1,099,511,627,776  | Data in both directions, in total (up to 1 TiB) |
+| `lifetime_ms` | 1 to 3,600,000 (1 hour) | The longest that a connection may last          |
+| `idle_ms`     | 1 to `lifetime_ms`      | How long a connection may be silent             |
 
-## Use a policy
+**Rules**
 
-On the command line, name it:
+- Limits count for one attempt of a sandbox, so a restart starts from zero.
+- A request to a broker route counts against the limits of the route and of the policy, and the lower `idle_ms` holds.
+- `lifetime_ms` is a maximum, and a connection can be cut much sooner.
+  Time runs in periods as long as the shortest `lifetime_ms` of the policy and its broker routes.
+  All open connections end with the period, so one that opens late in it is cut early.
 
-| Option                          | The instance reaches                          |
-| ------------------------------- | --------------------------------------------- |
-| `--egress-policy NAME`          | Only what the policy lists                    |
-| `--egress-policy brokered:NAME` | The public internet, and the policy's brokers |
+## Inside the sandbox
 
-`capsid run` and `capsid deploy` both take it.
+A sandbox with a `restricted` policy reaches the listed hosts through a proxy.
+Capsid sets `HTTP_PROXY` and `HTTPS_PROXY`, and their lowercase forms, to its address, and replaces the values that the image or the manifest gives.
+A program that ignores these variables can't connect at all.
+`NO_PROXY` has the sandbox's own addresses and the services of its private network.
 
-In a manifest, use the ID and revision that `capsid egress inspect NAME` prints:
+A broker route is at `$CAPSID_BROKER_URL/NAME/PATH`, where `NAME` is its name in `brokers`:
 
-```toml
-egress = { restricted = { id = "POLICY_ID", revision = 1 } }
+```sh
+curl "$CAPSID_BROKER_URL/model/v1/messages" \
+  -H "anthropic-version: 2023-06-01" -H "content-type: application/json" \
+  -d @question.json
 ```
 
-Use `brokered` in place of `restricted` for the second kind.
+**Rules**
 
-Putting a policy again makes a new revision.
-Instances keep the one they started with.
+- A request to a broker route or over plain HTTP has up to 64 headers, 16 KiB of headers, and 8 KiB of URL.
+- Upgrades and trailers are refused in such a request, so a WebSocket needs a `connect` permission.
+- An SDK works with a broker route if you set its base URL to `$CAPSID_BROKER_URL/NAME`, and its key to any text.
+
+### Answers
+
+When Capsid refuses or loses a request, the answer has the header `x-capsid-egress-error`:
+
+| Status | `x-capsid-egress-error`         | Meaning                                                                             |
+| ------ | ------------------------------- | ----------------------------------------------------------------------------------- |
+| 400    | `invalid_request`               | The request is malformed, too large, or asks for an upgrade                         |
+| 403    | `policy_denied`                 | The policy or the broker route doesn't allow it, or the sandbox's grant was revoked |
+| 429    | `quota_exceeded`                | One of the limits is used up                                                        |
+| 502    | `upstream_or_authority_failure` | The connection to the host failed                                                   |
+| 503    | `authority_unavailable`         | No controller could check the request                                               |
+| 504    | `operation_timeout`             | The host or a controller took too long                                              |
+
+For HTTPS, the status answers the `CONNECT` request, and most programs show only that the tunnel failed.
+
+## Change and remove
+
+To change a policy or a broker route, put it again with the reference that `capsid egress ls` shows:
+
+```sh
+capsid egress put pypi --file pypi.json --expect POLICY_ID:1
+```
+
+**Rules**
+
+- A change makes a new revision, and is refused if `--expect` isn't the current one.
+  Without `--expect`, `put` only creates a new entry.
+- A policy can't become a broker route, or the other way around.
+- To rotate a credential, put the secret, then the broker route with the secret's new revision, and then the policy with the route's new revision.
+- `capsid egress rm ID:REVISION` removes an entry and takes its current revision.
+  Sandboxes that use the entry keep it.
+
+## Grants
+
+A **grant** is the permission that one attempt of a sandbox gets from its policy, with what it has used.
+[`capsid egress status`](/docs/reference/cli/network-and-secrets#capsid-egress-status) shows a sandbox's grant and what is left of its limits.
+`capsid egress operations` lists the connections and requests under a grant, and `capsid egress revoke` ends the sandbox's egress under it.
+
+## Access
+
+Policies and broker routes are objects of the kind `egress` in a project.
+The roles `viewer` and `developer` can see them, and `member` and `admin` can change them.
+`capsid egress status` needs only access to the sandbox.
+`grant` and `operations` need `cluster.read`, and `revoke` needs `cluster.write`.
