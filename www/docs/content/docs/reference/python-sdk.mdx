@@ -247,11 +247,11 @@ def order(id):
     return charged
 ```
 
-| Function                             | Does                                                                                                                                              |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `capsid.step(name, fn, *args, **kw)` | Runs `fn` once for the call and records what it returns; a re-run returns that. If `fn` raises, nothing is recorded                               |
-| `capsid.sleep(seconds, name=None)`   | Ends the attempt and puts the call back until the time is over. A sleep without a name is numbered by its order among the call's sleeps           |
-| `capsid.receive(name, timeout=None)` | Returns the message `name`, or ends the attempt until it comes; raises `TimedOut` once `timeout` seconds passed without it; `None` is 30 days     |
+| Function                             | Does                                                                                                                                          |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid.step(name, fn, *args, **kw)` | Runs `fn` once for the call and records what it returns; a re-run returns that. If `fn` raises, nothing is recorded                           |
+| `capsid.sleep(seconds, name=None)`   | Ends the attempt and puts the call back until the time is over. A sleep without a name is numbered by its order among the call's sleeps       |
+| `capsid.receive(name, timeout=None)` | Returns the message `name`, or ends the attempt until it comes; raises `TimedOut` once `timeout` seconds passed without it; `None` is 30 days |
 
 The sleep's end and the wait's deadline are recorded the first time the call gets there, so a re-run doesn't start them again.
 A sleeping or waiting call keeps its retries: only errors and timeouts of attempts use them.

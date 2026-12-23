@@ -88,7 +88,8 @@ Each command is one request to `POST /v1/instances/SANDBOX/fs`, which callers wh
 | `rename` | `from`, `to`                                                                               | `{"kind": "done"}`                                   |
 
 `expected_attempt` beside `operation` does what `--attempt` does.
-`next` is opaque text, and a listing has none on its last page, and a read's `end` says the file ends with `data`.
+`next` is opaque text, and the last page of a listing has none.
+A read's `end` says that the file ends with `data`.
 `set` follows a final symlink, cuts or extends the file to `size`, and needs one of its fields; a `mode` is at most `0o7777`.
 The body of a request may be at most 2 MiB.
 

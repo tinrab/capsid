@@ -43,7 +43,8 @@ These options mean the same on every command that has them.
 | `--yes`              | Confirms that a command may delete data that can't be brought back                            |
 | `--request-id ID`    | Runs the same change again without doing it twice                                             |
 
-Without `--yes`, a command that deletes data fails with `invalid_input` and changes nothing.
+A command that needs `--yes` fails with `invalid_input` without it, and changes nothing.
+`hook put` is the exception for `--timeout`: there it says how long the hook may take to answer.
 
 ## Limits
 

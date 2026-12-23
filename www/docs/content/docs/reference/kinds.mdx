@@ -110,7 +110,7 @@ One with finalizers stays, refusing changes to its spec, until the kind's script
 It is for an object whose script is gone or broken: the script gets no chance to clean up what it made outside Capsid.
 It takes `kind.write` on the kind in the project that declares it, so a tenant who writes objects can't force one.
 
-`capsid project rm --purge` starts removing every object of the project and waits for their finalizers, as it waits for anything else it can't remove yet.
+`capsid project rm --purge --yes` starts removing every object of the project and waits for their finalizers, as it waits for anything else it can't remove yet.
 Then it removes the project's kinds, then its scripts.
 
 ## Owners
