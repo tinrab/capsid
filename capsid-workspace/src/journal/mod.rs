@@ -22,6 +22,8 @@ use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+const JOURNAL_FILE: &str = "journal.json";
+
 const MAX_BYTES: u64 = 16 * MIB;
 
 const METADATA_BYTES: u64 = 4 * MIB;
@@ -35,8 +37,6 @@ pub(crate) const BYTES_PER_INODE: u64 = 16 * KIB;
 fn reservable(total: u64) -> u64 {
     total / 10 * 7
 }
-
-const JOURNAL_FILE: &str = "journal.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

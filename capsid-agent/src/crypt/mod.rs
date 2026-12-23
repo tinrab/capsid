@@ -132,9 +132,9 @@ fn send<const OPCODE: Opcode>(control: &fs::File, request: &mut Request) -> io::
 // plaintext, and the name that removes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Mapping {
-    pub name: String,
+    pub(crate) name: String,
 
-    pub device: PathBuf,
+    pub(crate) device: PathBuf,
 }
 
 // The parameters of a crypt target, as dm-crypt's documentation lists them:

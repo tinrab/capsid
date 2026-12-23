@@ -56,7 +56,7 @@ const FIFREEZE: Opcode = opcode::read_write::<c_int>(b'X', 119);
 const FITHAW: Opcode = opcode::read_write::<c_int>(b'X', 120);
 
 pub(crate) struct Mounted {
-    pub layout: Layout,
+    pub(crate) layout: Layout,
 
     roots: Vec<fs::File>,
 

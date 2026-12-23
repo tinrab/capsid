@@ -41,6 +41,19 @@ const SKIPPED_HEADERS: [&str; 5] = [
     "transfer-encoding",
 ];
 
+// The guest API's paths a script reaches through `env`: the project API, its
+// sandboxes, and the functions, KMS keys, certificate authorities, and
+// ledgers it binds. The gateway checks each against the script that
+// `SCRIPT_HEADER` names.
+const GUEST_PATHS: [&str; 6] = [
+    "/api/",
+    "/children",
+    "/functions/",
+    "/kms/",
+    "/ca/",
+    "/ledgers/",
+];
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Outbound {
@@ -424,19 +437,6 @@ fn bucket(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv:
         rv.set(promise.into());
     }
 }
-
-// The guest API's paths a script reaches through `env`: the project API, its
-// sandboxes, and the functions, KMS keys, certificate authorities, and
-// ledgers it binds. The gateway checks each against the script that
-// `SCRIPT_HEADER` names.
-const GUEST_PATHS: [&str; 6] = [
-    "/api/",
-    "/children",
-    "/functions/",
-    "/kms/",
-    "/ca/",
-    "/ledgers/",
-];
 
 // A request through the guest API on behalf of the calling script; `url` is
 // the path under `/v1`, such as `/api/projects`, and the arguments are those

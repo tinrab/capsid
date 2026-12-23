@@ -22,11 +22,11 @@ const MAX_SUPPLEMENTARY_GROUPS: usize = 128;
 
 #[derive(Clone)]
 pub(crate) struct Identity {
-    pub uid: Uid,
+    pub(crate) uid: Uid,
 
-    pub gid: Gid,
+    pub(crate) gid: Gid,
 
-    pub groups: Vec<Gid>,
+    pub(crate) groups: Vec<Gid>,
 }
 
 #[derive(Serialize, Deserialize)]

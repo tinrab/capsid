@@ -165,11 +165,11 @@ impl Member {
 
 // A sidecar that exited, or failed to start, and starts again after `delay`.
 pub(crate) struct Restart {
-    pub name: String,
+    pub(crate) name: String,
 
-    pub reason: String,
+    pub(crate) reason: String,
 
-    pub delay: Duration,
+    pub(crate) delay: Duration,
 }
 
 // The sidecars of one attempt. They start again when they exit until the

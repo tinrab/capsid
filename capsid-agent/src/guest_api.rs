@@ -50,7 +50,7 @@ impl Request<'_> {
             .take(self.max_reply_bytes.saturating_add(1))
             .read_to_end(&mut answer)?;
         if len_u64(answer.len()) > self.max_reply_bytes {
-            return Err(Error::invalid(format!(
+            return Err(Error::internal(format!(
                 "the guest API's reply exceeds {} bytes",
                 self.max_reply_bytes
             )));

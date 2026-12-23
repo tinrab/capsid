@@ -68,7 +68,7 @@ impl Secrets {
     }
 
     pub(crate) fn environment(&self) -> BTreeMap<String, String> {
-        self.environment.value().unwrap_or_default()
+        self.environment.value()
     }
 
     pub(crate) fn started(&self, main: Pid) {

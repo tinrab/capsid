@@ -30,6 +30,10 @@ use rustix::{
 
 use crate::{conversion::to_usize, identity::Identity, platform};
 
+const CAPTURE_BUFFER_BYTES: usize = bytes_usize(4 * KIB);
+
+const PATH: &str = "/bin:/usr/bin";
+
 // Kills every process but PID 1 and the caller, which kill(-1) excludes. The
 // PID-1 guard in main keeps this from ever running on a host. rustix has no
 // call that signals every process.
@@ -41,16 +45,12 @@ pub(crate) fn to_signal(number: i32) -> Result<Signal> {
     Signal::from_named_raw(number).ok_or_else(|| Error::invalid(format!("unknown signal {number}")))
 }
 
-const CAPTURE_BUFFER_BYTES: usize = bytes_usize(4 * KIB);
-
-const PATH: &str = "/bin:/usr/bin";
-
 pub(crate) struct LaunchContext {
-    pub identity: Identity,
+    pub(crate) identity: Identity,
 
-    pub settings: ProcessSettings,
+    pub(crate) settings: ProcessSettings,
 
-    pub env: BTreeMap<String, String>,
+    pub(crate) env: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -65,9 +65,9 @@ struct Output {
 }
 
 pub(crate) struct Process {
-    pub pid: Pid,
+    pub(crate) pid: Pid,
 
-    pub outcome: Option<ExitOutcome>,
+    pub(crate) outcome: Option<ExitOutcome>,
 
     output: Arc<Mutex<Output>>,
 }

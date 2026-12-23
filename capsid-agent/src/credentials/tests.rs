@@ -14,7 +14,7 @@ fn test_a_delivery_says_what_it_waits_for_until_it_has_a_value() {
         Some("secrets: the host is away")
     );
     delivered.deliver(7);
-    assert_eq!((delivered.pending(), delivered.value()), (None, Some(7)));
+    assert_eq!((delivered.pending(), delivered.value()), (None, 7));
 }
 
 #[test]

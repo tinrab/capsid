@@ -237,7 +237,7 @@ impl State {
 }
 
 pub(crate) struct Session {
-    pub pid: Pid,
+    pub(crate) pid: Pid,
 
     state: Arc<Mutex<State>>,
 

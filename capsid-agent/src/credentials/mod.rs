@@ -111,7 +111,7 @@ struct Progress<T> {
     reason: Option<String>,
 }
 
-impl<T: Clone> Delivered<T> {
+impl<T: Clone + Default> Delivered<T> {
     fn new(waiting_for: &'static str) -> Arc<Self> {
         Arc::new(Self {
             waiting_for,
@@ -133,8 +133,9 @@ impl<T: Clone> Delivered<T> {
         })
     }
 
-    fn value(&self) -> Option<T> {
-        lock(&self.progress).value.clone()
+    // The value, or an empty one before it is there.
+    fn value(&self) -> T {
+        lock(&self.progress).value.clone().unwrap_or_default()
     }
 
     fn deliver(&self, value: T) {
