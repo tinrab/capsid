@@ -157,6 +157,7 @@ Requests arrive as HTTP/1.1, whichever version the client uses, with these heade
 
 - The edge removes the key, token, or pass that let the request in.
 - It removes any other header that starts with `capsid-` or `x-capsid-`, and `Forwarded` and `Expect`.
+  It replaces the client's own `X-Forwarded-*` headers.
 - WebSockets, other upgrades, and server-sent events work.
   An upgrade to HTTP/2 or TLS gets a 400, since the edge couldn't check the requests inside it.
 - When a client leaves, the edge closes its connection to the replica, so a model can stop writing.
@@ -184,13 +185,15 @@ If the replica can't wake in that time, the client gets a 504.
 
 - The body is a JSON object with the keyword arguments, or empty.
   It can be as large as the route's `--body`, and never more than 100 MiB.
-- Every answer has the call's ID in the header `capsid-call`.
+- Every answer has the call's ID in the header `capsid-call`, and `Cache-Control: no-store`.
+  A 202 also has it in the body, as `{"call": "ID"}`.
 - A caller can read and cancel only its own calls.
   All callers of a public route count as one, so whoever has the ID can read the result.
 - Results stay for a day.
 - If a client leaves while it waits, its call is cancelled.
 - If the function raises an exception, the client gets a 500 without the details.
   [`capsid function result CALL`](/docs/reference/cli/functions#capsid-function-result) shows them, with the ID from `capsid-call`.
+  You need `function.output` for it.
 - If a call fails after it sent values, a stream of events ends with an event named `error`, and a stream of JSON lines is cut.
 
 ## Scripts
@@ -258,10 +261,10 @@ On a route for people, a `GET` that accepts `text/html` gets a page instead.
 | 410    | The call was cancelled                                                                                            |
 | 413    | The body is larger than the route or the project allows                                                           |
 | 429    | The key has sent too many requests this minute, or the project's budget for requests is used up                   |
-| 500    | The function raised an exception                                                                                  |
+| 500    | The function raised an exception, or its result isn't JSON                                                        |
 | 502    | The replica closed the connection, or the call failed                                                             |
 | 503    | Too many requests wait, nothing runs and nothing can start, or a durable's shard is moving                        |
-| 504    | A replica or an answer took too long                                                                              |
+| 504    | No replica was free in time, or an answer or a call took too long                                                 |
 
 A 503, and a 429 for a key's rate, have `Retry-After: 5`.
 A 429 for a used-up budget doesn't have the header.

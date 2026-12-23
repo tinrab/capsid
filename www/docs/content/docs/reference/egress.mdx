@@ -202,7 +202,7 @@ capsid egress put pypi --file pypi.json --expect POLICY_ID:1
 - A policy can't become a broker route, or the other way around.
 - To rotate a credential, put the secret, then the broker route with the secret's new revision, and then the policy with the route's new revision.
 - `capsid egress rm ID:REVISION` removes an entry and takes its current revision.
-  Sandboxes that use the entry keep it.
+  It doesn't check whether something uses the entry, and sandboxes that do keep it.
 
 ## Grants
 

@@ -135,4 +135,4 @@ An edge's options are set by whoever starts the daemon.
 | Bodies of function calls that an edge holds for one project | 128 MiB          |
 
 A function call over either limit of bodies gets a 503.
-Edges accept HTTP/1.1 and HTTP/2.
+Edges accept HTTP/1.1 and HTTP/2, and answer HTTP/1.0 and `CONNECT` with a 400.

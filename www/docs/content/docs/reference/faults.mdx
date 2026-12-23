@@ -48,7 +48,7 @@ Workers stop applying a fault at its end even if they can't reach a controller.
 - Partitions and delays apply to the private calls of [connected services](/docs/guides/connect-services), including calls to holder names.
   A sandbox's egress and its calls to the guest API aren't affected.
 - If a partition and a delay cover the same pair of instances, the partition wins.
-  Of two delays for one pair, the older one holds.
+  Of two delays for one pair, or two faults of one ledger replica, the older one holds.
 - `NODE` is the ID of a worker that keeps a replica of the ledger and isn't its sequencer.
   `capsid ledger inspect` shows them.
 - A `ledger_move` is refused while the ledger's last move isn't settled, and for a ledger with one replica.
