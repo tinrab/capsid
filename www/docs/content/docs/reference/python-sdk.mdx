@@ -1,18 +1,120 @@
 ---
 title: Python SDK
-description: The functions and classes of the capsid Python package, for running functions in sandboxes, driving a sandbox, and using Capsid from inside one.
+description: What the capsid package for Python has, how it finds a daemon, which exceptions it raises, and how it reads the objects of a kind.
 ---
 
-The `capsid` package does three things: it runs Python functions in sandboxes, it controls single sandboxes, and it talks to the [guest API](/docs/reference/guest-api) from inside one.
+The `capsid` package runs Python functions in sandboxes, controls single sandboxes, and uses the [guest API](/docs/reference/guest-api) from inside one.
 
-It needs Python 3.12 or later, and no other package.
-Outside a sandbox, it uses the `capsid` command, so that has to be installed and able to reach a daemon.
-Calls of functions, objects of kinds, and `Cli().events()` go over the daemon's API, through one `capsid api` process.
-Inside a sandbox, the same code reaches that API through the [guest API](/docs/reference/guest-api#the-project-api) instead, as the sandbox's workload with the [roles granted to it](/docs/reference/roles#workloads); the rest of the host calls still need the `capsid` command.
+```sh
+pip install "git+https://github.com/tinrab/capsid#subdirectory=sdk/python"
+```
+
+```python
+import capsid
+
+with capsid.Sandbox.create("docker.io/library/python:3.13-slim") as box:
+    print(box.exec("python3", "-c", "print(6 * 7)", check=True).text)
+```
+
+It needs Python 3.12 or later, and no other Python package.
+Outside a sandbox, it also needs the `capsid` command, with access to a daemon.
+
+Durations are in seconds, except in records of the API and in names that end in `_ms`.
+
+## Every name
+
+| Names                                                                                                                                                                                                                                                                                       | Page                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `App`, `Function`, `Class`, `parameter`, `enter`, `exit`, `method`, `Image`, `Dataset`, `Call`, `step`, `sleep`, `receive`, `DurableClass`, `Durable`, `storage`, `Storage`, `alarm`, `Alarm`                                                                                               | [Functions](/docs/reference/python-functions)                   |
+| `Sandbox`, `Process`, `Checkpoint`                                                                                                                                                                                                                                                          | [Sandboxes](/docs/reference/python-sandboxes)                   |
+| `identity`, `token`, `certificate`, `result`, `broker`, `brokers`, `events`, `lifecycle`, `hold`, `handed_over`, `service`, `Service`, `spawn`, `children`, `Child`, `Client`                                                                                                               | [Inside a sandbox](/docs/reference/python-in-a-sandbox)         |
+| `Ledger`, `Appended`, `Page`, `Entry`, `Tail`, `Claimed`, `Trimmed`, `Snapshot`, `SnapshotRef`, `Replica`, `ReplicaWriter`, `State`, `SQLiteState`, and the module `capsid.testing`                                                                                                         | [Inside a sandbox](/docs/reference/python-in-a-sandbox#ledgers) |
+| `Bucket`, `buckets`, `KmsKey`, `DataKey`, `CertificateAuthority`, `Issued`, `operator`                                                                                                                                                                                                      | [Inside a sandbox](/docs/reference/python-in-a-sandbox#buckets) |
+| `Cli`                                                                                                                                                                                                                                                                                       | [Connection](#connection)                                       |
+| `CapsidError`, `Internal`, `InvalidInput`, `NotFound`, `Conflict`, `PreconditionFailed`, `Busy`, `QuotaExceeded`, `StorageFull`, `PermissionDenied`, `Unauthenticated`, `Unsupported`, `TimedOut`, `SandboxError`, `ExecError`, `BundleError`, `NotHolder`, `UnknownOutcome`, `RemoteError` | [Errors](#errors)                                               |
+| `objects`, `Objects`                                                                                                                                                                                                                                                                        | [Objects of kinds](#objects-of-kinds)                           |
+
+## Connection
+
+Without a `cli`, the package uses the `capsid` command with its [active context](/docs/reference/cli/clusters#capsid-context), as your shell does.
+Pass a `Cli` to use another program, daemon, or project:
+
+```python
+staging = capsid.Cli(context="staging", project="web")
+box = capsid.Sandbox.attach("worker-1", cli=staging)
+```
+
+| Argument      | Default                                              | Meaning                                                                          |
+| ------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `binary`      | the variable `CAPSID`, then the `capsid` on the path | The program to run                                                               |
+| `socket`      | the active context's                                 | The daemon's Unix socket                                                         |
+| `context`     | the active one                                       | A context of the `capsid` command                                                |
+| `credentials` | the variable `CAPSID_CREDENTIALS`                    | A credentials file for a [cluster](/docs/guides/use-capsid-from-another-machine) |
+| `project`     | the context's                                        | The project                                                                      |
+
+`credentials` can't be combined with `socket` or `context`.
+
+`App`, `Dataset`, `Call`, `Durable`, `objects`, `Sandbox.create`, `Sandbox.attach`, and the `lookup` methods take `cli=`.
+
+| Method                                      | Returns                                                                                |
+| ------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `json(*argv, timeout=None)`                 | What a `capsid` command prints with `--json`, parsed                                   |
+| `output(*argv, timeout=None)`               | A command's standard output, as bytes                                                  |
+| `stream(*argv, timeout=None)`               | A command's exit status and standard error. Its standard output goes to your program's |
+| `events(kinds=None, after=None, name=None)` | The project's events that Capsid still keeps, oldest first                             |
+| `limits()`                                  | The limits of [`capsid limits`](/docs/reference/cli/projects-and-access#capsid-limits) |
+| `client()`                                  | A [`Client`](/docs/reference/python-in-a-sandbox#client) for the project API           |
+| `Cli.default()`                             | The `Cli` that is used without a `cli`                                                 |
+
+### From inside a sandbox
+
+Calls of functions, durables, objects of kinds, `Sandbox.fs`, and `Cli.events` use the project API.
+Outside a sandbox, they reach it through one `capsid api` process that the package starts.
+Inside a sandbox, they use the [guest API](/docs/reference/guest-api#the-project-api), without the `capsid` command.
+
+- A `Cli` that names a socket, a context, or credentials always connects there.
+- With `CAPSID_CREDENTIALS` set, everything connects to the cluster that the file names.
+- The other methods of `Sandbox`, and `Dataset`, `Image`, and `App`, run the `capsid` command, also inside a sandbox.
+
+## Errors
+
+A failure of Capsid is a `CapsidError`, and an instance of its category's class, such as `capsid.NotFound`.
+[Failures and exit codes](/docs/reference/failures#categories) has the class of each category.
+
+| Attribute  | Meaning                                                                                       |
+| ---------- | --------------------------------------------------------------------------------------------- |
+| `category` | The category, such as `not_found`                                                             |
+| `reason`   | What went wrong                                                                               |
+| `status`   | The HTTP status, or `None` if the `capsid` command reported the failure                       |
+| `details`  | The other fields of the failure, such as `next` and `epoch` after a refused write to a ledger |
+
+These exceptions are more specific:
+
+| Exception        | Is also        | Raised when                                                                                                          |
+| ---------------- | -------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `SandboxError`   | `Internal`     | A sandbox didn't start, or isn't running                                                                             |
+| `ExecError`      | `Internal`     | A command failed and you used `check=True`. `process` is its [`Process`](/docs/reference/python-sandboxes#processes) |
+| `BundleError`    | `InvalidInput` | Your code can't be uploaded                                                                                          |
+| `NotHolder`      | `Conflict`     | A replica that doesn't hold the ledger's claim was asked to write. `holder` is the one that does                     |
+| `UnknownOutcome` | `TimedOut`     | A write to a ledger may or may not have happened                                                                     |
+| `RemoteError`    |                | A remote call failed, and its exception can't be raised here                                                         |
+
+A command, a call, or a wait that runs past its `timeout` raises `TimedOut`.
+
+A `RemoteError` isn't a `CapsidError`.
+Its `remote_traceback` is the traceback from the sandbox.
+Its `kind` is the module and name of the exception's type, such as `builtins.ValueError`, or one of these:
+
+| `kind`                   | Meaning                                                        |
+| ------------------------ | -------------------------------------------------------------- |
+| `capsid.Failed`          | The call couldn't run, for example because no sandbox started  |
+| `capsid.Cancelled`       | Someone cancelled the call, or removed the function            |
+| `capsid.Expired`         | The call's result isn't kept any longer                        |
+| `capsid.VersionMismatch` | The image has another minor version of Python than the program |
 
 ## Objects of kinds
 
-`capsid.objects(kind)` reads and writes the objects of a [kind](/docs/reference/kinds) in the project the `Cli` selects, through the daemon's API:
+`capsid.objects(kind, cli=None)` reads and writes the objects of a [kind](/docs/reference/kinds):
 
 ```python
 import capsid
@@ -24,46 +126,14 @@ for event in databases.watch():
     print(event["name"], event["change"])
 ```
 
-| Method                                         | Does                                                                               |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `apply(name, spec, if_revision=, request_id=)` | Creates the object or changes its spec, and returns it                             |
-| `get(name)`                                    | Returns the object                                                                 |
-| `list()`                                       | Returns the kind's objects                                                         |
-| `remove(name, force=False)`                    | Starts removing the object and returns it; `force` drops its finalizers            |
-| `watch(after=None)`                            | Yields the `object` events of the kind's objects, oldest first, and waits for more |
+It returns an `Objects`:
 
-Objects are dictionaries with the [fields](/docs/reference/kinds#an-objects-fields) the API returns.
-`apply` with an `if_revision` the object isn't at raises `Conflict`, and `get` of an object that doesn't exist raises `NotFound`.
-Pass `cli=capsid.Cli(...)` to reach another daemon or project.
-Each event's `sequence` is the `after` that resumes past it.
+| Method                                                 | Meaning                                                                                                                         |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `apply(name, spec, if_revision=None, request_id=None)` | Creates the object or changes its spec, and returns it. An `if_revision` that isn't the current one raises `Conflict`           |
+| `get(name)`                                            | Returns the object, or raises `NotFound`                                                                                        |
+| `list()`                                               | Returns the kind's objects                                                                                                      |
+| `remove(name, force=False)`                            | Starts to remove the object, and returns it. `force` drops its finalizers                                                       |
+| `watch(after=None)`                                    | Yields the events of the kind's objects, oldest first, and waits for more. `after` is the `sequence` of the last event you have |
 
-## Connection and errors
-
-`Cli(binary, socket, context, credentials, project)` says which `capsid` program and which daemon to use.
-All arguments are optional, and you can pass it as `cli=` to `App` and `Sandbox`.
-Inside a sandbox, a `Cli` that names no socket, context, or credentials sends its API calls to the guest API, and so do function calls and durables.
-With `CAPSID_CREDENTIALS` set, all of them go to the cluster it names.
-`Cli().events(kinds, after, name)` returns the project's events kept now, oldest first.
-
-| Exception      | Raised when                                                                     |
-| -------------- | ------------------------------------------------------------------------------- |
-| `CapsidError`  | Capsid refused or failed a request, through the API, the guest API, or `capsid` |
-| `SandboxError` | A sandbox didn't start, or no longer runs                                       |
-| `ExecError`    | A command failed and you used `check=True`                                      |
-| `RemoteError`  | A remote call failed, and its exception can't be raised here. `kind` says why   |
-| `BundleError`  | Your code can't be uploaded                                                     |
-
-A `CapsidError` is an instance of its category's class, such as `capsid.NotFound` or `capsid.Conflict`, which [Failures and exit codes](/docs/reference/failures) lists.
-It has `category`, `reason`, `status`, the HTTP status or `None` for a failure of the `capsid` command, and `details`, the failure's other fields, such as a refused ledger write's `next` and `epoch`.
-`SandboxError` and `ExecError` are `Internal`, and `BundleError` is an `InvalidInput`.
-`UnknownOutcome`, a ledger write whose retries ran out, is a `TimedOut`, as is a command or a call that ran past its `timeout`.
-
-The `kind` of a `RemoteError` is the name of the exception's type, or one of these:
-
-| Kind                     | Meaning                                                       |
-| ------------------------ | ------------------------------------------------------------- |
-| `capsid.Failed`          | The call couldn't run, for example because no sandbox started |
-| `capsid.Cancelled`       | Someone cancelled it, or removed the function                 |
-| `capsid.Expired`         | Its result isn't kept any more                                |
-| `capsid.VersionMismatch` | The image has another Python version than your program        |
-| `capsid.ImageBuild`      | A step of an image failed                                     |
+Objects are dictionaries with the [fields](/docs/reference/kinds#an-objects-fields) that the API returns.
