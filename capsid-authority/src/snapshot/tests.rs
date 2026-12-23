@@ -136,6 +136,23 @@ fn test_a_snapshot_refuses_another_key_a_cut_file_and_another_schema() -> Result
     );
     assert!(truncated.is_err());
 
+    let mut records = saved.bytes.as_slice();
+    read_header(&mut records)?;
+    // The first record starts with its flags and its length.
+    let sealed = saved.bytes.len() - records.len() + 5;
+    let mut damaged = saved.bytes.clone();
+    damaged[sealed] ^= 1;
+    let damaged = restore_snapshot(
+        &mut damaged.as_slice(),
+        &target.path().join("damaged.db"),
+        &saved.root,
+        |_| Ok(()),
+    );
+    assert!(
+        matches!(&damaged, Err(error) if error.category() == Category::InvalidInput),
+        "{damaged:?}"
+    );
+
     // The header is readable but not editable: changing the member it names
     // no longer matches the encrypted copy.
     let header = read_header(&mut saved.bytes.as_slice())?;

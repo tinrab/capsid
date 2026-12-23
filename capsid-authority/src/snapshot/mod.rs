@@ -5,12 +5,13 @@ use std::{
 };
 
 use capsid_core::{
-    Category, frame, len_u64,
+    frame, len_u64,
     units::{KIB, MIB, bytes_usize},
 };
 use capsid_database::{Result, StoreError, records};
-use capsid_host::secret::{
-    Context, MAX_SECRET_BYTES, SealedReader, SealedWriter, SealingKey, StreamBinding,
+use capsid_host::{
+    Error as HostError,
+    secret::{Context, MAX_SECRET_BYTES, SealedReader, SealedWriter, SealingKey, StreamBinding},
 };
 use capsid_model::{
     AuthorityEpoch,
@@ -196,11 +197,10 @@ struct Payload<'a, R> {
 impl<R: Read> Payload<'_, R> {
     // Whether another chunk was read.
     fn next(&mut self) -> Result<bool> {
-        let record = self.records.next_chunk().map_err(|error| {
-            if error.category() == Category::InvalidInput {
-                invalid_snapshot("a chunk does not open; the file is damaged")
-            } else {
-                error.into()
+        let record = self.records.next_chunk().map_err(|error| match error {
+            HostError::Io(error) => error.into(),
+            error => {
+                invalid_snapshot("a chunk does not open; the file is damaged").with_source(error)
             }
         })?;
         match record {
