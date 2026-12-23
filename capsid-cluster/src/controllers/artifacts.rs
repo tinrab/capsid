@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeSet,
-    fmt::{self, Display, Formatter},
+    fmt,
     fs::{self, File},
     sync::Arc,
     time::Duration,
@@ -296,8 +296,8 @@ enum Missing {
     Backup(Box<Backup>),
 }
 
-impl Display for Missing {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+impl fmt::Display for Missing {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Image(image) => write!(formatter, "image {image}"),
             Self::Archive(archive) => write!(formatter, "archive {archive}"),

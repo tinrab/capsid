@@ -161,9 +161,7 @@ async fn open_peer(directory: &Path, peer: PeerId, protocol: &str) -> Result<Att
         LocalReply::Error { message, .. } => Err(Error::internal(format!(
             "selected libp2p transport: {message}"
         ))),
-        _ => Err(Error::internal(
-            "selected libp2p transport answered an open with another reply",
-        )),
+        _ => Err(Error::unexpected_reply("the selected libp2p transport")),
     }
 }
 

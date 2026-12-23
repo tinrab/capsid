@@ -12,11 +12,11 @@ const INSERT_CERTIFICATE: &str =
     "INSERT INTO certificates (sha256, node, role, receipt, csr_sha256, expires_at, record)
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 
-const LIVE_CERTIFICATE_BY_HASH: &str =
+const LIVE_CERTIFICATE_BY_SHA256: &str =
     "SELECT c.record FROM certificates c JOIN nodes n ON n.id = c.node AND n.role = c.role WHERE
         c.sha256 = ?1 AND c.expires_at > ?2 AND n.revoked = 0 AND n.role = ?3";
 
-const FORGOTTEN_BY_HASH: &str =
+const FORGOTTEN_BY_SHA256: &str =
     "SELECT n.forgotten FROM certificates c JOIN nodes n ON n.id = c.node AND n.role = c.role
         WHERE c.sha256 = ?1";
 
@@ -90,7 +90,7 @@ pub fn authorize(
 ) -> Result<MemberInfo> {
     let certificate: Option<Certificate> = records::get(
         connection,
-        LIVE_CERTIFICATE_BY_HASH,
+        LIVE_CERTIFICATE_BY_SHA256,
         params![peer, now, role],
     )?;
     match certificate {
@@ -102,7 +102,7 @@ pub fn authorize(
 // A worker the operator forgot keeps its old state; it learns that it must be
 // wiped rather than wait for a revocation that will not be lifted.
 fn denial(connection: &Connection, peer: &PeerDigest, role: Role) -> Result<Error> {
-    let forgotten: Option<bool> = records::value(connection, FORGOTTEN_BY_HASH, [peer])?;
+    let forgotten: Option<bool> = records::value(connection, FORGOTTEN_BY_SHA256, [peer])?;
     Ok(if forgotten == Some(true) {
         Error::denied(
             "this worker was forgotten as lost; wipe its state directory and enroll it again with a new token",

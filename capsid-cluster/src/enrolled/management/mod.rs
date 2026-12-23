@@ -258,7 +258,7 @@ impl Coordinator {
                 .iter()
                 .any(|intent| intent.id == id && jobs.matches(intent))
             {
-                return Err(Error::internal(
+                return Err(Error::corrupt(
                     "management recovery metadata has no matching accepted worker grant",
                 ));
             }
@@ -395,7 +395,7 @@ impl Coordinator {
         let fact = Self::fact(journal, intent)?;
         if self.jobs.ids().contains(&intent.id) {
             if !self.jobs.matches(intent) {
-                return Err(Error::internal(
+                return Err(Error::corrupt(
                     "management job differs from accepted intent",
                 ));
             }
@@ -418,7 +418,7 @@ impl Coordinator {
             }
         } else if !fact.terminated() {
             if journal.management_started(intent.id)? {
-                return Err(Error::internal(
+                return Err(Error::corrupt(
                     "launched management helper lost its recovery metadata; ownership remains fenced",
                 ));
             }
@@ -429,7 +429,7 @@ impl Coordinator {
                     worker.root.jail(intent.id),
                 ] {
                     if fs::symlink_metadata(path).ignore_not_found()?.is_some() {
-                        return Err(Error::internal(
+                        return Err(Error::corrupt(
                             "unstarted management intent has execution artifacts",
                         ));
                     }

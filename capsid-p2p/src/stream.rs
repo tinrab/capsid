@@ -109,7 +109,7 @@ impl Guard {
         }
 
         if self.deadline.as_mut().poll(cx).is_ready() {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, Error::Timeout));
+            return Err(Error::Timeout.into_io());
         }
         Ok(())
     }

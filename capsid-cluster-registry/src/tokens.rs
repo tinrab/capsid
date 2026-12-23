@@ -19,7 +19,9 @@ use crate::{
     ensure_capacity,
 };
 
-const TOKEN_BY_SHA256: &str = "SELECT role, expires_at, node, csr_sha256, certificate FROM enrollment_tokens WHERE sha256 = ?1";
+const TOKEN_BY_SHA256: &str =
+    "SELECT role, expires_at, node, csr_sha256, certificate FROM enrollment_tokens
+        WHERE sha256 = ?1";
 
 const CONTROLLER_BY_TOKEN: &str =
     "SELECT member, node, address FROM controllers WHERE join_token = ?1";
@@ -261,6 +263,6 @@ fn replay_enrollment(
 
     let certificate = accepted
         .certificate
-        .ok_or_else(|| Error::internal("accepted enrollment receipt is incomplete"))?;
+        .ok_or_else(|| Error::corrupt("accepted enrollment receipt is incomplete"))?;
     Ok(records::decode(&certificate)?)
 }

@@ -36,7 +36,7 @@ pub(crate) fn read_object_chunk(
 
     let file = File::open(directory.join(object.hex()))?;
     if file.metadata()?.len() != spec.bytes {
-        return Err(Error::internal(
+        return Err(Error::corrupt(
             "cached artifact length differs from its manifest",
         ));
     }

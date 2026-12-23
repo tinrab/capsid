@@ -96,7 +96,7 @@ impl Enrolled {
                     .iter()
                     .any(|volume| entry.file_name() == volume.id.to_string().as_str())
                 {
-                    return Err(Error::internal(
+                    return Err(Error::corrupt(
                         "unrecognized worker volume storage; restore accepted catalogue before starting this agent",
                     ));
                 }

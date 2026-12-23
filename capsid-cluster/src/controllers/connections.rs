@@ -149,15 +149,15 @@ impl ControllerConnections {
     }
 
     fn credentials(&self, identity: &Identity) -> Result<capsid_identity::Issued> {
-        let current = UnixMillis::now();
+        let now = UnixMillis::now();
         let mut cached = sync::lock(&self.credentials);
         if let Some(cached) = cached.as_ref()
-            && cached.expires_at > current + CREDENTIAL_REFRESH_MARGIN
+            && cached.expires_at > now + CREDENTIAL_REFRESH_MARGIN
         {
             return Ok(cached.issued.clone());
         }
 
-        let issued = issue(identity, current)?;
+        let issued = issue(identity, now)?;
         *cached = Some(issued.clone());
         Ok(issued.issued)
     }
