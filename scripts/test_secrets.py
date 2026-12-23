@@ -40,10 +40,9 @@ def main():
             report.state(),
             report.directory,
             args.assets,
-            daemon_args=["--seal-file", key],
+            daemon_args=("--seal-file", key),
         )
         report.defer(session.stop_daemon)
-
         report.defer(session.remove_everything)
         sizes = ["--memory-mib", 128, "--writable-mib", 64]
 

@@ -58,10 +58,10 @@ def main():
             report.state(),
             report.directory,
             args.assets,
-            daemon_args=[
-                *([] if gvisor else ["--docker-socket", args.docker_socket]),
+            daemon_args=(
+                *(() if gvisor else ("--docker-socket", args.docker_socket)),
                 *driver_arguments(args),
-            ],
+            ),
         )
         report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)

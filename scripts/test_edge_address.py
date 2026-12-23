@@ -235,15 +235,14 @@ class Lab:
         self.report = report
         self.namespaces = []
         report.defer(self.close_namespaces)
-        state = report.state()
         seal = seal_key(args.capsid, report.root / "seal.key")
         self.session = CliSession(
             args.capsid,
-            state,
+            report.state(),
             report.directory,
             args.assets,
             worker=False,
-            daemon_args=["--seal-file", seal],
+            daemon_args=("--seal-file", seal),
         )
         self.cluster = Cluster(report, self.session, 2, cpus=None)
         self.edges = [self.namespace(), self.namespace()]
@@ -326,7 +325,7 @@ drain_timeout_ms = 300000
             self.labels[index],
             ingress=f"10.44.{index + 1}.2:{self.ingress_port}",
             namespace=self.edges[index].path,
-            arguments=["--edge", f"0.0.0.0:{PORT}", "--edge-shared"],
+            arguments=("--edge", f"0.0.0.0:{PORT}", "--edge-shared"),
             timeout=90,
             **options,
         )

@@ -17,19 +17,18 @@ from service_programs import SERVER
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
     with suite(
         args,
         actual_separate_machine=False,
         scope="one Linux kernel; two actual worker agents, mTLS ingress and Firecracker; confined",
     ) as report:
-        root, output = report.root, report.directory
+        root = report.root
         state = report.state()
         session = CliSession(
             args.capsid,
             state,
-            output,
+            report.directory,
             args.assets,
             worker=False,
         )

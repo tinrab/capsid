@@ -17,17 +17,15 @@ CPUS = 3
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
     with suite(args) as report:
         require_fault_injection(args.capsid)
-        root, output = report.root, report.directory
-        state = report.state()
+        root = report.root
         seal = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
             args.capsid,
-            state,
-            output,
+            report.state(),
+            report.directory,
             args.assets,
             worker=False,
             daemon_args=("--seal-file", seal),

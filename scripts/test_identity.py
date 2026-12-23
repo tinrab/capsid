@@ -37,13 +37,12 @@ def main():
             report.state(),
             report.directory,
             guest_assets=args.assets,
-            daemon_args=[
+            daemon_args=(
                 "--seal-file",
                 seal_key(args.capsid, report.root / "seal.key"),
-            ],
+            ),
         )
         report.defer(session.stop_daemon)
-
         report.defer(session.remove_everything)
 
         def keys():

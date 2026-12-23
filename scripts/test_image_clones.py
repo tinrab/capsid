@@ -87,10 +87,9 @@ def capacity_wait(report, session, fixture):
 
 
 def main():
-    parser = suite_parser(
+    args = suite_parser(
         __doc__, "capsid", "assets", "wheel", python_layout=PYTHON_LAYOUT
-    )
-    args = parser.parse_args()
+    ).parse_args()
     with python_suite(args) as (report, session, fixture):
         root = session.root
         files = {"task.py": TASK, "data": "prepared once"}

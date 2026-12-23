@@ -18,7 +18,7 @@ def main():
     results = {}
     faults = fault_injection(args.capsid)
     with suite(args, runs=results, faults_injected=faults) as report:
-        root = report.root
+        root = report.state()
         registry = RegistryFixture(LAYOUT, IDENTITY_LAYOUT)
         report.defer(registry.close)
         session = CliSession(

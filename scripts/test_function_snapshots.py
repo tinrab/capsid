@@ -141,7 +141,7 @@ def main():
             report.state(),
             report.directory,
             args.assets,
-            daemon_args=["--gpu-headroom", "0", *driver_arguments(args)],
+            daemon_args=("--gpu-headroom", "0", *driver_arguments(args)),
         )
         report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)

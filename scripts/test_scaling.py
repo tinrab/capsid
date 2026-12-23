@@ -29,8 +29,7 @@ PROGRAM = patched(
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
     with suite(args) as report:
         root = report.state()
         registry = RegistryFixture(LAYOUT, IDENTITY_LAYOUT)

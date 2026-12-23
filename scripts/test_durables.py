@@ -211,9 +211,8 @@ def storage_checks(session, report, root, image, pool):
 
 def cluster_suite(args):
     with suite(args, image=args.image) as report:
-        root, output = report.root, report.directory
         state = report.state()
-        session = CliSession(args.capsid, state, output, args.assets)
+        session = CliSession(args.capsid, state, report.directory, args.assets)
         cluster = Cluster(report, session, 3, cpus=None)
 
         report.diagnose(
@@ -240,7 +239,9 @@ def cluster_suite(args):
         nodes = cluster.up([pool, pool, {}], drain_controller=True)
 
         labels = {"pool": "durables"}
-        defined = notes(root, args.image, "notes", idle_ms=600_000, labels=labels)
+        defined = notes(
+            report.root, args.image, "notes", idle_ms=600_000, labels=labels
+        )
         session.json("durable", "class", "create", defined)
 
         def replicated():

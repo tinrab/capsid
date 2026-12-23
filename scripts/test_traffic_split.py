@@ -33,8 +33,7 @@ DRAWN_TOLERANCE = 28
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
     with suite(args) as report:
         root = report.state()
         edge = unused_port()
@@ -51,7 +50,6 @@ def main():
             ),
         )
         report.defer(session.stop_daemon)
-
         report.defer(session.remove_everything)
 
         def manifest(name, value, port, *, traffic=None):

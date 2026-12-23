@@ -233,7 +233,7 @@ def main():
         session.command("pull", args.image, timeout=900)
         if args.cluster:
             nodes = workers.up(
-                labels=["pool=functions"], arguments=["--guest-assets", args.assets]
+                labels=["pool=functions"], arguments=("--guest-assets", args.assets)
             )
         if args.packages:
             project.write("packages.flag", "")

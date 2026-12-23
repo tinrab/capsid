@@ -157,10 +157,9 @@ class Clients:
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
     with suite(args) as report:
-        root, output = report.root, report.directory
+        output = report.directory
         state = report.state()
         session = CliSession(args.capsid, state, output, args.assets)
         cluster = Cluster(report, session, 3, cpus=None)
@@ -185,7 +184,7 @@ def main():
             timeout=300,
         )
         manifest = (REPO / "examples/databases/kv.toml").read_text()
-        path = root / "kv.toml"
+        path = report.root / "kv.toml"
         path.write_text(
             patched(manifest, {UNSET_NETWORK: network["id"]})
             + '\n[environment]\nKV_SNAPSHOT_EVERY = "20"\n'

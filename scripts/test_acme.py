@@ -44,15 +44,13 @@ def served(port, host, cafile):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
 
     def missing():
         return tools("pebble", "pebble-challtestsrv", "openssl") or prerequisites()
 
     with suite(args, requires=missing) as report:
         root, output = report.root, report.directory
-        state = report.state()
         files = root / "files"
         files.mkdir(mode=0o700)
         own = root / "own"
@@ -111,14 +109,14 @@ def main():
         key = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
             args.capsid,
-            state,
+            report.state(),
             output,
             args.assets,
-            daemon_args=[
+            daemon_args=(
                 *("--seal-file", key),
                 *("--edge", f"127.0.0.1:{edge}", "--edge-acme"),
                 *("--edge-certificates", own),
-            ],
+            ),
         )
         cluster = Cluster(report, session, 1, cpus=None)
         session.start()

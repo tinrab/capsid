@@ -387,9 +387,8 @@ def single(args):
 
 def cluster_suite(args):
     with suite(args) as report:
-        root, output = report.root, report.directory
-        state = report.state()
-        session = CliSession(args.capsid, state, output, args.assets)
+        output = report.directory
+        session = CliSession(args.capsid, report.state(), output, args.assets)
         cluster = Cluster(report, session, 3, cpus=None)
 
         def ledger(*argv):
@@ -550,7 +549,7 @@ def cluster_suite(args):
             if path.is_file()
         ]
         found = [
-            str(path.relative_to(root))
+            str(path.relative_to(report.root))
             for path in files
             if marker.encode() in path.read_bytes()
             or b"state through" in path.read_bytes()

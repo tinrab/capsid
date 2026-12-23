@@ -36,8 +36,7 @@ def manifest(path, image):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
     with suite(args) as report:
         root = report.root
         registry = RegistryFixture(LAYOUT)

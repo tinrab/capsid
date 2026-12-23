@@ -18,8 +18,7 @@ TOO_LARGE_MIB = 32768
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
     with suite(args) as report:
         session = CliSession(
             args.capsid, report.state(), report.directory, args.assets, worker=False
@@ -45,7 +44,7 @@ def main():
                 "deploy", "-d", "--expect", expect, manifest, timeout=300
             )
 
-        nodes = cluster.up(ingress=False, arguments=["--control-only"])
+        nodes = cluster.up(ingress=False, arguments=("--control-only",))
         session.import_image(args.layout, "base")
 
         write(128)

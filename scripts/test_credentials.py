@@ -31,26 +31,24 @@ SETUP = (
 
 
 def main():
-    parser = suite_parser(
+    args = suite_parser(
         __doc__,
         "capsid",
         "assets",
         postgres_layout=POSTGRES_LAYOUT,
-    )
-    args = parser.parse_args()
+    ).parse_args()
     with suite(args) as report:
         session = CliSession(
             args.capsid,
             report.state(),
             report.directory,
             args.assets,
-            daemon_args=[
+            daemon_args=(
                 "--seal-file",
                 seal_key(args.capsid, report.root / "seal.key"),
-            ],
+            ),
         )
         report.defer(session.stop_daemon)
-
         report.defer(session.remove_everything)
         port = unused_port()
         admin = f"postgres://postgres:{ADMIN_PASSWORD}@127.0.0.1:{port}/postgres"

@@ -101,22 +101,21 @@ WAKE_WAIT = 150
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
     with suite(args) as report:
-        root, output = report.root, report.directory
+        root = report.state()
         edge, published, box_port = unused_port(), unused_port(), unused_port()
         session = CliSession(
             args.capsid,
             root,
-            output,
+            report.directory,
             args.assets,
-            daemon_args=["--edge", f"127.0.0.1:{edge}"],
+            daemon_args=("--edge", f"127.0.0.1:{edge}"),
         )
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=10)
-        report.defer(lambda: pool.shutdown(wait=False, cancel_futures=True))
+        report.defer(pool.shutdown, wait=False, cancel_futures=True)
         session.start()
         session.import_image(LAYOUT, "base")
         network = session.json(

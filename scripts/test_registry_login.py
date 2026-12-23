@@ -26,11 +26,11 @@ def main():
             report.state(),
             report.directory,
             args.assets,
-            daemon_args=[
+            daemon_args=(
                 *("--registry-http-loopback", registry.authority),
                 *("--seal-file", seal_key(args.capsid, report.root / "seal.key")),
                 *("--docker-socket", args.docker_socket),
-            ],
+            ),
         )
         report.defer(session.stop_daemon)
         image = f"{registry.authority}/test/app:latest"

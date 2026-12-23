@@ -36,30 +36,6 @@ RUNNING_AT_LOSS = 4
 FROZEN_SECONDS = 12
 
 
-def main():
-    args = suite_parser(__doc__, "capsid", "assets", image=CRAWLER_IMAGE).parse_args()
-    reenter_namespace()
-    with suite(args, image_sha256=digest(args.image)) as report:
-        internet = LocalInternet(report.directory / "internet.log")
-        report.defer(internet.close)
-        session = CliSession(
-            args.capsid,
-            report.state(),
-            report.directory,
-            args.assets,
-            default_egress=None,
-            worker=False,
-        )
-        cluster = Cluster(report, session, 2, cpus=4)
-        options = {
-            "arguments": ["--dns-upstream", DNS, "--guest-assets", args.assets],
-        }
-        cluster.up(**options)
-        session.import_image(args.image, "crawler")
-        crawl(report, session, cluster, options)
-        report.succeed()
-
-
 def crawl(report, session, cluster, options):
     # The example talks to whichever daemon `capsid` does.
     command = report.root / "capsid"
@@ -170,6 +146,30 @@ def crawl(report, session, cluster, options):
     assert seen["groups"] == [], seen
     assert all(entry["held"]["vcpus"] == 0 for entry in seen["workers"]), seen
     report.check("no sandbox is left, also on the worker that came back")
+
+
+def main():
+    args = suite_parser(__doc__, "capsid", "assets", image=CRAWLER_IMAGE).parse_args()
+    reenter_namespace()
+    with suite(args, image_sha256=digest(args.image)) as report:
+        internet = LocalInternet(report.directory / "internet.log")
+        report.defer(internet.close)
+        session = CliSession(
+            args.capsid,
+            report.state(),
+            report.directory,
+            args.assets,
+            default_egress=None,
+            worker=False,
+        )
+        cluster = Cluster(report, session, 2, cpus=4)
+        options = {
+            "arguments": ["--dns-upstream", DNS, "--guest-assets", args.assets],
+        }
+        cluster.up(**options)
+        session.import_image(args.image, "crawler")
+        crawl(report, session, cluster, options)
+        report.succeed()
 
 
 if __name__ == "__main__":

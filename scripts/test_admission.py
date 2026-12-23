@@ -55,8 +55,7 @@ export default {{
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "image")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "image").parse_args()
     with suite(args, image=args.image) as report:
         base = report.root
         root = report.state()
@@ -66,10 +65,9 @@ def main():
             root,
             report.directory,
             args.assets,
-            daemon_args=["--seal-file", key],
+            daemon_args=("--seal-file", key),
         )
         report.defer(session.stop_daemon)
-
         report.defer(session.remove_everything)
 
         def host(project):

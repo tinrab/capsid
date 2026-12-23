@@ -39,25 +39,13 @@ EXAMPLES = REPO / "examples"
 FIXTURES = REPO / "fixtures"
 
 
-def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    parser.add_argument("example", choices=sorted(CHECKS))
-    add_driver_argument(parser)
-    args = parser.parse_args()
-    # The chat rooms run in Firecracker, and the other examples under gVisor.
-    requires = prerequisites if args.example in ("rooms", "databases") else runsc
-    with suite(args, requires=requires, example=args.example) as report:
-        CHECKS[args.example](report, report.state(), args)
-        report.succeed()
-
-
 def create_session(report, state, args, *daemon_args):
     session = CliSession(
         args.capsid,
         state,
         report.directory,
         args.assets,
-        daemon_args=["--gpu-headroom", "0", *daemon_args],
+        daemon_args=("--gpu-headroom", "0", *daemon_args),
     )
     report.defer(NodeObserver(session).close)
     report.defer(session.stop_daemon)
@@ -614,6 +602,18 @@ CHECKS = {
     "rooms": rooms,
     "databases": databases,
 }
+
+
+def main():
+    parser = suite_parser(__doc__, "capsid", "assets")
+    parser.add_argument("example", choices=sorted(CHECKS))
+    add_driver_argument(parser)
+    args = parser.parse_args()
+    # The chat rooms run in Firecracker, and the other examples under gVisor.
+    requires = prerequisites if args.example in ("rooms", "databases") else runsc
+    with suite(args, requires=requires, example=args.example) as report:
+        CHECKS[args.example](report, report.state(), args)
+        report.succeed()
 
 
 if __name__ == "__main__":

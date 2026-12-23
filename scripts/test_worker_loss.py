@@ -12,15 +12,14 @@ from committed_image import commit
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
     with suite(args) as report:
-        root, output = report.root, report.directory
+        root = report.root
         state = report.state()
         session = CliSession(
             args.capsid,
             state,
-            output,
+            report.directory,
             args.assets,
             worker=False,
         )

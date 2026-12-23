@@ -85,22 +85,20 @@ class Client:
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
 
     def missing():
         return tools("ssh", "sftp", "scp", "ssh-keygen") or prerequisites()
 
     with suite(args, requires=missing) as report:
         root = report.root
-        state = report.state()
         port = unused_port()
         gateway = f"127.0.0.1:{port}"
         # The leader makes the gateway's host key once the keyring is open.
         seal = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
             args.capsid,
-            state,
+            report.state(),
             report.directory,
             args.assets,
             daemon_args=("--seal-file", seal, "--ssh-listen", gateway),

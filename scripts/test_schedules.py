@@ -57,8 +57,7 @@ jobs.app.deploy()
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "image")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "image").parse_args()
     with suite(args, image=args.image) as report:
         root = report.state()
         session = CliSession(

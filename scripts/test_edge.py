@@ -38,8 +38,7 @@ PROGRAM = (
 def main():
     args = suite_parser(__doc__, "capsid", "assets").parse_args()
     with suite(args) as report:
-        root, output = report.root, report.directory
-        state = report.state()
+        root = report.root
         certificates = root / "certificates"
         certificates.mkdir(mode=0o700)
         # One level of names below a project's.
@@ -52,15 +51,17 @@ def main():
         seal = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
             args.capsid,
-            state,
-            output,
+            report.state(),
+            report.directory,
             args.assets,
-            daemon_args=["--edge", f"127.0.0.1:{plain}"]
-            + ["--api-listen", free_endpoint(), "--seal-file", seal],
+            daemon_args=(
+                *("--edge", f"127.0.0.1:{plain}"),
+                *("--api-listen", free_endpoint(), "--seal-file", seal),
+            ),
         )
         cluster = Cluster(report, session, 1, cpus=None)
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=16)
-        report.defer(lambda: pool.shutdown(wait=False, cancel_futures=True))
+        report.defer(pool.shutdown, wait=False, cancel_futures=True)
 
         def call(
             host,
@@ -284,8 +285,10 @@ port = 8080
         # A second edge, on a worker that has to be let in.
         [node] = cluster.up(
             labels=["place=far"],
-            arguments=["--edge", f"127.0.0.1:{secure}"]
-            + ["--edge-certificates", certificates],
+            arguments=(
+                *("--edge", f"127.0.0.1:{secure}"),
+                *("--edge-certificates", certificates),
+            ),
         )
         time.sleep(2)
         refused = call(acme, key=ours, port=secure)

@@ -425,7 +425,7 @@ def main():
     with suite(args, image=args.image) as report:
         session = CliSession(
             args.capsid,
-            report.root,
+            report.state(),
             report.directory,
             args.assets,
             worker=False,

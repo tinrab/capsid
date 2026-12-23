@@ -207,12 +207,11 @@ def stored_version(root, class_id, key):
 
 def cluster_suite(args):
     with suite(args) as report:
-        base, output = report.root, report.directory
-        root = report.state()
+        root = report.root
         session = CliSession(
             args.capsid,
-            root,
-            output,
+            report.state(),
+            report.directory,
             args.assets,
             worker=False,
         )
@@ -233,10 +232,10 @@ def cluster_suite(args):
 
         nodes = cluster.up()
 
-        definition = base / "counters.toml"
+        definition = root / "counters.toml"
         definition.write_text(CLASS)
         class_id = session.json("durable", "class", "create", definition)["id"]
-        directory = base / "counter"
+        directory = root / "counter"
         directory.mkdir()
         (directory / "script.toml").write_text(SETTINGS)
         (directory / "index.js").write_text(SOURCE)
@@ -417,18 +416,17 @@ def main():
         cluster_suite(args)
         return
     with suite(args) as report:
-        base, output = report.root, report.directory
+        root = report.root
         root = report.state()
         edge = unused_port()
         session = CliSession(
             args.capsid,
             root,
-            output,
+            report.directory,
             args.assets,
-            daemon_args=["--edge", f"127.0.0.1:{edge}"],
+            daemon_args=("--edge", f"127.0.0.1:{edge}"),
         )
         report.defer(session.stop_daemon)
-
         report.defer(session.remove_everything)
         report.keep_logs(session)
 
@@ -509,7 +507,7 @@ def main():
 
         session.start()
 
-        definition = base / "counters.toml"
+        definition = root / "counters.toml"
         definition.write_text(CLASS)
         created = session.json("durable", "class", "create", definition)
         class_id = created["id"]
@@ -517,11 +515,11 @@ def main():
             "a class backed by a script export is created with its shards",
             created["spec"]["script"] == "counter" and len(shards()) == SHARDS,
         )
-        rooms_definition = base / "rooms.toml"
+        rooms_definition = root / "rooms.toml"
         rooms_definition.write_text(ROOMS)
         session.json("durable", "class", "create", rooms_definition)
 
-        directory = base / "counter"
+        directory = root / "counter"
         directory.mkdir()
         (directory / "script.toml").write_text(SETTINGS)
         (directory / "index.js").write_text(SOURCE)

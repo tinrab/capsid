@@ -189,7 +189,7 @@ def main():
     )
     parser.add_argument("--enrolled", action="store_true")
     args = parser.parse_args()
-    docker = ["--docker-socket", args.docker_socket] if args.runtime == "docker" else []
+    docker = ("--docker-socket", args.docker_socket) if args.runtime == "docker" else ()
     with suite(
         args,
         requires=lambda: runtime(args.runtime, args.docker_socket),
@@ -206,7 +206,7 @@ def main():
         )
         if args.enrolled:
             cluster = Cluster(report, session, 1, cpus=None)
-            cluster.up(arguments=[*docker, "--guest-assets", args.assets])
+            cluster.up(arguments=(*docker, "--guest-assets", args.assets))
         else:
             report.defer(NodeObserver(session).close)
             report.defer(session.stop_daemon)

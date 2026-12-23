@@ -52,9 +52,49 @@ READINESS = (
 )
 
 
+def serve_proxy(controller, root, report_dir, public):
+    """Enroll a service proxy and publish `web` on `public`."""
+    state = root / "proxy"
+    grant = root / "proxy.json"
+    controller.command("cluster", "token", "--role", "proxy", "--output", grant)
+    subprocess.run(
+        [
+            controller.capsid,
+            "--json",
+            "proxy",
+            "join",
+            "--state-dir",
+            state,
+            "--enrollment-file",
+            grant,
+        ],
+        capture_output=True,
+        check=True,
+        timeout=15,
+        env=controller.environment,
+    )
+    with (report_dir / "proxy.log").open("wb") as output:
+        return subprocess.Popen(
+            [
+                controller.capsid,
+                "proxy",
+                "serve",
+                "--state-dir",
+                state,
+                "--service",
+                "web",
+                "--publish",
+                f"127.0.0.1:{public}:8080",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=output,
+            env=controller.environment,
+        )
+
+
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
     failovers = []
     with suite(args, failovers=failovers) as report:
         require_fault_injection(args.capsid)
@@ -879,47 +919,6 @@ def main():
         current.wait(lambda: live_vmms() == 0, 60)
         report.check("every instance is removed, and no VM is left")
         report.succeed()
-
-
-def serve_proxy(controller, root, report_dir, public):
-    """Enroll a service proxy and publish `web` on `public`."""
-    state = root / "proxy"
-    grant = root / "proxy.json"
-    controller.command("cluster", "token", "--role", "proxy", "--output", grant)
-    subprocess.run(
-        [
-            controller.capsid,
-            "--json",
-            "proxy",
-            "join",
-            "--state-dir",
-            state,
-            "--enrollment-file",
-            grant,
-        ],
-        capture_output=True,
-        check=True,
-        timeout=15,
-        env=controller.environment,
-    )
-    with (report_dir / "proxy.log").open("wb") as output:
-        return subprocess.Popen(
-            [
-                controller.capsid,
-                "proxy",
-                "serve",
-                "--state-dir",
-                state,
-                "--service",
-                "web",
-                "--publish",
-                f"127.0.0.1:{public}:8080",
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=output,
-            stderr=output,
-            env=controller.environment,
-        )
 
 
 if __name__ == "__main__":

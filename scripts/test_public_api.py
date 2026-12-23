@@ -129,148 +129,6 @@ def echoed(port, line):
         return connection.makefile("rb").read()
 
 
-def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
-    with suite(args) as report:
-        root = report.root
-        certificates = root / "certificates"
-        certificates.mkdir(mode=0o700)
-        # One level of names below the project's. The edge reads every pair in its
-        # directory, so the CA lives beside it.
-        names = (f"DNS:{PROJECT_DOMAIN}", f"DNS:*.{PROJECT_DOMAIN}")
-        trusted = signed(certificates, "site", *names, authority=root)
-        # Three controllers, each with its worker and an edge on it.
-        controllers = Controllers(report, args.capsid, args.assets, seal=True)
-        for controller in controllers:
-            controller.edge = unused_port()
-            controller.daemon_args += (
-                *("--edge", f"127.0.0.1:{controller.edge}"),
-                *("--edge-certificates", certificates),
-            )
-        report.defer(controllers.remove_everything)
-        controllers.up()
-        current = controllers.leader()
-        followers = controllers.followers()
-        current.command("profile", "put", "operators", "--hosts", DOMAIN)
-        current.command("project", "create", "ops", "--profile", "operators")
-        current.import_image(LAYOUT, "base", "--project", "ops")
-        current.command(
-            "--project", "ops", "route", "put", "api", "--api",
-            "--access", "public", "--host", HOST,
-        )  # fmt: skip
-
-        def remote(edge, name):
-            """A client that knows only the URL of the edge at `edge`."""
-            path = root / f"{name}.json"
-            if not path.exists():
-                current.command(
-                    "--project", "ops", "token", "create", name,
-                    "--credentials", path, "--url", f"https://{HOST}:{edge}",
-                )  # fmt: skip
-            client = current.with_credentials(path)
-            client.environment = {
-                **client.environment,
-                "SSL_CERT_FILE": str(trusted),
-                "CAPSID_CONFIG_DIR": str(root / f"config-{name}"),
-            }
-            return client
-
-        agent = remote(followers[0].edge, "agent")
-        failures = []
-
-        def reached():
-            answer = agent.execute("whoami", expected=None)
-            failures.append(answer.stderr.strip())
-            return answer.returncode == 0
-
-        try:
-            agent.wait(
-                reached, 60, description="the API through the edge", daemon=False
-            )
-        finally:
-            report["whoami_failures"] = failures[-3:]
-        whoami = agent.json("whoami")
-        report["whoami"] = whoami
-        report.check(
-            "a client with only a URL and a token reaches the API through an edge",
-            "agent" in json.dumps(whoami["principal"]),
-        )
-        report.check(
-            "a request without a bearer is refused",
-            edge_status(followers[0].edge, "/v1/whoami", trusted) == 401,
-        )
-
-        agent.command(
-            "run", "-d", "--name", "box", "--memory-mib", "128", "--writable-mib", "64",
-            "--entrypoint", "/bin/busybox", "base", "--", "nc", "-lk", "-p", str(ECHO_PORT), "-e", "/bin/busybox", "cat",
-            timeout=300,
-        )  # fmt: skip
-
-        def observed():
-            kind = agent.json("inspect", "box")["observed"]["kind"]
-            assert kind not in ("failed", "unknown", "removed"), kind
-            return kind == "running"
-
-        agent.wait(observed, 120, description="the sandbox running", daemon=False)
-        said = agent.command("exec", "box", "--", "/bin/busybox", "echo", "hello")
-        sent = root / "sent.txt"
-        sent.write_text("through the edge\n")
-        agent.command("cp", sent, "box:/tmp/sent.txt")
-        back = root / "back.txt"
-        agent.command("cp", "box:/tmp/sent.txt", back)
-        report.check(
-            "a follower's edge runs a sandbox, a command, and copies both ways at the leader",
-            said.strip() == "hello" and back.read_text() == sent.read_text(),
-        )
-
-        forwarded = unused_port()
-        forward = subprocess.Popen(
-            [str(agent.capsid), "forward", "box", f"{forwarded}:{ECHO_PORT}"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=agent.environment,
-        )
-        report.defer(forward.kill)
-        heard = agent.wait(
-            lambda: echoed(forwarded, b"both ways\n"),
-            60,
-            description="the forward through the edge",
-            daemon=False,
-            ignored=(OSError,),
-        )
-        forward.kill()
-        report.check("a TCP forward goes through the edge", heard == b"both ways\n")
-
-        member = remote(current.edge, "member")
-        refused = member.execute(
-            "route", "put", "second", "--api", "--access", "public",
-            "--host", f"second.{PROJECT_DOMAIN}", expected=FAILURE,
-        )  # fmt: skip
-        report.check(
-            "only a cluster administrator puts the API on the internet",
-            "may not" in refused.stderr,
-        )
-
-        browser_sign_in(report, current, followers[0].edge, trusted)
-
-        # The leader stops with its edge; the others reach its successor. The
-        # sandbox may have been on the stopped node, so only the API is asked.
-        current.stop_daemon()
-        survivor = next(c for c in followers if c.running)
-        after = remote(survivor.edge, "agent")
-        started = time.monotonic()
-        after.wait(
-            lambda: after.execute("whoami", expected=None).returncode == 0,
-            180,
-            description="the API through an edge after the leader stopped",
-            daemon=False,
-        )
-        report["successor_seconds"] = time.monotonic() - started
-        report.check("an edge reaches the leader that follows a stopped one")
-        report.succeed()
-
-
 def browser_sign_in(report, current, edge, trusted):
     """A person signs in at the edge, once for a registered client and once
     for the CLI."""
@@ -585,6 +443,147 @@ def over_mcp(report, current, browser, issuer, access):
         "the token acts in no project where the person holds no role",
         failed and value["failure"] in ("permission_denied", "not_found"),
     )
+
+
+def main():
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
+    with suite(args) as report:
+        root = report.root
+        certificates = root / "certificates"
+        certificates.mkdir(mode=0o700)
+        # One level of names below the project's. The edge reads every pair in its
+        # directory, so the CA lives beside it.
+        names = (f"DNS:{PROJECT_DOMAIN}", f"DNS:*.{PROJECT_DOMAIN}")
+        trusted = signed(certificates, "site", *names, authority=root)
+        # Three controllers, each with its worker and an edge on it.
+        controllers = Controllers(report, args.capsid, args.assets, seal=True)
+        for controller in controllers:
+            controller.edge = unused_port()
+            controller.daemon_args += (
+                *("--edge", f"127.0.0.1:{controller.edge}"),
+                *("--edge-certificates", certificates),
+            )
+        report.defer(controllers.remove_everything)
+        controllers.up()
+        current = controllers.leader()
+        followers = controllers.followers()
+        current.command("profile", "put", "operators", "--hosts", DOMAIN)
+        current.command("project", "create", "ops", "--profile", "operators")
+        current.import_image(LAYOUT, "base", "--project", "ops")
+        current.command(
+            "--project", "ops", "route", "put", "api", "--api",
+            "--access", "public", "--host", HOST,
+        )  # fmt: skip
+
+        def remote(edge, name):
+            """A client that knows only the URL of the edge at `edge`."""
+            path = root / f"{name}.json"
+            if not path.exists():
+                current.command(
+                    "--project", "ops", "token", "create", name,
+                    "--credentials", path, "--url", f"https://{HOST}:{edge}",
+                )  # fmt: skip
+            client = current.with_credentials(path)
+            client.environment = {
+                **client.environment,
+                "SSL_CERT_FILE": str(trusted),
+                "CAPSID_CONFIG_DIR": str(root / f"config-{name}"),
+            }
+            return client
+
+        agent = remote(followers[0].edge, "agent")
+        failures = []
+
+        def reached():
+            answer = agent.execute("whoami", expected=None)
+            failures.append(answer.stderr.strip())
+            return answer.returncode == 0
+
+        try:
+            agent.wait(
+                reached, 60, description="the API through the edge", daemon=False
+            )
+        finally:
+            report["whoami_failures"] = failures[-3:]
+        whoami = agent.json("whoami")
+        report["whoami"] = whoami
+        report.check(
+            "a client with only a URL and a token reaches the API through an edge",
+            "agent" in json.dumps(whoami["principal"]),
+        )
+        report.check(
+            "a request without a bearer is refused",
+            edge_status(followers[0].edge, "/v1/whoami", trusted) == 401,
+        )
+
+        agent.command(
+            "run", "-d", "--name", "box", "--memory-mib", "128", "--writable-mib", "64",
+            "--entrypoint", "/bin/busybox", "base", "--", "nc", "-lk", "-p", str(ECHO_PORT), "-e", "/bin/busybox", "cat",
+            timeout=300,
+        )  # fmt: skip
+
+        def observed():
+            kind = agent.json("inspect", "box")["observed"]["kind"]
+            assert kind not in ("failed", "unknown", "removed"), kind
+            return kind == "running"
+
+        agent.wait(observed, 120, description="the sandbox running", daemon=False)
+        said = agent.command("exec", "box", "--", "/bin/busybox", "echo", "hello")
+        sent = root / "sent.txt"
+        sent.write_text("through the edge\n")
+        agent.command("cp", sent, "box:/tmp/sent.txt")
+        back = root / "back.txt"
+        agent.command("cp", "box:/tmp/sent.txt", back)
+        report.check(
+            "a follower's edge runs a sandbox, a command, and copies both ways at the leader",
+            said.strip() == "hello" and back.read_text() == sent.read_text(),
+        )
+
+        forwarded = unused_port()
+        forward = subprocess.Popen(
+            [str(agent.capsid), "forward", "box", f"{forwarded}:{ECHO_PORT}"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=agent.environment,
+        )
+        report.defer(forward.kill)
+        heard = agent.wait(
+            lambda: echoed(forwarded, b"both ways\n"),
+            60,
+            description="the forward through the edge",
+            daemon=False,
+            ignored=(OSError,),
+        )
+        forward.kill()
+        report.check("a TCP forward goes through the edge", heard == b"both ways\n")
+
+        member = remote(current.edge, "member")
+        refused = member.execute(
+            "route", "put", "second", "--api", "--access", "public",
+            "--host", f"second.{PROJECT_DOMAIN}", expected=FAILURE,
+        )  # fmt: skip
+        report.check(
+            "only a cluster administrator puts the API on the internet",
+            "may not" in refused.stderr,
+        )
+
+        browser_sign_in(report, current, followers[0].edge, trusted)
+
+        # The leader stops with its edge; the others reach its successor. The
+        # sandbox may have been on the stopped node, so only the API is asked.
+        current.stop_daemon()
+        survivor = next(c for c in followers if c.running)
+        after = remote(survivor.edge, "agent")
+        started = time.monotonic()
+        after.wait(
+            lambda: after.execute("whoami", expected=None).returncode == 0,
+            180,
+            description="the API through an edge after the leader stopped",
+            daemon=False,
+        )
+        report["successor_seconds"] = time.monotonic() - started
+        report.check("an edge reaches the leader that follows a stopped one")
+        report.succeed()
 
 
 if __name__ == "__main__":

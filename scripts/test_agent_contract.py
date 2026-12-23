@@ -108,111 +108,6 @@ class Mcp:
         self.process.wait(timeout=30)
 
 
-def main():
-    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
-    with suite(args) as report:
-        session = CliSession(args.capsid, report.state(), report.directory, args.assets)
-        report.defer(NodeObserver(session).close)
-        report.defer(session.stop_daemon)
-        report.defer(session.remove_everything)
-        session.start()
-        session.import_image(args.layout, "base")
-
-        missing = session.execute(
-            "--json", "inspect", "nowhere", expected=EXIT_CODES["not_found"]
-        )
-        body = failure(missing)
-        assert body["failure"] == "not_found" and "nowhere" in body["reason"], body
-        assert missing.stdout == "", missing.stdout
-        plain = session.execute("inspect", "nowhere", expected=EXIT_CODES["not_found"])
-        assert plain.stderr.startswith("capsid: "), plain.stderr
-        report.check("a failure is a JSON line on stderr and exits with its category")
-
-        refused = session.execute(
-            "--json", "inspect", "--no-such-flag", expected=EXIT_CODES["invalid_input"]
-        )
-        assert failure(refused)["failure"] == "invalid_input", refused.stderr
-        report.check("a bad command line fails the same way")
-
-        reply = session.request(
-            "POST",
-            "/v1/instances/nowhere/fs",
-            {"operation": {"op": "stat", "path": "/"}},
-            expected=404,
-        )
-        assert set(reply) == {"failure", "reason"}, reply
-        assert reply["failure"] == "not_found", reply
-        report.check("the API answers with the same failure body")
-
-        idle(session, "box")
-
-        def fs(*argv, expected=0, input=None):
-            return session.execute("fs", *argv, expected=expected, input=input)
-
-        text = "".join(f"line {number}\n" for number in range(200_000))
-        assert len(text) > 2 * 1024 * 1024
-        fs("mkdir", "-p", "box", "/work/notes")
-        fs("mkdir", "-p", "box", "/work/notes")
-        fs("write", "box", "/work/notes/big.txt", input=text)
-        assert fs("cat", "box", "/work/notes/big.txt").stdout == text
-        part = fs("cat", "box", "/work/notes/big.txt", "--offset", 5, "--length", 6)
-        assert part.stdout == "0\nline", part.stdout
-        fs("write", "box", "/work/notes/big.txt", "--append", input="end\n")
-        stat = session.json("fs", "stat", "box", "/work/notes/big.txt")
-        assert stat["kind"] == "file" and stat["size"] == len(text) + 4, stat
-        fs("write", "box", "/work/notes/small.txt", input="short")
-        fs("mv", "box", "/work/notes/small.txt", "/work/kept.txt")
-        listed = session.json("fs", "ls", "box", "/work")
-        assert [entry["name"] for entry in listed] == ["kept.txt", "notes"], listed
-        exec_cat = session.command("exec", "box", "--", "cat", "/work/kept.txt")
-        assert exec_cat == "short", exec_cat
-        report.check("fs writes, reads, lists, and renames files in a running sandbox")
-
-        def category(*argv):
-            result = session.execute("--json", "fs", *argv, expected=None)
-            body = failure(result)
-            assert result.returncode == EXIT_CODES[body["failure"]], (result, body)
-            return body["failure"]
-
-        assert category("cat", "box", "/work/absent") == "not_found"
-        assert category("rm", "box", "/work/notes") == "conflict"
-        assert category("mkdir", "box", "/work") == "conflict"
-        assert category("cat", "box", "/work/../etc/hostname") == "invalid_input"
-        assert category("rm", "-r", "box", "/") == "invalid_input"
-        fs("rm", "box", "-f", "/work/absent")
-        fs("rm", "box", "-r", "/work/notes")
-        report.check(
-            "fs refusals name their category",
-            category("stat", "box", "/work/notes") == "not_found",
-        )
-
-        session.command(
-            "exec", "box", "--", "/bin/busybox", "ln", "-s", "../../../..", "/work/up"
-        )
-        link = session.json("fs", "stat", "box", "/work/up")
-        assert link["kind"] == "symlink", link
-        assert fs("cat", "box", "/work/up/work/kept.txt").stdout == "short"
-        fs("rm", "-r", "box", "/work/up")
-        report.check(
-            "fs resolves symlinks inside the sandbox",
-            fs("cat", "box", "/work/kept.txt").stdout == "short",
-        )
-
-        session.command("stop", "box")
-        report.check(
-            "fs on a stopped sandbox is a conflict",
-            category("stat", "box", "/") == "conflict",
-        )
-
-        with (report.directory / "mcp.log").open("wb") as log:
-            mcp = Mcp(session, log)
-        report.defer(mcp.process.kill)
-        mcp_session(mcp, report)
-        mcp.close()
-        exec_from_a_sandbox(session, report)
-        report.succeed()
-
-
 def mcp_session(mcp, report):
     initialized = mcp.request(
         "initialize",
@@ -421,6 +316,111 @@ def exec_from_a_sandbox(session, report):
         answer == {"stdout": "from the parent\n", "exit": {"kind": "code", "value": 0}}
         and written == "from the parent\n",
     )
+
+
+def main():
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
+    with suite(args) as report:
+        session = CliSession(args.capsid, report.state(), report.directory, args.assets)
+        report.defer(NodeObserver(session).close)
+        report.defer(session.stop_daemon)
+        report.defer(session.remove_everything)
+        session.start()
+        session.import_image(args.layout, "base")
+
+        missing = session.execute(
+            "--json", "inspect", "nowhere", expected=EXIT_CODES["not_found"]
+        )
+        body = failure(missing)
+        assert body["failure"] == "not_found" and "nowhere" in body["reason"], body
+        assert missing.stdout == "", missing.stdout
+        plain = session.execute("inspect", "nowhere", expected=EXIT_CODES["not_found"])
+        assert plain.stderr.startswith("capsid: "), plain.stderr
+        report.check("a failure is a JSON line on stderr and exits with its category")
+
+        refused = session.execute(
+            "--json", "inspect", "--no-such-flag", expected=EXIT_CODES["invalid_input"]
+        )
+        assert failure(refused)["failure"] == "invalid_input", refused.stderr
+        report.check("a bad command line fails the same way")
+
+        reply = session.request(
+            "POST",
+            "/v1/instances/nowhere/fs",
+            {"operation": {"op": "stat", "path": "/"}},
+            expected=404,
+        )
+        assert set(reply) == {"failure", "reason"}, reply
+        assert reply["failure"] == "not_found", reply
+        report.check("the API answers with the same failure body")
+
+        idle(session, "box")
+
+        def fs(*argv, expected=0, input=None):
+            return session.execute("fs", *argv, expected=expected, input=input)
+
+        text = "".join(f"line {number}\n" for number in range(200_000))
+        assert len(text) > 2 * 1024 * 1024
+        fs("mkdir", "-p", "box", "/work/notes")
+        fs("mkdir", "-p", "box", "/work/notes")
+        fs("write", "box", "/work/notes/big.txt", input=text)
+        assert fs("cat", "box", "/work/notes/big.txt").stdout == text
+        part = fs("cat", "box", "/work/notes/big.txt", "--offset", 5, "--length", 6)
+        assert part.stdout == "0\nline", part.stdout
+        fs("write", "box", "/work/notes/big.txt", "--append", input="end\n")
+        stat = session.json("fs", "stat", "box", "/work/notes/big.txt")
+        assert stat["kind"] == "file" and stat["size"] == len(text) + 4, stat
+        fs("write", "box", "/work/notes/small.txt", input="short")
+        fs("mv", "box", "/work/notes/small.txt", "/work/kept.txt")
+        listed = session.json("fs", "ls", "box", "/work")
+        assert [entry["name"] for entry in listed] == ["kept.txt", "notes"], listed
+        exec_cat = session.command("exec", "box", "--", "cat", "/work/kept.txt")
+        assert exec_cat == "short", exec_cat
+        report.check("fs writes, reads, lists, and renames files in a running sandbox")
+
+        def category(*argv):
+            result = session.execute("--json", "fs", *argv, expected=None)
+            body = failure(result)
+            assert result.returncode == EXIT_CODES[body["failure"]], (result, body)
+            return body["failure"]
+
+        assert category("cat", "box", "/work/absent") == "not_found"
+        assert category("rm", "box", "/work/notes") == "conflict"
+        assert category("mkdir", "box", "/work") == "conflict"
+        assert category("cat", "box", "/work/../etc/hostname") == "invalid_input"
+        assert category("rm", "-r", "box", "/") == "invalid_input"
+        fs("rm", "box", "-f", "/work/absent")
+        fs("rm", "box", "-r", "/work/notes")
+        report.check(
+            "fs refusals name their category",
+            category("stat", "box", "/work/notes") == "not_found",
+        )
+
+        session.command(
+            "exec", "box", "--", "/bin/busybox", "ln", "-s", "../../../..", "/work/up"
+        )
+        link = session.json("fs", "stat", "box", "/work/up")
+        assert link["kind"] == "symlink", link
+        assert fs("cat", "box", "/work/up/work/kept.txt").stdout == "short"
+        fs("rm", "-r", "box", "/work/up")
+        report.check(
+            "fs resolves symlinks inside the sandbox",
+            fs("cat", "box", "/work/kept.txt").stdout == "short",
+        )
+
+        session.command("stop", "box")
+        report.check(
+            "fs on a stopped sandbox is a conflict",
+            category("stat", "box", "/") == "conflict",
+        )
+
+        with (report.directory / "mcp.log").open("wb") as log:
+            mcp = Mcp(session, log)
+        report.defer(mcp.process.kill)
+        mcp_session(mcp, report)
+        mcp.close()
+        exec_from_a_sandbox(session, report)
+        report.succeed()
 
 
 if __name__ == "__main__":

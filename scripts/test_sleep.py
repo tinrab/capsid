@@ -364,11 +364,11 @@ def files_of(root, ids):
 def main():
     args = suite_parser(__doc__, "capsid", "assets", "image", "cluster").parse_args()
     with suite(args, image=args.image) as report:
-        root, output = report.root, report.directory
+        root = report.state()
         session = CliSession(
             args.capsid,
             root,
-            output,
+            report.directory,
             args.assets,
             worker=not args.cluster,
         )

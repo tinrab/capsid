@@ -419,8 +419,9 @@ def versions(report, session, ciphertext):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", python_layout=PYTHON_LAYOUT)
-    args = parser.parse_args()
+    args = suite_parser(
+        __doc__, "capsid", "assets", python_layout=PYTHON_LAYOUT
+    ).parse_args()
 
     with suite(
         args, requires=lambda: tools("openssl", "ssh-keygen", "runsc")

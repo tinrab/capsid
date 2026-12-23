@@ -28,7 +28,6 @@ def main():
     args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
     with suite(args, requires=runsc) as report:
         require_fault_injection(args.capsid)
-        root = report.root
         session = CliSession(
             args.capsid, report.state(), report.directory, args.assets, worker=False
         )
@@ -38,7 +37,7 @@ def main():
             pretend(cluster.workers[index].root, text)
 
         def start(index):
-            return cluster.start(index, arguments=["--gpu-headroom", "0"])
+            return cluster.start(index, arguments=("--gpu-headroom", "0"))
 
         def gpus():
             return {gpu["uuid"]: gpu for gpu in session.json("node", "gpus")}
@@ -157,7 +156,7 @@ def main():
         session.wait(lambda: not held(), timeout=60)
         report.check("removed sandboxes give their gpus back")
 
-        service = root / "model.toml"
+        service = report.root / "model.toml"
         service.write_text(
             'name = "model"\nkind = "service"\nimage = "base"\nruntime = "gvisor"\n'
             'egress = "none"\nentrypoint = "/bin/busybox"\nargv = ["sleep", "3600"]\n'

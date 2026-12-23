@@ -18,8 +18,7 @@ from manifest import write_manifest
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
     with suite(args) as report:
         session = CliSession(args.capsid, report.state(), report.directory, args.assets)
         report.defer(session.stop_daemon)

@@ -28,10 +28,9 @@ PROGRAM = (
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
     with suite(args) as report:
-        root = report.root
+        root = report.state()
         registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
         session = CliSession(

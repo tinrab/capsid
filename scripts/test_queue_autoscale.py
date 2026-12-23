@@ -14,8 +14,7 @@ from registry_fixture import RegistryFixture
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
     faults = fault_injection(args.capsid)
     with suite(args, free_disk_gib=20) as report:
         registry = RegistryFixture(LAYOUT)

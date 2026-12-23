@@ -145,10 +145,9 @@ class Jobs(Fixture):
 
 
 def main():
-    parser = suite_parser(
+    args = suite_parser(
         __doc__, "capsid", "assets", "wheel", python_layout=PYTHON_LAYOUT
-    )
-    args = parser.parse_args()
+    ).parse_args()
     with python_suite(args) as (report, session, _):
         root, output = session.root, report.directory
         lab = Jobs(session)

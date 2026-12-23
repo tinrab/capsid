@@ -21,8 +21,7 @@ from service_programs import SERVER
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
     faults = fault_injection(args.capsid)
     with suite(args) as report:
         registry = RegistryFixture(LAYOUT, IDENTITY_LAYOUT)

@@ -65,10 +65,9 @@ def reproducible(report, session, args):
 
 
 def main():
-    parser = suite_parser(
+    args = suite_parser(
         __doc__, "capsid", "assets", "wheel", python_layout=PYTHON_LAYOUT
-    )
-    args = parser.parse_args()
+    ).parse_args()
     with python_suite(args) as (report, session, lab):
         root = session.root
         queue = PreparedQueue(session)
@@ -101,6 +100,9 @@ def main():
         reproducible(report, session, args)
         source = lab.python_source(
             {"server.py": SERVER, "task.py": TASK, "version": "v1"}, args.wheel
+        )
+        machine = lab.exec(
+            source, "/bin/sh", "-c", "cat /etc/machine-id 2>/dev/null || true"
         )
         images = []
         for version in ("v1", "v2"):
@@ -152,7 +154,7 @@ def main():
             identities.append(lab.exec(instance, "/bin/cat", "/etc/machine-id").strip())
         report.check(
             "scale-out creates independent workers from the pinned image",
-            len(set(identities)) == 2,
+            len(set(identities)) == 2 and machine.strip() not in identities,
         )
         for instance in list(queue.active):
             queue.release(instance)

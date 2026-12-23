@@ -520,7 +520,6 @@ def single(args):
 
 def cluster(args):
     with suite(args, requires=runsc) as report:
-        root = report.root
         # Each controller keeps its own worker, without an ingress, through
         # which its API reaches the workers that hold blobs.
         controllers = Controllers(report, args.capsid, args.assets, seal=True)
@@ -556,7 +555,7 @@ def cluster(args):
         read = raw(follower, "bucket", "object", "get", "shared", "one", "-").stdout
         report.check("a follower reads an object put through the leader", read == data)
 
-        python_and_packages(current, root, args)
+        python_and_packages(current, report.root, args)
         current.command(
             "run", "-d", "--name", "uploader", "--runtime", "gvisor",
             "--label", "pool=s3", "--memory-mib", "512", "--writable-mib", "256",
@@ -607,10 +606,9 @@ def cluster(args):
 
 
 def main():
-    parser = suite_parser(
+    args = suite_parser(
         __doc__, "capsid", "assets", "cluster", python_layout=PYTHON_LAYOUT
-    )
-    args = parser.parse_args()
+    ).parse_args()
     if args.cluster:
         cluster(args)
     else:

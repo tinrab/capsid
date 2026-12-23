@@ -63,10 +63,9 @@ POOL = {
 
 
 def main():
-    parser = suite_parser(
+    args = suite_parser(
         __doc__, "capsid", "assets", "wheel", python_layout=PYTHON_LAYOUT
-    )
-    args = parser.parse_args()
+    ).parse_args()
     faults = fault_injection(args.capsid)
     with python_suite(args) as (report, session, lab):
         root, output = session.root, report.directory

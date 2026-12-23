@@ -28,8 +28,7 @@ def http_check(path, **fields):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
     with suite(args) as report:
         root = report.state()
         registry = RegistryFixture(LAYOUT)
@@ -42,7 +41,6 @@ def main():
             daemon_args=("--registry-http-loopback", registry.authority),
         )
         report.defer(session.stop_daemon)
-
         report.defer(session.remove_everything)
 
         def manifest(name, value, *, replicas=1, update=None, readiness=None, **fields):

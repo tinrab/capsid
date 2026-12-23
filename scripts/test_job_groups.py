@@ -80,9 +80,8 @@ class Lab:
         self.report = report
         self.output = report.directory
         self.root = report.root
-        state = report.state()
         self.session = CliSession(
-            args.capsid, state, self.output, args.assets, worker=False
+            args.capsid, report.state(), self.output, args.assets, worker=False
         )
         self.workers = [
             SimpleNamespace(root=self.root / f"w{i}", daemon=None) for i in range(2)

@@ -68,11 +68,9 @@ def fetch(port, path):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "app", "layout", "assets")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "app", "layout", "assets").parse_args()
     with suite(args) as report:
         root, output = report.root, report.directory
-        state = report.state()
         api = free_endpoint()
         registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
@@ -80,7 +78,7 @@ def main():
         key = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
             args.capsid,
-            state,
+            report.state(),
             output,
             args.assets,
             daemon_args=(

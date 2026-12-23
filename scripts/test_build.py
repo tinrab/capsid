@@ -45,7 +45,7 @@ def main():
             report.state(),
             report.directory,
             args.assets,
-            daemon_args=["--registry-http-loopback", registry.authority],
+            daemon_args=("--registry-http-loopback", registry.authority),
         )
         report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)

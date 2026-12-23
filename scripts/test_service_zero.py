@@ -23,14 +23,12 @@ DOWN_WINDOW = 4
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets").parse_args()
     with suite(args) as report:
         root, output = report.root, report.directory
-        state = report.state()
         session = CliSession(
             args.capsid,
-            state,
+            report.state(),
             output,
             args.assets,
             worker=False,
@@ -48,7 +46,7 @@ def main():
         for proxy in proxies:
             cluster.observe(proxy)
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=16)
-        report.defer(lambda: pool.shutdown(wait=False, cancel_futures=True))
+        report.defer(pool.shutdown, wait=False, cancel_futures=True)
         streams = []
 
         report.defer(close_all, streams)

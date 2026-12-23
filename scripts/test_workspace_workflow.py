@@ -31,7 +31,7 @@ def main():
         __doc__, "capsid", "assets", workspace_image=WORKSPACE_IMAGE
     ).parse_args()
     with suite(args, free_disk_gib=23) as report:
-        root = report.root
+        root = report.state()
         session = CliSession(args.capsid, root, report.directory, args.assets)
         observer = NodeObserver(session)
         report.defer(observer.close)

@@ -39,10 +39,9 @@ class Queue(PreparedQueue):
 
 
 def main():
-    parser = suite_parser(
+    args = suite_parser(
         __doc__, "capsid", "assets", "wheel", python_layout=PYTHON_LAYOUT
-    )
-    args = parser.parse_args()
+    ).parse_args()
     faults = fault_injection(args.capsid)
     registry = RegistryFixture(LAYOUT)
     insecure = ("--registry-http-loopback", registry.authority)

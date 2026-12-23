@@ -12,8 +12,7 @@ from cluster_fixture import Cluster, Controller, join_controller
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
     with suite(args) as report:
         root, output = report.root, report.directory
         seal = seal_key(args.capsid, root / "seal.key")

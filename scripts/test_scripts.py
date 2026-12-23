@@ -68,32 +68,745 @@ ASSISTANT = REPO / "examples/scripts/assistant"
 TYPED = REPO / "examples/scripts/typed"
 
 
+OPERATOR = """export default {
+    async fetch(request, env) {
+        const path = new URL(request.url).pathname;
+        const json = { "content-type": "application/json" };
+        const job = (name) => ({
+            name,
+            kind: "job",
+            image: "python",
+            egress: "none",
+            argv: ["python3", "-c", "print('from a script sandbox')"],
+            resources: { vcpus: 1, memory_mib: 256, writable_mib: 64 },
+        });
+        if (path === "/whoami") return env.CAPSID.fetch("/v1/whoami");
+        if (path === "/secrets") {
+            return new Response(String((await env.CAPSID.fetch("/v1/secrets")).status));
+        }
+        if (path === "/customer") {
+            const created = await env.CAPSID.fetch("/v1/projects", {
+                method: "POST",
+                headers: json,
+                body: JSON.stringify({ request_id: crypto.randomUUID(), path: "default/acme" }),
+            });
+            return new Response(String(created.status));
+        }
+        if (path === "/start") {
+            const child = await env.SANDBOXES.create("probe", job("probe"));
+            return Response.json({ name: child.name });
+        }
+        if (path === "/probe") {
+            const child = await env.SANDBOXES.get("probe", { waitMs: 20000 });
+            const finished = child.job?.state?.kind === "finished";
+            const logs = finished ? (await env.SANDBOXES.logs("probe")).text : "";
+            return Response.json({ finished, logs });
+        }
+        if (path === "/over") {
+            try {
+                await env.SANDBOXES.create("extra", job("extra"));
+                return new Response("created");
+            } catch (error) {
+                return new Response(error.message);
+            }
+        }
+        if (path === "/remove") {
+            await env.SANDBOXES.remove("probe");
+            return new Response("removed");
+        }
+        if (path === "/list") {
+            return Response.json((await env.SANDBOXES.list()).map((child) => child.name));
+        }
+        return new Response("unknown", { status: 404 });
+    },
+};
+"""
+
+OPERATOR_SETTINGS = """
+[sandboxes]
+max = 1
+vcpus = 1
+memory_mib = 512
+images = ["python"]
+"""
+
+WATCHER = """export default {
+    async event(event, env) {
+        if (event.kind !== "instance" || event.name !== "pinged") return;
+        await env.FILES.put(`events/${event.sequence}`, event.state);
+    },
+};
+"""
+
+WATCHER_SETTINGS = """
+events = ["instance"]
+
+[buckets]
+FILES = "assets"
+"""
+
+
+def ledgered(report, session, script, deploy, known, fetch):
+    """A script claims a ledger its `[ledgers]` table binds, appends under the
+    claim, reads the entries back, and a read-only binding refuses a write."""
+    session.command("ledger", "create", "journal")
+    session.command("ledger", "create", "audit")
+    source = script(
+        "ledgered",
+        """export default {
+            async fetch(request, env) {
+                const { epoch } = await env.JOURNAL.claim();
+                const appended = await env.JOURNAL.append(["one", "two"], { epoch });
+                const page = await env.JOURNAL.read({ from: appended.start });
+                const tail = await env.JOURNAL.tail({ linearizable: true });
+                let refused = "";
+                try {
+                    await env.WATCHED.append("three");
+                } catch (error) {
+                    refused = String(error);
+                }
+                await env.JOURNAL.release({ epoch });
+                return Response.json({
+                    entries: page.entries.map((entry) => new TextDecoder().decode(entry.data)),
+                    epoch: page.entries[0].epoch === epoch,
+                    tail: tail.next === appended.end + 1,
+                    refused: refused !== "",
+                });
+            },
+        };""",
+        settings='[ledgers]\nJOURNAL = "journal"\nWATCHED = "audit:read"\n',
+    )
+    deploy(source)
+    known("ledgered")
+
+    last = {}
+
+    def answered():
+        # The script host's worker calls the ledger once its route arrives.
+        reply = fetch("ledgered", expected=None)
+        last["reply"] = reply.stdout + reply.stderr
+        return reply.returncode == 0 and json.loads(reply.stdout)
+
+    try:
+        reply = session.wait(answered, timeout=60, interval=1)
+    except TimeoutError:
+        print(f"the script last answered: {last.get('reply')}", file=sys.stderr)
+        logs = session.execute("script", "logs", "ledgered", expected=None)
+        print(f"its logs: {logs.stdout}{logs.stderr}", file=sys.stderr)
+        reply = None
+    report.check(
+        "a script claims a ledger it binds, appends, and reads the entries back",
+        reply
+        == {"entries": ["one", "two"], "epoch": True, "tail": True, "refused": True},
+    )
+    read = session.command("--json", "ledger", "read", "journal")
+    kinds = [json.loads(line)["kind"] for line in read.splitlines() if line.strip()]
+    kept = session.execute("ledger", "rm", "journal", "--yes", expected=None)
+    report.check(
+        "the entries are the ledger's, and the binding keeps the ledger",
+        kinds[-4:] == ["claim", "data", "data", "release"] and kept.returncode != 0,
+    )
+
+
+def typed(report, deploy, known, fetch, root):
+    """A script written in TypeScript deploys once `tsc` compiles it."""
+    copy = root / "typed"
+    shutil.copytree(TYPED, copy, ignore=shutil.ignore_patterns("node_modules", "dist"))
+    # It compiles in place, where `@capsidjs/script` resolves, into the copy.
+    compiler = TYPED / "node_modules/.bin/tsc"
+    built = subprocess.run(
+        [compiler, "-p", TYPED, "--outDir", copy / "dist"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if built.returncode != 0:
+        report.check(f"tsc compiles {TYPED.name}: {built.stdout}{built.stderr}", False)
+        return
+    deploy(copy)
+    known("typed")
+    answer = json.loads(fetch("typed", "/?name=capsid").stdout)
+    report.check(
+        "a script written in TypeScript runs with its typed env",
+        answer == {"message": "Hello, capsid!", "script": "script/typed"},
+    )
+
+
+def operator(report, session, script, deploy, known, fetch, args):
+    """Scripts act on the cluster with their own roles, sandboxes, and events."""
+    session.import_image(args.python_layout, "python")  # fmt: skip
+    deploy(script("operator", OPERATOR, settings=OPERATOR_SETTINGS))
+    known("operator")
+    whoami = json.loads(fetch("operator", "/whoami").stdout)
+    before = fetch("operator", "/secrets").stdout
+    session.command("access", "grant", "admin", "--to", "script/operator")
+    granted = fetch("operator", "/secrets").stdout
+    created = fetch("operator", "/customer").stdout
+    customer = session.execute("project", "inspect", "default/acme", expected=None)
+    session.command("access", "revoke", "admin", "--from", "script/operator")
+    after = fetch("operator", "/secrets").stdout
+    report.check(
+        "a script calls the project API with only the roles granted to it",
+        whoami["principal"]["kind"] == "script"
+        and whoami["principal"]["name"] == "operator"
+        and (before, granted, after) == ("403", "200", "403")
+        and created in ("200", "201")
+        and customer.returncode == 0,
+    )
+
+    started = json.loads(fetch("operator", "/start").stdout)
+    over = fetch("operator", "/over").stdout
+    probe = session.wait(
+        lambda: (
+            (reply := json.loads(fetch("operator", "/probe").stdout))["finished"]
+            and reply
+        ),
+        timeout=300,
+        interval=1,
+    )
+    fetch("operator", "/remove")
+    removed = session.wait(
+        lambda: json.loads(fetch("operator", "/list").stdout) == [],
+        timeout=120,
+        interval=1,
+    )
+    report.check(
+        "a script starts a sandbox within its budget and reads its output",
+        started["name"] == "probe"
+        and "budget" in over
+        and "from a script sandbox" in probe["logs"]
+        and removed,
+    )
+
+    deploy(script("watcher", WATCHER, settings=WATCHER_SETTINGS))
+    known("watcher")
+    session.command(
+        "run", "--rm", "--name", "pinged", "--memory-mib", "256", "python", "--",
+        "python3", "-c", "print('ping')", timeout=300,
+    )  # fmt: skip
+
+    def seen():
+        listed = session.json("bucket", "object", "ls", "assets", "--prefix", "events/")
+        states = [
+            session.execute(
+                "bucket", "object", "get", "assets", entry["key"], "-"
+            ).stdout
+            for entry in listed.get("objects", [])
+        ]
+        return states or None
+
+    states = session.wait(seen, timeout=120, interval=1)
+    report.check(
+        "a script's event handler receives the project's instance events",
+        bool(states),
+    )
+    for name in ("operator", "watcher"):
+        session.json("script", "rm", name)
+    session.command("project", "rm", "default/acme", expected=None)
+
+
+COUNTER = """export default {
+    async reconcile(object, env, ctx) {
+        const job = (name) => ({
+            name,
+            kind: "job",
+            image: "python",
+            egress: "none",
+            argv: ["python3", "-c", `print(${object.spec.count})`],
+            resources: { vcpus: 1, memory_mib: 256, writable_mib: 64 },
+        });
+        const exists = async (name) => {
+            try {
+                await env.SANDBOXES.get(name);
+                return true;
+            } catch {
+                return false;
+            }
+        };
+        // The script removes one sandbox itself; the other goes with the
+        // object, as the sandbox the object owns.
+        const counted = `counter-${object.name}`;
+        const kept = `${counted}-kept`;
+        if (object.removing_since !== null) {
+            if (await exists(counted)) {
+                await env.SANDBOXES.remove(counted);
+                return { after_ms: 1000 };
+            }
+            ctx.release("counter");
+            return;
+        }
+        ctx.finalize("counter");
+        for (const name of [counted, kept]) {
+            if (!(await exists(name))) {
+                await env.SANDBOXES.create(name, job(name), { owner: object.id });
+            }
+        }
+        ctx.status({ ready: true, observed_generation: object.generation });
+    },
+    async fetch(request, env) {
+        return Response.json((await env.SANDBOXES.list()).map((child) => child.name));
+    },
+};
+"""
+
+COUNTER_SETTINGS = """
+[sandboxes]
+max = 2
+vcpus = 2
+memory_mib = 512
+images = ["python"]
+"""
+
+COUNTER_KIND = """name = "counter"
+script = "counter"
+
+[schema]
+type = "object"
+required = ["count"]
+properties.count = { type = "integer", minimum = 0 }
+"""
+
+
+def counter(report, session, script, deploy, known, fetch, root):
+    """A kind's script reconciles the objects that members below apply."""
+    deploy(script("counter", COUNTER, settings=COUNTER_SETTINGS))
+    known("counter")
+    kind = root / "counter.toml"
+    kind.write_text(COUNTER_KIND)
+    session.command("kind", "deploy", kind)
+    session.command("project", "create", "default/tenant")
+    session.command(
+        "role", "put", "counter-writer",
+        "--action", "object.read", "--action", "object.write",
+    )  # fmt: skip
+    credentials = root / "counter-writer.json"
+    session.command(
+        "token", "create", "counter-writer", "--role", "counter-writer",
+        "--on", "kind/counter", "--credentials", credentials,
+    )  # fmt: skip
+    member = session.with_credentials(credentials)
+    session.wait(
+        lambda: member.execute("whoami", expected=None).returncode == 0, timeout=30
+    )
+    below = ("--project", "default/tenant")
+
+    def apply(name, count):
+        path = root / f"{name}.toml"
+        path.write_text(
+            f'kind = "counter"\nname = "{name}"\n\n[spec]\ncount = {count}\n'
+        )
+        return member.execute(*below, "object", "put", path, expected=None)
+
+    bad = apply("bad", '"three"')
+    applied = apply("one", 3)
+    declared = member.execute("kind", "deploy", kind, expected=None)
+    report.check(
+        "a member granted a kind applies its objects below, and its schema refuses bad ones",
+        applied.returncode == 0
+        and bad.returncode != 0
+        and "count" in bad.stderr
+        and declared.returncode != 0,
+    )
+
+    def sandboxes():
+        return json.loads(fetch("counter").stdout)
+
+    def reconciled():
+        found = member.json(*below, "object", "inspect", "counter", "one")
+        return found if found.get("status", {}).get("ready") else None
+
+    found = session.wait(reconciled, timeout=300, interval=1)
+    report.check(
+        "the kind's script reconciles the object with a status, a finalizer, and sandboxes",
+        found["status"]["observed_generation"] == found["generation"]
+        and found["finalizers"] == ["counter"]
+        and sorted(sandboxes()) == ["counter-one", "counter-one-kept"],
+    )
+
+    member.command(*below, "object", "rm", "counter", "one")
+    held = member.json(*below, "object", "inspect", "counter", "one")
+    gone = session.wait(
+        lambda: (
+            member.execute(
+                *below, "object", "inspect", "counter", "one", expected=None
+            ).returncode
+            != 0
+        ),
+        timeout=300,
+        interval=1,
+    )
+    swept = session.wait(lambda: sandboxes() == [], timeout=120, interval=1)
+    report.check(
+        "an object waits for its script to let it go, and what it owned goes with it",
+        held.get("removing_since") is not None and gone and swept,
+    )
+    session.command("kind", "rm", "counter")
+    session.json("script", "rm", "counter")
+    session.command("project", "rm", "default/tenant", expected=None)
+
+
+CALLER = """name = "api-caller"
+kind = "service"
+image = "python"
+egress = "none"
+argv = ["python3", "-c", "import time; time.sleep(3600)"]
+
+[resources]
+vcpus = 1
+memory_mib = 256
+writable_mib = 64
+"""
+
+# Sends one request to the project API through the guest API, and prints its
+# status and body.
+CALL = """
+import http.client, os, socket, sys
+
+class Guest(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.connect("/run/capsid/capsid.sock")
+
+guest = Guest("guest") if os.path.exists("/run/capsid/capsid.sock") else (
+    http.client.HTTPConnection("127.0.0.1", 7377)
+)
+body = sys.argv[3] if len(sys.argv) > 3 else None
+guest.request(sys.argv[1], "/v1/api" + sys.argv[2], body=body,
+              headers={"content-type": "application/json"})
+response = guest.getresponse()
+print(response.status)
+print(response.read().decode())
+"""
+
+
+def workload_caller(report, session, root):
+    """A workload's sandboxes call the project API with the workload's roles."""
+    manifest = root / "api-caller.toml"
+    manifest.write_text(CALLER)
+    session.command("deploy", manifest, timeout=300)
+
+    def replica():
+        replicas = session.json("workload", "inspect", "api-caller")["replicas"]
+        instance = (replicas[0].get("instance") or {}) if replicas else {}
+        return (
+            instance.get("id")
+            if instance.get("observed", {}).get("kind") == "running"
+            else None
+        )
+
+    instance = session.wait(replica, timeout=300, interval=1)
+
+    def call(method, path, body=None):
+        argv = ["exec", instance, "--", "python3", "-c", CALL, method, path]
+        lines = session.command(*argv, *([body] if body else []), timeout=60).split(
+            "\n", 1
+        )
+        return int(lines[0]), lines[1] if len(lines) > 1 else ""
+
+    def create(path):
+        return call(
+            "POST", "/projects", json.dumps({"request_id": str(uuid4()), "path": path})
+        )
+
+    whoami = json.loads(call("GET", "/whoami")[1])
+    before = create("default/made-before")[0]
+    session.command("access", "grant", "admin", "--to", "workload/api-caller")
+    after = create("default/made-by-workload")[0]
+    report.check(
+        "a workload's sandbox calls the project API with only its workload's roles",
+        whoami["principal"]["kind"] == "guest"
+        and whoami["principal"].get("workload") is not None
+        and before == 403
+        and after in (200, 201),
+    )
+
+    session.command("workload", "rm", "api-caller", timeout=300)
+    grants = session.json("access", "ls")
+    report.check(
+        "a workload's grants go with the workload",
+        all(grant["subject"]["kind"] != "workload" for grant in grants),
+    )
+    session.command("project", "rm", "default/made-by-workload", expected=None)
+
+
+PYTHON_OPERATOR = """
+import sys
+
+sys.path.insert(0, "/opt/sdk")
+import capsid
+
+
+def reconcile(found, ctx):
+    if found["removing_since"] is not None:
+        ctx.release("counter")
+        return None
+    ctx.finalize("counter")
+    ctx.status({"ready": True, "observed_generation": found["generation"]})
+    return None
+
+
+capsid.operator("pycounter", reconcile)
+"""
+
+PYTHON_COUNTER_KIND = """name = "pycounter"
+workload = "counter-operator"
+
+[schema]
+type = "object"
+"""
+
+
+def python_operator(report, session, root):
+    """A kind that names a workload is reconciled by its sandbox in Python."""
+    sdk = session.json("bundle", "import", REPO / "sdk/python")["id"]
+    manifest = root / "counter-operator.toml"
+    manifest.write_text(
+        'name = "counter-operator"\nkind = "service"\nimage = "python"\n'
+        'egress = "none"\n'
+        f"argv = {json.dumps(['python3', '-u', '-c', PYTHON_OPERATOR])}\n\n"
+        "[resources]\nvcpus = 1\nmemory_mib = 256\nwritable_mib = 64\n\n"
+        f'[[bundles]]\nbundle = "{sdk}"\ntarget = "/opt/sdk"\n'
+    )
+    session.command("deploy", manifest, timeout=300)
+    kind = root / "pycounter.toml"
+    kind.write_text(PYTHON_COUNTER_KIND)
+    session.command("kind", "deploy", kind)
+    applied = root / "pycounter-one.toml"
+    applied.write_text('kind = "pycounter"\nname = "one"\n\n[spec]\n')
+    session.command("object", "put", applied)
+
+    def reconciled():
+        found = session.json("object", "inspect", "pycounter", "one")
+        return found if found.get("status", {}).get("ready") else None
+
+    found = session.wait(reconciled, timeout=300, interval=1)
+    session.command("object", "rm", "pycounter", "one")
+    gone = session.wait(
+        lambda: (
+            session.execute(
+                "object", "inspect", "pycounter", "one", expected=None
+            ).returncode
+            != 0
+        ),
+        timeout=60,
+        interval=1,
+    )
+    report.check(
+        "a kind that names a workload is reconciled by its sandbox through the Python SDK",
+        found["finalizers"] == ["counter"] and gone,
+    )
+    session.command("kind", "rm", "pycounter")
+    session.command("workload", "rm", "counter-operator", timeout=300)
+
+
+KEEPER = """export default {
+    async fetch(request, env) {
+        if (request.method === "PUT") {
+            const { size } = await env.FILES.put("large", request.body);
+            return Response.json({ size });
+        }
+        const object = await env.FILES.get("large");
+        return new Response(object.body, {
+            headers: { "content-length": String(object.size) },
+        });
+    },
+};
+"""
+
+LARGE_BYTES = 64 << 20
+
+CHAT = """
+import os
+import time
+
+import capsid
+
+app = capsid.App("chat", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
+
+
+@app.cls(image="python", memory_mib=256, writable_mib=256)
+class Chat:
+    @capsid.method
+    def tell(self, question):
+        for number in range(3 if question == "short" else 99):
+            yield f"{question}{number} "
+            time.sleep(1)
+
+
+if __name__ == "__main__":
+    app.deploy()
+"""
+
+
+def streams(report, session, script, deploy, known, edge, api_key):
+    """Bodies pass through scripts in pieces, both ways."""
+
+    @contextlib.contextmanager
+    def ask(route, method, path="/", body=None):
+        client = http.client.HTTPConnection("127.0.0.1", edge, timeout=120)
+        headers = {"Host": route["host"], "Authorization": f"Bearer {api_key}"}
+        # An answer that comes before the whole body was sent cuts the upload
+        # short; the answer says why.
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            client.request(method, path, body=body, headers=headers)
+        response = client.getresponse()
+        try:
+            yield response
+        finally:
+            # Both hold the connection.
+            response.close()
+            client.close()
+
+    # An edge that doesn't know the route yet answers 404 or 503 itself.
+    def routed(route):
+        with ask(route, "GET") as response:
+            return response.status not in (404, 503)
+
+    def missing(route):
+        with ask(route, "GET", "/none") as response:
+            return response.read() == b"no such answer\n"
+
+    # A debug build on a busy host takes a while to move the upload.
+    settings = '[buckets]\nFILES = "assets"\n[limits]\nwall_ms = 300000\n'
+    deploy(script("keeper", KEEPER, settings=settings))
+    known("keeper")
+    keeper = session.json("route", "put", "keeper", "--script", "keeper", "--body", 64)
+    session.wait(lambda: routed(keeper), timeout=60)
+    large = os.urandom(1 << 20) * (LARGE_BYTES >> 20)
+    digest = hashlib.sha256(large).hexdigest()
+    with ask(keeper, "PUT", body=large) as response:
+        stored = (response.status, json.loads(response.read()))
+    head = session.json("bucket", "object", "ls", "assets", "--prefix", "large")[
+        "objects"
+    ]
+    served = hashlib.sha256()
+    with ask(keeper, "GET") as response:
+        length = int(response.headers["content-length"])
+        while piece := response.read(1 << 20):
+            served.update(piece)
+    report.check(
+        "a script stores an upload of 64 MiB and serves it again",
+        stored == (200, {"size": LARGE_BYTES})
+        and head[0]["digest"] == f"sha256:{digest}"
+        and length == LARGE_BYTES
+        and served.hexdigest() == digest,
+    )
+
+    program = report.root / "chat.py"
+    program.write_text(CHAT)
+    deployed = subprocess.run(
+        [sys.executable, str(program)],
+        env={
+            **os.environ,
+            "CAPSID": str(session.capsid),
+            "PYTHONPATH": str(REPO / "sdk/python"),
+            "TEST_CAPSID_SOCKET": str(session.socket_path),
+        },
+        capture_output=True,
+        text=True,
+        timeout=600,
+        check=False,
+    )
+    assert deployed.returncode == 0, deployed.stderr[-4000:]
+    session.command("bucket", "create", "answers")
+    deploy(ASSISTANT)
+    known("assistant")
+    assistant = session.json("route", "put", "assistant", "--script", "assistant")
+    session.wait(lambda: missing(assistant), timeout=60)
+
+    def event(response):
+        """The name and value of the next event, or None after the last."""
+        name = response.readline().decode()
+        if not name:
+            return None
+        value = response.readline().decode().removeprefix("data: ")
+        response.readline()
+        return name.strip().removeprefix("event: "), json.loads(value)
+
+    arrived = []
+    with ask(assistant, "POST", body=json.dumps({"question": "short"})) as response:
+        while (found := event(response)) is not None:
+            arrived.append((time.monotonic(), *found))
+    report["events"] = arrived
+    words = [value for _, name, value in arrived if name == "text"]
+    times = [at for at, name, _ in arrived if name == "text"]
+    report.check(
+        "a script sends what a method yields as events while the method runs",
+        words == ["short0 ", "short1 ", "short2 "]
+        and times[-1] - times[0] > 1
+        and arrived[-1][1] == "end",
+    )
+    answer = arrived[0][2]["id"]
+    kept = session.wait(
+        lambda: (
+            (
+                reply := session.execute(
+                    "script", "fetch", "assistant", f"/{answer}", expected=None
+                )
+            ).returncode
+            == 0
+            and reply.stdout
+        ),
+        timeout=30,
+    )
+    report.check("the script keeps the whole answer afterwards", kept == "".join(words))
+
+    def calls():
+        return session.json("function", "inspect", "chat-chat")["calls"]
+
+    known_calls = {call["id"] for call in calls()}
+    with ask(assistant, "POST", body=json.dumps({"question": "long"})) as response:
+        while event(response)[0] != "text":
+            pass
+        [call] = [entry["id"] for entry in calls() if entry["id"] not in known_calls]
+
+    def left():
+        states = [entry["state"] for entry in calls() if entry["id"] == call]
+        return not states or (
+            states[0]["kind"] == "finished"
+            and states[0]["outcome"]["kind"] == "cancelled"
+        )
+
+    session.wait(left, timeout=15)
+
+    def recorded():
+        lines = session.command("script", "logs", "assistant", timeout=60).splitlines()
+        return "cancelled" in {json.loads(line)["outcome"] for line in lines if line}
+
+    session.wait(recorded, timeout=15)
+    report.check("a client that leaves a script's stream cancels the call behind it")
+
+    for name in ("keeper", "assistant"):
+        session.command("route", "rm", name)
+        session.json("script", "rm", name)
+    session.command("function", "rm", "chat-chat")
+    session.json("bucket", "rm", "answers", "--yes")
+
+
 def main():
-    parser = suite_parser(
+    args = suite_parser(
         __doc__,
         "capsid",
         "assets",
         python_layout=PYTHON_LAYOUT,
-    )
-    args = parser.parse_args()
+    ).parse_args()
     with suite(args) as report:
-        base, output = report.root, report.directory
-        root = report.state()
-        key = seal_key(args.capsid, base / "seal.key")
+        root = report.root
+        key = seal_key(args.capsid, root / "seal.key")
         edge = unused_port()
         api = free_endpoint()
         registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
         session = CliSession(
             args.capsid,
-            root,
-            output,
+            report.state(),
+            report.directory,
             args.assets,
-            daemon_args=[
+            daemon_args=(
                 *("--seal-file", key, "--api-listen", api),
                 *("--edge", f"127.0.0.1:{edge}"),
                 *("--registry-http-loopback", registry.authority),
-            ],
+            ),
         )
         cluster = Cluster(report, session, 1, cpus=None)
         report.defer(session.remove_everything)
@@ -132,7 +845,7 @@ def main():
             return session.wait(ready, timeout=300)
 
         def script(name, source, *, settings="", project=None):
-            directory = base / "scripts" / (project or "default") / name
+            directory = root / "scripts" / (project or "default") / name
             if directory.exists():
                 shutil.rmtree(directory)
             directory.mkdir(parents=True)
@@ -222,7 +935,7 @@ def main():
             EXAMPLE.joinpath("script.toml").read_text(),
             {"[vars]": '[secrets]\nTOKEN = "script-token"\n\n[vars]'},
         )
-        hello = base / "hello"
+        hello = root / "hello"
         shutil.copytree(EXAMPLE, hello)
         (hello / "script.toml").write_text(settings)
         (hello / "token.js").write_text(
@@ -351,11 +1064,11 @@ def main():
         )
 
         ledgered(report, session, script, deploy, known, fetch)
-        typed(report, deploy, known, fetch, base)
+        typed(report, deploy, known, fetch, root)
         operator(report, session, script, deploy, known, fetch, args)
-        counter(report, session, script, deploy, known, fetch, base)
-        workload_caller(report, session, base)
-        python_operator(report, session, base)
+        counter(report, session, script, deploy, known, fetch, root)
+        workload_caller(report, session, root)
+        python_operator(report, session, root)
         streams(report, session, script, deploy, known, edge, api_key)
 
         refused = deploy(
@@ -736,721 +1449,6 @@ def main():
             "workload" not in host(),
         )
         report.succeed()
-
-
-OPERATOR = """export default {
-    async fetch(request, env) {
-        const path = new URL(request.url).pathname;
-        const json = { "content-type": "application/json" };
-        const job = (name) => ({
-            name,
-            kind: "job",
-            image: "python",
-            egress: "none",
-            argv: ["python3", "-c", "print('from a script sandbox')"],
-            resources: { vcpus: 1, memory_mib: 256, writable_mib: 64 },
-        });
-        if (path === "/whoami") return env.CAPSID.fetch("/v1/whoami");
-        if (path === "/secrets") {
-            return new Response(String((await env.CAPSID.fetch("/v1/secrets")).status));
-        }
-        if (path === "/customer") {
-            const created = await env.CAPSID.fetch("/v1/projects", {
-                method: "POST",
-                headers: json,
-                body: JSON.stringify({ request_id: crypto.randomUUID(), path: "default/acme" }),
-            });
-            return new Response(String(created.status));
-        }
-        if (path === "/start") {
-            const child = await env.SANDBOXES.create("probe", job("probe"));
-            return Response.json({ name: child.name });
-        }
-        if (path === "/probe") {
-            const child = await env.SANDBOXES.get("probe", { waitMs: 20000 });
-            const finished = child.job?.state?.kind === "finished";
-            const logs = finished ? (await env.SANDBOXES.logs("probe")).text : "";
-            return Response.json({ finished, logs });
-        }
-        if (path === "/over") {
-            try {
-                await env.SANDBOXES.create("extra", job("extra"));
-                return new Response("created");
-            } catch (error) {
-                return new Response(error.message);
-            }
-        }
-        if (path === "/remove") {
-            await env.SANDBOXES.remove("probe");
-            return new Response("removed");
-        }
-        if (path === "/list") {
-            return Response.json((await env.SANDBOXES.list()).map((child) => child.name));
-        }
-        return new Response("unknown", { status: 404 });
-    },
-};
-"""
-
-OPERATOR_SETTINGS = """
-[sandboxes]
-max = 1
-vcpus = 1
-memory_mib = 512
-images = ["python"]
-"""
-
-WATCHER = """export default {
-    async event(event, env) {
-        if (event.kind !== "instance" || event.name !== "pinged") return;
-        await env.FILES.put(`events/${event.sequence}`, event.state);
-    },
-};
-"""
-
-WATCHER_SETTINGS = """
-events = ["instance"]
-
-[buckets]
-FILES = "assets"
-"""
-
-
-def ledgered(report, session, script, deploy, known, fetch):
-    """A script claims a ledger its `[ledgers]` table binds, appends under the
-    claim, reads the entries back, and a read-only binding refuses a write."""
-    session.command("ledger", "create", "journal")
-    session.command("ledger", "create", "audit")
-    source = script(
-        "ledgered",
-        """export default {
-            async fetch(request, env) {
-                const { epoch } = await env.JOURNAL.claim();
-                const appended = await env.JOURNAL.append(["one", "two"], { epoch });
-                const page = await env.JOURNAL.read({ from: appended.start });
-                const tail = await env.JOURNAL.tail({ linearizable: true });
-                let refused = "";
-                try {
-                    await env.WATCHED.append("three");
-                } catch (error) {
-                    refused = String(error);
-                }
-                await env.JOURNAL.release({ epoch });
-                return Response.json({
-                    entries: page.entries.map((entry) => new TextDecoder().decode(entry.data)),
-                    epoch: page.entries[0].epoch === epoch,
-                    tail: tail.next === appended.end + 1,
-                    refused: refused !== "",
-                });
-            },
-        };""",
-        settings='[ledgers]\nJOURNAL = "journal"\nWATCHED = "audit:read"\n',
-    )
-    deploy(source)
-    known("ledgered")
-
-    last = {}
-
-    def answered():
-        # The script host's worker calls the ledger once its route arrives.
-        reply = fetch("ledgered", expected=None)
-        last["reply"] = reply.stdout + reply.stderr
-        return reply.returncode == 0 and json.loads(reply.stdout)
-
-    try:
-        reply = session.wait(answered, timeout=60, interval=1)
-    except TimeoutError:
-        print(f"the script last answered: {last.get('reply')}", file=sys.stderr)
-        logs = session.execute("script", "logs", "ledgered", expected=None)
-        print(f"its logs: {logs.stdout}{logs.stderr}", file=sys.stderr)
-        reply = None
-    report.check(
-        "a script claims a ledger it binds, appends, and reads the entries back",
-        reply
-        == {"entries": ["one", "two"], "epoch": True, "tail": True, "refused": True},
-    )
-    read = session.command("--json", "ledger", "read", "journal")
-    kinds = [json.loads(line)["kind"] for line in read.splitlines() if line.strip()]
-    kept = session.execute("ledger", "rm", "journal", "--yes", expected=None)
-    report.check(
-        "the entries are the ledger's, and the binding keeps the ledger",
-        kinds[-4:] == ["claim", "data", "data", "release"] and kept.returncode != 0,
-    )
-
-
-def typed(report, deploy, known, fetch, base):
-    """A script written in TypeScript deploys once `tsc` compiles it."""
-    copy = base / "typed"
-    shutil.copytree(TYPED, copy, ignore=shutil.ignore_patterns("node_modules", "dist"))
-    # It compiles in place, where `@capsidjs/script` resolves, into the copy.
-    compiler = TYPED / "node_modules/.bin/tsc"
-    built = subprocess.run(
-        [compiler, "-p", TYPED, "--outDir", copy / "dist"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if built.returncode != 0:
-        report.check(f"tsc compiles {TYPED.name}: {built.stdout}{built.stderr}", False)
-        return
-    deploy(copy)
-    known("typed")
-    answer = json.loads(fetch("typed", "/?name=capsid").stdout)
-    report.check(
-        "a script written in TypeScript runs with its typed env",
-        answer == {"message": "Hello, capsid!", "script": "script/typed"},
-    )
-
-
-def operator(report, session, script, deploy, known, fetch, args):
-    """Scripts act on the cluster with their own roles, sandboxes, and events."""
-    session.import_image(args.python_layout, "python")  # fmt: skip
-    deploy(script("operator", OPERATOR, settings=OPERATOR_SETTINGS))
-    known("operator")
-    whoami = json.loads(fetch("operator", "/whoami").stdout)
-    before = fetch("operator", "/secrets").stdout
-    session.command("access", "grant", "admin", "--to", "script/operator")
-    granted = fetch("operator", "/secrets").stdout
-    created = fetch("operator", "/customer").stdout
-    customer = session.execute("project", "inspect", "default/acme", expected=None)
-    session.command("access", "revoke", "admin", "--from", "script/operator")
-    after = fetch("operator", "/secrets").stdout
-    report.check(
-        "a script calls the project API with only the roles granted to it",
-        whoami["principal"]["kind"] == "script"
-        and whoami["principal"]["name"] == "operator"
-        and (before, granted, after) == ("403", "200", "403")
-        and created in ("200", "201")
-        and customer.returncode == 0,
-    )
-
-    started = json.loads(fetch("operator", "/start").stdout)
-    over = fetch("operator", "/over").stdout
-    probe = session.wait(
-        lambda: (
-            (reply := json.loads(fetch("operator", "/probe").stdout))["finished"]
-            and reply
-        ),
-        timeout=300,
-        interval=1,
-    )
-    fetch("operator", "/remove")
-    removed = session.wait(
-        lambda: json.loads(fetch("operator", "/list").stdout) == [],
-        timeout=120,
-        interval=1,
-    )
-    report.check(
-        "a script starts a sandbox within its budget and reads its output",
-        started["name"] == "probe"
-        and "budget" in over
-        and "from a script sandbox" in probe["logs"]
-        and removed,
-    )
-
-    deploy(script("watcher", WATCHER, settings=WATCHER_SETTINGS))
-    known("watcher")
-    session.command(
-        "run", "--rm", "--name", "pinged", "--memory-mib", "256", "python", "--",
-        "python3", "-c", "print('ping')", timeout=300,
-    )  # fmt: skip
-
-    def seen():
-        listed = session.json("bucket", "object", "ls", "assets", "--prefix", "events/")
-        states = [
-            session.execute(
-                "bucket", "object", "get", "assets", entry["key"], "-"
-            ).stdout
-            for entry in listed.get("objects", [])
-        ]
-        return states or None
-
-    states = session.wait(seen, timeout=120, interval=1)
-    report.check(
-        "a script's event handler receives the project's instance events",
-        bool(states),
-    )
-    for name in ("operator", "watcher"):
-        session.json("script", "rm", name)
-    session.command("project", "rm", "default/acme", expected=None)
-
-
-COUNTER = """export default {
-    async reconcile(object, env, ctx) {
-        const job = (name) => ({
-            name,
-            kind: "job",
-            image: "python",
-            egress: "none",
-            argv: ["python3", "-c", `print(${object.spec.count})`],
-            resources: { vcpus: 1, memory_mib: 256, writable_mib: 64 },
-        });
-        const exists = async (name) => {
-            try {
-                await env.SANDBOXES.get(name);
-                return true;
-            } catch {
-                return false;
-            }
-        };
-        // The script removes one sandbox itself; the other goes with the
-        // object, as the sandbox the object owns.
-        const counted = `counter-${object.name}`;
-        const kept = `${counted}-kept`;
-        if (object.removing_since !== null) {
-            if (await exists(counted)) {
-                await env.SANDBOXES.remove(counted);
-                return { after_ms: 1000 };
-            }
-            ctx.release("counter");
-            return;
-        }
-        ctx.finalize("counter");
-        for (const name of [counted, kept]) {
-            if (!(await exists(name))) {
-                await env.SANDBOXES.create(name, job(name), { owner: object.id });
-            }
-        }
-        ctx.status({ ready: true, observed_generation: object.generation });
-    },
-    async fetch(request, env) {
-        return Response.json((await env.SANDBOXES.list()).map((child) => child.name));
-    },
-};
-"""
-
-COUNTER_SETTINGS = """
-[sandboxes]
-max = 2
-vcpus = 2
-memory_mib = 512
-images = ["python"]
-"""
-
-COUNTER_KIND = """name = "counter"
-script = "counter"
-
-[schema]
-type = "object"
-required = ["count"]
-properties.count = { type = "integer", minimum = 0 }
-"""
-
-
-def counter(report, session, script, deploy, known, fetch, base):
-    """A kind's script reconciles the objects that members below apply."""
-    deploy(script("counter", COUNTER, settings=COUNTER_SETTINGS))
-    known("counter")
-    kind = base / "counter.toml"
-    kind.write_text(COUNTER_KIND)
-    session.command("kind", "deploy", kind)
-    session.command("project", "create", "default/tenant")
-    session.command(
-        "role", "put", "counter-writer",
-        "--action", "object.read", "--action", "object.write",
-    )  # fmt: skip
-    credentials = base / "counter-writer.json"
-    session.command(
-        "token", "create", "counter-writer", "--role", "counter-writer",
-        "--on", "kind/counter", "--credentials", credentials,
-    )  # fmt: skip
-    member = session.with_credentials(credentials)
-    session.wait(
-        lambda: member.execute("whoami", expected=None).returncode == 0, timeout=30
-    )
-    below = ("--project", "default/tenant")
-
-    def apply(name, count):
-        path = base / f"{name}.toml"
-        path.write_text(
-            f'kind = "counter"\nname = "{name}"\n\n[spec]\ncount = {count}\n'
-        )
-        return member.execute(*below, "object", "put", path, expected=None)
-
-    bad = apply("bad", '"three"')
-    applied = apply("one", 3)
-    declared = member.execute("kind", "deploy", kind, expected=None)
-    report.check(
-        "a member granted a kind applies its objects below, and its schema refuses bad ones",
-        applied.returncode == 0
-        and bad.returncode != 0
-        and "count" in bad.stderr
-        and declared.returncode != 0,
-    )
-
-    def sandboxes():
-        return json.loads(fetch("counter").stdout)
-
-    def reconciled():
-        found = member.json(*below, "object", "inspect", "counter", "one")
-        return found if found.get("status", {}).get("ready") else None
-
-    found = session.wait(reconciled, timeout=300, interval=1)
-    report.check(
-        "the kind's script reconciles the object with a status, a finalizer, and sandboxes",
-        found["status"]["observed_generation"] == found["generation"]
-        and found["finalizers"] == ["counter"]
-        and sorted(sandboxes()) == ["counter-one", "counter-one-kept"],
-    )
-
-    member.command(*below, "object", "rm", "counter", "one")
-    held = member.json(*below, "object", "inspect", "counter", "one")
-    gone = session.wait(
-        lambda: (
-            member.execute(
-                *below, "object", "inspect", "counter", "one", expected=None
-            ).returncode
-            != 0
-        ),
-        timeout=300,
-        interval=1,
-    )
-    swept = session.wait(lambda: sandboxes() == [], timeout=120, interval=1)
-    report.check(
-        "an object waits for its script to let it go, and what it owned goes with it",
-        held.get("removing_since") is not None and gone and swept,
-    )
-    session.command("kind", "rm", "counter")
-    session.json("script", "rm", "counter")
-    session.command("project", "rm", "default/tenant", expected=None)
-
-
-CALLER = """name = "api-caller"
-kind = "service"
-image = "python"
-egress = "none"
-argv = ["python3", "-c", "import time; time.sleep(3600)"]
-
-[resources]
-vcpus = 1
-memory_mib = 256
-writable_mib = 64
-"""
-
-# Sends one request to the project API through the guest API, and prints its
-# status and body.
-CALL = """
-import http.client, os, socket, sys
-
-class Guest(http.client.HTTPConnection):
-    def connect(self):
-        self.sock = socket.socket(socket.AF_UNIX)
-        self.sock.connect("/run/capsid/capsid.sock")
-
-guest = Guest("guest") if os.path.exists("/run/capsid/capsid.sock") else (
-    http.client.HTTPConnection("127.0.0.1", 7377)
-)
-body = sys.argv[3] if len(sys.argv) > 3 else None
-guest.request(sys.argv[1], "/v1/api" + sys.argv[2], body=body,
-              headers={"content-type": "application/json"})
-response = guest.getresponse()
-print(response.status)
-print(response.read().decode())
-"""
-
-
-def workload_caller(report, session, base):
-    """A workload's sandboxes call the project API with the workload's roles."""
-    manifest = base / "api-caller.toml"
-    manifest.write_text(CALLER)
-    session.command("deploy", manifest, timeout=300)
-
-    def replica():
-        replicas = session.json("workload", "inspect", "api-caller")["replicas"]
-        instance = (replicas[0].get("instance") or {}) if replicas else {}
-        return (
-            instance.get("id")
-            if instance.get("observed", {}).get("kind") == "running"
-            else None
-        )
-
-    instance = session.wait(replica, timeout=300, interval=1)
-
-    def call(method, path, body=None):
-        argv = ["exec", instance, "--", "python3", "-c", CALL, method, path]
-        lines = session.command(*argv, *([body] if body else []), timeout=60).split(
-            "\n", 1
-        )
-        return int(lines[0]), lines[1] if len(lines) > 1 else ""
-
-    def create(path):
-        return call(
-            "POST", "/projects", json.dumps({"request_id": str(uuid4()), "path": path})
-        )
-
-    whoami = json.loads(call("GET", "/whoami")[1])
-    before = create("default/made-before")[0]
-    session.command("access", "grant", "admin", "--to", "workload/api-caller")
-    after = create("default/made-by-workload")[0]
-    report.check(
-        "a workload's sandbox calls the project API with only its workload's roles",
-        whoami["principal"]["kind"] == "guest"
-        and whoami["principal"].get("workload") is not None
-        and before == 403
-        and after in (200, 201),
-    )
-
-    session.command("workload", "rm", "api-caller", timeout=300)
-    grants = session.json("access", "ls")
-    report.check(
-        "a workload's grants go with the workload",
-        all(grant["subject"]["kind"] != "workload" for grant in grants),
-    )
-    session.command("project", "rm", "default/made-by-workload", expected=None)
-
-
-PYTHON_OPERATOR = """
-import sys
-
-sys.path.insert(0, "/opt/sdk")
-import capsid
-
-
-def reconcile(found, ctx):
-    if found["removing_since"] is not None:
-        ctx.release("counter")
-        return None
-    ctx.finalize("counter")
-    ctx.status({"ready": True, "observed_generation": found["generation"]})
-    return None
-
-
-capsid.operator("pycounter", reconcile)
-"""
-
-PYTHON_COUNTER_KIND = """name = "pycounter"
-workload = "counter-operator"
-
-[schema]
-type = "object"
-"""
-
-
-def python_operator(report, session, base):
-    """A kind that names a workload is reconciled by its sandbox in Python."""
-    sdk = session.json("bundle", "import", REPO / "sdk/python")["id"]
-    manifest = base / "counter-operator.toml"
-    manifest.write_text(
-        'name = "counter-operator"\nkind = "service"\nimage = "python"\n'
-        'egress = "none"\n'
-        f"argv = {json.dumps(['python3', '-u', '-c', PYTHON_OPERATOR])}\n\n"
-        "[resources]\nvcpus = 1\nmemory_mib = 256\nwritable_mib = 64\n\n"
-        f'[[bundles]]\nbundle = "{sdk}"\ntarget = "/opt/sdk"\n'
-    )
-    session.command("deploy", manifest, timeout=300)
-    kind = base / "pycounter.toml"
-    kind.write_text(PYTHON_COUNTER_KIND)
-    session.command("kind", "deploy", kind)
-    applied = base / "pycounter-one.toml"
-    applied.write_text('kind = "pycounter"\nname = "one"\n\n[spec]\n')
-    session.command("object", "put", applied)
-
-    def reconciled():
-        found = session.json("object", "inspect", "pycounter", "one")
-        return found if found.get("status", {}).get("ready") else None
-
-    found = session.wait(reconciled, timeout=300, interval=1)
-    session.command("object", "rm", "pycounter", "one")
-    gone = session.wait(
-        lambda: (
-            session.execute(
-                "object", "inspect", "pycounter", "one", expected=None
-            ).returncode
-            != 0
-        ),
-        timeout=60,
-        interval=1,
-    )
-    report.check(
-        "a kind that names a workload is reconciled by its sandbox through the Python SDK",
-        found["finalizers"] == ["counter"] and gone,
-    )
-    session.command("kind", "rm", "pycounter")
-    session.command("workload", "rm", "counter-operator", timeout=300)
-
-
-KEEPER = """export default {
-    async fetch(request, env) {
-        if (request.method === "PUT") {
-            const { size } = await env.FILES.put("large", request.body);
-            return Response.json({ size });
-        }
-        const object = await env.FILES.get("large");
-        return new Response(object.body, {
-            headers: { "content-length": String(object.size) },
-        });
-    },
-};
-"""
-
-LARGE_BYTES = 64 << 20
-
-CHAT = """
-import os
-import time
-
-import capsid
-
-app = capsid.App("chat", cli=capsid.Cli(socket=os.environ.get("TEST_CAPSID_SOCKET")))
-
-
-@app.cls(image="python", memory_mib=256, writable_mib=256)
-class Chat:
-    @capsid.method
-    def tell(self, question):
-        for number in range(3 if question == "short" else 99):
-            yield f"{question}{number} "
-            time.sleep(1)
-
-
-if __name__ == "__main__":
-    app.deploy()
-"""
-
-
-def streams(report, session, script, deploy, known, edge, api_key):
-    """Bodies pass through scripts in pieces, both ways."""
-
-    @contextlib.contextmanager
-    def ask(route, method, path="/", body=None):
-        client = http.client.HTTPConnection("127.0.0.1", edge, timeout=120)
-        headers = {"Host": route["host"], "Authorization": f"Bearer {api_key}"}
-        # An answer that comes before the whole body was sent cuts the upload
-        # short; the answer says why.
-        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-            client.request(method, path, body=body, headers=headers)
-        response = client.getresponse()
-        try:
-            yield response
-        finally:
-            # Both hold the connection.
-            response.close()
-            client.close()
-
-    # An edge that doesn't know the route yet answers 404 or 503 itself.
-    def routed(route):
-        with ask(route, "GET") as response:
-            return response.status not in (404, 503)
-
-    def missing(route):
-        with ask(route, "GET", "/none") as response:
-            return response.read() == b"no such answer\n"
-
-    # A debug build on a busy host takes a while to move the upload.
-    settings = '[buckets]\nFILES = "assets"\n[limits]\nwall_ms = 300000\n'
-    deploy(script("keeper", KEEPER, settings=settings))
-    known("keeper")
-    keeper = session.json("route", "put", "keeper", "--script", "keeper", "--body", 64)
-    session.wait(lambda: routed(keeper), timeout=60)
-    large = os.urandom(1 << 20) * (LARGE_BYTES >> 20)
-    digest = hashlib.sha256(large).hexdigest()
-    with ask(keeper, "PUT", body=large) as response:
-        stored = (response.status, json.loads(response.read()))
-    head = session.json("bucket", "object", "ls", "assets", "--prefix", "large")[
-        "objects"
-    ]
-    served = hashlib.sha256()
-    with ask(keeper, "GET") as response:
-        length = int(response.headers["content-length"])
-        while piece := response.read(1 << 20):
-            served.update(piece)
-    report.check(
-        "a script stores an upload of 64 MiB and serves it again",
-        stored == (200, {"size": LARGE_BYTES})
-        and head[0]["digest"] == f"sha256:{digest}"
-        and length == LARGE_BYTES
-        and served.hexdigest() == digest,
-    )
-
-    program = report.root / "chat.py"
-    program.write_text(CHAT)
-    deployed = subprocess.run(
-        [sys.executable, str(program)],
-        env={
-            **os.environ,
-            "CAPSID": str(session.capsid),
-            "PYTHONPATH": str(REPO / "sdk/python"),
-            "TEST_CAPSID_SOCKET": str(session.socket_path),
-        },
-        capture_output=True,
-        text=True,
-        timeout=600,
-        check=False,
-    )
-    assert deployed.returncode == 0, deployed.stderr[-4000:]
-    session.command("bucket", "create", "answers")
-    deploy(ASSISTANT)
-    known("assistant")
-    assistant = session.json("route", "put", "assistant", "--script", "assistant")
-    session.wait(lambda: missing(assistant), timeout=60)
-
-    def event(response):
-        """The name and value of the next event, or None after the last."""
-        name = response.readline().decode()
-        if not name:
-            return None
-        value = response.readline().decode().removeprefix("data: ")
-        response.readline()
-        return name.strip().removeprefix("event: "), json.loads(value)
-
-    arrived = []
-    with ask(assistant, "POST", body=json.dumps({"question": "short"})) as response:
-        while (found := event(response)) is not None:
-            arrived.append((time.monotonic(), *found))
-    report["events"] = arrived
-    words = [value for _, name, value in arrived if name == "text"]
-    times = [at for at, name, _ in arrived if name == "text"]
-    report.check(
-        "a script sends what a method yields as events while the method runs",
-        words == ["short0 ", "short1 ", "short2 "]
-        and times[-1] - times[0] > 1
-        and arrived[-1][1] == "end",
-    )
-    answer = arrived[0][2]["id"]
-    kept = session.wait(
-        lambda: (
-            (
-                reply := session.execute(
-                    "script", "fetch", "assistant", f"/{answer}", expected=None
-                )
-            ).returncode
-            == 0
-            and reply.stdout
-        ),
-        timeout=30,
-    )
-    report.check("the script keeps the whole answer afterwards", kept == "".join(words))
-
-    def calls():
-        return session.json("function", "inspect", "chat-chat")["calls"]
-
-    known_calls = {call["id"] for call in calls()}
-    with ask(assistant, "POST", body=json.dumps({"question": "long"})) as response:
-        while event(response)[0] != "text":
-            pass
-        [call] = [entry["id"] for entry in calls() if entry["id"] not in known_calls]
-
-    def left():
-        states = [entry["state"] for entry in calls() if entry["id"] == call]
-        return not states or (
-            states[0]["kind"] == "finished"
-            and states[0]["outcome"]["kind"] == "cancelled"
-        )
-
-    session.wait(left, timeout=15)
-
-    def recorded():
-        lines = session.command("script", "logs", "assistant", timeout=60).splitlines()
-        return "cancelled" in {json.loads(line)["outcome"] for line in lines if line}
-
-    session.wait(recorded, timeout=15)
-    report.check("a client that leaves a script's stream cancels the call behind it")
-
-    for name in ("keeper", "assistant"):
-        session.command("route", "rm", name)
-        session.json("script", "rm", name)
-    session.command("function", "rm", "chat-chat")
-    session.json("bucket", "rm", "answers", "--yes")
 
 
 if __name__ == "__main__":

@@ -113,15 +113,13 @@ def ssh(person, gateway, login, command, config):
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    args = parser.parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
 
     def missing():
         return tools("ssh", "ssh-keygen", "openssl") or prerequisites()
 
     with suite(args, requires=missing) as report:
         root = report.root
-        state = report.state()
         fixture = root / "provider"
         fixture.mkdir()
         provider = OidcProvider(fixture, CLIENT_ID, CLIENT_SECRET)
@@ -131,7 +129,7 @@ def main():
         ssh_port = unused_port()
         session = CliSession(
             args.capsid,
-            state,
+            report.state(),
             report.directory,
             args.assets,
             daemon_args=(
