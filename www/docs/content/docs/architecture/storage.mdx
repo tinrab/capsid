@@ -3,7 +3,7 @@ title: Storage
 description: How Capsid creates disks, lets one VM at a time write to each, backs up a volume in use, copies disks between hosts, and gives datasets to VMs.
 ---
 
-Every disk that a VM sees is a file on its host.
+Every disk that a VM or a gVisor sandbox writes to is a file on its host.
 Before a supervisor opens such a file, it claims it, so two VMs never write to the same disk.
 A copy on another host is made in pieces and checked against its hash before anything uses it.
 
@@ -15,19 +15,22 @@ Capsid creates it on the first start and deletes it with the instance.
 A **volume** has a name, and you create it, mount it in an instance, and remove it yourself.
 It's still there when the instance is gone.
 
-Both are ext4 filesystems in ordinary files.
+Both are ext4 filesystems in ordinary files, except under Docker and on [confined gVisor workers](/docs/architecture/runtimes#gvisor).
 Capsid allocates a disk's full size when it creates it, so a 10 GiB volume takes 10 GiB from the start.
 In return, a write in the guest can't fail because the host's disk is full.
 
 The host has to keep volumes on ext4, XFS, or Btrfs.
 Capsid refuses network filesystems and `tmpfs`, because they can lose data that a program believes is saved.
 
+Under Docker, a volume is one of the Docker Engine's own.
+Capsid creates and removes it, but can't limit its size, back it up, or move it to another host.
+
 The objects of buckets are files on workers too; [Buckets](/docs/architecture/buckets) describes them.
 
 ## One runtime for each volume
 
 A VM mounts its disks with its own kernel.
-Under gVisor and Docker there's no guest kernel that could mount a disk, so the host mounts the volume.
+Under gVisor there's no guest kernel that could mount a disk, so the host mounts the volume, and Docker mounts its volumes on the host too.
 
 A program that is root in a VM can write anything to its disk, including a filesystem made to attack the kernel that mounts it.
 For this reason, a volume belongs to the runtime it was created for, and the host never mounts one that a VM has written to.
@@ -89,10 +92,18 @@ Databases are built to recover from that.
 
 A volume that nothing uses, or that is mounted read-only, is copied without a freeze.
 
-Two kinds of volume can't be backed up while they're in use:
+A volume that a running gVisor sandbox can write to can't be backed up until the sandbox stops.
+A Docker volume can't be backed up at all.
 
-- a volume that a running gVisor sandbox can write to, until the sandbox stops;
-- a volume that a Docker container mounts, even read-only.
+## What a write survives
+
+A VM's writes pass through the host's page cache, and a flush in the guest waits until they're on the host's disk.
+
+If only the VM is killed, everything that its kernel had written to a disk survives, even without a flush.
+What was still in the guest's own cache is lost.
+If the host loses power, everything that the guest hadn't flushed can be lost.
+
+So a test that kills VMs, with `capsid fault kill` for example, doesn't find every missing `fsync` in a program.
 
 ## Copying between hosts
 

@@ -105,7 +105,8 @@ While a sandbox [sleeps](/docs/architecture/moving-and-sleeping#sleep), it has n
 Its worker listens on the port and holds each connection until the sandbox is awake.
 
 For a workload with several replicas, one publisher process holds the port and picks a ready replica for each connection.
-The traffic doesn't pass through the daemon, so it continues while the daemon restarts.
+The traffic doesn't pass through the daemon.
+If the daemon runs as root, the publisher is a service of its own, and the port stays open while the daemon restarts.
 
 ## Policies and private networks
 

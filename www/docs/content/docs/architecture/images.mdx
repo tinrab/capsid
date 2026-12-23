@@ -155,7 +155,11 @@ Its largest size depends on the runtime:
 | `firecracker`              | 4 GiB                | 8 GiB    | 500,000   |
 | `gvisor`, `docker`, `host` | 64 GiB               | 64 GiB   | 4,000,000 |
 
-## If a pull breaks off
+## Room and time for a pull
+
+Each running pull reserves 16 GiB of disk, because its size isn't known at the start.
+If the host doesn't have that room, the pull waits and says why.
+Once the size is known, the pull fails if the free disk is too small for it.
 
 A pull has no time limit.
 It fails when the registry sends nothing for 10 seconds, three times in a row, or sends less than 256 KiB a second.
