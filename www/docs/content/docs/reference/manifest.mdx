@@ -412,11 +412,11 @@ The same parts are written to files in `/run/capsid/credentials/NAME/`.
 
 This table asks for proofs of who the workload is, and the guest agent renews them.
 
-| Field          | Default | Range           | Meaning                                                                                                                |
-| -------------- | ------- | --------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `certificate`  | `false` | `true`, `false` | Writes `certificate.pem`, `key.pem`, and `bundle.pem` to `/run/capsid/identity/`                                       |
-| `tokens`       | none    | up to 8 tables  | Tokens, each written to `/run/capsid/identity/NAME.jwt`                                                                |
-| `certificates` | none    | up to 16 tables | Certificates of a [project's authority](/docs/reference/ca#bindings), each written to `/run/capsid/certificates/NAME/` |
+| Field          | Default | Range           | Meaning                                                                                                                         |
+| -------------- | ------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `certificate`  | `false` | `true`, `false` | Writes `certificate.pem`, `key.pem`, and `bundle.pem` to `/run/capsid/identity/`                                                |
+| `tokens`       | none    | up to 8 tables  | Tokens, each written to `/run/capsid/identity/NAME.jwt`                                                                         |
+| `certificates` | none    | up to 16 tables | Certificates of a [project's authority](/docs/reference/ca#certificate-files), each written to `/run/capsid/certificates/NAME/` |
 
 Each `[[identity.tokens]]` entry has these fields:
 
