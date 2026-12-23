@@ -90,7 +90,7 @@ impl ConfirmArgs {
             return Ok(());
         }
         Err(Error::invalid(format!(
-            "this deletes {loss} and can't be undone; pass --yes to go on"
+            "this deletes {loss} and can't be undone; pass --yes to continue"
         )))
     }
 }

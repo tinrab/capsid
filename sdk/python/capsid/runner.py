@@ -348,7 +348,7 @@ def _uses_cuda():
 
 
 def _pause():
-    """Let Capsid save the sandbox. A copy of it goes on from here too."""
+    """Let Capsid save the sandbox. A copy of it resumes from here too."""
     _end_output(None)
     cuda = _uses_cuda()
     if cuda and (error := _cuda("save")):

@@ -140,7 +140,7 @@ pub(crate) enum Command {
         #[arg(
             short = 'f',
             long,
-            help = "Wait for the call to start, and go on until it ends"
+            help = "Wait for the call to start, and follow it until it ends"
         )]
         follow: bool,
     },
@@ -542,7 +542,7 @@ async fn logs(client: &Client, call: CallId, follow: bool) -> Result<()> {
     }
 }
 
-// Prints a call's output from an offset, and returns where it goes on.
+// Prints a call's output from an offset, and returns where it continues.
 async fn print_output(
     client: &Client,
     place: Place,

@@ -47,7 +47,7 @@ pub(crate) enum Command {
         request: RequestArgs,
     },
 
-    #[command(about = "Publish a directory as the next version; a broken upload goes on")]
+    #[command(about = "Publish a directory as the next version; a broken upload resumes")]
     Put {
         target: Selector,
 

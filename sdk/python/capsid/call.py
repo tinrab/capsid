@@ -136,7 +136,7 @@ class Call:
     def get(self, timeout: float | None = None) -> Any:
         """Wait for the call, and return its value or raise its exception.
 
-        After `timeout` seconds it raises `TimedOut`, and the call goes on.
+        After `timeout` seconds it raises `TimedOut`, and the call keeps running.
         """
         if self._outcome is None:
             self._outcome = self._wait(timeout)
