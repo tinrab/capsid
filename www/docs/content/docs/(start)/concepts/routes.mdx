@@ -1,98 +1,89 @@
 ---
 title: Routes
-description: How clients on the internet reach your services, functions, scripts, and durables by name, with API keys and TLS.
+description: How clients on the internet reach your services, functions, scripts, and durables by host name, with API keys and TLS.
 ---
 
-A **route** gives a service, a function, a script, or a durable class a host name that clients can call.
+A **route** gives something that runs in Capsid a host name that HTTP clients can call.
 
 ```sh
 capsid route put chat --service chat --port 8000 --host chat.acme.example
 capsid key create phone-app
 ```
 
+The second command prints a key, once.
+Clients send it with each request:
+
 ```sh
-curl https://chat.acme.example/v1/models -H "Authorization: Bearer csk_…"
+curl https://chat.acme.example/v1/models -H "Authorization: Bearer $KEY"
 ```
 
-The requests arrive at an **edge**.
-That's a worker, or the daemon on a single server, that you start with `--edge ADDRESS`.
-One edge serves the routes of all projects, and you can run several.
-Several edges can [share one IP address](/docs/guides/share-an-address-between-edges), so clients go on at another when a host dies.
+Programs written for OpenAI's API send their key the same way, so they work without changes.
+
+## Where a request can go
+
+| Option            | The request goes to                                                                                                     |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `--service NAME`  | The ready replica with the fewest requests in progress, on the port of `--port`                                         |
+| `--function NAME` | A new call of the [function](/docs/concepts/functions), with the JSON object of the body as its arguments               |
+| `--script NAME`   | The `fetch` handler of the [script](/docs/concepts/scripts)                                                             |
+| `--durable NAME`  | One [durable](/docs/concepts/durables) of the class. The first segment of the path is its key, unless you name a header |
+| `--api`           | The cluster's own API. Only a cluster administrator can make this one                                                   |
+
+A service lists the port under `exposed_ports`, and doesn't have to publish it on a host.
+A replica never gets more requests at once than `--concurrency`, also with several edges.
+The rest wait at the edge, which also makes a service with [autoscaling](/docs/guides/scale-a-service) grow, or start when it has no replicas.
+
+## The edge
+
+Requests arrive at an **edge**: a daemon or a worker that listens for HTTP because you started it with `--edge ADDRESS`.
+A route works only if at least one edge runs.
+On an installed host, [change the daemon's flags](/docs/guides/change-the-daemons-flags) to add one.
+
+A worker that joined the cluster also needs your permission, because an edge gets the routes of all projects and the hashes of their keys:
+
+```sh
+capsid node allow-edge NODE
+```
+
+`NODE` is the worker's name or ID from `capsid node ls`.
+Workers whose replicas an edge on another host should reach need [an `--ingress-endpoint`](/docs/reference/edge).
+
+You can run several edges, and each serves every route.
+They can [share one IP address](/docs/guides/share-an-address-between-edges), so clients reach another edge when a host fails.
+An edge serves TLS with certificates you give it, or with ones it gets from an ACME CA such as Let's Encrypt.
 
 ## Who may call
 
-A route needs a key, unless you make it with `--access public`.
-
-A key belongs to a project and opens all of its routes, or only those you name.
-Capsid shows the secret once and stores its hash.
-When you remove a key, it stops working within a second or two, as long as the edges can reach the leader.
-
-Clients send the key as `Authorization: Bearer`, so programs written for OpenAI's API work without changes.
+A route needs a key unless you make it with `--access public`.
+A key belongs to a project and opens all of its routes, or only those you name with `--route`.
+Capsid stores only the key's hash.
+A key that you remove stops working within a few seconds, as long as the edges reach the leader.
 
 Sandboxes of the same project need no key.
 They send an [identity token](/docs/guides/verify-sandbox-identity) made for `https://` and the route's host.
 
-Your program never sees the key or the token.
-It gets the header `capsid-caller` instead, such as `key=phone-app`.
-Clients can't set that header themselves.
+A route with `--access people` also lets in the browsers of people who may open it, such as teammates looking at what you're building.
+`capsid open URL` gives a browser [a pass](/docs/reference/route#people) for 12 hours.
 
-A route with `--access people` also lets in browsers of people who may open it, such as teammates looking at what you are building.
-They run `capsid open URL`, which gives their browser [a pass](/docs/reference/route#people) for 12 hours.
-
-## To a service
-
-The service lists the port under `exposed_ports`.
-It doesn't have to publish it on a host.
-
-The edge sends each request to the ready replica with the fewest.
-A replica never gets more than `--concurrency` requests at once, also with several edges.
-The rest wait at the edge.
-
-Waiting requests are also what makes a service grow, or start when it has no replicas.
-
-## To a function
-
-```sh
-capsid route put embed --function embed
-curl https://embed.acme.example -H "Authorization: Bearer csk_…" -d '{"text": "hello"}'
-```
-
-The fields of the JSON object are the function's arguments, and the answer is what it returns.
-It can also stream, or run while nobody waits.
-See the [reference](/docs/reference/route#functions).
-
-## To a script
-
-```sh
-capsid route put hello --script hello
-```
-
-The edge sends each request to a replica of the project's [script host](/docs/concepts/scripts), which runs the script's `fetch` handler.
-
-## To a durable
-
-```sh
-capsid route put chat --durable rooms
-curl https://chat.acme.example/lobby/history -H "Authorization: Bearer csk_…"
-```
-
-The first segment of the path names the key, `lobby` here, and the request goes to that key's [durable](/docs/concepts/durables) of the class `rooms`, wherever it runs.
-With `--key-header NAME`, a header names the key instead.
-The class has to be backed by a script, and a WebSocket through such a route stays open to the key's object.
+Your program never sees the key, the token, or the pass.
+It gets the header `capsid-caller` instead, such as `key=phone-app`, which clients can't set.
 
 ## Names
 
-On your own machine, a route without `--host` gets a name like `chat.localhost`.
-Browsers and `curl` send such names to the machine they run on.
+In the project `default`, a route can have any host.
+Without `--host`, it gets a name such as `chat.localhost`, which browsers and `curl` send to the machine they run on.
 
-If you run Capsid for customers, give each [plan](/docs/reference/profiles#policy) a domain:
+A project that you create gets the [profile](/docs/concepts/profiles) `default`, which allows no hosts.
+Until that changes, the project can't have routes.
+You can give everyone with a profile a name below your domain:
 
 ```sh
 capsid profile put team --hosts apps.example
+capsid project set acme --profile team
 ```
 
-The project `acme` can then use `acme.apps.example` and everything below it, and no other names.
-Its route `chat` is at `chat.acme.apps.example` without asking for it.
+The project `acme` can then use `acme.apps.example` and every name below it, and no others.
+Its route `chat` is at `chat.acme.apps.example` unless it has a `--host`.
 
 When a customer brings a domain, check that it's theirs, and then give it to the project:
 
@@ -100,7 +91,7 @@ When a customer brings a domain, check that it's theirs, and then give it to the
 capsid project set acme --domain chat.acme.example
 ```
 
-An edge serves TLS with certificates you give it, or gets one for each route's host from an ACME CA such as Let's Encrypt; see [Serve routes over HTTPS](/docs/guides/serve-routes-over-https).
+A host belongs to one project, whose routes can share it with different values of `--path`.
 
 ## Routes, published ports, and private services
 
@@ -108,4 +99,12 @@ An edge serves TLS with certificates you give it, or gets one for each route's h
 | -------------------------------------------------- | --------------------------------------------------- |
 | A route                                            | HTTP from clients anywhere, with names and keys     |
 | A [published port](/docs/concepts/networking#in)   | Other protocols, or a quick test on one host        |
-| A [private service](/docs/guides/connect-services) | Calls between instances that nobody else should see |
+| A [private service](/docs/guides/connect-services) | Calls between sandboxes that nobody else should see |
+
+## Next
+
+- [Serve routes over HTTPS](/docs/guides/serve-routes-over-https) starts an edge with certificates.
+- [Deploy a web service](/docs/guides/deploy-a-web-service) gives you a service to route to.
+- The [route reference](/docs/reference/route) has every option, limit, and answer.
+- The [edge reference](/docs/reference/edge) has the flags of an edge.
+- [The edge](/docs/architecture/edge) explains how requests are balanced and counted.
