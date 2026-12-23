@@ -3,8 +3,7 @@
 
 The workers are real: they enroll, poll, keep a journal, and report. Only their
 sandboxes are simulated, through the `simulate_sandboxes` fault, so the machine
-doesn't need room for them. The suite checks what happens, not how fast;
-`--replicas 250` runs 1,000 of them.
+doesn't need room for them. The suite checks what happens, not how fast.
 Requires a fault-injection build.
 """
 
@@ -27,12 +26,8 @@ SETTLE_TIMEOUT = 600
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    parser.add_argument("--replicas", type=int, default=REPLICAS)
-    parser.add_argument("--settle-timeout", type=int, default=SETTLE_TIMEOUT)
-    args = parser.parse_args()
-    replicas, settle = args.replicas, args.settle_timeout
-    total = SERVICES * replicas
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
+    total = SERVICES * REPLICAS
     with suite(args, workers=WORKERS, sandboxes=total) as report:
         require_fault_injection(args.capsid)
         root = report.root
@@ -83,7 +78,7 @@ def main():
             definition = root / f"many-{index}.toml"
             definition.write_text(
                 f'name = "many-{index}"\nkind = "service"\nimage = "base"\n'
-                f'replicas = {replicas}\negress = "none"\nargv = ["/bin/true"]\n'
+                f'replicas = {REPLICAS}\negress = "none"\nargv = ["/bin/true"]\n'
                 "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
             )
             # Another controller may lead by now, on a host this busy.
@@ -94,7 +89,7 @@ def main():
         for index in range(SERVICES - 1):
             current = deploy(index)
         # Each look is a request that has to be answered while replicas start.
-        current.wait(lambda: running(current) >= replicas, settle)
+        current.wait(lambda: running(current) >= REPLICAS, SETTLE_TIMEOUT)
         # The leader is lost as soon as it took the last service, whose replicas
         # its successor starts.
         old = deploy(SERVICES - 1)
@@ -102,14 +97,14 @@ def main():
         current = controllers.leader(excluding=old)
         report.check("requests are answered while replicas start")
 
-        current.wait(lambda: running(current) == total, settle, interval=0.5)
+        current.wait(lambda: running(current) == total, SETTLE_TIMEOUT, interval=0.5)
         listed = instances(current)
         assert len(listed) == total, len(listed)
         assert len({instance["id"] for instance in listed}) == total
         for index in range(SERVICES):
             workload = current.json("workload", "inspect", f"many-{index}")["workload"]
             ordinals = {replica["ordinal"] for replica in workload["replicas"]}
-            assert ordinals == set(range(replicas)), (index, len(ordinals))
+            assert ordinals == set(range(REPLICAS)), (index, len(ordinals))
         report.check("every replica runs once under the new leader")
 
         # What the controllers list is what the workers hold.
@@ -127,8 +122,8 @@ def main():
         report.check("workers hold exactly the listed sandboxes")
 
         for index in range(SERVICES):
-            current.command("workload", "rm", f"many-{index}", timeout=settle)
-        current.wait(lambda: instances(current) == [], settle, interval=0.5)
+            current.command("workload", "rm", f"many-{index}", timeout=SETTLE_TIMEOUT)
+        current.wait(lambda: instances(current) == [], SETTLE_TIMEOUT, interval=0.5)
         report.check("every replica is removed")
         report.succeed()
 

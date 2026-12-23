@@ -28,13 +28,7 @@ def main():
     args = suite_parser(__doc__, "capsid", "assets").parse_args()
     proxy_address, proxy_port = "127.0.0.4", unused_port()
     endpoints = [free_endpoint(f"127.0.0.{index + 2}") for index in range(2)]
-    with suite(
-        args,
-        actual_separate_machine=False,
-        scope="one Linux kernel and routing table; workers and proxy on distinct loopback addresses; actual direct and proxy-to-worker mTLS and Firecracker",
-        worker_ingress_endpoints=endpoints,
-        proxy_endpoint=f"{proxy_address}:{proxy_port}",
-    ) as report:
+    with suite(args) as report:
         root, report_dir = report.root, report.directory
         state = report.state()
         session = CliSession(args.capsid, state, report_dir, args.assets, worker=False)

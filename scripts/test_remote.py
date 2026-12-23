@@ -53,11 +53,7 @@ def ordinary_user():
 
 def main():
     args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
-    with suite(
-        args,
-        requires=ordinary_user,
-        topology="real loopback SSH server and two separate daemon stores on one host",
-    ) as report:
+    with suite(args, requires=ordinary_user) as report:
         root, directory = report.root, report.directory
         for name in ["node", "decoy", "client-bin", "config"]:
             (root / name).mkdir(mode=0o700)

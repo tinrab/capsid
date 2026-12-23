@@ -21,7 +21,6 @@ from acceptance_process import (
 )
 from acceptance_suite import Blocked, suite
 from cli_session import CliSession
-from guest_images import digest
 from job_group_cases import (
     move_off_lost_worker,
     receipt_limits,
@@ -33,7 +32,6 @@ from job_group_cases import (
 from job_group_observer import GroupObserver
 from node_observer import NodeObserver
 from outbound_network import OutboundNetwork
-from repository import REPO
 
 
 def cleanup_fixture(session, instances, processes, observers):
@@ -95,15 +93,6 @@ class Lab:
         self.groups = []
         self.closed = False
         report.defer(self.cleanup)
-        report.update(
-            scope="two outbound-only worker namespaces on one Linux kernel; real KVM; confined",
-            observer_sha256=digest(REPO / "scripts/job_group_observer.py"),
-            topology_sha256=digest(REPO / "scripts/outbound_network.py"),
-            oci_manifest=json.loads((args.layout / "index.json").read_bytes())[
-                "manifests"
-            ][0]["digest"],
-        )
-        self.save()
 
     def save(self):
         self.report.save()
@@ -173,7 +162,6 @@ class Lab:
             assert not worker.run("ss", "-H", "-ltn").strip(), (
                 "worker opened a TCP listener"
             )
-        self.report["topology"] = self.network.evidence()
         self.monitor = GroupObserver(self.session.root, self.workers)
         self.session.import_image(self.args.layout, "group-input")
         self.check(
@@ -398,7 +386,7 @@ def qualify_batch(lab):
     lab.check(
         "forty durable jobs queue behind four application slots across two workers"
     )
-    if lab.args.case == "injected":
+    if lab.args.injected:
         raise InjectedFailure
     assert (
         lab.session.execute(
@@ -528,7 +516,7 @@ def qualify_batch(lab):
 
 
 class InjectedFailure(Exception):
-    """The failure of a run of `--case injected`, with four VMs running."""
+    """The failure of a run of `--injected`, with four VMs running."""
 
 
 def injected(lab):
@@ -543,30 +531,29 @@ def injected(lab):
     lab.check("an injected driver failure with four live vms cleans up without force")
 
 
-CASES = {
-    "core": qualify_batch,
-    "recovery": recovery_and_cancel,
-    "retries": retries_and_timeouts,
-    "batches": repeated_batches,
-    "unknown": restore_unknown,
-    "moved": move_off_lost_worker,
-    "receipts": receipt_limits,
-}
+CASES = (
+    qualify_batch,
+    recovery_and_cancel,
+    retries_and_timeouts,
+    repeated_batches,
+    restore_unknown,
+    move_off_lost_worker,
+    receipt_limits,
+)
 
 
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    parser.add_argument("--case", choices=("all", "injected", *CASES), default="all")
+    parser.add_argument(
+        "--injected", action="store_true", help="fail halfway through the first case"
+    )
     args = parser.parse_args()
     reenter_namespace()
-    with suite(args, selected_case=args.case) as report:
+    with suite(args, injected=args.injected) as report:
         fixture = Lab(args, report)
         fixture.start()
-        if args.case == "all":
-            for case in CASES.values():
-                case(fixture)
-        else:
-            {**CASES, "injected": injected}[args.case](fixture)
+        for case in (injected,) if args.injected else CASES:
+            case(fixture)
         report.succeed()
 
 

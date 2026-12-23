@@ -130,7 +130,7 @@ HOST = [
         "job-groups-injected",
         "cluster",
         "test_job_groups.py",
-        ["--case", "injected"],
+        ["--injected"],
     ),
     ("workspace-service", "workspaces", "test_workspace_service.py", []),
     ("workspace-control", "workspaces", "test_workspace_control.py", []),
