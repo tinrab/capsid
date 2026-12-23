@@ -59,6 +59,7 @@ A function also takes these fields of a [manifest](/docs/reference/manifest), wi
 
 **Rules**
 
+- `pull_policy` is accepted but has no effect, because a deploy never pulls.
 - `calls_per_sandbox` above 1 needs `reuse`.
 - `reuse` can't be used with a dataset whose `version` is `"new"`.
 - `[[mounts]]`, `[[workspaces]]`, `published_ports`, `[readiness]`, `[liveness]`, `restart`, and `lifetime_ms` are refused.
