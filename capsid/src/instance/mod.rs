@@ -82,7 +82,9 @@ pub(crate) enum Command {
         attempt: Option<AttemptId>,
     },
 
-    #[command(about = "Run a command in a running sandbox, or go back to one that runs there")]
+    #[command(
+        about = "Run a command in a running sandbox, or attach to one that already runs there"
+    )]
     Exec(exec::ExecArgs),
 
     #[command(

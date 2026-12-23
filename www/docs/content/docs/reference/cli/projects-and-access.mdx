@@ -174,7 +174,7 @@ capsid project rm [OPTIONS] <TARGET>
 
 ## capsid profile
 
-What a provider sells: quota, policy, and ceilings that projects take; the profiles belong to a project, whose children take them, or to the cluster, whose top-level projects do.
+Manage profiles: the quotas, policy, and ceilings of projects; a profile of the cluster is for top-level projects, and one of a project for the projects below it.
 
 These options work with each of its subcommands.
 
@@ -200,7 +200,7 @@ capsid profile inspect [OPTIONS] <NAME>
 
 ### capsid profile put
 
-Create a profile from `default` as Capsid ships it, or change one; every project that uses it gets the change at once.
+Create a profile, which starts with the values of a new cluster's `default`, or change one; every project that uses it gets the change at once.
 
 ```txt
 capsid profile put [OPTIONS] <NAME>
@@ -413,7 +413,7 @@ capsid log-sink rm [OPTIONS]
 
 ## capsid login
 
-Sign in through a cluster's or project's OpenID Connect provider, with the code it shows at your provider.
+Sign in through a cluster's or project's OpenID Connect provider, by entering a code at the provider.
 
 ```txt
 capsid login [OPTIONS] [FILE]

@@ -144,11 +144,12 @@ fn pages() -> Result<BTreeMap<String, String>> {
 }
 
 fn meta() -> Result<String> {
-    let mut text = "{\n  \"title\": \"Commands\",\n  \"pages\": [\n    \"index\"".to_owned();
-    for group in GROUPS {
-        write!(text, ",\n    \"{}\"", group.file)?;
-    }
-    text.push_str("\n  ]\n}\n");
+    let mut text = "{\n  \"title\": \"Commands\",\n  \"pages\": [\n".to_owned();
+    let files: Vec<_> = GROUPS
+        .iter()
+        .map(|group| format!("    \"{}\"", group.file))
+        .collect();
+    writeln!(text, "{}\n  ]\n}}", files.join(",\n"))?;
     Ok(text)
 }
 

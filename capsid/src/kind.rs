@@ -59,7 +59,7 @@ pub(crate) enum ObjectCommand {
     Inspect { kind: KindName, name: Name },
 
     #[command(
-        about = "Remove an object; it goes once the kind's reconciler lets it go, or at once with --force"
+        about = "Remove an object; Capsid removes it once the kind's reconciler has released it, or at once with --force"
     )]
     Rm {
         kind: KindName,

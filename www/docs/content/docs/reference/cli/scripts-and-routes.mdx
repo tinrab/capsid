@@ -413,7 +413,7 @@ capsid object inspect [OPTIONS] <KIND> <NAME>
 
 ### capsid object rm
 
-Remove an object; it goes once the kind's reconciler lets it go, or at once with `--force`.
+Remove an object; Capsid removes it once the kind's reconciler has released it, or at once with `--force`.
 
 ```txt
 capsid object rm [OPTIONS] <KIND> <NAME>
