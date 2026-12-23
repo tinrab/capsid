@@ -231,6 +231,11 @@ fn broker_headers(headers: &HeaderMap, route: &BrokerRoute) -> Result<HeaderMap>
     for name in &route.request_headers {
         let name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|error| ambiguous().with_source(error))?;
+        // A route may list one of the fixed names, which is there already.
+        if allowed.contains_key(&name) {
+            continue;
+        }
+
         for value in filtered.get_all(&name) {
             allowed.append(name.clone(), value.clone());
         }
