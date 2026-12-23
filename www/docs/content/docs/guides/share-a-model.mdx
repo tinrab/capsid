@@ -6,24 +6,19 @@ description: Download a model from Hugging Face into a Capsid dataset with a tok
 A model can take longer to download than to load.
 In this guide, a sandbox downloads one into a [dataset](/docs/concepts/datasets), and others read it from there.
 
-You need a worker with the `gvisor` runtime, and a Hugging Face token if the model asks for one.
+## Before you start
+
+You need a [host with Capsid](/docs/installation) with 10 GiB of disk to spare.
+The model here, SmolLM2, is public.
+For one that Hugging Face gives only to signed-in users, you also need an access token.
 
 ## Download the model
 
-Store the token as a secret, and create the dataset:
+Create the dataset, and download the files in a sandbox that writes a new version of it:
 
 ```sh
-printf '%s' "$HF_TOKEN" | capsid secret put hf-token
 capsid dataset create smollm
-```
-
-Then download the files in a sandbox that writes a new version:
-
-```sh
-capsid pull --runtime gvisor docker.io/library/python:3.13-slim
-capsid run --rm --runtime gvisor --egress public \
-  --memory-mib 2048 --writable-mib 8192 \
-  --secret-env HF_TOKEN=hf-token \
+capsid run --rm --egress public --memory-mib 2048 --writable-mib 8192 \
   --dataset smollm:new=/model \
   docker.io/library/python:3.13-slim -- sh -c '
     pip install --quiet huggingface_hub &&
@@ -33,23 +28,33 @@ capsid run --rm --runtime gvisor --egress public \
 
 `--writable-mib` has to cover the model and the installed packages.
 
-The version appears a moment after the program ends:
+The version appears a moment after the program ends with status 0:
 
 ```sh
 capsid dataset inspect smollm
 ```
 
+### With an access token
+
+Store the token as a secret:
+
+```sh
+printf '%s' "$HF_TOKEN" | capsid secret put hf-token
+```
+
+Then add `--secret-env HF_TOKEN=hf-token` to the `capsid run` above.
+`hf` reads the variable, and the token stays out of the dataset.
+
 ## Read it
 
 ```sh
-capsid run --rm --runtime gvisor --dataset smollm=/model \
-  docker.io/library/python:3.13-slim -- ls -l /model
+capsid run --rm --dataset smollm=/model docker.io/library/python:3.13-slim -- ls -l /model
 ```
 
-The first sandbox on each worker waits for the copy, and `capsid ps` says so.
-The next ones start right away.
+The first sandbox on each worker waits until the files are copied there.
+The next ones start right away, and all of them share that copy.
 
-In a file:
+In a [manifest](/docs/reference/manifest):
 
 ```toml
 [[datasets]]
@@ -59,6 +64,8 @@ target = "/model"
 
 ## Use files you already have
 
+`capsid dataset put` makes a version from a folder on your machine:
+
 ```sh
 capsid dataset put smollm ./model
 ```
@@ -66,7 +73,7 @@ capsid dataset put smollm ./model
 If the upload breaks off, run the command again.
 It sends only what is missing.
 
-## Let customers read it
+## Let the projects below read it
 
 If the dataset is in a project above your customers' projects, share it:
 
@@ -74,4 +81,18 @@ If the dataset is in a project above your customers' projects, share it:
 capsid dataset share smollm --with subtree
 ```
 
-They mount it by the same name.
+They mount it by the same name, and can't change it.
+
+## Clean up
+
+```sh
+capsid dataset rm smollm --yes
+```
+
+This is refused while a sandbox, or something that you deployed, mounts the dataset.
+If you stored a token, remove it with `capsid secret rm hf-token`.
+
+## Next
+
+- [Serve a model from Python](/docs/guides/serve-a-model): answer requests with it.
+- [Datasets](/docs/concepts/datasets): versions, where the files are, and what they cost.

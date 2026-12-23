@@ -17,7 +17,7 @@ printf 'home\nabout\npricing\nblog\ndocs\ncareers\n' | capsid bucket object put 
 ## Start the swarm
 
 Each worker reads the list, and for every page tries to write `claims/PAGE` with `if-none-match: *`.
-Only one write of a key can succeed; the others get 412 and move on.
+Only one write of a key can succeed; the others get 412 and try the next page.
 
 ```sh title="worker.sh"
 api=http://127.0.0.1:7377/v1/buckets/crawl
@@ -34,36 +34,81 @@ done
 
 ```sh
 for i in $(seq 1 5); do
-  capsid run -d --rm --bucket crawl docker.io/curlimages/curl -- sh -c "$(cat worker.sh)"
+  capsid run -d --rm --memory-mib 256 --bucket crawl docker.io/curlimages/curl:8.11.1 -- sh -c "$(cat worker.sh)"
 done
 ```
 
-`--bucket crawl` lets the sandbox read and write the bucket; `--bucket crawl:read` would let it only read.
+`--bucket crawl` lets the sandbox read and write the bucket, and `--bucket crawl:read` only read.
 A sandbox can't reach a bucket that its launch doesn't name.
 
 ## Read the results
+
+Wait until `capsid ps` no longer lists the workers, which are removed when they finish.
+Then look at what they wrote:
 
 ```sh
 capsid bucket object ls crawl --prefix reports/
 capsid bucket object get crawl reports/pricing.json -
 ```
 
+The list has six reports, and the second command prints one:
+
+```txt
+{"page": "pricing", "length": 7}
+```
+
 `capsid bucket object ls crawl --prefix claims/` shows one claim for each page, however many sandboxes tried it.
 
-Another sandbox, such as the agent that started the swarm, reads them the same way, or with the [Python SDK](/docs/reference/python-in-a-sandbox#buckets):
+## Use it from Python
 
-```python
+The [Python SDK](/docs/reference/python-in-a-sandbox#buckets) has the same operations.
+It has to be in the sandbox's image, so make one that has it:
+
+```sh
+capsid run -d --name bucket-setup --egress public docker.io/library/python:3.13-slim -- sleep infinity
+capsid exec bucket-setup -- pip install \
+  "https://github.com/tinrab/capsid/archive/refs/heads/main.tar.gz#subdirectory=sdk/python"
+capsid commit bucket-setup python-buckets
+```
+
+This program reads all the reports, and adds their lengths to a total that others may change at the same time.
+It writes the new total only if nobody wrote in between:
+
+```python title="total.py"
 import json
 
 import capsid
 
 crawl = capsid.Bucket("crawl")
 reports = [json.loads(crawl.get(item.key)) for item in crawl.list(prefix="reports/")]
+length = sum(report["length"] for report in reports)
+
+try:
+    crawl.put("total", b"0", if_absent=True)
+except capsid.PreconditionFailed:
+    pass  # another run has made it
+
+while True:
+    current = crawl.head("total")
+    try:
+        total = int(crawl.get("total", if_match=current.etag)) + length
+        crawl.put("total", str(total).encode(), if_match=current.etag)
+        break
+    except capsid.PreconditionFailed:
+        continue
+
+print(total)
 ```
+
+```sh
+capsid run --rm --bucket crawl python-buckets -- python3 -c "$(cat total.py)"
+```
+
+It prints 31, the letters of the six names, and 62 when you run it again.
 
 ## Serve the files over HTTP
 
-A [script](/docs/guides/run-javascript-handlers) with a [route](/docs/concepts/routes) gives objects a URL.
+A [script](/docs/guides/run-javascript-handlers) can answer requests with objects.
 It passes the object on as a stream, so the object can be larger than the script's memory:
 
 ```toml title="files/script.toml"
@@ -92,40 +137,26 @@ export default {
 
 ```sh
 capsid script deploy files
-capsid route put files --script files
-capsid key create files-app --route files
-curl -H "Authorization: Bearer $KEY" https://files.acme.example/reports/pricing.json
+capsid script fetch files /reports/pricing.json
 ```
 
-`key create` prints the key for `$KEY`, and `route put` the host.
-
-## Update a shared file
-
-A key that several sandboxes change, such as a running total, takes `if-match` instead.
-Read the object, remember its ETag, and write the new version only if nobody wrote in between:
-
-```python
-from capsid import Bucket, PreconditionFailed
-
-crawl = Bucket("crawl")
-while True:
-    current = crawl.head("total")
-    try:
-        count = int(crawl.get("total", if_match=current.etag)) + 1
-        crawl.put("total", str(count).encode(), if_match=current.etag)
-        break
-    except PreconditionFailed:
-        continue
-```
-
-The first write of `total` uses `if_absent=True`.
+To give the files a URL for other programs, put a [route](/docs/concepts/routes) to the script, with an API key.
+[Run JavaScript handlers](/docs/guides/run-javascript-handlers#deploy-and-call-it) does that, on a daemon with an [edge](/docs/reference/edge).
 
 ## Clean up
 
 ```sh
-capsid route rm files
 capsid script rm files
+capsid stop bucket-setup
+capsid rm bucket-setup
 capsid bucket rm crawl --yes
 ```
 
-`rm` removes the bucket with its objects, and refuses while a sandbox that names it is still retained.
+`capsid bucket rm` removes the bucket with its objects.
+It's refused while a sandbox or a script still names the bucket, so remove those first.
+The image `python-buckets` stays until `capsid image prune --all`, which removes every image that nothing uses.
+
+## Next
+
+- [Buckets](/docs/concepts/buckets): what an object is, and where its bytes are.
+- [Guest API: buckets](/docs/reference/guest-api-buckets): every route, and the S3 form.

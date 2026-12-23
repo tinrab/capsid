@@ -3,20 +3,25 @@ title: Use GPUs
 description: Give a Capsid sandbox an NVIDIA GPU under gVisor or Docker, choose its kind, allow GPUs in a project, and take a GPU out of service.
 ---
 
-A sandbox can have one or more NVIDIA GPUs of its worker, and has them alone until it stops.
-In this guide, you check which GPUs your cluster has, run a program on one, and let a customer's project use them.
+A sandbox can have one or more NVIDIA GPUs of its worker, and has exclusive use of them until it stops.
+In this guide, you check which GPUs your cluster has, run a program on one, and let another project use them.
+
+## Before you start
+
+You need a worker with an NVIDIA GPU, NVIDIA's driver, and `nvidia-smi`.
+Firecracker can't give a VM a GPU, so [add another runtime](/docs/guides/add-a-runtime) to that worker:
+
+- `gvisor`, for code that you don't trust;
+- `docker`, for images that you trust, which also needs the NVIDIA Container Toolkit with its CDI files.
 
 ## Check what you have
-
-The worker needs NVIDIA's driver and `nvidia-smi`.
-For the `gvisor` runtime it also needs `runsc`, and for `docker` the NVIDIA Container Toolkit with its CDI files.
 
 ```sh
 capsid node gpus
 ```
 
-The list shows each GPU with its kind, such as `h100-80gb`, the runtimes that can use it, and the instance that has it.
-Below it are the reasons why a GPU can't be used.
+The list shows each GPU with its UUID, its kind, such as `h100-80gb`, its driver, its state, the runtimes that can use it, and the instance that has it.
+Below it are the reasons why a GPU, or a runtime on it, can't be used.
 
 ## Run a program
 
@@ -27,57 +32,79 @@ capsid run --rm --runtime gvisor --gpu any --memory-mib 8192 \
 ```
 
 A `0` means that CUDA works.
-The image doesn't need the driver's libraries: Capsid adds those of the worker.
+The image doesn't need the driver's libraries, because Capsid adds those of the worker.
 
-| Option                         | What you get                           |
-| ------------------------------ | -------------------------------------- |
-| `--gpu any`                    | One GPU of any kind                    |
-| `--gpu h100-80gb:2`            | Two of this kind                       |
-| `--gpu h100-80gb,a100-80gb`    | An H100, or an A100 if no H100 is free |
-| `--gpu any --gpu-memory 40GiB` | One with at least 40 GiB               |
+Name the kinds you want, the best one first, and a number for more than one:
 
-If no GPU is free, the run waits, and `capsid pending` says for what.
-In a file, use [`[resources.gpu]`](/docs/reference/manifest#gpus).
+```sh
+capsid run --rm --runtime gvisor --gpu h100-80gb,a100-80gb:2 --memory-mib 8192 \
+  docker.io/library/python:3.13-slim -- nvidia-smi
+```
+
+If no GPU is free, the run waits, and `capsid pending` says what it's waiting for.
+[GPUs](/docs/concepts/gpus#kinds) shows the other ways to ask, and a manifest has [`[resources.gpu]`](/docs/reference/manifest#gpus).
 
 ## Choose a runtime
 
 With `gvisor`, the program doesn't talk to the host's kernel, except for the calls to NVIDIA's driver, which gVisor checks and passes on.
 A hole in the driver can still let a program out.
-So Capsid gives GPUs to gVisor sandboxes only if all of this is true:
+Capsid therefore gives a GPU to a gVisor sandbox only if all of this is true:
 
 - The driver has the fixes of NVIDIA's latest security bulletin that this version of Capsid knows.
 - `runsc` supports exactly this driver.
-- The driver clears a GPU's memory before someone else gets it.
+- The driver clears a GPU's memory before another sandbox gets it.
 
-`--gpu-driver-list FILE` on the daemon or worker replaces the list of fixed drivers.
-If you only run code you trust, `--accept-gpu-driver VERSION` skips the first two checks for one version.
+If you only run code that you trust, `--accept-gpu-driver VERSION` on the [daemon](/docs/guides/change-the-daemons-flags) or worker skips the first two checks for one version.
+`--gpu-driver-list FILE` replaces the list of fixed drivers.
 
 With `docker`, there are no such checks, because a container shares the host's kernel anyway.
 A stopped Docker container keeps its GPU until you remove it, and one under gVisor gives it back when it stops.
 
-## What has been tried
-
-GPUs have been tested on a host with one, under gVisor and Docker, on a worker that didn't run as root.
-Sandboxes with several GPUs, and GPUs in jailed sandboxes, haven't been tried on real hardware yet.
-
 ## Let a project use them
 
-Projects other than `default` can't use GPUs until their profile says so:
+The project `default` can use every GPU.
+Others can't use any until their profile lists the kinds and how many they may have:
 
 ```sh
-capsid profile put pro --gpu-kinds h100-80gb,l4-24gb --gpus 8 --gpus h100-80gb=2
+capsid profile put with-gpus --runtimes firecracker,gvisor \
+  --gpu-kinds h100-80gb,l4-24gb --gpus 8 --gpus h100-80gb=2
+capsid project create vision --profile with-gpus
 ```
 
 A project with this profile can have 8 GPUs at a time, of which 2 can be H100s.
-It can use them under gVisor only, unless you add `--gpu-runtimes gvisor,docker`.
+It can use them under gVisor only.
+For Docker, add `docker` to `--runtimes`, and `--gpu-runtimes gvisor,docker`.
 
 ## Take a GPU out of service
 
+Use the UUID that `capsid node gpus` shows:
+
 ```sh
-capsid node withdraw-gpu GPU-UUID --reason "fan is loud"
-capsid node return-gpu GPU-UUID
+capsid node withdraw-gpu GPU_UUID --reason "fan is loud"
+capsid node return-gpu GPU_UUID
 ```
 
-What runs on a withdrawn GPU goes on, and nothing new starts there.
+Programs already on a withdrawn GPU keep running, and no new ones start on it.
 
-A GPU that fails is taken out [by itself](/docs/architecture/scheduling#gpus).
+A GPU that fails is taken out of service [automatically](/docs/architecture/scheduling#gpus).
+
+## Tested hardware
+
+GPUs have been tested on a host with one, under gVisor and Docker, on a worker that didn't run as root.
+Sandboxes with several GPUs, and GPUs in jailed sandboxes, which a worker that runs as root starts, haven't been tried on real hardware yet.
+
+## Clean up
+
+The sandboxes of this guide are removed when they end.
+Remove the project and its profile:
+
+```sh
+capsid project rm vision
+capsid profile rm with-gpus
+```
+
+## Next
+
+- [Serve a model from Python](/docs/guides/serve-a-model): answer requests with a model on a GPU.
+- [Share a model between sandboxes](/docs/guides/share-a-model): download the weights once.
+- [Run a batch of jobs](/docs/guides/run-a-batch-of-jobs): spread work over many GPUs.
