@@ -23,8 +23,6 @@ import capsid.testing  # noqa: E402
 import session  # noqa: E402
 import swarm  # noqa: E402
 
-ENTRIES = capsid.constants.LEDGER_ENTRIES_TYPE
-
 
 class Writer(capsid.Client):
     """A client that names the sandbox it stands for, as the worker would."""

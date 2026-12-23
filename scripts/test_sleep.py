@@ -296,7 +296,7 @@ def standby(report, session, image, workers):
         first["spec"]["mounts"][0]["volume"],
     ]
     session.wait(
-        lambda: not files_of(workers.workers[0].root, left),
+        lambda: not workers.workers[0].files_of(left),
         120,
         1,
         description="the old worker removing what it had",
@@ -341,15 +341,6 @@ def standby(report, session, image, workers):
         lost["observed"]["kind"] == "failed" and lost.get("sleep") is None,
     )
     report.check("it wakes there as it was", guarded.unchanged())
-
-
-def files_of(root, ids):
-    """What `root` has named after one of `ids`, but for the records of removed disks."""
-    return [
-        path
-        for path in root.rglob("*")
-        if any(id in path.name for id in ids) and path.parent.name != "disk-leases"
-    ]
 
 
 def main():

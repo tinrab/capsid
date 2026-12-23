@@ -22,8 +22,6 @@ from history import Operation, check
 from patched_text import patched
 from repository import REPO
 
-FIXTURES = REPO / "fixtures"
-
 UNSET_NETWORK = "00000000-0000-0000-0000-000000000000"
 
 # Prints the status and the body of one request from inside a replica.

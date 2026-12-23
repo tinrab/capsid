@@ -148,6 +148,15 @@ class Worker:
     def running(self):
         return self.daemon is not None and self.daemon.poll() is None
 
+    def files_of(self, ids):
+        """What the worker has named after one of `ids`, but for the records of
+        removed disks."""
+        return [
+            path
+            for path in self.root.rglob("*")
+            if any(id in path.name for id in ids) and path.parent.name != "disk-leases"
+        ]
+
 
 class Cluster:
     """A controller session and its enrolled workers, each on its own CPUs.

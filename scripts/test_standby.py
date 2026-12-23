@@ -184,15 +184,6 @@ def vm_state(worker, attempt):
         connection.close()
 
 
-def files_of(root, ids):
-    """What `root` has named after one of `ids`, but for the records of removed disks."""
-    return [
-        path
-        for path in root.rglob("*")
-        if any(key in path.name for key in ids) and path.parent.name != "disk-leases"
-    ]
-
-
 def killed(report, session, workers, counter):
     """The worker dies with everything on it."""
     old = workers.nodes.index(counter.inspect()["worker"])
@@ -237,7 +228,7 @@ def killed(report, session, workers, counter):
     )
     workers.start(old)
     session.wait(
-        lambda: not files_of(workers.workers[old].root, left),
+        lambda: not workers.workers[old].files_of(left),
         120,
         1,
         description="the old worker removing what it had",
@@ -296,7 +287,7 @@ def cut_off(report, session, workers, counter):
         counter.unchanged() and counter.counts_on(),
     )
     session.wait(
-        lambda: not files_of(worker.root, [counter.id, record["attempt"]]),
+        lambda: not worker.files_of([counter.id, record["attempt"]]),
         120,
         1,
         description="the worker that was cut off removing what it had",

@@ -23,7 +23,7 @@ import sys
 import time
 import tomllib
 
-from acceptance_arguments import DEFAULT_IMAGE, suite_parser
+from acceptance_arguments import DATABASE_IMAGE, DEFAULT_IMAGE, suite_parser
 from acceptance_http import unused_port
 from acceptance_suite import Blocked, suite
 from acceptance_websocket import Closed, Refused, WebSocket
@@ -421,7 +421,7 @@ def databases(report, state, args):
         {name: ("workload", "inspect", name) for name in ("kv", "sql", "sql-copy")},
     )
     session.start()
-    session.import_image(FIXTURES / "oci/database.oci.tar", "database-examples")
+    session.import_image(DATABASE_IMAGE, "database-examples")
     for name in ("kv", "sql"):
         session.command("ledger", "create", name)
     store = session.json(
