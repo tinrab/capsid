@@ -37,6 +37,7 @@ Run Python through `uv`; the justfile does this for every script.
 | An acceptance suite                                                                                       | `just test-cli --report-dir <dir>`                                                |
 | Every acceptance suite, after building fixtures                                                           | `just test-all <report-dir>` (`--only <suite or group>`)                          |
 | Build the root-capable test VM, then drive it                                                             | `just vm-build`, `just vm up`, `just vm run <recipe>`                             |
+| The command reference in `www/docs`, from the commands' help                                              | `just docs-cli`                                                                   |
 | Repository syntax rules                                                                                   | `cargo xtask no-slop` (`--fix`, `--fix-dry-run`, `-p <crate>`)                    |
 | The API's JSON Schema for the TypeScript SDK, and the constants both SDKs share with the model            | `cargo xtask api-schema` (`--check`), then `pnpm --filter @capsidjs/sdk generate` |
 
@@ -330,6 +331,7 @@ Keep these out of commits:
 - **Style guide:** [assets/RUST_STYLE_GUIDE.md](assets/RUST_STYLE_GUIDE.md) is the source of truth for Rust engineering and style; read the relevant section before changing a crate.
 - **Documentation:** [assets/DOCS_STYLE_GUIDE.md](assets/DOCS_STYLE_GUIDE.md) is the source of truth for the pages in `www/docs`; read it before writing one.
   A change to a command, a field, a limit, or what a part does updates the page that owns the fact in the same change, and the guide says which page that is.
+  The pages in `www/docs/content/docs/reference/cli` are generated: change the help text in `capsid`, then run `just docs-cli`.
 - **No documentation comments:** don't write `///` or `//!` comments.
   The code changes too often for written API documentation to stay true, and names and types carry the contract.
   When you change an item that has a documentation comment, delete the comment instead of updating it.
