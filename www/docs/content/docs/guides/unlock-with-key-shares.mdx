@@ -1,6 +1,211 @@
 ---
 title: Unlock Capsid with key shares
-description: Split the key that seals Capsid's secrets among people, and open the daemon after a restart.
+description: Split the key that opens Capsid's secrets among people, remove the seal file, and open the keyring after a restart.
 ---
 
-In this guide, you replace the seal file of a host with key shares, so that a restart needs several people.
+In this guide, you replace the seal file of a host with key shares.
+Five people each hold a share, and after a restart it takes three of them to open Capsid's [keyring](/docs/concepts/secrets-and-identity#the-keyring), which protects secrets, volumes, and checkpoints.
+Someone who copies the host's disk can't open it.
+
+The price is that a restart needs people.
+Until three of them have entered their shares, nothing that needs a key from the keyring starts.
+
+## Before you start
+
+- You need root on a controller that was set up with [`capsid install`](/docs/installation).
+- You need a private way to give each person their share, such as a password manager.
+- With several controllers, start while all of them run, and enter every command on the same one.
+
+Look at the keyring first:
+
+```sh
+sudo capsid keyring inspect
+```
+
+The end of the output says what can open it, here only the seal file:
+
+```txt
+sealed: false
+seals:
+  -
+    created_at: 1796031000000
+    kind: file
+terms:
+  -
+    created_at: 1796031000000
+    number: 1
+    project_keys: 1
+values_to_rewrap: 0
+volume_keys_to_rewrap: 0
+```
+
+## Make the shares
+
+Split the key into five shares, any three of which open it:
+
+```sh
+sudo capsid keyring seal shamir --shares 5 --threshold 3
+```
+
+```txt
+kind: shamir
+shares: SHARE_1, SHARE_2, SHARE_3, SHARE_4, SHARE_5
+```
+
+Each share is a number of 66 hexadecimal digits.
+Capsid shows them once and doesn't store them.
+Give each person one, and clear the terminal.
+
+If someone loses a share, run the command again.
+It makes five other shares, and the old ones stop working.
+
+The seal file still opens the keyring too, so a restart doesn't need the shares yet.
+
+## Test the shares
+
+Before you remove the file, make sure that three shares open what this controller stores.
+Save a snapshot:
+
+```sh
+sudo capsid cluster snapshot save /root/shares-test.snapshot
+```
+
+Then have three people enter their shares, and restore the snapshot into an empty directory with them.
+In Bash, `read -rs` waits for a line and doesn't show it:
+
+```sh
+read -rs FIRST
+read -rs SECOND
+read -rs THIRD
+printf '%s\n' "$FIRST" "$SECOND" "$THIRD" |
+  sudo capsid cluster snapshot restore /root/shares-test.snapshot --state-dir /root/shares-test
+unset FIRST SECOND THIRD
+```
+
+```txt
+restored entry 412 into /root/shares-test; start `capsid up` there, then join other controllers
+```
+
+The shares work.
+Remove the copy, which holds the cluster's private key:
+
+```sh
+sudo rm -r /root/shares-test /root/shares-test.snapshot
+```
+
+## Remove the seal file
+
+<Callout type="warn">
+
+From here on, only the shares open the keyring.
+If fewer than three of them are left, every secret and all encrypted volumes and checkpoints are lost at the next restart.
+
+</Callout>
+
+```sh
+sudo capsid keyring seal rm file
+```
+
+The `seals` in the output have one entry:
+
+```txt
+seals:
+  -
+    created_at: 1796031600000
+    kind: shamir
+    shares: 5
+    threshold: 3
+```
+
+The daemon still reads a file at `/etc/capsid/seal.key` and doesn't start without one.
+Replace the key in it with another one, which opens nothing:
+
+```sh
+sudo rm /etc/capsid/seal.key
+sudo capsid keyring keygen --output /etc/capsid/seal.key
+```
+
+```txt
+seal file written to /etc/capsid/seal.key
+```
+
+With several controllers, copy this file to the others, because [`capsid cluster up`](/docs/guides/set-up-a-cluster) expects the same one on all of them.
+
+The old key still opens snapshots and disk copies from before this step.
+Delete your copies of the old file, and replace old [backups of the controllers](/docs/guides/back-up-the-controllers) with one you make today.
+
+## Open the keyring after a restart
+
+Restart the daemon, or the host:
+
+```sh
+sudo systemctl restart capsid
+sudo capsid keyring inspect
+```
+
+```txt
+sealed: true
+```
+
+Running sandboxes keep running, but these wait or are refused until the keyring is open:
+
+- a sandbox with a secret, an encrypted volume, or a checkpoint to restore;
+- `capsid secret put`, with "the cluster's keyring is sealed; see `capsid keyring`";
+- KMS keys, certificates, and tokens of sandbox identities;
+- a snapshot of the controllers.
+
+Each of the three people opens a shell on this host and enters their share:
+
+```sh
+read -rs SHARE
+printf '%s' "$SHARE" | sudo capsid keyring unseal
+unset SHARE
+```
+
+The first two see how many shares the controller holds:
+
+```txt
+sealed: true
+seals:
+  -
+    created_at: 1796031600000
+    kind: shamir
+    shares: 5
+    threshold: 3
+shares_held: 1
+```
+
+After the third, `sealed` is `false`, and what waited starts.
+
+Anyone with the `cluster-admin` role can do this from [another machine](/docs/guides/use-capsid-from-another-machine), without `sudo`.
+All shares must reach the same controller, because each one counts only its own.
+
+If a share is wrong, you find out at the third one.
+The controller then forgets all of them, and you start over:
+
+```txt
+capsid: the shares do not open the keyring; enter them again
+```
+
+## Restart several controllers
+
+A controller that starts gets the key from one that's open.
+So restart them one at a time, and nobody has to enter anything.
+After a power cut that stops all of them, open one, and the others follow within seconds.
+
+## Clean up
+
+To go back to a seal file, add one while the keyring is open, then remove the shares:
+
+```sh
+sudo capsid keyring seal file
+sudo capsid keyring seal rm shamir
+```
+
+The first command uses the file on this controller, so with several controllers all of them need the same one.
+
+## Next
+
+- [Back up and restore the controllers](/docs/guides/back-up-the-controllers), also with shares.
+- [`capsid keyring`](/docs/reference/cli/clusters#capsid-keyring) lists every command, including `rotate`.
+- [Security](/docs/architecture/security) explains what each key protects.

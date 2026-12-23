@@ -1,19 +1,19 @@
 ---
 title: Set up a cluster from one file
-description: Describe the hosts of a Capsid cluster in cluster.toml, and let capsid cluster up install, join, change, and remove them over your own SSH.
+description: Describe your hosts in cluster.toml, and let capsid cluster up install, join, change, upgrade, and remove them over your own SSH.
 ---
 
-`capsid cluster up` takes a file that names your hosts, and brings them to what it says.
-It installs Capsid on each one, starts the cluster, joins the rest, and gives you a context to use it with.
-In this guide, you start with a controller and a worker, then add hosts.
+In this guide, you set up a controller and a worker from one file, then add hosts, put the API behind a name, and upgrade the cluster.
+`capsid cluster up` checks what each host has, and does only what's missing.
 
-You need:
+## Before you start
 
-- hosts that meet the [requirements](/docs/installation#requirements), with Debian or Ubuntu, or with the packages listed there;
-- `ssh` from your machine to each host with a key, as root or as a user whose `sudo` asks for no password;
-- a [release](/docs/installation#get-a-release), and its `capsid` on your machine: the program and the release must have the same version.
+- You need hosts that meet the [requirements](/docs/installation#requirements).
+  They don't need Capsid yet.
+- You need `ssh` from your machine to each host with a key, as root or as a user whose `sudo` asks for no password.
+- You need a [release](/docs/installation#get-a-release), and `capsid` in the same version on your machine.
 
-The hosts reach each other on these ports, so open them between the hosts; `cluster up` changes no firewall:
+`cluster up` changes no firewall, so open these ports:
 
 | Port | On          | Who connects                                                       |
 | ---- | ----------- | ------------------------------------------------------------------ |
@@ -21,6 +21,8 @@ The hosts reach each other on these ports, so open them between the hosts; `clus
 | 7001 | Workers     | Every other host                                                   |
 | 7443 | Controllers | You, for the API, unless it has [a route](#put-the-api-at-an-edge) |
 | 443  | Edges       | Anyone who may use your routes                                     |
+
+A controller's host is also a worker.
 
 ## Write the file
 
@@ -41,9 +43,13 @@ role = "worker"
 labels = { zone = "a" }
 ```
 
-`address` is where the other hosts reach this one, and `ssh` is where you do.
-`ssh` takes what the `ssh` command takes, so a host from your `~/.ssh/config` works too.
-[The reference](/docs/reference/cluster-file) has every field.
+- `ssh` is where you reach the host.
+  It takes what the `ssh` command takes, also a name from your `~/.ssh/config`.
+- `address` is where the other hosts reach it.
+  It must be private: in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, or fc00::/7.
+  Tailscale's addresses, in 100.64.0.0/10, are refused.
+
+[cluster.toml](/docs/reference/cluster-file) has every field, such as `ssh_listen` for the SSH gateway.
 
 ## Look at the plan
 
@@ -57,9 +63,8 @@ c1    controller  copy the release, install, start the cluster
 w1    worker      copy the release, install, join the cluster
 ```
 
-This logs in to every host and changes nothing.
-A host that can't run Capsid, or that belongs to another cluster, is named here with the reason.
-`cluster up` does the same check first, so it stops before it changes any host.
+This signs in to every host and changes nothing.
+If a host can't run Capsid or belongs to another cluster, the command names it with the reason.
 
 ## Bring it up
 
@@ -67,29 +72,38 @@ A host that can't run Capsid, or that belongs to another cluster, is named here 
 capsid cluster up cluster.toml --release capsid-VERSION-x86_64-linux.tar.zst
 ```
 
-Each host's progress is shown under its name.
-When it's done, you have a context named after the cluster, and it's the active one:
+It says what it does on each host, prints the same table, and ends with:
+
+```txt
+cluster prod is up; the context prod is active
+```
+
+You have a [context](/docs/guides/use-capsid-from-another-machine) named `prod`, and it's the active one:
 
 ```sh
 capsid cluster nodes
 capsid run --rm docker.io/library/alpine:3.22 -- echo hello
 ```
 
-The context holds a token with the `cluster-admin` role, which lives 90 days.
-Another `cluster up` after that makes a new one.
-To give other people access, [create tokens](/docs/concepts/access) or let them [sign in](/docs/guides/sign-in-with-your-identity-provider).
+The context holds a token with the `cluster-admin` role that lasts 90 days.
+Run `cluster up` after that to get another one.
+To let other people in, [create tokens](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens) or let them [sign in](/docs/guides/sign-in-with-your-identity-provider).
 
-Copy `/etc/capsid/seal.key` from a controller to a safe place that isn't next to your backups.
-Every controller has the same one, and without it nobody can read the cluster's secrets anymore.
+<Callout type="warn">
+
+Copy `/etc/capsid/seal.key` from a controller to a safe place, away from your backups.
+Without it, nobody can read the cluster's secrets and encrypted volumes after you lose the controllers.
+
+</Callout>
 
 ## Change it
 
 Edit the file and run `cluster up` again.
-Only what changed is touched: a host with a new label gets a new service and a restart, and the others stay as they are.
-Sandboxes keep running while their host's daemon restarts.
+A host whose entry changed gets another service and a restart, during which its sandboxes keep running.
+The others stay as they are.
 
-To add a host, add its entry.
-To get a cluster that survives the loss of a controller, name three of them; controllers join one at a time, and each gets the seal file.
+To survive the loss of a controller, name three.
+A cluster has 1, 3, or 5, so add both at once:
 
 ```toml
 [[host]]
@@ -97,16 +111,23 @@ name = "c2"
 ssh = "root@203.0.113.11"
 address = "10.0.0.11"
 role = "controller"
+
+[[host]]
+name = "c3"
+ssh = "root@203.0.113.12"
+address = "10.0.0.12"
+role = "controller"
 ```
 
-A cluster has 1, 3, or 5 controllers.
-A host can't change its role: [remove it](#remove-a-host) while the file still has the old one, then add it with the new one.
+They join one at a time, and each gets the seal file.
 
-If you take a host out of the file, `cluster up` leaves it in the cluster and tells you, since a typo shouldn't remove a host.
+A host can't change its role: [remove it](#remove-a-host) first, then add it with the other one.
+If you only delete a host's entry, it stays in the cluster, and `cluster up` prints the commands that remove it.
 
 ## Put the API at an edge
 
-With an edge and a DNS name, you reach the API on port 443 with a public certificate, and nobody needs the controllers' addresses:
+An [edge](/docs/reference/edge) serves routes on port 443.
+With one, you reach the API under a name with a public certificate, and nobody needs the controllers' addresses:
 
 ```toml
 [api]
@@ -125,39 +146,37 @@ edge = true
 ```
 
 Point `capsid.example.com` at the edge's public address.
-`agree_terms = true` says that you agree to the CA's terms of service, which is Let's Encrypt unless you name another `directory`.
+`agree_terms = true` accepts the terms of Let's Encrypt, which is the CA unless you name another `directory`.
 Your context then uses `https://capsid.example.com`, which works once the DNS record and the certificate are there.
 
 ## Upgrade it
 
-Get the new release on your machine, and use its own `capsid`:
+Get the next release, and use its own `capsid`:
 
 ```sh
-capsid cluster up cluster.toml --upgrade --release capsid-NEW-x86_64-linux.tar.zst --plan
-capsid cluster up cluster.toml --upgrade --release capsid-NEW-x86_64-linux.tar.zst
+capsid cluster up cluster.toml --upgrade --release capsid-VERSION-x86_64-linux.tar.zst --plan
+capsid cluster up cluster.toml --upgrade --release capsid-VERSION-x86_64-linux.tar.zst
 ```
 
-The new release is copied to every host first.
-Then every daemon stops, workers before controllers, and starts again on the new release, so two releases never run at the same time.
-Sandboxes keep running, and so do the published ports of services, but for that time nobody can start, stop, or enter a sandbox, and edges serve no routes.
+Every host gets the release first.
+Then all daemons stop, and start again on it.
+Sandboxes and published ports keep working meanwhile, but nobody can start, stop, or enter a sandbox, and edges serve no routes.
 
-Nothing converts what the old release wrote, so both releases must have the same **formats**, which `release.json` lists.
-If one differs, the upgrade is refused before anything changes, and the message names it.
-Such a release needs a new cluster.
+If the two releases store or send data in different **formats**, `cluster up` refuses the upgrade and changes nothing.
+Such a release needs another cluster.
 
-| What was there before      | After the upgrade                                                                               |
-| -------------------------- | ----------------------------------------------------------------------------------------------- |
-| Running sandboxes          | They run on, with the agent and Firecracker they started with                                   |
-| Images                     | They still boot, with the kernel and agent they were prepared with; `capsid pull` gets new ones |
-| Checkpoints                | They restore if Firecracker is the same program in both releases                                |
-| Sleeping sandboxes         | They wake under the same condition; otherwise the upgrade is refused until you wake them        |
-| The release that was there | It stays in `/opt/capsid/releases`, and so does any that a sandbox still runs from              |
+| What was there before | After the upgrade                                                                           |
+| --------------------- | ------------------------------------------------------------------------------------------- |
+| Running sandboxes     | Keep running, with the agent and Firecracker they started with                              |
+| Images                | Still boot, with the kernel they were prepared with; `capsid pull` prepares them again      |
+| Checkpoints           | Restore if both releases have the same Firecracker                                          |
+| Sleeping sandboxes    | Wake under the same condition; if they couldn't, the upgrade is refused until you wake them |
 
-`--plan` lists the checkpoints and sleeping sandboxes that a new Firecracker can't restore.
-With `--yes`, the upgrade goes on and those sandboxes lose their memory.
+`--plan` lists the sandboxes that couldn't wake.
+With `--yes`, the upgrade happens anyway, and they lose their memory.
 
-A worker boots only the kernels and agents of releases it had itself.
-So after an upgrade, pull the images you use again before you add a worker: a new host never had the old ones.
+A worker boots only kernels from releases that it has had.
+So before you add a worker to an upgraded cluster, pull the images you use again.
 
 To go back, run `cluster up --upgrade` with the old release and its `capsid`.
 
@@ -168,26 +187,36 @@ capsid cluster down cluster.toml --host w1 --yes
 ```
 
 This [drains](/docs/guides/drain-or-replace-a-host) the host, takes it out of the cluster, and removes Capsid and its state from it.
-If something can't move away in time, it stops and leaves the host in the cluster; `--timeout` gives it longer than five minutes.
-Then remove its entry from the file.
 
-## Stop or remove the cluster
+If something can't move, or not in time, the command stops and leaves the host in the cluster, closed to more work.
+`capsid cluster drain-status NODE` says what's left, `--timeout` gives a slow move longer than five minutes, and `capsid cluster resume NODE` opens the host again.
+
+Then delete its entry from the file.
+If it was one of three controllers, add its replacement in the same edit, because the file can't have two.
+
+## When it stops halfway
+
+Fix what the message says, and run the same command again.
+It continues from what each host has.
+On a host, `journalctl -u capsid` or `journalctl -u capsid-worker` shows what the daemon said.
+
+## Clean up
+
+To stop every daemon and keep the rest, use `cluster down`.
+Sandboxes keep running, and `cluster up` starts the daemons again:
 
 ```sh
 capsid cluster down cluster.toml
 ```
 
-This stops every daemon and keeps everything else.
-Sandboxes keep running, and `capsid cluster up` starts the daemons again.
+To stop every sandbox and remove Capsid with all its state and secrets from every host:
 
 ```sh
 capsid cluster down cluster.toml --purge --yes
 ```
 
-This stops every sandbox and removes Capsid from every host, with all of its state and secrets.
+## Next
 
-## When it stops halfway
-
-Fix what the message says, and run the same command again.
-It goes on from what each host has.
-On a host, `journalctl -u capsid` or `journalctl -u capsid-worker` shows what the daemon said.
+- [Back up the controllers](/docs/guides/back-up-the-controllers)
+- [Watch a cluster](/docs/guides/watch-a-cluster)
+- [Clusters](/docs/concepts/clusters) explains controllers, workers, labels, and taints.

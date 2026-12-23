@@ -1,62 +1,70 @@
 ---
 title: Add workers to a cluster
-description: Turn a single Capsid host into a cluster, join a second host as a worker, and run a service across both.
+description: Open a Capsid host to others, join a second host as a worker, and run a service across both.
 ---
 
-When one host isn't enough, you can add others as workers.
-[`capsid cluster up`](/docs/guides/set-up-a-cluster) does this over SSH from a file that names your hosts; this guide does it by hand.
 In this guide, a second host joins your first one, and Capsid spreads a service over both.
+You do each step by hand.
+[`capsid cluster up`](/docs/guides/set-up-a-cluster) does the same over SSH from a file that names your hosts, and is easier for more than one or two.
 
-You need:
+## Before you start
 
-- a host with a running daemon, here `10.0.0.10`;
-- a second host, here `10.0.0.11`, that meets the [requirements](/docs/installation#requirements).
-
-The second host must be able to reach the first on port 7000.
+- You need a host that was set up with [`capsid install`](/docs/installation), here `10.0.0.10`.
+- You need a second host that meets the [requirements](/docs/installation#requirements), here `10.0.0.11`, with the same release unpacked on it.
+- The hosts need private addresses: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, or IPv6 fc00::/7.
+  Capsid refuses others, so hosts that only share the internet need a VPN with such addresses.
+- The second host must reach port 7000 of the first one, and the first one port 7001 of the second.
 
 ## Open the first host to others
+
+On the first host:
 
 ```sh
 sudo capsid cluster init --endpoint 10.0.0.10:7000
 ```
 
-The daemon on your first host is the cluster's controller, and its host is the first worker.
-The endpoint is the address where other workers will find it.
-What already runs on the host keeps running.
+It prints the cluster's ID and certificate.
+The daemon on this host is the cluster's **controller**, which decides what runs where, and the host is also its first worker.
+What runs there keeps running.
+
+The endpoint is the address where the other hosts find the controller.
+You can't change it later.
 
 ## Join the second host
 
-On the controller, write an enrollment file and copy it to the new host:
+On the first host, write an enrollment file and copy it to the second one:
 
 ```sh
 sudo capsid cluster token --output /root/worker-1.json
 sudo scp /root/worker-1.json root@10.0.0.11:/root/
 ```
 
-The file works once, and only for 15 minutes.
-
-On the new host, unpack the same release as on the controller, and install it with the file:
-
-```sh
-sudo capsid-VERSION/bin/capsid install --join /root/worker-1.json --ingress-endpoint 10.0.0.11:7001 --label zone=a
+```txt
+enrollment file written to /root/worker-1.json
 ```
 
-`capsid install` sets up the host as [Installation](/docs/installation#install) describes, joins the cluster with the file, and starts `capsid-worker.service`, which runs `capsid worker` with its state in `/var/lib/capsid-worker`.
-The host runs no controller.
-To change the worker's flags later, run `capsid install` again [with all of them](/docs/guides/change-the-daemons-flags), without `--join`.
+The file lets one host join, in the next 15 minutes.
 
-`--ingress-endpoint` is the address where the other hosts reach this one, for things like `capsid exec` and private services.
-Open that port between your hosts.
-If nothing can connect to the worker, pass `-- --control-only` instead.
+On the second host, install Capsid with it.
+Use the release that the controller runs:
 
-The worker must run the same release as the controller, for its guest assets.
-A worker boots VMs only from its own kernel and agent disk, so it refuses an image that the controller prepared with others.
-`capsid node inspect` shows each worker's `guest_assets` fingerprint.
+```sh
+sudo capsid-VERSION/bin/capsid install --join /root/worker-1.json \
+  --ingress-endpoint 10.0.0.11:7001 --label zone=a
+```
 
-`--label` is optional.
-You can use labels later to say where something should run.
+```txt
+Capsid VERSION runs as capsid-worker.service
+```
 
-Back on the controller, both hosts are in the list:
+- `--ingress-endpoint` is where the other hosts reach this one, for `capsid exec` and private services.
+  If they can't connect to it, pass `-- --control-only` instead, and the controller carries that traffic.
+- `--label` is a name that you can place work by.
+
+This host has no controller.
+Its state is in `/var/lib/capsid-worker`, and [Change the daemon's flags](/docs/guides/change-the-daemons-flags) shows how to change its flags later.
+
+Back on the first host, both are in the list:
 
 ```sh
 sudo capsid cluster nodes
@@ -65,39 +73,77 @@ sudo capsid cluster nodes
 ```txt
 NODE                                  STATE   SCHEDULING  ARCH    MODE    CPUS  CHECKPOINTS  LABELS  TAINTS
 5d0c1c1e-3f0e-4a55-9a43-0f6f4f2b7f10  online  enabled     x86_64  jailed  16    0/50GiB      -       -
-ea4b271b-5a42-4229-b6c5-76d5bd588640  online  enabled     x86_64  jailed  16    2/50GiB      zone=a  -
+ea4b271b-5a42-4229-b6c5-76d5bd588640  online  enabled     x86_64  jailed  16    0/50GiB      zone=a  -
 ```
+
+If the second one doesn't appear, `journalctl -u capsid-worker` on that host says why.
 
 ## Run something there
 
-From now on, Capsid picks a host for everything you start.
-To choose it yourself, name the worker by its ID:
+Capsid picks a host for everything you start.
+To choose it yourself, name the worker by its ID, here `NODE`:
 
 ```sh
-sudo capsid run -d --name box --node ea4b271b-5a42-4229-b6c5-76d5bd588640 \
-  docker.io/library/alpine:3.22 -- sleep infinity
-sudo capsid exec box -- uname -a
+sudo capsid run -d --name far-box --node NODE docker.io/library/alpine:3.22 -- sleep infinity
+sudo capsid exec far-box -- uname -n
 ```
 
-A service needs no changes.
-Deploy it with two replicas, and each host gets one:
+You don't pull images on the workers; they get them from the controller.
+
+A service needs no special settings.
+Write one with two replicas:
+
+```toml title="spread.toml"
+name = "spread"
+kind = "service"
+image = "docker.io/library/nginx:1.28-alpine"
+replicas = 2
+```
 
 ```sh
-sudo capsid deploy web.toml
+sudo capsid deploy spread.toml
+sudo capsid --json ps
 ```
 
-If a service should run only on some hosts, require a label in its manifest:
+In the output, the two replicas have a different `node`.
+
+To run a service only on some hosts, require their label in the manifest:
 
 ```toml
 [placement.labels]
 zone = "a"
 ```
 
-You don't need to pull images on the workers.
-They get them from the controller.
+## Clean up
+
+Remove what you started:
+
+```sh
+sudo capsid stop far-box
+sudo capsid rm far-box
+sudo capsid workload rm spread
+```
+
+To take the worker out of the cluster, first move what's left on it:
+
+```sh
+sudo capsid cluster drain NODE
+```
+
+On the second host, remove Capsid and its state:
+
+```sh
+sudo capsid uninstall --purge --yes
+```
+
+Then, on the first one, remove it from the list of workers:
+
+```sh
+sudo capsid cluster forget NODE --yes
+```
 
 ## Next
 
-- [Clusters](/docs/concepts/clusters) explains labels, taints, and spreading.
-- With [three controllers](/docs/guides/run-three-controllers), the cluster survives the loss of one.
-- [Hosts and how they connect](/docs/architecture/cluster-network) has the details of enrollment.
+- [Run three controllers](/docs/guides/run-three-controllers), so that the cluster survives the loss of one.
+- [Drain, replace, or lose a host](/docs/guides/drain-or-replace-a-host)
+- [Clusters](/docs/concepts/clusters) explains labels, taints, and how Capsid spreads work.

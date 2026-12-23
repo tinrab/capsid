@@ -86,7 +86,7 @@ Two failures are common:
 
 ```ini title="/etc/systemd/system/user@.service.d/delegate.conf"
 [Service]
-Delegate=cpu memory pids
+Delegate=cpu cpuset io memory pids
 ```
 
 ## Start the daemon
