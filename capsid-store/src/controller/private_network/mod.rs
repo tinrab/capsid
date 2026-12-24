@@ -776,7 +776,6 @@ impl ControllerStore {
             .map(|party| party.instance.id)
             .collect();
         routes.faults = faults::call_faults(&self.connection, &here)?;
-        routes.blob_copies = self.blob_copies(node)?;
         Ok(routes)
     }
 

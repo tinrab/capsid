@@ -1,13 +1,32 @@
 use std::time::Duration;
 
-use capsid_model::time::UnixMillis;
+use capsid_model::{NodeId, cluster::Role, time::UnixMillis};
 use rcgen::{
     BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose,
     PKCS_ECDSA_P256_SHA256,
 };
 use zeroize::Zeroizing;
 
-use crate::{error::Result, params::certificate_time};
+use crate::{
+    CERT_TTL, Identity, Signatory, SigningRequest, bootstrap, error::Result,
+    params::certificate_time, sign,
+};
+
+// Gives `signatory` a certificate as the controller of a new cluster.
+pub fn certify(signatory: &Signatory, now: UnixMillis) -> Result<Identity> {
+    let identity = bootstrap(NodeId::new(), None, now)?;
+    let request = SigningRequest::generate()?;
+    let certificate = sign(
+        &identity,
+        identity.node,
+        Role::Controller,
+        &request.csr,
+        now,
+        CERT_TTL,
+    )?;
+    signatory.install(certificate, request)?;
+    Ok(identity)
+}
 
 // A chain for `names` that a throwaway CA signed, valid from `now` for `ttl`,
 // and its key in PKCS#8.

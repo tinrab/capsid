@@ -20,23 +20,27 @@ use capsid_core::{
     units::MIB,
 };
 use capsid_error::{Error, Result};
-use capsid_guest_gateway::blobs::{BlobReply, BlobStep, HolderRequest, Holders, Stepping};
+use capsid_guest_gateway::blobs::{
+    BlobGrant, BlobReply, BlobStep, HolderRequest, Holders, Stepping,
+};
 use capsid_host::{ServiceTask, StateRoot};
+use capsid_identity::{Info, Voucher};
 use capsid_membership::{MemberLink, load_membership};
 use capsid_model::{
     NodeId, ProjectId,
     bucket::{BlobCopy, HeldBlob, Piece},
     cluster::{Role, WorkerSession},
 };
-use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
 use serde::{Deserialize, Serialize};
 use tokio::{sync::watch, task, time};
 use tokio_rustls::server::TlsStream;
 
 use crate::{
+    ingress_server::Ends,
     peer_connections::{self, PeerConnections, SHORT_ANSWER_BYTES},
     private_services::RouteTable,
+    vouchers,
 };
 
 // A piece in base64 inside JSON, with room to spare.
@@ -150,16 +154,27 @@ impl Holders for BlobHolders {
     }
 }
 
+// A copy that the leader asks a worker to make, with the voucher that its
+// holders want to see.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CopyOrder {
+    pub blob: BlobCopy,
+
+    pub voucher: Voucher,
+}
+
 // Copies a blob from `from` until it is here or `slice` passes, and answers
 // whether it is here.
 async fn copy_from(
     holders: &BlobHolders,
-    project: ProjectId,
-    digest: &ContentDigest,
+    HeldBlob { project, digest }: &HeldBlob,
     bytes: u64,
     from: NodeId,
+    voucher: Option<&Voucher>,
     slice: Option<Duration>,
 ) -> Result<bool> {
+    let project = *project;
     let root = &holders.root;
     let until = slice.map(|slice| time::Instant::now() + slice);
     let mut offset = {
@@ -183,6 +198,7 @@ async fn copy_from(
                     digest: digest.clone(),
                     offset,
                 },
+                voucher: voucher.cloned(),
             };
             let BlobReply::Data(data) = holders.step(from, request).await? else {
                 return Err(Error::unexpected_reply(format_args!(
@@ -213,6 +229,7 @@ async fn serve(holders: &BlobHolders, request: HolderRequest) -> Result<BlobRepl
         project,
         most,
         step,
+        voucher,
     } = request;
     let root = &holders.root;
     match step {
@@ -268,8 +285,9 @@ async fn serve(holders: &BlobHolders, request: HolderRequest) -> Result<BlobRepl
                 let digest = digest.clone();
                 blocking(root, project, move |blobs| blobs.touch(&digest)).await?
             };
-            let held = touched
-                || copy_from(holders, project, &digest, bytes, from, Some(HOLD_TIMEOUT)).await?;
+            let blob = HeldBlob { project, digest };
+            let (voucher, slice) = (voucher.as_ref(), Some(HOLD_TIMEOUT));
+            let held = touched || copy_from(holders, &blob, bytes, from, voucher, slice).await?;
             Ok(BlobReply::Holding(held))
         }
         BlobStep::Read { digest, offset } => blocking(root, project, move |blobs| {
@@ -280,15 +298,37 @@ async fn serve(holders: &BlobHolders, request: HolderRequest) -> Result<BlobRepl
     }
 }
 
+// Refuses a step that the leader didn't vouch for to worker `from`.
+fn check(root: &StateRoot, cluster: &Info, from: NodeId, request: &HolderRequest) -> Result<()> {
+    let voucher = request
+        .voucher
+        .as_ref()
+        .ok_or_else(|| Error::denied("a step on another worker's blobs needs a voucher"))?;
+    vouchers::open::<BlobGrant>(root, cluster, voucher, Some(from))?.check(request)
+}
+
 // Serves the steps of one member, a worker or a controller's own worker.
-pub(crate) async fn incoming<T>(holders: BlobHolders, stream: TlsStream<T>) -> Result<()>
+pub(crate) async fn incoming<T>(
+    cluster: Info,
+    Ends { from, .. }: Ends,
+    holders: BlobHolders,
+    stream: TlsStream<T>,
+) -> Result<()>
 where
     T: Stream + 'static,
 {
     peer_connections::serve(stream, MAX_MESSAGE_BYTES, move |message| {
-        let holders = holders.clone();
+        let (cluster, holders) = (cluster.clone(), holders.clone());
         async move {
-            let request = serde_json::from_slice(&message)?;
+            let request: HolderRequest = serde_json::from_slice(&message)?;
+            let request = {
+                let root = holders.root.clone();
+                task::spawn_blocking(move || {
+                    check(&root, &cluster, from, &request)?;
+                    Ok::<_, Error>(request)
+                })
+                .await??
+            };
             Ok(serde_json::to_vec(&serve(&holders, request).await?)?)
         }
     })
@@ -348,7 +388,7 @@ impl Keeper {
         };
         let root = self.holders.root.clone();
         let copies = task::spawn_blocking(move || {
-            Ok::<_, Error>(RouteTable::load(&root)?.map(|table| table.routes.blob_copies))
+            Ok::<_, Error>(RouteTable::load(&root)?.map(|table| table.blob_copies))
         })
         .await??
         .unwrap_or_default();
@@ -359,8 +399,8 @@ impl Keeper {
         for wanted in &copies {
             match self.copy(wanted).await {
                 Ok(true) => copied.push(HeldBlob {
-                    project: wanted.project,
-                    digest: wanted.digest.clone(),
+                    project: wanted.blob.project,
+                    digest: wanted.blob.digest.clone(),
                 }),
                 Ok(false) => {}
                 Err(error) => {
@@ -386,19 +426,22 @@ impl Keeper {
     }
 
     // Copies a blob from the first of its sources that has it.
-    async fn copy(&self, wanted: &BlobCopy) -> Result<bool> {
+    async fn copy(&self, CopyOrder { blob, voucher }: &CopyOrder) -> Result<bool> {
+        let held = HeldBlob {
+            project: blob.project,
+            digest: blob.digest.clone(),
+        };
         let mut failure = None;
-        for source in &wanted.sources {
-            match copy_from(
+        for source in &blob.sources {
+            let copied = copy_from(
                 &self.holders,
-                wanted.project,
-                &wanted.digest,
-                wanted.bytes,
+                &held,
+                blob.bytes,
                 *source,
+                Some(voucher),
                 None,
-            )
-            .await
-            {
+            );
+            match copied.await {
                 Ok(held) => return Ok(held),
                 Err(error) => failure = Some(error),
             }
@@ -436,83 +479,4 @@ impl Keeper {
 }
 
 #[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-    use capsid_model::UploadId;
-
-    use super::*;
-
-    async fn step(holders: &BlobHolders, most: u64, step: BlobStep) -> Result<BlobReply> {
-        let request = HolderRequest {
-            project: ProjectId::DEFAULT,
-            most,
-            step,
-        };
-        Ok(serve(holders, request).await?)
-    }
-
-    #[tokio::test]
-    async fn test_a_holder_takes_uploads_and_pieces_and_serves_reads() -> Result {
-        let directory = tempfile::tempdir()?;
-        let holders = BlobHolders::new(StateRoot::new(directory.path()));
-        let upload = UploadId::new();
-        let append = BlobStep::Append {
-            upload,
-            offset: 0,
-            data: b"one".to_vec(),
-        };
-        assert!(matches!(
-            step(&holders, 10, append).await?,
-            BlobReply::Held(3)
-        ));
-        let BlobReply::Blob { digest, bytes } =
-            step(&holders, 10, BlobStep::Finish { upload }).await?
-        else {
-            return Err("expected a blob".into());
-        };
-        assert_eq!((digest.clone(), bytes), (ContentDigest::of(b"one"), 3));
-
-        // A piece under a known digest, then a join of both blobs.
-        let two = ContentDigest::of(b"two");
-        let receive = |offset, data: &[u8]| BlobStep::Receive {
-            digest: two.clone(),
-            bytes: 3,
-            offset,
-            data: data.to_vec(),
-        };
-        assert!(matches!(
-            step(&holders, 0, receive(0, b"")).await?,
-            BlobReply::Held(0)
-        ));
-        assert!(matches!(
-            step(&holders, 0, receive(0, b"tw")).await?,
-            BlobReply::Held(2)
-        ));
-        assert!(matches!(
-            step(&holders, 0, receive(2, b"o")).await?,
-            BlobReply::Held(3)
-        ));
-        let join = BlobStep::Join {
-            upload: UploadId::new(),
-            parts: vec![digest, two],
-        };
-        let BlobReply::Blob { digest, bytes } = step(&holders, 10, join).await? else {
-            return Err("expected a blob".into());
-        };
-        assert_eq!(bytes, 6);
-        let read = BlobStep::Read { digest, offset: 2 };
-        let BlobReply::Data(data) = step(&holders, 0, read).await? else {
-            return Err("expected data".into());
-        };
-        assert_eq!(data, b"etwo");
-
-        // An upload past the most an object holds is refused.
-        let large = BlobStep::Append {
-            upload: UploadId::new(),
-            offset: 0,
-            data: vec![0; 11],
-        };
-        assert!(step(&holders, 10, large).await.is_err());
-        Ok(())
-    }
-}
+mod tests;

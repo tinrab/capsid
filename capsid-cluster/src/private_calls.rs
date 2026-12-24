@@ -214,6 +214,7 @@ mod tests {
             },
             ingress: BTreeMap::new(),
             checkpoints: Vec::new(),
+            blob_copies: Vec::new(),
             seats: BTreeMap::new(),
             revoked: Vec::new(),
         };

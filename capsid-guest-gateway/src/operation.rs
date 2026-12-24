@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use capsid_model::{
     AttemptId, CallId, CheckpointId, CustomObjectId, FunctionId, InstanceId, LedgerId, Name,
-    NodeId, RequestId, VolumeId,
+    NodeId, RequestId, UploadId, VolumeId,
     bucket::{Access, Conditions, CopyObject, ListQuery, Write},
     ca::SignRequest,
     event,
@@ -161,16 +161,8 @@ pub enum CaOperation {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum BucketOperation {
     // Whether the instance may send or read the bytes of an object, before
-    // they move; a read names a blob that an object of the bucket holds.
-    Admit {
-        access: Access,
-
-        #[serde(default)]
-        digest: Option<ContentDigest>,
-
-        #[serde(default)]
-        bytes: Option<u64>,
-    },
+    // they move.
+    Admit(BlobAdmission),
 
     // Records an object whose blob a majority of its holders hold.
     Put {
@@ -206,12 +198,42 @@ pub enum BucketOperation {
     },
 }
 
+// The bytes that a guest's worker asks to move.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum BlobAdmission {
+    // A blob that an object of the bucket holds.
+    Read {
+        digest: ContentDigest,
+    },
+
+    // New bytes, whose digest and perhaps size nobody knows yet.
+    Upload {
+        upload: UploadId,
+
+        bytes: Option<u64>,
+    },
+
+    // The blob that an upload became, which `holders` are to hold.
+    Write {
+        digest: ContentDigest,
+
+        bytes: u64,
+
+        holders: Vec<NodeId>,
+    },
+}
+
 impl BucketOperation {
     pub(crate) fn access(&self) -> Access {
         match self {
-            Self::Admit { access, .. } => *access,
-            Self::Put { .. } | Self::Copy { .. } | Self::Delete { .. } => Access::Write,
-            Self::Head { .. } | Self::List { .. } => Access::Read,
+            Self::Admit(BlobAdmission::Read { .. }) | Self::Head { .. } | Self::List { .. } => {
+                Access::Read
+            }
+            Self::Admit(BlobAdmission::Upload { .. } | BlobAdmission::Write { .. })
+            | Self::Put { .. }
+            | Self::Copy { .. }
+            | Self::Delete { .. } => Access::Write,
         }
     }
 }

@@ -21,6 +21,8 @@ pub enum Purpose {
     Attachment,
 
     DurableSeat,
+
+    Blob,
 }
 
 impl Purpose {
@@ -29,6 +31,7 @@ impl Purpose {
             Self::LateRenewal => b"late-renewal\0",
             Self::Attachment => b"attachment\0",
             Self::DurableSeat => b"durable-seat\0",
+            Self::Blob => b"blob\0",
         }
     }
 }

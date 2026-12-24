@@ -10,6 +10,7 @@ use capsid_cluster_registry::Revoked;
 use capsid_core::{IgnoreNotFound, len_u64, sync::lock};
 use capsid_durable_storage::KeySeat;
 use capsid_error::{Error, Result};
+use capsid_guest_gateway::blobs::{BlobAccess, BlobGrant};
 use capsid_host::{
     ServiceTask, StateRoot,
     net::{self, Policy, read_frame, write_frame},
@@ -41,7 +42,7 @@ use tokio::{
 };
 use tokio_rustls::server;
 
-use crate::{ingress_server::Ends, private_calls::CallCounter};
+use crate::{blobs::CopyOrder, ingress_server::Ends, private_calls::CallCounter};
 
 // How long one backend's worker may take to accept a connection before the
 // caller's worker tries the next; all of them share `GUEST_TIMEOUT`, which the
@@ -79,6 +80,9 @@ pub(crate) struct RouteTable {
     // The checkpoints this worker holds for others to read, or reads from
     // their holders.
     pub checkpoints: Vec<CheckpointRoute>,
+
+    // The blobs of buckets the worker is to copy.
+    pub blob_copies: Vec<CopyOrder>,
 
     // What proves to the replicas of a key-fenced shard that a durable's
     // sandbox runs on this worker.
@@ -143,6 +147,20 @@ impl RouteTable {
         }
 
         let signatory = store.authority().signatory();
+        let blob_copies = store
+            .blob_copies(node)?
+            .into_iter()
+            .map(|blob| {
+                let grant = BlobGrant {
+                    project: blob.project,
+                    access: BlobAccess::Read {
+                        digest: blob.digest.clone(),
+                    },
+                };
+                let voucher = signatory.sign_once(grant, vec![node], now, TABLE_VOUCHER_TTL)?;
+                Ok(CopyOrder { blob, voucher })
+            })
+            .collect::<Result<_>>()?;
         let seats = routes
             .seats
             .iter()
@@ -156,6 +174,7 @@ impl RouteTable {
         Ok(Self {
             routes,
             ingress,
+            blob_copies,
             seats,
             checkpoints: store.checkpoint_routes(node)?,
             revoked,
@@ -644,6 +663,7 @@ mod tests {
             },
             ingress: BTreeMap::new(),
             checkpoints: Vec::new(),
+            blob_copies: Vec::new(),
             seats: BTreeMap::new(),
             revoked: Vec::new(),
         };

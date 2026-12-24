@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AttemptId, DurableClassId, InstanceId, LedgerId, NodeId, ProjectId, PublishedPort, ServiceId,
-    bucket::BlobCopy,
     durable,
     fault::{CallFault, ReplicaFault},
     ledger,
@@ -321,9 +320,6 @@ pub struct Routes {
 
     // The faults that partition or delay calls to or from its instances.
     pub faults: Vec<CallFault>,
-
-    // The blobs of buckets the worker is to copy.
-    pub blob_copies: Vec<BlobCopy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

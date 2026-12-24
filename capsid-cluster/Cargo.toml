@@ -92,6 +92,7 @@ capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-attachment = { workspace = true, features = ["testing"] }
 capsid-cluster-registry = { workspace = true, features = ["testing"] }
 capsid-host = { workspace = true, features = ["testing"] }
+capsid-identity = { workspace = true, features = ["testing"] }
 capsid-ledger-storage = { workspace = true, features = ["testing"] }
 capsid-membership = { workspace = true, features = ["testing"] }
 capsid-publication.workspace = true

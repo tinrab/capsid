@@ -2,7 +2,6 @@ use capsid_core::{
     testing::Result,
     units::{KIB, bytes_usize},
 };
-use capsid_protocol::ContentDigest;
 
 use super::*;
 use crate::{
@@ -117,12 +116,6 @@ fn test_replicas_share_their_lists_and_every_route_reads_back() -> Result {
             and: [InstanceId::new()].into(),
             delay_ms: None,
         }],
-        blob_copies: vec![BlobCopy {
-            project: ProjectId::DEFAULT,
-            digest: ContentDigest::of(b"blob"),
-            bytes: 4,
-            sources: vec![NodeId::new()],
-        }],
     };
     // One backend admits fewer, and keeps a list of its own.
     routes.serves[0].callers.truncate(1);
@@ -155,7 +148,6 @@ fn test_a_route_to_a_missing_list_is_refused() -> Result {
         held_ledgers: Vec::new(),
         sleepers: Vec::new(),
         faults: Vec::new(),
-        blob_copies: Vec::new(),
     });
     packed.backends.clear();
     let bytes = serde_json::to_vec(&packed)?;

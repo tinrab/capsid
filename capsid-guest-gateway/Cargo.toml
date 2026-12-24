@@ -26,6 +26,7 @@ capsid-database.workspace = true
 capsid-durable-storage.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
+capsid-identity.workspace = true
 capsid-membership.workspace = true
 capsid-model.workspace = true
 capsid-protocol.workspace = true
@@ -54,6 +55,7 @@ tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 capsid-cluster-registry = { workspace = true, features = ["testing"] }
 capsid-egress.workspace = true
 capsid-host = { workspace = true, features = ["testing"] }
+capsid-identity = { workspace = true, features = ["testing"] }
 capsid-placement.workspace = true
 capsid-store = { workspace = true, features = ["testing"] }
 tempfile.workspace = true

@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     DurableClassId, InstanceId, LedgerId, ServiceId,
-    bucket::BlobCopy,
     error::{Error, Result},
     fault::CallFault,
     load::Wakes,
@@ -52,9 +51,6 @@ pub(crate) struct Packed {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     faults: Vec<CallFault>,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    blob_copies: Vec<BlobCopy>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,7 +175,6 @@ impl From<Routes> for Packed {
             held_ledgers: routes.held_ledgers,
             sleepers: routes.sleepers,
             faults: routes.faults,
-            blob_copies: routes.blob_copies,
         }
     }
 }
@@ -237,7 +232,6 @@ impl TryFrom<Packed> for Routes {
             held_ledgers: packed.held_ledgers,
             sleepers: packed.sleepers,
             faults: packed.faults,
-            blob_copies: packed.blob_copies,
         })
     }
 }

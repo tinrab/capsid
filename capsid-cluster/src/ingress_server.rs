@@ -297,8 +297,9 @@ where
             Box::pin(checkpoint_reads::incoming(root, ends, stream)).await
         }
         WorkerProtocol::Blob => {
-            ends?;
-            Box::pin(blobs::incoming(serving?.holders, stream)).await
+            let ends = ends?;
+            let cluster = membership.cluster.clone();
+            Box::pin(blobs::incoming(cluster, ends, serving?.holders, stream)).await
         }
     }
 }

@@ -1,10 +1,9 @@
 use std::{fs, io::Read as _, num::NonZeroU16};
 
 use capsid_core::{Category, testing::Result};
-use capsid_identity::{CERT_TTL, Identity, Signatory, SigningRequest, bootstrap, sign};
+use capsid_identity::{CERT_TTL, Identity, Signatory, testing::certify};
 use capsid_model::{
     NodeId,
-    cluster::Role,
     durable::Limits,
     private_network::{Endpoint, Fencing},
 };
@@ -192,21 +191,9 @@ fn key_in(shard: u16) -> Result<String> {
 
 // A network of a new cluster, with the certificate of its controller.
 fn network() -> Result<(Arc<Network>, Signatory)> {
-    let (controller, now) = (NodeId::new(), UnixMillis::now());
-    let identity = bootstrap(controller, None, now)?;
-    let request = SigningRequest::generate()?;
-    let certificate = sign(
-        &identity,
-        controller,
-        Role::Controller,
-        &request.csr,
-        now,
-        CERT_TTL,
-    )?;
     let signatory = Signatory::default();
-    signatory.install(certificate, request)?;
     let network = Network {
-        identity,
+        identity: certify(&signatory, UnixMillis::now())?,
         workers: Mutex::default(),
         down: Mutex::default(),
     };

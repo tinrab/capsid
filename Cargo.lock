@@ -1463,6 +1463,7 @@ dependencies = [
  "capsid-egress",
  "capsid-error",
  "capsid-host",
+ "capsid-identity",
  "capsid-membership",
  "capsid-model",
  "capsid-placement",

@@ -143,6 +143,12 @@ impl Signatory {
             .map(|signer| signer.certificate.member.expires_at)
     }
 
+    // The controller itself, once it has a certificate.
+    pub fn node(&self) -> Option<NodeId> {
+        let signer = sync::read(&self.signer);
+        signer.as_ref().map(|signer| signer.certificate.member.node)
+    }
+
     pub fn sign<T: Vouched>(
         &self,
         grant: T,
