@@ -160,6 +160,7 @@ fn test_ordinary_worker_certificates_cannot_authorize_an_ingress_port_and_scoped
         Role::Worker,
         &key.csr,
         UnixMillis::now(),
+        CERT_TTL,
     )?;
     let der = capsid_identity::certificates(&ordinary.certificate)?;
     assert!(IngressGrant::read(der[0].as_ref()).is_err());

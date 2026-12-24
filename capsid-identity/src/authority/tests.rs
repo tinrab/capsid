@@ -24,7 +24,7 @@ fn test_a_signed_worker_certificate_serves_only_its_own_name() -> Result {
     let identity = identity()?;
     let node = NodeId::new();
     let request = SigningRequest::generate()?;
-    let certificate = sign(&identity, node, Role::Worker, &request.csr, NOW)?;
+    let certificate = sign(&identity, node, Role::Worker, &request.csr, NOW, CERT_TTL)?;
     assert_eq!(certificate.member.node, node);
     assert_eq!(certificate.member.cluster, identity.info.id);
     assert_eq!(certificate.member.expires_at, NOW + CERT_TTL);
@@ -33,7 +33,7 @@ fn test_a_signed_worker_certificate_serves_only_its_own_name() -> Result {
         &certificate.certificate,
         NodeId::new()
     )?);
-    let proxy = sign(&identity, node, Role::Proxy, &request.csr, NOW)?;
+    let proxy = sign(&identity, node, Role::Proxy, &request.csr, NOW, CERT_TTL)?;
     assert!(!serves_worker_name(&proxy.certificate, node)?);
     let der = certificates(&proxy.certificate)?;
     assert_eq!(
@@ -54,7 +54,14 @@ fn test_a_signed_worker_certificate_serves_only_its_own_name() -> Result {
 #[test]
 fn test_a_malformed_signing_request_is_rejected() -> Result {
     let identity = identity()?;
-    let error = sign(&identity, NodeId::new(), Role::Worker, b"not a csr", NOW);
+    let error = sign(
+        &identity,
+        NodeId::new(),
+        Role::Worker,
+        b"not a csr",
+        NOW,
+        CERT_TTL,
+    );
     assert!(error.is_err_and(|error| error.category() == Category::InvalidInput));
     Ok(())
 }
@@ -91,7 +98,14 @@ fn test_issuer_overrides_csr_privileges_and_expired_certificates_fail_crypto_ver
         "spiffe://capsid/attacker/controller/root".try_into()?,
     )];
     let csr = parameters.serialize_request(&key)?.der().to_vec();
-    let certificate = sign(&identity, node, Role::Worker, &csr, UnixMillis::now())?;
+    let certificate = sign(
+        &identity,
+        node,
+        Role::Worker,
+        &csr,
+        UnixMillis::now(),
+        CERT_TTL,
+    )?;
     let der = certificates(&certificate.certificate)?;
     let parsed = inspect(der[0].as_ref())?;
     assert!(!parsed.is_ca);

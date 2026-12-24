@@ -221,6 +221,7 @@ async fn test_delegation_certificate_binds_cluster_worker_instance_attempt_ticke
         Role::Worker,
         &SigningRequest::generate()?.csr,
         UnixMillis::now(),
+        CERT_TTL,
     )?;
     assert!(
         DirectGrant::read(capsid_identity::certificates(&ordinary.certificate)?[0].as_ref())

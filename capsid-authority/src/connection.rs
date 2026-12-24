@@ -2,6 +2,7 @@ use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
     ops::Deref,
+    path::Path,
     sync::{
         Arc, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -54,6 +55,12 @@ pub(crate) fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>> {
 impl ReplicatedConnection {
     pub fn epoch(&self) -> AuthorityEpoch {
         self.replica.epoch
+    }
+
+    // The state directory of the controller.
+    pub fn directory(&self) -> &Path {
+        let controller = &self.replica.paths[&Database::Controller];
+        controller.parent().unwrap_or(controller)
     }
 
     pub fn status(&self) -> ControllerStatus {

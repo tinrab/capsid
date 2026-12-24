@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::{net::SocketAddr, time::Duration};
 
 use capsid_cluster_protocol::{Enrollment, Grant, TOKEN_LENGTH};
 use capsid_core::{
@@ -181,6 +181,7 @@ impl Registry {
             return Err(Error::denied("enrollment cluster or credential is invalid"));
         }
 
+        let ttl = self.certificate_ttl();
         let tx = self.connection.write()?;
         let hash = ContentDigest::of(request.token.as_bytes());
         let token = token_record(&tx, &hash)?
@@ -198,7 +199,7 @@ impl Registry {
             return Err(Error::denied("enrollment credential has expired"));
         }
 
-        let certificate = Self::issue_enrollment(&self.identity, &tx, request, now)?;
+        let certificate = Self::issue_enrollment(&self.identity, &tx, request, now, ttl)?;
         let record = records::encode(&certificate)?;
         insert_certificate(
             &tx,
@@ -218,6 +219,7 @@ impl Registry {
         connection: &Connection,
         request: &Enrollment,
         now: UnixMillis,
+        ttl: Duration,
     ) -> Result<Certificate> {
         let exists: bool = records::exists(connection, NODE_EXISTS, [request.node])?;
         if exists || request.node == identity.node {
@@ -234,7 +236,7 @@ impl Registry {
             "cluster node identity capacity is full",
         )?;
         let certificate =
-            capsid_identity::sign(identity, request.node, request.role, &request.csr, now)?;
+            capsid_identity::sign(identity, request.node, request.role, &request.csr, now, ttl)?;
         records::execute(connection, INSERT_NODE, params![request.node, request.role])?;
         Ok(certificate)
     }

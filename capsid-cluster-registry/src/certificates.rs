@@ -124,6 +124,7 @@ impl Registry {
         now: UnixMillis,
         role: Role,
     ) -> Result<Certificate> {
+        let ttl = self.certificate_ttl();
         let tx = self.connection.write()?;
         let member = authorize(&tx, peer, now, role)?;
         let receipt = Receipt::Renew(request.request_id);
@@ -153,8 +154,14 @@ impl Registry {
             MAX_CERTIFICATES_PER_NODE,
             "node certificate renewal capacity is full until old certificates expire",
         )?;
-        let certificate =
-            capsid_identity::sign(&self.identity, member.node, member.role, &request.csr, now)?;
+        let certificate = capsid_identity::sign(
+            &self.identity,
+            member.node,
+            member.role,
+            &request.csr,
+            now,
+            ttl,
+        )?;
         insert_certificate(
             &tx,
             &certificate,

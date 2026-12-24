@@ -41,6 +41,7 @@ impl Registry {
             return Err(Error::invalid("invalid credential recovery request"));
         }
 
+        let ttl = self.certificate_ttl();
         let tx = self.connection.write()?;
         let role: Role = records::value(&tx, LIVE_NODE_ROLE, [request.node])?
             .ok_or_else(|| Error::denied("recovery requires an existing nonrevoked node"))?;
@@ -81,7 +82,7 @@ impl Registry {
             "credential recovery history capacity is full",
         )?;
         let certificate =
-            capsid_identity::sign(&self.identity, request.node, role, &request.csr, now)?;
+            capsid_identity::sign(&self.identity, request.node, role, &request.csr, now, ttl)?;
         let record = records::encode(&certificate)?;
         records::execute(
             &tx,

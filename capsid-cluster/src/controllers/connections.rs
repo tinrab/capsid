@@ -15,7 +15,7 @@ use capsid_host::{
     StateRoot,
     net::{self, body},
 };
-use capsid_identity::{Identity, SigningRequest};
+use capsid_identity::{CERT_TTL, Identity, SigningRequest};
 use capsid_model::{cluster::Role, time::UnixMillis};
 use capsid_raft::{BasicNode, MemberId, Request as RaftRequest, Response as RaftResponse};
 use http_body_util::{BodyExt, Limited};
@@ -165,8 +165,14 @@ impl ControllerConnections {
 
 fn issue(identity: &Identity, now: UnixMillis) -> Result<Cached> {
     let key = SigningRequest::generate()?;
-    let certificate =
-        capsid_identity::sign(identity, identity.node, Role::Controller, &key.csr, now)?;
+    let certificate = capsid_identity::sign(
+        identity,
+        identity.node,
+        Role::Controller,
+        &key.csr,
+        now,
+        CERT_TTL,
+    )?;
     Ok(Cached {
         expires_at: certificate.member.expires_at,
         issued: capsid_identity::Issued {

@@ -1101,6 +1101,7 @@ dependencies = [
  "capsid-core",
  "capsid-database",
  "capsid-error",
+ "capsid-fault",
  "capsid-host",
  "capsid-identity",
  "capsid-model",

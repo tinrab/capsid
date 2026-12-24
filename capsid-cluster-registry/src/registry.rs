@@ -1,10 +1,11 @@
-use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU64, sync::Arc};
+use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU64, sync::Arc, time::Duration};
 
 use capsid_authority::{Authority, FIRST_MEMBER, ReplicatedConnection, registry_path};
 use capsid_database::records;
 use capsid_error::{Error, Result};
+use capsid_fault as fault;
 use capsid_host::{StateRoot, present};
-use capsid_identity::{Identity, PeerDigest};
+use capsid_identity::{CERT_TTL, Identity, PeerDigest};
 use capsid_model::{
     ClusterId, NodeId,
     access::ApiEndpoint,
@@ -238,6 +239,11 @@ impl Registry {
         Identity::load_if_present(root)?
             .map(|identity| Self::open(&store.authority(), identity))
             .transpose()
+    }
+
+    pub(crate) fn certificate_ttl(&self) -> Duration {
+        let root = StateRoot::new(self.connection.directory());
+        fault::lifetime(&root, "certificate_ttl_ms", CERT_TTL)
     }
 
     pub fn controller_endpoints(&self) -> Result<Vec<Endpoint>> {

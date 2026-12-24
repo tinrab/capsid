@@ -13,7 +13,7 @@ use rcgen::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    cluster::{CERT_TTL, Certificate, ControlTransport, Identity, Info, MemberInfo},
+    cluster::{Certificate, ControlTransport, Identity, Info, MemberInfo},
     digest::PeerDigest,
     error::{Error, Result},
     names::{member_uri, server_name},
@@ -76,6 +76,7 @@ pub fn sign(
     role: Role,
     csr: &[u8],
     now: UnixMillis,
+    ttl: Duration,
 ) -> Result<Certificate> {
     let mut request = CertificateSigningRequestParams::from_der(&csr.into())
         .map_err(|error| Error::invalid("invalid certificate request").with_source(error))?;
@@ -90,7 +91,7 @@ pub fn sign(
             ExtendedKeyUsagePurpose::ServerAuth,
         ],
         now,
-        CERT_TTL,
+        ttl,
     )?;
     let certificate = request.signed_by(&issuer(identity)?)?;
     Ok(Certificate {
@@ -98,7 +99,7 @@ pub fn sign(
             cluster: identity.info.id,
             node,
             role,
-            expires_at: whole_seconds(now + CERT_TTL),
+            expires_at: whole_seconds(now + ttl),
             certificate_sha256: PeerDigest::of(certificate.der()),
         },
         certificate: certificate.pem(),
