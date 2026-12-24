@@ -274,7 +274,15 @@ where
         }
         WorkerProtocol::Replica => {
             let (ends, serving) = (ends?, serving?);
-            Box::pin(replicas::incoming(ends, serving.shards, stream)).await
+            let cluster = membership.cluster.clone();
+            Box::pin(replicas::incoming(
+                root,
+                cluster,
+                ends,
+                serving.shards,
+                stream,
+            ))
+            .await
         }
         WorkerProtocol::Segment => {
             let (ends, serving) = (ends?, serving?);

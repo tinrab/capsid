@@ -74,8 +74,9 @@ pub(crate) enum Answer {
     // The replica has as many requests as it takes.
     Full,
 
-    // It no longer has an owner of the shard at that generation, or its lease
-    // ran out; the caller waits for newer routes.
+    // It no longer has an owner of the shard at that generation, its lease ran
+    // out, or its routes don't name the caller; the caller waits for newer
+    // routes.
     Moved,
 
     Failed(Failure),
@@ -120,11 +121,11 @@ impl ShardOwners {
             Answer::Failed(failure) => Err(failure.error()),
             Answer::Moved | Answer::Full => Err(match call {
                 Opened::Object(call) => Error::conflict(format!(
-                    "the worker of the owner of shard {} of durable class {} no longer has it at generation {}",
+                    "the worker of the owner of shard {} of durable class {} doesn't take the call at generation {}",
                     call.shard, call.class, call.generation
                 )),
                 Opened::Sandbox(call) => Error::busy(format!(
-                    "durable {}/{} no longer runs on worker {node} at generation {}",
+                    "worker {node} doesn't take the call to durable {}/{} at generation {}",
                     call.class, call.key, call.generation
                 )),
             }),
@@ -156,7 +157,7 @@ impl Owners for ShardOwners {
     fn open_sandbox(&self, node: NodeId, call: SandboxCall) -> Opening<'_> {
         Box::pin(async move {
             if node == self.node()? {
-                return sandbox(&self.root, &self.shards, node, &call).await;
+                return sandbox(&self.root, &self.shards, node, None, &call).await;
             }
 
             // A serial sandbox's turn is taken on its worker, after this.
@@ -216,11 +217,12 @@ pub(crate) async fn host(
 
 // Opens the class port of the sandbox that holds `call`'s key on this
 // worker at the call's generation, in the key's turn, which lasts as long as the
-// stream.
+// stream. `from` is the worker that calls, unless it's this one.
 async fn sandbox(
     root: &StateRoot,
     shards: &Shards,
     node: NodeId,
+    from: Option<NodeId>,
     call: &SandboxCall,
 ) -> Result<Attachment> {
     let seat = shards
@@ -232,6 +234,10 @@ async fn sandbox(
                 call.class, call.key, call.generation
             ))
         })?;
+    if let Some(from) = from {
+        shards.check_sandbox_caller(from, &seat)?;
+    }
+
     let turn = shards.keys().enter(&seat).await?;
     let root = root.clone();
     let guest = task::spawn_blocking(move || {
@@ -253,10 +259,10 @@ async fn sandbox(
 }
 
 // Takes a request for a durable from a script host or a sandbox on another
-// worker.
+// worker, while one there binds its class.
 pub(crate) async fn incoming<T>(
     root: StateRoot,
-    Ends { here, .. }: Ends,
+    Ends { here, from }: Ends,
     shards: Shards,
     calls: CallCounter,
     mut stream: TlsStream<T>,
@@ -271,16 +277,17 @@ where
     )
     .await??;
     let (held, class, key) = match opened {
-        Opened::Object(call) => (
-            host(&root, &shards, &calls, here, &call).await,
-            call.class,
-            call.key,
-        ),
-        Opened::Sandbox(call) => (
-            sandbox(&root, &shards, here, &call).await,
-            call.class,
-            call.key,
-        ),
+        Opened::Object(call) => {
+            let held = match shards.check_caller(from, &call) {
+                Ok(()) => host(&root, &shards, &calls, here, &call).await,
+                Err(error) => Err(error),
+            };
+            (held, call.class, call.key)
+        }
+        Opened::Sandbox(call) => {
+            let held = sandbox(&root, &shards, here, Some(from), &call).await;
+            (held, call.class, call.key)
+        }
     };
     let held = match held {
         Ok(held) => held,

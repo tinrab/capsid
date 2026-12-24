@@ -813,7 +813,7 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll, keyring: &Keyring) -> Result<H
         // Every worker may own or keep durable shards, or run durable
         // sandboxes, whether or not it serves private networks.
         routed |= store.has_durable_routes()? || store.has_ledger_routes()?;
-        let routes = RouteTable::compile(store, &nodes, revoked, node)?;
+        let routes = RouteTable::compile(store, &nodes, revoked, node, now)?;
         match routes.digest() {
             Ok(digest) if request.private_routes.as_ref() == Some(&digest) => {}
             Ok(_) => polled.private_routes = Some(routes),

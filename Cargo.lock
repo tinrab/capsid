@@ -1285,6 +1285,7 @@ dependencies = [
  "capsid-durable-sqlite",
  "capsid-error",
  "capsid-host",
+ "capsid-identity",
  "capsid-model",
  "capsid-protocol",
  "capsid-quorum",

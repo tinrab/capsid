@@ -9,7 +9,8 @@
 // It runs in both fencings. With `Fencing::Shard` one owner writes every
 // key. With `Fencing::Key` each key's sandbox runs on a worker the leader
 // picks and moves, at a generation of the key's own, and the shard's first
-// replica copies it to new replicas.
+// replica copies it to new replicas. A worker there also tries to write keys
+// whose sandboxes run elsewhere.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -21,11 +22,14 @@ use capsid_core::{
     uuid::Uuid,
 };
 use capsid_host::StateRoot;
-use capsid_model::{DurableClassId, NodeId, private_network::Fencing, time::UnixMillis};
+use capsid_model::{DurableClassId, NodeId, ProjectId, private_network::Fencing, time::UnixMillis};
 use capsid_protocol::durable::Page;
 
 use super::*;
-use crate::shard::{Applied, Writer, object_name, remove_others};
+use crate::{
+    seat::Message,
+    shard::{Applied, Writer, object_name, remove_others},
+};
 
 const SHARD: u16 = 0;
 
@@ -90,7 +94,8 @@ struct Node {
 }
 
 enum Body {
-    Request(Request),
+    // With the seat that its worker showed for it.
+    Request(Request, Option<KeySeat>),
 
     // `None` is a reply that never came: the request or its answer was lost.
     Reply(Option<Reply>),
@@ -158,6 +163,8 @@ struct Stats {
     claims: usize,
 
     moves: usize,
+
+    intrusions: usize,
 }
 
 struct World {
@@ -314,24 +321,115 @@ impl World {
 
     // A request from `from` to `to`; one to itself is answered at once.
     fn send(&mut self, from: NodeId, to: NodeId, job: usize, request: Request) -> Result {
+        let seat = self.seat(from, &request)?;
         if from == to {
-            let reply = self.serve(from, to, &request)?;
+            let reply = self.serve(from, to, &request, seat.as_ref())?;
             self.local.push_back((job, to, reply));
         } else {
             self.network.push(Envelope {
                 from,
                 to,
                 job,
-                body: Body::Request(request),
+                body: Body::Request(request, seat),
             });
         }
         Ok(())
     }
 
-    fn serve(&mut self, from: NodeId, to: NodeId, request: &Request) -> Result<Option<Reply>> {
+    // The seat that worker `from` holds, by its own routes, of the key that
+    // `request` is about.
+    fn seat(&mut self, from: NodeId, request: &Request) -> Result<Option<KeySeat>> {
+        let class = self.class;
+        let object = request.object();
+        let seats = &self.node(from)?.route.seats;
+        Ok(seats
+            .iter()
+            .filter(|(_, (node, _))| *node == from)
+            .find(|(key, _)| object == Some(object_name(key)))
+            .map(|(key, (_, generation))| KeySeat {
+                class,
+                project: ProjectId::DEFAULT,
+                key: (*key).to_owned(),
+                generation: *generation,
+            }))
+    }
+
+    // Worker `id` claims, commits, and copies a key whose sandbox runs
+    // elsewhere, past every generation of it.
+    fn intrude(&mut self, id: NodeId) -> Result {
+        let key = KEYS[self.rng.index(KEYS.len())];
+        let to = self.ids[self.rng.index(self.ids.len())];
+        let class = self.class;
+        let generation = self.node(to)?.route.generation;
+        let version = Version {
+            generation: u64::MAX,
+            claim: 0,
+            sequence: 1,
+        };
+        let commit = Commit {
+            class,
+            shard: SHARD,
+            generation: version.generation,
+            key: key.to_owned(),
+            sequence: version.sequence,
+            page_size: PAGE_SIZE,
+            size_pages: 1,
+            pages: vec![page(version)],
+            alarm_at: None,
+        };
+        let requests = [
+            Request::Claim {
+                class,
+                shard: SHARD,
+                generation,
+                object: Some(ObjectClaim {
+                    key: key.to_owned(),
+                    writer: version.writer(),
+                }),
+            },
+            Request::Apply {
+                generation,
+                claim: version.claim,
+                base: None,
+                commit: Arc::new(commit),
+            },
+            Request::Install {
+                class,
+                shard: SHARD,
+                generation,
+                name: object_name(key),
+                writer: Some(version.writer()),
+                copy: Arc::new(ObjectFile {
+                    data: page(version).data,
+                    version,
+                    page_size: PAGE_SIZE,
+                    key: key.to_owned(),
+                    alarm_at: None,
+                }),
+            },
+        ];
+        for request in requests {
+            // What it may show is at most the key's seat at its own generation.
+            let seat = self.seat(id, &request)?;
+            if self.serve(id, to, &request, seat.as_ref())?.is_some() {
+                return Err(format!("worker {id} wrote {key} without its seat").into());
+            }
+        }
+        self.stats.intrusions += 1;
+        Ok(())
+    }
+
+    fn serve(
+        &mut self,
+        from: NodeId,
+        to: NodeId,
+        request: &Request,
+        seat: Option<&KeySeat>,
+    ) -> Result<Option<Reply>> {
         let fencing = self.fencing;
         let node = self.node(to)?;
         let routed = Routed {
+            project: ProjectId::DEFAULT,
             generation: node.route.generation,
             keeper: node.route.keeper(fencing),
             fencing,
@@ -340,17 +438,17 @@ impl World {
         if !kept {
             return Ok(None);
         }
-        Ok(serve(&mut node.store, routed, from, request, LIMIT).ok())
+        Ok(serve(&mut node.store, routed, from, request, seat, LIMIT).ok())
     }
 
     fn deliver(&mut self, index: usize, lose: bool) -> Result {
         let envelope = self.network.swap_remove(index);
         match envelope.body {
-            Body::Request(request) => {
+            Body::Request(request, seat) => {
                 let reply = if lose {
                     None
                 } else {
-                    self.serve(envelope.from, envelope.to, &request)?
+                    self.serve(envelope.from, envelope.to, &request, seat.as_ref())?
                 };
                 // A lost answer is the same to the sender as a lost request,
                 // though the replica may have taken it.
@@ -1076,6 +1174,7 @@ impl World {
                 self.start_commit(id, key)
             }
             80..=82 => self.start_claim(id),
+            85 if self.fencing == Fencing::Key && self.rng.chance(50) => self.intrude(id),
             83..=85 => {
                 let key = KEYS[self.rng.index(KEYS.len())];
                 self.start_key_claim(id, key)
@@ -1099,7 +1198,7 @@ impl World {
     // Loses the requests on their way to `nodes`.
     fn lose_requests(&mut self, nodes: &[NodeId]) -> Result {
         while let Some(index) = self.network.iter().position(|envelope| {
-            nodes.contains(&envelope.to) && matches!(envelope.body, Body::Request(_))
+            nodes.contains(&envelope.to) && matches!(envelope.body, Body::Request(..))
         }) {
             self.deliver(index, true)?;
         }
@@ -1289,6 +1388,7 @@ fn run_all(fencing: Fencing) -> Result<Stats, String> {
         totals.copies += stats.copies;
         totals.claims += stats.claims;
         totals.moves += stats.moves;
+        totals.intrusions += stats.intrusions;
     }
     Ok(totals)
 }
@@ -1318,6 +1418,7 @@ fn test_no_acknowledged_commit_of_a_key_is_lost_across_sandbox_moves_and_replica
     assert!(totals.copies > 100, "{totals:?}");
     assert!(totals.claims > 300, "{totals:?}");
     assert!(totals.moves > 800, "{totals:?}");
+    assert!(totals.intrusions > 200, "{totals:?}");
     Ok(())
 }
 
@@ -1411,7 +1512,7 @@ fn test_a_copy_for_an_old_sandboxs_commit_is_fenced_by_the_new_one() -> Result {
     let copy = world
         .network
         .iter()
-        .position(|envelope| matches!(envelope.body, Body::Request(Request::Install { .. })))
+        .position(|envelope| matches!(envelope.body, Body::Request(Request::Install { .. }, _)))
         .ok_or("no copy went to the replica that is behind")?;
     let copy = world.network.swap_remove(copy);
     assert_eq!(copy.to, b);
@@ -1638,7 +1739,11 @@ fn test_messages_round_trip() -> Result {
             name: object_name("k"),
         },
     ] {
-        assert_eq!(Request::decode(&request.encode()?)?, request);
+        let message = Message {
+            request,
+            voucher: None,
+        };
+        assert_eq!(Message::decode(&message.encode()?)?, message);
     }
 
     for reply in [

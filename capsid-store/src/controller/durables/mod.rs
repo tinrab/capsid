@@ -1537,6 +1537,7 @@ pub(crate) fn seats(connection: &Connection, node: NodeId) -> Result<Vec<Seat>> 
                 .spec
                 .has_shards()
                 .then(|| durable::shard_of(&durable.key, class.spec.shard_count())),
+            clients: shards::clients(connection, &class)?,
             limits: projects::terms(connection, durable.project)?.durable_limits(),
         });
     }

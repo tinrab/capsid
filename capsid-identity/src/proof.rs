@@ -14,11 +14,13 @@ use crate::{
 const CONTEXT: &[u8] = b"capsid-member-proof-v1\0";
 
 // What a member proves with its key. One proof never stands for another.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Purpose {
     LateRenewal,
 
     Attachment,
+
+    DurableSeat,
 }
 
 impl Purpose {
@@ -26,6 +28,7 @@ impl Purpose {
         match self {
             Self::LateRenewal => b"late-renewal\0",
             Self::Attachment => b"attachment\0",
+            Self::DurableSeat => b"durable-seat\0",
         }
     }
 }

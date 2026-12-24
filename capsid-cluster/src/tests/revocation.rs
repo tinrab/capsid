@@ -68,6 +68,7 @@ pub(crate) fn cut_off_worker(node: NodeId) -> RouteTable {
         routes: Routes::default(),
         ingress: BTreeMap::new(),
         checkpoints: Vec::new(),
+        seats: BTreeMap::new(),
         revoked: vec![Revoked {
             node,
             role: Role::Worker,

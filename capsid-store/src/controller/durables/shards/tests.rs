@@ -20,8 +20,8 @@ use crate::{
     ControllerStore, EventFilter, NewInstance,
     scope::Scope,
     testing::{
-        contact, limited_project, new_instance, node, online, scripts::script_host_replica, silent,
-        small_spec, store,
+        contact, limited_project, new_instance, node, online, project,
+        scripts::script_host_replica, silent, small_spec, store,
     },
 };
 
@@ -311,6 +311,71 @@ fn test_a_workers_routes_name_its_shards_and_the_removed_classes() -> Result {
     assert_eq!(routes.durables, Vec::new());
     assert_eq!(routes.removed_durables, vec![class.id]);
     assert!(!store.has_durable_routes()?);
+    Ok(())
+}
+
+#[test]
+fn test_an_owners_routes_name_the_workers_that_bind_the_class() -> Result {
+    let mut store = store()?;
+    deploy(&mut store)?;
+    class(&mut store)?;
+    let first = host(&mut store)?;
+    store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
+    let clients = |store: &ControllerStore| -> Result<Vec<NodeId>> {
+        let routes = store.private_routes(first.worker)?.durables;
+        assert!(
+            routes
+                .iter()
+                .all(|route| route.clients == routes[0].clients)
+        );
+        Ok(routes[0].clients.clone())
+    };
+    assert_eq!(clients(&store)?, []);
+
+    // An instance counts from the time it exists, on its own worker, and one
+    // that binds another class doesn't.
+    let [near, far, _] = workers();
+    let bind = |store: &mut ControllerStore, name: &str, class: &str, worker| -> Result<_> {
+        let mut spec = small_spec(name);
+        spec.durables.insert(class.parse()?);
+        let new = new_instance(RequestId::new(), spec).on(worker);
+        Ok(store.create_instance(new)?.instance)
+    };
+    let caller = bind(&mut store, "caller", "rooms", near)?;
+    bind(&mut store, "other", "lobbies", far)?;
+    assert_eq!(clients(&store)?, [near]);
+    let calling = store.private_routes(near)?.durables;
+    assert_eq!(calling.len(), usize::from(SHARDS));
+    assert!(calling.iter().all(|route| route.clients.is_empty()));
+
+    // Another project's class of the same name is another class.
+    let project = project(&mut store, "elsewhere")?;
+    store.in_scope(Scope::Project(project), |store| {
+        bind(store, "caller", "rooms", far)
+    })?;
+    assert_eq!(clients(&store)?, [near]);
+
+    // The script hosts count once a script of theirs binds it.
+    let hosts = remote_host(&mut store, far)?;
+    assert_eq!(clients(&store)?, [near]);
+    let spec: Spec = serde_json::from_value(serde_json::json!({
+        "name": "front", "main": "index.js", "durables": {"ROOMS": "rooms"}
+    }))?;
+    let modules = vec![Module {
+        name: "index.js".to_owned(),
+        kind: ModuleKind::Esm,
+        source: "export default {}".to_owned(),
+    }];
+    store.deploy_script(
+        RequestId::new(),
+        Valid::create(spec)?,
+        modules,
+        UnixMillis::from_ms(20),
+    )?;
+    let mut expected = vec![near, hosts.worker, first.worker];
+    expected.sort();
+    assert_eq!(clients(&store)?, expected);
+    assert_eq!(caller.worker, near);
     Ok(())
 }
 

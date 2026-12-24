@@ -666,7 +666,7 @@ impl Services {
         let table = private_services::RouteTable::load(&root)?;
         if let Some(table) = &table {
             let node = load_membership(&root, Role::Worker)?.node();
-            shards.route(node, &table.routes)?;
+            shards.route(node, &table.routes, &table.seats)?;
             ledgers.route(node, &table.routes)?;
         }
 

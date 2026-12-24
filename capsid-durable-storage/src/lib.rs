@@ -1,12 +1,14 @@
 mod keys;
 mod meters;
 mod replica;
+mod seat;
 mod shard;
 mod shards;
 
 use capsid_model::DurableClassId;
 pub use keys::{Keys, Turn};
 pub use replica::{ObjectClaim, Reply, Request};
+pub use seat::{KeySeat, Message};
 pub use shard::{ObjectFile, Stored, Version, Writer};
 pub use shards::{Caller, Loaded, Shards};
 

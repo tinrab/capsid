@@ -2,7 +2,7 @@ use std::{fs, io::Read as _, path::Path};
 
 use capsid_core::{Category, testing::Result, units::MIB};
 use capsid_durable_sqlite::wal::{self, Frames};
-use capsid_model::NodeId;
+use capsid_model::{NodeId, ProjectId};
 use capsid_protocol::durable::Page;
 use rusqlite::Connection;
 
@@ -44,6 +44,7 @@ fn fixture() -> Result<Fixture> {
 fn answer(fixture: &mut Fixture, generation: u64, routed: u64) -> Result<Reply, Error> {
     let owner = NodeId::new();
     let routed = Routed {
+        project: ProjectId::DEFAULT,
         generation: routed,
         keeper: Some(owner),
         fencing: Fencing::Shard,
@@ -54,7 +55,7 @@ fn answer(fixture: &mut Fixture, generation: u64, routed: u64) -> Result<Reply, 
         generation,
         object: None,
     };
-    serve(&mut fixture.store, routed, owner, &claim, LIMIT)
+    serve(&mut fixture.store, routed, owner, &claim, None, LIMIT)
 }
 
 // Applies a commit as the owner's worker does, after its own copy.

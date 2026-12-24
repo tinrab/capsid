@@ -59,6 +59,7 @@ fn test_replicas_share_their_lists_and_every_route_reads_back() -> Result {
             owner: Some(backends[0]),
             replicas: vec![backends[0].node],
             previous: Vec::new(),
+            clients: vec![backends[0].node],
             storage_mib: 1024,
             call_only: false,
             fencing: Fencing::Key,
@@ -75,6 +76,7 @@ fn test_replicas_share_their_lists_and_every_route_reads_back() -> Result {
             port: NonZeroU16::MIN,
             serial: true,
             shard: Some(3),
+            clients: vec![backends[0].node],
             limits: Limits::default(),
         }],
         ledgers: vec![LedgerRoute {

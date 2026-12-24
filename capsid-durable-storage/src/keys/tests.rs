@@ -17,6 +17,7 @@ fn seat(serial: bool) -> Seat {
         port: NonZeroU16::MIN,
         serial,
         shard: Some(7),
+        clients: Vec::new(),
         limits: Limits::default(),
     }
 }

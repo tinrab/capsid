@@ -129,3 +129,22 @@ fn test_a_changed_voucher_and_one_that_no_controller_signed_are_refused() -> Res
     assert!(refused::<Door>(&long, cluster, None, NOW + CERT_TTL));
     Ok(())
 }
+
+#[test]
+fn test_the_same_words_are_signed_once_until_half_of_their_time_is_over() -> Result {
+    let identity = bootstrap(NodeId::new(), None, NOW)?;
+    let signatory = signatory(&identity, Role::Controller)?;
+    let bearer = NodeId::new();
+    let sign =
+        |room, bearer, now| signatory.sign_once(Door { room }, vec![bearer], now, VOUCHER_TTL);
+    let voucher = sign(7, bearer, NOW)?;
+    assert_eq!(sign(7, bearer, NOW + VOUCHER_TTL / 3)?, voucher);
+    assert_ne!(sign(8, bearer, NOW)?, voucher);
+    assert_ne!(sign(7, NodeId::new(), NOW)?, voucher);
+
+    let later = NOW + VOUCHER_TTL / 2;
+    let renewed = sign(7, bearer, later)?;
+    assert_ne!(renewed, voucher);
+    renewed.open::<Door>(&identity.info, Some(bearer), NOW + VOUCHER_TTL)?;
+    Ok(())
+}

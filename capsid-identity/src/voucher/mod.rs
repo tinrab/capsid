@@ -1,6 +1,10 @@
-use std::{sync::RwLock, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, RwLock},
+    time::Duration,
+};
 
-use capsid_core::sync;
+use capsid_core::sync::{self, lock};
 use capsid_model::{ClusterId, NodeId, cluster::Role, time::UnixMillis};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -109,15 +113,22 @@ struct Signer {
     key: String,
 }
 
+// A voucher signed before, by its purpose, bearers, and grant.
+type Kept = BTreeMap<(Purpose, Vec<u8>), (Voucher, UnixMillis)>;
+
 // The certificate that this controller signs vouchers with, once it has one.
 #[derive(Default)]
-pub struct Signatory(RwLock<Option<Signer>>);
+pub struct Signatory {
+    signer: RwLock<Option<Signer>>,
+
+    kept: Mutex<Kept>,
+}
 
 impl Signatory {
     // Takes the certificate that the cluster's CA signed for `request`.
     pub fn install(&self, certificate: Certificate, request: SigningRequest) -> Result<()> {
         let der = leaf(&certificate.certificate)?.to_vec();
-        *sync::write(&self.0) = Some(Signer {
+        *sync::write(&self.signer) = Some(Signer {
             certificate,
             der,
             key: request.key,
@@ -126,7 +137,7 @@ impl Signatory {
     }
 
     pub fn expires_at(&self) -> Option<UnixMillis> {
-        let signer = sync::read(&self.0);
+        let signer = sync::read(&self.signer);
         signer
             .as_ref()
             .map(|signer| signer.certificate.member.expires_at)
@@ -139,7 +150,7 @@ impl Signatory {
         now: UnixMillis,
         ttl: Duration,
     ) -> Result<Voucher> {
-        let signer = sync::read(&self.0);
+        let signer = sync::read(&self.signer);
         let signer = signer
             .as_ref()
             .ok_or_else(|| Error::busy("this controller has no certificate yet"))?;
@@ -154,6 +165,30 @@ impl Signatory {
             certificate: signer.der.clone(),
             statement,
         })
+    }
+
+    // The voucher it signed for the same before, until half of its time is
+    // over. No two signatures are alike, and a table that a worker polls is
+    // sent again whenever it changes.
+    pub fn sign_once<T: Vouched>(
+        &self,
+        grant: T,
+        bearers: Vec<NodeId>,
+        now: UnixMillis,
+        ttl: Duration,
+    ) -> Result<Voucher> {
+        let name = (T::PURPOSE, serde_json::to_vec(&(&bearers, &grant))?);
+        let mut kept = lock(&self.kept);
+        if let Some((voucher, expires_at)) = kept.get(&name)
+            && *expires_at > now + ttl / 2
+        {
+            return Ok(voucher.clone());
+        }
+
+        let voucher = self.sign(grant, bearers, now, ttl)?;
+        kept.retain(|_, (_, expires_at)| *expires_at > now);
+        kept.insert(name, (voucher.clone(), now + ttl));
+        Ok(voucher)
     }
 }
 

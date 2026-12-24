@@ -101,7 +101,7 @@ impl Commands {
         if let Some(routes) = &polled.private_routes {
             routes.store(root)?;
             calls.routes_changed();
-            shards.route(polled.session.node, &routes.routes)?;
+            shards.route(polled.session.node, &routes.routes, &routes.seats)?;
             ledgers.route(polled.session.node, &routes.routes)?;
         }
 

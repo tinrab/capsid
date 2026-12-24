@@ -8,12 +8,13 @@ use capsid_client::{Attachment, Stream};
 use capsid_cluster_protocol::{MAX_EXECUTION_BODY_BYTES, WorkerProtocol, sessions::Node};
 use capsid_cluster_registry::Revoked;
 use capsid_core::{IgnoreNotFound, len_u64, sync::lock};
+use capsid_durable_storage::KeySeat;
 use capsid_error::{Error, Result};
 use capsid_host::{
     ServiceTask, StateRoot,
     net::{self, Policy, read_frame, write_frame},
 };
-use capsid_identity::Membership;
+use capsid_identity::{Membership, Voucher};
 use capsid_membership::{load_membership, p2p};
 use capsid_model::{
     AttemptId, InstanceId, NodeId, ServiceId,
@@ -59,6 +60,10 @@ const MAX_CONNECTIONS: usize = 1024;
 // commands.
 const MAX_TABLE_BYTES: u64 = MAX_EXECUTION_BODY_BYTES / 2;
 
+// How long a voucher in a worker's table lasts; the leader signs another at
+// half of it.
+const TABLE_VOUCHER_TTL: Duration = Duration::from_hours(1);
+
 // What a worker holds of the private service policy: the routes the
 // controller compiled for it, and how to reach the workers their backends
 // run on. Both ends of a connection decide from their own table, so a
@@ -75,6 +80,10 @@ pub(crate) struct RouteTable {
     // their holders.
     pub checkpoints: Vec<CheckpointRoute>,
 
+    // What proves to the replicas of a key-fenced shard that a durable's
+    // sandbox runs on this worker.
+    pub seats: BTreeMap<InstanceId, Voucher>,
+
     // Whom this worker takes no connection from, though their certificates are
     // still good.
     pub revoked: Vec<Revoked>,
@@ -89,6 +98,7 @@ impl RouteTable {
         nodes: &[Node],
         revoked: Vec<Revoked>,
         node: NodeId,
+        now: UnixMillis,
     ) -> Result<Self> {
         // A new leader's first tables keep the backends on workers that are
         // still on their way to it.
@@ -132,9 +142,21 @@ impl RouteTable {
             });
         }
 
+        let signatory = store.authority().signatory();
+        let seats = routes
+            .seats
+            .iter()
+            .filter(|seat| seat.shard.is_some())
+            .map(|seat| {
+                let grant = KeySeat::of(seat);
+                let voucher = signatory.sign_once(grant, vec![node], now, TABLE_VOUCHER_TTL)?;
+                Ok((seat.instance, voucher))
+            })
+            .collect::<Result<_>>()?;
         Ok(Self {
             routes,
             ingress,
+            seats,
             checkpoints: store.checkpoint_routes(node)?,
             revoked,
         })
@@ -622,6 +644,7 @@ mod tests {
             },
             ingress: BTreeMap::new(),
             checkpoints: Vec::new(),
+            seats: BTreeMap::new(),
             revoked: Vec::new(),
         };
         let (ended, later) = (UnixMillis::from_ms(0), UnixMillis::now().after(60_000));

@@ -129,6 +129,11 @@ pub struct DurableRoute {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub previous: Vec<NodeId>,
 
+    // The workers with a sandbox or a script that binds the class, which the
+    // owner takes calls from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clients: Vec<NodeId>,
+
     // The most storage one object's database may hold.
     pub storage_mib: u32,
 
@@ -271,6 +276,11 @@ pub struct Seat {
     // The key's shard, when its class keeps storage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shard: Option<u16>,
+
+    // The workers with a sandbox that binds the class, which the durable takes
+    // calls from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clients: Vec<NodeId>,
 
     // The project's ceilings on one durable.
     pub limits: durable::Limits,
