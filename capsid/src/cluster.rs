@@ -57,7 +57,7 @@ pub(crate) enum Command {
     Snapshot(snapshot::Command),
 
     #[command(
-        about = "Let this host's stopped controller go on alone, with everything it has, when the others are gone for good"
+        about = "Make this host's stopped controller the only one of its cluster, with everything it has, when the others are gone for good"
     )]
     Rebuild(rebuild::RebuildArgs),
 
@@ -196,6 +196,13 @@ pub(crate) struct InitArgs {
         help = "The network API address to record for this controller; the daemon's `--api-listen` is used when this is absent"
     )]
     api_listen: Option<SocketAddr>,
+
+    #[arg(
+        long,
+        conflicts_with = "api_listen",
+        help = "Forget the network API address that the cluster has for this controller"
+    )]
+    no_api: bool,
 }
 
 #[derive(Args)]
@@ -446,6 +453,7 @@ async fn init(client: &Client, args: InitArgs, output: Output) -> Result<ExitCod
         libp2p,
         control_transport,
         api_listen: args.api_listen,
+        no_api: args.no_api,
     };
     let info: Info = client.post(route::CLUSTER, &request).await?;
     output.describe(&info)?;

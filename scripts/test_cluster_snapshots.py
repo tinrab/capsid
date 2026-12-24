@@ -2,7 +2,6 @@
 """Save a snapshot of the controllers, lose them, and restore the cluster from it."""
 
 import json
-import shutil
 import subprocess
 
 from acceptance_arguments import suite_parser
@@ -78,23 +77,15 @@ def main():
         assert runtime(after["attempt"]) == "running"
 
         session.stop_daemon()
-        lost = root / "lost"
-        lost.mkdir()
-        for path in state.glob("controller.db*"):
-            shutil.move(path, lost / path.name)
-        for path in state.glob("registry.db*"):
-            shutil.move(path, lost / path.name)
-        shutil.move(state / "cluster", lost / "cluster")
-
         restore = (
             *("cluster", "snapshot", "restore", snapshot),
             *("--state-dir", state, "--seal-file", seal),
         )
-        restored = offline(*restore)
-        assert restored["index"] == header["index"], restored
         refused = offline(*restore, expected=FAILURE)
         assert "already holds a controller" in refused, refused
-        report.check("a restore writes only into an empty controller")
+        restored = offline(*restore, "--replace")
+        assert restored["index"] == header["index"], restored
+        report.check("a restore replaces a controller only when it is told to")
 
         session.start()
         session.wait(lambda: not session.json("keyring", "inspect")["sealed"], 60)

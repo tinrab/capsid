@@ -3,7 +3,7 @@ use std::time::Duration;
 use capsid_core::encoding;
 use capsid_model::{ClusterId, NodeId, cluster::Role, time::UnixMillis};
 use rustls::pki_types::{CertificateDer, UnixTime};
-use x509_parser::extensions::GeneralName;
+use x509_parser::{certificate::X509Certificate, extensions::GeneralName};
 
 use crate::{
     cluster::{Certificate, Info, MemberInfo},
@@ -39,9 +39,18 @@ pub struct Inspection {
     pub expires_at: UnixMillis,
 }
 
-pub fn inspect(der: &[u8]) -> Result<Inspection> {
+fn parse(der: &[u8]) -> Result<X509Certificate<'_>> {
     let (_, certificate) = x509_parser::parse_x509_certificate(der)
         .map_err(|error| Error::denied("certificate is not valid X.509").with_source(error))?;
+    Ok(certificate)
+}
+
+pub(crate) fn public_key(der: &[u8]) -> Result<Vec<u8>> {
+    Ok(parse(der)?.public_key().subject_public_key.data.to_vec())
+}
+
+pub fn inspect(der: &[u8]) -> Result<Inspection> {
+    let certificate = parse(der)?;
     let usage = certificate
         .extended_key_usage()
         .map_err(|error| Error::denied("certificate has invalid key usages").with_source(error))?;

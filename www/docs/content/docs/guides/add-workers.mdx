@@ -28,7 +28,7 @@ The daemon on this host is the cluster's **controller**, which decides what runs
 What runs there keeps running.
 
 The endpoint is the address where the other hosts find the controller.
-You can't change it later.
+To change it later, you have to [rebuild the cluster](/docs/guides/recover-a-cluster#rebuild-from-one-controller) at another one.
 
 ## Join the second host
 
@@ -57,6 +57,9 @@ sudo capsid-VERSION/bin/capsid install --join /root/worker-1.json \
 Capsid VERSION runs as capsid-worker.service
 ```
 
+The command returns when the worker has reached the controller.
+If it can't, for example because a firewall blocks port 7000, the command fails after 45 seconds with the end of the worker's log.
+
 - `--ingress-endpoint` is where the other hosts reach this one, for `capsid exec` and private services.
   If they can't connect to it, pass `-- --control-only` instead, and the controller carries that traffic.
 - `--label` is a name that you can place work by.
@@ -75,8 +78,6 @@ NODE                                  STATE   SCHEDULING  ARCH    MODE    CPUS  
 5d0c1c1e-3f0e-4a55-9a43-0f6f4f2b7f10  online  enabled     x86_64  jailed  16    0/50GiB      -       -
 ea4b271b-5a42-4229-b6c5-76d5bd588640  online  enabled     x86_64  jailed  16    0/50GiB      zone=a  -
 ```
-
-If the second one doesn't appear, `journalctl -u capsid-worker` on that host says why.
 
 ## Run something there
 

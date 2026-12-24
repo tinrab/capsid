@@ -16,21 +16,25 @@ pub(crate) const MEMBER_LABEL: &str = "controller_member";
 // The era of this controller's group, which each restore and rebuild raises.
 pub(crate) const ERA_LABEL: &str = "controller_era";
 
-// The era of the group that replaced this one.
-pub(crate) const REPLACED_LABEL: &str = "controller_replaced";
-
 pub(crate) const JOINING_LABEL: &str = "controller_joining";
 
-pub fn log_path(path: &Path) -> PathBuf {
+fn beside(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
-    name.push(".raft");
+    name.push(suffix);
     PathBuf::from(name)
 }
 
+pub fn log_path(path: &Path) -> PathBuf {
+    beside(path, ".raft")
+}
+
 pub(crate) fn lock_path(log: &Path) -> PathBuf {
-    let mut name = log.as_os_str().to_os_string();
-    name.push(".lock");
-    PathBuf::from(name)
+    beside(log, ".lock")
+}
+
+// The file of a controller whose group was replaced by one of the era in it.
+pub fn replaced_path(path: &Path) -> PathBuf {
+    beside(path, ".replaced")
 }
 
 pub(crate) fn regular(path: &Path) -> Result<bool> {

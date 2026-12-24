@@ -1,7 +1,9 @@
-use capsid_cluster_protocol::Renewal;
+use std::time::Duration;
+
+use capsid_cluster_protocol::{LateRenewal, Renewal};
 use capsid_database::records;
 use capsid_error::{Error, Result};
-use capsid_identity::{Certificate, Certified, MemberInfo, PeerDigest, whole_seconds};
+use capsid_identity::{Certificate, Certified, Identity, MemberInfo, PeerDigest, whole_seconds};
 use capsid_model::{NodeId, RequestId, cluster::Role, time::UnixMillis};
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, ToSql, params, types::ToSqlOutput};
@@ -142,9 +144,18 @@ pub fn authorize(
     }
 }
 
-// Whether the registry admits the holder of a certificate it lacks.
-fn check_standing(connection: &Connection, certified: &Certified, now: UnixMillis) -> Result<()> {
+// Whether the registry admits the holder of a certificate that the cluster's CA
+// signed, though the registry lacks it. Its end date is for the caller to check.
+fn check_standing(connection: &Connection, certified: &Certified) -> Result<()> {
     let member = &certified.certificate.member;
+    if member.role != Role::Controller {
+        records::execute(
+            connection,
+            ADOPT_MEMBER,
+            params![member.node, member.role, certified.issued_at],
+        )?;
+    }
+
     let standing = records::row(
         connection,
         MEMBER_STANDING,
@@ -161,11 +172,7 @@ fn check_standing(connection: &Connection, certified: &Certified, now: UnixMilli
         Some(Standing {
             forgotten: true, ..
         }) => Err(forgotten()),
-        Some(standing)
-            if !standing.revoked
-                && certified.issued_at > standing.certified_after
-                && member.expires_at > now =>
-        {
+        Some(standing) if !standing.revoked && certified.issued_at > standing.certified_after => {
             Ok(())
         }
         _ => Err(unknown(member.role)),
@@ -223,16 +230,12 @@ impl Registry {
             return Ok(());
         }
 
+        check_standing(&tx, &certified)?;
         let member = &certified.certificate.member;
-        if member.role != Role::Controller {
-            records::execute(
-                &tx,
-                ADOPT_MEMBER,
-                params![member.node, member.role, certified.issued_at],
-            )?;
+        if member.expires_at.reached_by(now) {
+            return Err(unknown(member.role));
         }
 
-        check_standing(&tx, &certified, now)?;
         reserve_certificate(&tx, member.node, now)?;
         records::execute(
             &tx,
@@ -258,43 +261,76 @@ impl Registry {
         let ttl = self.certificate_ttl();
         let tx = self.connection.write()?;
         let member = authorize(&tx, peer, now, role)?;
-        let receipt = Receipt::Renew(request.request_id);
-        let csr_sha256 = ContentDigest::of(&request.csr);
-        let accepted: Option<AcceptedRenewal> =
-            records::row(&tx, CERTIFICATE_BY_RECEIPT, [&receipt], |r| {
-                Ok(AcceptedRenewal {
-                    node: r.get(0)?,
-                    csr_sha256: r.get(1)?,
-                    record: r.get(2)?,
-                })
-            })?;
-        if let Some(accepted) = accepted {
-            if accepted.node != member.node || accepted.csr_sha256 != csr_sha256 {
-                return Err(Error::conflict(
-                    "renewal request identity conflicts with its accepted receipt",
-                ));
-            }
-            return Ok(records::decode(&accepted.record)?);
-        }
-
-        reserve_certificate(&tx, member.node, now)?;
-        let certificate = capsid_identity::sign(
-            &self.identity,
-            member.node,
-            member.role,
-            &request.csr,
-            now,
-            ttl,
-        )?;
-        insert_certificate(
-            &tx,
-            &certificate,
-            member.node,
-            &receipt,
-            &csr_sha256,
-            &records::encode(&certificate)?,
-        )?;
+        let certificate = renewed(&tx, &self.identity, &member, request, now, ttl)?;
         tx.commit()?;
         Ok(certificate)
     }
+
+    // Renews a certificate that ended not long ago. A host that was off for some
+    // days needs no operator then; `revoke` is what keeps one out.
+    pub fn renew_late(&mut self, request: &LateRenewal, now: UnixMillis) -> Result<Certificate> {
+        let certified = request.verify(&self.identity.info, now)?;
+        let (ttl, grace) = (self.certificate_ttl(), self.renewal_grace());
+        let tx = self.connection.write()?;
+        check_standing(&tx, &certified)?;
+        let member = &certified.certificate.member;
+        if (member.expires_at + grace).reached_by(now) {
+            return Err(Error::denied(format!(
+                "the certificate of this {role} ended too long ago to renew it; stop its daemon and run `capsid {command} recovery-request`",
+                role = member.role,
+                command = if member.role == Role::Worker {
+                    "node"
+                } else {
+                    "proxy"
+                },
+            )));
+        }
+
+        let certificate = renewed(&tx, &self.identity, member, &request.renewal, now, ttl)?;
+        tx.commit()?;
+        Ok(certificate)
+    }
+}
+
+// The certificate that answers `request` of `member`, the same one each time.
+fn renewed(
+    connection: &Connection,
+    identity: &Identity,
+    member: &MemberInfo,
+    request: &Renewal,
+    now: UnixMillis,
+    ttl: Duration,
+) -> Result<Certificate> {
+    records::execute(connection, DELETE_EXPIRED_CERTIFICATES, [now])?;
+    let receipt = Receipt::Renew(request.request_id);
+    let csr_sha256 = ContentDigest::of(&request.csr);
+    let accepted: Option<AcceptedRenewal> =
+        records::row(connection, CERTIFICATE_BY_RECEIPT, [&receipt], |r| {
+            Ok(AcceptedRenewal {
+                node: r.get(0)?,
+                csr_sha256: r.get(1)?,
+                record: r.get(2)?,
+            })
+        })?;
+    if let Some(accepted) = accepted {
+        if accepted.node != member.node || accepted.csr_sha256 != csr_sha256 {
+            return Err(Error::conflict(
+                "renewal request identity conflicts with its accepted receipt",
+            ));
+        }
+        return Ok(records::decode(&accepted.record)?);
+    }
+
+    reserve_certificate(connection, member.node, now)?;
+    let certificate =
+        capsid_identity::sign(identity, member.node, member.role, &request.csr, now, ttl)?;
+    insert_certificate(
+        connection,
+        &certificate,
+        member.node,
+        &receipt,
+        &csr_sha256,
+        &records::encode(&certificate)?,
+    )?;
+    Ok(certificate)
 }

@@ -4,7 +4,6 @@ use std::{
 };
 
 use capsid_cluster::Succeeded;
-use capsid_core::millis;
 use capsid_error::Result;
 use capsid_model::time::UnixMillis;
 use clap::Args;
@@ -12,7 +11,7 @@ use serde::Serialize;
 
 use crate::{
     cli::StateDirArgs,
-    output::{Output, span},
+    output::{Output, elapsed},
     snapshot::{SuccessionArgs, describe_succession},
 };
 
@@ -45,7 +44,7 @@ struct Rebuilt {
     // The last entry that this controller knew to be committed.
     applied: u64,
 
-    written_at: UnixMillis,
+    active_at: UnixMillis,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     succession: Option<Succeeded>,
@@ -53,10 +52,10 @@ struct Rebuilt {
 
 impl Rebuilt {
     fn describe(&self, out: &mut impl Write) -> io::Result<()> {
-        let age = span(millis(UnixMillis::now().duration_since(self.written_at)));
+        let age = elapsed(self.active_at, UnixMillis::now());
         writeln!(
             out,
-            "controller {}: term {}, last entry {}, written {age} ago; it knew that the entries to {} were committed",
+            "controller {}, last active {age} ago: term {}, last entry {}; it knew that the entries to {} were committed",
             self.member, self.term, self.last, self.applied
         )?;
         let Some(succession) = &self.succession else {
@@ -86,7 +85,7 @@ pub(crate) fn run(args: RebuildArgs, output: Output) -> Result<ExitCode> {
         term: survivor.term,
         last: survivor.last,
         applied: survivor.applied,
-        written_at: survivor.written_at,
+        active_at: survivor.active_at,
         succession,
     };
     output.show(&rebuilt, |out| rebuilt.describe(out))?;

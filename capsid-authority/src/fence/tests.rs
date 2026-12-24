@@ -1,9 +1,12 @@
+use std::fs;
+
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
+use capsid_raft::LogStore;
 use tokio::task::block_in_place;
 
 use super::*;
-use crate::{Authority, log::ERA_LABEL, log_path};
+use crate::{Authority, log::ERA_LABEL, log_path, replaced_path};
 
 fn vote() -> Result<Request> {
     Ok(serde_json::from_value(serde_json::json!({
@@ -39,7 +42,7 @@ async fn test_a_request_of_an_older_era_reaches_no_raft_and_learns_the_new_era()
     authority.check_replaced()?;
 
     // The controller that sent it learns from the answer that it was replaced.
-    let older = Fence::new(4, log_path(&root.path().join("older.db")));
+    let older = Fence::new(4, root.path().join("older.db.replaced"));
     assert!(older.open(answer).is_err());
     assert!(older.is_replaced());
     Ok(())
@@ -58,6 +61,7 @@ async fn test_a_newer_era_ends_a_controller_for_good() -> Result {
         .await;
     assert!(refused.is_err());
     assert!(authority.check_replaced().is_err());
+    assert_eq!(fs::read_to_string(replaced_path(&path))?, "1\n");
     authority.replaced().await;
     drop(authority);
 

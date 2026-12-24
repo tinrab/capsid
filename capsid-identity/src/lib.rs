@@ -12,6 +12,7 @@ mod names;
 mod params;
 mod pem;
 pub mod project_ca;
+mod proof;
 pub mod ssh;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -31,6 +32,7 @@ pub use membership::{Connectivity, Membership};
 pub use names::{LOCAL_CONTROLLER, controller_name, proxy_name, server_name, worker_name};
 pub use params::whole_seconds;
 pub use pem::{certificates, key};
+pub use proof::{Purpose, check_proof, prove};
 pub use tls::{
     Credentials, api_client, api_server, client, node_server, peer_certificate, public_client,
     server, server_builder,

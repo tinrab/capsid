@@ -12,12 +12,15 @@ use std::{
     os::unix::fs::DirBuilderExt as _,
     path::{Path, PathBuf},
     process::{ExitCode, Stdio},
+    time::Duration,
 };
 
 use capsid_client::DEFAULT_SOCKET;
+use capsid_cluster::agent;
 use capsid_core::{IgnoreNotFound as _, files::atomic_write_at};
 use capsid_daemon::doctor::{CheckStatus, DoctorReport, STORAGE_CHECK};
 use capsid_error::{Error, Result};
+use capsid_host::StateRoot;
 use capsid_identity::private_read;
 use capsid_model::{
     NodeId,
@@ -43,9 +46,14 @@ use crate::{
     },
     output::Output,
     service::{self, systemctl},
+    wait,
 };
 
 const UNIT_MODE: u32 = 0o644;
+
+const CONTROLLER_TIMEOUT: Duration = Duration::from_secs(45);
+
+const LOG_LINES: &str = "10";
 
 const PRIVATE_DIRECTORY: u32 = 0o700;
 
@@ -57,7 +65,7 @@ const PUBLISHER_UNITS: &str = "capsid-publisher-*.service";
 const EVERY_UNIT: &str = "capsid*.service";
 
 // The arguments that say what the host runs.
-const SETUP_FLAGS: [&str; 9] = [
+const SETUP_FLAGS: [&str; 10] = [
     "join",
     "ingress_endpoint",
     "api_listen",
@@ -66,6 +74,7 @@ const SETUP_FLAGS: [&str; 9] = [
     "taints",
     "edge",
     "no_worker",
+    "no_seal_file",
     "args",
 ];
 
@@ -101,6 +110,13 @@ pub(crate) struct InstallArgs {
         help = "Join a cluster with an enrollment file from `capsid cluster token`, as the worker or the controller the file is for"
     )]
     join: Option<PathBuf>,
+
+    #[arg(
+        long,
+        requires = "join",
+        help = "Move aside a controller that is here and that the cluster lost or removed; the sandboxes and volumes of its worker stay"
+    )]
+    replace: bool,
 
     #[arg(
         long,
@@ -155,6 +171,12 @@ pub(crate) struct InstallArgs {
     no_worker: bool,
 
     #[arg(
+        long,
+        help = "Run the controller without a seal file, for a keyring that only key shares open"
+    )]
+    no_seal_file: bool,
+
+    #[arg(
         last = true,
         value_name = "DAEMON_FLAGS",
         help = "More flags for `capsid daemon`, such as --runsc PATH or --docker-socket PATH, after --"
@@ -175,7 +197,7 @@ impl InstallArgs {
             Some(file) => Some(Join {
                 grant: private_read(file)?,
                 endpoint: self.endpoint,
-                replaces: false,
+                replaces: self.replace,
             }),
             None => None,
         };
@@ -183,6 +205,11 @@ impl InstallArgs {
             // A host that joined before keeps its role when its flags change.
             None => installed.map_or(HostRole::Controller, |record| record.setup.role),
             Some(Role::Controller) => HostRole::Controller,
+            Some(Role::Worker) if self.replace => {
+                return Err(Error::invalid(
+                    "--replace is for a controller; a worker of the cluster needs no other join",
+                ));
+            }
             Some(Role::Worker) => HostRole::Worker,
             Some(Role::Proxy) => {
                 return Err(Error::invalid(
@@ -193,6 +220,7 @@ impl InstallArgs {
         let setup = Setup {
             role,
             worker: !self.no_worker,
+            seal_file: !self.no_seal_file,
             api_listen: self.api_listen,
             ssh_listen: self.ssh_listen,
             ingress: self.ingress_endpoint,
@@ -322,7 +350,18 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
     doctor(previous.is_some(), output).await?;
     if let Some(join) = request.join {
         output.progress("joining the cluster");
-        request::join(role, setup.api_listen, join).await?;
+        // The files of a controller move aside only while no daemon has them.
+        let stops = join.replaces_controller(role) && active(unit_name(role)).await?;
+        if stops {
+            systemctl(false, &["stop", "--", unit_name(role)]).await?;
+        }
+
+        let joined = request::join(role, setup.api_listen, join).await;
+        if stops && joined.is_err() {
+            systemctl(false, &["start", "--", unit_name(role)]).await?;
+        }
+
+        joined?;
     }
 
     let name = unit_name(role);
@@ -348,6 +387,11 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
     output.progress(format_args!("starting {name}"));
     let socket = (role == HostRole::Controller).then(|| Path::new(DEFAULT_SOCKET));
     service::start(false, name, socket).await?;
+    if role == HostRole::Worker {
+        output.progress("waiting for a controller");
+        reach_controller(name).await?;
+    }
+
     record.store()?;
     // The release before this one stays, to go back to.
     let kept = [Some(release.version.clone()), current];
@@ -466,6 +510,33 @@ fn write_unit(unit: &str, contents: &str) -> Result<()> {
         file.write_all(contents.as_bytes())
     })?;
     Ok(())
+}
+
+// Waits until the worker that runs now has a controller, since systemd calls a
+// unit active whose daemon then stops, or looks for a controller in vain.
+async fn reach_controller(unit: &str) -> Result<()> {
+    let root = StateRoot::new(WORKER_STATE);
+    let connected = wait::poll(CONTROLLER_TIMEOUT, async || {
+        let status = agent::status(&root).ignore_not_found()?;
+        Ok(status
+            .is_some_and(|status| status.is_connected())
+            .then_some(()))
+    })
+    .await?;
+    if connected.is_some() {
+        return Ok(());
+    }
+
+    let log = Command::new("journalctl")
+        .args(["-u", unit, "-n", LOG_LINES, "--no-pager", "-o", "cat"])
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    Err(Error::timed_out(format!(
+        "the worker runs and has reached no controller; the end of its log:\n{}",
+        String::from_utf8_lossy(&log.stdout).trim_end()
+    )))
 }
 
 async fn active(unit: &str) -> Result<bool> {

@@ -18,7 +18,7 @@ pub use connection::{ReplicatedConnection, Transaction};
 pub use database::registry_path;
 pub use fence::{Fenced, Peers};
 pub use load::{Loads, Order, REPORT_TTL, Received};
-pub use log::{Joining, check_recovery_projection, log_path, prepare_join};
+pub use log::{Joining, check_recovery_projection, log_path, prepare_join, replaced_path};
 pub use replica::{Authority, FIRST_MEMBER, Leadership};
 pub use snapshot::{
     Backup, RestoredSnapshot, read_header, restore_snapshot, snapshot_id, write_snapshot,

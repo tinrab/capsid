@@ -35,6 +35,9 @@ pub(crate) struct Setup {
     // A controller that also runs instances.
     pub(crate) worker: bool,
 
+    // A controller that opens its keyring with the key in the seal file.
+    pub(crate) seal_file: bool,
+
     pub(crate) api_listen: Option<SocketAddr>,
 
     pub(crate) ssh_listen: Option<SocketAddr>,
@@ -58,12 +61,15 @@ impl Setup {
         let misplaced = match self.role {
             HostRole::Controller => self.ingress.is_some(),
             HostRole::Worker => {
-                self.api_listen.is_some() || self.ssh_listen.is_some() || !self.worker
+                self.api_listen.is_some()
+                    || self.ssh_listen.is_some()
+                    || !self.worker
+                    || !self.seal_file
             }
         };
         if misplaced {
             return Err(Error::invalid(
-                "--ingress-endpoint is for workers; --api-listen, --ssh-listen, and --no-worker are for controllers",
+                "--ingress-endpoint is for workers; --api-listen, --ssh-listen, --no-worker, and --no-seal-file are for controllers",
             ));
         }
 
@@ -107,7 +113,7 @@ impl Setup {
         [
             ("--state-dir", when(!controller, WORKER_STATE)),
             ("--guest-assets", when(true, CURRENT_GUEST_ASSETS)),
-            ("--seal-file", when(controller, SEAL_FILE)),
+            ("--seal-file", when(controller && self.seal_file, SEAL_FILE)),
             ("--api-listen", address(self.api_listen)),
             ("--ssh-listen", address(self.ssh_listen)),
             ("--ingress-endpoint", address(self.ingress)),

@@ -38,6 +38,8 @@ const MAX_OPERATIONS: u16 = 32;
 // Chunks of images, bundles, checkpoints, and volumes read or written at once.
 const MAX_TRANSFERS: usize = 16;
 
+const MAX_LATE_RENEWALS: usize = 4;
+
 #[derive(Clone)]
 struct Operations {
     general: Arc<Semaphore>,
@@ -45,6 +47,9 @@ struct Operations {
     transfers: Arc<Semaphore>,
 
     egress: Arc<Semaphore>,
+
+    // Anybody who reaches a controller may ask for one of these.
+    late_renewals: Arc<Semaphore>,
 }
 
 impl Default for Operations {
@@ -53,6 +58,7 @@ impl Default for Operations {
             general: Arc::new(Semaphore::new(usize::from(MAX_OPERATIONS))),
             transfers: Arc::new(Semaphore::new(MAX_TRANSFERS)),
             egress: Arc::new(Semaphore::new(egress_authority::MAX_CALLS)),
+            late_renewals: Arc::new(Semaphore::new(MAX_LATE_RENEWALS)),
         }
     }
 }

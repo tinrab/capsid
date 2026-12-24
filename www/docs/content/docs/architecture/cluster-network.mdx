@@ -26,8 +26,13 @@ Anyone else who uses the secret after that is refused.
 A host's certificate is valid for 24 hours, and the host renews it during the last one.
 So a stolen certificate is useful for a day at most, and nobody has to remember a yearly renewal.
 
-A host that has been off for longer has an expired certificate and can't renew it.
-It keeps its identity, and you [recover it](/docs/guides/recover-a-cluster) with a request file that a controller signs.
+A host that was off or cut off for longer has an expired certificate.
+It can still renew that one for 7 days: it signs the request with its old key, and the leader checks that the cluster signed the old certificate and that nobody revoked the host.
+So a host reconnects automatically after a holiday or a broken switch.
+After those 7 days, you [certify it again](/docs/guides/recover-a-cluster#certify-a-host-again) with a request file that a controller signs.
+
+The leader also accepts a certificate that it has no record of, if the cluster's certificate authority signed it.
+That happens after a restore, when a host has renewed its certificate since the snapshot.
 
 `capsid cluster revoke` cuts a host off from the controllers at once.
 [Security](/docs/architecture/security#cut-off-a-worker) says what the host can still reach until its certificate expires.

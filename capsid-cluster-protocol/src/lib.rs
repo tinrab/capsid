@@ -2,6 +2,7 @@ mod binding;
 mod call;
 mod client;
 mod connection;
+mod late_renewal;
 mod link;
 mod messages;
 pub mod relay;
@@ -19,6 +20,7 @@ pub use client::{connect_tls, connect_worker};
 pub use connection::{
     Controller, HttpError, connect, connect_destination, control_destination, node_role,
 };
+pub use late_renewal::LateRenewal;
 pub use link::{HTTP2, Link};
 pub use messages::{
     Claim, Enrollment, Grant, HostEnrollment, InitRequest, RecoveryCertificate, RecoveryRequest,

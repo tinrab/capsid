@@ -214,7 +214,7 @@ async fn test_peer_recovery_resumes_after_binding_commit_before_membership_publi
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_expired_tls_credentials_recover_with_the_same_node_and_unchanged_worker_history()
 -> Result {
-    let (_root, service, worker) = fixture(2 * CERT_TTL).await?;
+    let (_root, service, worker) = fixture(9 * CERT_TTL).await?;
     let before = load_membership(&worker, Role::Worker)?;
     let journal = fs::read(worker.worker_db())?;
     assert!(

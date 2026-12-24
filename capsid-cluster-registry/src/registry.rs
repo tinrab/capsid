@@ -17,6 +17,9 @@ use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 use rusqlite::{Connection, Params, params};
 
+// How long after its end a member's certificate can be renewed.
+const RENEWAL_GRACE: Duration = Duration::from_hours(7 * 24);
+
 const API_ENDPOINTS: &str =
     "SELECT node, api FROM controllers WHERE api IS NOT NULL ORDER BY member";
 
@@ -174,10 +177,14 @@ impl Registry {
     }
 
     // Records where a controller serves the network API, so that clients
-    // and followers can name it.
-    pub fn record_api(&mut self, node: NodeId, api: SocketAddr) -> Result<()> {
+    // and followers can name it, or that it doesn't.
+    pub fn record_api(&mut self, node: NodeId, api: Option<SocketAddr>) -> Result<()> {
         let tx = self.connection.write()?;
-        let changed = records::execute(&tx, UPDATE_CONTROLLER_API, params![node, api.to_string()])?;
+        let changed = records::execute(
+            &tx,
+            UPDATE_CONTROLLER_API,
+            params![node, api.map(|api| api.to_string())],
+        )?;
         if changed == 0 {
             return Err(Error::not_found(
                 "controller is not a member of this cluster",
@@ -246,6 +253,11 @@ impl Registry {
     pub(crate) fn certificate_ttl(&self) -> Duration {
         let root = StateRoot::new(self.connection.directory());
         fault::lifetime(&root, "certificate_ttl_ms", CERT_TTL)
+    }
+
+    pub(crate) fn renewal_grace(&self) -> Duration {
+        let root = StateRoot::new(self.connection.directory());
+        fault::lifetime(&root, "renewal_grace_ms", RENEWAL_GRACE)
     }
 
     pub fn controller_endpoints(&self) -> Result<Vec<Endpoint>> {

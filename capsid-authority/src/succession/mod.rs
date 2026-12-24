@@ -33,6 +33,8 @@ const ADMIT_CONTROLLER: &str = "
     INSERT INTO nodes (id, role) VALUES (?1, 'controller')
     ON CONFLICT(id, role) DO UPDATE SET revoked_at = NULL";
 
+const OTHER_CONTROLLERS: &str = "SELECT node FROM controllers WHERE node <> ?1 ORDER BY member";
+
 const DELETE_CONTROLLERS: &str = "DELETE FROM controllers";
 
 const INSERT_CONTROLLER: &str =
@@ -102,6 +104,10 @@ pub struct Succession {
 
     // The workers that the cluster expects to come back.
     pub expected: Vec<NodeId>,
+
+    // The hosts of the other controllers it had, which come back once they join
+    // again.
+    pub lost: Vec<NodeId>,
 }
 
 // The first generation of the era after `generation`. An era is a time, so that
@@ -166,6 +172,8 @@ pub(crate) fn succeed(
     let api = api.filter(|_| endpoint == known);
     records::execute(&tx, REVOKE_CONTROLLERS, [now])?;
     records::execute(&tx, ADMIT_CONTROLLER, [node])?;
+    let mut lost: Vec<NodeId> = records::values(&tx, OTHER_CONTROLLERS, [node])?;
+    lost.retain(|lost| !revoke.contains(lost));
     records::execute(&tx, DELETE_CONTROLLERS, [])?;
     records::execute(
         &tx,
@@ -183,7 +191,8 @@ pub(crate) fn succeed(
         records::execute(&tx, REVOKE_UNKNOWN, params![node, now])?;
     }
 
-    let expected = records::values(&tx, EXPECTED_WORKERS, [node])?;
+    let mut expected: Vec<NodeId> = records::values(&tx, EXPECTED_WORKERS, [node])?;
+    expected.retain(|worker| !lost.contains(worker));
     tx.commit()?;
     drop(registry);
     let mut store = Connection::open(controller)?;
@@ -213,6 +222,7 @@ pub(crate) fn succeed(
         index: restored.index(),
         endpoint,
         expected,
+        lost,
     })
 }
 
@@ -229,11 +239,11 @@ pub struct Survivor {
     // The last one that it knew to be.
     pub applied: u64,
 
-    // When it last wrote to the log.
-    pub written_at: UnixMillis,
+    // When it last wrote to its log, also only a vote.
+    pub active_at: UnixMillis,
 }
 
-fn written_at(log: &Path) -> Result<UnixMillis> {
+fn active_at(log: &Path) -> Result<UnixMillis> {
     let mut newest = fs::metadata(log)?.modified()?;
     let mut journal = log.as_os_str().to_owned();
     journal.push("-wal");
@@ -251,7 +261,7 @@ pub fn inspect_survivor(controller: &Path) -> Result<Survivor> {
         ));
     }
 
-    let written_at = written_at(&log)?;
+    let active_at = active_at(&log)?;
     let labels = LogStore::read(&log)?;
     let end = match labels.label(JOINING_LABEL)? {
         Some(_) => None,
@@ -267,7 +277,7 @@ pub fn inspect_survivor(controller: &Path) -> Result<Survivor> {
         term: end.term,
         last: end.index,
         applied: end.applied,
-        written_at,
+        active_at,
     })
 }
 

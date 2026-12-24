@@ -107,10 +107,10 @@ Its writable disks are lost, and its volumes come back only from their latest [b
 ## Back up the controllers
 
 `capsid cluster snapshot save FILE` saves what the controllers know: projects, workloads, secrets, and the certificate authority that the workers trust.
-If you lose all controllers, you can build a new one from it.
-Workers whose certificate is newer than the snapshot can't reconnect until you [recover them](/docs/guides/recover-a-cluster#bring-back-a-worker).
+If you lose all controllers, you can build a new one from it on any host, and the workers reconnect automatically.
+If one controller of several still has its disk, you don't need a snapshot: the cluster can be [rebuilt from it](/docs/guides/recover-a-cluster#rebuild-from-one-controller).
 
-The file is encrypted, so you also need the cluster's [seal file or key shares](/docs/concepts/secrets-and-identity#the-keyring) to restore it, and on another host also a [copy of `worker.db`](/docs/guides/back-up-the-controllers#restore-on-another-host).
+The file is encrypted, so you also need the cluster's [seal file or key shares](/docs/concepts/secrets-and-identity#the-keyring) to restore it.
 It doesn't contain volumes, images, or checkpoints.
 
 ## Next

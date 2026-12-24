@@ -377,6 +377,7 @@ async fn test_a_survivor_goes_on_and_the_other_controller_joins_it_again() -> Re
     let rebuilt = succession::rebuild(&root, succession::Options::default())?;
     assert_eq!(rebuilt.node, node);
     assert_eq!(rebuilt.index, kept.last);
+    assert_eq!(rebuilt.lost, [identity(&a)?.node]);
     let mut b = Controller::start(b.root)?;
     b.service()?.start(node).await?;
     wait(|| Ok(b.store()?.authority().leadership().is_leader())).await?;

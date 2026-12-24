@@ -1,10 +1,11 @@
 use std::time::Duration;
 
 use capsid_authority::ReplicatedConnection;
+use capsid_cluster_protocol::{LateRenewal, Renewal};
 use capsid_cluster_registry::Moment;
 use capsid_core::units::HOUR_MS;
 use capsid_host::StateRoot;
-use capsid_identity::{Certificate, Identity, SigningRequest};
+use capsid_identity::{Certificate, Identity, Membership, SigningRequest};
 use capsid_model::time::UnixMillis;
 
 use super::*;
@@ -194,6 +195,80 @@ fn test_a_recovery_ends_the_certificates_signed_before_it() -> Result {
     registry.enroll_host(host, &SigningRequest::generate()?.csr, now)?;
     let before = unseen(identity, host, Role::Worker, now - hour)?;
     assert!(refused(&mut registry, &before, now)?.contains("unknown"));
+    Ok(())
+}
+
+fn renewal() -> Result<Renewal> {
+    Ok(Renewal {
+        request_id: RequestId::new(),
+        csr: SigningRequest::generate()?.csr,
+    })
+}
+
+#[test]
+fn test_an_ended_certificate_is_renewed_for_the_holder_of_its_key_alone() -> Result {
+    let cluster = Cluster::create()?;
+    let mut registry = cluster.registry()?;
+    let now = UnixMillis::now();
+    let hour = Duration::from_millis(HOUR_MS);
+    let key = SigningRequest::generate()?;
+    let worker = cluster.worker()?.node;
+    let member = |node, issued_at| -> Result<Membership> {
+        Ok(Membership {
+            cluster: cluster.identity.info.clone(),
+            key: key.key.clone(),
+            certificate: capsid_identity::sign(
+                &cluster.identity,
+                node,
+                Role::Worker,
+                &key.csr,
+                issued_at,
+                hour,
+            )?,
+        })
+    };
+    let ended = member(worker, now - hour * 48)?;
+
+    // The same request gets the same certificate, as long as it is fresh.
+    let request = LateRenewal::sign(&ended, renewal()?, now)?;
+    let renewed = registry.renew_late(&request, now)?;
+    assert_eq!(renewed.member.node, worker);
+    let digest = &renewed.member.certificate_sha256;
+    let again = registry.renew_late(&request, now)?;
+    assert_eq!(&again.member.certificate_sha256, digest);
+    assert!(registry.authorize(digest, now, Role::Worker).is_ok());
+    for later in [now + hour, now - hour] {
+        let error = registry.renew_late(&request, later).err();
+        assert!(error.is_some_and(|error| error.to_string().contains("clock")));
+    }
+
+    let mut denied = |request: &LateRenewal| {
+        registry
+            .renew_late(request, now)
+            .is_err_and(|error| error.category() == Category::PermissionDenied)
+    };
+    let mut stolen = member(worker, now - hour * 48)?;
+    stolen.key = SigningRequest::generate()?.key;
+    assert!(denied(&LateRenewal::sign(&stolen, renewal()?, now)?));
+    let mut changed = LateRenewal::sign(&ended, renewal()?, now)?;
+    changed.renewal = renewal()?;
+    assert!(denied(&changed));
+    let mut elsewhere = LateRenewal::sign(&ended, renewal()?, now)?;
+    elsewhere.cluster = ClusterId::new();
+    assert!(denied(&elsewhere));
+    let stranger = member(NodeId::new(), now - hour * 48)?;
+    assert!(denied(&LateRenewal::sign(&stranger, renewal()?, now)?));
+
+    // An operator recovered it since, so this is an old copy.
+    let recovery = capsid_cluster_protocol::RecoveryRequest {
+        cluster: cluster.identity.info.id,
+        node: worker,
+        request_id: RequestId::new(),
+        csr: SigningRequest::generate()?.csr,
+    };
+    registry.recover_credentials(&recovery, now)?;
+    let old = LateRenewal::sign(&ended, renewal()?, now)?;
+    assert!(registry.renew_late(&old, now).is_err());
     Ok(())
 }
 

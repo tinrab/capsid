@@ -42,11 +42,12 @@ impl Request for RemoveController {
     }
 }
 
-// Stores where a controller serves the network API, with its membership.
+// Stores where a controller serves the network API, if it does, with its
+// membership.
 pub(crate) struct RecordApi {
     pub node: NodeId,
 
-    pub api: SocketAddr,
+    pub api: Option<SocketAddr>,
 }
 
 impl Request for RecordApi {

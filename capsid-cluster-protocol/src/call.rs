@@ -5,7 +5,7 @@ use capsid_model::cluster::Role;
 use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned};
 
 use crate::{
-    BindRequest, Binding, Check, Enrollment, HostEnrollment, Link, Renewal, Route,
+    BindRequest, Binding, Check, Enrollment, HostEnrollment, LateRenewal, Link, Renewal, Route,
     relay::{RelayAssignment, RelayPoll},
     sessions::{Ack, Connect, Connected, Disconnect, Heartbeat},
 };
@@ -91,6 +91,7 @@ macro_rules! node_calls {
 calls! {
     Enrollment => Certificate, Route::Enroll;
     HostEnrollment => Certificate, Route::EnrollHost;
+    LateRenewal => Certificate, Route::LateRenewal;
     Connect => Connected, Route::Connect;
     Heartbeat => Ack, Route::Heartbeat;
     Disconnect => Ack, Route::Disconnect;

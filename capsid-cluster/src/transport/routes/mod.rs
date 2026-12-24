@@ -10,7 +10,7 @@ use std::{num::NonZeroU64, sync::Arc, time::Duration};
 use capsid_authority::Fenced;
 use capsid_cluster_protocol::{
     Audience, BULK_PROTOCOL, BindRequest, Call, Check, Enrollment, HostEnrollment, IdentityQuery,
-    LEADER_HEADER, Renewal, Route, Traffic,
+    LEADER_HEADER, LateRenewal, Renewal, Route, Traffic,
     relay::RelayPoll,
     sessions::{Connect, Disconnect, Heartbeat},
 };
@@ -193,6 +193,17 @@ async fn respond(
                 .registry(move |registry| registry.enroll(&request, UnixMillis::now()))
                 .await?;
             json(&enrolled)
+        }
+        Route::LateRenewal => {
+            let _permit = net::admit(
+                &connection.operations.late_renewals,
+                "renewal of an ended certificate",
+            )?;
+            let request: LateRenewal = read(received.request, route).await?;
+            let renewed = connection
+                .registry(move |registry| registry.renew_late(&request, UnixMillis::now()))
+                .await?;
+            json(&renewed)
         }
         Route::Guest => json(&guest(received).await?),
         Route::Edge => json(&edge_call(received).await?),

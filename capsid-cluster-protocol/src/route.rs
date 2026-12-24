@@ -145,6 +145,7 @@ routes! {
         ControllerKeyring = controller("/controller/v1/keyring");
         EnrollHost = leader("/controller/v1/enroll-host");
         Enroll = leader("/cluster/v1/enroll");
+        LateRenewal = leader("/cluster/v1/late-renewal");
         Connect = leader("/worker/v1/connect");
         Heartbeat = leader("/worker/v1/heartbeat");
         Disconnect = leader("/worker/v1/disconnect");

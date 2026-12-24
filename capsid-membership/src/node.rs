@@ -1,5 +1,5 @@
 use capsid_cluster_protocol::{AsNode, IdentityQuery, node_role};
-use capsid_core::IgnoreNotFound;
+use capsid_core::{ErrorReport as _, IgnoreNotFound, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, StateRoot, present};
 use capsid_identity::{ControlTransport, MemberInfo, Membership, private_read};
@@ -8,7 +8,8 @@ use capsid_protocol::ContentDigest;
 
 use crate::{
     p2p::{Network, PeerTraffic},
-    peers, renew_locked,
+    peers,
+    renewal::{expired, fatal, renew_locked},
 };
 
 pub(crate) fn save_controllers(root: &StateRoot, controllers: &[Endpoint]) -> Result<()> {
@@ -112,8 +113,21 @@ pub async fn start_peer(
     let member = load_membership(root, role)?;
     let network = Network::start(root, &member.cluster, traffic)?;
     let current = async {
-        if present(&root.renewal_pending())? {
-            renew_locked(root, role).await?;
+        let expired = expired(&member);
+        if expired || present(&root.renewal_pending())? {
+            match renew_locked(root, role).await {
+                Err(error) if !fatal(&error) => {
+                    diagnostic::warning!(
+                        "renewing the certificate of this {role}: {}",
+                        error.report()
+                    );
+                    // The running node goes on trying, and binds its peer then.
+                    if expired {
+                        return Ok(());
+                    }
+                }
+                renewed => drop(renewed?),
+            }
         }
 
         if network.is_some() {

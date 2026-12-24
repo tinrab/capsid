@@ -116,6 +116,7 @@ pub(crate) async fn initialize(client: &Client, endpoint: SocketAddr) -> Result<
         libp2p: None,
         control_transport: ControlTransport::Tcp,
         api_listen: None,
+        no_api: false,
     };
     let _: Info = client.post(route::CLUSTER, &request).await?;
     Ok(())

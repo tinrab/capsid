@@ -51,6 +51,9 @@ pub struct Succeeded {
     // The workers that the state knows, which come back by themselves.
     pub expected: Vec<NodeId>,
 
+    // The hosts of the cluster's other controllers, which have to join again.
+    pub lost: Vec<NodeId>,
+
     // Where the files of the controller that was here are.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaced: Option<PathBuf>,
@@ -154,6 +157,7 @@ impl<'a> Takeover<'a> {
             endpoint: succession.endpoint,
             revoked: self.successor.revoke,
             expected: succession.expected,
+            lost: succession.lost,
             replaced: replacement::commit(self.root, &self.staging)?,
             at: self.successor.now,
         })

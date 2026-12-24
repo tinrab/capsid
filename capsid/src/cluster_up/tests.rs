@@ -150,6 +150,25 @@ fn test_a_new_host_joins_the_cluster_that_exists() -> Result {
 }
 
 #[test]
+fn test_a_controller_that_the_cluster_replaced_joins_it_again() -> Result {
+    let file = file(
+        &format!("{CLUSTER}{SECOND_WORKER}").replace("role = \"worker\"", "role = \"controller\""),
+    )?;
+    let mut replaced = applied(&file, "w1")?;
+    replaced.joined = None;
+    replaced.replaced = true;
+    let mut probes = [applied(&file, "c1")?, replaced, applied(&file, "w2")?];
+    assert_eq!(
+        actions(&file, &probes)?,
+        [vec![], vec![Action::Install, Action::Join], vec![]]
+    );
+
+    probes[1].cluster = Some(ClusterId::new());
+    assert!(refusal(&file, &probes).contains("w1: it belongs to another cluster than c1"));
+    Ok(())
+}
+
+#[test]
 fn test_hosts_the_file_cannot_be_applied_to_are_all_named() -> Result {
     let file = file(CLUSTER)?;
     let lacking = Probe {

@@ -221,8 +221,8 @@ fn test_controllers_keep_their_network_api_addresses_with_their_membership() -> 
         [] as [access::ApiEndpoint; 0]
     );
     let first_api: SocketAddr = "127.0.0.1:7443".parse()?;
-    registry.record_api(identity.node, first_api)?;
-    assert!(registry.record_api(NodeId::new(), first_api).is_err());
+    registry.record_api(identity.node, Some(first_api))?;
+    assert!(registry.record_api(NodeId::new(), Some(first_api)).is_err());
 
     let current = UnixMillis::now();
     let grant = registry.token(Role::Controller, 60_000, current)?;
@@ -249,6 +249,16 @@ fn test_controllers_keep_their_network_api_addresses_with_their_membership() -> 
     assert_eq!(
         registry::controller_node(&registry.connection, member)?,
         Some(joined)
+    );
+
+    registry.record_api(identity.node, None)?;
+    let endpoints = registry::api_endpoints(&registry.connection)?;
+    assert_eq!(
+        endpoints
+            .iter()
+            .map(|endpoint| endpoint.node)
+            .collect::<Vec<_>>(),
+        [joined]
     );
     Ok(())
 }

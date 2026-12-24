@@ -86,6 +86,7 @@ fn single() -> Setup {
     Setup {
         role: HostRole::Controller,
         worker: true,
+        seal_file: true,
         api_listen: None,
         ssh_listen: None,
         ingress: None,
@@ -100,6 +101,7 @@ fn worker() -> Setup {
     Setup {
         role: HostRole::Worker,
         worker: true,
+        seal_file: true,
         api_listen: None,
         ssh_listen: None,
         ingress: Some(SocketAddr::from(([10, 0, 0, 21], 7001))),
@@ -132,6 +134,21 @@ fn test_a_single_host_runs_the_daemon_with_its_seal_file() {
 }
 
 #[test]
+fn test_a_controller_that_only_shares_open_has_no_seal_file() {
+    let setup = Setup {
+        seal_file: false,
+        ..single()
+    };
+    assert!(!setup.unit().contains("--seal-file"));
+    assert!(setup.validate().is_ok());
+    let setup = Setup {
+        seal_file: false,
+        ..worker()
+    };
+    assert!(setup.validate().is_err());
+}
+
+#[test]
 fn test_a_worker_unit_names_its_state_edge_and_passed_flags() {
     let unit = worker().unit();
     assert_eq!(
@@ -146,6 +163,7 @@ fn test_a_worker_unit_names_its_state_edge_and_passed_flags() {
 fn test_a_controller_that_runs_nothing_says_no_worker() {
     let setup = Setup {
         worker: false,
+        seal_file: true,
         api_listen: Some(SocketAddr::from(([10, 0, 0, 10], 7443))),
         ..single()
     };

@@ -128,27 +128,37 @@ If `capsid image push`, `capsid image export`, or `capsid commit` says that the 
 If you lose one of three controllers, replace it on the same day.
 Two still work, but if one of those stops too, the cluster has no leader.
 
-On another controller, remove it by its number, and give up the worker on its host.
-`NODE` is that worker's ID in `capsid cluster nodes`:
+On another controller, remove it by its number:
 
 ```sh
 sudo capsid cluster controller-remove 3
+```
+
+If its host still has its disk, it can join again as another controller, and what runs there keeps running.
+Write an enrollment file and copy it as [above](#add-a-controller), and on that host use `--replace`:
+
+```sh
+sudo capsid install --join /root/controller-3.json --replace \
+  --endpoint 10.0.0.13:7000 --api-listen 10.0.0.13:7443
+```
+
+If the host is gone, give up the worker on it, and then [add another controller](#add-a-controller).
+`NODE` is that worker's ID in `capsid cluster nodes`:
+
+```sh
 sudo capsid cluster forget NODE --yes
 ```
 
-Leave out the second command if the host was installed with `--no-worker`.
+Leave this out if the host was installed with `--no-worker`.
 
 <Callout type="warn">
 
 `capsid cluster forget` declares everything on that host lost, including volumes without a backup.
-If the host still runs, [drain it](/docs/guides/drain-or-replace-a-host) first, and run `sudo capsid uninstall --purge --yes` on it between the two commands.
+If the host still runs, [drain it](/docs/guides/drain-or-replace-a-host) first, and run `sudo capsid uninstall --purge --yes` on it before you forget it.
 
 </Callout>
 
-Then [add another controller](#add-a-controller).
-A host that had Capsid before must be uninstalled with `--purge` to join again.
-
-If two of three are gone, see [Recover a cluster](/docs/guides/recover-a-cluster#start-enough-controllers).
+If two of three are gone, see [Recover a cluster](/docs/guides/recover-a-cluster).
 
 ## Clean up
 

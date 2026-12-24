@@ -1,12 +1,10 @@
-use std::{io, path::PathBuf, sync::Arc};
+use std::{io, io::Write as _, path::PathBuf, sync::Arc};
 
-use capsid_core::{ErrorReport as _, diagnostic};
+use capsid_core::{ErrorReport as _, diagnostic, files::atomic_write};
 use capsid_database::{Result, StoreError};
-use capsid_raft::{BasicNode, LogStore, MemberId, Request, Response, Transport};
+use capsid_raft::{BasicNode, MemberId, Request, Response, Transport};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
-
-use crate::log::REPLACED_LABEL;
 
 // A raft request, or the answer to one, with the era of the group it belongs to. A
 // group that was restored or rebuilt has a newer era than the controllers it lost.
@@ -38,16 +36,17 @@ pub(crate) fn replaced() -> StoreError {
 pub(crate) struct Fence {
     era: u64,
 
-    log: PathBuf,
+    // Where the era that replaced this one is written, which a start refuses.
+    marker: PathBuf,
 
     replaced: watch::Sender<bool>,
 }
 
 impl Fence {
-    pub(crate) fn new(era: u64, log: PathBuf) -> Self {
+    pub(crate) fn new(era: u64, marker: PathBuf) -> Self {
         Self {
             era,
-            log,
+            marker,
             replaced: watch::Sender::new(false),
         }
     }
@@ -74,9 +73,8 @@ impl Fence {
     }
 
     fn replace(&self, era: u64) {
-        let recorded = LogStore::open(&self.log)
-            .and_then(|store| store.put_label(REPLACED_LABEL, &era.to_string()));
-        // Without the label a restart meets the newer era again.
+        let recorded = atomic_write(&self.marker, |file| writeln!(file, "{era}"));
+        // Without the marker a restart meets the newer era again.
         if let Err(error) = recorded {
             diagnostic::warning!("recording era {era}: {}", error.report());
         }

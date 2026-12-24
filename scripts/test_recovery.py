@@ -131,7 +131,7 @@ def shell(session, name, command):
 
 def kept(session, before, volume=False):
     """Whether the sandbox `before` still runs, as the attempt it was, with its data."""
-    name = before["name"]
+    name = before["spec"]["name"]
     current = session.inspect(name)
     assert current["observed"]["kind"] == "running", current
     assert current["attempt"] == before["attempt"], (before, current)
@@ -178,7 +178,15 @@ def empty_directory(scene, report):
     [node] = scene.cluster.nodes
     first.json("secret", "put", "kept", input="before the snapshot")
     before = sandbox(first, "before", node)
+    sandbox(first, "again", node)
+    sandbox(first, "removed", node)
     file = scene.snapshot()
+    first.command("stop", "again")
+    first.command("start", "again")
+    first.wait(lambda: first.inspect("again")["observed"]["kind"] == "running", 120)
+    again = first.inspect("again")
+    first.command("stop", "removed")
+    first.command("rm", "removed")
     old = own_node(first)
     lose(first)
 
@@ -189,6 +197,9 @@ def empty_directory(scene, report):
     fresh.wait(fresh.unsealed, 60)
     online(fresh, node)
     kept(fresh, before)
+    fresh.wait(lambda: fresh.inspect("again")["observed"]["kind"] == "running", 60)
+    kept(fresh, again)
+    fresh.wait(lambda: fresh.inspect("removed")["observed"]["kind"] == "failed", 60)
     assert {secret["name"] for secret in fresh.json("secret", "ls")} == {"kept"}
     assert own_node(fresh) == restored["node"], restored
     fresh.command("stop", "before")

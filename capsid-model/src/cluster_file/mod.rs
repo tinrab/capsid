@@ -42,6 +42,11 @@ pub struct ClusterFile {
     // Also the name of the operator's context.
     pub name: Name,
 
+    // Whether the controllers open the keyring with the key in a seal file;
+    // without one, key shares do.
+    #[serde(default = "default_seal_file")]
+    pub seal_file: bool,
+
     pub api: Option<Api>,
 
     pub acme: Option<Acme>,
@@ -121,6 +126,10 @@ pub struct Host {
 }
 
 fn default_worker() -> bool {
+    true
+}
+
+fn default_seal_file() -> bool {
     true
 }
 

@@ -26,7 +26,8 @@ ExecStart="/opt/capsid/current/bin/capsid" "daemon" "--guest-assets" "/opt/capsi
 
 On a worker of a cluster, the service is `capsid-worker`, and the command after `capsid` is `worker`.
 
-`capsid install` always writes `--guest-assets`, and `--seal-file` on a controller or `--state-dir` on a worker.
+`capsid install` always writes `--guest-assets`, and `--state-dir` on a worker.
+On a controller it writes `--seal-file`, unless you use [`--no-seal-file`](/docs/guides/unlock-with-key-shares#remove-the-seal-file).
 The rest are the flags that you gave it, here only `--label`.
 
 ## Run install with all the flags
@@ -74,8 +75,7 @@ capsid: --label is a flag that install writes itself; leave it out of the daemon
 ## Check that the daemon runs
 
 `capsid install` doesn't check the flags after `--`.
-If the daemon can't start with them, `capsid install` on a controller fails after 15 seconds.
-On a worker, it can succeed although the daemon keeps failing.
+If the daemon can't start with them, `capsid install` fails, after 15 seconds on a controller, and after 45 seconds on a worker that hasn't reached a controller by then.
 See whether the service is active, and what it logged:
 
 ```sh

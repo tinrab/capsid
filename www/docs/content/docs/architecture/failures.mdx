@@ -15,8 +15,8 @@ The sections go from small parts to large ones.
 | A worker's host          | Other workers; some of its work moves there          | Bring it back, or forget it                        |
 | An edge                  | Replicas, and the other edges                        | Bring it back                                      |
 | One of three controllers | Everything; another one leads after 3 to 4 seconds   | Bring it back, or replace it                       |
-| Most controllers         | Instances, private calls, and routes, but no changes | Bring them back, or restore a snapshot             |
-| All controllers          | The same                                             | The same                                           |
+| Most controllers         | Instances, private calls, and routes, but no changes | Bring them back, or rebuild from one               |
+| All controllers          | The same                                             | Bring them back, or restore a snapshot             |
 
 ## Your program, or its supervisor
 
@@ -226,15 +226,39 @@ All of this resumes with the next leader.
 Connections through an egress policy can take up to 30 seconds more, since the gateway asks less often the longer it gets no answer.
 
 Don't leave it like this for more than an hour.
-Workers and proxies need a controller to renew their certificates, which are valid for 24 hours, and they stop working without a valid one.
+Workers and proxies need a controller to renew their certificates, which are valid for 24 hours, and other hosts refuse one without a valid certificate.
 A host renews its certificate an hour before the end, so the first ones can expire after an hour, and the last ones after a day.
-Their VMs keep running, but you then have to [recover](/docs/guides/recover-a-cluster) each of these hosts by hand.
+Their VMs keep running, and the hosts renew their certificates automatically if a leader is back within a week.
+After more than a week, you [certify each of them](/docs/guides/recover-a-cluster#certify-a-host-again) by hand.
 
-If enough controllers come back in time, everything continues without you.
-If they don't, restore a [snapshot](/docs/guides/back-up-the-controllers) into a new controller.
-On another host, that also needs the [`worker.db`](/docs/guides/back-up-the-controllers#restore-on-another-host) of the controller that made it.
-Workers whose certificate is older than the snapshot connect to it, and it learns from them what's running.
-The others you [bring back](/docs/guides/recover-a-cluster#bring-back-a-worker) by hand, because the new controller doesn't know their certificates.
+### Continue with one controller
+
+If enough controllers come back, everything continues without you.
+If they don't, one controller can take over the cluster alone, in one of two ways:
+
+|                       | [Rebuild](/docs/guides/recover-a-cluster#rebuild-from-one-controller) | [Restore](/docs/guides/back-up-the-controllers) |
+| --------------------- | --------------------------------------------------------------------- | ----------------------------------------------- |
+| Starts from           | The disk of a controller that's left                                  | A snapshot, with the seal file or shares        |
+| Where                 | On that controller                                                    | On any host                                     |
+| What you lose         | Changes of the last moments that never reached this controller        | Every change since the snapshot                 |
+| Changes that may stay | Ones that weren't agreed on yet, though a client may have been told   | None                                            |
+
+After both, the workers connect automatically and tell the controller what they run.
+What only the controller has is lost, as after `capsid cluster forget`, and what only the worker has is stopped.
+
+- An instance that started again after the snapshot keeps running as it is now.
+- A volume that was created after the snapshot isn't in the cluster.
+  Its files stay on its worker, in case you restore a later snapshot.
+- An instance that moved to another worker after the snapshot is lost.
+- A replica that was started after the snapshot is stopped, and the service starts one if it needs it.
+- API tokens, sessions, and hosts that were revoked after the snapshot are valid again.
+  `--revoke` names the hosts that mustn't come back.
+
+The old controllers can't disturb the cluster.
+Each rebuild or restore begins another **era**, which every message from a controller carries.
+Workers refuse a controller of an older era, and an older controller that meets a newer one stops for good.
+Its host can [join again](/docs/guides/recover-a-cluster#bring-the-other-controllers-back) with what runs there.
+Two groups that can't reach each other don't find out, so stop the old controllers first.
 
 Take snapshots regularly, and keep the seal file somewhere else.
 Without it, the secrets in a snapshot can't be opened.

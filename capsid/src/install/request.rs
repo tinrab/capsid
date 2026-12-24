@@ -52,9 +52,16 @@ pub(crate) struct Join {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) endpoint: Option<SocketAddr>,
 
-    // Whether the grant replaces the one of a worker's join that was cut off,
-    // which otherwise resumes with its own.
+    // Whether what the host has of an earlier join goes: a worker's that was cut
+    // off, which otherwise resumes with its own grant, or a controller that the
+    // cluster lost, whose files move aside.
     pub(crate) replaces: bool,
+}
+
+impl Join {
+    pub(crate) fn replaces_controller(&self, role: HostRole) -> bool {
+        self.replaces && role == HostRole::Controller
+    }
 }
 
 impl Request {
@@ -123,10 +130,10 @@ pub(crate) fn membership(role: HostRole) -> PathBuf {
     }
 }
 
-// The seal file of a controller: the cluster's key, or a new one for a
+// The seal file of a controller that has one: the cluster's key, or a new one for a
 // controller that joins nothing.
 pub(crate) fn seal(request: &Request) -> Result<()> {
-    if request.setup.role == HostRole::Worker {
+    if request.setup.role == HostRole::Worker || !request.setup.seal_file {
         return Ok(());
     }
 
@@ -144,7 +151,7 @@ pub(crate) fn seal(request: &Request) -> Result<()> {
 
 // Joins the cluster, unless this host already belongs to one.
 pub(crate) async fn join(role: HostRole, api: Option<SocketAddr>, join: Join) -> Result<()> {
-    if joined(role)? {
+    if joined(role)? && !join.replaces_controller(role) {
         return Ok(());
     }
 
@@ -158,7 +165,7 @@ pub(crate) async fn join(role: HostRole, api: Option<SocketAddr>, join: Join) ->
                 &join.grant,
                 endpoint,
                 api,
-                false,
+                join.replaces,
             )
             .await?;
         }

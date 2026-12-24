@@ -77,6 +77,7 @@ pub(crate) fn setup(file: &ClusterFile, host: &Host) -> Result<Setup> {
     let setup = Setup {
         role: host.role,
         worker: host.worker,
+        seal_file: !controller || file.seal_file,
         api_listen: controller.then(|| host.api_endpoint()),
         ssh_listen: host.ssh_listen,
         ingress: (!controller).then(|| host.ingress_endpoint()),
@@ -181,13 +182,14 @@ fn check(file: &ClusterFile, probes: &[Probe], upgrade: bool) -> Result<bool> {
             ));
         } else if probe.has_controller_state
             && probe.joined.is_none()
+            && !probe.replaced
             && (exists || Some(&host.name) != starter)
         {
             problem(
                 "it already runs a Capsid of its own, which can't join a cluster; remove that with `capsid uninstall --purge --yes` there"
                     .to_owned(),
             );
-        } else if probe.joined.is_some() {
+        } else if probe.joined.is_some() || probe.replaced {
             match cluster {
                 None => problem(
                     "it belongs to a cluster that none of the file's controllers is in".to_owned(),

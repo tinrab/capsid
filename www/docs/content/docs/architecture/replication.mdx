@@ -57,8 +57,15 @@ What's already running keeps running, with [some exceptions](/docs/architecture/
 This is also why two controllers are worse than one: both have to run, so there are twice as many hosts whose loss stops you.
 Run one, or three.
 
-If the others aren't coming back, you can [restore a snapshot](/docs/guides/back-up-the-controllers) into a new controller.
-It doesn't know the certificates that workers got after the snapshot, so you [bring those workers back](/docs/guides/recover-a-cluster#bring-back-a-worker) by hand.
+If the others aren't coming back, one controller can continue alone, from [its own disk](/docs/guides/recover-a-cluster#rebuild-from-one-controller) or from [a snapshot](/docs/guides/back-up-the-controllers).
+A rebuild applies the rest of the controller's log, also the entries that it doesn't know to be agreed on, because a client may have been told that they were.
+Then it starts another log, with this controller as the only voter.
+
+The generation of the leader has two parts: the terms of Raft count in the lower half, and the upper half is the **era**.
+A rebuild or a restore begins an era that is the time in seconds, so it's higher than any before it, even if you restore the same snapshot twice.
+Controllers put their era into every request to each other.
+One that receives a newer era from another controller writes that down, stops, and doesn't start again until its host has joined the cluster anew.
+[Continue with one controller](/docs/architecture/failures#continue-with-one-controller) says what each way loses.
 
 ## Talking to a follower
 

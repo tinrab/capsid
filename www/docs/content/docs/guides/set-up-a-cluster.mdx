@@ -119,7 +119,7 @@ address = "10.0.0.12"
 role = "controller"
 ```
 
-They join one at a time, and each gets the seal file.
+They join one at a time, and each gets the seal file, unless the file has [`seal_file = false`](/docs/reference/cluster-file#the-cluster).
 
 A host can't change its role: [remove it](#remove-a-host) first, then add it with the other one.
 If you only delete a host's entry, it stays in the cluster, and `cluster up` prints the commands that remove it.

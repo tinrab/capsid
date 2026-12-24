@@ -46,6 +46,10 @@ pub struct InitRequest {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_listen: Option<SocketAddr>,
+
+    // Forgets where this controller serves the network API.
+    #[serde(default)]
+    pub no_api: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -79,7 +83,7 @@ pub struct HostEnrollment {
     pub csr: Vec<u8>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Renewal {
     pub request_id: RequestId,

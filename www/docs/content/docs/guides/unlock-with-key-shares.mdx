@@ -83,10 +83,11 @@ unset FIRST SECOND THIRD
 ```
 
 ```txt
-restored entry 412 into /root/shares-test; start `capsid up` there, then join other controllers
+restored entry 412 of cluster 4231a86a-da3c-4c29-82f1-578fce9dd3d3, saved 1m ago
 ```
 
-The shares work.
+The rest of the output is about what to do after a real restore.
+Here, the restore shows that the shares work.
 Remove the copy, which holds the cluster's private key:
 
 ```sh
@@ -117,19 +118,21 @@ seals:
     threshold: 3
 ```
 
-The daemon still reads a file at `/etc/capsid/seal.key` and doesn't start without one.
-Replace the key in it with another one, which opens nothing:
+The service still names the file, and the daemon doesn't start if a file that it names is missing.
+Install it again with `--no-seal-file` and [the flags that it has](/docs/guides/change-the-daemons-flags#see-the-flags-it-has), then delete the file:
 
 ```sh
+sudo capsid install --no-seal-file
 sudo rm /etc/capsid/seal.key
-sudo capsid keyring keygen --output /etc/capsid/seal.key
 ```
 
 ```txt
-seal file written to /etc/capsid/seal.key
+Capsid VERSION runs as capsid.service
 ```
 
-With several controllers, copy this file to the others, because [`capsid cluster up`](/docs/guides/set-up-a-cluster) expects the same one on all of them.
+This restarts the daemon, so the keyring is closed until three people [open it](#open-the-keyring-after-a-restart).
+With several controllers, do this on one after the other, and each gets the key from those that are open.
+If you set the cluster up with [`capsid cluster up`](/docs/guides/set-up-a-cluster), put `seal_file = false` into the cluster file and run it again instead of the first command.
 
 The old key still opens snapshots and disk copies from before this step.
 Delete your copies of the old file, and replace old [backups of the controllers](/docs/guides/back-up-the-controllers) with one you make today.
@@ -195,14 +198,16 @@ After a power cut that stops all of them, open one, and the others follow within
 
 ## Clean up
 
-To go back to a seal file, add one while the keyring is open, then remove the shares:
+To go back to a seal file, run `capsid install` without `--no-seal-file`, which makes one, and open the keyring with the shares.
+Then add the file as a seal, and remove the shares:
 
 ```sh
+sudo capsid install
 sudo capsid keyring seal file
 sudo capsid keyring seal rm shamir
 ```
 
-The first command uses the file on this controller, so with several controllers all of them need the same one.
+The second command uses the file on this controller, so with several controllers all of them need the same one.
 
 ## Next
 

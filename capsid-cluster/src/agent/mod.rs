@@ -132,6 +132,13 @@ pub struct AgentStatus {
     pub connectivity: Connectivity,
 }
 
+impl AgentStatus {
+    // Whether the worker runs, and its last heartbeat reached a controller.
+    pub fn is_connected(&self) -> bool {
+        self.process_live && matches!(self.record.state, State::Connected { .. })
+    }
+}
+
 pub fn status(root: &StateRoot) -> Result<AgentStatus> {
     let record: Record = private_read(&root.agent_status())?;
     let process_live = record.process.is_live(&capsid_host::boot_id()?)?;

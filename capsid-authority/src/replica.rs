@@ -19,8 +19,8 @@ use crate::{
     fence::{Fence, Fenced, FencedPeers, Peers, replaced},
     group::{Group, Mode},
     log::{
-        EPOCH_LABEL, ERA_LABEL, JOINING_LABEL, MEMBER_LABEL, REPLACED_LABEL, label, log_path,
-        number, regular,
+        EPOCH_LABEL, ERA_LABEL, JOINING_LABEL, MEMBER_LABEL, label, log_path, number, regular,
+        replaced_path,
     },
 };
 
@@ -218,15 +218,17 @@ fn prepare(path: &Path, fresh: bool, database: Database) -> Result<Sqlite> {
 }
 
 fn start(path: &Path, ephemeral: Option<tempfile::TempDir>, peers: impl Peers) -> Result<Replica> {
+    let marker = replaced_path(path);
+    if regular(&marker)? {
+        return Err(replaced());
+    }
+
     let log = log_path(path);
     let fresh = !regular(&log)?;
     let (member, era, joining) = if fresh {
         (FIRST_MEMBER, 0, false)
     } else {
         let labels = LogStore::open(&log)?;
-        if labels.label(REPLACED_LABEL)?.is_some() {
-            return Err(replaced());
-        }
         (
             number(&labels, MEMBER_LABEL)?.unwrap_or(FIRST_MEMBER),
             number(&labels, ERA_LABEL)?.unwrap_or(0),
@@ -267,7 +269,7 @@ fn start(path: &Path, ephemeral: Option<tempfile::TempDir>, peers: impl Peers) -
         .iter()
         .map(|(database, path)| (database.as_str(), path.clone()))
         .collect();
-    let fence = Arc::new(Fence::new(era, log.clone()));
+    let fence = Arc::new(Fence::new(era, marker));
     let transport = FencedPeers {
         peers,
         fence: Arc::clone(&fence),

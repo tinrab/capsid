@@ -506,11 +506,14 @@ impl Hosts {
                 let mut request = Request::new(plan.setup.clone());
                 if plan.does(Action::Join) {
                     let leader = nodes.controllers.leader().await?;
-                    request.seal = Some(self.seal(plans).await?);
+                    if plan.setup.seal_file {
+                        request.seal = Some(self.seal(plans).await?);
+                    }
+
                     request.join = Some(Join {
                         grant: cluster::grant(&leader, Role::Controller).await?,
                         endpoint: Some(host.cluster_endpoint()),
-                        replaces: false,
+                        replaces: self.probes[index].replaced,
                     });
                 }
 

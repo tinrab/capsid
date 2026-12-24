@@ -8,7 +8,7 @@ use std::{
 use capsid_authority::read_header;
 use capsid_client::Client;
 use capsid_cluster::{Succeeded, SuccessionOptions};
-use capsid_core::{files, millis};
+use capsid_core::files;
 use capsid_error::{Error, Result};
 use capsid_host::{
     StateRoot,
@@ -22,7 +22,7 @@ use serde::Serialize;
 
 use crate::{
     cli::Scope,
-    output::{Output, or_dash, span},
+    output::{Output, elapsed, or_dash},
     piped, session,
 };
 
@@ -123,7 +123,7 @@ struct Restored {
 impl Restored {
     fn describe(&self, out: &mut impl Write) -> io::Result<()> {
         let Self { header, succeeded } = self;
-        let age = span(millis(succeeded.at.duration_since(header.created_at)));
+        let age = elapsed(header.created_at, succeeded.at);
         writeln!(
             out,
             "restored entry {} of cluster {}, saved {age} ago",
@@ -150,13 +150,24 @@ pub(crate) fn describe_succession(out: &mut impl Write, succeeded: &Succeeded) -
         writeln!(out, "the files it had are in {}", replaced.display())?;
     }
 
-    writeln!(
-        out,
-        "\nStart its daemon now. These workers come back by themselves:"
-    )?;
-    for node in &succeeded.expected {
-        writeln!(out, "  {node}")?;
+    writeln!(out, "\nStart its daemon now.")?;
+    if !succeeded.expected.is_empty() {
+        writeln!(out, "These workers reconnect automatically:")?;
+        for node in &succeeded.expected {
+            writeln!(out, "  {node}")?;
+        }
     }
+
+    if !succeeded.lost.is_empty() {
+        writeln!(
+            out,
+            "These hosts had controllers, and come back with `capsid node join-controller --replace`:"
+        )?;
+        for node in &succeeded.lost {
+            writeln!(out, "  {node}")?;
+        }
+    }
+
     writeln!(
         out,
         "`capsid cluster nodes` shows which ones have; `capsid cluster forget` gives up one whose host is gone."
@@ -214,9 +225,7 @@ async fn save(client: &Client, file: &Path, output: Output) -> Result<()> {
 }
 
 fn describe(out: &mut impl Write, header: &SnapshotHeader) -> io::Result<()> {
-    let age = UnixMillis::now()
-        .duration_since(header.created_at)
-        .as_secs();
+    let age = elapsed(header.created_at, UnixMillis::now());
     writeln!(out, "id\t{}", header.id)?;
     writeln!(out, "cluster\t{}", header.cluster)?;
     writeln!(out, "authority\t{}", header.authority)?;
@@ -227,7 +236,7 @@ fn describe(out: &mut impl Write, header: &SnapshotHeader) -> io::Result<()> {
     )?;
     writeln!(out, "entry\t{}", header.index)?;
     writeln!(out, "schema\t{}", header.schema)?;
-    writeln!(out, "age\t{age}s")?;
+    writeln!(out, "age\t{age}")?;
     let seal = if header.root_seal.is_empty() {
         "shares only"
     } else {

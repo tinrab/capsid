@@ -423,10 +423,9 @@ impl<'a> Relay<'a> {
         Ok(relay)
     }
 
-    async fn tick(&mut self) -> Result<()> {
+    async fn poll(&mut self) -> Result<RelayAssignment> {
         self.agent.renewer.renew().await?;
-        let polled = self
-            .agent
+        self.agent
             .poll(|position| RelayPoll {
                 version: versions::CLUSTER_PROTOCOL,
                 agent: position.agent,
@@ -435,8 +434,11 @@ impl<'a> Relay<'a> {
                 destination: self.status.destination,
                 workers: self.acknowledged.clone(),
             })
-            .await;
-        match polled {
+            .await
+    }
+
+    async fn tick(&mut self) -> Result<()> {
+        match self.poll().await {
             Ok(snapshot) => self.apply(snapshot)?,
             Err(error) if agent::fatal(&error) => return Err(error),
             Err(error) => {
