@@ -75,21 +75,26 @@ They get everything on it: the instances, their disks and memory, their secrets,
 They can act as those instances, with their identity tokens and with the roles granted to their workloads.
 If a project's script host runs there, they get the code and the secrets of all scripts of that project.
 
-The controllers and the other workers check most of what a worker asks for.
+The controllers and the other workers check what a worker asks for.
 It gets images, volumes, checkpoints, and keys only for work that was assigned to it.
-The worker of a private service or of a ledger checks for itself whether the calling instance may call it.
+From other workers, it gets only what the leader allows it:
 
-<Callout type="warn" title="What any enrolled worker can reach">
+| What it asks another worker for           | Who gets it                                                                                        |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Calls to a private service                | A worker that runs an instance which may call the service                                          |
+| Calls to a durable                        | A worker that runs an instance or a script which binds the durable's class, and the edges          |
+| Changes to a stored database              | The worker that runs the durable's owner, or the sandbox of the key                                |
+| Calls to a ledger                         | A worker that runs an instance which binds the ledger                                              |
+| The bytes of a bucket object              | A worker with an instance that may read them, which the leader checks first, and the other holders |
+| A checkpoint                              | The worker that restores it                                                                        |
+| A shell, a file copy, or a forwarded port | Someone who asked the API and may do that                                                          |
 
-Three things have no such check, so a worker that is taken over reaches them in every project, if it knows their names:
+So a project that has nothing on the worker, neither instances nor stored data, loses nothing with it.
+A project that does can lose more than what's on the host: a sandbox that binds a durable class can call any key of it, and so can the worker that runs the sandbox.
 
-- **The bytes of bucket objects**, by project and SHA-256 digest.
-- **Durables.** It can send requests to any object of a script class or any key of an image class. It has to name the class's ID, the key, and the shard's generation.
-- **The stored databases of durable sandboxes**, by the class's ID and the key. It can read one, change it, and claim the key, which stops the key's own sandbox from committing.
-
-The names aren't secrets, so don't count on them staying unknown.
-
-</Callout>
+For most of these, the leader tells each worker whom to accept.
+For the bytes of buckets, the claim of a stored key, and connections from the CLI, the asking worker shows a **voucher** instead, a statement that a controller signed.
+It names the worker that may use it and what for, and it ends after an hour at most.
 
 A worker also reports its own capacity, runtimes, and GPUs, and the leader believes them, so one that is taken over can attract more new instances than it has room for.
 It can't attract those of other projects: the controllers keep each worker's labels and taints, and only a cluster administrator changes them.
@@ -99,11 +104,11 @@ An [edge](/docs/architecture/edge#who-may-be-an-edge) holds more than other work
 ### Cut off a worker
 
 1. Run [`capsid cluster revoke NODE`](/docs/reference/cli/clusters#capsid-cluster-revoke), or [`capsid cluster forget`](/docs/architecture/failures#when-it-isnt-coming-back) if the host is off and its work should start elsewhere.
-   The controllers refuse the worker from then on, and other workers stop sending it calls.
+   The controllers refuse the worker at once.
+   Within seconds, every other host does too, and closes the connections that the worker had open, such as an edge's stream to a sandbox.
+   A connection that another worker opened to this one can stay open without use for up to 4 minutes.
 2. Switch the host off, or block it in your network.
-   Its VMs keep running until then.
-   Over plain TCP, the other workers check only that a certificate is valid, so the three things above stay open to it until its certificate expires, at most 24 hours later.
-   Over libp2p, the others drop its connections within seconds.
+   Its VMs keep running until then, with the secrets that they have.
 3. Change the secrets that its instances had, and the certificates in `--edge-certificates` if it was an edge.
 
 ## Someone with a controller
@@ -270,16 +275,16 @@ SSH certificates last 8 hours by default, and never more than 24.
 
 ## Where the code is
 
-| Crate               | What it holds                                                                                         |
-| ------------------- | ----------------------------------------------------------------------------------------------------- |
-| `capsid-host`       | Encryption, key shares, and the keys in `/dev/shm`, in `src/secret/`                                  |
-| `capsid-identity`   | Certificates, workload identity, and the roots of certificate authorities                             |
-| `capsid-kms`        | The operations of KMS keys                                                                            |
-| `capsid-store`      | The sealed records, which worker gets which key, and grants in `src/controller/access/`               |
-| `capsid-api`        | Tokens, what each route requires, and OAuth in `src/oauth/`                                           |
-| `capsid-oidc`       | Sign-in through a provider, and the fetch of apps' documents                                          |
-| `capsid-acme`       | The ACME client                                                                                       |
-| `capsid-egress`     | Egress policies and brokers                                                                           |
-| `capsid-checkpoint` | The sealed files of checkpoints, and opened copies in `src/opened/`                                   |
-| `capsid-runtime`    | The jail and the containers                                                                           |
-| `capsid-cluster`    | What workers check of each other, in `src/durables.rs`, `src/blobs.rs`, and `src/private_services.rs` |
+| Crate               | What it holds                                                                                                                             |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `capsid-host`       | Encryption, key shares, and the keys in `/dev/shm`, in `src/secret/`                                                                      |
+| `capsid-identity`   | Certificates, vouchers, workload identity, and the roots of certificate authorities                                                       |
+| `capsid-kms`        | The operations of KMS keys                                                                                                                |
+| `capsid-store`      | The sealed records, which worker gets which key, and grants in `src/controller/access/`                                                   |
+| `capsid-api`        | Tokens, what each route requires, and OAuth in `src/oauth/`                                                                               |
+| `capsid-oidc`       | Sign-in through a provider, and the fetch of apps' documents                                                                              |
+| `capsid-acme`       | The ACME client                                                                                                                           |
+| `capsid-egress`     | Egress policies and brokers                                                                                                               |
+| `capsid-checkpoint` | The sealed files of checkpoints, and opened copies in `src/opened/`                                                                       |
+| `capsid-runtime`    | The jail and the containers                                                                                                               |
+| `capsid-cluster`    | What workers check of each other, in `src/durables.rs`, `src/replicas.rs`, `src/blobs/`, `src/private_services.rs`, and `src/vouchers.rs` |

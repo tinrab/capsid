@@ -34,8 +34,9 @@ After those 7 days, you [certify it again](/docs/guides/recover-a-cluster#certif
 The leader also accepts a certificate that it has no record of, if the cluster's certificate authority signed it.
 That happens after a restore, when a host has renewed its certificate since the snapshot.
 
-`capsid cluster revoke` cuts a host off from the controllers at once.
-[Security](/docs/architecture/security#cut-off-a-worker) says what the host can still reach until its certificate expires.
+`capsid cluster revoke` cuts a host off from the controllers at once, and from the other hosts within seconds.
+Each worker gets the list of hosts that were revoked in the last 24 hours with its work, and refuses them although their certificates are still valid.
+[Security](/docs/architecture/security#cut-off-a-worker) has the steps for a host that was taken over.
 
 ## Workers call the controllers
 

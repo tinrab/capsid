@@ -8,14 +8,17 @@ controller, whose sandbox keeps running; the controllers that were lost come bac
 as they were and are fenced, then join again. Of three controllers one survives and
 goes on alone with everything it had. Workers come back by themselves after a
 renewal or a join that the snapshot never saw, and after their certificate ended.
+A worker that is revoked loses its streams to the others within seconds.
 `--only` runs the cases it names. Requires a fault-injection build.
 """
 
 import json
+import socket
 import subprocess
 import time
 
 from acceptance_arguments import suite_parser
+from acceptance_http import free_endpoint
 from acceptance_process import process, wait_until
 from acceptance_report import Report
 from acceptance_suite import suite
@@ -31,6 +34,20 @@ from cluster_fixture import (
 # A certificate this short ends while a case waits, and its worker renews it on
 # every heartbeat until then.
 SHORT_CERTIFICATE_MS = 15000
+
+# What the docs promise for the streams of a revoked worker.
+REVOKED_SECONDS = 10
+
+# Answers one request with a line each second for as long as the caller stays.
+STREAM = """/bin/busybox cat > /tmp/stream <<'END'
+#!/bin/busybox sh
+read line
+printf 'HTTP/1.1 200 OK\\r\\nConnection: close\\r\\n\\r\\n'
+while echo tick; do /bin/busybox sleep 1; done
+END
+/bin/busybox chmod +x /tmp/stream
+exec /bin/busybox nc -lk -p 8080 -e /tmp/stream
+"""
 
 GONE = "the controllers of this state directory were replaced"
 
@@ -450,6 +467,70 @@ def expired(scene, report):
     report.check("a worker whose certificate ended renews it by itself")
 
 
+def revoked(scene, report):
+    """An edge on one worker streams from a service on the other when it is cut off."""
+    first, cluster = scene.first, scene.cluster
+    edge, home = cluster.nodes
+    listen = free_endpoint()
+    cluster.restart(0, arguments=("--edge", listen))
+    first.command("node", "allow-edge", edge)
+    cluster.label(1, "pool=stream")
+    before = sandbox(first, "before", home)
+    manifest = scene.root / "stream.toml"
+    manifest.write_text(
+        f"""name = "stream"
+kind = "service"
+image = "base"
+user = "0:0"
+egress = "none"
+entrypoint = "/bin/busybox"
+argv = ["sh", "-c", {json.dumps(STREAM)}]
+exposed_ports = [8080]
+[placement.labels]
+pool = "stream"
+[resources]
+vcpus = 1
+memory_mib = 128
+writable_mib = 32
+[readiness]
+kind = "tcp"
+port = 8080
+"""
+    )
+    first.command("deploy", manifest)
+    first.command(
+        *("route", "put", "stream", "--service", "stream", "--port", "8080"),
+        *("--host", "stream.example", "--access", "public"),
+    )
+
+    host, port = listen.rsplit(":", 1)
+
+    def opened():
+        stream = socket.create_connection((host, int(port)), timeout=30)
+        stream.sendall(b"GET / HTTP/1.1\r\nHost: stream.example\r\n\r\n")
+        lines = stream.makefile("rb")
+        if b" 200 " in lines.readline():
+            return lines
+        stream.close()
+        return None
+
+    lines = first.wait(opened, 60, 1)
+    while lines.readline() != b"tick\n":
+        pass
+    first.command("cluster", "revoke", edge)
+    started = time.monotonic()
+    try:
+        while lines.readline() and time.monotonic() - started < 60:
+            pass
+    except ConnectionError:
+        pass
+    report["revoked_seconds"] = seconds = time.monotonic() - started
+    assert seconds < REVOKED_SECONDS, seconds
+    kept(first, before)
+    shell(first, "before", "true")
+    report.check("a revoked worker loses its streams, and the other one goes on")
+
+
 # Each case with the controllers and workers it starts from. The controllers' hosts
 # run workers of their own only where a case needs them.
 CASES = {
@@ -459,6 +540,7 @@ CASES = {
     "survivor": (survivor, {"controllers": 3}),
     "unseen-nodes": (unseen_nodes, {"workers": 1, "worker": False}),
     "expired": (expired, {"workers": 1, "worker": False}),
+    "revoked": (revoked, {"workers": 2, "worker": False}),
 }
 
 
