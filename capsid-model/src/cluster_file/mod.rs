@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Error, Name, Result, Validate,
     certificate::AcmeSpec,
-    cluster::{Endpoint, Labels},
+    cluster::{Endpoint, Labels, Marks},
     edge::validate_host,
     valid::parse_file,
 };
@@ -115,10 +115,10 @@ pub struct Host {
     pub ssh_listen: Option<SocketAddr>,
 
     #[serde(default)]
-    pub labels: Labels,
+    labels: Labels,
 
     #[serde(default)]
-    pub taints: Labels,
+    taints: Labels,
 
     // Flags for the daemon that the file has no field for.
     #[serde(default)]
@@ -179,6 +179,13 @@ impl Host {
         self.edge.then(|| self.edge_listen.unwrap_or(EDGE_LISTEN))
     }
 
+    pub fn marks(&self) -> Marks {
+        Marks {
+            labels: self.labels.clone(),
+            taints: self.taints.clone(),
+        }
+    }
+
     fn at(&self, port: Option<NonZeroU16>, default: u16) -> SocketAddr {
         SocketAddr::new(self.address, port.map_or(default, NonZeroU16::get))
     }
@@ -202,7 +209,7 @@ impl Validate for Host {
             return Err(Error::invalid("worker = false is for controllers"));
         }
 
-        let scheduled = self.edge || !self.labels.is_empty() || !self.taints.is_empty();
+        let scheduled = self.edge || !self.marks().is_empty();
         if !self.worker && scheduled {
             return Err(Error::invalid(
                 "a controller with worker = false has no edge, labels, or taints",

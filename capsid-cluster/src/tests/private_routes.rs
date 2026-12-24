@@ -6,7 +6,7 @@ use capsid_core::testing::Result;
 use capsid_durable_storage::KeySeat;
 use capsid_model::{
     InstanceSpec, NamedCreation, NodeId, ObservedState, RequestId, Valid,
-    cluster::Role,
+    cluster::{Marks, Role},
     durable::ClassSpec,
     private_network::{self, NetworkSpec},
     run::RunSource,
@@ -29,6 +29,7 @@ pub(crate) fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
         lost: false,
         id,
         role: Role::Worker,
+        marks: Marks::default(),
         availability: Availability::Online,
         agent: None,
         controller_epoch: None,

@@ -5,6 +5,7 @@ use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     Instance, InstanceSpec, ObservedState, RequestId, Runtime, RuntimeMode,
+    cluster::Marks,
     restart::{Policy, delay_ms},
     time::{BootId, UnixMillis},
 };
@@ -167,6 +168,7 @@ fn worker(node: capsid_model::NodeId) -> Candidate {
     use capsid_placement::node::{Capability, Capacity, Report, Scheduling};
     Candidate {
         node,
+        marks: Marks::default(),
         report: Report {
             restore: None,
             peer_network: None,
@@ -185,8 +187,6 @@ fn worker(node: capsid_model::NodeId) -> Candidate {
             mode: RuntimeMode::Confined,
             settled_at: Default::default(),
             scheduling: Some(Scheduling {
-                labels: Default::default(),
-                taints: Default::default(),
                 public_egress: false,
                 overhead_mib: 128,
                 public_egress_mib: 256,
@@ -209,13 +209,10 @@ fn worker(node: capsid_model::NodeId) -> Candidate {
 
 fn labelled(node: capsid_model::NodeId, labels: &str, taints: &str) -> Result<Candidate> {
     let mut candidate = worker(node);
-    let scheduling = candidate
-        .report
-        .scheduling
-        .as_mut()
-        .ok_or("no scheduling")?;
-    scheduling.labels = labels.parse()?;
-    scheduling.taints = taints.parse()?;
+    candidate.marks = Marks {
+        labels: labels.parse()?,
+        taints: taints.parse()?,
+    };
     Ok(candidate)
 }
 

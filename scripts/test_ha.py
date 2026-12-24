@@ -110,10 +110,8 @@ def main():
             args.capsid,
             args.assets,
             seal=True,
-            daemon_args=(
-                *("--registry-http-loopback", registry.authority),
-                *("--taint", HOST_TAINT),
-            ),
+            taints=[HOST_TAINT],
+            daemon_args=("--registry-http-loopback", registry.authority),
         )
         for controller, offset in zip(controllers, CLOCK_OFFSETS_MS, strict=True):
             # Three hosts' clocks never agree exactly.

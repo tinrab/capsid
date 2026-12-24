@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use capsid_core::testing::Result;
 use capsid_model::{
     NodeId, RequestId, Valid,
-    cluster::Labels,
+    cluster::{Labels, Marks},
     drain::DrainRequest,
     time::UnixMillis,
     workload::{Spec, State, Workload},
@@ -27,8 +27,6 @@ fn labels(pairs: &[(&str, &str)]) -> Result<Labels> {
 fn worker(labels: Labels, taints: Labels) -> Candidate {
     let mut report = testing::reporting(&[Capability::Execution]);
     report.scheduling = Some(Scheduling {
-        labels,
-        taints,
         public_egress: false,
         overhead_mib: 0,
         public_egress_mib: 0,
@@ -36,6 +34,7 @@ fn worker(labels: Labels, taints: Labels) -> Candidate {
     });
     Candidate {
         node: report.id,
+        marks: Marks { labels, taints },
         report,
     }
 }
@@ -138,14 +137,7 @@ fn test_system_replicas_follow_workers_but_stay_through_drains_and_outages() -> 
     // The worker that loses its label gives up its replica; the one that
     // drains, the one out of reach, and the one forgotten after it went out
     // of reach differ.
-    workers[1].report.scheduling = Some(Scheduling {
-        labels: labels(&[("zone", "b")])?,
-        taints: Labels::default(),
-        public_egress: false,
-        overhead_mib: 0,
-        public_egress_mib: 0,
-        gpu_headroom_percent: 0,
-    });
+    workers[1].marks.labels = labels(&[("zone", "b")])?;
     let unreachable = workers.remove(2).node;
     let forgotten = workers.remove(2).node;
     store.forget_worker(forgotten, RequestId::new(), UnixMillis::now())?;

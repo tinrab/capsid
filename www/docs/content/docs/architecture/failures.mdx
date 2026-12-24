@@ -251,6 +251,7 @@ What only the controller has is lost, as after `capsid cluster forget`, and what
   Its files stay on its worker, in case you restore a later snapshot.
 - An instance that moved to another worker after the snapshot is lost.
 - A replica that was started after the snapshot is stopped, and the service starts one if it needs it.
+- A host that joined after the snapshot has no [labels or taints](/docs/concepts/clusters) until you set them again, and a changed one has those of the snapshot.
 - API tokens, sessions, and hosts that were revoked after the snapshot are valid again.
   `--revoke` names the hosts that mustn't come back.
 

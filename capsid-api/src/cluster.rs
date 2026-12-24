@@ -15,7 +15,7 @@ use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_model::{
     ClusterId, IdempotentRequest, Name, NodeId,
     api::{Revocation, SshHostKey, route},
-    cluster::{Endpoint, Role},
+    cluster::{Endpoint, MarkRequest, Marks, Role},
     drain::{DrainRequest, Inspection as Drain, Mode},
     edge::{
         AllowEdge,
@@ -227,11 +227,15 @@ async fn initialize(state: ApiState, Json(request): Json<InitRequest>) -> Result
 }
 
 async fn token(state: ApiState, Json(request): Json<TokenRequest>) -> Result<Json<Grant>> {
-    state
-        .cluster
-        .token(request.role, request.ttl_ms)
-        .await
-        .map(Json)
+    state.cluster.token(request).await.map(Json)
+}
+
+async fn mark(
+    state: ApiState,
+    Path(node): Path<NodeId>,
+    Json(request): Json<MarkRequest>,
+) -> Result<Json<Marks>> {
+    state.cluster.mark(node, request).await.map(Json)
 }
 
 async fn proxy_ownership(state: ApiState, Path(node): Path<NodeId>) -> Result<Json<Ownership>> {
@@ -340,6 +344,7 @@ pub(crate) fn routes() -> Routes {
             CLUSTER_WIDE,
             post(remove_address),
         )
+        .route(route::CLUSTER_NODE_MARKS, CLUSTER_WIDE, post(mark))
         .route(
             route::CLUSTER_NODE_DRAIN,
             CLUSTER_WIDE,

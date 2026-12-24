@@ -10,6 +10,7 @@ use capsid_attempt::network::NetworkOptions;
 use capsid_cluster::agent;
 use capsid_core::{ErrorReport, diagnostic, files};
 use capsid_dataset as dataset;
+use capsid_edge::Listen;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, StorageOptions};
 use capsid_identity::Connectivity;
@@ -195,7 +196,7 @@ pub struct WorkerConfig {
 
     pub runtime: RuntimeOptions,
 
-    pub settings: agent::Settings,
+    pub edge: Option<Listen>,
 
     // How controllers reach the worker; `None` keeps the choice saved at
     // enrollment.
@@ -210,6 +211,6 @@ pub async fn serve_worker(config: WorkerConfig) -> Result<()> {
     let runtime = config.runtime.resolve(config.state_dir)?;
     ArtifactCache::create(&runtime.host.root, runtime.image_storage)?;
     dataset::limit(&runtime.host.root, runtime.dataset_storage)?;
-    agent::serve(runtime.host, config.settings, connectivity).await?;
+    agent::serve(runtime.host, config.edge, connectivity).await?;
     Ok(())
 }

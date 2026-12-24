@@ -9,7 +9,9 @@ CREATE TABLE IF NOT EXISTS enrollment_tokens (
     expires_at INTEGER NOT NULL,
     node TEXT,
     csr_sha256 TEXT,
-    certificate TEXT
+    certificate TEXT,
+    -- The labels and taints of the host that joins.
+    marks TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS nodes (
     id TEXT NOT NULL,
@@ -22,6 +24,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     adopted INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(id, role)
 );
+CREATE TABLE IF NOT EXISTS node_marks (node TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS certificates (
     sha256 TEXT PRIMARY KEY,
     node TEXT NOT NULL,

@@ -126,8 +126,8 @@ struct Hosts {
 
 pub(crate) async fn up(args: UpArgs, output: Output) -> Result<ExitCode> {
     let hosts = Hosts::reach(&args.file, args.ssh, output).await?;
-    let plans = plan::plan(&hosts.file, &hosts.probes, args.upgrade)?;
-    hosts.check_workers().await?;
+    let mut plans = plan::plan(&hosts.file, &hosts.probes, args.upgrade)?;
+    hosts.check_nodes(&mut plans).await?;
     let upgrades = plans.iter().any(|plan| plan.does(Action::Upgrade));
     let archive = if upgrades || !args.plan {
         Archive::open(&plans, args.release.as_deref())?
@@ -174,6 +174,14 @@ pub(crate) async fn up(args: UpArgs, output: Output) -> Result<ExitCode> {
     for (host, node) in hosts.file.hosts.iter().zip(&nodes.ids) {
         if let (HostRole::Worker, Some(node)) = (host.role, node) {
             cluster::check_worker(&members, *node, host)?;
+        }
+    }
+
+    for (host, node) in hosts.file.hosts.iter().zip(&nodes.ids) {
+        if let Some(node) = node
+            && let Some(request) = cluster::mark_request(&members, *node, host)
+        {
+            cluster::mark(&leader, *node, &request).await?;
         }
     }
 
@@ -386,18 +394,31 @@ impl Hosts {
         members.peek().is_some() && members.all(|(_, _, probe)| probe.active)
     }
 
-    // Refuses workers that the cluster doesn't know, before anything changes.
-    // While a controller is stopped, only the check at the end of `up` does.
-    async fn check_workers(&self) -> Result<()> {
+    // Refuses workers that the cluster doesn't know, before anything changes,
+    // and adds to the plans which nodes get other labels or taints. While a
+    // controller is stopped, both happen only at the end of `up`.
+    async fn check_nodes(&self, plans: &mut [HostPlan]) -> Result<()> {
         if !self.answers() {
             return Ok(());
         }
 
-        let members = cluster::nodes(&self.controllers()?.leader().await?).await?;
-        for (host, _, probe) in self.each() {
-            let node = probe.record.as_ref().and_then(|record| record.node);
-            if let (Some(HostRole::Worker), Some(node)) = (probe.joined, node) {
+        let controllers = self.controllers()?;
+        let members = cluster::nodes(&controllers.leader().await?).await?;
+        for ((host, _, probe), plan) in self.each().zip(plans) {
+            let node = match probe.joined {
+                None => None,
+                Some(HostRole::Controller) => controllers.node(host.name.as_str()).await?,
+                Some(HostRole::Worker) => probe.record.as_ref().and_then(|record| record.node),
+            };
+            let Some(node) = node else {
+                continue;
+            };
+            if host.role == HostRole::Worker {
                 cluster::check_worker(&members, node, host)?;
+            }
+
+            if cluster::mark_request(&members, node, host).is_some() {
+                plan.actions.push(Action::Mark);
             }
         }
         Ok(())
@@ -511,7 +532,7 @@ impl Hosts {
                     }
 
                     request.join = Some(Join {
-                        grant: cluster::grant(&leader, Role::Controller).await?,
+                        grant: cluster::grant(&leader, Role::Controller, host).await?,
                         endpoint: Some(host.cluster_endpoint()),
                         replaces: self.probes[index].replaced,
                     });
@@ -566,7 +587,7 @@ impl Hosts {
             let mut request = Request::new(plan.setup.clone());
             if plan.does(Action::Join) {
                 request.join = Some(Join {
-                    grant: cluster::grant(leader, Role::Worker).await?,
+                    grant: cluster::grant(leader, Role::Worker, &self.file.hosts[index]).await?,
                     endpoint: None,
                     replaces: true,
                 });

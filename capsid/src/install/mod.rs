@@ -22,18 +22,14 @@ use capsid_daemon::doctor::{CheckStatus, DoctorReport, STORAGE_CHECK};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_identity::private_read;
-use capsid_model::{
-    NodeId,
-    cluster::{Labels, Role},
-    cluster_file::HostRole,
-};
+use capsid_model::{NodeId, cluster::Role, cluster_file::HostRole};
 use clap::Args;
 use rustix::fs::{CWD, Mode, OFlags, openat};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use crate::{
-    cli::{ConfirmArgs, parse},
+    cli::ConfirmArgs,
     install::{
         layout::{
             COMMAND_LINK, CONTROLLER_STATE, CONTROLLER_UNIT, CURRENT_BIN, CURRENT_CAPSID,
@@ -65,13 +61,11 @@ const PUBLISHER_UNITS: &str = "capsid-publisher-*.service";
 const EVERY_UNIT: &str = "capsid*.service";
 
 // The arguments that say what the host runs.
-const SETUP_FLAGS: [&str; 10] = [
+const SETUP_FLAGS: [&str; 8] = [
     "join",
     "ingress_endpoint",
     "api_listen",
     "ssh_listen",
-    "labels",
-    "taints",
     "edge",
     "no_worker",
     "no_seal_file",
@@ -140,16 +134,6 @@ pub(crate) struct InstallArgs {
     #[arg(long, help = "Serve SSH to sandboxes at this address")]
     ssh_listen: Option<SocketAddr>,
 
-    #[arg(long = "label", value_parser = parse::label, help = "A label of this host's worker, as KEY=VALUE")]
-    labels: Vec<(String, String)>,
-
-    #[arg(
-        long = "taint",
-        value_parser = parse::label,
-        help = "A taint of this host's worker, as KEY=VALUE"
-    )]
-    taints: Vec<(String, String)>,
-
     #[arg(
         long,
         help = "Serve the routes of every project at this address, such as 0.0.0.0:443"
@@ -165,7 +149,7 @@ pub(crate) struct InstallArgs {
 
     #[arg(
         long,
-        conflicts_with_all = ["labels", "taints", "edge"],
+        conflicts_with = "edge",
         help = "Run only a controller; instances go to the cluster's workers"
     )]
     no_worker: bool,
@@ -228,8 +212,6 @@ impl InstallArgs {
                 listen,
                 acme: self.edge_acme,
             }),
-            labels: Labels::from_pairs(self.labels)?,
-            taints: Labels::from_pairs(self.taints)?,
             args: self.args,
         };
         Ok(Request {

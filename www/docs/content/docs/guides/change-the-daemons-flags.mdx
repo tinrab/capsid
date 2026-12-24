@@ -3,7 +3,7 @@ title: Change the daemon's flags
 description: See the flags of the daemon on an installed host, and add or drop one by running capsid install again.
 ---
 
-In this guide, you change what the daemon on an installed host does, such as its labels or how much disk space images may take.
+In this guide, you change what the daemon on an installed host does, such as whether it serves routes or how much disk space images may take.
 `capsid install` writes the daemon's systemd service, with all its flags, each time it runs.
 To change a flag, you run it again with every flag the daemon should have.
 
@@ -14,6 +14,8 @@ You need root on a host that was set up with [`capsid install`](/docs/installati
 If `capsid cluster up` set up the host, change the [cluster file](/docs/reference/cluster-file) instead and run `capsid cluster up` again.
 It replaces flags that you set on the host.
 
+Labels and taints aren't flags: [`capsid cluster label`](/docs/reference/cli/clusters#capsid-cluster-label) and [`capsid cluster taint`](/docs/reference/cli/clusters#capsid-cluster-taint) change them, and nothing restarts.
+
 ## See the flags it has
 
 ```sh
@@ -21,21 +23,21 @@ systemctl cat capsid | grep ExecStart
 ```
 
 ```txt
-ExecStart="/opt/capsid/current/bin/capsid" "daemon" "--guest-assets" "/opt/capsid/current/guest/builder.json" "--seal-file" "/etc/capsid/seal.key" "--label" "disk=nvme"
+ExecStart="/opt/capsid/current/bin/capsid" "daemon" "--guest-assets" "/opt/capsid/current/guest/builder.json" "--seal-file" "/etc/capsid/seal.key" "--edge" "0.0.0.0:443"
 ```
 
 On a worker of a cluster, the service is `capsid-worker`, and the command after `capsid` is `worker`.
 
 `capsid install` always writes `--guest-assets`, and `--state-dir` on a worker.
 On a controller it writes `--seal-file`, unless you use [`--no-seal-file`](/docs/guides/unlock-with-key-shares#remove-the-seal-file).
-The rest are the flags that you gave it, here only `--label`.
+The rest are the flags that you gave it, here only `--edge`.
 
 ## Run install with all the flags
 
-This keeps the label and lets cached images take up to 200 GiB:
+This keeps the edge and lets cached images take up to 200 GiB:
 
 ```sh
-sudo capsid install --label disk=nvme -- --image-storage 200GiB
+sudo capsid install --edge 0.0.0.0:443 -- --image-storage 200GiB
 ```
 
 ```txt
@@ -43,7 +45,7 @@ Capsid VERSION runs as capsid.service
 ```
 
 A flag that you leave out is removed from the service.
-Without `--label disk=nvme` in this command, the host would lose the label.
+Without `--edge 0.0.0.0:443` in this command, the host would stop serving routes.
 
 `capsid install` restarts the daemon if the flags changed.
 Sandboxes keep running during the restart, while the API and an edge on this host don't answer.
@@ -56,7 +58,7 @@ The cluster also stores the address of `--api-listen`, and the daemon uses the s
 
 ## Put other flags after `--`
 
-`capsid install` has flags of its own for what most hosts need, such as `--api-listen`, `--label`, and `--edge`.
+`capsid install` has flags of its own for what most hosts need, such as `--api-listen`, `--ssh-listen`, and `--edge`.
 Every other flag of the daemon goes after `--`, and `capsid install` passes it on unchanged.
 
 | Flag                                                                     | Where                           |
@@ -69,7 +71,7 @@ Every other flag of the daemon goes after `--`, and `capsid install` passes it o
 If a flag is on the wrong side, `capsid install` refuses it and changes nothing:
 
 ```txt
-capsid: --label is a flag that install writes itself; leave it out of the daemon's flags
+capsid: --edge is a flag that install writes itself; leave it out of the daemon's flags
 ```
 
 ## Check that the daemon runs
@@ -91,7 +93,7 @@ Run `capsid install` with the right ones.
 Run `capsid install` with the flags that the first step showed:
 
 ```sh
-sudo capsid install --label disk=nvme
+sudo capsid install --edge 0.0.0.0:443
 ```
 
 ## Next

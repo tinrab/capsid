@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
     NodeId,
-    cluster::Labels,
+    cluster::Marks,
     placement::{Rejection, Resource},
     time::UnixMillis,
     workload::Expectation,
@@ -22,8 +22,6 @@ fn worker(memory_mib: u64) -> Candidate {
     report.capacity.storage_total_bytes = 64 << 30;
     report.capacity.storage_available_bytes = 64 << 30;
     report.scheduling = Some(Scheduling {
-        labels: Labels::default(),
-        taints: Default::default(),
         public_egress: false,
         overhead_mib: 0,
         public_egress_mib: 0,
@@ -31,6 +29,7 @@ fn worker(memory_mib: u64) -> Candidate {
     });
     Candidate {
         node: report.id,
+        marks: Marks::default(),
         report,
     }
 }

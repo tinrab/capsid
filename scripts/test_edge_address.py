@@ -246,7 +246,6 @@ class Lab:
         )
         self.cluster = Cluster(report, self.session, 2, cpus=None)
         self.edges = [self.namespace(), self.namespace()]
-        self.labels = [["site=here", "host=a"], ["site=here", "host=b"]]
         self.ingress_port = unused_port()
         command("ip", "link", "set", "lo", "up")
         for index, edge in enumerate(self.edges):
@@ -273,7 +272,7 @@ class Lab:
         session.start()
         session.initialize_cluster(f"10.44.1.1:{unused_port()}")
         for index in range(2):
-            self.cluster.join(index, timeout=90)
+            self.cluster.join(index, ["site=here", f"host={'ab'[index]}"])
             self.start_edge(index)
             session.command("node", "allow-edge", self.node(index))
         session.import_image(LAYOUT, "base")
@@ -322,7 +321,6 @@ drain_timeout_ms = 300000
     def start_edge(self, index, **options):
         return self.cluster.start(
             index,
-            self.labels[index],
             ingress=f"10.44.{index + 1}.2:{self.ingress_port}",
             namespace=self.edges[index].path,
             arguments=("--edge", f"0.0.0.0:{PORT}", "--edge-shared"),
@@ -825,9 +823,7 @@ def regions(lab, client, until_hops):
     report, session = lab.report, lab.session
     names = ["eu", "us"]
     for index, region in enumerate(names):
-        lab.labels[index].append(f"region={region}")
-        lab.cluster.stop(index)
-        lab.start_edge(index)
+        lab.cluster.label(index, f"region={region}")
         lab.put(
             f"web-{region}",
             f"""address = "{ADDRESS}"

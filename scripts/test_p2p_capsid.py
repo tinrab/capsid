@@ -239,11 +239,11 @@ class Mesh:
         for role in roles:
             role.configure(self.peers(role), relays)
 
-    def enroll(self, role):
+    def enroll(self, role, *token_flags):
         """Join a worker or a proxy with a token of its own."""
         grant = self.report.root / f"{role.name}-grant.json"
         kind = "node" if role.works else "proxy"
-        token = ("cluster", "token", "--output", grant)
+        token = ("cluster", "token", "--output", grant, *token_flags)
         self.session.command(*token, *(() if role.works else ("--role", "proxy")))
         joined = role.on(
             *(kind, "join", "--enrollment-file", grant, "--peer-config", role.config)
@@ -251,10 +251,10 @@ class Mesh:
         role.node = joined["node"]
 
     def start_worker(self, role, pool):
-        self.enroll(role)
+        self.enroll(role, "--label", f"pool={pool}")
         role.start(
             *("worker", "--state-dir", role.root, "--libp2p-ingress"),
-            *(*self.guest_assets, "--label", f"pool={pool}"),
+            *self.guest_assets,
         )
         return wait(role.online, f"{role.name} online")
 

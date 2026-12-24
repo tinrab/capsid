@@ -359,15 +359,7 @@ impl UpdateRequest {
         }
 
         if !self.labels.is_empty() {
-            let mut labels: BTreeMap<String, String> = project.labels.clone().into();
-            for (key, value) in &self.labels {
-                match value {
-                    Some(value) => labels.insert(key.clone(), value.clone()),
-                    None => labels.remove(key),
-                };
-            }
-
-            project.labels = Labels::try_from(labels)?;
+            project.labels = project.labels.changed(&self.labels)?;
         }
         Ok(())
     }

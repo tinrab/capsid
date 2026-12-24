@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, iter, num::NonZeroU16, sync::Arc, time::Duratio
 
 use capsid_attachment::{Destination, Operation, Ticket, direct::DirectAttachment};
 use capsid_authority::Authority;
-use capsid_cluster_protocol::WorkerProtocol;
+use capsid_cluster_protocol::{TokenRequest, WorkerProtocol};
 use capsid_cluster_registry::Revoked;
 use capsid_core::{Category, files, testing::Result, units::DAY_MS};
 use capsid_durable_storage::Shards;
@@ -112,7 +112,9 @@ impl Pair {
             )
             .await?;
         for root in [&caller, &here] {
-            let grant = service.token(Role::Worker, 900_000).await?;
+            let grant = service
+                .token(TokenRequest::new(Role::Worker, 900_000))
+                .await?;
             capsid_membership::join(root, grant, None, Role::Worker).await?;
         }
         service.shutdown().await;

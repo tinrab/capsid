@@ -9,7 +9,8 @@ use capsid_attachment::{
 };
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{
-    BindRequest, Binding, Grant, RecoveryCertificate, RecoveryRequest, relay::Plan, sessions::Node,
+    BindRequest, Binding, Grant, RecoveryCertificate, RecoveryRequest, TokenRequest, relay::Plan,
+    sessions::Node,
 };
 use capsid_cluster_registry::{Moment, Registry, relay};
 use capsid_controller::ExecutionHandle;
@@ -25,7 +26,7 @@ use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_membership::p2p;
 use capsid_model::{
     AgentTag, NodeId,
-    cluster::{Endpoint, Role},
+    cluster::{Endpoint, MarkRequest, Marks, Role},
     time::UnixMillis,
 };
 use capsid_p2p::{Inspection, PeerId};
@@ -322,8 +323,13 @@ impl Service {
         p2p::runtime_belongs_to(&inspection.status, peer, info.id).then_some(inspection)
     }
 
-    pub async fn token(&self, role: Role, ttl_ms: u64) -> Result<Grant> {
-        self.registry(move |registry| registry.token(role, ttl_ms, UnixMillis::now()))
+    pub async fn token(&self, request: TokenRequest) -> Result<Grant> {
+        self.registry(move |registry| registry.token(&request, UnixMillis::now()))
+            .await
+    }
+
+    pub async fn mark(&self, node: NodeId, request: MarkRequest) -> Result<Marks> {
+        self.registry(move |registry| registry.mark(node, &request))
             .await
     }
 
@@ -443,7 +449,11 @@ mod tests {
         let connection = rusqlite::Connection::open(&path)?;
         connection.execute_batch("BEGIN IMMEDIATE")?;
         let issuing = Arc::clone(&service);
-        let issuer = tokio::spawn(async move { issuing.token(Role::Worker, 900_000).await });
+        let issuer = tokio::spawn(async move {
+            issuing
+                .token(TokenRequest::new(Role::Worker, 900_000))
+                .await
+        });
         // SQLite shares file descriptors within a process, so the writer cannot
         // be observed directly; it is blocked behind the held write lock.
         time::sleep(Duration::from_millis(500)).await;

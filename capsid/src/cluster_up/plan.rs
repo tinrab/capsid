@@ -31,6 +31,8 @@ named_enum! {
         Install = "install",
         Restart = "restart",
         Start = "start",
+        // Sets the labels and taints that the leader keeps of it.
+        Mark = "mark",
     }
 }
 
@@ -44,6 +46,7 @@ impl Action {
             Self::Install => "install",
             Self::Restart => "change the service and restart it",
             Self::Start => "start",
+            Self::Mark => "set its labels and taints",
         }
     }
 }
@@ -85,8 +88,6 @@ pub(crate) fn setup(file: &ClusterFile, host: &Host) -> Result<Setup> {
             listen,
             acme: file.acme.is_some(),
         }),
-        labels: host.labels.clone(),
-        taints: host.taints.clone(),
         args: host.args.clone(),
     };
     setup

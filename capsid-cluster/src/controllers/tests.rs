@@ -1,6 +1,7 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use capsid_authority::Authority;
+use capsid_cluster_protocol::TokenRequest;
 use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_host::{StateRoot, testing::free_address};
@@ -95,7 +96,10 @@ async fn first() -> Result<Controller> {
 }
 
 async fn join(leader: &Controller) -> Result<Controller> {
-    let grant = leader.service()?.token(Role::Controller, 600_000).await?;
+    let grant = leader
+        .service()?
+        .token(TokenRequest::new(Role::Controller, 600_000))
+        .await?;
     let root = testing::state_directory()?;
     let node = NodeId::new();
     join_cluster(
@@ -398,7 +402,10 @@ async fn test_a_survivor_goes_on_and_the_other_controller_joins_it_again() -> Re
     let root = StateRoot::new(a.root.path());
     WorkerJournal::open(&root.worker_db())?;
 
-    let grant = b.service()?.token(Role::Controller, 600_000).await?;
+    let grant = b
+        .service()?
+        .token(TokenRequest::new(Role::Controller, 600_000))
+        .await?;
     let refused = join_cluster(&root, &grant, host, address()?, None, false).await;
     assert!(refused.is_err());
     let joined = join_cluster(&root, &grant, host, address()?, None, true).await?;

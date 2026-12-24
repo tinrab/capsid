@@ -27,7 +27,7 @@ use capsid_membership::{
 };
 use capsid_model::{
     AgentTag, ClusterId, NodeId, RuntimeMode,
-    cluster::{Endpoint, Labels, Role, WorkerSession},
+    cluster::{Endpoint, Role, WorkerSession},
     time::UnixMillis,
     versions,
 };
@@ -344,16 +344,6 @@ fn offered(drivers: &mut Drivers) -> Result<()> {
     Ok(())
 }
 
-// What the operator tells placement about a worker.
-#[derive(Debug, Clone, Default)]
-pub struct Settings {
-    pub labels: Labels,
-
-    pub taints: Labels,
-
-    pub edge: Option<Listen>,
-}
-
 // How other hosts reach the worker's ingress.
 #[derive(Debug, Clone, Copy)]
 enum Reach {
@@ -397,7 +387,7 @@ impl Reach {
     }
 }
 
-pub async fn serve(mut host: Host, settings: Settings, connectivity: Connectivity) -> Result<()> {
+pub async fn serve(mut host: Host, edge: Option<Listen>, connectivity: Connectivity) -> Result<()> {
     host.network.validate()?;
     let _lock = membership::lock_node(&host.root)?;
     host.root = StateRoot::new(fs::canonicalize(&host.root)?);
@@ -427,8 +417,7 @@ pub async fn serve(mut host: Host, settings: Settings, connectivity: Connectivit
 
     let reach = Reach::Configured(connectivity);
     let link = MemberLink::new(root.clone(), Role::Worker);
-    let edge = settings.edge.clone();
-    let mut agent = Agent::start(&root, link.clone(), reach, settings)?;
+    let mut agent = Agent::start(&root, link.clone(), reach)?;
     let started = match offered(&mut host.drivers) {
         Ok(()) => Services::start(host, link, reach, network, None, edge.as_ref()).await,
         Err(error) => Err(error),
@@ -464,15 +453,13 @@ struct Agent {
 
     reach: Reach,
 
-    settings: Settings,
-
     client: ClientState,
 
     record: Record,
 }
 
 impl Agent {
-    fn start(root: &StateRoot, link: MemberLink, reach: Reach, settings: Settings) -> Result<Self> {
+    fn start(root: &StateRoot, link: MemberLink, reach: Reach) -> Result<Self> {
         let client = ClientState::open(root, link)?;
         let membership = client.renewer.membership();
         let record = Record {
@@ -489,7 +476,6 @@ impl Agent {
         let agent = Self {
             root: root.to_owned(),
             reach,
-            settings,
             client,
             record,
         };
@@ -563,11 +549,6 @@ impl Agent {
         report.edge = services.edge.as_ref().map(Edge::entrance);
         report.edge_tls = services.edge.as_ref().and_then(Edge::tls);
         report.edge_addresses = services.announcer.as_ref().map(Announcer::report);
-
-        if let Some(scheduling) = &mut report.scheduling {
-            scheduling.labels.clone_from(&self.settings.labels);
-            scheduling.taints.clone_from(&self.settings.taints);
-        }
 
         report.execution_error = report
             .execution_error

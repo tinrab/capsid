@@ -8,7 +8,7 @@ use capsid_core::{Category, testing::Result};
 use capsid_database::StoreError;
 use capsid_model::{
     EgressPolicy, InstanceSpec, NodeId, PublishedPort, RequestId, Runtime, RuntimeMode,
-    cluster::Labels,
+    cluster::{Labels, Marks},
     gpu::Kind,
     placement::Tolerations,
     profile::{Ceiling, LimitsUpdate, PolicyUpdate, ProfileUpdate},
@@ -88,6 +88,10 @@ fn worker(labels: &[(&str, &str)]) -> Result<Candidate> {
         .collect();
     Ok(Candidate {
         node,
+        marks: Marks {
+            labels: Labels::try_from(labels)?,
+            taints: Labels::default(),
+        },
         report: Report {
             restore: None,
             peer_network: None,
@@ -106,8 +110,6 @@ fn worker(labels: &[(&str, &str)]) -> Result<Candidate> {
             mode: RuntimeMode::Confined,
             settled_at: Default::default(),
             scheduling: Some(Scheduling {
-                labels: Labels::try_from(labels)?,
-                taints: Default::default(),
                 public_egress: false,
                 overhead_mib: 128,
                 public_egress_mib: 256,
@@ -304,9 +306,7 @@ fn test_tolerations_come_from_the_policy_and_bound_what_a_spec_names() -> Result
     let mut store = testing::store()?;
     project(&mut store)?;
     let mut pool = worker(&[("pool", "x")])?;
-    if let Some(scheduling) = &mut pool.report.scheduling {
-        scheduling.taints = "pool=x".parse()?;
-    }
+    pool.marks.taints = "pool=x".parse()?;
     let candidates = [pool];
     let schedule = |store: &mut ControllerStore, spec: InstanceSpec| {
         store

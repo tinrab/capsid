@@ -10,13 +10,12 @@ use capsid_api as api;
 use capsid_artifact::ArtifactCache;
 use capsid_authority::Authority;
 use capsid_cluster::{
-    ControllerConnections, RaftPeers, Service,
-    agent::{self, HostWorker},
-    finish_replacement,
+    ControllerConnections, RaftPeers, Service, agent::HostWorker, finish_replacement,
 };
 use capsid_controller::{Admission, Channel, Core};
 use capsid_core::{ErrorReport as _, diagnostic, thread::JoinExt as _, throttle::Every};
 use capsid_dataset as dataset;
+use capsid_edge::Listen;
 use capsid_error::{Error, Result};
 use capsid_host::{
     FileLock, ServiceTask, Shutdown, StateRoot,
@@ -67,9 +66,11 @@ pub struct Config {
 
     pub ssh_listen: Option<SocketAddr>,
 
-    // The worker this host runs beside its controller; `None` for a host that
-    // only controls.
-    pub worker: Option<agent::Settings>,
+    // Whether the host also runs a worker beside its controller.
+    pub worker: bool,
+
+    // The edge of that worker.
+    pub edge: Option<Listen>,
 
     // The MCP tools the API serves over HTTP, which live in the binary.
     pub mcp: Arc<dyn api::Mcp>,
@@ -97,6 +98,7 @@ pub async fn serve(config: Config) -> Result<Exit> {
         api_listen,
         ssh_listen,
         worker,
+        edge,
         mcp,
     } = config;
     let Runtime {
@@ -158,9 +160,10 @@ pub async fn serve(config: Config) -> Result<Exit> {
         root: root.clone(),
         ..host
     };
-    let worker = match worker {
-        Some(settings) => HostWorker::open(host, settings, budget).await?,
-        None => None,
+    let worker = if worker {
+        HostWorker::open(host, edge, budget).await?
+    } else {
+        None
     }
     .map(HostWorker::start);
     let failed = worker

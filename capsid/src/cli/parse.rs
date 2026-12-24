@@ -136,6 +136,20 @@ pub(crate) fn label(assignment: &str) -> Result<(String, String)> {
     Ok((key.to_owned(), value.to_owned()))
 }
 
+// A label or taint to set as KEY=VALUE, or to remove as `KEY-`.
+pub(crate) fn mark(change: &str) -> Result<(String, Option<String>)> {
+    if change.contains('=') {
+        let (key, value) = label(change)?;
+        return Ok((key, Some(value)));
+    }
+
+    change
+        .strip_suffix('-')
+        .filter(|key| !key.is_empty())
+        .map(|key| (key.to_owned(), None))
+        .ok_or_else(|| Error::invalid("expected KEY=VALUE, or KEY- to remove it"))
+}
+
 // A request rate, or `none` to remove it.
 #[derive(Clone, Copy)]
 pub(crate) struct Rate(pub(crate) Option<u32>);
@@ -154,6 +168,16 @@ mod tests {
     use capsid_core::testing::Result;
 
     use super::*;
+
+    #[test]
+    fn test_a_mark_is_set_or_removed() -> Result {
+        assert_eq!(mark("a-=b-")?, ("a-".to_owned(), Some("b-".to_owned())));
+        assert_eq!(mark("zone-")?, ("zone".to_owned(), None));
+        for change in ["zone", "-", "zone=", "=a", ""] {
+            assert!(mark(change).is_err(), "{change}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn test_durations_take_a_unit() -> Result {

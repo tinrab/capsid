@@ -1,6 +1,6 @@
 use std::{net::SocketAddr, time::Duration};
 
-use capsid_cluster_protocol::{Enrollment, Grant, TOKEN_LENGTH};
+use capsid_cluster_protocol::{Enrollment, Grant, TOKEN_LENGTH, TokenRequest};
 use capsid_core::{
     range,
     units::{HOUR_MS, SECOND_MS},
@@ -9,7 +9,11 @@ use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_host::secret::random_hex;
 use capsid_identity::{CERT_TTL, Certificate, Identity};
-use capsid_model::{NodeId, cluster::Role, time::UnixMillis};
+use capsid_model::{
+    NodeId,
+    cluster::{Marks, Role},
+    time::UnixMillis,
+};
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, params};
 
@@ -17,10 +21,11 @@ use crate::{
     Registry,
     certificates::{Receipt, insert_certificate},
     ensure_capacity,
+    marks::mark_joined,
 };
 
 const TOKEN_BY_SHA256: &str =
-    "SELECT role, expires_at, node, csr_sha256, certificate FROM enrollment_tokens
+    "SELECT role, expires_at, node, csr_sha256, certificate, marks FROM enrollment_tokens
         WHERE sha256 = ?1";
 
 const CONTROLLER_BY_TOKEN: &str =
@@ -47,7 +52,7 @@ const DELETE_EXPIRED_TOKENS: &str = "DELETE FROM enrollment_tokens WHERE expires
 const COUNT_TOKENS: &str = "SELECT COUNT(*) FROM enrollment_tokens";
 
 const INSERT_TOKEN: &str =
-    "INSERT INTO enrollment_tokens (sha256, role, expires_at) VALUES (?1, ?2, ?3)";
+    "INSERT INTO enrollment_tokens (sha256, role, expires_at, marks) VALUES (?1, ?2, ?3, ?4)";
 
 const ACCEPT_TOKEN: &str =
     "UPDATE enrollment_tokens SET node = ?1, csr_sha256 = ?2, certificate = ?3 WHERE sha256 = ?4";
@@ -70,6 +75,8 @@ struct TokenRecord {
     expires_at: UnixMillis,
 
     accepted: Option<Accepted>,
+
+    marks: Marks,
 }
 
 struct Accepted {
@@ -81,7 +88,7 @@ struct Accepted {
 }
 
 fn token_record(connection: &Connection, hash: &ContentDigest) -> Result<Option<TokenRecord>> {
-    Ok(records::row(connection, TOKEN_BY_SHA256, [hash], |r| {
+    let row = records::row(connection, TOKEN_BY_SHA256, [hash], |r| {
         let accepted = match r.get::<_, Option<NodeId>>(2)? {
             Some(node) => Some(Accepted {
                 node,
@@ -90,12 +97,17 @@ fn token_record(connection: &Connection, hash: &ContentDigest) -> Result<Option<
             }),
             None => None,
         };
+        Ok((r.get(0)?, r.get(1)?, accepted, r.get::<_, String>(5)?))
+    })?;
+    row.map(|(role, expires_at, accepted, marks)| {
         Ok(TokenRecord {
-            role: r.get(0)?,
-            expires_at: r.get(1)?,
+            role,
+            expires_at,
             accepted,
+            marks: records::decode(&marks)?,
         })
-    })?)
+    })
+    .transpose()
 }
 
 impl Registry {
@@ -122,18 +134,19 @@ impl Registry {
             return Ok(member);
         }
 
-        match token_record(&tx, &hash)? {
+        let marks = match token_record(&tx, &hash)? {
             Some(TokenRecord {
                 role: Role::Controller,
                 expires_at,
                 accepted: None,
-            }) if expires_at > now => {}
+                marks,
+            }) if expires_at > now => marks,
             _ => {
                 return Err(Error::denied(
                     "controller credential is invalid, expired, or used",
                 ));
             }
-        }
+        };
 
         if let Some(member) = records::value::<u64>(&tx, MEMBER_BY_NODE, [node])? {
             return Err(Error::conflict(format!(
@@ -143,6 +156,7 @@ impl Registry {
 
         records::execute(&tx, ACCEPT_CONTROLLER_TOKEN, params![hash, node])?;
         records::execute(&tx, ADMIT_CONTROLLER, [node])?;
+        mark_joined(&tx, node, &marks)?;
         let member: u64 = records::one(&tx, NEXT_MEMBER, [])?;
         records::execute(
             &tx,
@@ -159,8 +173,17 @@ impl Registry {
         Ok(member)
     }
 
-    pub fn token(&mut self, role: Role, ttl_ms: u64, now: UnixMillis) -> Result<Grant> {
+    pub fn token(&mut self, request: &TokenRequest, now: UnixMillis) -> Result<Grant> {
+        let TokenRequest {
+            role,
+            ttl_ms,
+            ref marks,
+        } = *request;
         range::check("ttl_ms", ttl_ms, SECOND_MS..=MAX_TOKEN_TTL_MS)?;
+        if role == Role::Proxy && !marks.is_empty() {
+            return Err(Error::invalid("a proxy has no labels or taints"));
+        }
+
         let mut cluster = self.identity.info.clone();
         cluster.controllers = self.controller_endpoints()?;
         cluster.primary()?;
@@ -178,7 +201,12 @@ impl Registry {
         records::execute(
             &tx,
             INSERT_TOKEN,
-            params![ContentDigest::of(token.as_bytes()), role, expires_at],
+            params![
+                ContentDigest::of(token.as_bytes()),
+                role,
+                expires_at,
+                records::encode(marks)?
+            ],
         )?;
         tx.commit()?;
         Ok(Grant {
@@ -223,6 +251,7 @@ impl Registry {
             &record,
         )?;
         records::execute(&tx, ACCEPT_TOKEN, params![request.node, csr, record, hash])?;
+        mark_joined(&tx, request.node, &token.marks)?;
         tx.commit()?;
         Ok(certificate)
     }

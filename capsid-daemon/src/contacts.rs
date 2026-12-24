@@ -33,11 +33,7 @@ impl Contacts {
                 node: node.id,
                 online,
                 silent_ms,
-                labels: node
-                    .report
-                    .as_ref()
-                    .and_then(|report| report.scheduling.as_ref())
-                    .map_or_default(|scheduling| scheduling.labels.clone()),
+                labels: node.marks.labels.clone(),
                 ingress: node
                     .report
                     .as_ref()

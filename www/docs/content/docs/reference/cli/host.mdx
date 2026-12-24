@@ -28,8 +28,6 @@ capsid install [OPTIONS] [-- <DAEMON_FLAGS>...]
 | `--ingress-endpoint INGRESS_ENDPOINT` | Where the other hosts reach this worker, such as 10.0.0.11:7001                                                         |
 | `--api-listen API_LISTEN`             | Serve the API over TLS at this address once the host is a cluster controller                                            |
 | `--ssh-listen SSH_LISTEN`             | Serve SSH to sandboxes at this address                                                                                  |
-| `--label LABELS`                      | A label of this host's worker, as KEY=VALUE                                                                             |
-| `--taint TAINTS`                      | A taint of this host's worker, as KEY=VALUE                                                                             |
 | `--edge EDGE`                         | Serve the routes of every project at this address, such as 0.0.0.0:443                                                  |
 | `--edge-acme`                         | Serve certificates the leader gets from the cluster's ACME CA                                                           |
 | `--no-worker`                         | Run only a controller; instances go to the cluster's workers                                                            |
@@ -37,10 +35,8 @@ capsid install [OPTIONS] [-- <DAEMON_FLAGS>...]
 
 **Rules**
 
-- `--receive` can't be used with `--upgrade`, `--join`, `--ingress-endpoint`, `--api-listen`, `--ssh-listen`, `--label`, `--taint`, `--edge`, `--no-worker`, or `--no-seal-file`.
-- `--upgrade` can't be used with `--join`, `--ingress-endpoint`, `--api-listen`, `--ssh-listen`, `--label`, `--taint`, `--edge`, `--no-worker`, or `--no-seal-file`.
-- `--label` can't be used with `--no-worker`.
-- `--taint` can't be used with `--no-worker`.
+- `--receive` can't be used with `--upgrade`, `--join`, `--ingress-endpoint`, `--api-listen`, `--ssh-listen`, `--edge`, `--no-worker`, or `--no-seal-file`.
+- `--upgrade` can't be used with `--join`, `--ingress-endpoint`, `--api-listen`, `--ssh-listen`, `--edge`, `--no-worker`, or `--no-seal-file`.
 - `--edge` can't be used with `--no-worker`.
 
 ## capsid uninstall
@@ -104,8 +100,6 @@ capsid daemon [OPTIONS]
 | `--api-listen API_LISTEN`                         | none                   |          | Serve the API over TLS for tokens once this node is a cluster controller                                                                                                           |
 | `--ssh-listen SSH_LISTEN`                         | none                   |          | Serve SSH to sandboxes for certificates of the projects' SSH authorities                                                                                                           |
 | `--no-worker`                                     | none                   |          | Run only a controller; instances go to the cluster's workers                                                                                                                       |
-| `--label KEY=VALUE`                               | none                   |          | A label that placement rules can name; repeat for several                                                                                                                          |
-| `--taint TAINTS`                                  | none                   |          | Only instances that tolerate every taint run on this worker, as KEY=VALUE                                                                                                          |
 | `--edge EDGE`                                     | none                   |          | Serve the routes of every project at this address, such as 0.0.0.0:443; an enrolled worker also needs `capsid node allow-edge`                                                     |
 | `--edge-certificates EDGE_CERTIFICATES`           | none                   |          | A directory with NAME.crt and NAME.key files in PEM; without it, the edge speaks plain HTTP                                                                                        |
 | `--edge-acme`                                     | none                   |          | Serve certificates the leader gets from the cluster's ACME CA for the hosts of routes, and answer the CA's TLS-ALPN-01 challenges; `capsid certificate acme put` configures the CA |
@@ -128,7 +122,7 @@ capsid daemon [OPTIONS]
 
 **Rules**
 
-- `--no-worker` can't be used with `--label`, `--taint`, or `--edge`.
+- `--no-worker` can't be used with `--edge`.
 - `--edge-certificates` can't be used with `--edge-behind-tls`.
 - `--edge-acme` can't be used with `--edge-behind-tls`.
 
@@ -143,8 +137,6 @@ capsid worker [OPTIONS] --state-dir <STATE_DIR>
 | Option                                  | Default                | Values   | Meaning                                                                                                                                                                            |
 | --------------------------------------- | ---------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--state-dir STATE_DIR`                 | required               |          | Where the daemon keeps its state                                                                                                                                                   |
-| `--label KEY=VALUE`                     | none                   |          | A label that placement rules can name; repeat for several                                                                                                                          |
-| `--taint TAINTS`                        | none                   |          | Only instances that tolerate every taint run on this worker, as KEY=VALUE                                                                                                          |
 | `--edge EDGE`                           | none                   |          | Serve the routes of every project at this address, such as 0.0.0.0:443; an enrolled worker also needs `capsid node allow-edge`                                                     |
 | `--edge-certificates EDGE_CERTIFICATES` | none                   |          | A directory with NAME.crt and NAME.key files in PEM; without it, the edge speaks plain HTTP                                                                                        |
 | `--edge-acme`                           | none                   |          | Serve certificates the leader gets from the cluster's ACME CA for the hosts of routes, and answer the CA's TLS-ALPN-01 challenges; `capsid certificate acme put` configures the CA |

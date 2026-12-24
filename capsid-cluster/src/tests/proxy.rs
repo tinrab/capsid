@@ -1,7 +1,7 @@
 use std::fs;
 
 use capsid_authority::Authority;
-use capsid_cluster_protocol::{AsNode, Enrollment, IdentityQuery, Renewal};
+use capsid_cluster_protocol::{AsNode, Enrollment, IdentityQuery, Renewal, TokenRequest};
 use capsid_cluster_registry::Registry;
 use capsid_core::{Category, encoding, files, testing::Result};
 use capsid_host::{StateRoot, testing::free_address};
@@ -35,7 +35,9 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
     let info = service
         .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
         .await?;
-    let grant = service.token(Role::Proxy, 900_000).await?;
+    let grant = service
+        .token(TokenRequest::new(Role::Proxy, 900_000))
+        .await?;
     let file = root.path().join("proxy-grant.json");
     capsid_host::atomic_json(&file, &grant)?;
     let state = StateRoot::new(root.path().join("proxy"));
@@ -122,7 +124,9 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
     let info = service
         .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
         .await?;
-    let grant = service.token(Role::Proxy, 900_000).await?;
+    let grant = service
+        .token(TokenRequest::new(Role::Proxy, 900_000))
+        .await?;
     let file = root.path().join("grant.json");
     capsid_host::atomic_json(&file, &grant)?;
     let state = StateRoot::new(root.path().join("proxy"));
@@ -210,8 +214,12 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
     service
         .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
         .await?;
-    let proxy_grant = service.token(Role::Proxy, 900_000).await?;
-    let worker_grant = service.token(Role::Worker, 900_000).await?;
+    let proxy_grant = service
+        .token(TokenRequest::new(Role::Proxy, 900_000))
+        .await?;
+    let worker_grant = service
+        .token(TokenRequest::new(Role::Worker, 900_000))
+        .await?;
     let proxy_file = root.path().join("proxy.json");
     let worker_file = root.path().join("worker.json");
     capsid_host::atomic_json(&proxy_file, &proxy_grant)?;

@@ -125,14 +125,7 @@ struct Edge<'a> {
 
 impl Edge<'_> {
     fn selected(&self, address: &SharedAddress) -> bool {
-        let wanted = &address.spec.edges;
-        wanted.is_empty()
-            || self
-                .node
-                .report
-                .as_ref()
-                .and_then(|report| report.scheduling.as_ref())
-                .is_some_and(|scheduling| scheduling.labels.contains(wanted))
+        self.node.marks.labels.contains(&address.spec.edges)
     }
 
     // Started with `--edge-shared`, and here to take an order.

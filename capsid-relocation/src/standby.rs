@@ -69,5 +69,5 @@ pub(crate) fn choose(
 }
 
 fn label<'a>(candidate: &'a Candidate, key: &str) -> Option<&'a str> {
-    candidate.report.scheduling.as_ref()?.labels.get(key)
+    candidate.marks.labels.get(key)
 }

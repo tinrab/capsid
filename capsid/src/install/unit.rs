@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 
 use capsid_error::{Error, Result};
-use capsid_model::{cluster::Labels, cluster_file::HostRole};
+use capsid_model::cluster_file::HostRole;
 use serde::{Deserialize, Serialize};
 
 use crate::install::layout::{
@@ -47,10 +47,6 @@ pub(crate) struct Setup {
 
     pub(crate) edge: Option<Edge>,
 
-    pub(crate) labels: Labels,
-
-    pub(crate) taints: Labels,
-
     // Flags for the daemon that pass through unchanged.
     pub(crate) args: Vec<String>,
 }
@@ -93,7 +89,7 @@ impl Setup {
 
     // Every flag that install writes, with its values on this host. One that
     // takes no value has the empty one, and one that isn't set has none.
-    fn flags(&self) -> [(&'static str, Vec<String>); 12] {
+    fn flags(&self) -> [(&'static str, Vec<String>); 10] {
         let controller = self.role == HostRole::Controller;
         let when = |on: bool, value: &str| {
             if on {
@@ -103,12 +99,6 @@ impl Setup {
             }
         };
         let address = |listen: Option<SocketAddr>| listen.iter().map(ToString::to_string).collect();
-        let pairs = |labels: &Labels| {
-            labels
-                .iter()
-                .map(|(key, value)| format!("{key}={value}"))
-                .collect()
-        };
         let edge = self.edge.as_ref();
         [
             ("--state-dir", when(!controller, WORKER_STATE)),
@@ -117,8 +107,6 @@ impl Setup {
             ("--api-listen", address(self.api_listen)),
             ("--ssh-listen", address(self.ssh_listen)),
             ("--ingress-endpoint", address(self.ingress)),
-            ("--label", pairs(&self.labels)),
-            ("--taint", pairs(&self.taints)),
             ("--edge", address(edge.map(|edge| edge.listen))),
             ("--edge-acme", when(edge.is_some_and(|edge| edge.acme), "")),
             ("--no-worker", when(controller && !self.worker, "")),

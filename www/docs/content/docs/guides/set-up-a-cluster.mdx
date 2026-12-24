@@ -100,6 +100,7 @@ Without it, nobody can read the cluster's secrets and encrypted volumes after yo
 
 Edit the file and run `cluster up` again.
 A host whose entry changed gets another service and a restart, during which its sandboxes keep running.
+Other `labels` and `taints` take effect without a restart.
 The others stay as they are.
 
 To survive the loss of a controller, name three.

@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use capsid_core::{is_default, named_enum};
 use capsid_model::{
     AgentTag, AttemptId, NodeId,
-    cluster::{Endpoint, Role, WorkerSession},
+    cluster::{Endpoint, Marks, Role, WorkerSession},
     failure::Loss,
     time::BootId,
     versions,
@@ -130,6 +130,9 @@ pub struct Node {
     pub id: NodeId,
 
     pub role: Role,
+
+    #[serde(default, skip_serializing_if = "Marks::is_empty")]
+    pub marks: Marks,
 
     pub availability: Availability,
 

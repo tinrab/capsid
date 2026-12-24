@@ -1,7 +1,7 @@
 use std::{fs, result, time::Duration};
 
 use capsid_authority::Authority;
-use capsid_cluster_protocol::Enrollment;
+use capsid_cluster_protocol::{Enrollment, TokenRequest};
 use capsid_cluster_registry::Registry;
 use capsid_core::{files, testing::Result};
 use capsid_host::{StateRoot, testing::free_address};
@@ -63,7 +63,7 @@ async fn fixture_transport(
     let key = SigningRequest::generate()?;
     let past = UnixMillis::now() - age;
     let mut registry = Registry::open(service.authority(), identity.clone())?;
-    let token = registry.token(role, 900_000, past)?;
+    let token = registry.token(&TokenRequest::new(role, 900_000), past)?;
     let certificate = registry.enroll(
         &Enrollment {
             cluster: info.id,

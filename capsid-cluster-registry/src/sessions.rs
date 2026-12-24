@@ -34,7 +34,8 @@ const PUT_WORKER_SESSION: &str =
 const UPDATE_CONTROLLER_EPOCH: &str = "UPDATE controller_epoch SET generation = ?1 WHERE id = 1";
 
 const LIST_MEMBERS: &str = "
-    SELECT id, role, revoked_at IS NOT NULL, adopted FROM nodes
+    SELECT id, role, revoked_at IS NOT NULL, adopted, COALESCE(node_marks.record, '{}')
+    FROM nodes LEFT JOIN node_marks ON node_marks.node = nodes.id
     WHERE role <> 'controller' ORDER BY id";
 
 const RESTORED: &str =
@@ -441,11 +442,12 @@ impl Registry {
                 r.get::<_, Role>(1)?,
                 r.get::<_, bool>(2)?,
                 r.get::<_, bool>(3)?,
+                r.get::<_, String>(4)?,
             ))
         })?;
         let restored = records::exists(&self.connection, RESTORED, [])?;
         let mut result = Vec::new();
-        for (id, role, revoked, adopted) in members {
+        for (id, role, revoked, adopted, marks) in members {
             let mut node = Node {
                 returning: false,
                 adopted,
@@ -455,6 +457,7 @@ impl Registry {
                 lost: false,
                 id,
                 role,
+                marks: records::decode(&marks)?,
                 availability: Availability::NeverConnected,
                 agent: None,
                 controller_epoch: None,

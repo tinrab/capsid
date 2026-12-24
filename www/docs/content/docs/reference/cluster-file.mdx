@@ -95,7 +95,6 @@ To write your first one, follow [Set up a cluster from one file](/docs/guides/se
 
 | Flags                                                | Instead                                    |
 | ---------------------------------------------------- | ------------------------------------------ |
-| `--label`, `--taint`                                 | `labels`, `taints`                         |
 | `--edge`, `--edge-acme`                              | `edge` and `edge_listen`, and `[acme]`     |
 | `--api-listen`, `--ingress-endpoint`, `--ssh-listen` | `api_port`, `ingress_port`, `ssh_listen`   |
 | `--no-worker`                                        | `worker = false`                           |
@@ -113,6 +112,7 @@ To write your first one, follow [Set up a cluster from one file](/docs/guides/se
 | start the cluster                 | The host is the file's first controller, and none of the controllers is in a cluster                                                                                                                                                  |
 | join the cluster                  | The host isn't in the cluster, and isn't the one that starts it; or it has a controller that a [restored or rebuilt](/docs/guides/recover-a-cluster#bring-the-other-controllers-back) cluster replaced, whose worker keeps everything |
 | change the service and restart it | The host's part of the file has changed, or someone changed its service                                                                                                                                                               |
+| set its labels and taints         | The leader has others for the host than the file; nothing restarts                                                                                                                                                                    |
 | start                             | Only the host's daemon is stopped                                                                                                                                                                                                     |
 | upgrade                           | The host runs another release, and you use `--upgrade`                                                                                                                                                                                |
 

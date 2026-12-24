@@ -49,8 +49,8 @@ fn save(schema: u32) -> Result<Saved> {
     tx.execute(
         "INSERT INTO controllers (member, node, address, api)
          VALUES (1, ?1, '10.0.0.1:7000', '10.0.0.1:7001'),
-                (2, 'b', '10.0.0.2:7000', NULL)",
-        [node],
+                (2, ?2, '10.0.0.2:7000', NULL)",
+        [node, NodeId::new()],
     )?;
     tx.execute(
         "INSERT INTO nodes (id, role) VALUES (?1, 'controller')",
@@ -61,7 +61,7 @@ fn save(schema: u32) -> Result<Saved> {
         [other],
     )?;
     tx.execute(
-        "INSERT INTO enrollment_tokens (sha256, role, expires_at) VALUES ('t', 'worker', 9)",
+        "INSERT INTO enrollment_tokens (sha256, role, expires_at, marks) VALUES ('t', 'worker', 9, '{}')",
         [],
     )?;
     tx.commit()?;

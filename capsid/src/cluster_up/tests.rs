@@ -113,11 +113,16 @@ fn test_a_second_run_changes_nothing() -> Result {
 }
 
 #[test]
-fn test_a_changed_label_restarts_only_its_host() -> Result {
+fn test_a_changed_flag_restarts_only_its_host_and_a_changed_label_none() -> Result {
     let before = file(CLUSTER)?;
     let probes = [applied(&before, "c1")?, applied(&before, "w1")?];
-    let after = file(&CLUSTER.replace("zone = \"a\"", "zone = \"b\""))?;
+    let flag = "labels = { zone = \"a\" }\nargs = [\"--cpu-overcommit\", \"2\"]";
+    let after = file(&CLUSTER.replace("labels = { zone = \"a\" }", flag))?;
     assert_eq!(actions(&after, &probes)?, [vec![], vec![Action::Restart]]);
+
+    // The leader keeps the labels, and `up` asks it for them.
+    let after = file(&CLUSTER.replace("zone = \"a\"", "zone = \"b\""))?;
+    assert_eq!(actions(&after, &probes)?, [vec![], vec![]]);
     Ok(())
 }
 

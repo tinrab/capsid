@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use capsid_cluster_protocol::HostEnrollment;
 use capsid_core::{Category, ErrorReport, IgnoreNotFound, diagnostic, diagnostic::Repeated};
+use capsid_edge::Listen;
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, remove_synced};
 use capsid_identity::{
@@ -16,7 +17,7 @@ use tokio::time;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    agent::{Agent, Reach, Services, Settings, offered},
+    agent::{Agent, Reach, Services, offered},
     controllers::controller_credentials,
 };
 
@@ -28,8 +29,6 @@ const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 pub struct HostWorker {
     root: StateRoot,
 
-    settings: Settings,
-
     services: Services,
 }
 
@@ -38,7 +37,7 @@ impl HostWorker {
     // answers. `None` on a host that can run nothing.
     pub async fn open(
         mut host: Host,
-        settings: Settings,
+        edge: Option<Listen>,
         budget: HostBudget,
     ) -> Result<Option<Self>> {
         if let Err(error) = offered(&mut host.drivers) {
@@ -57,14 +56,10 @@ impl HostWorker {
             Reach::Controller,
             None,
             Some(budget),
-            settings.edge.as_ref(),
+            edge.as_ref(),
         )
         .await?;
-        Ok(Some(Self {
-            root,
-            settings,
-            services,
-        }))
+        Ok(Some(Self { root, services }))
     }
 
     pub fn start(self) -> ServiceTask<Error> {
@@ -109,12 +104,7 @@ impl HostWorker {
     }
 
     async fn session(&self, stop: &CancellationToken) -> Result<()> {
-        let mut agent = Agent::start(
-            &self.root,
-            self.services.link.clone(),
-            Reach::Controller,
-            self.settings.clone(),
-        )?;
+        let mut agent = Agent::start(&self.root, self.services.link.clone(), Reach::Controller)?;
         agent.run(&self.services, stop).await
     }
 }

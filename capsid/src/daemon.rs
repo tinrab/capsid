@@ -6,7 +6,6 @@ use std::{
 };
 
 use capsid_client::DEFAULT_SOCKET;
-use capsid_cluster::agent::Settings;
 use capsid_core::units::MIB;
 use capsid_daemon::{
     BuilderConcurrency,
@@ -20,13 +19,10 @@ use capsid_edge::Listen;
 use capsid_error::{Error, Result};
 use capsid_host::{StateRoot, StorageOptions};
 use capsid_identity::Connectivity;
-use capsid_model::{
-    cluster::{Endpoint, Labels},
-    project::parse_mib,
-};
+use capsid_model::{cluster::Endpoint, project::parse_mib};
 use clap::{Args, value_parser};
 
-use crate::{cli::parse, exit, mcp::remote};
+use crate::{exit, mcp::remote};
 
 #[derive(Args)]
 pub(crate) struct RuntimeArgs {
@@ -168,17 +164,7 @@ impl From<RuntimeArgs> for RuntimeOptions {
 }
 
 #[derive(Args)]
-struct LabelArgs {
-    #[arg(long = "label", value_parser = parse::label, value_name = "KEY=VALUE", help = "A label that placement rules can name; repeat for several")]
-    labels: Vec<(String, String)>,
-
-    #[arg(
-        long = "taint",
-        value_parser = parse::label,
-        help = "Only instances that tolerate every taint run on this worker, as KEY=VALUE"
-    )]
-    taints: Vec<(String, String)>,
-
+struct EdgeArgs {
     #[arg(
         long,
         help = "Serve the routes of every project at this address, such as 0.0.0.0:443; an enrolled worker also needs `capsid node allow-edge`"
@@ -216,8 +202,8 @@ struct LabelArgs {
     edge_shared: bool,
 }
 
-impl LabelArgs {
-    fn settings(self) -> Result<Settings> {
+impl EdgeArgs {
+    fn listen(self) -> Result<Option<Listen>> {
         if self.edge_shared
             && let Some(address) = self.edge
             && !address.ip().is_unspecified()
@@ -228,17 +214,13 @@ impl LabelArgs {
             )));
         }
 
-        Ok(Settings {
-            labels: Labels::from_pairs(self.labels)?,
-            taints: Labels::from_pairs(self.taints)?,
-            edge: self.edge.map(|address| Listen {
-                address,
-                certificates: self.edge_certificates,
-                acme: self.edge_acme,
-                behind_tls: self.edge_behind_tls,
-                shared: self.edge_shared,
-            }),
-        })
+        Ok(self.edge.map(|address| Listen {
+            address,
+            certificates: self.edge_certificates,
+            acme: self.edge_acme,
+            behind_tls: self.edge_behind_tls,
+            shared: self.edge_shared,
+        }))
     }
 }
 
@@ -287,13 +269,13 @@ pub(crate) struct DaemonArgs {
 
     #[arg(
         long,
-        conflicts_with_all = ["labels", "taints", "edge"],
+        conflicts_with = "edge",
         help = "Run only a controller; instances go to the cluster's workers"
     )]
     no_worker: bool,
 
     #[command(flatten)]
-    labels: LabelArgs,
+    edge: EdgeArgs,
 
     #[command(flatten)]
     runtime: RuntimeArgs,
@@ -305,7 +287,7 @@ pub(crate) struct WorkerArgs {
     state_dir: StateRoot,
 
     #[command(flatten)]
-    labels: LabelArgs,
+    edge: EdgeArgs,
 
     #[arg(
         long,
@@ -329,7 +311,6 @@ pub(crate) struct WorkerArgs {
 
 pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitCode> {
     capsid_host::raise_descriptor_limit()?;
-    let settings = args.labels.settings()?;
     let exit = daemon::serve(daemon::Config {
         state_dir: args.state_dir,
         runtime: args.runtime.into(),
@@ -340,7 +321,8 @@ pub(crate) async fn run(args: DaemonArgs, socket: Option<&Path>) -> Result<ExitC
         registry_ca: args.registry_ca,
         api_listen: args.api_listen,
         ssh_listen: args.ssh_listen,
-        worker: (!args.no_worker).then_some(settings),
+        worker: !args.no_worker,
+        edge: args.edge.listen()?,
         mcp: remote::tools(),
     })
     .await?;
@@ -361,7 +343,7 @@ pub(crate) async fn worker(args: WorkerArgs) -> Result<ExitCode> {
     host::serve_worker(WorkerConfig {
         state_dir: args.state_dir,
         runtime: args.runtime.into(),
-        settings: args.labels.settings()?,
+        edge: args.edge.listen()?,
         connectivity,
     })
     .await?;

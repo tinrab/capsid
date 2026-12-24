@@ -35,7 +35,7 @@ To change it later, you have to [rebuild the cluster](/docs/guides/recover-a-clu
 On the first host, write an enrollment file and copy it to the second one:
 
 ```sh
-sudo capsid cluster token --output /root/worker-1.json
+sudo capsid cluster token --label zone=a --output /root/worker-1.json
 sudo scp /root/worker-1.json root@10.0.0.11:/root/
 ```
 
@@ -44,13 +44,14 @@ enrollment file written to /root/worker-1.json
 ```
 
 The file lets one host join, in the next 15 minutes.
+`--label` gives the host a name that you can place work by.
 
 On the second host, install Capsid with it.
 Use the release that the controller runs:
 
 ```sh
 sudo capsid-VERSION/bin/capsid install --join /root/worker-1.json \
-  --ingress-endpoint 10.0.0.11:7001 --label zone=a
+  --ingress-endpoint 10.0.0.11:7001
 ```
 
 ```txt
@@ -60,9 +61,8 @@ Capsid VERSION runs as capsid-worker.service
 The command returns when the worker has reached the controller.
 If it can't, for example because a firewall blocks port 7000, the command fails after 45 seconds with the end of the worker's log.
 
-- `--ingress-endpoint` is where the other hosts reach this one, for `capsid exec` and private services.
-  If they can't connect to it, pass `-- --control-only` instead, and the controller carries that traffic.
-- `--label` is a name that you can place work by.
+`--ingress-endpoint` is where the other hosts reach this one, for `capsid exec` and private services.
+If they can't connect to it, pass `-- --control-only` instead, and the controller carries that traffic.
 
 This host has no controller.
 Its state is in `/var/lib/capsid-worker`, and [Change the daemon's flags](/docs/guides/change-the-daemons-flags) shows how to change its flags later.
@@ -77,6 +77,13 @@ sudo capsid cluster nodes
 NODE                                  STATE   SCHEDULING  ARCH    MODE    CPUS  CHECKPOINTS  LABELS  TAINTS
 5d0c1c1e-3f0e-4a55-9a43-0f6f4f2b7f10  online  enabled     x86_64  jailed  16    0/50GiB      -       -
 ea4b271b-5a42-4229-b6c5-76d5bd588640  online  enabled     x86_64  jailed  16    0/50GiB      zone=a  -
+```
+
+You can change a worker's labels at any time.
+This sets one and removes another:
+
+```sh
+sudo capsid cluster label NODE disk=ssd zone-
 ```
 
 ## Run something there
@@ -112,7 +119,7 @@ To run a service only on some hosts, require their label in the manifest:
 
 ```toml
 [placement.labels]
-zone = "a"
+disk = "ssd"
 ```
 
 ## Clean up

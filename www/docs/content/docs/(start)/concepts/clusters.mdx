@@ -44,8 +44,9 @@ You can steer the choice in three ways:
 - Give a worker a **taint**, which keeps everything off that doesn't tolerate it.
   Use one to reserve expensive hosts.
 
-Labels and taints are flags of a host's daemon, as [Change the daemon's flags](/docs/guides/change-the-daemons-flags) shows.
-A taint doesn't move what's already there.
+You set both with `capsid cluster label` and `capsid cluster taint`, or in the token that a host joins with.
+The controllers keep them, so a worker can't change its own.
+A new taint doesn't move what's already there.
 A project's [profile](/docs/concepts/profiles) decides which taints its sandboxes may tolerate, and `default` allows none.
 
 A workload can also spread over a label, or stay away from another workload:

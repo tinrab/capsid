@@ -20,7 +20,7 @@ use capsid_identity::{ControlTransport, Info, private_read};
 use capsid_model::{
     IdempotentRequest, NodeId, RequestId,
     api::{self, Revocation, SshHostKey, route},
-    cluster::{Endpoint, Labels, Role},
+    cluster::{Endpoint, Labels, MarkRequest, Marks, Role},
     drain::{Blocker, DrainRequest, Inspection as Drain, Phase},
     failure::LostWorker,
 };
@@ -115,6 +115,16 @@ pub(crate) enum DaemonCommand {
 
     #[command(about = "List the workers and proxies")]
     Nodes,
+
+    #[command(
+        about = "Set labels of a worker, which placement rules can name, or remove them; what runs there stays"
+    )]
+    Label(MarkArgs),
+
+    #[command(
+        about = "Set taints of a worker, so that only instances that tolerate them are placed there, or remove them; what runs there stays"
+    )]
+    Taint(MarkArgs),
 
     #[command(about = "Write an enrollment file with which one host may join")]
     Token(TokenArgs),
@@ -220,6 +230,35 @@ pub(crate) struct TokenArgs {
         help = "How long the enrollment token stays valid, from 1s to 1h"
     )]
     ttl: Duration,
+
+    #[arg(
+        long = "label",
+        value_parser = parse::label,
+        value_name = "KEY=VALUE",
+        help = "A label for the host's worker, which placement rules can name; repeat for several"
+    )]
+    labels: Vec<(String, String)>,
+
+    #[arg(
+        long = "taint",
+        value_parser = parse::label,
+        value_name = "KEY=VALUE",
+        help = "A taint for the host's worker, which takes only instances that tolerate all of them; repeat for several"
+    )]
+    taints: Vec<(String, String)>,
+}
+
+#[derive(Args)]
+pub(crate) struct MarkArgs {
+    node: NodeId,
+
+    #[arg(
+        required = true,
+        value_parser = parse::mark,
+        value_name = "CHANGE",
+        help = "KEY=VALUE sets it, and KEY- removes it; repeat for several"
+    )]
+    changes: Vec<(String, Option<String>)>,
 }
 
 #[derive(Args)]
@@ -328,6 +367,20 @@ async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Resu
             let nodes: Vec<Node> = client.get(route::CLUSTER_NODES).await?;
             output.table(&nodes, list_nodes(&nodes))?;
             Ok(ExitCode::SUCCESS)
+        }
+        DaemonCommand::Label(MarkArgs { node, changes }) => {
+            let request = MarkRequest {
+                labels: changes.into_iter().collect(),
+                ..MarkRequest::default()
+            };
+            mark(client, node, &request, output).await
+        }
+        DaemonCommand::Taint(MarkArgs { node, changes }) => {
+            let request = MarkRequest {
+                taints: changes.into_iter().collect(),
+                ..MarkRequest::default()
+            };
+            mark(client, node, &request, output).await
         }
         DaemonCommand::Token(args) => token(client, args, output).await,
         DaemonCommand::Revoke { node } => {
@@ -465,11 +518,28 @@ async fn token(client: &Client, args: TokenArgs, output: Output) -> Result<ExitC
     let request = TokenRequest {
         role: args.role,
         ttl_ms: millis(args.ttl),
+        marks: Marks {
+            labels: Labels::from_pairs(args.labels)?,
+            taints: Labels::from_pairs(args.taints)?,
+        },
     };
     let file = JsonFile::create(&args.file)?;
     let grant: Grant = client.post(route::CLUSTER_TOKENS, &request).await?;
     file.publish(&grant)?;
     output.written("enrollment file", &args.file)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn mark(
+    client: &Client,
+    node: NodeId,
+    request: &MarkRequest,
+    output: Output,
+) -> Result<ExitCode> {
+    let marks: Marks = client
+        .post(&route::cluster_node_marks(node), request)
+        .await?;
+    output.describe(&marks)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -614,8 +684,7 @@ fn list_nodes(nodes: &[Node]) -> Table {
         Table::new("NODE\tSTATE\tSCHEDULING\tARCH\tMODE\tCPUS\tCHECKPOINTS\tLABELS\tTAINTS");
     for node in nodes {
         let report = node.report.as_ref();
-        let scheduling = report.and_then(|report| report.scheduling.as_ref());
-        let pairs = |labels: Option<&Labels>| or_dash(labels.filter(|labels| !labels.is_empty()));
+        let pairs = |labels: &Labels| or_dash((!labels.is_empty()).then(|| labels.to_string()));
         table.row(format_args!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             node.id,
@@ -631,8 +700,8 @@ fn list_nodes(nodes: &[Node]) -> Table {
             or_dash(report.map(|report| report.mode)),
             or_dash(report.map(|report| report.capacity.logical_cpus)),
             or_dash(report.map(|report| checkpoint_storage(&report.capacity))),
-            pairs(scheduling.map(|scheduling| &scheduling.labels)),
-            pairs(scheduling.map(|scheduling| &scheduling.taints)),
+            pairs(&node.marks.labels),
+            pairs(&node.marks.taints),
         ));
     }
     table

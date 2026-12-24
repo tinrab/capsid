@@ -2,12 +2,13 @@
 # kept off the workers that run its cache, and on workers with local SSDs
 # where they have room.
 #
-# Start each worker with its zone, and the reporting pool's workers with a
+# Give each worker its zone as a label, and the reporting pool's workers with a
 # taint that keeps everything else off them:
 #
-# capsid worker --state-dir /var/lib/capsid-worker --label zone=a --label disk=ssd
-# capsid worker --state-dir /var/lib/capsid-worker --label zone=b
-# capsid worker --state-dir /var/lib/capsid-worker --label zone=b --label pool=reports --taint pool=reports
+# capsid cluster label NODE zone=a disk=ssd
+# capsid cluster label NODE zone=b
+# capsid cluster label NODE zone=b pool=reports
+# capsid cluster taint NODE pool=reports
 #
 # capsid pull docker.io/library/python:3.13-slim
 # capsid deploy web.toml

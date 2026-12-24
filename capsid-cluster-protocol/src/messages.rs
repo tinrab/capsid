@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use capsid_identity::{Certificate, ControlTransport, Info};
 use capsid_model::{
     ClusterId, NodeId, RequestId, TicketId,
-    cluster::{Endpoint, Role, WorkerSession},
+    cluster::{Endpoint, Marks, Role, WorkerSession},
     time::UnixMillis,
 };
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,20 @@ pub struct TokenRequest {
     pub role: Role,
 
     pub ttl_ms: u64,
+
+    // What the host that joins is marked with from its start.
+    #[serde(default, skip_serializing_if = "Marks::is_empty")]
+    pub marks: Marks,
+}
+
+impl TokenRequest {
+    pub fn new(role: Role, ttl_ms: u64) -> Self {
+        Self {
+            role,
+            ttl_ms,
+            marks: Marks::default(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]

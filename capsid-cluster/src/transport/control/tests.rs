@@ -8,7 +8,7 @@ use std::{
 };
 
 use capsid_authority::Authority;
-use capsid_cluster_protocol::BindRequest;
+use capsid_cluster_protocol::{BindRequest, TokenRequest};
 use capsid_cluster_registry::Registry;
 use capsid_core::{Category, files, testing::Result};
 use capsid_error::Error;
@@ -39,7 +39,7 @@ fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
     Registry::initialize(&controller, &identity)?;
     let mut registry = Registry::open(&controller, identity.clone())?;
     let current = UnixMillis::now();
-    let grant = registry.token(Role::Worker, 900_000, current)?;
+    let grant = registry.token(&TokenRequest::new(Role::Worker, 900_000), current)?;
     let key = SigningRequest::generate()?;
     let mut request = enrollment(&grant, NodeId::new(), Role::Worker)?;
     request.csr = key.csr;

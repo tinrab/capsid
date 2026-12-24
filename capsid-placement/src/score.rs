@@ -7,7 +7,7 @@ use capsid_core::{len_u64, units::mib};
 use capsid_model::{
     EgressPolicy, InstanceId, InstanceSpec, Launch, NodeId, ProjectId, PublishedPort, Resources,
     Runtime, WorkloadId,
-    cluster::Labels,
+    cluster::{Labels, Marks},
     dataset,
     execution::ACTIVE_CAPACITY,
     gpu::{Gpu, Kind, Kinds},
@@ -28,6 +28,8 @@ const PERCENT: u64 = 100;
 #[derive(Debug, Clone)]
 pub struct Candidate {
     pub node: NodeId,
+
+    pub marks: Marks,
 
     pub report: Report,
 }
@@ -489,7 +491,7 @@ fn evaluate(
             .any(|resident| resident.id == Some(id) && resident.worker == node.candidate.node)
     });
     if !staying {
-        rules(inputs, node, capabilities, request, excluded, siblings)?;
+        rules(inputs, node, request, excluded, siblings)?;
     }
 
     host_ports(inputs, node.candidate.node, request, excluded)?;
@@ -502,7 +504,7 @@ fn evaluate(
     };
     Ok(Rank {
         gpu_preference,
-        preferences: Reverse(request.rules.preference(&capabilities.labels)),
+        preferences: Reverse(request.rules.preference(&node.candidate.marks.labels)),
         spread: spread(inputs, node, request),
         siblings,
         gpus_left,
@@ -545,16 +547,12 @@ fn publishes(report: &Report, demand: &Demand) -> Result<(), Rejection> {
     Ok(())
 }
 
-fn labelled(
-    capabilities: &Scheduling,
-    labels: &Labels,
-    tolerate: &Labels,
-) -> Result<(), Rejection> {
-    if !capabilities.labels.contains(labels) {
+fn marked(marks: &Marks, labels: &Labels, tolerate: &Labels) -> Result<(), Rejection> {
+    if !marks.labels.contains(labels) {
         return Err(Rejection::Labels);
     }
 
-    if !tolerate.contains(&capabilities.taints) {
+    if !tolerate.contains(&marks.taints) {
         return Err(Rejection::Taint);
     }
     Ok(())
@@ -570,9 +568,9 @@ pub fn covers(
     tolerate: &Labels,
 ) -> Result<(), Rejection> {
     let report = &candidate.report;
-    let Eligible { capabilities, .. } = eligible(report, demand)?;
+    eligible(report, demand)?;
     publishes(report, demand)?;
-    labelled(capabilities, labels, tolerate)
+    marked(&candidate.marks, labels, tolerate)
 }
 
 // The hard rules: the worker's labels and taints, the replicas it already
@@ -580,7 +578,6 @@ pub fn covers(
 fn rules(
     inputs: &Inputs<'_>,
     node: &Node<'_>,
-    capabilities: &Scheduling,
     request: &Request<'_>,
     excluded: &[InstanceId],
     siblings: usize,
@@ -593,7 +590,11 @@ fn rules(
         return Err(Rejection::Node);
     }
 
-    labelled(capabilities, &request.rules.labels, request.tolerate)?;
+    marked(
+        &node.candidate.marks,
+        &request.rules.labels,
+        request.tolerate,
+    )?;
     if request
         .rules
         .max_per_worker
@@ -682,13 +683,7 @@ fn spread(inputs: &Inputs<'_>, node: &Node<'_>, request: &Request<'_>) -> usize 
     let Some(key) = &request.rules.spread else {
         return 0;
     };
-    let value = |node: &Node<'_>| {
-        node.candidate
-            .report
-            .scheduling
-            .as_ref()
-            .and_then(|scheduling| scheduling.labels.get(key).map(str::to_owned))
-    };
+    let value = |node: &Node<'_>| node.candidate.marks.labels.get(key).map(str::to_owned);
     let own = value(node);
     inputs
         .nodes
@@ -1093,11 +1088,4 @@ fn load(
         return Err(Rejection::GpuRoom);
     }
     Ok(own.cpu)
-}
-
-pub fn labels_match(required: &Labels, report: &Report) -> bool {
-    report
-        .scheduling
-        .as_ref()
-        .is_some_and(|capabilities| capabilities.labels.contains(required))
 }

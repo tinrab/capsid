@@ -9,7 +9,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, EgressPolicy, NamedCreation, NetworkId, ObservedState, OperationKind,
     PreparationId, RunSpec, Runtime, RuntimeMode, Valid, VolumeId,
-    cluster::Labels,
+    cluster::{Labels, Marks},
     drain::DrainRequest,
     gpu,
     job::{self, Outcome, group},
@@ -22,7 +22,7 @@ use capsid_model::{
     workload::{Spec, Workload},
 };
 use capsid_placement::{
-    covers, labels_match,
+    covers,
     node::{Capability, Capacity, Ingress, Report, Scheduling},
     reservation::Reservations,
 };
@@ -562,6 +562,11 @@ fn candidate(cpu: usize) -> Candidate {
     let node = NodeId::new();
     Candidate {
         node,
+        marks: Marks {
+            labels: Labels::try_from(BTreeMap::from([("zone".into(), "a".into())]))
+                .unwrap_or_else(|error| panic!("invalid test labels: {error}")),
+            taints: Labels::default(),
+        },
         report: Report {
             restore: None,
             peer_network: None,
@@ -580,9 +585,6 @@ fn candidate(cpu: usize) -> Candidate {
             mode: RuntimeMode::Confined,
             settled_at: Default::default(),
             scheduling: Some(Scheduling {
-                labels: Labels::try_from(BTreeMap::from([("zone".into(), "a".into())]))
-                    .unwrap_or_else(|error| panic!("invalid test labels: {error}")),
-                taints: Labels::default(),
                 public_egress: false,
                 overhead_mib: 128,
                 public_egress_mib: 256,
@@ -753,14 +755,6 @@ fn test_stopped_deleting_and_unknown_instances_hold_capacity_until_removed() -> 
 fn test_labels_capabilities_and_each_resource_bound_filter_candidates() -> Result {
     let (_, spec) = input("first")?;
     let mut worker = candidate(1);
-    assert!(labels_match(
-        &Labels::try_from(BTreeMap::from([("zone".into(), "a".into())]))?,
-        &worker.report
-    ));
-    assert!(!labels_match(
-        &Labels::try_from(BTreeMap::from([("zone".into(), "b".into())]))?,
-        &worker.report
-    ));
     // Every change below independently makes an otherwise fitting node ineligible.
     for axis in [
         "cpu",
@@ -1046,10 +1040,10 @@ fn test_replica_spreading_precedes_lower_total_cpu_usage() -> Result {
 
 fn labelled(cpu: usize, labels: &str, taints: &str) -> Result<Candidate> {
     let mut worker = candidate(cpu);
-    if let Some(scheduling) = &mut worker.report.scheduling {
-        scheduling.labels = labels.parse()?;
-        scheduling.taints = taints.parse()?;
-    }
+    worker.marks = Marks {
+        labels: labels.parse()?,
+        taints: taints.parse()?,
+    };
     Ok(worker)
 }
 
@@ -1074,6 +1068,7 @@ fn place_with(
 fn pinned(worker: &Candidate) -> Candidate {
     Candidate {
         node: worker.node,
+        marks: worker.marks.clone(),
         report: worker.report.clone(),
     }
 }

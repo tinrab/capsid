@@ -1177,6 +1177,7 @@ dependencies = [
  "capsid-database",
  "capsid-dataset",
  "capsid-disk",
+ "capsid-edge",
  "capsid-egress",
  "capsid-error",
  "capsid-guest-gateway",

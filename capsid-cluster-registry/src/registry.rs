@@ -18,6 +18,8 @@ use capsid_store::ControllerStore;
 use rusqlite::{Connection, Params, params};
 use serde::{Deserialize, Serialize};
 
+use crate::marks::DELETE_MARKS;
+
 // How long after its end a member's certificate can be renewed.
 const RENEWAL_GRACE: Duration = Duration::from_hours(7 * 24);
 
@@ -322,6 +324,7 @@ impl Registry {
         // A forgotten worker never returns, so its proxy route would only
         // hold a place under the cluster's cap.
         records::execute(&tx, DELETE_PROXY_ROUTE_BY_NODE, [node])?;
+        records::execute(&tx, DELETE_MARKS, [node])?;
         tx.commit()?;
         self.connection.commits().routes_changed();
         Ok(())

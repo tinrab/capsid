@@ -1,6 +1,6 @@
 use std::net::SocketAddr;
 
-use capsid_cluster_protocol::{AsNode, Enrollment, Renewal, sessions::Availability};
+use capsid_cluster_protocol::{AsNode, Enrollment, Renewal, TokenRequest, sessions::Availability};
 use capsid_cluster_registry::{Registry, placement::require_worker, testing::report};
 use capsid_core::{Category, files, testing::Result};
 use capsid_host::{StateRoot, testing::free_address};
@@ -47,7 +47,7 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot
     let key = SigningRequest::generate()?;
     let past = UnixMillis::now() - age;
     let mut registry = Registry::open(service.authority(), identity.clone())?;
-    let grant = registry.token(Role::Worker, 900_000, past)?;
+    let grant = registry.token(&TokenRequest::new(Role::Worker, 900_000), past)?;
     let certificate = registry.enroll(
         &Enrollment {
             cluster: info.id,
@@ -78,8 +78,6 @@ async fn test_worker_admission_uses_current_execution_capability() -> Result {
     let (root, service, worker, mut report) = fixture(Duration::from_mins(30)).await?;
     let state = StateRoot::new(root.path());
     report.scheduling = Some(node::Scheduling {
-        labels: Default::default(),
-        taints: Default::default(),
         public_egress: false,
         overhead_mib: 128,
         public_egress_mib: 0,
@@ -103,7 +101,10 @@ async fn test_heartbeats_teach_a_worker_controllers_that_joined_after_its_enroll
     let joined: SocketAddr = "127.0.0.1:9".parse()?;
     {
         let mut registry = Registry::open(service.authority(), identity.clone())?;
-        let grant = registry.token(Role::Controller, 900_000, UnixMillis::now())?;
+        let grant = registry.token(
+            &TokenRequest::new(Role::Controller, 900_000),
+            UnixMillis::now(),
+        )?;
         registry.join_controller(&grant.token, NodeId::new(), joined, None, UnixMillis::now())?;
     }
     let enrolled = load_membership(&worker, Role::Worker)?.cluster.controllers;

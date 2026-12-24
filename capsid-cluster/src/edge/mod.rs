@@ -118,8 +118,7 @@ fn present(store: &ControllerStore, node: &Node, required: &[Capability]) -> boo
 
 fn region(nodes: &[Node], node: NodeId) -> Option<&str> {
     let node = nodes.iter().find(|known| known.id == node)?;
-    let scheduling = node.report.as_ref()?.scheduling.as_ref()?;
-    scheduling.labels.get(REGION_LABEL)
+    node.marks.labels.get(REGION_LABEL)
 }
 
 // Those of `workers` in another region than `node`. One that doesn't say where

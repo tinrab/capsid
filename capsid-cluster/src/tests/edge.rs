@@ -9,7 +9,6 @@ use capsid_model::{
     private_network::Endpoint,
     time::UnixMillis,
 };
-use capsid_placement::node::Scheduling;
 use capsid_store::testing;
 
 use crate::{
@@ -32,16 +31,7 @@ pub(crate) fn serving(id: NodeId, port: u16) -> Node {
 }
 
 pub(crate) fn label(node: &mut Node, key: &str, value: &str) -> Result {
-    if let Some(report) = &mut node.report {
-        report.scheduling = Some(Scheduling {
-            labels: Labels::from_pairs([(key.to_owned(), value.to_owned())])?,
-            taints: Default::default(),
-            public_egress: false,
-            overhead_mib: 0,
-            public_egress_mib: 0,
-            gpu_headroom_percent: 0,
-        });
-    }
+    node.marks.labels = Labels::from_pairs([(key.to_owned(), value.to_owned())])?;
     Ok(())
 }
 
