@@ -49,13 +49,14 @@ const IDENTITY: &str = "SELECT cluster, ca FROM cluster_identity WHERE id = 1";
 
 // A controller leaves through its own removal, which keeps the consensus
 // group's membership.
-const REVOKE_MEMBER: &str = "UPDATE nodes SET revoked = 1 WHERE id = ?1 AND role <> 'controller'";
+const REVOKE_MEMBER: &str = "UPDATE nodes SET revoked_at = COALESCE(revoked_at, ?2)
+    WHERE id = ?1 AND role <> 'controller'";
 
 const REVOKE_CONTROLLER: &str =
-    "UPDATE nodes SET revoked = 1 WHERE id = ?1 AND role = 'controller'";
+    "UPDATE nodes SET revoked_at = ?2 WHERE id = ?1 AND role = 'controller'";
 
-const FORGET_WORKER: &str =
-    "UPDATE nodes SET revoked = 1, forgotten = 1 WHERE id = ?1 AND role = 'worker'";
+const FORGET_WORKER: &str = "UPDATE nodes SET revoked_at = COALESCE(revoked_at, ?2), forgotten = 1
+        WHERE id = ?1 AND role = 'worker'";
 
 const SET_CONTROLLER_ADDRESS: &str = "UPDATE controllers SET address = ?2 WHERE node = ?1";
 
@@ -63,7 +64,8 @@ const DELETE_PROXY_ROUTE_BY_NODE: &str = "DELETE FROM proxy_routes WHERE node = 
 
 const DELETE_CONTROLLER: &str = "DELETE FROM controllers WHERE member = ?1";
 
-const CONTROLLER_REVOKED: &str = "SELECT revoked FROM nodes WHERE id = ?1 AND role = 'controller'";
+const CONTROLLER_REVOKED: &str =
+    "SELECT revoked_at IS NOT NULL FROM nodes WHERE id = ?1 AND role = 'controller'";
 
 pub struct Registry {
     pub connection: ReplicatedConnection,
@@ -258,18 +260,18 @@ impl Registry {
             .collect())
     }
 
-    pub fn revoke(&mut self, node: NodeId) -> Result<()> {
+    pub fn revoke(&mut self, node: NodeId, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
-        if records::execute(&tx, REVOKE_MEMBER, [node])? == 0 {
+        if records::execute(&tx, REVOKE_MEMBER, params![node, now])? == 0 {
             return Err(Error::not_found("no worker or proxy has this node ID"));
         }
         Ok(tx.commit()?)
     }
 
     // Revokes a worker the operator declared lost.
-    pub fn forget(&mut self, node: NodeId) -> Result<()> {
+    pub fn forget(&mut self, node: NodeId, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
-        if records::execute(&tx, FORGET_WORKER, [node])? == 0 {
+        if records::execute(&tx, FORGET_WORKER, params![node, now])? == 0 {
             return Err(Error::not_found("no worker has this node ID"));
         }
 
@@ -279,12 +281,12 @@ impl Registry {
         Ok(tx.commit()?)
     }
 
-    pub fn remove_controller(&mut self, member: u64) -> Result<()> {
+    pub fn remove_controller(&mut self, member: u64, now: UnixMillis) -> Result<()> {
         let tx = self.connection.write()?;
         let node: Option<NodeId> = records::value(&tx, CONTROLLER_BY_MEMBER, [member])?;
         if let Some(node) = node {
             records::execute(&tx, DELETE_CONTROLLER, [member])?;
-            records::execute(&tx, REVOKE_CONTROLLER, [node])?;
+            records::execute(&tx, REVOKE_CONTROLLER, params![node, now])?;
         }
         Ok(tx.commit()?)
     }

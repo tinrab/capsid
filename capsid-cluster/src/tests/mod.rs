@@ -1,3 +1,4 @@
+mod certificates;
 mod credential_recovery;
 mod direct_attachments;
 mod edge;

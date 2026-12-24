@@ -11,6 +11,7 @@ use aws_lc_rs::{
     },
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use capsid_core::encoding;
 use capsid_model::{KmsKeyId, ProjectId, kms::KeyType};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -22,8 +23,6 @@ const PREFIX: &str = "capsid:v";
 
 // The bytes of an AES-256 key, a data key, and an HMAC key.
 const SYMMETRIC_KEY_BYTES: usize = 32;
-
-const PEM_LINE: usize = 64;
 
 // What a ciphertext is bound to: it opens only under the key and version
 // that made it, in its project, with the same context.
@@ -202,15 +201,7 @@ pub fn public_key(key_type: KeyType, material: &[u8]) -> Result<String> {
             )));
         }
     };
-    let encoded = STANDARD.encode(der);
-    let mut pem = String::from("-----BEGIN PUBLIC KEY-----\n");
-    for line in encoded.as_bytes().chunks(PEM_LINE) {
-        pem.push_str(&String::from_utf8_lossy(line));
-        pem.push('\n');
-    }
-
-    pem.push_str("-----END PUBLIC KEY-----\n");
-    Ok(pem)
+    Ok(encoding::pem("PUBLIC KEY", &der))
 }
 
 #[cfg(test)]

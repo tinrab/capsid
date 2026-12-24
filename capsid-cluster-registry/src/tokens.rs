@@ -49,7 +49,7 @@ const NODE_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM nodes WHERE id = ?1)";
 
 const COUNT_NODES: &str = "SELECT COUNT(DISTINCT id) FROM nodes";
 
-const NODE_REVOKED: &str = "SELECT revoked FROM nodes WHERE id = ?1 AND role = ?2";
+const NODE_REVOKED: &str = "SELECT revoked_at IS NOT NULL FROM nodes WHERE id = ?1 AND role = ?2";
 
 const MAX_TOKENS: u64 = 4096;
 

@@ -92,7 +92,7 @@ pub(crate) fn check_removed(
 
 pub fn remove_controller(root: &StateRoot, store: &ControllerStore, member: u64) -> Result<()> {
     store.remove_controller(member)?;
-    Registry::load(root, store)?.remove_controller(member)
+    Registry::load(root, store)?.remove_controller(member, UnixMillis::now())
 }
 
 pub(crate) fn join(

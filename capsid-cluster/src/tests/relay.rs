@@ -206,7 +206,7 @@ fn test_relay_selection_never_falls_back_after_configuration_and_requires_live_c
     assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
     poll.sequence = NonZeroU64::new(2).ok_or("sequence")?;
     assert!(f.send(&poll)?.workers.is_empty());
-    registry.revoke(f.proxy)?;
+    registry.revoke(f.proxy, UnixMillis::now())?;
     assert!(f.send(&poll).is_err());
     assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
     assert!(!registry.relays(Moment::now()?)?[0].online);
@@ -247,7 +247,7 @@ fn test_proxy_and_worker_authorization_share_the_claim_transaction_and_expired_r
     assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
     assert!(check(&registry.connection, &plan, Moment::now()?).is_err());
     f.send(&poll)?;
-    registry.revoke(f.proxy)?;
+    registry.revoke(f.proxy, UnixMillis::now())?;
     let mut called = false;
     assert!(
         registry

@@ -23,7 +23,7 @@ use capsid_ledger_storage::Ledgers;
 use capsid_membership::{
     self as membership, MemberLink, Renewer, fatal, load_membership,
     p2p::{Network, PeerTraffic},
-    renew_locked,
+    peers, renew_locked,
 };
 use capsid_model::{
     AgentTag, ClusterId, NodeId, RuntimeMode,
@@ -173,6 +173,8 @@ impl ClientState {
 }
 
 struct Heartbeats {
+    root: StateRoot,
+
     link: MemberLink,
 
     journal: WorkerJournal,
@@ -193,6 +195,7 @@ impl Heartbeats {
         let mut journal = WorkerJournal::open(&root.worker_db())?;
         let started = journal.begin_agent()?;
         Ok(Self {
+            root: root.to_owned(),
             link,
             journal,
             tag: started.tag,
@@ -256,6 +259,12 @@ impl Heartbeats {
             boot_id: report.boot_id,
             last_controller_epoch: self.last_epoch,
         };
+        // A controller restored from a snapshot has the peer binding of an older
+        // certificate.
+        if membership.cluster.libp2p.is_some() {
+            peers::bind_membership(&self.root, Role::Worker, membership).await?;
+        }
+
         let connected: Connected = self.link.call_as(membership, &request).await?;
         if connected.protocol != versions::CLUSTER_PROTOCOL
             || connected.session.node != report.id

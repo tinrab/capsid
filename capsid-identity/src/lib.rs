@@ -24,7 +24,9 @@ pub use credentials::private_read;
 pub use digest::PeerDigest;
 pub use error::{Error, Result};
 pub use grants::{ScopedGrant, field, grant_live};
-pub use inspection::{Inspection, SubjectName, inspect, member_node, serves_worker_name};
+pub use inspection::{
+    Certified, Inspection, SubjectName, certified, inspect, member_node, serves_worker_name,
+};
 pub use membership::{Connectivity, Membership};
 pub use names::{LOCAL_CONTROLLER, controller_name, proxy_name, server_name, worker_name};
 pub use params::whole_seconds;

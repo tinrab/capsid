@@ -14,7 +14,7 @@ use capsid_cluster_protocol::{Binding, relay::Plan};
 use capsid_core::{Category, testing::Result};
 use capsid_error::{self as error, Error};
 use capsid_host::net::{read_frame, write_frame};
-use capsid_identity::{PeerDigest, ScopedGrant, SigningRequest};
+use capsid_identity::{CERT_TTL, PeerDigest, ScopedGrant, SigningRequest};
 use capsid_membership::testing::origin;
 use capsid_model::{
     AttemptId, ClusterId, InstanceId, NodeId, TicketId,

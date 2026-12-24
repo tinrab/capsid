@@ -39,3 +39,12 @@ pub(crate) fn grant_uri(cluster: ClusterId, scope: &str, fields: &[&dyn Display]
 pub(crate) fn member_uri(cluster: ClusterId, role: Role, node: NodeId) -> String {
     grant_uri(cluster, role.as_str(), &[&node])
 }
+
+// The member that `uri` names, if it is one of `cluster`.
+pub(crate) fn member_name(cluster: ClusterId, uri: &str) -> Option<(Role, NodeId)> {
+    let member = uri
+        .strip_prefix(SPIFFE_PREFIX)?
+        .strip_prefix(&cluster.to_string())?;
+    let (role, node) = member.strip_prefix('/')?.split_once('/')?;
+    Some((role.parse().ok()?, node.parse().ok()?))
+}

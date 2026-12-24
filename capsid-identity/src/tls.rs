@@ -45,7 +45,7 @@ fn client_builder() -> Result<ConfigBuilder<ClientConfig, WantsVerifier>> {
     )
 }
 
-fn member_verifier(info: &Info) -> Result<ClientCertVerifierBuilder> {
+pub(crate) fn member_verifier(info: &Info) -> Result<ClientCertVerifierBuilder> {
     Ok(WebPkiClientVerifier::builder_with_provider(
         Arc::new(roots(&info.ca_certificate)?),
         Arc::new(aws_lc_rs::default_provider()),

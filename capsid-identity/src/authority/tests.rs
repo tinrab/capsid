@@ -6,6 +6,7 @@ use rustls::{crypto::aws_lc_rs, pki_types::UnixTime, server::WebPkiClientVerifie
 
 use super::*;
 use crate::{
+    CERT_TTL,
     grants::{CertificateGrant, field},
     inspection::{SubjectName, inspect, member_node, serves_worker_name},
     names::{grant_uri, proxy_name, worker_name},
@@ -134,6 +135,7 @@ fn test_issuer_overrides_csr_privileges_and_expired_certificates_fail_crypto_ver
         Role::Worker,
         &csr,
         UnixMillis::now() - 3 * CERT_TTL,
+        CERT_TTL,
     )?;
     assert!(
         verifier

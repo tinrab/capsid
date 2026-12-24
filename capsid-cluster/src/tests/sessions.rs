@@ -264,7 +264,7 @@ fn test_newer_worker_incarnations_fence_delayed_messages_and_closed_sessions_can
         registry.list_nodes_in(epoch, fixture.at(103))?[0].availability,
         Availability::Online
     );
-    registry.revoke(fixture.node)?;
+    registry.revoke(fixture.node, UnixMillis::now())?;
     assert_eq!(
         fixture
             .heartbeat(

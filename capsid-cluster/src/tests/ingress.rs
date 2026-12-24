@@ -3,7 +3,9 @@ use std::{fs, net::TcpListener, slice, time::Duration};
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
-use capsid_identity::{ControlTransport, Identity, ScopedGrant, SigningRequest, private_read};
+use capsid_identity::{
+    CERT_TTL, ControlTransport, Identity, ScopedGrant, SigningRequest, private_read,
+};
 use capsid_model::{
     AttemptId, ClusterId, InstanceId, NodeId, RevisionId, WorkloadId,
     cluster::{Endpoint, Role},

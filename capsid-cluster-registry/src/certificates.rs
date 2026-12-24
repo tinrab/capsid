@@ -1,7 +1,7 @@
 use capsid_cluster_protocol::Renewal;
 use capsid_database::records;
 use capsid_error::{Error, Result};
-use capsid_identity::{Certificate, MemberInfo, PeerDigest};
+use capsid_identity::{Certificate, Certified, MemberInfo, PeerDigest, whole_seconds};
 use capsid_model::{NodeId, RequestId, cluster::Role, time::UnixMillis};
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, ToSql, params, types::ToSqlOutput};
@@ -14,7 +14,7 @@ const INSERT_CERTIFICATE: &str =
 
 const LIVE_CERTIFICATE_BY_SHA256: &str =
     "SELECT c.record FROM certificates c JOIN nodes n ON n.id = c.node AND n.role = c.role WHERE
-        c.sha256 = ?1 AND c.expires_at > ?2 AND n.revoked = 0 AND n.role = ?3";
+        c.sha256 = ?1 AND c.expires_at > ?2 AND n.revoked_at IS NULL AND n.role = ?3";
 
 const FORGOTTEN_BY_SHA256: &str =
     "SELECT n.forgotten FROM certificates c JOIN nodes n ON n.id = c.node AND n.role = c.role
@@ -23,8 +23,17 @@ const FORGOTTEN_BY_SHA256: &str =
 const CERTIFICATE_BY_RECEIPT: &str =
     "SELECT node, csr_sha256, record FROM certificates WHERE receipt = ?1";
 
-pub(crate) const DELETE_MEMBER_CERTIFICATES: &str =
-    "DELETE FROM certificates WHERE node = ?1 AND role = ?2";
+const CERTIFICATE_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM certificates WHERE sha256 = ?1)";
+
+const TAKE_IN_CERTIFICATE: &str =
+    "INSERT INTO certificates (sha256, node, role, expires_at, record) VALUES (?1, ?2, ?3, ?4, ?5)";
+
+const MEMBER_STANDING: &str = "SELECT certified_after, revoked_at IS NOT NULL, forgotten FROM nodes
+        WHERE id = ?1 AND role = ?2 AND role <> 'controller'";
+
+const CERTIFY_AFTER: &str = "UPDATE nodes SET certified_after = ?3 WHERE id = ?1 AND role = ?2";
+
+const DELETE_MEMBER_CERTIFICATES: &str = "DELETE FROM certificates WHERE node = ?1 AND role = ?2";
 
 const DELETE_EXPIRED_CERTIFICATES: &str = "DELETE FROM certificates WHERE expires_at <= ?1";
 
@@ -74,6 +83,32 @@ pub(crate) fn insert_certificate(
     Ok(())
 }
 
+// Ends every certificate that `node` has. One that the caller signs in the same
+// second is in the table, and every later one began after `certified_after`.
+pub(crate) fn retire_certificates(
+    connection: &Connection,
+    node: NodeId,
+    role: Role,
+    now: UnixMillis,
+) -> Result<()> {
+    records::execute(connection, DELETE_MEMBER_CERTIFICATES, params![node, role])?;
+    records::execute(
+        connection,
+        CERTIFY_AFTER,
+        params![node, role, whole_seconds(now)],
+    )?;
+    Ok(())
+}
+
+// What the registry says of a member, whatever certificate it shows.
+struct Standing {
+    certified_after: UnixMillis,
+
+    revoked: bool,
+
+    forgotten: bool,
+}
+
 struct AcceptedRenewal {
     node: NodeId,
 
@@ -99,22 +134,102 @@ pub fn authorize(
     }
 }
 
+// Whether the registry admits the holder of a certificate it lacks.
+fn check_standing(connection: &Connection, certified: &Certified, now: UnixMillis) -> Result<()> {
+    let member = &certified.certificate.member;
+    let standing = records::row(
+        connection,
+        MEMBER_STANDING,
+        params![member.node, member.role],
+        |row| {
+            Ok(Standing {
+                certified_after: row.get(0)?,
+                revoked: row.get(1)?,
+                forgotten: row.get(2)?,
+            })
+        },
+    )?;
+    match standing {
+        Some(Standing {
+            forgotten: true, ..
+        }) => Err(forgotten()),
+        Some(standing)
+            if !standing.revoked
+                && certified.issued_at > standing.certified_after
+                && member.expires_at > now =>
+        {
+            Ok(())
+        }
+        _ => Err(unknown(member.role)),
+    }
+}
+
 // A worker the operator forgot keeps its old state; it learns that it must be
 // wiped rather than wait for a revocation that will not be lifted.
+fn forgotten() -> Error {
+    Error::denied(
+        "this worker was forgotten as lost; wipe its state directory and enroll it again with a new token",
+    )
+}
+
+fn unknown(role: Role) -> Error {
+    Error::denied(format!("{role} identity is unknown, expired, or revoked"))
+}
+
 fn denial(connection: &Connection, peer: &PeerDigest, role: Role) -> Result<Error> {
-    let forgotten: Option<bool> = records::value(connection, FORGOTTEN_BY_SHA256, [peer])?;
-    Ok(if forgotten == Some(true) {
-        Error::denied(
-            "this worker was forgotten as lost; wipe its state directory and enroll it again with a new token",
-        )
+    let lost: Option<bool> = records::value(connection, FORGOTTEN_BY_SHA256, [peer])?;
+    Ok(if lost == Some(true) {
+        forgotten()
     } else {
-        Error::denied(format!("{role} identity is unknown, expired, or revoked"))
+        unknown(role)
     })
+}
+
+fn reserve_certificate(connection: &Connection, node: NodeId, now: UnixMillis) -> Result<()> {
+    records::execute(connection, DELETE_EXPIRED_CERTIFICATES, [now])?;
+    ensure_capacity(
+        connection,
+        COUNT_CERTIFICATES_BY_NODE,
+        [node],
+        MAX_CERTIFICATES_PER_NODE,
+        "node certificate capacity is full until old certificates expire",
+    )
 }
 
 impl Registry {
     pub fn authorize(&self, peer: &PeerDigest, now: UnixMillis, role: Role) -> Result<MemberInfo> {
         authorize(&self.connection, peer, now, role)
+    }
+
+    // Adds a member's certificate that the registry lacks though this cluster's
+    // CA signed it, as after a restore from a snapshot older than the certificate.
+    pub fn take_in(&mut self, der: &[u8], now: UnixMillis) -> Result<()> {
+        let digest = PeerDigest::of(der);
+        if records::exists(&self.connection, CERTIFICATE_EXISTS, [&digest])? {
+            return Ok(());
+        }
+
+        let certified = capsid_identity::certified(&self.identity.info, der)?;
+        let tx = self.connection.write()?;
+        if records::exists(&tx, CERTIFICATE_EXISTS, [&digest])? {
+            return Ok(());
+        }
+
+        check_standing(&tx, &certified, now)?;
+        let member = &certified.certificate.member;
+        reserve_certificate(&tx, member.node, now)?;
+        records::execute(
+            &tx,
+            TAKE_IN_CERTIFICATE,
+            params![
+                member.certificate_sha256,
+                member.node,
+                member.role,
+                member.expires_at,
+                records::encode(&certified.certificate)?
+            ],
+        )?;
+        Ok(tx.commit()?)
     }
 
     pub fn renew(
@@ -146,14 +261,7 @@ impl Registry {
             return Ok(records::decode(&accepted.record)?);
         }
 
-        records::execute(&tx, DELETE_EXPIRED_CERTIFICATES, [now])?;
-        ensure_capacity(
-            &tx,
-            COUNT_CERTIFICATES_BY_NODE,
-            [member.node],
-            MAX_CERTIFICATES_PER_NODE,
-            "node certificate renewal capacity is full until old certificates expire",
-        )?;
+        reserve_certificate(&tx, member.node, now)?;
         let certificate = capsid_identity::sign(
             &self.identity,
             member.node,

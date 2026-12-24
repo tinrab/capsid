@@ -11,9 +11,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::routes::{PROXY_ROUTE_BY_NODE, load, save};
 
-const PROXY_REVOKED: &str = "SELECT revoked FROM nodes WHERE id = ?1 AND role = 'proxy'";
+const PROXY_REVOKED: &str =
+    "SELECT revoked_at IS NOT NULL FROM nodes WHERE id = ?1 AND role = 'proxy'";
 
-const REVOKE_PROXY: &str = "UPDATE nodes SET revoked = 1 WHERE id = ?1 AND role = 'proxy'";
+const REVOKE_PROXY: &str = "UPDATE nodes SET revoked_at = COALESCE(revoked_at, ?2)
+    WHERE id = ?1 AND role = 'proxy'";
 
 const FENCE_BY_NODE: &str = "SELECT request, receipt FROM proxy_fences WHERE node = ?1";
 
@@ -173,7 +175,7 @@ pub fn fence(
         fenced_at: UnixMillis::now(),
     };
     record.closed = true;
-    records::execute(&tx, REVOKE_PROXY, [node])?;
+    records::execute(&tx, REVOKE_PROXY, params![node, UnixMillis::now()])?;
     save(&tx, node, &record)?;
     records::execute(
         &tx,

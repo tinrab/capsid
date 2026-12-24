@@ -34,7 +34,7 @@ const PUT_WORKER_SESSION: &str =
 const UPDATE_CONTROLLER_EPOCH: &str = "UPDATE controller_epoch SET generation = ?1 WHERE id = 1";
 
 const LIST_MEMBERS: &str =
-    "SELECT id, role, revoked FROM nodes WHERE role <> 'controller' ORDER BY id";
+    "SELECT id, role, revoked_at IS NOT NULL FROM nodes WHERE role <> 'controller' ORDER BY id";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

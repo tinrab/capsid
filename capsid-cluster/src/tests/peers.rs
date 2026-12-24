@@ -121,7 +121,7 @@ fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocat
             )
             .is_err()
     );
-    registry.revoke(member.member.node)?;
+    registry.revoke(member.member.node, UnixMillis::now())?;
     assert!(
         registry
             .bind_peer(

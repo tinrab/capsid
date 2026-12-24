@@ -9,7 +9,7 @@ pub const DOCTOR_REPORT: u32 = 1;
 
 pub const ARTIFACT_CACHE: u32 = 2;
 
-pub const STORE_SCHEMA: u32 = 36;
+pub const STORE_SCHEMA: u32 = 37;
 
 // The manifests of prepared images: a VM's kernel and disks, and a
 // container's archive.

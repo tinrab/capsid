@@ -75,6 +75,7 @@ fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
         keyring: Default::default(),
         transport_peer: Some(Peer::new(peer_identity.peer_id())),
         certificate: None,
+        taken_in: Arc::default(),
         leading: true,
         leader: None,
         transport_protocol: Some(capsid_cluster_protocol::CONTROL_PROTOCOL),
@@ -114,7 +115,7 @@ async fn test_partial_management_request_closes_after_node_revocation() -> Resul
         })
         .await?;
         Registry::open(&connection.authority, Arc::clone(&connection.identity))?
-            .revoke(certificate.member.node)?;
+            .revoke(certificate.member.node, UnixMillis::now())?;
         let mut byte = [0];
         let closed = time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await?;
         assert!(closed.is_err() || matches!(closed, Ok(0)));

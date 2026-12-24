@@ -5,17 +5,17 @@ use capsid_error::{Error, Result};
 use capsid_identity::Certificate;
 use capsid_model::{NodeId, cluster::Role, time::UnixMillis};
 use capsid_protocol::ContentDigest;
-use rusqlite::params;
 
 use crate::{
     Registry,
-    certificates::{DELETE_MEMBER_CERTIFICATES, Receipt, insert_certificate},
+    certificates::{Receipt, insert_certificate, retire_certificates},
 };
 
 pub(crate) const ADD_WORKER_ROLE: &str =
     "INSERT OR IGNORE INTO nodes (id, role) VALUES (?1, 'worker')";
 
-const WORKER_REVOKED: &str = "SELECT revoked FROM nodes WHERE id = ?1 AND role = 'worker'";
+const WORKER_REVOKED: &str =
+    "SELECT revoked_at IS NOT NULL FROM nodes WHERE id = ?1 AND role = 'worker'";
 
 const CONTROLLER_NODES: &str = "SELECT node FROM controllers";
 
@@ -45,7 +45,7 @@ impl Registry {
 
         let certificate = capsid_identity::sign(&self.identity, node, Role::Worker, csr, now, ttl)?;
         let hash = ContentDigest::of(csr);
-        records::execute(&tx, DELETE_MEMBER_CERTIFICATES, params![node, Role::Worker])?;
+        retire_certificates(&tx, node, Role::Worker, now)?;
         insert_certificate(
             &tx,
             &certificate,

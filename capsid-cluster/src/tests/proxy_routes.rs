@@ -267,7 +267,7 @@ fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_p
         fixture.workload
     )?);
     let mut registry = fixture.cluster.registry()?;
-    registry.revoke(fixture.node)?;
+    registry.revoke(fixture.node, UnixMillis::now())?;
     drop(registry);
     assert_eq!(
         fixture
@@ -538,7 +538,7 @@ fn test_external_fencing_validation_and_failed_receipt_commit_leave_authority_an
     registry
         .connection
         .execute_batch_unreplicated("DROP TRIGGER fail_fence;")?;
-    registry.revoke(fixture.node)?;
+    registry.revoke(fixture.node, UnixMillis::now())?;
     assert!(!stopped(
         &StateRoot::new(fixture.cluster.path()),
         &fixture.store,

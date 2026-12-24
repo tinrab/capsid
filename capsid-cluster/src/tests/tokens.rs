@@ -172,8 +172,8 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
             )
             .is_err()
     );
-    registry.revoke(first.member.node)?;
-    registry.revoke(first.member.node)?;
+    registry.revoke(first.member.node, UnixMillis::now())?;
+    registry.revoke(first.member.node, UnixMillis::now())?;
     for certificate in [first, second] {
         assert!(
             registry

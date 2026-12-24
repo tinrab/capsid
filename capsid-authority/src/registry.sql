@@ -14,7 +14,9 @@ CREATE TABLE IF NOT EXISTS enrollment_tokens (
 CREATE TABLE IF NOT EXISTS nodes (
     id TEXT NOT NULL,
     role TEXT NOT NULL,
-    revoked INTEGER NOT NULL DEFAULT 0,
+    -- Certificates that were signed before this are not taken in again.
+    certified_after INTEGER NOT NULL DEFAULT 0,
+    revoked_at INTEGER,
     forgotten INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(id, role)
 );
@@ -22,8 +24,9 @@ CREATE TABLE IF NOT EXISTS certificates (
     sha256 TEXT PRIMARY KEY,
     node TEXT NOT NULL,
     role TEXT NOT NULL,
-    receipt TEXT UNIQUE NOT NULL,
-    csr_sha256 TEXT NOT NULL,
+    -- Of the request it answered; a certificate that was taken in has none.
+    receipt TEXT UNIQUE,
+    csr_sha256 TEXT,
     expires_at INTEGER NOT NULL,
     record TEXT NOT NULL
 );

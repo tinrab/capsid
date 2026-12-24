@@ -152,6 +152,9 @@ struct Connection {
 
     certificate: Option<Arc<Vec<u8>>>,
 
+    // Whether the registry was seen to have the certificate.
+    taken_in: Arc<AtomicBool>,
+
     leading: bool,
 
     leader: Option<String>,
@@ -193,10 +196,26 @@ impl Connection {
         self.owner()?.call(request).await
     }
 
+    // Lets the registry have the certificate that the TLS handshake accepted,
+    // once for each connection.
+    async fn take_in(&self) -> Result<()> {
+        if self.taken_in.load(Ordering::Acquire) {
+            return Ok(());
+        }
+
+        if let Some(certificate) = self.certificate.clone() {
+            self.registry(move |registry| registry.take_in(&certificate, UnixMillis::now()))
+                .await?;
+            self.taken_in.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+
     // Requires the worker's client certificate and, on a peer transport, the
     // binding between that certificate and the Noise peer.
     async fn admit(&self, route: Route, peer: Option<PeerDigest>) -> Result<PeerDigest> {
         let peer = require_peer(peer)?;
+        self.take_in().await?;
         if let Some(transport) = &self.transport_peer
             && !route.binds_peer()
         {

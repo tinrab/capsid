@@ -328,13 +328,15 @@ impl Service {
     }
 
     pub async fn revoke(&self, node: NodeId) -> Result<()> {
-        self.registry(move |registry| registry.revoke(node)).await?;
+        self.registry(move |registry| registry.revoke(node, UnixMillis::now()))
+            .await?;
         self.attachments.revoke_node(node);
         Ok(())
     }
 
     pub async fn forget(&self, node: NodeId) -> Result<()> {
-        self.registry(move |registry| registry.forget(node)).await?;
+        self.registry(move |registry| registry.forget(node, UnixMillis::now()))
+            .await?;
         self.attachments.revoke_node(node);
         Ok(())
     }

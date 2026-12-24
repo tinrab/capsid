@@ -205,6 +205,7 @@ impl Listener {
                 transport_peer: None,
                 transport_protocol: None,
                 certificate: None,
+                taken_in: Arc::default(),
                 leading: false,
                 leader: None,
             },
@@ -496,6 +497,7 @@ pub(crate) async fn serve_connection<T: Stream + 'static>(
         .and_then(|values| values.first());
     let shared = session.alpn_protocol() == Some(HTTP2);
     let peer = leaf.map(|value| PeerDigest::of(value));
+    connection.taken_in = Arc::default();
     connection.certificate = leaf.map(|value| Arc::new(value.to_vec()));
     // Only controllers reuse an HTTP/1.1 connection, for their Raft and
     // artifact traffic; an idle one closes when no request header arrives.
