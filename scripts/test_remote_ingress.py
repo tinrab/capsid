@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Exercise direct mTLS service ingress across real enrolled workers and Firecracker."""
 
-import datetime
 import http.client
 import json
 import socket
@@ -17,11 +16,15 @@ from acceptance_http import fetch as fetch_from
 from acceptance_http import fetch_ready as fetch
 from acceptance_process import process, stop
 from acceptance_suite import suite
-from certificate_fixture import openssl
 from cli_session import CliSession
 from cluster_fixture import Cluster
-from guest_channel import forward, receive_data, send_data
+from guest_channel import forward, receive, receive_data, send, send_data
 from service_programs import SERVER
+
+REQUEST = b"GET /data HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+
+# How long no controller runs: longer than a leader waits for a silent proxy.
+LEADERLESS = 310
 
 
 def main():
@@ -54,11 +57,7 @@ def main():
             return json.loads(result.stdout)
 
         def start_agent(index, ingress=True):
-            return cluster.start(
-                index,
-                ["pool=compute"],
-                ingress=endpoints[index] if ingress else False,
-            )
+            return cluster.start(index, ingress=endpoints[index] if ingress else False)
 
         def inspect(name="web"):
             return session.json("workload", "inspect", name)
@@ -109,113 +108,71 @@ def main():
             streams.extend([response, connection])
             return response
 
-        def context(config, credential):
+        def member(state):
+            """The certificate of the enrolled host in `state`, with its key."""
+            saved = json.loads((state / "membership.json").read_bytes())
+            return saved["certificate"]["certificate"], saved["key"]
+
+        def controller():
+            saved = json.loads((state / "cluster/credentials.json").read_bytes())
+            return saved["certificates"]["member"]["certificate"], saved["key"]
+
+        def context(credential):
+            saved = json.loads((proxy.root / "membership.json").read_bytes())
             context = ssl.create_default_context(
-                cadata=config["cluster"]["ca_certificate"]
+                cadata=saved["cluster"]["ca_certificate"]
             )
-            context.set_alpn_protocols(["capsid-service-ingress-v1"])
-            certificate, key = root / "client.pem", root / "key.pem"
-            certificate.write_text(credential["certificate"])
-            certificate.chmod(0o600)
-            key.write_text(credential["key"])
-            key.chmod(0o600)
-            context.load_cert_chain(certificate, key)
+            context.set_alpn_protocols(["capsid-service-ingress-v2"])
+            file = root / "client.pem"
+            file.touch(mode=0o600)
+            file.write_text("".join(credential))
+            context.load_cert_chain(file)
             return context
 
-        def direct(config, credential):
-            address, number = config["ingress"]["endpoint"].rsplit(":", 1)
-            return context(config, credential).wrap_socket(
+        def direct(replica, credential, **changes):
+            """A stream to port 8080 of `replica` as its worker gives it to the
+            host with `credential`."""
+            saved = json.loads((directory / "workers.json").read_bytes())
+            worker = saved["replicas"][replica["attempt"]]
+            address, number = worker["ingress"]["endpoint"].rsplit(":", 1)
+            stream = context(credential).wrap_socket(
                 socket.create_connection((address, int(number)), timeout=3),
-                server_hostname=f"worker-{config['node']}.capsid.invalid",
+                server_hostname=f"worker-{worker['node']}.capsid.invalid",
             )
-
-        def is_open(stream):
-            # A session ticket makes the socket readable too, so only a read
-            # through TLS tells whether the peer closed it.
-            stream.settimeout(0)
             try:
-                return stream.recv(1) != b""
-            except ssl.SSLWantReadError:
-                return True
-            except (ssl.SSLError, ConnectionError):
-                return False
-            finally:
-                stream.settimeout(3)
-
-        def direct_request(config):
-            stream = direct(config, config["ports"]["8080"])
-            try:
-                return forward(
-                    stream,
-                    b"GET /data HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-                )
-            finally:
+                call = {
+                    "workload": workload,
+                    "instance": replica["id"],
+                    "attempt": replica["attempt"],
+                    "port": 8080,
+                }
+                send(stream, call | changes)
+                assert receive(stream)["accepted"]
+                return stream
+            except BaseException:
                 stream.close()
+                raise
 
-        def direct_ready(config):
+        def refused(replica, credential, **changes):
             try:
-                return b"200" in direct_request(config)[:64]
+                direct(replica, credential, **changes).close()
+            except (ssl.SSLError, ConnectionError):
+                return True
+            return False
+
+        def direct_request(replica):
+            with direct(replica, controller()) as stream:
+                return forward(stream, REQUEST)
+
+        def direct_ready(replica):
+            try:
+                return b"200" in direct_request(replica)[:64]
             except (ssl.SSLError, ConnectionError):
                 return False
-
-        def reject(config, credential):
-            stream = None
-            try:
-                stream = direct(config, credential)
-                send_data(
-                    stream,
-                    b"GET /data HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-                )
-                assert receive_data(stream) == b"", (
-                    "unauthorized ingress returned application data"
-                )
-            except (ssl.SSLError, ConnectionError):
-                pass
-            finally:
-                if stream is not None:
-                    stream.close()
-
-        def signed(config, *, guest_port=8080, attempt=None, seconds=60):
-            key = root / "scoped-key.pem"
-            key.write_text(config["ports"]["8080"]["key"])
-            key.chmod(0o600)
-            identity = json.loads((state / "cluster/identity.json").read_bytes())
-            ca, ca_key = root / "ca.pem", root / "ca-key.pem"
-            ca.write_text(config["cluster"]["ca_certificate"])
-            ca.chmod(0o600)
-            ca_key.write_text(identity["ca_key"])
-            ca_key.chmod(0o600)
-            csr, certificate, extensions = (
-                root / "request.csr",
-                root / "scoped.pem",
-                root / "extensions",
-            )
-            target = config["target"]
-            uri = f"spiffe://capsid/{config['cluster']['id']}/ingress/{config['node']}/{config['workload']}/{target['revision']}/{target['instance']}/{attempt or target['attempt']}/{guest_port}"
-            extensions.write_text(
-                f"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\nsubjectAltName=URI:{uri}\n"
-            )
-
-            def moment(offset):
-                at = datetime.datetime.now(datetime.UTC)
-                at += datetime.timedelta(seconds=offset)
-                return at.strftime("%Y%m%d%H%M%SZ")
-
-            openssl(
-                *("req", "-new", "-key", key, "-subj", "/CN=scoped-fixture"),
-                *("-out", csr),
-            )
-            openssl(
-                *("x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key),
-                *("-set_serial", uuid.uuid4().int),
-                *("-not_before", moment(-10), "-not_after", moment(seconds)),
-                *("-extfile", extensions, "-out", certificate),
-            )
-            return {"certificate": certificate.read_text(), "key": key.read_text()}
 
         session.start()
         session.initialize_cluster()
-        ids = [cluster.join(i) for i in range(2)]
+        ids = [cluster.join(i, ["pool=compute"]) for i in range(2)]
         start_agent(0, ingress=False)
         before = json.loads((workers[0].root / "membership.json").read_bytes())[
             "certificate"
@@ -313,6 +270,13 @@ def main():
         assert fetch(port) in {(node + "\n").encode() for node in ids}
         assert proxy_response() in {(node + "\n").encode() for node in ids}
         assert all(process(p) for p in vmms) and process(producer)
+        time.sleep(LEADERLESS)
+        for ask in (lambda: fetch(port), proxy_response):
+            assert {ask() for _ in range(8)} == {(node + "\n").encode() for node in ids}
+        assert response.read(5) == b"tick\n"
+        report.check(
+            "new connections reach both workers through the port and the proxy long after the last controller"
+        )
         session.start()
         session.wait(
             lambda: all(
@@ -333,73 +297,43 @@ def main():
             "the proxy serves from its own routes while no controller runs, and stops without ending a VM"
         )
         selected = current[0]
-        config = json.loads(
-            (directory / "ingress" / f"{selected['attempt']}.json").read_bytes()
-        )
-        member = json.loads(
-            (
-                workers[ids.index(selected["worker"])].root / "membership.json"
-            ).read_bytes()
-        )
-        assert b"200" in direct_request(config)[:64]
-        reject(
-            config,
-            {"certificate": member["certificate"]["certificate"], "key": member["key"]},
-        )
-        reject(config, signed(config, guest_port=8081))
-        reject(config, signed(config, attempt=str(uuid.uuid4())))
+        assert b"200" in direct_request(selected)[:64]
+        worker = member(workers[ids.index(selected["worker"])].root)
         report.check(
-            "a worker's certificate, an undeclared port, and an old attempt's grant reach no application"
+            "a worker's certificate, an undeclared port, and an old attempt reach no application",
+            refused(selected, worker)
+            and refused(selected, controller(), port=8081)
+            and refused(selected, controller(), attempt=str(uuid.uuid4())),
         )
+        # The worker hears of the release with its next table.
+        session.wait(lambda: refused(selected, member(proxy.root)), 10)
+        report.check("a proxy that has released its port no longer opens it")
         limit = session.json("limits")["connections_per_replica"]
         held = []
 
-        # The TLS handshake ends before the guest decides, so a stream
-        # counts as admitted only if the guest has not closed it.
         def filled():
-            held[:] = filter(is_open, held)
-            for _ in range(limit - len(held)):
-                stream = direct(config, config["ports"]["8080"])
-                held.append(stream)
-                streams.append(stream)
-            time.sleep(1)
-            return all(map(is_open, held))
+            try:
+                while len(held) < limit:
+                    held.append(direct(selected, controller()))
+                    streams.append(held[-1])
+            except (ssl.SSLError, ConnectionError):
+                return False
+            return True
 
         # An earlier request may hold its place for a moment longer.
         session.wait(filled, 10)
         report["data_connections_held"] = len(held)
-        reject(config, config["ports"]["8080"])
+        assert refused(selected, controller())
         started = time.monotonic()
         session.command("exec", selected["id"], "--", "/bin/busybox", "true")
         assert time.monotonic() - started < 10
-        send_data(
-            held[-1],
-            b"GET /data HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        )
+        send_data(held[-1], REQUEST)
         assert b"200" in receive_data(held[-1])[:64]
         close_all(streams)
-        session.wait(lambda: direct_ready(config), timeout=10)
+        session.wait(lambda: direct_ready(selected), timeout=10)
         report.check(
             "a full replica refuses connections but not exec, and takes new ones once others close"
         )
-        short = signed(config, seconds=5)
-        stream = direct(config, short)
-        streams.append(stream)
-        send_data(
-            stream,
-            b"GET /cgi-bin/stream HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        )
-        received = bytearray()
-        deadline = time.monotonic() + 7
-        while time.monotonic() < deadline:
-            data = receive_data(stream)
-            assert data, "admitted stream ended during certificate refresh window"
-            received.extend(data)
-        assert b"tick\n" in received, bytes(received[:512])
-        reject(config, short)
-        assert b"tick\n" in receive_data(stream)
-        close_all(streams)
-        report.check("an open stream outlives its certificate, which opens no new one")
         response = new_stream()
         old_targets = publisher()["targets"]
         original_generation = publisher()["generation"]
@@ -432,7 +366,6 @@ def main():
         assert all(
             not list((w.root / "instances").glob("*/private.ext4")) for w in workers
         )
-        assert not list((directory / "ingress").glob("*.json"))
         report.check(
             "scaling to zero withdraws the routes, and removal releases the disks and the port"
         )

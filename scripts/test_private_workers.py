@@ -54,7 +54,7 @@ class Lab:
         # With which each worker's gateway calls the others.
         self.contexts = []
         for index, worker in enumerate(self.workers):
-            self.cluster.join(index)
+            self.cluster.join(index, [f"pool=worker{index}"])
             self.start(index)
             self.contexts.append(self.context(cluster["ca_certificate"], worker))
         for node in session.json("cluster", "nodes"):
@@ -80,7 +80,6 @@ class Lab:
     def start(self, index):
         self.cluster.start(
             index,
-            [f"pool=worker{index}"],
             ingress=f"{ADDRESSES[index]}:{self.ingress}",
             namespace=self.namespaces[index].path,
         )

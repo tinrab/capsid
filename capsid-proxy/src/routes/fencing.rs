@@ -9,7 +9,7 @@ use capsid_protocol::ContentDigest;
 use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use crate::routes::{PROXY_ROUTE_BY_NODE, load, save};
+use crate::routes::{PROXY_ROUTE_BY_NODE, forget, load, save};
 
 const PROXY_REVOKED: &str =
     "SELECT revoked_at IS NOT NULL FROM nodes WHERE id = ?1 AND role = 'proxy'";
@@ -183,8 +183,6 @@ pub fn fence(
         params![node, request_sha, records::encode(&receipt)?],
     )?;
     tx.commit()?;
-    commits
-        .loads()
-        .forget(receipt.workload, Reporter::Proxy { node });
+    forget(&commits, receipt.workload, node);
     Ok(receipt)
 }

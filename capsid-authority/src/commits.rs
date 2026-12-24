@@ -162,6 +162,11 @@ impl Commits {
         *sync::lock(&self.led_since)
     }
 
+    pub fn led_for(&self, now: Instant) -> Duration {
+        self.led_since()
+            .map_or(Duration::ZERO, |since| now.saturating_duration_since(since))
+    }
+
     // Takes the workloads that the control loop now looks at.
     pub fn take_workloads(&self) -> Changed<WorkloadId> {
         mem::take(&mut sync::lock(&self.workloads))

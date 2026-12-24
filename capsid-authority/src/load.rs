@@ -72,6 +72,9 @@ pub struct Loads {
     statuses: Mutex<HashMap<WorkloadId, Status>>,
 
     busy: Mutex<HashMap<AttemptId, Busy>>,
+
+    // When each worker last had the table of routes that this leader gives it.
+    tables: Mutex<HashMap<NodeId, Instant>>,
 }
 
 impl Loads {
@@ -194,6 +197,16 @@ impl Loads {
         (now.saturating_duration_since(known.heard) < USAGE_TTL).then_some(known.at)
     }
 
+    pub fn record_table(&self, node: NodeId, at: Instant) {
+        sync::lock(&self.tables).insert(node, at);
+    }
+
+    // How old the newest table is that `node` was seen to have.
+    pub fn table_age(&self, node: NodeId, now: Instant) -> Option<Duration> {
+        let tables = sync::lock(&self.tables);
+        Some(now.saturating_duration_since(*tables.get(&node)?))
+    }
+
     pub fn status(&self, workload: WorkloadId) -> Option<Status> {
         sync::lock(&self.statuses).get(&workload).cloned()
     }
@@ -212,6 +225,7 @@ impl Loads {
         sync::lock(&self.usages).clear();
         sync::lock(&self.services).clear();
         sync::lock(&self.busy).clear();
+        sync::lock(&self.tables).clear();
     }
 }
 

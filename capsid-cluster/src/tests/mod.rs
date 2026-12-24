@@ -3,7 +3,6 @@ mod credential_recovery;
 mod direct_attachments;
 mod edge;
 mod edge_addresses;
-mod ingress;
 mod initialization;
 mod membership;
 mod p2p;

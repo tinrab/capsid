@@ -567,7 +567,9 @@ impl Upstream for Replicas {
 // the limit is checked here.
 pub(crate) async fn incoming<T>(
     root: StateRoot,
-    Ends { here, from: edge }: Ends,
+    Ends {
+        here, from: edge, ..
+    }: Ends,
     ingress_server::Serving {
         calls,
         shares,

@@ -42,7 +42,12 @@ use tokio::{
 };
 use tokio_rustls::server;
 
-use crate::{blobs::CopyOrder, ingress_server::Ends, private_calls::CallCounter};
+use crate::{
+    blobs::CopyOrder,
+    ingress_server::Ends,
+    private_calls::CallCounter,
+    published_ports::{Openers, Published},
+};
 
 // How long one backend's worker may take to accept a connection before the
 // caller's worker tries the next; all of them share `GUEST_TIMEOUT`, which the
@@ -70,7 +75,7 @@ const TABLE_VOUCHER_TTL: Duration = Duration::from_hours(1);
 // run on. Both ends of a connection decide from their own table, so a
 // connection needs no controller, and a change applies as soon as either
 // worker has it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RouteTable {
     pub routes: Routes,
@@ -88,6 +93,8 @@ pub(crate) struct RouteTable {
     // sandbox runs on this worker.
     pub seats: BTreeMap<InstanceId, Voucher>,
 
+    pub published: Published,
+
     // Whom this worker takes no connection from, though their certificates are
     // still good.
     pub revoked: Vec<Revoked>,
@@ -100,6 +107,7 @@ impl RouteTable {
     pub(crate) fn compile(
         store: &ControllerStore,
         nodes: &[Node],
+        openers: &Openers,
         revoked: Vec<Revoked>,
         node: NodeId,
         now: UnixMillis,
@@ -177,6 +185,7 @@ impl RouteTable {
             blob_copies,
             seats,
             checkpoints: store.checkpoint_routes(node)?,
+            published: Published::compile(store, openers, node)?,
             revoked,
         })
     }
@@ -207,7 +216,7 @@ impl RouteTable {
         Ok(capsid_host::atomic_json(&root.private_routes(), self)?)
     }
 
-    fn require(root: &StateRoot) -> Result<Self> {
+    pub(crate) fn require(root: &StateRoot) -> Result<Self> {
         Self::load(root)?.ok_or_else(|| {
             Error::denied("this worker has no private routes yet; it gets them from its controller")
         })
@@ -661,11 +670,7 @@ mod tests {
                 faults,
                 ..Routes::default()
             },
-            ingress: BTreeMap::new(),
-            checkpoints: Vec::new(),
-            blob_copies: Vec::new(),
-            seats: BTreeMap::new(),
-            revoked: Vec::new(),
+            ..RouteTable::default()
         };
         let (ended, later) = (UnixMillis::from_ms(0), UnixMillis::now().after(60_000));
         let both = table(vec![fault(Some(100), later), fault(None, later)]);

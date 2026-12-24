@@ -33,6 +33,7 @@ from cluster_fixture import (
     Controller,
     Controllers,
     Worker,
+    join,
     join_controller,
 )
 
@@ -56,11 +57,11 @@ exec /bin/busybox nc -lk -p 8080 -e /tmp/stream
 
 # Answers every request with what its durable is called.
 ECHO = """name = "echo"
-image = "base"
+image = "app"
 port = 8080
 idle_ms = 3600000
 egress = "none"
-argv = ["/bin/busybox", "sh", "-c", '''
+argv = ["/bin/sh", "-c", '''
 /bin/busybox mkdir -p /tmp/www
 echo here > /tmp/www/name
 exec /bin/busybox httpd -f -p 8080 -h /tmp/www
@@ -622,6 +623,7 @@ def sealed(scene, report):
     kept_file = scene.root / "object"
     kept_file.write_text("before the restart")
     first.command("bucket", "object", "put", "files", "one", kept_file)
+    first.import_image(scene.args.app, "app")
     definition = scene.root / "echo.toml"
     definition.write_text(ECHO)
     first.command("durable", "class", "create", definition)
@@ -654,7 +656,9 @@ def sealed(scene, report):
     for share in made["shares"][:2]:
         first.command("keyring", "unseal", input=share)
     assert first.unsealed()
-    cluster.join(1)
+    # The file of the join that was refused still works.
+    late = cluster.workers[1]
+    late.node = join(first, late.root, scene.root / "grant-1.json")
     cluster.start(1)
     report.check("a sealed controller lets no host join until its shares open it")
 
@@ -679,7 +683,7 @@ CASES = {
 
 
 def main():
-    parser = suite_parser(__doc__, "capsid", "assets", "layout")
+    parser = suite_parser(__doc__, "capsid", "assets", "layout", "app")
     parser.add_argument("--only", action="append", choices=CASES, metavar="CASE")
     args = parser.parse_args()
     with suite(args) as report:

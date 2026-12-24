@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, iter, num::NonZeroU16, sync::Arc, time::Duration};
+use std::{iter, num::NonZeroU16, sync::Arc, time::Duration};
 
 use capsid_attachment::{Destination, Operation, Ticket, direct::DirectAttachment};
 use capsid_authority::Authority;
@@ -7,12 +7,13 @@ use capsid_cluster_registry::Revoked;
 use capsid_core::{Category, files, testing::Result, units::DAY_MS};
 use capsid_durable_storage::Shards;
 use capsid_error::Error;
-use capsid_host::{StateRoot, testing::free_address};
-use capsid_identity::{ControlTransport, Credentials, Membership};
+use capsid_host::{StateRoot, net::write_frame, testing::free_address};
+use capsid_identity::{ControlTransport, ControllerCredentials, Credentials, Membership};
 use capsid_ledger_storage::{Ledgers, NoLedgerKeys};
 use capsid_model::{
-    NodeId, ProjectId, TicketId, cluster::Role, private_network::Routes, time::UnixMillis,
+    AttemptId, InstanceId, NodeId, ProjectId, TicketId, WorkloadId, cluster::Role, time::UnixMillis,
 };
+use capsid_proxy::ingress::Call;
 use tokio::{
     io::AsyncReadExt as _,
     net::{TcpListener, TcpStream},
@@ -64,25 +65,26 @@ pub(crate) fn serving_worker(root: &StateRoot) -> Result<Serving> {
 // The table of a worker that has nothing but the news that `node` was revoked.
 pub(crate) fn cut_off_worker(node: NodeId) -> RouteTable {
     RouteTable {
-        routes: Routes::default(),
-        ingress: BTreeMap::new(),
-        checkpoints: Vec::new(),
-        blob_copies: Vec::new(),
-        seats: BTreeMap::new(),
         revoked: vec![Revoked {
             node,
             role: Role::Worker,
         }],
+        ..RouteTable::default()
     }
 }
 
-// Two workers of one cluster, the second of which serves the first over TCP.
+// Two workers of one cluster, the second of which serves the first over TCP, and a
+// proxy.
 struct Pair {
     listener: TcpListener,
 
     here: StateRoot,
 
     caller: Membership,
+
+    proxy: Membership,
+
+    controller: ControllerCredentials,
 
     served: Membership,
 
@@ -92,11 +94,12 @@ struct Pair {
 impl Pair {
     async fn create(directory: &StateRoot) -> Result<Self> {
         let controller = StateRoot::new(directory.join("controller"));
-        let (caller, here) = (
+        let (caller, here, proxy) = (
             StateRoot::new(directory.join("caller")),
             StateRoot::new(directory.join("here")),
+            StateRoot::new(directory.join("proxy")),
         );
-        for root in [&controller, &caller, &here] {
+        for root in [&controller, &caller, &here, &proxy] {
             files::private_directory(root)?;
         }
         let service = Service::new(
@@ -110,17 +113,21 @@ impl Pair {
                 ControlTransport::Tcp,
             )
             .await?;
-        for root in [&caller, &here] {
-            let grant = service
-                .token(TokenRequest::new(Role::Worker, 900_000))
-                .await?;
-            capsid_membership::join(root, grant, None, Role::Worker).await?;
+        for (root, role) in [
+            (&caller, Role::Worker),
+            (&here, Role::Worker),
+            (&proxy, Role::Proxy),
+        ] {
+            let grant = service.token(TokenRequest::new(role, 900_000)).await?;
+            capsid_membership::join(root, grant, None, role).await?;
         }
         service.shutdown().await;
         Ok(Self {
             listener: TcpListener::bind(("127.0.0.1", 0)).await?,
             caller: capsid_membership::load_membership(&caller, Role::Worker)?,
             served: capsid_membership::load_membership(&here, Role::Worker)?,
+            proxy: capsid_membership::load_membership(&proxy, Role::Proxy)?,
+            controller: ControllerCredentials::load(&controller)?,
             serving: serving_worker(&here)?,
             here,
         })
@@ -208,9 +215,50 @@ async fn test_only_an_attachment_goes_without_a_certificate() -> Result {
         assert_eq!(error.category(), Category::PermissionDenied);
         assert_eq!(
             error.to_string(),
-            "a connection between workers needs a client certificate"
+            "a connection to a worker needs a client certificate"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_only_proxies_and_controllers_ask_for_published_ports_and_for_nothing_else() -> Result
+{
+    let directory = tempfile::tempdir()?;
+    let pair = Pair::create(&StateRoot::new(directory.path())).await?;
+    RouteTable::default().store(&pair.here)?;
+    let refusal = |role, protocol| format!("a {role} may not connect to a worker for {protocol}");
+    let others = [
+        (Role::Proxy, pair.proxy.credentials()),
+        (Role::Controller, pair.controller.member()),
+    ];
+    for (role, credentials) in others {
+        for protocol in BETWEEN_WORKERS {
+            let (_stream, served) = pair.connect_with(protocol, Some(credentials)).await?;
+            let error = Pair::refused(served).await?;
+            assert_eq!(error.to_string(), refusal(role, protocol));
+        }
+
+        let ingress = WorkerProtocol::Ingress;
+        let (mut stream, served) = pair.connect_with(ingress, Some(credentials)).await?;
+        let call = Call {
+            workload: WorkloadId::new(),
+            instance: InstanceId::new(),
+            attempt: AttemptId::new(),
+            port: NonZeroU16::MIN,
+        };
+        write_frame(&mut stream, &call).await?;
+        assert_eq!(
+            Pair::refused(served).await?.to_string(),
+            "this worker has no such published port"
+        );
+    }
+
+    let (_stream, served) = pair.connect(WorkerProtocol::Ingress).await?;
+    assert_eq!(
+        Pair::refused(served).await?.to_string(),
+        refusal(Role::Worker, WorkerProtocol::Ingress)
+    );
     Ok(())
 }
 

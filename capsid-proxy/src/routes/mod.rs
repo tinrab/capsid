@@ -1,8 +1,12 @@
 pub mod fencing;
 
-use std::{collections::BTreeMap, num::NonZeroU64, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::{NonZeroU16, NonZeroU64},
+    time::{Duration, Instant},
+};
 
-use capsid_authority::Order;
+use capsid_authority::{Commits, Order};
 use capsid_cluster_protocol::{Call, Route as ClusterRoute};
 use capsid_cluster_registry::{
     self as registry, Registry, Worker, controllers, ensure_capacity,
@@ -27,11 +31,13 @@ use capsid_store::ControllerStore;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-use crate::ingress::{self, Configuration};
+use crate::ingress::{self, WorkerAddress};
 
 const PROXY_ROUTE_BY_NODE: &str = "SELECT record FROM proxy_routes WHERE node = ?1";
 
 const LIST_PROXY_ROUTES_BY_WORKLOAD: &str = "SELECT record FROM proxy_routes WHERE workload = ?1";
+
+const LIST_PROXY_ROUTES: &str = "SELECT record FROM proxy_routes ORDER BY node";
 
 const PROXY_RELAY_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM proxy_relays WHERE node = ?1)";
 
@@ -50,6 +56,12 @@ const PROXY_CERTIFICATE_BY_HASH: &str =
 pub(crate) const MAX_SERVICE_BYTES: usize = 128;
 
 const MAX_PROXY_ROUTES: u64 = 1024;
+
+// How long a proxy may say nothing before the workers take no connection from it.
+pub const SILENCE_TTL: Duration = Duration::from_secs(300);
+
+// The proxies that may open each published port, by its service and guest port.
+pub type PortProxies = BTreeMap<(WorkloadId, NonZeroU16), BTreeSet<NodeId>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -138,7 +150,8 @@ pub struct RouteAssignment {
 
     pub stop: bool,
 
-    pub ingress: Vec<Configuration>,
+    // Where the replicas of `route` run.
+    pub workers: BTreeMap<AttemptId, WorkerAddress>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controllers: Vec<Endpoint>,
@@ -233,6 +246,36 @@ pub fn merge(
     Ok(())
 }
 
+// How long ago a proxy last said what it carries. One that this leader hasn't
+// heard counts from when it began to lead.
+pub fn silence(commits: &Commits, workload: WorkloadId, proxy: NodeId, now: Instant) -> Duration {
+    let heard = commits.loads().of(workload);
+    heard
+        .get(&Reporter::Proxy { node: proxy })
+        .map_or_else(|| commits.led_for(now), |received| received.age(now))
+}
+
+// The proxies whose connections the workers take. A silent one is left out, so
+// that a replica can retire without it.
+pub fn admitted(registry: &Registry, now: Instant) -> Result<PortProxies> {
+    let commits = registry.connection.commits();
+    let records: Vec<Record> = records::list(&registry.connection, LIST_PROXY_ROUTES, [])?;
+    let mut admitted = PortProxies::new();
+    for record in records.into_iter().filter(|record| !record.closed) {
+        if silence(&commits, record.workload, record.node, now) >= SILENCE_TTL {
+            continue;
+        }
+
+        for port in record.ports {
+            admitted
+                .entry((record.workload, port.guest_port))
+                .or_default()
+                .insert(record.node);
+        }
+    }
+    Ok(admitted)
+}
+
 // The proxies that may still accept connections for the service.
 pub fn serving(
     root: &StateRoot,
@@ -282,14 +325,15 @@ pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<RouteAssign
         ));
     }
 
-    match load(&tx, member.node)? {
-        Some(previous) => check_successor(&previous, &workload, &request)?,
+    let previous = load(&tx, member.node)?;
+    match &previous {
+        Some(previous) => check_successor(previous, &workload, &request)?,
         None => check_first(&tx, &workload, &request)?,
     }
 
     let stop = matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed);
     let route = current_route(root, workload.id, stop)?;
-    let ingress = ingress(root, store, workload.id, &route, &request.ports)?;
+    let workers = workers(root, store, workload.id, &route, &request.ports)?;
     let (serving, load) = match request.observation {
         Observation::Serving {
             epoch: seen,
@@ -339,6 +383,10 @@ pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<RouteAssign
     )?;
     let controllers = controllers(&tx)?;
     tx.commit()?;
+    if previous.is_none_or(|previous| previous.closed) {
+        commits.routes_changed();
+    }
+
     Ok(RouteAssignment {
         version: versions::CLUSTER_PROTOCOL,
         cluster: member.cluster,
@@ -349,7 +397,7 @@ pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<RouteAssign
         tcp: revision.spec.tcp,
         admission: PublisherState::new(root, workload.id).admission()?,
         stop,
-        ingress,
+        workers,
         controllers,
     })
 }
@@ -458,30 +506,52 @@ fn current_route(root: &StateRoot, workload: WorkloadId, stop: bool) -> Result<R
     Ok(route)
 }
 
-fn ingress(
+fn workers(
     root: &StateRoot,
     store: &ControllerStore,
     workload: WorkloadId,
     route: &Route,
     ports: &[PublishedPort],
-) -> Result<Vec<Configuration>> {
+) -> Result<BTreeMap<AttemptId, WorkerAddress>> {
+    let mut known = ingress::load_workers(root, workload)?;
     route
         .targets
         .iter()
         .map(|target| {
             let instance = store.find_instance(target.instance)?;
-            let config = ingress::export(root, workload, target, ports)?;
-            if instance.worker != config.node
-                || instance.attempt != target.attempt
-                || instance.publisher != Some(workload)
-            {
-                return Err(Error::internal(
-                    "proxy target does not identify an owned remote service attempt",
+            let published = &instance.spec.published_ports;
+            let address = known
+                .remove(&target.attempt)
+                .filter(|address| {
+                    address.node == instance.worker
+                        && instance.attempt == target.attempt
+                        && instance.publisher == Some(workload)
+                        && ports.iter().all(|port| {
+                            published
+                                .iter()
+                                .any(|own| own.guest_port == port.guest_port)
+                        })
+                })
+                .ok_or_else(|| {
+                    Error::internal(
+                        "proxy target does not identify an owned remote service attempt",
+                    )
+                })?;
+            if address.ingress.destination().is_none() {
+                return Err(Error::unsupported(
+                    "a worker that runs the service serves ingress only to its own host",
                 ));
             }
-            Ok(config)
+            Ok((target.attempt, address))
         })
         .collect()
+}
+
+// What a proxy that gave up its listeners leaves behind in this leader's memory
+// and in the workers' tables.
+fn forget(commits: &Commits, workload: WorkloadId, node: NodeId) {
+    commits.loads().forget(workload, Reporter::Proxy { node });
+    commits.routes_changed();
 }
 
 pub fn close(
@@ -536,7 +606,7 @@ pub fn close(
 
     tx.commit()?;
     if let Some(workload) = released {
-        commits.loads().forget(workload, Reporter::Proxy { node });
+        forget(&commits, workload, node);
     }
 
     Ok(Released {})

@@ -34,4 +34,4 @@ pub const SEGMENT_LOG: u32 = 2;
 pub const DURABLE_STORAGE: u32 = 2;
 
 // What `capsid install` records of a host in `/etc/capsid/host.json`.
-pub const HOST_RECORD: u32 = 1;
+pub const HOST_RECORD: u32 = 2;

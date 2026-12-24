@@ -55,7 +55,9 @@ impl Held {
     // Opens the files of `checkpoint` for `reader`, if this worker's routes
     // name it as a reader of a checkpoint held here.
     fn open(root: &StateRoot, checkpoint: CheckpointId, ends: Ends) -> Result<Self> {
-        let Ends { here, from: reader } = ends;
+        let Ends {
+            here, from: reader, ..
+        } = ends;
         let routed = RouteTable::load(root)?.is_some_and(|table| {
             table.checkpoints.iter().any(|route| {
                 route.checkpoint == checkpoint

@@ -12,8 +12,8 @@ named_enum! {
         // A ticket's connection to a process, a port, or a workspace.
         Attachment = "capsid-attachment-v3",
 
-        // A service proxy's connection to a published port.
-        Ingress = "capsid-service-ingress-v1",
+        // A service proxy's or a publisher's connection to a published port.
+        Ingress = "capsid-service-ingress-v2",
 
         PrivateService = "capsid-private-service-v1",
 

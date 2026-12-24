@@ -6,7 +6,6 @@ mod conversion;
 mod credentials;
 mod digest;
 mod error;
-mod grants;
 mod inspection;
 mod membership;
 mod names;
@@ -21,15 +20,14 @@ mod tls;
 mod voucher;
 pub mod workload;
 
-pub use authority::{CertificateAuthority, Issued, SigningRequest, bootstrap, issue_grant};
+pub use authority::{CertificateAuthority, SigningRequest, bootstrap};
 pub use cluster::{CERT_TTL, Certificate, ControlTransport, Identity, Info, MemberInfo};
 pub use controller::{ControllerCertificates, ControllerCredentials};
 pub use credentials::private_read;
 pub use digest::PeerDigest;
 pub use error::{Error, Result};
-pub use grants::{ScopedGrant, field, grant_live};
 pub use inspection::{
-    Certified, Inspection, SubjectName, certified, inspect, member_node, serves_worker_name,
+    Certified, Inspection, SubjectName, certified, inspect, member, member_node, serves_worker_name,
 };
 pub use membership::{Connectivity, Membership};
 pub use names::{LOCAL_CONTROLLER, controller_name, proxy_name, server_name, worker_name};

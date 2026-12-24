@@ -262,7 +262,7 @@ async fn sandbox(
 // worker, while one there binds its class.
 pub(crate) async fn incoming<T>(
     root: StateRoot,
-    Ends { here, from }: Ends,
+    Ends { here, from, .. }: Ends,
     shards: Shards,
     calls: CallCounter,
     mut stream: TlsStream<T>,

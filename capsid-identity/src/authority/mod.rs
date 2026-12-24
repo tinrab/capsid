@@ -10,7 +10,6 @@ use rcgen::{
     CertificateParams, CertificateSigningRequestParams, ExtendedKeyUsagePurpose, Issuer, KeyPair,
     SanType,
 };
-use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -22,7 +21,6 @@ use crate::{
     names::{LOCAL_CONTROLLER, controller_name, member_uri, server_name},
     params::{self, whole_seconds},
     pem::leaf,
-    tls::Credentials,
 };
 
 const AUTHORITY_TTL: Duration = Duration::from_hours(5 * 365 * 24);
@@ -179,45 +177,6 @@ impl SigningRequest {
             key: key.serialize_pem(),
         })
     }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Issued {
-    pub certificate: String,
-
-    pub key: String,
-}
-
-impl Issued {
-    pub fn credentials(&self) -> Credentials<'_> {
-        Credentials {
-            certificate: &self.certificate,
-            key: &self.key,
-        }
-    }
-}
-
-// A client certificate that names one grant.
-pub fn issue_grant(
-    authority: &CertificateAuthority,
-    uri: String,
-    now: UnixMillis,
-    ttl: Duration,
-) -> Result<Issued> {
-    let key = KeyPair::generate()?;
-    let params = params::leaf(
-        None,
-        vec![SanType::URI(uri.try_into()?)],
-        vec![ExtendedKeyUsagePurpose::ClientAuth],
-        now,
-        ttl,
-    )?;
-    let certificate = params.signed_by(&key, &authority.issuer)?;
-    Ok(Issued {
-        certificate: certificate.pem(),
-        key: key.serialize_pem(),
-    })
 }
 
 #[cfg(test)]

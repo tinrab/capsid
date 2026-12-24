@@ -1,6 +1,6 @@
 use capsid_database::{Result, StoreError, records};
 use capsid_model::{
-    WorkloadId,
+    DesiredState, Instance, NodeId, ObservedState, WorkloadId,
     publication::{PublicationTarget, Route, Split},
     versions,
 };
@@ -18,6 +18,23 @@ const PUBLICATION_ROUTE_BY_WORKLOAD: &str =
 impl ControllerStore {
     pub fn get_publication_route(&self, workload: WorkloadId) -> Result<Option<Route>> {
         records::get(&self.connection, PUBLICATION_ROUTE_BY_WORKLOAD, [workload])
+    }
+
+    // The instances on `node` that a service's route may name, by their service.
+    pub fn list_published_instances(&self, node: NodeId) -> Result<Vec<(WorkloadId, Instance)>> {
+        let mut published: Vec<_> = self
+            .list_all_instances()?
+            .into_iter()
+            .filter(|instance| {
+                instance.worker == node
+                    && instance.desired == DesiredState::Running
+                    && !instance.observed.ended()
+                    && instance.observed != ObservedState::Removed
+            })
+            .filter_map(|instance| Some((instance.publisher?, instance)))
+            .collect();
+        published.sort_by_key(|(_, instance)| instance.id);
+        Ok(published)
     }
 
     pub fn publish_route(

@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, num::NonZeroU64, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU64,
+    time::Instant,
+};
 
 use capsid_authority::REPORT_TTL;
 use capsid_cluster_protocol::relay;
@@ -196,6 +200,33 @@ fn test_proxy_ownership_fences_route_changes_and_retains_captured_connection_cou
     fixture.send(&poll)?;
     assert!(fixture.publication()?.bound);
     assert_eq!(fixture.publication()?.connections.get(&old), Some(&1));
+    Ok(())
+}
+
+#[test]
+fn test_workers_take_a_proxys_connections_until_it_closes_or_falls_silent() -> Result {
+    let mut fixture = Fixture::create()?;
+    let mut poll = fixture.poll()?;
+    let routed = fixture.store.commits().routes();
+    fixture.send(&poll)?;
+    assert!(routed.has_changed()?, "the workers heard nothing of it");
+    let mut routed = fixture.store.commits().routes();
+    routed.mark_unchanged();
+    poll.sequence = NonZeroU64::new(2).ok_or("sequence")?;
+    fixture.send(&poll)?;
+    assert!(!routed.has_changed()?, "each poll wakes the workers");
+
+    let registry = fixture.cluster.registry()?;
+    let port = (fixture.workload, 8080.try_into()?);
+    let proxies = PortProxies::from([(port, BTreeSet::from([fixture.node]))]);
+    let now = Instant::now();
+    assert_eq!(admitted(&registry, now)?, proxies);
+    assert_eq!(admitted(&registry, now + REPORT_TTL)?, proxies);
+    assert!(admitted(&registry, now + SILENCE_TTL)?.is_empty());
+
+    fixture.close(&poll)?;
+    assert!(routed.has_changed()?);
+    assert!(admitted(&registry, now)?.is_empty());
     Ok(())
 }
 

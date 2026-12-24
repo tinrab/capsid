@@ -261,7 +261,7 @@ directory! {
         stop = "stop.json";
         route = "route.json";
         admission = "admission.json";
-        ingress = "ingress";
+        workers = "workers.json";
     }
 
     BucketsDir {
@@ -500,12 +500,6 @@ impl DurableShardDir {
     // middle of writing them can finish them.
     pub fn object_pending(&self, name: &str) -> PathBuf {
         self.objects().join(format!("{name}.commit"))
-    }
-}
-
-impl PublisherDir {
-    pub fn ingress_route(&self, attempt: AttemptId) -> PathBuf {
-        self.ingress().join(format!("{attempt}.json"))
     }
 }
 

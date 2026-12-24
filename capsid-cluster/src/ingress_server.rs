@@ -1,33 +1,19 @@
-use std::{
-    future, io,
-    net::SocketAddr,
-    os::{fd::AsFd, unix::net::UnixStream},
-    sync::Arc,
-};
+use std::{future, io, net::SocketAddr, os::fd::AsFd, sync::Arc};
 
 use capsid_client::Stream;
 use capsid_cluster_protocol::WorkerProtocol;
 use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, net};
-use capsid_identity::{Membership, PeerDigest, ScopedGrant, grant_live, peer_certificate};
+use capsid_identity::{Membership, PeerDigest, peer_certificate};
 use capsid_ledger_storage::Ledgers;
 use capsid_membership::{load_membership, p2p::Origin};
 use capsid_model::{
     NodeId,
     cluster::{Endpoint, Role},
-    time::UnixMillis,
 };
 use capsid_protocol::forwarding;
-use capsid_proxy::{
-    backend::Backend,
-    ingress::{GRANT_TTL, IngressGrant},
-};
-use capsid_runtime::Purpose;
-use tokio::{
-    net::{TcpListener, UnixStream as TokioUnixStream},
-    task,
-};
+use tokio::net::TcpListener;
 use tokio_rustls::{TlsAcceptor, rustls::CommonState, server::TlsStream};
 
 use crate::{
@@ -37,7 +23,7 @@ use crate::{
     edge::{self, Shares},
     ledgers,
     private_calls::CallCounter,
-    private_services, replicas,
+    private_services, published_ports, replicas,
 };
 
 const MAX_CONNECTIONS: usize = 1024;
@@ -133,31 +119,46 @@ where
     })
 }
 
-// The two workers of a connection: this one, and the one that opened it.
+// The two hosts of a connection: this worker, and the one that opened it, with
+// the role its certificate names.
 #[derive(Clone, Copy)]
 pub(crate) struct Ends {
     pub here: NodeId,
 
     pub from: NodeId,
+
+    pub role: Role,
 }
 
 impl Ends {
     fn create(
         root: &StateRoot,
         membership: &Membership,
+        protocol: WorkerProtocol,
         connection: &CommonState,
         origin: Option<&Origin>,
     ) -> Result<Self> {
-        let certificate = peer_certificate(connection, "a connection between workers")?;
-        if let Some(origin) = origin {
-            origin.worker(&PeerDigest::of(certificate))?;
+        let certificate = peer_certificate(connection, "a connection to a worker")?;
+        let (role, from) = capsid_identity::member(membership.cluster.id, certificate)?;
+        // Published ports are for proxies and publishers, and all else for workers.
+        if (protocol == WorkerProtocol::Ingress) == (role == Role::Worker) {
+            return Err(Error::denied(format!(
+                "a {role} may not connect to a worker for {protocol}"
+            )));
         }
 
-        let from = capsid_identity::member_node(membership.cluster.id, Role::Worker, certificate)?;
-        private_services::check_revoked(root, from, Role::Worker)?;
+        match (origin, role) {
+            (None, _) => {}
+            (Some(origin), Role::Worker) => origin.worker(&PeerDigest::of(certificate))?,
+            (Some(origin), Role::Proxy) => origin.proxy(Some(from))?,
+            (Some(origin), Role::Controller) => origin.controller()?,
+        }
+
+        private_services::check_revoked(root, from, role)?;
         Ok(Self {
             here: membership.node(),
             from,
+            role,
         })
     }
 }
@@ -202,17 +203,23 @@ where
         .ok_or_else(|| Error::denied("a connection to a worker names its protocol"))?;
     // Who attaches directly shows a voucher instead.
     if protocol != WorkerProtocol::Attachment {
-        peer_certificate(stream.get_ref().1, "a connection between workers")?;
+        peer_certificate(stream.get_ref().1, "a connection to a worker")?;
     }
 
-    let ends = Ends::create(&root, &membership, stream.get_ref().1, origin.as_ref());
+    let ends = Ends::create(
+        &root,
+        &membership,
+        protocol,
+        stream.get_ref().1,
+        origin.as_ref(),
+    );
     let calls = private.as_ref().map(|serving| serving.calls.clone());
     let cut_off = {
-        let (root, from) = (root.clone(), ends.as_ref().ok().map(|ends| ends.from));
+        let (root, from) = (root.clone(), ends.as_ref().ok().copied());
         async move {
             match (calls, from) {
-                (Some(calls), Some(from)) => {
-                    private_services::revoked(&root, &calls, from, Role::Worker).await
+                (Some(calls), Some(Ends { from, role, .. })) => {
+                    private_services::revoked(&root, &calls, from, role).await
                 }
                 _ => future::pending().await,
             }
@@ -245,7 +252,8 @@ where
             Box::pin(direct_worker::serve(root, stream, direct, origin)).await
         }
         WorkerProtocol::Ingress => {
-            Box::pin(relay_published(root, membership, stream, origin)).await
+            let ends = ends?;
+            Box::pin(published_ports::incoming(root, ends, stream)).await
         }
         WorkerProtocol::PrivateService => {
             let (ends, serving) = (ends?, serving?);
@@ -302,62 +310,4 @@ where
             Box::pin(blobs::incoming(cluster, ends, serving?.holders, stream)).await
         }
     }
-}
-
-// Carries a service proxy's connection to the port its grant names.
-async fn relay_published<T>(
-    root: StateRoot,
-    membership: &Membership,
-    mut stream: TlsStream<T>,
-    origin: Option<Origin>,
-) -> Result<()>
-where
-    T: Stream + 'static,
-{
-    if let Some(origin) = &origin {
-        origin.proxy(None)?;
-    }
-
-    let certificate = peer_certificate(stream.get_ref().1, "a published port")?;
-    let (grant, expires_at) = IngressGrant::read(certificate)?;
-    if grant.cluster != membership.cluster.id || grant.node != membership.node() {
-        return Err(Error::denied(
-            "ingress grant belongs to another worker or cluster",
-        ));
-    }
-
-    if !grant_live(expires_at, UnixMillis::now(), GRANT_TTL) {
-        return Err(Error::denied("ingress grant lifetime is invalid"));
-    }
-
-    let guest = task::spawn_blocking(move || guest(&root, &grant)).await??;
-    let mut guest = TokioUnixStream::from_std(guest)?;
-    // Certificate expiry bounds new admissions. Established TCP sessions survive refresh.
-    Ok(net::relay(&mut stream, &mut guest).await?)
-}
-
-fn guest(root: &StateRoot, grant: &IngressGrant) -> Result<UnixStream> {
-    let backend = Backend {
-        node: grant.node,
-        instance: grant.instance,
-        attempt: grant.attempt,
-        port: grant.port,
-    };
-    backend.open(root, |running| {
-        if running.instance.publisher != Some(grant.workload)
-            || !running
-                .instance
-                .spec
-                .published_ports
-                .iter()
-                .any(|port| port.guest_port == grant.port)
-            || running.config.publisher != Some(grant.workload)
-            || !matches!(running.config.purpose, Purpose::Application)
-        {
-            return Err(Error::denied(
-                "ingress grant differs from accepted execution ownership",
-            ));
-        }
-        Ok(())
-    })
 }

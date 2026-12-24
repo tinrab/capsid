@@ -404,10 +404,11 @@ class Service:
         self.processes = mesh.worker.processes(self.instance)
         wait(lambda: fetch_ready(self.port) == b"served\n", "the published port", 60)
         workload = session.json("workload", "inspect", "peer-web")["workload"]["id"]
-        ingress = session.root / "publishers" / workload / "ingress"
-        route = json.loads((ingress / f"{self.instance['attempt']}.json").read_bytes())
-        assert route["ingress"]["kind"] == "libp2p", route
-        assert route["ingress"]["peer"] == mesh.worker.peer, route
+        held = session.root / "publishers" / workload / "workers.json"
+        workers = json.loads(held.read_bytes())["replicas"]
+        ingress = workers[self.instance["attempt"]]["ingress"]
+        assert ingress["kind"] == "libp2p", ingress
+        assert ingress["peer"] == mesh.worker.peer, ingress
         echoed = session.command("exec", self.instance["id"], "--", "/bin/echo", "hi")
         assert echoed == "hi\n"
         assert "peer-boot" in session.command("logs", self.instance["id"])

@@ -86,6 +86,7 @@ From other workers, it gets only what the leader allows it:
 | Changes to a stored database              | The worker that runs the durable's owner, or the sandbox of the key                                |
 | Calls to a ledger                         | A worker that runs an instance which binds the ledger                                              |
 | The bytes of a bucket object              | A worker with an instance that may read them, which the leader checks first, and the other holders |
+| A service's published port                | Nobody: a worker lets in only the controllers and the proxies that serve the port                  |
 | A checkpoint                              | The worker that restores it                                                                        |
 | A shell, a file copy, or a forwarded port | Someone who asked the API and may do that                                                          |
 

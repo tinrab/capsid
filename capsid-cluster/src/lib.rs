@@ -20,6 +20,7 @@ mod polling;
 mod private_calls;
 mod private_services;
 pub mod project_api;
+mod published_ports;
 mod replicas;
 mod transport;
 mod vouchers;

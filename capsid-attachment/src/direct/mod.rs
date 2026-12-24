@@ -97,15 +97,6 @@ impl Held {
     }
 }
 
-// What the broker keeps for a delegated ticket in `Delegated::grant`.
-pub(crate) struct Grant {
-    plan: Plan,
-
-    slot: Option<Box<dyn Send>>,
-
-    _scope: Box<dyn Send>,
-}
-
 capsid_core::named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     pub enum Action {
@@ -145,12 +136,11 @@ pub struct Handshake {
     pub failure: Option<Failure>,
 }
 
-fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a Grant> {
+fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a Delegated> {
     let state = entry
         .direct
         .as_ref()
         .ok_or_else(|| Error::denied("ticket does not authorize direct attachment"))?;
-    let grant = &state.grant;
     if entry.deadline <= Instant::now()
         || entry.ticket.target.node() != request.session.node
         || entry
@@ -158,10 +148,10 @@ fn entry_state<'a>(entry: &'a Entry, request: &DirectRequest) -> Result<&'a Gran
             .is_some_and(|session| session != request.session)
     {
         return Err(Error::denied(
-            "attachment grant differs from its worker, session, or deadline",
+            "attachment ticket belongs to another worker or session, or has expired",
         ));
     }
-    Ok(grant)
+    Ok(state)
 }
 
 // How long a delegated ticket may wait for its claim, and how long the claimed
@@ -230,11 +220,9 @@ impl Broker {
                 direct: Some(Delegated {
                     claim: ClaimState::Pending,
                     limit,
-                    grant: Grant {
-                        plan,
-                        slot: Some(held.slot),
-                        _scope: held.scope,
-                    },
+                    plan,
+                    slot: Some(held.slot),
+                    _scope: held.scope,
                 }),
             },
         );
@@ -282,12 +270,12 @@ impl Broker {
         let entries = sync::lock(&self.entries);
         let entry = entries
             .get(&request.ticket)
-            .ok_or_else(|| Error::denied("unknown or expired attachment grant"))?;
-        let grant = entry_state(entry, request)?;
+            .ok_or_else(|| Error::denied("unknown or expired attachment ticket"))?;
+        let state = entry_state(entry, request)?;
         Ok((
             entry.ticket.target.clone(),
             entry.ticket.operation.access(),
-            grant.plan.clone(),
+            state.plan.clone(),
         ))
     }
 
@@ -295,16 +283,16 @@ impl Broker {
         let mut entries = sync::lock(&self.entries);
         let entry = entries
             .get_mut(&request.ticket)
-            .ok_or_else(|| Error::denied("attachment grant expired"))?;
+            .ok_or_else(|| Error::denied("attachment ticket expired"))?;
         entry_state(entry, request)?;
         let state = entry
             .direct
             .as_mut()
-            .ok_or_else(|| Error::internal("attachment grant missing"))?;
+            .ok_or_else(|| Error::internal("attachment ticket is not direct"))?;
         match request.action {
             Action::Claim => {
                 if state.claim != ClaimState::Pending {
-                    return Err(Error::denied("attachment grant already claimed"));
+                    return Err(Error::denied("attachment ticket already claimed"));
                 }
 
                 if !ready {
@@ -318,7 +306,7 @@ impl Broker {
             Action::Check => {
                 if state.claim != ClaimState::Serving || !ready {
                     return Err(Error::denied(
-                        "attachment grant is unclaimed or no longer authorized",
+                        "attachment ticket is unclaimed or no longer authorized",
                     ));
                 }
 
@@ -336,7 +324,7 @@ impl Broker {
                     // but give the caller its slot back for its next operation.
                     state.claim = ClaimState::Draining;
                     entry.deadline = entry.deadline.min(Instant::now() + DRAIN_GRACE);
-                    state.grant.slot = None;
+                    state.slot = None;
                 }
                 ClaimState::Draining => {}
             },

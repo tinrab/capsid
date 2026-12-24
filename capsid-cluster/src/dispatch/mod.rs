@@ -48,6 +48,7 @@ use crate::{
     keys::LedgerKeyRequest,
     log_export::{self, LogSinks, LogSinksRequest},
     private_services::RouteTable,
+    published_ports::Openers,
     workspaces::{self, WorkspaceDataRequest},
 };
 
@@ -774,6 +775,8 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll, keyring: &Keyring) -> Result<H
     let nodes = worker.registry.list_nodes_in(worker.epoch, worker.now)?;
     let controllers = worker.registry.controller_nodes()?;
     let revoked = worker.registry.list_revoked(now)?;
+    let read_at = Instant::now();
+    let openers = Openers::read(worker.registry, read_at)?;
     worker.execute(request.session, |store, report| {
         let receipt = request.receipt.as_ref();
         if let Some(created) = store.worker_unadopted(node, receipt)? {
@@ -813,9 +816,11 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll, keyring: &Keyring) -> Result<H
         // Every worker may own or keep durable shards, or run durable
         // sandboxes, whether or not it serves private networks.
         routed |= store.has_durable_routes()? || store.has_ledger_routes()?;
-        let routes = RouteTable::compile(store, &nodes, revoked, node, now)?;
+        let routes = RouteTable::compile(store, &nodes, &openers, revoked, node, now)?;
         match routes.digest() {
-            Ok(digest) if request.private_routes.as_ref() == Some(&digest) => {}
+            Ok(digest) if request.private_routes.as_ref() == Some(&digest) => {
+                store.commits().loads().record_table(node, read_at);
+            }
             Ok(_) => polled.private_routes = Some(routes),
             Err(error) => polled.errors.push(reason::of(&error)),
         }

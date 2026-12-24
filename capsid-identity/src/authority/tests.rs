@@ -8,9 +8,8 @@ use super::*;
 use crate::{
     CERT_TTL,
     controller::ControllerCredentials,
-    grants::{CertificateGrant, field},
     inspection::{SubjectName, certified, inspect, member_node, serves_worker_name},
-    names::{grant_uri, proxy_name, worker_name},
+    names::{proxy_name, worker_name},
     pem::certificates,
 };
 
@@ -58,24 +57,6 @@ fn test_a_malformed_signing_request_is_rejected() -> Result {
     let (_, authority) = cluster()?;
     let error = authority.sign(NodeId::new(), Role::Worker, b"not a csr", NOW, CERT_TTL);
     assert!(error.is_err_and(|error| error.category() == Category::InvalidInput));
-    Ok(())
-}
-
-#[test]
-fn test_a_grant_round_trips_its_scope_and_fields() -> Result {
-    let (identity, authority) = cluster()?;
-    let node = NodeId::new();
-    let uri = grant_uri(identity.info.id, "enroll", &[&node, &"worker"]);
-    let issued = issue_grant(&authority, uri, NOW, Duration::from_secs(60))?;
-    let der = certificates(&issued.certificate)?;
-    let grant = CertificateGrant::read(der[0].as_ref())?;
-    assert_eq!(grant.expires_at, NOW + Duration::from_secs(60));
-    let (cluster, fields) = grant.fields("enroll")?;
-    assert_eq!(cluster, identity.info.id);
-    assert_eq!(field::<NodeId>(fields[0])?, node);
-    assert_eq!(fields[1], "worker");
-    assert!(grant.fields("renew").is_err());
-    assert!(field::<NodeId>("not-an-id").is_err());
     Ok(())
 }
 

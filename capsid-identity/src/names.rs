@@ -1,5 +1,3 @@
-use std::fmt::Display;
-
 use capsid_model::{ClusterId, NodeId, cluster::Role};
 
 pub(crate) const SPIFFE_PREFIX: &str = "spiffe://capsid/";
@@ -27,17 +25,8 @@ pub fn server_name(role: Role, node: NodeId) -> String {
     }
 }
 
-pub(crate) fn grant_uri(cluster: ClusterId, scope: &str, fields: &[&dyn Display]) -> String {
-    let mut uri = format!("{SPIFFE_PREFIX}{cluster}/{scope}");
-    for field in fields {
-        uri.push('/');
-        uri.push_str(&field.to_string());
-    }
-    uri
-}
-
 pub(crate) fn member_uri(cluster: ClusterId, role: Role, node: NodeId) -> String {
-    grant_uri(cluster, role.as_str(), &[&node])
+    format!("{SPIFFE_PREFIX}{cluster}/{role}/{node}")
 }
 
 // The member that `uri` names, if it is one of `cluster`.

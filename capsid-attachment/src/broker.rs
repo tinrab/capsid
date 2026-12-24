@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use capsid_cluster_protocol::Claim;
+use capsid_cluster_protocol::{Claim, relay::Plan};
 use capsid_core::{len_u64, sync, units::KIB};
 use capsid_error::{Error, Result};
 use capsid_host::net;
@@ -24,8 +24,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use crate::{
     Access, Channel, Destination, MAX_DATA_STREAMS, MAX_DATA_STREAMS_PER_NODE, MAX_ENTRIES,
     MAX_STREAMS, MAX_STREAMS_PER_NODE, MAX_STREAMS_PER_PROJECT, MAX_TICKET_BYTES, OFFER_INTERVAL,
-    Operation, PENDING_TTL, PREPARE_TTL, Registration, Target, Ticket, direct::Grant,
-    ticket::MAX_OFFER_BYTES,
+    Operation, PENDING_TTL, PREPARE_TTL, Registration, Target, Ticket, ticket::MAX_OFFER_BYTES,
 };
 
 // How long a worker may take to answer a guest request once its attachment is open.
@@ -58,7 +57,13 @@ pub(crate) struct Delegated {
 
     pub(crate) limit: Instant,
 
-    pub(crate) grant: Grant,
+    pub(crate) plan: Plan,
+
+    // The caller's session or copy permit, until its operation closes.
+    pub(crate) slot: Option<Box<dyn Send>>,
+
+    // Dropped with the ticket; see `Held`.
+    pub(crate) _scope: Box<dyn Send>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -37,6 +37,7 @@ A network created with `--like` gives each service the address that it has in th
 The leader works out ahead of time who may call whom and where the ready replicas are, and sends each worker the part that it needs.
 Workers keep that table on disk, so calls between services keep working while there's no leader.
 The table doesn't change until there is one.
+It also says which [proxies](/docs/architecture/cluster-network#proxies-and-relays) may open the ports that services publish, so these work without a leader too.
 
 A change takes a moment to reach the workers.
 Because both ends check, taking away access works as soon as either worker has the new table.

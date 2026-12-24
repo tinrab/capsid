@@ -86,6 +86,17 @@ pub fn serves_worker_name(certificate: &str, node: NodeId) -> Result<bool> {
 }
 
 pub fn member_node(cluster: ClusterId, role: Role, der: &[u8]) -> Result<NodeId> {
+    let (named, node) = member(cluster, der)?;
+    if named != role {
+        return Err(Error::denied(format!(
+            "the certificate is a {named}'s, not a {role}'s"
+        )));
+    }
+    Ok(node)
+}
+
+// The member of `cluster` that a certificate names.
+pub fn member(cluster: ClusterId, der: &[u8]) -> Result<(Role, NodeId)> {
     inspect(der)?
         .names
         .iter()
@@ -93,8 +104,6 @@ pub fn member_node(cluster: ClusterId, role: Role, der: &[u8]) -> Result<NodeId>
             SubjectName::Uri(uri) => member_name(cluster, uri),
             _ => None,
         })
-        .filter(|(named, _)| *named == role)
-        .map(|(_, node)| node)
         .ok_or_else(|| Error::denied("certificate does not name a member"))
 }
 
