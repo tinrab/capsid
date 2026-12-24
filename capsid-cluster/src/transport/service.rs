@@ -22,7 +22,7 @@ use capsid_host::{
     net::{self, ErrorLog},
     secret::Keyring,
 };
-use capsid_identity::{ControlTransport, Identity, Info};
+use capsid_identity::{ControlTransport, Identity, Info, Signatory};
 use capsid_membership::p2p;
 use capsid_model::{
     AgentTag, NodeId,
@@ -88,10 +88,10 @@ impl Service {
         Self {
             controllers: Arc::new(ControllerConnections::new(&root)),
             root,
+            keyring: authority.keyring(),
             authority,
             identity: RwLock::default(),
             attachments: Arc::default(),
-            keyring: Keyring::default(),
             listener: Mutex::new(None),
             operations: Operations::default(),
             execution: Arc::new(OnceLock::new()),
@@ -308,6 +308,11 @@ impl Service {
     // The workers that hold the blobs of buckets, as this host reaches them.
     pub fn blob_holders(&self) -> Arc<dyn Holders> {
         Arc::new(BlobHolders::new(self.root.clone()))
+    }
+
+    // What this controller answers connections with.
+    pub fn signatory(&self) -> Arc<Signatory> {
+        self.authority.signatory()
     }
 
     pub async fn info(&self) -> Result<Info> {

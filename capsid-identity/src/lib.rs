@@ -1,6 +1,7 @@
 pub mod acme;
 mod authority;
 mod cluster;
+mod controller;
 mod conversion;
 mod credentials;
 mod digest;
@@ -20,8 +21,9 @@ mod tls;
 mod voucher;
 pub mod workload;
 
-pub use authority::{Issued, SigningRequest, bootstrap, issue_grant, sign};
+pub use authority::{CertificateAuthority, Issued, SigningRequest, bootstrap, issue_grant};
 pub use cluster::{CERT_TTL, Certificate, ControlTransport, Identity, Info, MemberInfo};
+pub use controller::{ControllerCertificates, ControllerCredentials};
 pub use credentials::private_read;
 pub use digest::PeerDigest;
 pub use error::{Error, Result};

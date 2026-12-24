@@ -1,7 +1,10 @@
 CREATE TABLE IF NOT EXISTS cluster_identity (
     id INTEGER PRIMARY KEY CHECK(id = 1),
     cluster TEXT NOT NULL,
-    ca TEXT NOT NULL
+    ca TEXT NOT NULL,
+    -- The CA's key, plain until the cluster has a keyring.
+    key BLOB NOT NULL,
+    sealed INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS enrollment_tokens (
     sha256 TEXT PRIMARY KEY,

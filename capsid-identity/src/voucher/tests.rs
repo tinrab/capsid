@@ -3,8 +3,8 @@ use capsid_core::{Category, testing::Result};
 use super::*;
 use crate::{
     CERT_TTL,
-    authority::{bootstrap, sign},
-    cluster::Identity,
+    authority::{CertificateAuthority, SigningRequest, bootstrap},
+    controller::ControllerCertificates,
 };
 
 const NOW: UnixMillis = UnixMillis::from_secs(1_700_000_000);
@@ -30,11 +30,14 @@ impl Vouched for Window {
     const PURPOSE: Purpose = Purpose::LateRenewal;
 }
 
-fn signatory(identity: &Identity, role: Role) -> Result<Signatory> {
-    let request = SigningRequest::generate()?;
-    let certificate = sign(identity, identity.node, role, &request.csr, NOW, CERT_TTL)?;
+fn signatory(authority: &CertificateAuthority, node: NodeId, role: Role) -> Result<Signatory> {
+    let SigningRequest { csr, key } = SigningRequest::generate()?;
+    let certificates = ControllerCertificates {
+        member: authority.sign(node, role, &csr, NOW, CERT_TTL)?,
+        ..authority.certify_controller(node, None, &csr, NOW)?
+    };
     let signatory = Signatory::default();
-    signatory.install(certificate, request)?;
+    signatory.install(ControllerCredentials { certificates, key })?;
     Ok(signatory)
 }
 
@@ -51,9 +54,9 @@ fn refused<T: Vouched>(
 
 #[test]
 fn test_a_voucher_opens_one_thing_for_its_bearers_while_it_lasts() -> Result {
-    let identity = bootstrap(NodeId::new(), None, NOW)?;
+    let (identity, authority) = bootstrap(NodeId::new(), None, NOW)?;
     let cluster = &identity.info;
-    let signatory = signatory(&identity, Role::Controller)?;
+    let signatory = signatory(&authority, identity.node, Role::Controller)?;
     let bearer = NodeId::new();
     let voucher = signatory.sign(Door { room: 7 }, vec![bearer], NOW, VOUCHER_TTL)?;
     let voucher: Voucher = serde_json::from_slice(&serde_json::to_vec(&voucher)?)?;
@@ -72,15 +75,15 @@ fn test_a_voucher_opens_one_thing_for_its_bearers_while_it_lasts() -> Result {
     ));
     assert!(refused::<Window>(&voucher, cluster, Some(bearer), NOW));
 
-    let stranger = bootstrap(NodeId::new(), None, NOW)?;
+    let (stranger, _) = bootstrap(NodeId::new(), None, NOW)?;
     assert!(refused::<Door>(&voucher, &stranger.info, Some(bearer), NOW));
     Ok(())
 }
 
 #[test]
 fn test_a_voucher_without_bearers_is_only_for_a_connection_without_a_certificate() -> Result {
-    let identity = bootstrap(NodeId::new(), None, NOW)?;
-    let voucher = signatory(&identity, Role::Controller)?.sign(
+    let (identity, authority) = bootstrap(NodeId::new(), None, NOW)?;
+    let voucher = signatory(&authority, identity.node, Role::Controller)?.sign(
         Door { room: 7 },
         Vec::new(),
         NOW,
@@ -98,9 +101,9 @@ fn test_a_voucher_without_bearers_is_only_for_a_connection_without_a_certificate
 
 #[test]
 fn test_a_changed_voucher_and_one_that_no_controller_signed_are_refused() -> Result {
-    let identity = bootstrap(NodeId::new(), None, NOW)?;
+    let (identity, authority) = bootstrap(NodeId::new(), None, NOW)?;
     let cluster = &identity.info;
-    let voucher = signatory(&identity, Role::Controller)?.sign(
+    let voucher = signatory(&authority, identity.node, Role::Controller)?.sign(
         Door { room: 7 },
         Vec::new(),
         NOW,
@@ -114,12 +117,16 @@ fn test_a_changed_voucher_and_one_that_no_controller_signed_are_refused() -> Res
     assert_ne!(changed, voucher);
     assert!(refused::<Door>(&changed, cluster, None, NOW));
 
-    let worker =
-        signatory(&identity, Role::Worker)?.sign(Door { room: 7 }, Vec::new(), NOW, VOUCHER_TTL)?;
+    let worker = signatory(&authority, identity.node, Role::Worker)?.sign(
+        Door { room: 7 },
+        Vec::new(),
+        NOW,
+        VOUCHER_TTL,
+    )?;
     assert!(refused::<Door>(&worker, cluster, None, NOW));
 
     // A controller's certificate ends, and its vouchers with it.
-    let long = signatory(&identity, Role::Controller)?.sign(
+    let long = signatory(&authority, identity.node, Role::Controller)?.sign(
         Door { room: 7 },
         Vec::new(),
         NOW,
@@ -132,8 +139,8 @@ fn test_a_changed_voucher_and_one_that_no_controller_signed_are_refused() -> Res
 
 #[test]
 fn test_the_same_words_are_signed_once_until_half_of_their_time_is_over() -> Result {
-    let identity = bootstrap(NodeId::new(), None, NOW)?;
-    let signatory = signatory(&identity, Role::Controller)?;
+    let (identity, authority) = bootstrap(NodeId::new(), None, NOW)?;
+    let signatory = signatory(&authority, identity.node, Role::Controller)?;
     let bearer = NodeId::new();
     let sign =
         |room, bearer, now| signatory.sign_once(Door { room }, vec![bearer], now, VOUCHER_TTL);

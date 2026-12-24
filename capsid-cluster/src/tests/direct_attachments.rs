@@ -11,26 +11,18 @@ use capsid_cluster_protocol::relay::Plan;
 use capsid_core::{Category, testing::Result};
 use capsid_error as error;
 use capsid_host::net::{read_frame, write_frame};
-use capsid_identity::Signatory;
-use capsid_model::{
-    AttemptId, InstanceId, NodeId, cluster::WorkerSession, logs::LogStream, time::UnixMillis,
-};
+use capsid_model::{AttemptId, InstanceId, NodeId, cluster::WorkerSession, logs::LogStream};
 use capsid_placement::node::{Capability, NodeAddress};
 use capsid_store::testing::reporting;
 use tokio::{io, time};
 use uuid::Uuid;
 
-use crate::{
-    controllers::certificate,
-    testing::{Cluster, tag},
-};
+use crate::testing::{Cluster, tag};
 
 struct Fixture {
     cluster: Cluster,
 
     plan: Plan,
-
-    signatory: Signatory,
 }
 
 impl Fixture {
@@ -39,10 +31,7 @@ impl Fixture {
         let proxy = cluster.proxy()?;
         let worker = NodeId::new();
         let epoch = cluster.registry()?.next_controller_epoch()?;
-        let signatory = Signatory::default();
-        certificate::certify(&cluster.identity, &signatory, UnixMillis::now())?;
         Ok(Self {
-            signatory,
             plan: Plan {
                 proxy: proxy.node,
                 worker,
@@ -70,7 +59,7 @@ impl Fixture {
     fn delegate_holding(&self, broker: &Arc<Broker>, held: Held) -> error::Result<Delegation> {
         broker.delegate(
             self.cluster.identity.info.clone(),
-            &self.signatory,
+            &self.cluster.authority.signatory(),
             self.plan.clone(),
             Target {
                 project: capsid_model::ProjectId::DEFAULT,

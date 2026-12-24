@@ -9,11 +9,10 @@ use std::{
 };
 
 use capsid_core::testing::Result;
-use capsid_identity::Identity;
+use capsid_identity::{CertificateAuthority, ControllerCredentials, Signatory};
 use capsid_model::{
     NodeId,
     api::{FOLLOWER_HEADER, LEADER_NODE_HEADER},
-    cluster::Endpoint,
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
@@ -26,12 +25,23 @@ use tokio_rustls::TlsAcceptor;
 use super::{Credentials, Edge, Https, Server, SignIn};
 use crate::Client;
 
+// The network API's TLS on `node`.
+fn acceptor(ca: &CertificateAuthority, node: NodeId) -> Result<TlsAcceptor> {
+    let controller = Arc::new(Signatory::default());
+    controller.install(ControllerCredentials::issue(
+        ca,
+        node,
+        None,
+        UnixMillis::now(),
+    )?)?;
+    let config = capsid_identity::api_server(controller)?;
+    Ok(TlsAcceptor::from(Arc::new(config)))
+}
+
 async fn controller() -> Result<(NodeId, SocketAddr, String)> {
     let node = NodeId::new();
-    let endpoint = Endpoint::try_from("127.0.0.1:7000".parse::<SocketAddr>()?)?;
-    let identity = capsid_identity::bootstrap(node, Some(endpoint), UnixMillis::now())?;
-    let config = capsid_identity::api_server(&identity, UnixMillis::now())?;
-    let acceptor = TlsAcceptor::from(Arc::new(config));
+    let (identity, ca) = capsid_identity::bootstrap(node, None, UnixMillis::now())?;
+    let acceptor = acceptor(&ca, node)?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     tokio::spawn(async move {
@@ -106,17 +116,14 @@ async fn test_another_clusters_ca_is_refused_and_a_dead_server_is_skipped() -> R
     Ok(())
 }
 
-// A controller of `identity`'s cluster serving `node` that answers every
+// A controller of the cluster of `ca` serving `node` that answers every
 // request with `reply` and counts the requests it read.
 async fn answering(
-    identity: &Identity,
+    ca: &CertificateAuthority,
     node: NodeId,
     reply: String,
 ) -> Result<(Server, Arc<AtomicUsize>)> {
-    let mut member = identity.clone();
-    member.node = node;
-    let config = capsid_identity::api_server(&member, UnixMillis::now())?;
-    let acceptor = TlsAcceptor::from(Arc::new(config));
+    let acceptor = acceptor(ca, node)?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let requests = Arc::new(AtomicUsize::new(0));
@@ -164,17 +171,16 @@ fn response(status: &str, headers: &str, body: &str) -> String {
 #[tokio::test]
 async fn test_a_refused_change_moves_to_the_leader_the_follower_names() -> Result {
     let leader_node = NodeId::new();
-    let endpoint = Endpoint::try_from("127.0.0.1:7000".parse::<SocketAddr>()?)?;
-    let identity = capsid_identity::bootstrap(leader_node, Some(endpoint), UnixMillis::now())?;
+    let (identity, ca) = capsid_identity::bootstrap(leader_node, None, UnixMillis::now())?;
     let refusal = response(
         "503 Service Unavailable",
         &format!("{FOLLOWER_HEADER}: 127.0.0.1:7000\r\n{LEADER_NODE_HEADER}: {leader_node}\r\n"),
         r#"{"failure":"busy","reason":"this controller is not the leader"}"#,
     );
-    let (first, first_requests) = answering(&identity, NodeId::new(), refusal.clone()).await?;
-    let (second, second_requests) = answering(&identity, NodeId::new(), refusal).await?;
+    let (first, first_requests) = answering(&ca, NodeId::new(), refusal.clone()).await?;
+    let (second, second_requests) = answering(&ca, NodeId::new(), refusal).await?;
     let (leader, leader_requests) = answering(
-        &identity,
+        &ca,
         leader_node,
         response("200 OK", "", r#"{"accepted":true}"#),
     )
@@ -197,16 +203,15 @@ async fn test_a_refused_change_moves_to_the_leader_the_follower_names() -> Resul
 #[tokio::test]
 async fn test_an_upload_finds_the_leader_before_it_streams() -> Result {
     let leader_node = NodeId::new();
-    let endpoint = Endpoint::try_from("127.0.0.1:7000".parse::<SocketAddr>()?)?;
-    let identity = capsid_identity::bootstrap(leader_node, Some(endpoint), UnixMillis::now())?;
+    let (identity, ca) = capsid_identity::bootstrap(leader_node, None, UnixMillis::now())?;
     let healthy = response(
         "200 OK",
         &format!("{FOLLOWER_HEADER}: 127.0.0.1:7000\r\n{LEADER_NODE_HEADER}: {leader_node}\r\n"),
         "{}",
     );
-    let (follower, follower_requests) = answering(&identity, NodeId::new(), healthy).await?;
+    let (follower, follower_requests) = answering(&ca, NodeId::new(), healthy).await?;
     let (leader, leader_requests) =
-        answering(&identity, leader_node, response("200 OK", "", "{}")).await?;
+        answering(&ca, leader_node, response("200 OK", "", "{}")).await?;
     let client = Client::https(&credentials(
         identity.info.ca_certificate.clone(),
         vec![follower, leader],

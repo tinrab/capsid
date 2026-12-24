@@ -9,7 +9,7 @@ use std::{
 use capsid_core::{IgnoreNotFound, files};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_identity::{Identity, Info, ScopedGrant, private_read};
+use capsid_identity::{CertificateAuthority, Identity, Info, ScopedGrant, private_read};
 use capsid_model::{
     AttemptId, ClusterId, InstanceId, NodeId, PublishedPort, RevisionId, WorkloadId,
     publication::PublicationTarget, time::UnixMillis, versions,
@@ -218,6 +218,7 @@ pub fn retain(root: &StateRoot, workload: WorkloadId, targets: &[PublicationTarg
 
 pub fn prepare(
     root: &StateRoot,
+    authority: &CertificateAuthority,
     workload: WorkloadId,
     target: &PublicationTarget,
     node: NodeId,
@@ -254,7 +255,7 @@ pub fn prepare(
         };
         credentials.insert(
             port,
-            capsid_identity::issue_grant(&identity, grant.uri(), now, GRANT_TTL)?,
+            capsid_identity::issue_grant(authority, grant.uri(), now, GRANT_TTL)?,
         );
     }
 

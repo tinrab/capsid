@@ -10,7 +10,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub use backup::{LogEnd, Restored, backup, backup_index, log_end, restore, salvage, seed};
+pub use backup::{
+    LogEnd, Restored, backup, backup_index, compact, log_end, restore, salvage, seed,
+};
 use capsid_core::{Scratch, frame, sync::lock};
 use openraft::{
     Entry, EntryPayload, LogId, OptionalSend, RaftSnapshotBuilder, Snapshot, SnapshotMeta,
@@ -39,6 +41,7 @@ const SCRATCH_SUFFIX: &str = ".snapshot-";
 const SCHEMA: &str = "
     PRAGMA journal_mode=WAL;
     PRAGMA synchronous=NORMAL;
+    PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS raft_applied (id INTEGER PRIMARY KEY CHECK (id = 1),
         log_id TEXT NOT NULL, membership TEXT NOT NULL);";
 

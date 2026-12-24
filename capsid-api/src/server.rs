@@ -23,6 +23,7 @@ use capsid_core::{
 };
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, net::bind_unserved_socket, secret::Keyring};
+use capsid_identity::Identity;
 use capsid_model::{
     NodeId, RuntimeMode,
     api::{FOLLOWER_HEADER, LEADER_NODE_HEADER, VERSION, VERSION_HEADER},
@@ -155,28 +156,30 @@ pub async fn serve(
     Ok(result?)
 }
 
-// Serves the network API once the cluster identity exists, on the daemon's
-// `--api-listen` address or else the one stored with its membership by
-// `cluster init` or `node join-controller`.
+// Serves the network API on the daemon's `--api-listen` address or else the one
+// stored with its membership by `cluster init` or `node join-controller`.
 async fn serve_network(
     flag: Option<SocketAddr>,
     state: ApiState,
     app: Router,
     stop: CancellationToken,
 ) {
-    let identity = tokio::select! {
-        identity = tls::identity(&state.root) => identity,
-        () = stop.cancelled() => return,
+    let node = match Identity::load(&state.root) {
+        Ok(identity) => identity.node,
+        Err(error) => {
+            diagnostic::error!("network API: {}", error.report());
+            return;
+        }
     };
     let address = if let Some(address) = flag {
         address
     } else {
         tokio::select! {
-            address = stored_api(&state, identity.node) => address,
+            address = stored_api(&state, node) => address,
             () = stop.cancelled() => return,
         }
     };
-    let listener = match tls::Listener::bind(address, &identity).await {
+    let listener = match tls::Listener::bind(address, state.cluster.signatory()).await {
         Ok(listener) => listener,
         Err(error) => {
             diagnostic::error!("network API on {address}: {}", error.report());

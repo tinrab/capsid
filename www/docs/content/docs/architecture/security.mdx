@@ -121,7 +121,12 @@ Capsid puts it in a directory that only the daemon's user can enter.
 The network API needs a token or a session.
 
 A copy of a controller's state directory is dangerous too.
-It holds the private key of the cluster's certificate authority in a plain file, so whoever has it can make certificates for hosts of the cluster.
+It holds everything the table [below](#what-is-encrypted) lists for controllers, and the controller's own certificate with its key.
+With them, someone who reaches your network can act as that controller until the certificate ends, after 24 hours at most.
+They can't make certificates for other hosts: the key of the cluster's certificate authority is sealed like a secret, so it takes the [seal](#the-chain-of-keys) to open it.
+
+If the disk of one of several controllers is stolen, [remove that controller](/docs/guides/run-three-controllers#replace-a-controller), and [cut off](#cut-off-a-worker) the worker on its host.
+Every other host then refuses the certificate within seconds.
 
 ## The API on the internet
 
@@ -156,7 +161,8 @@ What a running sandbox uses is plain on its worker.
 | Identity and SSH gateway keys, ACME and OIDC credentials | Controllers                               | Yes                | The keyring's root                    |
 | Tokens, API keys, sessions                               | Controllers                               | As SHA-256 digests |                                       |
 | The rest of the controllers' database                    | Controllers                               | No                 |                                       |
-| The cluster's certificate authority                      | Controllers                               | No                 |                                       |
+| The cluster's certificate authority                      | Controllers                               | Yes                | The keyring's root                    |
+| A controller's own certificate and key                   | That controller                           | No                 |                                       |
 | A snapshot of the controllers                            | Where you save it                         | Yes                | Its own, sealed by the keyring's root |
 | Firecracker volumes, with their backups and copies       | Workers and controllers                   | Yes                | Its own, sealed by the project's      |
 | gVisor volumes, with their backups                       | Workers and controllers                   | No                 |                                       |
@@ -205,8 +211,8 @@ A worker passes a key to the attempt's supervisor in a file under `/dev/shm`, wh
 
 <Callout type="warn">
 
-Without a keyring, Capsid still encrypts checkpoints, volumes, and ledgers, but keeps their keys unencrypted in the controllers' database.
-A copy of that database then opens them.
+Without a keyring, Capsid still encrypts checkpoints, volumes, and ledgers, but keeps their keys unencrypted in the controllers' database, and the key of the cluster's certificate authority too.
+A copy of that database then opens them, and can make certificates for hosts of the cluster.
 Once a keyring exists, the leader encrypts these keys in the background.
 
 </Callout>

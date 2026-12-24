@@ -8,7 +8,7 @@ use capsid_core::{Category, files, testing::Result, units::DAY_MS};
 use capsid_durable_storage::Shards;
 use capsid_error::Error;
 use capsid_host::{StateRoot, testing::free_address};
-use capsid_identity::{ControlTransport, Credentials, Membership, Signatory};
+use capsid_identity::{ControlTransport, Credentials, Membership};
 use capsid_ledger_storage::{Ledgers, NoLedgerKeys};
 use capsid_model::{
     NodeId, ProjectId, TicketId, cluster::Role, private_network::Routes, time::UnixMillis,
@@ -24,7 +24,6 @@ use tokio_rustls::client::TlsStream;
 use crate::{
     Service,
     blobs::BlobHolders,
-    controllers::certificate,
     edge::Shares,
     ingress_server::{self, Serving},
     ledgers::SegmentPeers,
@@ -218,9 +217,8 @@ async fn test_only_an_attachment_goes_without_a_certificate() -> Result {
 #[test]
 fn test_a_removed_controller_vouches_for_nothing() -> Result {
     let cluster = Cluster::create()?;
-    let (identity, signatory) = (&cluster.identity, Signatory::default());
+    let (identity, signatory) = (&cluster.identity, cluster.authority.signatory());
     let now = UnixMillis::now();
-    certificate::certify(identity, &signatory, now)?;
     let attachment = DirectAttachment {
         proxy: NodeId::new(),
         ticket: Ticket {

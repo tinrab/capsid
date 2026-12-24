@@ -68,6 +68,19 @@ impl Authority {
             file,
         })
     }
+
+    // Takes what was deleted or overwritten in the databases out of this
+    // controller's files.
+    pub fn compact(&self) -> Result<()> {
+        let replica = &self.0;
+        let raft = replica.group.raft.clone();
+        let log = log_path(&replica.paths[&Database::Controller]);
+        let databases: Vec<_> = replica.paths.values().cloned().collect();
+        replica
+            .group
+            .run(async move { capsid_raft::compact(&raft, &log, &databases).await })??;
+        Ok(())
+    }
 }
 
 // Writes a snapshot file: the header, then a copy of it, the cluster

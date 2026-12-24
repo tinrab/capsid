@@ -33,7 +33,7 @@ sudo capsid cluster snapshot save /var/backups/capsid/first.snapshot
 snapshot of entry 898 written to /var/backups/capsid/first.snapshot
 ```
 
-The file is encrypted.
+The file is encrypted, also the key of the certificate authority in it.
 You can see what it is without the key:
 
 ```sh
@@ -202,7 +202,7 @@ If you had more controllers, [bring them back into the cluster](/docs/guides/rec
 
 ## Clean up
 
-Once the cluster works, remove the old state, which holds the cluster's private key:
+Once the cluster works, remove the old state, which holds the cluster's records and the controller's own key:
 
 ```sh
 sudo sh -c 'rm -r /var/lib/capsid/replaced-*'

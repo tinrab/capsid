@@ -5,7 +5,7 @@ use capsid_cluster_protocol::{LateRenewal, Renewal};
 use capsid_cluster_registry::Moment;
 use capsid_core::units::HOUR_MS;
 use capsid_host::StateRoot;
-use capsid_identity::{Certificate, Identity, Membership, SigningRequest};
+use capsid_identity::{Certificate, CertificateAuthority, Identity, Membership, SigningRequest};
 use capsid_model::time::UnixMillis;
 
 use super::*;
@@ -13,13 +13,12 @@ use crate::testing::{Cluster, enroll};
 
 // A certificate that the registry never saw, as one renewed after a snapshot.
 fn unseen(
-    identity: &Identity,
+    ca: &CertificateAuthority,
     node: NodeId,
     role: Role,
     issued_at: UnixMillis,
 ) -> Result<Certificate> {
-    Ok(capsid_identity::sign(
-        identity,
+    Ok(ca.sign(
         node,
         role,
         &SigningRequest::generate()?.csr,
@@ -54,9 +53,10 @@ fn refused(registry: &mut Registry, certificate: &Certificate, now: UnixMillis) 
 fn test_a_certificate_the_registry_lacks_is_taken_in_once() -> Result {
     let cluster = Cluster::create()?;
     let mut registry = cluster.registry()?;
+    let ca = registry.certificate_authority()?;
     let worker = cluster.worker()?;
     let now = UnixMillis::now();
-    let certificate = unseen(&cluster.identity, worker.node, Role::Worker, now)?;
+    let certificate = unseen(&ca, worker.node, Role::Worker, now)?;
     let digest = &certificate.member.certificate_sha256;
     assert!(registry.authorize(digest, now, Role::Worker).is_err());
 
@@ -78,29 +78,32 @@ fn test_a_certificate_the_registry_lacks_is_taken_in_once() -> Result {
 fn test_a_certificate_of_a_member_the_registry_refuses_is_not_taken_in() -> Result {
     let cluster = Cluster::create()?;
     let mut registry = cluster.registry()?;
+    let ca = registry.certificate_authority()?;
     let now = UnixMillis::now();
     let identity = &cluster.identity;
 
-    let stranger = unseen(identity, NodeId::new(), Role::Worker, now)?;
+    let stranger = unseen(&ca, NodeId::new(), Role::Worker, now)?;
     assert!(refused(&mut registry, &stranger, now)?.contains("unknown"));
 
     let worker = cluster.worker()?.node;
-    let proxy = unseen(identity, worker, Role::Proxy, now)?;
+    let proxy = unseen(&ca, worker, Role::Proxy, now)?;
     assert!(refused(&mut registry, &proxy, now)?.contains("unknown"));
-    let controller = unseen(identity, identity.node, Role::Controller, now)?;
+    let controller = unseen(&ca, identity.node, Role::Controller, now)?;
     assert!(refused(&mut registry, &controller, now)?.contains("unknown"));
 
     let past = now - Duration::from_hours(25);
-    let ended = unseen(identity, worker, Role::Worker, past)?;
+    let ended = unseen(&ca, worker, Role::Worker, past)?;
     assert!(refused(&mut registry, &ended, now)?.contains("expired"));
 
     let other = Cluster::create()?;
-    let mut foreign = other.identity.clone();
-    foreign.info.id = identity.info.id;
+    let key = other.registry()?.certificate_authority()?.key();
+    let mut info = other.identity.info;
+    info.id = identity.info.id;
+    let foreign = CertificateAuthority::open(&info, &key)?;
     let forged = unseen(&foreign, worker, Role::Worker, now)?;
     assert!(refused(&mut registry, &forged, now)?.contains("not from this cluster"));
 
-    let certificate = unseen(identity, worker, Role::Worker, now)?;
+    let certificate = unseen(&ca, worker, Role::Worker, now)?;
     registry.revoke(worker, now)?;
     assert!(refused(&mut registry, &certificate, now)?.contains("revoked"));
     registry.forget(worker, now)?;
@@ -112,15 +115,11 @@ fn test_a_certificate_of_a_member_the_registry_refuses_is_not_taken_in() -> Resu
 fn test_a_node_that_joined_between_a_snapshot_and_its_restore_is_adopted() -> Result {
     let cluster = Cluster::create()?;
     let mut registry = cluster.registry()?;
+    let ca = registry.certificate_authority()?;
     let now = UnixMillis::now();
     let hour = Duration::from_millis(HOUR_MS);
     let known = cluster.worker()?.node;
-    let joined = unseen(
-        &cluster.identity,
-        NodeId::new(),
-        Role::Worker,
-        now - hour * 2,
-    )?;
+    let joined = unseen(&ca, NodeId::new(), Role::Worker, now - hour * 2)?;
     assert!(refused(&mut registry, &joined, now)?.contains("unknown"));
 
     let mut connection = ReplicatedConnection::open_registry(&cluster.authority)?;
@@ -146,24 +145,14 @@ fn test_a_node_that_joined_between_a_snapshot_and_its_restore_is_adopted() -> Re
     }
 
     // One that says it joined after the restore is unknown for another reason.
-    let later = unseen(&cluster.identity, NodeId::new(), Role::Worker, now)?;
+    let later = unseen(&ca, NodeId::new(), Role::Worker, now)?;
     assert!(refused(&mut registry, &later, now)?.contains("unknown"));
-    let controller = unseen(
-        &cluster.identity,
-        NodeId::new(),
-        Role::Controller,
-        now - hour * 2,
-    )?;
+    let controller = unseen(&ca, NodeId::new(), Role::Controller, now - hour * 2)?;
     assert!(refused(&mut registry, &controller, now)?.contains("unknown"));
 
     // An operator named it with `--revoke`.
     registry.revoke(joined.member.node, now)?;
-    let again = unseen(
-        &cluster.identity,
-        joined.member.node,
-        Role::Worker,
-        now - hour * 2,
-    )?;
+    let again = unseen(&ca, joined.member.node, Role::Worker, now - hour * 2)?;
     assert!(refused(&mut registry, &again, now)?.contains("revoked"));
     let revoked = registry.list_nodes(Moment::now()?)?;
     assert!(revoked.iter().any(|node| !node.awaited));
@@ -174,11 +163,12 @@ fn test_a_node_that_joined_between_a_snapshot_and_its_restore_is_adopted() -> Re
 fn test_a_recovery_ends_the_certificates_signed_before_it() -> Result {
     let cluster = Cluster::create()?;
     let mut registry = cluster.registry()?;
+    let ca = registry.certificate_authority()?;
     let identity = &cluster.identity;
     let now = UnixMillis::now();
     let hour = Duration::from_millis(HOUR_MS);
     let worker = cluster.worker()?.node;
-    let before = unseen(identity, worker, Role::Worker, now - hour)?;
+    let before = unseen(&ca, worker, Role::Worker, now - hour)?;
     let request = capsid_cluster_protocol::RecoveryRequest {
         cluster: identity.info.id,
         node: worker,
@@ -187,13 +177,13 @@ fn test_a_recovery_ends_the_certificates_signed_before_it() -> Result {
     };
     registry.recover_credentials(&request, now)?;
     assert!(refused(&mut registry, &before, now)?.contains("unknown"));
-    let after = unseen(identity, worker, Role::Worker, now + hour)?;
+    let after = unseen(&ca, worker, Role::Worker, now + hour)?;
     registry.take_in(&der(&after)?, now + hour)?;
 
     // A controller's host that enrolls again retires what its worker had.
     let host = identity.node;
     registry.enroll_host(host, &SigningRequest::generate()?.csr, now)?;
-    let before = unseen(identity, host, Role::Worker, now - hour)?;
+    let before = unseen(&ca, host, Role::Worker, now - hour)?;
     assert!(refused(&mut registry, &before, now)?.contains("unknown"));
     Ok(())
 }
@@ -213,18 +203,12 @@ fn test_an_ended_certificate_is_renewed_for_the_holder_of_its_key_alone() -> Res
     let hour = Duration::from_millis(HOUR_MS);
     let key = SigningRequest::generate()?;
     let worker = cluster.worker()?.node;
+    let ca = registry.certificate_authority()?;
     let member = |node, issued_at| -> Result<Membership> {
         Ok(Membership {
             cluster: cluster.identity.info.clone(),
             key: key.key.clone(),
-            certificate: capsid_identity::sign(
-                &cluster.identity,
-                node,
-                Role::Worker,
-                &key.csr,
-                issued_at,
-                hour,
-            )?,
+            certificate: ca.sign(node, Role::Worker, &key.csr, issued_at, hour)?,
         })
     };
     let ended = member(worker, now - hour * 48)?;
@@ -285,8 +269,7 @@ async fn test_a_member_with_an_unseen_certificate_calls_its_controller() -> Resu
     let now = UnixMillis::now();
     let worker = enroll(&mut registry, Role::Worker, now)?.member.node;
     let key = SigningRequest::generate()?;
-    let certificate = capsid_identity::sign(
-        &identity,
+    let certificate = registry.certificate_authority()?.sign(
         worker,
         Role::Worker,
         &key.csr,

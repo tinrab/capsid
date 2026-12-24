@@ -1,19 +1,25 @@
 use std::{
     collections::BTreeMap,
-    sync::{Mutex, RwLock},
+    fmt,
+    sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
 
 use capsid_core::sync::{self, lock};
 use capsid_model::{ClusterId, NodeId, cluster::Role, time::UnixMillis};
+use rustls::{
+    crypto::aws_lc_rs,
+    server::{ClientHello, ResolvesServerCert},
+    sign::CertifiedKey,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    authority::SigningRequest,
     cluster::{Certificate, Info},
+    controller::ControllerCredentials,
     error::{Error, Result},
     inspection::certified,
-    pem::leaf,
+    pem::{self, leaf},
     proof::{Purpose, check_proof, prove},
 };
 
@@ -111,12 +117,15 @@ struct Signer {
     der: Vec<u8>,
 
     key: String,
+
+    server: Arc<CertifiedKey>,
 }
 
 // A voucher signed before, by its purpose, bearers, and grant.
 type Kept = BTreeMap<(Purpose, Vec<u8>), (Voucher, UnixMillis)>;
 
-// The certificate that this controller signs vouchers with, once it has one.
+// This controller's own certificates, once it has them: it signs vouchers with
+// one and answers connections with the other.
 #[derive(Default)]
 pub struct Signatory {
     signer: RwLock<Option<Signer>>,
@@ -125,22 +134,21 @@ pub struct Signatory {
 }
 
 impl Signatory {
-    // Takes the certificate that the cluster's CA signed for `request`.
-    pub fn install(&self, certificate: Certificate, request: SigningRequest) -> Result<()> {
-        let der = leaf(&certificate.certificate)?.to_vec();
-        *sync::write(&self.signer) = Some(Signer {
-            certificate,
-            der,
-            key: request.key,
-        });
+    pub fn install(&self, credentials: ControllerCredentials) -> Result<()> {
+        let ControllerCredentials { certificates, key } = credentials;
+        let server = CertifiedKey::from_der(
+            pem::certificates(&certificates.server.certificate)?,
+            pem::key(&key)?,
+            &aws_lc_rs::default_provider(),
+        )?;
+        let signer = Signer {
+            der: leaf(&certificates.member.certificate)?.to_vec(),
+            certificate: certificates.member,
+            key,
+            server: Arc::new(server),
+        };
+        *sync::write(&self.signer) = Some(signer);
         Ok(())
-    }
-
-    pub fn expires_at(&self) -> Option<UnixMillis> {
-        let signer = sync::read(&self.signer);
-        signer
-            .as_ref()
-            .map(|signer| signer.certificate.member.expires_at)
     }
 
     // The controller itself, once it has a certificate.
@@ -195,6 +203,22 @@ impl Signatory {
         kept.retain(|_, (_, expires_at)| *expires_at > now);
         kept.insert(name, (voucher.clone(), now + ttl));
         Ok(voucher)
+    }
+}
+
+impl ResolvesServerCert for Signatory {
+    fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let signer = sync::read(&self.signer);
+        signer.as_ref().map(|signer| Arc::clone(&signer.server))
+    }
+}
+
+impl fmt::Debug for Signatory {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Signatory")
+            .field("node", &self.node())
+            .finish_non_exhaustive()
     }
 }
 

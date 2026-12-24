@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_database::{Result, StoreError, schema, sql::Transactions};
-use capsid_host::StateRoot;
+use capsid_host::{StateRoot, secret::Keyring};
 use capsid_identity::Signatory;
 use capsid_model::AuthorityEpoch;
 use capsid_raft::{LogStore, MemberId, Request, Response, applied_index};
@@ -47,6 +47,8 @@ pub(crate) struct Replica {
     pub(crate) commits: Arc<Commits>,
 
     pub(crate) signatory: Arc<Signatory>,
+
+    pub(crate) keyring: Keyring,
 
     _ephemeral: Option<tempfile::TempDir>,
 }
@@ -95,6 +97,11 @@ impl Authority {
     // What this controller signs vouchers with.
     pub fn signatory(&self) -> Arc<Signatory> {
         Arc::clone(&self.0.signatory)
+    }
+
+    // This controller's handle of the cluster's keyring.
+    pub fn keyring(&self) -> Keyring {
+        self.0.keyring.clone()
     }
 
     // Tells a controller that stops not to wait for a quorum that may be gone.
@@ -300,6 +307,7 @@ fn start(path: &Path, ephemeral: Option<tempfile::TempDir>, peers: impl Peers) -
         poisoned: watch::Sender::new(false),
         commits: Arc::default(),
         signatory: Arc::default(),
+        keyring: Keyring::default(),
         _ephemeral: ephemeral,
     })
 }

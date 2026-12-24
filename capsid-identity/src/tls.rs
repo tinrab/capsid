@@ -1,24 +1,18 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
-use capsid_model::time::UnixMillis;
-use rcgen::{ExtendedKeyUsagePurpose, KeyPair, SanType};
 use rustls::{
     ClientConfig, CommonState, ConfigBuilder, RootCertStore, ServerConfig, WantsVerifier,
     crypto::aws_lc_rs,
-    pki_types::{CertificateDer, PrivateKeyDer},
+    pki_types::CertificateDer,
     server::{ClientCertVerifierBuilder, WebPkiClientVerifier},
 };
 
 use crate::{
-    authority::issuer,
-    cluster::{Identity, Info},
+    cluster::Info,
     error::{Error, Result},
-    names::{LOCAL_CONTROLLER, controller_name},
-    params,
     pem::{certificates, key, roots},
+    voucher::Signatory,
 };
-
-const SERVER_TTL: Duration = Duration::from_hours(90 * 24);
 
 const HTTP_1: &[u8] = b"http/1.1";
 
@@ -52,28 +46,6 @@ pub(crate) fn member_verifier(info: &Info) -> Result<ClientCertVerifierBuilder> 
     ))
 }
 
-// A new certificate, with its key, for a server of this controller.
-fn server_certificate(
-    identity: &Identity,
-    subject: &str,
-    names: Vec<SanType>,
-    now: UnixMillis,
-) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
-    let server_key = KeyPair::generate()?;
-    let params = params::leaf(
-        Some(subject),
-        names,
-        vec![ExtendedKeyUsagePurpose::ServerAuth],
-        now,
-        SERVER_TTL,
-    )?;
-    let certificate = params.signed_by(&server_key, &issuer(identity)?)?;
-    Ok((
-        vec![certificate.der().clone()],
-        key(&server_key.serialize_pem())?,
-    ))
-}
-
 pub fn node_server(
     info: &Info,
     certificate: &str,
@@ -90,33 +62,21 @@ pub fn node_server(
     Ok(config)
 }
 
-pub fn server(identity: &Identity, now: UnixMillis) -> Result<ServerConfig> {
-    let mut names = vec![SanType::DnsName(LOCAL_CONTROLLER.try_into()?)];
-    if let Some(endpoint) = identity.endpoint {
-        names.push(SanType::IpAddress(endpoint.address().ip()));
-    }
-
-    let subject = format!("capsid-controller-{}", identity.node);
-    let (chain, key) = server_certificate(identity, &subject, names, now)?;
-    let verifier = member_verifier(&identity.info)?
-        .allow_unauthenticated()
-        .build()?;
+// The configuration of a controller's cluster listener, which follows the
+// renewal of the controller's certificate.
+pub fn server(info: &Info, controller: Arc<Signatory>) -> Result<ServerConfig> {
+    let verifier = member_verifier(info)?.allow_unauthenticated().build()?;
     Ok(server_builder()?
         .with_client_cert_verifier(verifier)
-        .with_single_cert(chain, key)?)
+        .with_cert_resolver(controller))
 }
 
-// The network API's server configuration: a certificate the cluster CA signs
-// for the controller's API name, and no client certificates, since callers
-// present tokens.
-pub fn api_server(identity: &Identity, now: UnixMillis) -> Result<ServerConfig> {
-    // Clients check this name whatever address serves the API.
-    let names = vec![SanType::DnsName(controller_name(identity.node).try_into()?)];
-    let subject = format!("capsid-api-{}", identity.node);
-    let (chain, key) = server_certificate(identity, &subject, names, now)?;
+// The network API's server configuration. It asks for no client certificates,
+// since callers present tokens.
+pub fn api_server(controller: Arc<Signatory>) -> Result<ServerConfig> {
     let mut config = server_builder()?
         .with_no_client_auth()
-        .with_single_cert(chain, key)?;
+        .with_cert_resolver(controller);
     config.alpn_protocols = vec![HTTP_1.to_vec()];
     Ok(config)
 }

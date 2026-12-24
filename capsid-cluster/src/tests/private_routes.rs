@@ -4,6 +4,8 @@ use capsid_cluster_protocol::sessions::{Availability, Node};
 use capsid_cluster_registry::testing::report;
 use capsid_core::testing::Result;
 use capsid_durable_storage::KeySeat;
+use capsid_host::StateRoot;
+use capsid_identity::ControllerCredentials;
 use capsid_model::{
     InstanceSpec, NamedCreation, NodeId, ObservedState, RequestId, Valid,
     cluster::{Marks, Role},
@@ -17,7 +19,7 @@ use capsid_placement::node::{Capability, Ingress, Report};
 use capsid_protocol::ContentDigest;
 use capsid_store::{ClassSource, ControllerStore, testing, testing::new_instance};
 
-use crate::{controllers::certificate, private_services::RouteTable, testing::Cluster};
+use crate::{private_services::RouteTable, testing::Cluster};
 
 pub(crate) fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
     Node {
@@ -178,7 +180,9 @@ fn test_a_table_proves_the_seats_of_its_worker_and_stays_the_same_between_polls(
     let worker = seated(&mut store, now)?;
     let nodes = [node(worker, 7001, &[Capability::Execution])];
     let signatory = store.authority().signatory();
-    certificate::certify(&cluster.identity, &signatory, now)?;
+    signatory.install(ControllerCredentials::load(&StateRoot::new(
+        cluster.path(),
+    ))?)?;
 
     let table = RouteTable::compile(&store, &nodes, Vec::new(), worker, now)?;
     let [seat] = table.routes.seats.as_slice() else {

@@ -3,7 +3,9 @@ use std::time::Duration;
 use capsid_cluster_protocol::{LateRenewal, Renewal};
 use capsid_database::records;
 use capsid_error::{Error, Result};
-use capsid_identity::{Certificate, Certified, Identity, MemberInfo, PeerDigest, whole_seconds};
+use capsid_identity::{
+    Certificate, CertificateAuthority, Certified, MemberInfo, PeerDigest, whole_seconds,
+};
 use capsid_model::{NodeId, RequestId, cluster::Role, time::UnixMillis};
 use capsid_protocol::ContentDigest;
 use rusqlite::{Connection, ToSql, params, types::ToSqlOutput};
@@ -258,10 +260,10 @@ impl Registry {
         now: UnixMillis,
         role: Role,
     ) -> Result<Certificate> {
-        let ttl = self.certificate_ttl();
+        let (ca, ttl) = (self.certificate_authority()?, self.certificate_ttl());
         let tx = self.connection.write()?;
         let member = authorize(&tx, peer, now, role)?;
-        let certificate = renewed(&tx, &self.identity, &member, request, now, ttl)?;
+        let certificate = renewed(&tx, &ca, &member, request, now, ttl)?;
         tx.commit()?;
         Ok(certificate)
     }
@@ -271,6 +273,7 @@ impl Registry {
     pub fn renew_late(&mut self, request: &LateRenewal, now: UnixMillis) -> Result<Certificate> {
         let certified = request.verify(&self.identity.info, now)?;
         let (ttl, grace) = (self.certificate_ttl(), self.renewal_grace());
+        let ca = self.certificate_authority()?;
         let tx = self.connection.write()?;
         check_standing(&tx, &certified)?;
         let member = &certified.certificate.member;
@@ -286,7 +289,7 @@ impl Registry {
             )));
         }
 
-        let certificate = renewed(&tx, &self.identity, member, &request.renewal, now, ttl)?;
+        let certificate = renewed(&tx, &ca, member, &request.renewal, now, ttl)?;
         tx.commit()?;
         Ok(certificate)
     }
@@ -295,7 +298,7 @@ impl Registry {
 // The certificate that answers `request` of `member`, the same one each time.
 fn renewed(
     connection: &Connection,
-    identity: &Identity,
+    ca: &CertificateAuthority,
     member: &MemberInfo,
     request: &Renewal,
     now: UnixMillis,
@@ -322,8 +325,7 @@ fn renewed(
     }
 
     reserve_certificate(connection, member.node, now)?;
-    let certificate =
-        capsid_identity::sign(identity, member.node, member.role, &request.csr, now, ttl)?;
+    let certificate = ca.sign(member.node, member.role, &request.csr, now, ttl)?;
     insert_certificate(
         connection,
         &certificate,

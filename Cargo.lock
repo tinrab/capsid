@@ -1001,6 +1001,7 @@ dependencies = [
 name = "capsid-cluster"
 version = "0.1.0-alpha.4"
 dependencies = [
+ "base64 0.22.1",
  "capsid-announce",
  "capsid-artifact",
  "capsid-attachment",
@@ -1112,6 +1113,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

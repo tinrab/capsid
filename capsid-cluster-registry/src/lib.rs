@@ -1,4 +1,5 @@
 mod bindings;
+mod ca;
 mod certificates;
 mod hosts;
 mod marks;
@@ -13,6 +14,7 @@ pub mod testing;
 mod tokens;
 
 pub use bindings::authorize_peer;
+pub use ca::stored_ca;
 pub use certificates::authorize;
 pub(crate) use registry::accepted_epoch;
 pub use registry::{

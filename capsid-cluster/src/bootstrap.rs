@@ -1,13 +1,15 @@
-use std::fs;
+use std::sync::Arc;
 
 use capsid_authority::Authority;
-use capsid_cluster_registry as registry;
+use capsid_cluster_registry::Registry;
 use capsid_core::files;
 use capsid_error::{Error, Result};
-use capsid_host::{FileLock, StateRoot, present, try_lock_file};
-use capsid_identity::{ControlTransport, Identity, private_read};
+use capsid_host::{FileLock, StateRoot, try_lock_file};
+use capsid_identity::{ControlTransport, Identity};
 use capsid_membership::p2p;
 use capsid_model::{NodeId, cluster::Endpoint, time::UnixMillis};
+
+use crate::controllers::certificate;
 
 fn lock(root: &StateRoot) -> Result<FileLock> {
     files::private_directory(&root.cluster())?;
@@ -23,46 +25,23 @@ pub(crate) fn initialize(
     node: NodeId,
 ) -> Result<Identity> {
     let _lock = lock(root)?;
-    let committed = root.cluster().identity();
-    let pending = root.cluster().bootstrap();
-    if present(&committed)? {
-        let identity = Identity::load(root)?;
-        if identity.node != node {
-            return Err(Error::conflict(
-                "the cluster identity in this state directory belongs to another node",
-            ));
-        }
-
-        // A joining controller has no registry until the leader sends it.
-        registry::Registry::initialize(authority, &identity)?;
-        return Ok(identity);
-    }
-
-    let identity = if present(&pending)? {
-        private_read::<Identity>(&pending)?
-    } else {
-        if registry::Registry::initialized(root)? {
-            return Err(Error::conflict(
-                "cluster signing identity is missing; restore it before restarting this controller",
-            ));
-        }
-
-        let identity = capsid_identity::bootstrap(node, None, UnixMillis::now())?;
-        capsid_host::atomic_json(&pending, &identity)?;
-        identity
-    };
-    identity.info.validate()?;
+    let held = Identity::load_if_present(root)?;
+    let created = held.is_none();
+    let identity = Arc::new(match held {
+        Some(identity) => identity,
+        None => Registry::found(authority, node, UnixMillis::now())?,
+    });
     if identity.node != node {
         return Err(Error::conflict(
-            "resume bootstrap with its original node identity",
+            "the cluster identity in this state directory belongs to another node",
         ));
     }
 
-    registry::Registry::initialize(authority, &identity)?;
-    capsid_host::atomic_json(&committed, &identity)?;
-    fs::remove_file(pending)?;
-    capsid_host::sync_directory(root.cluster())?;
-    Ok(identity)
+    certificate::ensure(root, authority, &identity)?;
+    if created {
+        capsid_host::atomic_json(&root.cluster().identity(), &*identity)?;
+    }
+    Ok(Arc::unwrap_or_clone(identity))
 }
 
 // Opens the cluster to other hosts at `endpoint`, which is final: members hold
@@ -94,7 +73,13 @@ pub(crate) fn open(
     identity.info.controllers = vec![endpoint];
     identity.info.control_transport = control_transport;
     identity.info.validate()?;
-    registry::Registry::open(authority, identity.clone())?.set_endpoint(endpoint)?;
-    capsid_host::atomic_json(&root.cluster().identity(), &identity)?;
-    Ok(identity)
+    let identity = Arc::new(identity);
+    let mut registry = Registry::open(authority, Arc::clone(&identity))?;
+    // The certificate has to name the endpoint, so a sealed keyring refuses this
+    // before anything changes.
+    registry.certificate_authority()?;
+    registry.set_endpoint(endpoint)?;
+    certificate::renew(root, authority, &identity, UnixMillis::now())?;
+    capsid_host::atomic_json(&root.cluster().identity(), &*identity)?;
+    Ok(Arc::unwrap_or_clone(identity))
 }

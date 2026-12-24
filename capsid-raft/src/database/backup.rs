@@ -19,6 +19,14 @@ use crate::{
 
 const BACKUP_TIMEOUT: Duration = Duration::from_secs(120);
 
+// The leader keeps the entries that it is sending to another member.
+const PURGE_TIMEOUT: Duration = Duration::from_secs(10);
+
+const JOURNAL_TIMEOUT: Duration = Duration::from_secs(5);
+
+// Whether a reader or a writer was in the way comes first.
+const EMPTY_JOURNAL: &str = "PRAGMA wal_checkpoint(TRUNCATE)";
+
 // Where `salvage` keeps its copy of the log while it applies the entries.
 const SALVAGED_LOG: &str = "salvaged-log";
 
@@ -38,6 +46,26 @@ pub async fn backup(raft: &Raft, log: &Path) -> Result<File> {
         .current()?
         .ok_or_else(|| Error::corrupt("invalid snapshot: the member published no snapshot"))?;
     Ok(file)
+}
+
+// Takes what was deleted or overwritten in the databases out of the member's
+// files: out of the log, which a snapshot replaces, and out of the journals.
+pub async fn compact(raft: &Raft, log: &Path, databases: &[PathBuf]) -> Result<()> {
+    backup(raft, log).await?;
+    let snapshot = raft.metrics().borrow().snapshot;
+    raft.wait(Some(PURGE_TIMEOUT))
+        .metrics(|metrics| metrics.purged >= snapshot, "purge")
+        .await
+        .map_err(Error::Wait)?;
+    for path in databases.iter().map(PathBuf::as_path).chain([log]) {
+        let connection = Connection::open(path)?;
+        connection.busy_timeout(JOURNAL_TIMEOUT)?;
+        let busy: bool = connection.query_row(EMPTY_JOURNAL, [], |row| row.get(0))?;
+        if busy {
+            return Err(Error::JournalInUse);
+        }
+    }
+    Ok(())
 }
 
 // The entry a backup holds, read from its start.

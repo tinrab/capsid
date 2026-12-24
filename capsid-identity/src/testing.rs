@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use capsid_model::{NodeId, cluster::Role, time::UnixMillis};
+use capsid_model::{NodeId, time::UnixMillis};
 use rcgen::{
     BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose,
     PKCS_ECDSA_P256_SHA256,
@@ -8,23 +8,14 @@ use rcgen::{
 use zeroize::Zeroizing;
 
 use crate::{
-    CERT_TTL, Identity, Signatory, SigningRequest, bootstrap, error::Result,
-    params::certificate_time, sign,
+    ControllerCredentials, Identity, Signatory, bootstrap, error::Result, params::certificate_time,
 };
 
 // Gives `signatory` a certificate as the controller of a new cluster.
 pub fn certify(signatory: &Signatory, now: UnixMillis) -> Result<Identity> {
-    let identity = bootstrap(NodeId::new(), None, now)?;
-    let request = SigningRequest::generate()?;
-    let certificate = sign(
-        &identity,
-        identity.node,
-        Role::Controller,
-        &request.csr,
-        now,
-        CERT_TTL,
-    )?;
-    signatory.install(certificate, request)?;
+    let (identity, authority) = bootstrap(NodeId::new(), None, now)?;
+    let credentials = ControllerCredentials::issue(&authority, identity.node, None, now)?;
+    signatory.install(credentials)?;
     Ok(identity)
 }
 

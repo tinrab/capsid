@@ -8,7 +8,7 @@ use capsid_core::{
 use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_host::secret::random_hex;
-use capsid_identity::{CERT_TTL, Certificate, Identity};
+use capsid_identity::{CERT_TTL, Certificate, CertificateAuthority};
 use capsid_model::{
     NodeId,
     cluster::{Marks, Role},
@@ -222,7 +222,7 @@ impl Registry {
             return Err(Error::denied("enrollment cluster or credential is invalid"));
         }
 
-        let ttl = self.certificate_ttl();
+        let (ca, ttl) = (self.certificate_authority()?, self.certificate_ttl());
         let tx = self.connection.write()?;
         let hash = ContentDigest::of(request.token.as_bytes());
         let token = token_record(&tx, &hash)?
@@ -240,7 +240,7 @@ impl Registry {
             return Err(Error::denied("enrollment credential has expired"));
         }
 
-        let certificate = Self::issue_enrollment(&self.identity, &tx, request, now, ttl)?;
+        let certificate = Self::issue_enrollment(&ca, self.identity.node, &tx, request, now, ttl)?;
         let record = records::encode(&certificate)?;
         insert_certificate(
             &tx,
@@ -257,14 +257,15 @@ impl Registry {
     }
 
     fn issue_enrollment(
-        identity: &Identity,
+        ca: &CertificateAuthority,
+        controller: NodeId,
         connection: &Connection,
         request: &Enrollment,
         now: UnixMillis,
         ttl: Duration,
     ) -> Result<Certificate> {
         let exists: bool = records::exists(connection, NODE_EXISTS, [request.node])?;
-        if exists || request.node == identity.node {
+        if exists || request.node == controller {
             return Err(Error::conflict(
                 "node identity is already owned by this cluster",
             ));
@@ -277,8 +278,7 @@ impl Registry {
             MAX_NODES,
             "cluster node identity capacity is full",
         )?;
-        let certificate =
-            capsid_identity::sign(identity, request.node, request.role, &request.csr, now, ttl)?;
+        let certificate = ca.sign(request.node, request.role, &request.csr, now, ttl)?;
         records::execute(connection, INSERT_NODE, params![request.node, request.role])?;
         Ok(certificate)
     }

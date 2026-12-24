@@ -229,7 +229,7 @@ A worker that hasn't come back since a rebuild or a restore is `awaited`.
 
 ## Clean up
 
-Remove the old state, which holds the cluster's private key, and the files that you copied between hosts:
+Remove the old state, which holds the cluster's records and the controller's own key, and the files that you copied between hosts:
 
 ```sh
 sudo sh -c 'rm -r /var/lib/capsid/replaced-*'

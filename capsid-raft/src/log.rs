@@ -24,6 +24,7 @@ pub(crate) const VOTE: &str = "vote";
 const SCHEMA: &str = "
     PRAGMA journal_mode=WAL;
     PRAGMA synchronous=FULL;
+    PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS raft_log (position INTEGER PRIMARY KEY, record TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS raft_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);";
 

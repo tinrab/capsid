@@ -41,7 +41,7 @@ const MAX_TRANSFERS: usize = 16;
 const MAX_LATE_RENEWALS: usize = 4;
 
 #[derive(Clone)]
-struct Operations {
+pub(crate) struct Operations {
     general: Arc<Semaphore>,
 
     transfers: Arc<Semaphore>,
@@ -64,7 +64,7 @@ impl Default for Operations {
 }
 
 impl Operations {
-    async fn run<T: Send + 'static>(
+    pub(crate) async fn run<T: Send + 'static>(
         &self,
         operation: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<T> {

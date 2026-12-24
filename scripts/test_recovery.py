@@ -8,12 +8,17 @@ controller, whose sandbox keeps running; the controllers that were lost come bac
 as they were and are fenced, then join again. Of three controllers one survives and
 goes on alone with everything it had. Workers come back by themselves after a
 renewal or a join that the snapshot never saw, and after their certificate ended.
-A worker that is revoked loses its streams to the others within seconds.
+A worker that is revoked loses its streams to the others within seconds. A
+controller that starts sealed carries calls to sandboxes, buckets, and durables but
+lets no host join, and no file has the plain key of the cluster's CA once a keyring
+seals it.
 `--only` runs the cases it names. Requires a fault-injection build.
 """
 
+import base64
 import json
 import socket
+import sqlite3
 import subprocess
 import time
 
@@ -49,6 +54,31 @@ END
 exec /bin/busybox nc -lk -p 8080 -e /tmp/stream
 """
 
+# Answers every request with what its durable is called.
+ECHO = """name = "echo"
+image = "base"
+port = 8080
+idle_ms = 3600000
+egress = "none"
+argv = ["/bin/busybox", "sh", "-c", '''
+/bin/busybox mkdir -p /tmp/www
+echo here > /tmp/www/name
+exec /bin/busybox httpd -f -p 8080 -h /tmp/www
+''']
+
+[placement.labels]
+pool = "durable"
+
+[resources]
+vcpus = 1
+memory_mib = 128
+writable_mib = 32
+
+[readiness]
+kind = "tcp"
+port = 8080
+"""
+
 GONE = "the controllers of this state directory were replaced"
 
 
@@ -56,7 +86,16 @@ class Scene(Report):
     """The controllers and workers of one case, in directories of its own, which
     stop when the case ends."""
 
-    def __init__(self, suite_report, args, name, controllers=1, workers=0, **options):
+    def __init__(
+        self,
+        suite_report,
+        args,
+        name,
+        controllers=1,
+        workers=0,
+        seal=True,
+        **options,
+    ):
         directory = suite_report.directory / name
         directory.mkdir(mode=0o700)
         root = suite_report.root / name[:3]
@@ -65,7 +104,7 @@ class Scene(Report):
         self.args = args
         self.seal = root / "seal.key"
         self.controllers = Controllers(
-            self, args.capsid, args.assets, controllers, seal=True, **options
+            self, args.capsid, args.assets, controllers, seal=seal, **options
         )
         self.first = self.controllers.up()
         self.cluster = Cluster(self, self.first, workers, cpus=None)
@@ -531,6 +570,100 @@ port = 8080
     report.check("a revoked worker loses its streams, and the other one goes on")
 
 
+def authority_key(session):
+    """The private key of the CA, which a cluster without a keyring keeps plain."""
+    path = session.root / "controller.db.registry"
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as registry:
+        [(key, sealed)] = registry.execute("SELECT key, sealed FROM cluster_identity")
+    assert not sealed, "the key is sealed already"
+    return key
+
+
+def files_with(key, directory):
+    """The files below `directory` that have the private number of `key`, plain or in
+    base64, as the log has it."""
+    # Without what every P-256 key has around it.
+    number = key[36:68]
+    forms = [number]
+    for offset in range(3):
+        forms.append(base64.b64encode(bytes(offset) + number)[4:-4])
+    found = []
+    for path in directory.rglob("*"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            content = path.read_bytes()
+        except FileNotFoundError:
+            continue
+        if any(form in content for form in forms):
+            found.append(path)
+    return found
+
+
+def sealed(scene, report):
+    """A cluster starts without a keyring, gets one that only shares open, and its
+    one controller starts again."""
+    first, cluster = scene.first, scene.cluster
+    [node] = cluster.nodes
+    key = authority_key(first)
+    assert files_with(key, scene.root), "the search does not find a plain key"
+    made = first.json("keyring", "init", "--shares", "3", "--threshold", "2")
+    first.wait(
+        lambda: not files_with(key, scene.root),
+        60,
+        1,
+        description="the plain key to leave the files",
+    )
+    report.check("the plain key of the CA leaves every file once a keyring seals it")
+
+    cluster.label(0, "pool=durable")
+    before = sandbox(first, "before", node)
+    first.command("bucket", "create", "files")
+    kept_file = scene.root / "object"
+    kept_file.write_text("before the restart")
+    first.command("bucket", "object", "put", "files", "one", kept_file)
+    definition = scene.root / "echo.toml"
+    definition.write_text(ECHO)
+    first.command("durable", "class", "create", definition)
+
+    def called():
+        return first.command("durable", "fetch", "echo/one", "/name").strip() == "here"
+
+    assert called()
+
+    first.stop_daemon()
+    first.start()
+    assert not first.unsealed()
+    online(first, node)
+    kept(first, before)
+    assert shell(first, "before", "echo reached").strip() == "reached"
+    fetched = first.command("bucket", "object", "get", "files", "one", "-")
+    assert fetched == "before the restart", fetched
+    assert called()
+    report.check(
+        "a sealed controller carries calls to sandboxes, buckets, and durables"
+    )
+
+    cluster.workers.append(Worker(scene.root / "w1", None))
+    try:
+        cluster.join(1)
+    except subprocess.CalledProcessError as error:
+        assert "keyring is sealed" in error.stderr, error.stderr
+    else:
+        raise AssertionError("a sealed controller let a worker join")
+    for share in made["shares"][:2]:
+        first.command("keyring", "unseal", input=share)
+    assert first.unsealed()
+    cluster.join(1)
+    cluster.start(1)
+    report.check("a sealed controller lets no host join until its shares open it")
+
+    scene.snapshot()
+    found = files_with(key, scene.root)
+    assert not found, found
+    report.check("no file of the cluster or its snapshot has the plain key")
+
+
 # Each case with the controllers and workers it starts from. The controllers' hosts
 # run workers of their own only where a case needs them.
 CASES = {
@@ -541,6 +674,7 @@ CASES = {
     "unseen-nodes": (unseen_nodes, {"workers": 1, "worker": False}),
     "expired": (expired, {"workers": 1, "worker": False}),
     "revoked": (revoked, {"workers": 2, "worker": False}),
+    "sealed": (sealed, {"workers": 1, "seal": False}),
 }
 
 

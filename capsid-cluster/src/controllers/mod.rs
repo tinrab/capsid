@@ -12,7 +12,9 @@ use capsid_cluster_protocol::{Call, Grant, Route};
 use capsid_cluster_registry::Registry;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
-use capsid_identity::{ControlTransport, Identity, Info};
+use capsid_identity::{
+    ControlTransport, ControllerCertificates, ControllerCredentials, Identity, Info, SigningRequest,
+};
 use capsid_model::{
     NodeId,
     cluster::{Endpoint, Role},
@@ -20,7 +22,6 @@ use capsid_model::{
 };
 use capsid_store::ControllerStore;
 use capsid_worker_journal::WorkerJournal;
-pub(crate) use connections::controller_credentials;
 pub use connections::{ControllerConnections, RaftPeers};
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +36,9 @@ pub(crate) struct JoinRequest {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     api: Option<SocketAddr>,
+
+    #[serde(with = "capsid_core::encoding")]
+    csr: Vec<u8>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -43,6 +47,8 @@ pub(crate) struct JoinReply {
     joining: Joining,
 
     identity: Identity,
+
+    certificates: ControllerCertificates,
 }
 
 impl Call for JoinRequest {
@@ -114,12 +120,14 @@ pub(crate) fn join(
     }
 
     let mut registry = Registry::open(authority, Arc::clone(identity))?;
+    let ca = registry.certificate_authority()?;
+    let now = UnixMillis::now();
     let member = registry.join_controller(
         &request.token,
         request.node,
         request.address,
         request.api,
-        UnixMillis::now(),
+        now,
     )?;
     registry
         .connection
@@ -127,6 +135,7 @@ pub(crate) fn join(
     let mut joined = Identity::clone(identity);
     joined.node = request.node;
     joined.endpoint = Some(Endpoint::try_from(request.address)?);
+    let certificates = ca.certify_controller(joined.node, joined.endpoint, &request.csr, now)?;
     Ok(JoinReply {
         joining: Joining {
             member,
@@ -134,6 +143,7 @@ pub(crate) fn join(
             era: authority.era(),
         },
         identity: joined,
+        certificates,
     })
 }
 
@@ -184,6 +194,7 @@ async fn join_cluster(
         ));
     }
 
+    let SigningRequest { csr, key } = SigningRequest::generate()?;
     let reply = capsid_cluster_protocol::call(
         root,
         &grant.cluster,
@@ -193,6 +204,7 @@ async fn join_cluster(
             node,
             address,
             api,
+            csr,
         },
     )
     .await?;
@@ -205,6 +217,11 @@ async fn join_cluster(
     let staging = replacement::stage(root)?;
     prepare_join(&staging.controller_db(), reply.joining)?;
     capsid_host::atomic_json(&staging.cluster().identity(), &reply.identity)?;
+    let credentials = ControllerCredentials {
+        certificates: reply.certificates,
+        key,
+    };
+    credentials.save(&staging)?;
     Ok(Joined {
         member: reply.joining.member,
         replaced: replacement::commit(root, &staging)?,

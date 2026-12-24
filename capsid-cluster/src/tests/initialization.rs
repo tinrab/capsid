@@ -1,10 +1,14 @@
-use std::fs::File;
+use std::path::Path;
 
-use capsid_core::files;
-use capsid_host::StateRoot;
-use capsid_protocol::ContentDigest;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use capsid_host::{StateRoot, secret::SealingKey};
+use capsid_model::time::UnixMillis;
 
 use super::*;
+use crate::{
+    bootstrap,
+    testing::{Cluster, enroll, state_directory},
+};
 
 #[test]
 fn test_management_endpoints_require_explicit_private_addresses_and_ports() -> Result {
@@ -50,10 +54,7 @@ fn test_bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_forei
         ControlTransport::Tcp,
     )?;
     assert_eq!(first.info.id, second.info.id);
-    assert_eq!(
-        ContentDigest::of(first.ca_key.as_bytes()),
-        ContentDigest::of(second.ca_key.as_bytes())
-    );
+    assert_eq!(first.info.ca_certificate, second.info.ca_certificate);
     assert!(
         initialize(
             &state,
@@ -91,31 +92,121 @@ fn test_bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_forei
 }
 
 #[test]
-fn test_interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Result {
-    let root = tempfile::tempdir()?;
+fn test_a_first_start_that_was_cut_short_goes_on_with_its_cluster() -> Result {
+    let root = state_directory()?;
     let state = StateRoot::new(root.path());
-    let directory = state.cluster();
-    files::private_directory(&directory)?;
-    let initial = bootstrap(NodeId::new(), endpoint()?)?;
-    capsid_host::atomic_json(&state.cluster().bootstrap(), &initial)?;
-    File::create(directory.join("registry.db"))?;
-    let resumed = initialize(
-        &state,
-        &Authority::isolated(&state.controller_db())?,
-        initial.node,
-        initial.endpoint.ok_or("missing endpoint")?,
-        ControlTransport::Tcp,
-    )?;
-    assert_eq!(resumed.info.id, initial.info.id);
-    assert_eq!(
-        ContentDigest::of(resumed.ca_key.as_bytes()),
-        ContentDigest::of(initial.ca_key.as_bytes())
-    );
-    assert!(!state.cluster().bootstrap().exists());
-    Registry::open(
-        &Authority::isolated(&state.controller_db())?,
-        resumed.clone(),
-    )?;
+    let authority = Authority::isolated(&state.controller_db())?;
+    let node = NodeId::new();
+    let first = bootstrap::initialize(&state, &authority, node)?;
+
+    fs::remove_file(state.cluster().identity())?;
+    assert!(bootstrap::initialize(&state, &authority, NodeId::new()).is_err());
+    let second = bootstrap::initialize(&state, &authority, node)?;
+    assert_eq!(first.info.id, second.info.id);
+    assert_eq!(first.info.ca_certificate, second.info.ca_certificate);
+
+    // Members know an open cluster by what only this file has.
+    let transport = ControlTransport::Tcp;
+    bootstrap::open(&state, &authority, endpoint()?, transport)?;
+    fs::remove_file(state.cluster().identity())?;
+    let refused = bootstrap::initialize(&state, &authority, node);
+    assert!(refused.is_err_and(|error| error.category() == Category::Conflict));
+    Ok(())
+}
+
+#[test]
+fn test_a_sealed_controller_starts_but_signs_nothing_until_it_is_unsealed() -> Result {
+    let cluster = Cluster::create()?;
+    let state = StateRoot::new(cluster.path());
+    let keyring = cluster.authority.keyring();
+    let root = SealingKey::random()?;
+    keyring.unseal(root.clone());
+    let mut registry = cluster.registry()?;
+    assert!(!registry.ca_key_sealed()?);
+    registry.seal_ca_key()?;
+    assert!(registry.ca_key_sealed()?);
+    let member = cluster.worker()?;
+    drop((registry, keyring));
+    let Cluster {
+        authority,
+        root: directory,
+        identity,
+    } = cluster;
+    drop(authority);
+
+    let authority = Authority::isolated(&state.controller_db())?;
+    let started = bootstrap::initialize(&state, &authority, identity.node)?;
+    let signatory = authority.signatory();
+    assert_eq!(signatory.node(), Some(identity.node));
+    let mut registry = Registry::open(&authority, started)?;
+    let now = UnixMillis::now();
+    assert!(registry.authorize(&member.peer, now, Role::Worker).is_ok());
+    let refused = enroll(&mut registry, Role::Worker, now).map(drop);
+    assert!(refused.is_err_and(|error| error.category() == Category::Busy));
+
+    authority.keyring().unseal(SealingKey::random()?);
+    assert!(enroll(&mut registry, Role::Worker, now).is_err());
+    authority.keyring().unseal(root);
+    enroll(&mut registry, Role::Worker, now)?;
+    drop(directory);
+    Ok(())
+}
+
+// What base64 text has `bytes` as, at each of the three places in a group where
+// they can begin.
+fn encoded(bytes: &[u8]) -> Vec<String> {
+    (0..3)
+        .map(|offset| {
+            let padded = [&vec![0; offset], bytes].concat();
+            let text = STANDARD.encode(padded);
+            text[4..text.len() - 4].to_owned()
+        })
+        .collect()
+}
+
+// Whether a file in `directory` has `wanted`.
+fn contains(directory: &Path, wanted: &[u8]) -> Result<bool> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let found = if kind.is_dir() {
+            contains(&entry.path(), wanted)?
+        } else {
+            kind.is_file()
+                && fs::read(entry.path())?
+                    .windows(wanted.len())
+                    .any(|window| window == wanted)
+        };
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[test]
+fn test_no_file_of_a_controller_has_the_plain_key_once_it_is_sealed() -> Result {
+    let cluster = Cluster::create()?;
+    let mut registry = cluster.registry()?;
+    let key = registry.certificate_authority()?.key();
+    // The log has the bytes of a change in base64.
+    let logged = || -> Result<bool> {
+        for text in encoded(&key) {
+            if contains(cluster.path(), text.as_bytes())? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    assert!(contains(cluster.path(), &key)?);
+    assert!(logged()?);
+
+    cluster.authority.keyring().unseal(SealingKey::random()?);
+    registry.seal_ca_key()?;
+    drop(registry);
+    cluster.authority.compact()?;
+    assert!(!contains(cluster.path(), &key)?);
+    assert!(!logged()?);
     Ok(())
 }
 

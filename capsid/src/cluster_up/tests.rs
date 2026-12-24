@@ -253,7 +253,6 @@ fn test_the_probe_reads_the_cluster_of_either_membership_file() -> Result {
     };
     let controller = Identity {
         info: info.clone(),
-        ca_key: "key".to_owned(),
         node: NodeId::new(),
         endpoint: None,
     };

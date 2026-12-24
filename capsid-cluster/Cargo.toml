@@ -88,6 +88,7 @@ uuid = { workspace = true, features = ["v4", "serde"] }
 zeroize.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 capsid-artifact = { workspace = true, features = ["testing"] }
 capsid-attachment = { workspace = true, features = ["testing"] }
 capsid-cluster-registry = { workspace = true, features = ["testing"] }

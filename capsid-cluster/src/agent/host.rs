@@ -6,7 +6,8 @@ use capsid_edge::Listen;
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, remove_synced};
 use capsid_identity::{
-    Certificate, ControlTransport, Identity, Info, Membership, SigningRequest, private_read,
+    Certificate, ControlTransport, ControllerCredentials, Identity, Info, Membership,
+    SigningRequest, private_read,
 };
 use capsid_membership::MemberLink;
 use capsid_model::{cluster::Role, time::UnixMillis};
@@ -16,10 +17,7 @@ use capsid_worker_journal::WorkerJournal;
 use tokio::time;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    agent::{Agent, Reach, Services, offered},
-    controllers::controller_credentials,
-};
+use crate::agent::{Agent, Reach, Services, offered};
 
 const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -137,11 +135,11 @@ async fn enroll(root: &StateRoot, replace: bool) -> Result<()> {
         ..identity.info.clone()
     };
     let key = SigningRequest::generate()?;
-    let controller = controller_credentials(&identity)?;
+    let controller = ControllerCredentials::load(root)?;
     let certificate: Certificate = capsid_cluster_protocol::call(
         root,
         &cluster,
-        Some(controller.credentials()),
+        Some(controller.member()),
         &HostEnrollment { csr: key.csr },
     )
     .await?;

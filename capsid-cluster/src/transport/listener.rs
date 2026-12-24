@@ -28,7 +28,7 @@ use capsid_host::{
     secret::Keyring,
     with_deadline,
 };
-use capsid_identity::{ControlTransport, Identity, PeerDigest};
+use capsid_identity::{ControlTransport, Identity, Info, PeerDigest, Signatory};
 use capsid_membership::p2p::{self, Network, PeerTraffic};
 use capsid_model::{cluster::Role, time::UnixMillis};
 use capsid_network::protection;
@@ -159,7 +159,7 @@ impl Listener {
 
         protection::publish(&root, [], None)?;
         let network = Network::start(&root, &identity.info, PeerTraffic::Control)?;
-        let acceptor = acceptor(&identity)?;
+        let acceptor = acceptor(&identity.info, authority.signatory())?;
         let tcp = match identity.endpoint {
             Some(endpoint) if identity.info.control_transport == ControlTransport::Tcp => {
                 Some(TcpListener::bind(endpoint.address()).await?)
@@ -193,10 +193,10 @@ impl Listener {
             })
         };
         let certificate = {
-            let (identity, signatory) = (Arc::clone(&identity), authority.signatory());
-            certificate::certify(&identity, &signatory, UnixMillis::now())?;
+            let (root, authority) = (root.as_ref().clone(), authority.clone());
+            let (identity, operations) = (Arc::clone(&identity), operations.clone());
             ServiceTask::spawn("controller certificate", move |_| async move {
-                certificate::renew(identity, signatory).await;
+                certificate::maintain(root, authority, identity, operations).await;
                 Ok(())
             })
         };
@@ -500,8 +500,8 @@ async fn accept_tcp(listener: &mut Option<Acceptor<TcpListener>>) -> TcpStream {
 
 // Nodes share an HTTP/2 connection between their requests. Streams that take
 // a connection over, and the controllers' Raft traffic, use HTTP/1.1.
-pub(crate) fn acceptor(identity: &Identity) -> Result<TlsAcceptor> {
-    let mut config = capsid_identity::server(identity, UnixMillis::now())?;
+pub(crate) fn acceptor(cluster: &Info, controller: Arc<Signatory>) -> Result<TlsAcceptor> {
+    let mut config = capsid_identity::server(cluster, controller)?;
     config.alpn_protocols = vec![HTTP2.to_vec(), HTTP1.to_vec()];
     Ok(TlsAcceptor::from(Arc::new(config)))
 }

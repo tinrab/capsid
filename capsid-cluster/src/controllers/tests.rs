@@ -340,8 +340,7 @@ async fn test_only_the_leader_takes_in_a_certificate() -> Result {
     let now = UnixMillis::now();
     let mut leader = Registry::open(&a.store()?.authority(), Arc::clone(&signer))?;
     let worker = testing::enroll(&mut leader, Role::Worker, now)?.member.node;
-    let unseen = capsid_identity::sign(
-        &signer,
+    let unseen = leader.certificate_authority()?.sign(
         worker,
         Role::Worker,
         &SigningRequest::generate()?.csr,

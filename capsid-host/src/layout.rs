@@ -176,7 +176,8 @@ directory! {
 
     ClusterDir {
         identity = "identity.json";
-        bootstrap = "bootstrap.json";
+        // The controller's own certificates and their key.
+        credentials = "credentials.json";
         bootstrap_lock = "bootstrap.lock";
         socket = "control.sock";
     }

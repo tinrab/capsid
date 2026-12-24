@@ -1,10 +1,12 @@
 use std::{fs, net::TcpListener, slice, time::Duration};
 
 use capsid_authority::Authority;
+use capsid_cluster_registry::Registry;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_identity::{
-    CERT_TTL, ControlTransport, Identity, ScopedGrant, SigningRequest, private_read,
+    CERT_TTL, CertificateAuthority, ControlTransport, Identity, ScopedGrant, SigningRequest,
+    private_read,
 };
 use capsid_model::{
     AttemptId, ClusterId, InstanceId, NodeId, RevisionId, WorkloadId,
@@ -35,6 +37,7 @@ fn test_withdrawn_targets_release_private_credentials_while_current_routes_remai
     next.instance = InstanceId::new();
     prepare(
         &state,
+        &signing(&state)?,
         config.workload,
         &next,
         config.node,
@@ -62,6 +65,11 @@ fn test_withdrawn_targets_release_private_credentials_while_current_routes_remai
     Ok(())
 }
 
+fn signing(state: &StateRoot) -> Result<CertificateAuthority> {
+    let authority = Authority::isolated(&state.controller_db())?;
+    Ok(Registry::open(&authority, Identity::load(state)?)?.certificate_authority()?)
+}
+
 fn fixture() -> Result<(tempfile::TempDir, Configuration)> {
     let root = tempfile::tempdir()?;
     let state = StateRoot::new(root.path());
@@ -79,6 +87,7 @@ fn fixture() -> Result<(tempfile::TempDir, Configuration)> {
     let ports = vec!["127.0.0.1:18080:8080".parse()?];
     prepare(
         &state,
+        &signing(&state)?,
         workload,
         &target,
         NodeId::new(),
@@ -108,6 +117,7 @@ fn test_prepared_route_credentials_are_private_idempotent_and_cover_exactly_the_
     assert_eq!(fs::metadata(&file)?.permissions().mode() & 0o777, 0o600);
     prepare(
         &state,
+        &signing(&state)?,
         config.workload,
         &config.target,
         config.node,
@@ -154,10 +164,8 @@ fn test_changing_any_cached_route_identity_cannot_reuse_a_certificate_for_a_diff
 fn test_ordinary_worker_certificates_cannot_authorize_an_ingress_port_and_scoped_certificates_are_not_servers()
 -> Result {
     let (root, config) = fixture()?;
-    let identity: Identity = private_read(&StateRoot::new(root.path()).cluster().identity())?;
     let key = SigningRequest::generate()?;
-    let ordinary = capsid_identity::sign(
-        &identity,
+    let ordinary = signing(&StateRoot::new(root.path()))?.sign(
         config.node,
         Role::Worker,
         &key.csr,

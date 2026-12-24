@@ -15,8 +15,8 @@ use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 use capsid_core::millis;
 pub use command::{Command, Outcome};
 pub use database::{
-    LogEnd, Restored, applied_index, backup, backup_index, caught_up, log_end, replicated_tables,
-    restore, salvage, seed,
+    LogEnd, Restored, applied_index, backup, backup_index, caught_up, compact, log_end,
+    replicated_tables, restore, salvage, seed,
 };
 pub use error::{Error, Result};
 pub use log::LogStore;

@@ -88,7 +88,7 @@ restored entry 412 of cluster 4231a86a-da3c-4c29-82f1-578fce9dd3d3, saved 1m ago
 
 The rest of the output is about what to do after a real restore.
 Here, the restore shows that the shares work.
-Remove the copy, which holds the cluster's private key:
+Remove the copy, which holds the cluster's records:
 
 ```sh
 sudo rm -r /root/shares-test /root/shares-test.snapshot
@@ -150,12 +150,15 @@ sudo capsid keyring inspect
 sealed: true
 ```
 
-Running sandboxes keep running, but these wait or are refused until the keyring is open:
+The controller serves the API and reaches the workers.
+Running sandboxes keep running, and you can open a shell in them, read objects of buckets, and call services and durables.
+These wait or are refused until the keyring is open:
 
 - a sandbox with a secret, an encrypted volume, or a checkpoint to restore;
 - `capsid secret put`, with "the cluster's keyring is sealed; see `capsid keyring`";
 - KMS keys, certificates, and tokens of sandbox identities;
-- a snapshot of the controllers.
+- a snapshot of the controllers;
+- a host that joins the cluster or renews its certificate.
 
 Each of the three people opens a shell on this host and enters their share:
 
@@ -195,6 +198,16 @@ capsid: the shares do not open the keyring; enter them again
 A controller that starts gets the key from one that's open.
 So restart them one at a time, and nobody has to enter anything.
 After a power cut that stops all of them, open one, and the others follow within seconds.
+
+<Callout type="warn">
+
+Open one within a day.
+The certificates between hosts last 24 hours, and a controller with a closed keyring can't make new ones.
+Once a controller's certificate has ended, the other hosts refuse the controller: it loses the workers, and doesn't get the key from other controllers.
+Enter the shares on that controller itself, and it makes a new certificate within seconds.
+The workers then connect again.
+
+</Callout>
 
 ## Clean up
 

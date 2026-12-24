@@ -6,7 +6,7 @@ use std::{
 };
 
 use capsid_authority::{Changed, Commits, Order};
-use capsid_cluster_registry::placement::worker_inventory;
+use capsid_cluster_registry::{Registry, placement::worker_inventory};
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
@@ -129,6 +129,7 @@ impl Publishers {
         } else {
             Vec::new()
         };
+        let authority = Registry::load(&self.root, store)?.certificate_authority()?;
         let mut ready = Vec::new();
         for replica in &workload.replicas {
             if !matches!(replica.state, State::Bound { .. }) {
@@ -152,6 +153,7 @@ impl Publishers {
             };
             ingress::prepare(
                 &self.root,
+                &authority,
                 workload.id,
                 &target,
                 node,

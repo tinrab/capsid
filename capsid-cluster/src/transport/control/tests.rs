@@ -25,19 +25,20 @@ use tokio_rustls::TlsConnector;
 
 use super::{Peer, bridge, serve};
 use crate::{
+    controllers::certificate,
     project_api::Slot,
-    testing::{authority, enrollment},
+    testing::{enrollment, registry},
     transport::{Connection, Lead, Operations, listener::acceptor},
 };
 
 fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
     let root = tempfile::tempdir()?;
     let directory = StateRoot::new(root.path().join("controller"));
-    files::private_directory(&directory)?;
-    let identity = authority()?;
+    files::private_directory(&directory.cluster())?;
     let controller = Authority::isolated(&directory.controller_db())?;
-    Registry::initialize(&controller, &identity)?;
-    let mut registry = Registry::open(&controller, identity.clone())?;
+    let mut registry = registry(&controller)?;
+    let identity = Arc::clone(&registry.identity);
+    certificate::ensure(&directory, &controller, &identity)?;
     let current = UnixMillis::now();
     let grant = registry.token(&TokenRequest::new(Role::Worker, 900_000), current)?;
     let key = SigningRequest::generate()?;
@@ -66,7 +67,7 @@ fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
         refusal: None,
         root: Arc::new(directory),
         authority: controller,
-        identity: Arc::new(identity),
+        identity,
         operations: Operations::default(),
         epoch,
         execution: Arc::new(OnceLock::new()),
@@ -86,7 +87,7 @@ fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
 #[tokio::test]
 async fn test_partial_management_request_closes_after_node_revocation() -> Result {
     let (_root, connection, certificate, key) = fixture()?;
-    let acceptor = acceptor(&connection.identity)?;
+    let acceptor = acceptor(&connection.identity.info, connection.authority.signatory())?;
     let config = capsid_identity::client(
         &connection.identity.info,
         Some(Credentials {

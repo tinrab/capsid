@@ -62,8 +62,14 @@ async fn unseal(
         })
         .await??
     };
-    if !initialized || peers.is_empty() {
+    if !initialized {
         return Ok(());
+    }
+
+    if peers.is_empty() {
+        return Err(Error::busy(
+            "it is sealed; run `capsid keyring unseal` with its shares, or start the daemon with its --seal-file",
+        ));
     }
 
     let identity = Identity::load(root)?;

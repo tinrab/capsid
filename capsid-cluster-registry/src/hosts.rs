@@ -34,7 +34,7 @@ impl Registry {
         csr: &[u8],
         now: UnixMillis,
     ) -> Result<Certificate> {
-        let ttl = self.certificate_ttl();
+        let (ca, ttl) = (self.certificate_authority()?, self.certificate_ttl());
         let tx = self.connection.write()?;
         records::execute(&tx, ADD_WORKER_ROLE, [node])?;
         if records::one(&tx, WORKER_REVOKED, [node])? {
@@ -43,7 +43,7 @@ impl Registry {
             ));
         }
 
-        let certificate = capsid_identity::sign(&self.identity, node, Role::Worker, csr, now, ttl)?;
+        let certificate = ca.sign(node, Role::Worker, csr, now, ttl)?;
         let hash = ContentDigest::of(csr);
         retire_certificates(&tx, node, Role::Worker, now)?;
         insert_certificate(

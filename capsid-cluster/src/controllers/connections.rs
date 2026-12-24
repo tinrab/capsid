@@ -17,8 +17,7 @@ use capsid_host::{
     StateRoot,
     net::{self, body},
 };
-use capsid_identity::{CERT_TTL, Identity, SigningRequest};
-use capsid_model::{cluster::Role, time::UnixMillis};
+use capsid_identity::{ControllerCredentials, Identity};
 use capsid_raft::{INSTALL_TIMEOUT, Request as RaftRequest, Response as RaftResponse};
 use http_body_util::{BodyExt, Limited};
 use hyper::{
@@ -34,17 +33,6 @@ use serde::Serialize;
 use crate::controllers::{controller_address, peer_info};
 
 type Sender = SendRequest<body::Body>;
-
-// Controller client certificates outlive many Raft messages; reissue one shortly
-// before it expires.
-const CREDENTIAL_REFRESH_MARGIN: Duration = Duration::from_secs(60);
-
-#[derive(Clone)]
-struct Cached {
-    expires_at: UnixMillis,
-
-    issued: capsid_identity::Issued,
-}
 
 #[derive(Clone)]
 pub struct RaftPeers(pub Arc<ControllerConnections>);
@@ -62,8 +50,6 @@ impl Peers for RaftPeers {
 pub struct ControllerConnections {
     root: StateRoot,
 
-    credentials: Mutex<Option<Cached>>,
-
     idle: Mutex<BTreeMap<SocketAddr, Sender>>,
 }
 
@@ -71,7 +57,6 @@ impl ControllerConnections {
     pub fn new(root: &StateRoot) -> Self {
         Self {
             root: root.clone(),
-            credentials: Mutex::default(),
             idle: Mutex::default(),
         }
     }
@@ -154,56 +139,18 @@ impl ControllerConnections {
 
     async fn open(&self, identity: &Identity, address: SocketAddr) -> Result<Sender> {
         let info = peer_info(identity, address)?;
-        let issued = self.credentials(identity)?;
+        let credentials = ControllerCredentials::load(&self.root)?;
         let stream = connect_tls(
             &self.root,
             &info,
             Controller::Remote(info.primary()?),
             Traffic::Control,
-            Some(issued.credentials()),
+            Some(credentials.member()),
             &[],
         )
         .await?;
         Ok(net::handshake(stream).await?)
     }
-
-    fn credentials(&self, identity: &Identity) -> Result<capsid_identity::Issued> {
-        let now = UnixMillis::now();
-        let mut cached = sync::lock(&self.credentials);
-        if let Some(cached) = cached.as_ref()
-            && cached.expires_at > now + CREDENTIAL_REFRESH_MARGIN
-        {
-            return Ok(cached.issued.clone());
-        }
-
-        let issued = issue(identity, now)?;
-        *cached = Some(issued.clone());
-        Ok(issued.issued)
-    }
-}
-
-fn issue(identity: &Identity, now: UnixMillis) -> Result<Cached> {
-    let key = SigningRequest::generate()?;
-    let certificate = capsid_identity::sign(
-        identity,
-        identity.node,
-        Role::Controller,
-        &key.csr,
-        now,
-        CERT_TTL,
-    )?;
-    Ok(Cached {
-        expires_at: certificate.member.expires_at,
-        issued: capsid_identity::Issued {
-            certificate: certificate.certificate,
-            key: key.key,
-        },
-    })
-}
-
-// A client certificate for one call as the controller `identity` names.
-pub(crate) fn controller_credentials(identity: &Identity) -> Result<capsid_identity::Issued> {
-    Ok(issue(identity, UnixMillis::now())?.issued)
 }
 
 async fn exchange(

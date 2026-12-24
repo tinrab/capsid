@@ -40,16 +40,22 @@ pub(crate) fn initialize(
     bootstrap::open(state, authority, endpoint, transport)
 }
 
+// The identity of a cluster whose registry a test doesn't need.
 pub(crate) fn bootstrap(node: NodeId, endpoint: Endpoint) -> Result<Identity, Error> {
-    Ok(capsid_identity::bootstrap(
-        node,
-        Some(endpoint),
-        UnixMillis::now(),
-    )?)
+    Ok(capsid_identity::bootstrap(node, Some(endpoint), UnixMillis::now())?.0)
 }
 
 pub(crate) fn authority() -> Result<Identity, Error> {
     bootstrap(NodeId::new(), Endpoint::try_from(free_address()?)?)
+}
+
+// The registry of a new cluster, without the files of its controller.
+pub(crate) fn registry(controller: &Authority) -> Result<Registry, Error> {
+    let endpoint = Endpoint::try_from(free_address()?)?;
+    let (identity, ca) =
+        capsid_identity::bootstrap(NodeId::new(), Some(endpoint), UnixMillis::now())?;
+    Registry::initialize(controller, &identity, &ca)?;
+    Registry::open(controller, identity)
 }
 
 pub(crate) fn enrollment(grant: &Grant, node: NodeId, role: Role) -> Result<Enrollment, Error> {

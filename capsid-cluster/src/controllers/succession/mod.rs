@@ -3,9 +3,10 @@ use std::{fs::File, io::BufReader, path::PathBuf};
 use capsid_authority::{
     Succession, Successor, Survivor, inspect_survivor, rebuild as rebuild_state, restore_snapshot,
 };
+use capsid_cluster_registry::stored_ca;
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, StateRoot, lock_state, present, secret::SealingKey};
-use capsid_identity::{Identity, Info};
+use capsid_identity::{ControllerCredentials, Identity, Info};
 use capsid_model::{
     ClusterId, NodeId,
     cluster::{Endpoint, Role},
@@ -142,13 +143,20 @@ impl<'a> Takeover<'a> {
         })
     }
 
-    fn finish(self, mut identity: Identity, succession: Succession) -> Result<Succeeded> {
+    // `credentials` are those of the controller, for its node and endpoint.
+    fn finish(
+        self,
+        mut identity: Identity,
+        succession: Succession,
+        credentials: impl FnOnce(&Info) -> Result<ControllerCredentials>,
+    ) -> Result<Succeeded> {
         check_peer(self.root, &identity.info)?;
         identity.node = self.successor.node;
         identity.endpoint = succession.endpoint;
         identity.info.controllers = succession.endpoint.into_iter().collect();
         identity.info.validate()?;
         capsid_host::atomic_json(&self.staging.cluster().identity(), &identity)?;
+        credentials(&identity.info)?.save(&self.staging)?;
         Ok(Succeeded {
             node: identity.node,
             cluster: identity.info.id,
@@ -185,7 +193,14 @@ pub fn restore(
     )?;
     let identity: Identity = serde_json::from_slice(&restored.identity)?;
     check_host(&journal, &identity.info)?;
-    let succeeded = takeover.finish(identity, restored.succession)?;
+    let controller = takeover.staging.controller_db();
+    let (node, now) = (takeover.successor.node, takeover.successor.now);
+    let endpoint = restored.succession.endpoint;
+    let epoch = restored.header.authority;
+    let succeeded = takeover.finish(identity, restored.succession, |info| {
+        let ca = stored_ca(&controller, info, epoch, key)?;
+        Ok(ControllerCredentials::issue(&ca, node, endpoint, now)?)
+    })?;
     Ok((restored.header, succeeded))
 }
 
@@ -209,7 +224,10 @@ pub fn rebuild(root: &StateRoot, options: Options) -> Result<Succeeded> {
         &takeover.staging,
         &takeover.successor,
     )?;
-    takeover.finish(identity, succession)
+    // The registry's CA key may be sealed, so the controller renews these once
+    // its keyring is open.
+    let credentials = ControllerCredentials::load(root)?;
+    takeover.finish(identity, succession, |_| Ok(credentials))
 }
 
 #[cfg(test)]

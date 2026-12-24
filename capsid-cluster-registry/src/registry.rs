@@ -1,24 +1,23 @@
 use std::{collections::BTreeSet, net::SocketAddr, num::NonZeroU64, sync::Arc, time::Duration};
 
-use capsid_authority::{Authority, FIRST_MEMBER, ReplicatedConnection, registry_path};
+use capsid_authority::{Authority, ReplicatedConnection};
 use capsid_database::records;
 use capsid_error::{Error, Result};
 use capsid_fault as fault;
-use capsid_host::{StateRoot, present};
+use capsid_host::{StateRoot, secret::Keyring};
 use capsid_identity::{CERT_TTL, Identity, PeerDigest};
 use capsid_model::{
-    ClusterId, NodeId,
+    NodeId,
     access::ApiEndpoint,
     cluster::{Endpoint, Role, WorkerSession},
     time::UnixMillis,
 };
 use capsid_placement::node::Report;
-use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 use rusqlite::{Connection, Params, params};
 use serde::{Deserialize, Serialize};
 
-use crate::marks::DELETE_MARKS;
+use crate::{ca, marks::DELETE_MARKS};
 
 // How long after its end a member's certificate can be renewed.
 const RENEWAL_GRACE: Duration = Duration::from_hours(7 * 24);
@@ -33,25 +32,7 @@ const CONTROLLER_ADDRESSES: &str =
 
 const CONTROLLER_EPOCH: &str = "SELECT generation FROM controller_epoch WHERE id = 1";
 
-const IDENTITY_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM cluster_identity WHERE id = 1)";
-
-const INSERT_IDENTITY: &str = "INSERT INTO cluster_identity (id, cluster, ca) VALUES (1, ?1, ?2)";
-
-const INSERT_EPOCH: &str = "INSERT OR IGNORE INTO controller_epoch (id, generation) VALUES (1, 0)";
-
-const INSERT_FIRST_CONTROLLER_NODE: &str = "INSERT INTO nodes (id, role) VALUES (?1, 'controller')";
-
-const INSERT_FIRST_CONTROLLER: &str =
-    "INSERT INTO controllers (member, node, address) VALUES (?1, ?2, ?3)";
-
 const UPDATE_CONTROLLER_API: &str = "UPDATE controllers SET api = ?2 WHERE node = ?1";
-
-const IDENTITY_TABLE_EXISTS: &str =
-    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'cluster_identity')";
-
-const ANY_IDENTITY: &str = "SELECT EXISTS(SELECT 1 FROM cluster_identity)";
-
-const IDENTITY: &str = "SELECT cluster, ca FROM cluster_identity WHERE id = 1";
 
 // A controller leaves through its own removal, which keeps the consensus
 // group's membership.
@@ -89,6 +70,8 @@ pub struct Registry {
     pub connection: ReplicatedConnection,
 
     pub identity: Arc<Identity>,
+
+    pub(crate) keyring: Keyring,
 }
 
 // The network API of each controller that serves one, in member order.
@@ -144,42 +127,6 @@ pub fn ensure_capacity(
 }
 
 impl Registry {
-    pub fn initialize(authority: &Authority, identity: &Identity) -> Result<()> {
-        let mut connection = ReplicatedConnection::open_registry(authority)?;
-        let existing: bool = records::exists(&connection, IDENTITY_EXISTS, [])?;
-        if !existing && !connection.leader() {
-            // A joining controller receives the identity from the leader,
-            // which needs this controller's listener running first.
-            return Ok(());
-        }
-
-        if !existing {
-            let tx = connection.write()?;
-            records::execute(
-                &tx,
-                INSERT_IDENTITY,
-                params![
-                    identity.info.id,
-                    ContentDigest::of(identity.info.ca_certificate.as_bytes())
-                ],
-            )?;
-            records::execute(&tx, INSERT_EPOCH, [])?;
-            // The bootstrapping controller is the group's first member.
-            records::execute(&tx, INSERT_FIRST_CONTROLLER_NODE, [identity.node])?;
-            records::execute(
-                &tx,
-                INSERT_FIRST_CONTROLLER,
-                params![
-                    FIRST_MEMBER,
-                    identity.node,
-                    identity.endpoint.map(|endpoint| endpoint.to_string())
-                ],
-            )?;
-            tx.commit()?;
-        }
-        Self::open(authority, identity.clone()).map(|_| ())
-    }
-
     // Records where other hosts reach this controller.
     pub fn set_endpoint(&mut self, endpoint: Endpoint) -> Result<()> {
         let tx = self.connection.write()?;
@@ -209,18 +156,6 @@ impl Registry {
         Ok(tx.commit()?)
     }
 
-    pub fn initialized(root: &StateRoot) -> Result<bool> {
-        let path = registry_path(&root.controller_db());
-        if !present(&path)? {
-            return Ok(false);
-        }
-
-        let connection =
-            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let exists: bool = records::exists(&connection, IDENTITY_TABLE_EXISTS, [])?;
-        Ok(exists && records::exists(&connection, ANY_IDENTITY, [])?)
-    }
-
     pub fn open(authority: &Authority, identity: impl Into<Arc<Identity>>) -> Result<Self> {
         Self::open_existing(authority, identity)?.ok_or_else(|| {
             Error::corrupt("cluster registry is missing; restore accepted enrollment history")
@@ -235,22 +170,18 @@ impl Registry {
     ) -> Result<Option<Self>> {
         let identity = identity.into();
         let connection = ReplicatedConnection::open_registry(authority)?;
-        let Some((cluster, ca)) = records::row(&connection, IDENTITY, [], |r| {
-            Ok((r.get::<_, ClusterId>(0)?, r.get::<_, ContentDigest>(1)?))
-        })?
-        else {
+        let Some((cluster, ca)) = ca::cluster(&connection)? else {
             return Ok(None);
         };
-        if cluster != identity.info.id
-            || ca != ContentDigest::of(identity.info.ca_certificate.as_bytes())
-        {
+        if cluster != identity.info.id || ca != identity.info.ca_certificate {
             return Err(Error::corrupt(
-                "cluster registry and signing identity do not match",
+                "cluster registry and cluster identity do not match",
             ));
         }
         Ok(Some(Self {
             connection,
             identity,
+            keyring: authority.keyring(),
         }))
     }
 
