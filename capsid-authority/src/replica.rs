@@ -7,6 +7,7 @@ use std::{
 
 use capsid_database::{Result, StoreError, schema, sql::Transactions};
 use capsid_host::StateRoot;
+use capsid_identity::Signatory;
 use capsid_model::AuthorityEpoch;
 use capsid_raft::{LogStore, MemberId, Request, Response, applied_index};
 use rusqlite::Connection as Sqlite;
@@ -44,6 +45,8 @@ pub(crate) struct Replica {
     pub(crate) poisoned: watch::Sender<bool>,
 
     pub(crate) commits: Arc<Commits>,
+
+    pub(crate) signatory: Arc<Signatory>,
 
     _ephemeral: Option<tempfile::TempDir>,
 }
@@ -87,6 +90,11 @@ impl Authority {
 
     pub fn leadership(&self) -> Leadership {
         Leadership(Arc::clone(&self.0))
+    }
+
+    // What this controller signs vouchers with.
+    pub fn signatory(&self) -> Arc<Signatory> {
+        Arc::clone(&self.0.signatory)
     }
 
     // Tells a controller that stops not to wait for a quorum that may be gone.
@@ -291,6 +299,7 @@ fn start(path: &Path, ephemeral: Option<tempfile::TempDir>, peers: impl Peers) -
         paths,
         poisoned: watch::Sender::new(false),
         commits: Arc::default(),
+        signatory: Arc::default(),
         _ephemeral: ephemeral,
     })
 }

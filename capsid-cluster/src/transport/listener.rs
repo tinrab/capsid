@@ -51,7 +51,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    controllers::{self, artifacts},
+    controllers::{self, artifacts, certificate},
     project_api::Slot,
     transport::{
         Connection, Lead, Operations, control, hello,
@@ -87,6 +87,8 @@ const CONTROLLER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct Listener {
     artifacts: ServiceTask<Error>,
+
+    certificate: ServiceTask<Error>,
 
     revocations: ServiceTask<Error>,
 
@@ -190,6 +192,14 @@ impl Listener {
                 Ok(())
             })
         };
+        let certificate = {
+            let (identity, signatory) = (Arc::clone(&identity), authority.signatory());
+            certificate::certify(&identity, &signatory, UnixMillis::now())?;
+            ServiceTask::spawn("controller certificate", move |_| async move {
+                certificate::renew(identity, signatory).await;
+                Ok(())
+            })
+        };
         let revocations = {
             let (authority, identity) = (authority.clone(), Arc::clone(&identity));
             let (operations, attachments) = (operations.clone(), Arc::clone(&attachments));
@@ -234,6 +244,7 @@ impl Listener {
         });
         Ok(Self {
             artifacts,
+            certificate,
             revocations,
             unsealing,
             task,
@@ -246,6 +257,7 @@ impl Listener {
         }
 
         drop(self.artifacts);
+        drop(self.certificate);
         drop(self.revocations);
         drop(self.unsealing);
     }

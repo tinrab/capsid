@@ -200,6 +200,11 @@ where
         .alpn_protocol()
         .and_then(WorkerProtocol::parse)
         .ok_or_else(|| Error::denied("a connection to a worker names its protocol"))?;
+    // Who attaches directly shows a voucher instead.
+    if protocol != WorkerProtocol::Attachment {
+        peer_certificate(stream.get_ref().1, "a connection between workers")?;
+    }
+
     let ends = Ends::create(&root, &membership, stream.get_ref().1, origin.as_ref());
     let calls = private.as_ref().map(|serving| serving.calls.clone());
     let cut_off = {

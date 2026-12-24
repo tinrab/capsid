@@ -17,6 +17,7 @@ pub mod ssh;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod tls;
+mod voucher;
 pub mod workload;
 
 pub use authority::{Issued, SigningRequest, bootstrap, issue_grant, sign};
@@ -37,3 +38,4 @@ pub use tls::{
     Credentials, api_client, api_server, client, node_server, peer_certificate, public_client,
     server, server_builder,
 };
+pub use voucher::{Opened, Signatory, Vouched, Voucher};

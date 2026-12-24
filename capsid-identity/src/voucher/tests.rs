@@ -1,0 +1,131 @@
+use capsid_core::{Category, testing::Result};
+
+use super::*;
+use crate::{
+    CERT_TTL,
+    authority::{bootstrap, sign},
+    cluster::Identity,
+};
+
+const NOW: UnixMillis = UnixMillis::from_secs(1_700_000_000);
+
+const VOUCHER_TTL: Duration = Duration::from_mins(1);
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Door {
+    room: u32,
+}
+
+impl Vouched for Door {
+    const PURPOSE: Purpose = Purpose::Attachment;
+}
+
+// The same words for another thing.
+#[derive(Debug, Serialize, Deserialize)]
+struct Window {
+    room: u32,
+}
+
+impl Vouched for Window {
+    const PURPOSE: Purpose = Purpose::LateRenewal;
+}
+
+fn signatory(identity: &Identity, role: Role) -> Result<Signatory> {
+    let request = SigningRequest::generate()?;
+    let certificate = sign(identity, identity.node, role, &request.csr, NOW, CERT_TTL)?;
+    let signatory = Signatory::default();
+    signatory.install(certificate, request)?;
+    Ok(signatory)
+}
+
+fn refused<T: Vouched>(
+    voucher: &Voucher,
+    cluster: &Info,
+    bearer: Option<NodeId>,
+    now: UnixMillis,
+) -> bool {
+    voucher
+        .open::<T>(cluster, bearer, now)
+        .is_err_and(|error| error.category() == Category::PermissionDenied)
+}
+
+#[test]
+fn test_a_voucher_opens_one_thing_for_its_bearers_while_it_lasts() -> Result {
+    let identity = bootstrap(NodeId::new(), None, NOW)?;
+    let cluster = &identity.info;
+    let signatory = signatory(&identity, Role::Controller)?;
+    let bearer = NodeId::new();
+    let voucher = signatory.sign(Door { room: 7 }, vec![bearer], NOW, VOUCHER_TTL)?;
+    let voucher: Voucher = serde_json::from_slice(&serde_json::to_vec(&voucher)?)?;
+
+    let opened = voucher.open::<Door>(cluster, Some(bearer), NOW)?;
+    assert_eq!(opened.grant, Door { room: 7 });
+    assert_eq!(opened.issuer, identity.node);
+
+    assert!(refused::<Door>(&voucher, cluster, Some(NodeId::new()), NOW));
+    assert!(refused::<Door>(&voucher, cluster, None, NOW));
+    assert!(refused::<Door>(
+        &voucher,
+        cluster,
+        Some(bearer),
+        NOW + VOUCHER_TTL
+    ));
+    assert!(refused::<Window>(&voucher, cluster, Some(bearer), NOW));
+
+    let stranger = bootstrap(NodeId::new(), None, NOW)?;
+    assert!(refused::<Door>(&voucher, &stranger.info, Some(bearer), NOW));
+    Ok(())
+}
+
+#[test]
+fn test_a_voucher_without_bearers_is_only_for_a_connection_without_a_certificate() -> Result {
+    let identity = bootstrap(NodeId::new(), None, NOW)?;
+    let voucher = signatory(&identity, Role::Controller)?.sign(
+        Door { room: 7 },
+        Vec::new(),
+        NOW,
+        VOUCHER_TTL,
+    )?;
+    assert!(voucher.open::<Door>(&identity.info, None, NOW).is_ok());
+    assert!(refused::<Door>(
+        &voucher,
+        &identity.info,
+        Some(NodeId::new()),
+        NOW
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_a_changed_voucher_and_one_that_no_controller_signed_are_refused() -> Result {
+    let identity = bootstrap(NodeId::new(), None, NOW)?;
+    let cluster = &identity.info;
+    let voucher = signatory(&identity, Role::Controller)?.sign(
+        Door { room: 7 },
+        Vec::new(),
+        NOW,
+        VOUCHER_TTL,
+    )?;
+    let changed = String::from_utf8(voucher.statement.clone())?.replace(":7", ":8");
+    let changed = Voucher {
+        statement: changed.into_bytes(),
+        ..voucher.clone()
+    };
+    assert_ne!(changed, voucher);
+    assert!(refused::<Door>(&changed, cluster, None, NOW));
+
+    let worker =
+        signatory(&identity, Role::Worker)?.sign(Door { room: 7 }, Vec::new(), NOW, VOUCHER_TTL)?;
+    assert!(refused::<Door>(&worker, cluster, None, NOW));
+
+    // A controller's certificate ends, and its vouchers with it.
+    let long = signatory(&identity, Role::Controller)?.sign(
+        Door { room: 7 },
+        Vec::new(),
+        NOW,
+        2 * CERT_TTL,
+    )?;
+    assert!(long.open::<Door>(cluster, None, NOW).is_ok());
+    assert!(refused::<Door>(&long, cluster, None, NOW + CERT_TTL));
+    Ok(())
+}

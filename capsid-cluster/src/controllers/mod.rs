@@ -1,4 +1,5 @@
 pub(crate) mod artifacts;
+pub(crate) mod certificate;
 mod connections;
 pub(crate) mod keyring;
 pub(crate) mod replacement;

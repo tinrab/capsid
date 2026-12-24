@@ -153,13 +153,14 @@ impl ApiState {
         operation: Operation,
         held: Held,
     ) -> Result<Response> {
+        let proxy = plan.proxy;
         let delegation = self
             .cluster
             .delegate_attachment(plan, target, operation, held)
             .await?;
         if let NodeAddress::Libp2p { peer } = delegation.destination {
             self.delegations
-                .issue(&self.caller()?.principal, delegation.proxy, peer)?;
+                .issue(&self.caller()?.principal, proxy, peer)?;
         }
         Ok(delegated(delegation))
     }

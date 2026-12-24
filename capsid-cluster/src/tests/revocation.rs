@@ -1,5 +1,6 @@
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, iter, num::NonZeroU16, sync::Arc, time::Duration};
 
+use capsid_attachment::{Destination, Operation, Ticket, direct::DirectAttachment};
 use capsid_authority::Authority;
 use capsid_cluster_protocol::WorkerProtocol;
 use capsid_cluster_registry::Revoked;
@@ -7,9 +8,11 @@ use capsid_core::{Category, files, testing::Result, units::DAY_MS};
 use capsid_durable_storage::Shards;
 use capsid_error::Error;
 use capsid_host::{StateRoot, testing::free_address};
-use capsid_identity::{ControlTransport, Membership};
+use capsid_identity::{ControlTransport, Credentials, Membership, Signatory};
 use capsid_ledger_storage::{Ledgers, NoLedgerKeys};
-use capsid_model::{NodeId, cluster::Role, private_network::Routes, time::UnixMillis};
+use capsid_model::{
+    NodeId, ProjectId, TicketId, cluster::Role, private_network::Routes, time::UnixMillis,
+};
 use tokio::{
     io::AsyncReadExt as _,
     net::{TcpListener, TcpStream},
@@ -21,6 +24,7 @@ use tokio_rustls::client::TlsStream;
 use crate::{
     Service,
     blobs::BlobHolders,
+    controllers::certificate,
     edge::Shares,
     ingress_server::{self, Serving},
     ledgers::SegmentPeers,
@@ -28,9 +32,21 @@ use crate::{
     private_services::RouteTable,
     replicas::ReplicaPeers,
     testing::Cluster,
+    vouchers,
 };
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+
+const BETWEEN_WORKERS: [WorkerProtocol; 8] = [
+    WorkerProtocol::PrivateService,
+    WorkerProtocol::Edge,
+    WorkerProtocol::Durable,
+    WorkerProtocol::Replica,
+    WorkerProtocol::Segment,
+    WorkerProtocol::Ledger,
+    WorkerProtocol::Checkpoint,
+    WorkerProtocol::Blob,
+];
 
 pub(crate) fn serving_worker(root: &StateRoot) -> Result<Serving> {
     Ok(Serving {
@@ -112,8 +128,16 @@ impl Pair {
         &self,
         protocol: WorkerProtocol,
     ) -> Result<(TlsStream<TcpStream>, JoinHandle<Result<(), Error>>)> {
-        let mut client =
-            capsid_identity::client(&self.caller.cluster, Some(self.caller.credentials()))?;
+        self.connect_with(protocol, Some(self.caller.credentials()))
+            .await
+    }
+
+    async fn connect_with(
+        &self,
+        protocol: WorkerProtocol,
+        credentials: Option<Credentials<'_>>,
+    ) -> Result<(TlsStream<TcpStream>, JoinHandle<Result<(), Error>>)> {
+        let mut client = capsid_identity::client(&self.caller.cluster, credentials)?;
         client.alpn_protocols = vec![protocol.alpn().to_vec()];
         let name = capsid_identity::worker_name(self.served.node()).try_into()?;
         let socket = TcpStream::connect(self.listener.local_addr()?).await?;
@@ -162,21 +186,65 @@ async fn test_a_revoked_worker_loses_its_open_connections_and_gets_no_new_one() 
             .is_err()
     );
 
-    for protocol in [
-        WorkerProtocol::PrivateService,
-        WorkerProtocol::Edge,
-        WorkerProtocol::Durable,
-        WorkerProtocol::Replica,
-        WorkerProtocol::Segment,
-        WorkerProtocol::Ledger,
-        WorkerProtocol::Checkpoint,
-        WorkerProtocol::Blob,
-    ] {
+    for protocol in BETWEEN_WORKERS {
         let (_stream, served) = pair.connect(protocol).await?;
         let error = Pair::refused(served).await?;
         assert_eq!(error.category(), Category::PermissionDenied);
         assert_eq!(error.to_string(), revoked);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_only_an_attachment_goes_without_a_certificate() -> Result {
+    let directory = tempfile::tempdir()?;
+    let pair = Pair::create(&StateRoot::new(directory.path())).await?;
+    for protocol in iter::once(WorkerProtocol::Ingress).chain(BETWEEN_WORKERS) {
+        let (_stream, served) = pair.connect_with(protocol, None).await?;
+        let error = Pair::refused(served).await?;
+        assert_eq!(error.category(), Category::PermissionDenied);
+        assert_eq!(
+            error.to_string(),
+            "a connection between workers needs a client certificate"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn test_a_removed_controller_vouches_for_nothing() -> Result {
+    let cluster = Cluster::create()?;
+    let (identity, signatory) = (&cluster.identity, Signatory::default());
+    let now = UnixMillis::now();
+    certificate::certify(identity, &signatory, now)?;
+    let attachment = DirectAttachment {
+        proxy: NodeId::new(),
+        ticket: Ticket {
+            id: TicketId::new(),
+            target: Destination::Worker {
+                project: ProjectId::DEFAULT,
+                node: NodeId::new(),
+            },
+            operation: Operation::Tcp {
+                port: NonZeroU16::MIN,
+            },
+        },
+    };
+    let voucher = signatory.sign(attachment, Vec::new(), now, Duration::from_mins(1))?;
+    let directory = tempfile::tempdir()?;
+    let worker = StateRoot::new(directory.path());
+    let open = || vouchers::open::<DirectAttachment>(&worker, &identity.info, &voucher, None);
+    assert!(open().is_ok());
+
+    let mut table = cut_off_worker(identity.node);
+    table.store(&worker)?;
+    assert!(open().is_ok(), "the worker on its host was revoked, not it");
+    table.revoked[0].role = Role::Controller;
+    table.store(&worker)?;
+    assert_eq!(
+        open().err().map(|error| error.to_string()),
+        Some(format!("controller {} was revoked", identity.node))
+    );
     Ok(())
 }
 

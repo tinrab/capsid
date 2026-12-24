@@ -354,9 +354,12 @@ impl Service {
         held: Held,
     ) -> Result<Delegation> {
         let broker = Arc::clone(&self.attachments);
-        let identity = self.identity()?;
+        let (identity, signatory) = (self.identity()?, self.authority.signatory());
         self.operations
-            .run(move || broker.delegate(&identity, plan, target, operation, held))
+            .run(move || {
+                let cluster = identity.info.clone();
+                broker.delegate(cluster, &signatory, plan, target, operation, held)
+            })
             .await
     }
 

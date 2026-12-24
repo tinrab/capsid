@@ -22,6 +22,7 @@ mod private_services;
 pub mod project_api;
 mod replicas;
 mod transport;
+mod vouchers;
 mod workspaces;
 
 pub use crate::{

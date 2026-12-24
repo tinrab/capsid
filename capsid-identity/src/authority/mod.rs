@@ -18,7 +18,6 @@ use crate::{
     error::{Error, Result},
     names::{member_uri, server_name},
     params::{self, whole_seconds},
-    pem::leaf,
     tls::Credentials,
 };
 
@@ -115,10 +114,6 @@ pub struct Issued {
 }
 
 impl Issued {
-    pub fn fingerprint(&self) -> Result<PeerDigest> {
-        Ok(PeerDigest::of(leaf(&self.certificate)?.as_ref()))
-    }
-
     pub fn credentials(&self) -> Credentials<'_> {
         Credentials {
             certificate: &self.certificate,

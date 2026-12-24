@@ -24,7 +24,6 @@ capsid-database.workspace = true
 capsid-error.workspace = true
 capsid-host.workspace = true
 capsid-identity.workspace = true
-capsid-membership.workspace = true
 capsid-model.workspace = true
 capsid-placement.workspace = true
 capsid-protocol.workspace = true

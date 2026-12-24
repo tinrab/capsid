@@ -17,12 +17,15 @@ const CONTEXT: &[u8] = b"capsid-member-proof-v1\0";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
     LateRenewal,
+
+    Attachment,
 }
 
 impl Purpose {
     fn context(self) -> &'static [u8] {
         match self {
             Self::LateRenewal => b"late-renewal\0",
+            Self::Attachment => b"attachment\0",
         }
     }
 }

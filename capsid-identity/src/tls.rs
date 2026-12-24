@@ -80,8 +80,11 @@ pub fn node_server(
     private_key: &str,
     protocols: Vec<Vec<u8>>,
 ) -> Result<ServerConfig> {
+    // The protocol says whether a client needs a certificate, and is known only
+    // after the handshake.
+    let verifier = member_verifier(info)?.allow_unauthenticated().build()?;
     let mut config = server_builder()?
-        .with_client_cert_verifier(member_verifier(info)?.build()?)
+        .with_client_cert_verifier(verifier)
         .with_single_cert(certificates(certificate)?, key(private_key)?)?;
     config.alpn_protocols = protocols;
     Ok(config)
