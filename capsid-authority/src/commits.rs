@@ -212,7 +212,7 @@ impl Commits {
         &self.loads
     }
 
-    pub(crate) fn routes_changed(&self) {
+    pub fn routes_changed(&self) {
         self.routes.send_modify(bump);
     }
 

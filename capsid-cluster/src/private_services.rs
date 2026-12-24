@@ -6,6 +6,7 @@ use std::{
 use capsid_attempt::private_network;
 use capsid_client::{Attachment, Stream};
 use capsid_cluster_protocol::{MAX_EXECUTION_BODY_BYTES, WorkerProtocol, sessions::Node};
+use capsid_cluster_registry::Revoked;
 use capsid_core::{IgnoreNotFound, len_u64, sync::lock};
 use capsid_error::{Error, Result};
 use capsid_host::{
@@ -73,13 +74,22 @@ pub(crate) struct RouteTable {
     // The checkpoints this worker holds for others to read, or reads from
     // their holders.
     pub checkpoints: Vec<CheckpointRoute>,
+
+    // Whom this worker takes no connection from, though their certificates are
+    // still good.
+    pub revoked: Vec<Revoked>,
 }
 
 impl RouteTable {
     // The controller's side: the routes of `node`, keeping only backends on
     // workers that serve private connections, and the ingress of every worker
     // others reach, since any of them may hold a blob of a bucket.
-    pub(crate) fn compile(store: &ControllerStore, nodes: &[Node], node: NodeId) -> Result<Self> {
+    pub(crate) fn compile(
+        store: &ControllerStore,
+        nodes: &[Node],
+        revoked: Vec<Revoked>,
+        node: NodeId,
+    ) -> Result<Self> {
         // A new leader's first tables keep the backends on workers that are
         // still on their way to it.
         let returning = store.commits().workers_returning();
@@ -126,7 +136,12 @@ impl RouteTable {
             routes,
             ingress,
             checkpoints: store.checkpoint_routes(node)?,
+            revoked,
         })
+    }
+
+    fn revokes(&self, node: NodeId, role: Role) -> bool {
+        self.revoked.contains(&Revoked { node, role })
     }
 
     // Refuses a table that a worker could not receive.
@@ -155,6 +170,33 @@ impl RouteTable {
         Self::load(root)?.ok_or_else(|| {
             Error::denied("this worker has no private routes yet; it gets them from its controller")
         })
+    }
+}
+
+// Refuses a node that was revoked. A worker without a table was never told of one.
+pub(crate) fn check_revoked(root: &StateRoot, node: NodeId, role: Role) -> Result<()> {
+    if RouteTable::load(root)?.is_some_and(|table| table.revokes(node, role)) {
+        return Err(Error::denied(format!("{role} {node} was revoked")));
+    }
+    Ok(())
+}
+
+// Ends once `node` is revoked, with the reason.
+pub(crate) async fn revoked(
+    root: &StateRoot,
+    calls: &CallCounter,
+    node: NodeId,
+    role: Role,
+) -> Error {
+    let mut routed = calls.watch_routes();
+    loop {
+        if let Err(error) = check_revoked(root, node, role) {
+            return error;
+        }
+
+        if routed.changed().await.is_err() {
+            return future::pending().await;
+        }
     }
 }
 
@@ -266,7 +308,8 @@ async fn outgoing(root: &StateRoot, calls: &CallCounter, mut stream: UnixStream)
     };
     tokio::select! {
         relayed = net::relay_held(&mut stream, &mut remote, hold) => Ok(relayed?),
-        () = follow(root, calls, source.instance, backend, &held) => Ok(()),
+        () = follow(root, calls, source.instance, backend.instance, &held) => Ok(()),
+        error = revoked(root, calls, backend.node, Role::Worker) => Err(error),
     }
 }
 
@@ -319,7 +362,7 @@ async fn reach(
     calls: &CallCounter,
     member: &Membership,
     source: &ConnectRequest,
-) -> Result<(Attachment, InstanceId)> {
+) -> Result<(Attachment, Endpoint)> {
     let deadline = Instant::now() + HOLD_TIMEOUT;
     let mut waiting = None;
     loop {
@@ -376,7 +419,7 @@ async fn connect(
     table: &RouteTable,
     route: &CallRoute,
     source: &ConnectRequest,
-) -> Result<(Attachment, InstanceId)> {
+) -> Result<(Attachment, Endpoint)> {
     let canary = route.canary.as_ref();
     let backends = publication::ordered(
         route.backends.clone(),
@@ -415,7 +458,7 @@ async fn connect(
         )
         .await;
         match attempt {
-            Ok(Ok(remote)) => return Ok((remote, backend.instance)),
+            Ok(Ok(remote)) => return Ok((remote, backend)),
             Ok(Err(error)) => failure = Some(error),
             Err(error) => failure = Some(error.into()),
         }
@@ -579,6 +622,7 @@ mod tests {
             },
             ingress: BTreeMap::new(),
             checkpoints: Vec::new(),
+            revoked: Vec::new(),
         };
         let (ended, later) = (UnixMillis::from_ms(0), UnixMillis::now().after(60_000));
         let both = table(vec![fault(Some(100), later), fault(None, later)]);

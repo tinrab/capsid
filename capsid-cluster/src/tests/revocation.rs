@@ -1,0 +1,204 @@
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use capsid_authority::Authority;
+use capsid_cluster_protocol::WorkerProtocol;
+use capsid_cluster_registry::Revoked;
+use capsid_core::{Category, files, testing::Result, units::DAY_MS};
+use capsid_durable_storage::Shards;
+use capsid_error::Error;
+use capsid_host::{StateRoot, testing::free_address};
+use capsid_identity::{ControlTransport, Membership};
+use capsid_ledger_storage::{Ledgers, NoLedgerKeys};
+use capsid_model::{NodeId, cluster::Role, private_network::Routes, time::UnixMillis};
+use tokio::{
+    io::AsyncReadExt as _,
+    net::{TcpListener, TcpStream},
+    task::JoinHandle,
+    time,
+};
+use tokio_rustls::client::TlsStream;
+
+use crate::{
+    Service,
+    blobs::BlobHolders,
+    edge::Shares,
+    ingress_server::{self, Serving},
+    ledgers::SegmentPeers,
+    private_calls::CallCounter,
+    private_services::RouteTable,
+    replicas::ReplicaPeers,
+    testing::Cluster,
+};
+
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(crate) fn serving_worker(root: &StateRoot) -> Result<Serving> {
+    Ok(Serving {
+        calls: CallCounter::default(),
+        shares: Shares::open(root.clone())?,
+        shards: Shards::new(root.clone(), Arc::new(ReplicaPeers::new(root.clone()))),
+        ledgers: Ledgers::new(
+            root.clone(),
+            Arc::new(SegmentPeers::new(root.clone())),
+            Arc::new(NoLedgerKeys),
+        ),
+        holders: BlobHolders::new(root.clone()),
+    })
+}
+
+// The table of a worker that has nothing but the news that `node` was revoked.
+pub(crate) fn cut_off_worker(node: NodeId) -> RouteTable {
+    RouteTable {
+        routes: Routes::default(),
+        ingress: BTreeMap::new(),
+        checkpoints: Vec::new(),
+        revoked: vec![Revoked {
+            node,
+            role: Role::Worker,
+        }],
+    }
+}
+
+// Two workers of one cluster, the second of which serves the first over TCP.
+struct Pair {
+    listener: TcpListener,
+
+    here: StateRoot,
+
+    caller: Membership,
+
+    served: Membership,
+
+    serving: Serving,
+}
+
+impl Pair {
+    async fn create(directory: &StateRoot) -> Result<Self> {
+        let controller = StateRoot::new(directory.join("controller"));
+        let (caller, here) = (
+            StateRoot::new(directory.join("caller")),
+            StateRoot::new(directory.join("here")),
+        );
+        for root in [&controller, &caller, &here] {
+            files::private_directory(root)?;
+        }
+        let service = Service::new(
+            controller.clone(),
+            Authority::isolated(&controller.controller_db())?,
+        );
+        service
+            .initialize(
+                NodeId::new(),
+                free_address()?.try_into()?,
+                ControlTransport::Tcp,
+            )
+            .await?;
+        for root in [&caller, &here] {
+            let grant = service.token(Role::Worker, 900_000).await?;
+            capsid_membership::join(root, grant, None, Role::Worker).await?;
+        }
+        service.shutdown().await;
+        Ok(Self {
+            listener: TcpListener::bind(("127.0.0.1", 0)).await?,
+            caller: capsid_membership::load_membership(&caller, Role::Worker)?,
+            served: capsid_membership::load_membership(&here, Role::Worker)?,
+            serving: serving_worker(&here)?,
+            here,
+        })
+    }
+
+    // The caller's connection for `protocol`, and what serves it.
+    async fn connect(
+        &self,
+        protocol: WorkerProtocol,
+    ) -> Result<(TlsStream<TcpStream>, JoinHandle<Result<(), Error>>)> {
+        let mut client =
+            capsid_identity::client(&self.caller.cluster, Some(self.caller.credentials()))?;
+        client.alpn_protocols = vec![protocol.alpn().to_vec()];
+        let name = capsid_identity::worker_name(self.served.node()).try_into()?;
+        let socket = TcpStream::connect(self.listener.local_addr()?).await?;
+        let (incoming, _) = self.listener.accept().await?;
+        let served = tokio::spawn(ingress_server::serve(
+            self.here.clone(),
+            incoming,
+            None,
+            Some(self.serving.clone()),
+            None,
+        ));
+        let stream = tokio_rustls::TlsConnector::from(Arc::new(client))
+            .connect(name, socket)
+            .await?;
+        Ok((stream, served))
+    }
+
+    async fn refused(served: JoinHandle<Result<(), Error>>) -> Result<Error> {
+        Ok(time::timeout(ANSWER_TIMEOUT, served)
+            .await??
+            .err()
+            .ok_or("a revoked worker was served")?)
+    }
+}
+
+#[tokio::test]
+async fn test_a_revoked_worker_loses_its_open_connections_and_gets_no_new_one() -> Result {
+    let directory = tempfile::tempdir()?;
+    let pair = Pair::create(&StateRoot::new(directory.path())).await?;
+    let revoked = format!("worker {} was revoked", pair.caller.node());
+
+    // A table that names somebody else leaves the connection alone.
+    let (mut stream, served) = pair.connect(WorkerProtocol::Replica).await?;
+    cut_off_worker(NodeId::new()).store(&pair.here)?;
+    pair.serving.calls.routes_changed();
+    let silence = time::timeout(Duration::from_millis(300), stream.read_u8()).await;
+    assert!(silence.is_err(), "the worker closed the connection");
+    assert!(!served.is_finished());
+
+    cut_off_worker(pair.caller.node()).store(&pair.here)?;
+    pair.serving.calls.routes_changed();
+    assert_eq!(Pair::refused(served).await?.to_string(), revoked);
+    assert!(
+        time::timeout(ANSWER_TIMEOUT, stream.read_u8())
+            .await?
+            .is_err()
+    );
+
+    for protocol in [
+        WorkerProtocol::PrivateService,
+        WorkerProtocol::Edge,
+        WorkerProtocol::Durable,
+        WorkerProtocol::Replica,
+        WorkerProtocol::Segment,
+        WorkerProtocol::Ledger,
+        WorkerProtocol::Checkpoint,
+        WorkerProtocol::Blob,
+    ] {
+        let (_stream, served) = pair.connect(protocol).await?;
+        let error = Pair::refused(served).await?;
+        assert_eq!(error.category(), Category::PermissionDenied);
+        assert_eq!(error.to_string(), revoked);
+    }
+    Ok(())
+}
+
+#[test]
+fn test_the_registry_names_who_was_revoked_for_as_long_as_a_certificate_lasts() -> Result {
+    let cluster = Cluster::create()?;
+    let mut registry = cluster.registry()?;
+    let (worker, proxy, forgotten) = (cluster.worker()?, cluster.proxy()?, cluster.worker()?);
+    let now = UnixMillis::now();
+    assert_eq!(registry.list_revoked(now)?, []);
+
+    registry.revoke(worker.node, now)?;
+    registry.revoke(proxy.node, now)?;
+    registry.forget(forgotten.node, now)?;
+    let mut expected = [
+        (worker.node, Role::Worker),
+        (proxy.node, Role::Proxy),
+        (forgotten.node, Role::Worker),
+    ]
+    .map(|(node, role)| Revoked { node, role });
+    expected.sort_by_key(|revoked| revoked.node.to_string());
+    assert_eq!(registry.list_revoked(now)?, expected);
+    assert_eq!(registry.list_revoked(now.after(DAY_MS))?, []);
+    Ok(())
+}

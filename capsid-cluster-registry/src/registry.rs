@@ -9,13 +9,14 @@ use capsid_identity::{CERT_TTL, Identity, PeerDigest};
 use capsid_model::{
     ClusterId, NodeId,
     access::ApiEndpoint,
-    cluster::{Endpoint, WorkerSession},
+    cluster::{Endpoint, Role, WorkerSession},
     time::UnixMillis,
 };
 use capsid_placement::node::Report;
 use capsid_protocol::ContentDigest;
 use capsid_store::ControllerStore;
 use rusqlite::{Connection, Params, params};
+use serde::{Deserialize, Serialize};
 
 // How long after its end a member's certificate can be renewed.
 const RENEWAL_GRACE: Duration = Duration::from_hours(7 * 24);
@@ -69,6 +70,18 @@ const DELETE_CONTROLLER: &str = "DELETE FROM controllers WHERE member = ?1";
 
 const CONTROLLER_REVOKED: &str =
     "SELECT revoked_at IS NOT NULL FROM nodes WHERE id = ?1 AND role = 'controller'";
+
+const LIST_REVOKED: &str = "SELECT id, role FROM nodes WHERE revoked_at > ?1 ORDER BY id, role";
+
+// A host that was cut off in one of its roles. The host of a removed
+// controller may still be a worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Revoked {
+    pub node: NodeId,
+
+    pub role: Role,
+}
 
 pub struct Registry {
     pub connection: ReplicatedConnection,
@@ -277,7 +290,26 @@ impl Registry {
         if records::execute(&tx, REVOKE_MEMBER, params![node, now])? == 0 {
             return Err(Error::not_found("no worker or proxy has this node ID"));
         }
-        Ok(tx.commit()?)
+
+        tx.commit()?;
+        self.connection.commits().routes_changed();
+        Ok(())
+    }
+
+    // The nodes revoked so recently that a certificate of theirs may still be
+    // in its time.
+    pub fn list_revoked(&self, now: UnixMillis) -> Result<Vec<Revoked>> {
+        Ok(records::rows(
+            &self.connection,
+            LIST_REVOKED,
+            [now - CERT_TTL],
+            |row| {
+                Ok(Revoked {
+                    node: row.get(0)?,
+                    role: row.get(1)?,
+                })
+            },
+        )?)
     }
 
     // Revokes a worker the operator declared lost.
@@ -290,7 +322,9 @@ impl Registry {
         // A forgotten worker never returns, so its proxy route would only
         // hold a place under the cluster's cap.
         records::execute(&tx, DELETE_PROXY_ROUTE_BY_NODE, [node])?;
-        Ok(tx.commit()?)
+        tx.commit()?;
+        self.connection.commits().routes_changed();
+        Ok(())
     }
 
     pub fn remove_controller(&mut self, member: u64, now: UnixMillis) -> Result<()> {
@@ -300,7 +334,10 @@ impl Registry {
             records::execute(&tx, DELETE_CONTROLLER, [member])?;
             records::execute(&tx, REVOKE_CONTROLLER, params![node, now])?;
         }
-        Ok(tx.commit()?)
+
+        tx.commit()?;
+        self.connection.commits().routes_changed();
+        Ok(())
     }
 
     pub fn controller_revoked(&self, node: NodeId) -> Result<bool> {

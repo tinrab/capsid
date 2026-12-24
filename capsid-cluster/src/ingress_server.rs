@@ -1,5 +1,5 @@
 use std::{
-    io,
+    future, io,
     net::SocketAddr,
     os::{fd::AsFd, unix::net::UnixStream},
     sync::Arc,
@@ -143,6 +143,7 @@ pub(crate) struct Ends {
 
 impl Ends {
     fn create(
+        root: &StateRoot,
         membership: &Membership,
         connection: &CommonState,
         origin: Option<&Origin>,
@@ -151,9 +152,12 @@ impl Ends {
         if let Some(origin) = origin {
             origin.worker(&PeerDigest::of(certificate))?;
         }
+
+        let from = capsid_identity::member_node(membership.cluster.id, Role::Worker, certificate)?;
+        private_services::check_revoked(root, from, Role::Worker)?;
         Ok(Self {
             here: membership.node(),
-            from: capsid_identity::member_node(membership.cluster.id, Role::Worker, certificate)?,
+            from,
         })
     }
 }
@@ -196,8 +200,38 @@ where
         .alpn_protocol()
         .and_then(WorkerProtocol::parse)
         .ok_or_else(|| Error::denied("a connection to a worker names its protocol"))?;
-    let ends = Ends::create(&membership, stream.get_ref().1, origin.as_ref());
+    let ends = Ends::create(&root, &membership, stream.get_ref().1, origin.as_ref());
+    let calls = private.as_ref().map(|serving| serving.calls.clone());
+    let cut_off = {
+        let (root, from) = (root.clone(), ends.as_ref().ok().map(|ends| ends.from));
+        async move {
+            match (calls, from) {
+                (Some(calls), Some(from)) => {
+                    private_services::revoked(&root, &calls, from, Role::Worker).await
+                }
+                _ => future::pending().await,
+            }
+        }
+    };
     let serving = private.ok_or_else(|| Error::unsupported("private services unavailable"));
+    tokio::select! {
+        served = handle(root, &membership, protocol, stream, direct, (ends, serving), origin) => served,
+        error = cut_off => Err(error),
+    }
+}
+
+async fn handle<T>(
+    root: StateRoot,
+    membership: &Membership,
+    protocol: WorkerProtocol,
+    stream: TlsStream<T>,
+    direct: Option<direct_worker::Context>,
+    (ends, serving): (Result<Ends>, Result<Serving>),
+    origin: Option<Origin>,
+) -> Result<()>
+where
+    T: Stream + AsFd + 'static,
+{
     // Each protocol's handler is large; boxing keeps this dispatcher small.
     match protocol {
         WorkerProtocol::Attachment => {
@@ -206,7 +240,7 @@ where
             Box::pin(direct_worker::serve(root, stream, direct, origin)).await
         }
         WorkerProtocol::Ingress => {
-            Box::pin(relay_published(root, &membership, stream, origin)).await
+            Box::pin(relay_published(root, membership, stream, origin)).await
         }
         WorkerProtocol::PrivateService => {
             let (ends, serving) = (ends?, serving?);

@@ -12,6 +12,7 @@ mod private_routes;
 mod proxy;
 mod proxy_routes;
 mod relay;
+mod revocation;
 mod sessions;
 mod tokens;
 

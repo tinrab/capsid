@@ -773,6 +773,7 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll, keyring: &Keyring) -> Result<H
     let cluster = worker.registry.identity.info.id;
     let nodes = worker.registry.list_nodes_in(worker.epoch, worker.now)?;
     let controllers = worker.registry.controller_nodes()?;
+    let revoked = worker.registry.list_revoked(now)?;
     worker.execute(request.session, |store, report| {
         let receipt = request.receipt.as_ref();
         if let Some(created) = store.worker_unadopted(node, receipt)? {
@@ -812,7 +813,7 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll, keyring: &Keyring) -> Result<H
         // Every worker may own or keep durable shards, or run durable
         // sandboxes, whether or not it serves private networks.
         routed |= store.has_durable_routes()? || store.has_ledger_routes()?;
-        let routes = RouteTable::compile(store, &nodes, node)?;
+        let routes = RouteTable::compile(store, &nodes, revoked, node)?;
         match routes.digest() {
             Ok(digest) if request.private_routes.as_ref() == Some(&digest) => {}
             Ok(_) => polled.private_routes = Some(routes),

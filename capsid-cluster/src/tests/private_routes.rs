@@ -86,7 +86,7 @@ fn test_route_tables_keep_backends_on_reachable_workers_and_reach_every_worker()
         node(unrelated, 7004, &private),
     ];
 
-    let table = RouteTable::compile(&store, &nodes, caller_node)?;
+    let table = RouteTable::compile(&store, &nodes, Vec::new(), caller_node)?;
     let [call] = table.routes.calls.as_slice() else {
         return Err("expected one call route".into());
     };
@@ -98,7 +98,7 @@ fn test_route_tables_keep_backends_on_reachable_workers_and_reach_every_worker()
     assert!(table.ingress.contains_key(&reachable));
     assert!(table.ingress.contains_key(&unrelated));
     assert_eq!(
-        RouteTable::compile(&store, &nodes, caller_node)?.digest()?,
+        RouteTable::compile(&store, &nodes, Vec::new(), caller_node)?.digest()?,
         table.digest()?
     );
 
@@ -110,11 +110,11 @@ fn test_route_tables_keep_backends_on_reachable_workers_and_reach_every_worker()
     ];
     // Another worker's move reaches the table, since it may hold blobs.
     assert_ne!(
-        RouteTable::compile(&store, &moved, caller_node)?.digest()?,
+        RouteTable::compile(&store, &moved, Vec::new(), caller_node)?.digest()?,
         table.digest()?
     );
 
-    let backend_table = RouteTable::compile(&store, &nodes, reachable)?;
+    let backend_table = RouteTable::compile(&store, &nodes, Vec::new(), reachable)?;
     assert_eq!(
         backend_table.routes.calls,
         [] as [private_network::CallRoute; 0]

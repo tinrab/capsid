@@ -12,11 +12,9 @@ use capsid_cluster_protocol::{
     AsNode, BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, IdentityQuery, Traffic, WorkerProtocol,
 };
 use capsid_core::{Category, files, testing::Result};
-use capsid_durable_storage::Shards;
 use capsid_error::{self as error, Error};
 use capsid_host::{StateRoot, net, testing::free_address};
 use capsid_identity::{ControlTransport, MemberInfo, private_read};
-use capsid_ledger_storage::{Ledgers, NoLedgerKeys};
 use capsid_membership::{
     p2p::{self, PeerTraffic, install_peer_profile},
     peers,
@@ -27,14 +25,8 @@ use capsid_placement::node::{Ingress, NodeAddress};
 use tokio::{net::TcpStream, time};
 
 use crate::{
-    Service,
-    blobs::BlobHolders,
-    edge::Shares,
-    ingress_server::{self, Serving},
-    ledgers::SegmentPeers,
-    private_calls::CallCounter,
-    replicas::ReplicaPeers,
-    testing,
+    Service, ingress_server, testing,
+    tests::revocation::{cut_off_worker, serving_worker},
 };
 
 fn address() -> Result<Multiaddr> {
@@ -734,15 +726,34 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
         peer: destination_peer,
         connected: true,
     };
+    let worker = serving_worker(&destination)?;
     // Both certificates are current enrolled worker credentials. Only the source
     // certificate belongs to the authenticated peer opening this data stream.
-    for (member, substituted) in [(&destination_member, true), (&source_member, false)] {
+    // The matching peer passes the identity boundary and reaches the
+    // destination's routes, which it has none of yet, until it is revoked.
+    let revoked = format!("worker {} was revoked", source_member.node());
+    for (member, cut_off, refusal) in [
+        (
+            &destination_member,
+            false,
+            "inner credential differs from the authenticated data peer",
+        ),
+        (
+            &source_member,
+            false,
+            "this worker has no private routes yet; it gets them from its controller",
+        ),
+        (&source_member, true, revoked.as_str()),
+    ] {
+        if cut_off {
+            cut_off_worker(source_member.node()).store(&destination)?;
+        }
+
         let mut client = capsid_identity::client(&member.cluster, Some(member.credentials()))?;
         client.alpn_protocols = vec![WorkerProtocol::PrivateService.alpn().to_vec()];
         let name = rustls::pki_types::ServerName::try_from(capsid_identity::worker_name(
             destination_member.node(),
         ))?;
-        let shares = Shares::open(destination.clone())?;
         let serving = async {
             let incoming = destination_network
                 .incoming
@@ -757,20 +768,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
                         destination.clone(),
                         socket,
                         None,
-                        Some(Serving {
-                            calls: CallCounter::default(),
-                            shares: shares.clone(),
-                            shards: Shards::new(
-                                destination.clone(),
-                                Arc::new(ReplicaPeers::new(destination.clone())),
-                            ),
-                            ledgers: Ledgers::new(
-                                destination.clone(),
-                                Arc::new(SegmentPeers::new(destination.clone())),
-                                Arc::new(NoLedgerKeys),
-                            ),
-                            holders: BlobHolders::new(destination.clone()),
-                        }),
+                        Some(worker.clone()),
                         Some(origin),
                     )
                 })
@@ -792,19 +790,9 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
         requested?;
         let error = served
             .err()
-            .ok_or("a worker without routes accepted a private connection")?;
+            .ok_or("a worker accepted a private connection it has no route for")?;
         assert_eq!(error.category(), Category::PermissionDenied);
-        // The matching peer passes the identity boundary and reaches the
-        // destination's routes, which it has none of yet; the substituted
-        // credential cannot.
-        assert_eq!(
-            error.to_string(),
-            if substituted {
-                "inner credential differs from the authenticated data peer"
-            } else {
-                "this worker has no private routes yet; it gets them from its controller"
-            }
-        );
+        assert_eq!(error.to_string(), refusal);
     }
     destination_network.shutdown().await?;
     source_network.shutdown().await?;
