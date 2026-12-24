@@ -199,6 +199,8 @@ fn test_a_table_proves_the_seats_of_its_worker_and_stays_the_same_between_polls(
             .open::<KeySeat>(info, Some(NodeId::new()), now)
             .is_err()
     );
+    let ended = now + Duration::from_hours(1);
+    assert!(voucher.open::<KeySeat>(info, Some(worker), ended).is_err());
 
     let later = now + Duration::from_mins(1);
     let polled = RouteTable::compile(&store, &nodes, &openers, Vec::new(), worker, later)?;

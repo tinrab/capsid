@@ -130,6 +130,7 @@ It holds everything the table [below](#what-is-encrypted) lists for controllers,
 With them, someone who reaches your network can act as that controller until the certificate ends, after 24 hours at most, or until you remove the controller.
 They can also ask another controller for the key that opens the secrets and the cluster's certificate authority.
 Without that, the state directory opens neither: both are sealed, so it takes the [seal](#the-chain-of-keys).
+A cluster that never had a seal file or key shares has no keyring, and keeps the certificate authority's key in the clear.
 
 If the disk of one of several controllers is stolen, [remove that controller](/docs/guides/run-three-controllers#replace-a-controller) at once, and [cut off](#cut-off-a-worker) the worker on its host.
 Every other host then refuses the certificate within seconds.

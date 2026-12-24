@@ -11,7 +11,9 @@ use capsid_cluster_protocol::relay::Plan;
 use capsid_core::{Category, testing::Result};
 use capsid_error as error;
 use capsid_host::net::{read_frame, write_frame};
-use capsid_model::{AttemptId, InstanceId, NodeId, cluster::WorkerSession, logs::LogStream};
+use capsid_model::{
+    AttemptId, InstanceId, NodeId, cluster::WorkerSession, logs::LogStream, time::UnixMillis,
+};
 use capsid_placement::node::{Capability, NodeAddress};
 use capsid_store::testing::reporting;
 use tokio::{io, time};
@@ -110,6 +112,14 @@ async fn test_a_delegation_names_its_ticket_and_only_its_own_cluster_takes_it() 
             .direct_target(&fixture.request(&value)?)
             .is_ok_and(|(target, ..)| target.node() == fixture.plan.worker)
     );
+
+    let at = |time| {
+        value
+            .voucher
+            .open::<DirectAttachment>(&value.cluster, None, time)
+    };
+    at(UnixMillis::now())?;
+    assert!(at(UnixMillis::now() + Duration::from_mins(1)).is_err());
 
     let bytes = serde_json::to_vec(&value)?;
     let mut elsewhere: Delegation = serde_json::from_slice(&bytes)?;
