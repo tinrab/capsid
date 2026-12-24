@@ -20,7 +20,7 @@ use openraft::{
 };
 use rusqlite::{
     Connection, Error as SqliteError, ErrorCode, MAIN_DB, OpenFlags, OptionalExtension,
-    backup::Progress, params, session::ConflictAction,
+    TransactionBehavior, backup::Progress, params, session::ConflictAction,
 };
 use serde::{Deserialize, Serialize};
 use tokio::fs;
@@ -172,7 +172,9 @@ impl Database {
         }
 
         let mut connection = lock(&self.connection);
-        let transaction = connection.transaction()?;
+        // SQLite makes a transaction that writes from its start wait for another
+        // writer, and refuses one that has read already.
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut record = applied(&transaction)?;
         for (log_id, command) in targeted {
             if record

@@ -22,7 +22,8 @@ const BACKUP_TIMEOUT: Duration = Duration::from_secs(120);
 // The leader keeps the entries that it is sending to another member.
 const PURGE_TIMEOUT: Duration = Duration::from_secs(10);
 
-const JOURNAL_TIMEOUT: Duration = Duration::from_secs(5);
+// Writes wait meanwhile, for up to the 5 seconds that `rusqlite` sets.
+const JOURNAL_TIMEOUT: Duration = Duration::from_secs(1);
 
 // Whether a reader or a writer was in the way comes first.
 const EMPTY_JOURNAL: &str = "PRAGMA wal_checkpoint(TRUNCATE)";
