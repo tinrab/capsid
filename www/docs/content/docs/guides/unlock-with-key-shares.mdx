@@ -211,16 +211,22 @@ The workers then connect again.
 
 ## Clean up
 
-To go back to a seal file, run `capsid install` without `--no-seal-file`, which makes one, and open the keyring with the shares.
+To go back to a seal file, make one, and install again without `--no-seal-file`, with the [other flags](/docs/guides/change-the-daemons-flags) that the daemon had:
+
+```sh
+sudo capsid keyring keygen --output /etc/capsid/seal.key
+sudo capsid install
+```
+
+The daemon restarts, so open the keyring with the shares once more.
 Then add the file as a seal, and remove the shares:
 
 ```sh
-sudo capsid install
 sudo capsid keyring seal file
 sudo capsid keyring seal rm shamir
 ```
 
-The second command uses the file on this controller, so with several controllers all of them need the same one.
+With several controllers, copy the file to each one before you install there, since all of them need the same.
 
 ## Next
 

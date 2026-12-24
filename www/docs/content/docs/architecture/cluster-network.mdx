@@ -24,7 +24,8 @@ Anyone else who uses the secret after that is refused.
 ## Certificates that expire in a day
 
 A host's certificate is valid for 24 hours, and the host renews it during the last one.
-So a stolen certificate is useful for a day at most, and nobody has to remember a yearly renewal.
+So nobody has to remember a yearly renewal, and a certificate that is stolen alone is useful for a day at most.
+With its key, it can be renewed, so [cut off the host](/docs/architecture/security#cut-off-a-worker).
 
 A host that was off or cut off for longer has an expired certificate.
 It can still renew that one for 7 days: it signs the request with its old key, and the leader checks that the cluster signed the old certificate and that nobody revoked the host.

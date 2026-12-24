@@ -165,8 +165,8 @@ async fn respond(
         Route::Raft => {
             let node = controller_certificate(connection)?;
             let request: Fenced<RaftRequest> = read(received.request, route).await?;
-            // One of another era learns that rather than that it was removed.
-            if request.era == connection.authority.era() {
+            // One of an older era learns that rather than that it was removed.
+            if request.era >= connection.authority.era() {
                 check_controller(connection, node).await?;
             }
             json(&connection.authority.serve_raft(request).await?)

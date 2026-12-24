@@ -2,9 +2,9 @@
 """A system workload on three workers.
 
 Two workers carry `role=edge` and the third `role=batch`. The workload runs
-one replica on each edge worker. Restarting the batch worker as an edge
-worker gives it a replica, and restarting an edge worker without the label
-takes its replica away. A drain neither moves a system replica nor waits on
+one replica on each edge worker. Giving the batch worker the label of the
+edges gives it a replica, and taking the label from an edge worker takes its
+replica away. A drain neither moves a system replica nor waits on
 it, `scale` refuses the workload, an action runs in every replica, and an
 update replaces the replicas in place.
 """

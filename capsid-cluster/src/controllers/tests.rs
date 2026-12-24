@@ -407,11 +407,24 @@ async fn test_a_survivor_goes_on_and_the_other_controller_joins_it_again() -> Re
         .await?;
     let refused = join_cluster(&root, &grant, host, address()?, None, false).await;
     assert!(refused.is_err());
-    let joined = join_cluster(&root, &grant, host, address()?, None, true).await?;
+    let own = address()?;
+    let joined = join_cluster(&root, &grant, host, own, None, true).await?;
     assert!(joined.replaced.is_some());
     a = Controller::start(a.root)?;
     a.service()?.start(host).await?;
     wait(|| Ok(a.store()?.find_ledger("tasks").is_ok())).await?;
+
+    // The same credential again would take the log away from a voter.
+    wait(|| {
+        b.store()?.promote_controllers()?;
+        Ok(b.store()?.controllers().voters.len() == 2)
+    })
+    .await?;
+    let root = StateRoot::new(a.root.path());
+    let Err(refused) = join_cluster(&root, &grant, host, own, None, true).await else {
+        return Err("a voter joined again".into());
+    };
+    assert!(refused.to_string().contains("already"));
     for controller in [&mut a, &mut b] {
         controller.stop().await;
     }

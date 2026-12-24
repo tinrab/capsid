@@ -117,12 +117,12 @@ pub(crate) enum DaemonCommand {
     Nodes,
 
     #[command(
-        about = "Set labels of a worker, which placement rules can name, or remove them; what runs there stays"
+        about = "Set labels of a worker, which placement rules can name, or remove them; what runs there stays, except replicas of system workloads"
     )]
     Label(MarkArgs),
 
     #[command(
-        about = "Set taints of a worker, so that only instances that tolerate them are placed there, or remove them; what runs there stays"
+        about = "Set taints of a worker, so that only instances that tolerate them are placed there, or remove them; what runs there stays, except replicas of system workloads"
     )]
     Taint(MarkArgs),
 

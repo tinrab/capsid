@@ -338,6 +338,40 @@ class Controller(CliSession):
         return not self.json("keyring", "inspect")["sealed"]
 
 
+def offline(session, *argv, expected=0):
+    """Run a command on the host of `session`, whose daemon does not run."""
+    result = subprocess.run(
+        [session.capsid, "--json", *map(str, argv)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=session.environment,
+    )
+    accepted = expected if isinstance(expected, frozenset) else {expected}
+    assert result.returncode in accepted, (argv, result.stdout, result.stderr)
+    return json.loads(result.stdout) if expected == 0 else result.stderr
+
+
+def sandbox(session, name, node, volume=False):
+    """Run a sandbox on `node`, with a file in a volume if asked for one."""
+    mounts = ()
+    if volume:
+        session.command(
+            "volume", "create", f"{name}-data", "--node", node, "--size", "32MiB"
+        )
+        mounts = ("--mount", f"volume={name}-data,target=/data")
+    session.command(
+        *("run", "-d", "--node", node, "--name", name, *mounts),
+        *("--memory-mib", "128", "--writable-mib", "32"),
+        *("--entrypoint", "/bin/busybox", "base", "--", "sleep", "3600"),
+    )
+    session.wait(lambda: session.inspect(name)["observed"]["kind"] == "running", 120)
+    if volume:
+        command = f"echo {name} > /data/name && /bin/busybox sync"
+        session.command("exec", name, "--", "/bin/busybox", "sh", "-c", command)
+    return session.inspect(name)
+
+
 class Controllers:
     """The controllers of one cluster, which a suite indexes and iterates in the
     order they join.
@@ -345,9 +379,8 @@ class Controllers:
     Each keeps its state in `cN` below the scratch directory and logs to `cN` in
     the report's. With `seal`, the first has a seal file, from which the others
     unseal. The workers beside them get `taints`. `options` are those of
-    `CliSession`. Between the constructor and
-    `up()`, a suite may still change a controller's `daemon_args`. The report
-    stops them at the end of the suite.
+    `CliSession`. Between the constructor and `up()`, a suite may still change a
+    controller's `daemon_args`. The report stops them at the end of the suite.
     """
 
     def __init__(

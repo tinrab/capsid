@@ -44,7 +44,7 @@ pub struct ClusterFile {
 
     // Whether the controllers open the keyring with the key in a seal file;
     // without one, key shares do.
-    #[serde(default = "default_seal_file")]
+    #[serde(default = "enabled")]
     pub seal_file: bool,
 
     pub api: Option<Api>,
@@ -97,7 +97,7 @@ pub struct Host {
     pub role: HostRole,
 
     // Whether a controller also runs instances.
-    #[serde(default = "default_worker")]
+    #[serde(default = "enabled")]
     pub worker: bool,
 
     #[serde(default)]
@@ -125,11 +125,7 @@ pub struct Host {
     pub args: Vec<String>,
 }
 
-fn default_worker() -> bool {
-    true
-}
-
-fn default_seal_file() -> bool {
+fn enabled() -> bool {
     true
 }
 

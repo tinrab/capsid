@@ -117,12 +117,6 @@ fn validate(
         || snapshot.node != member.node()
         || !snapshot.route.valid()
         || snapshot.route.version != versions::STATE_RECORD
-        || snapshot.workers.len() != snapshot.route.targets.len()
-        || !snapshot
-            .route
-            .targets
-            .iter()
-            .all(|target| snapshot.workers.contains_key(&target.attempt))
         || previous.is_some_and(|old| {
             old.workload != snapshot.workload
                 || snapshot.epoch < old.epoch
@@ -133,6 +127,17 @@ fn validate(
     {
         return Err(Error::internal(
             "proxy route changed identity or moved backwards",
+        ));
+    }
+
+    let targets = &snapshot.route.targets;
+    if snapshot.workers.len() != targets.len()
+        || !targets
+            .iter()
+            .all(|target| snapshot.workers.contains_key(&target.attempt))
+    {
+        return Err(Error::internal(
+            "a proxy route must name the worker of each of its replicas",
         ));
     }
 

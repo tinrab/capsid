@@ -2,10 +2,11 @@ use std::num::NonZeroU64;
 
 use capsid_core::testing::Result;
 use capsid_model::{
-    ClusterId, InstanceSpec, OperationKind, RequestId, Valid, VolumeId,
+    InstanceSpec, OperationKind, RequestId, Valid, VolumeId,
     execution::Command,
+    relocation::MoveRequest,
     restart::{Control, Decision, Phase, Plan, Policy, decision},
-    volume::Filesystem,
+    volume::{Filesystem, backup},
 };
 
 use super::*;
@@ -293,6 +294,18 @@ fn test_volumes_that_a_worker_removed_or_lacks_after_a_restore() -> Result {
     }
 
     let [first, second] = accepted(&mut store, node)?;
+    let request = backup::CreateRequest {
+        request_id: RequestId::new(),
+        name: None,
+    };
+    let pending = store.create_backup("removed", &request, UnixMillis::now())?;
+    let request = MoveRequest {
+        request_id: RequestId::new(),
+        node: Some(NodeId::new()),
+        force: false,
+    };
+    let target = request.node.ok_or("no target")?;
+    let copy = store.move_volume("missing", &request, target, UnixMillis::now())?;
     restore(&mut store)?;
     let mut unclaimed = volumes[0].clone();
     unclaimed.id = VolumeId::new();
@@ -317,7 +330,18 @@ fn test_volumes_that_a_worker_removed_or_lacks_after_a_restore() -> Result {
         ]
     );
     assert!(store.find_volume(unclaimed.id).is_err());
-    let sent = store.volume_snapshot(ClusterId::new(), node)?;
-    assert!(sent.volumes.iter().all(|volume| volume.id != volumes[2].id));
+    let failed = store.find_backup(pending.id)?;
+    assert!(matches!(failed.state, backup::State::Failed { .. }));
+
+    // The move had finished, so its copy takes the place of the lost one.
+    store.observe_volume(copy.id, volume::State::Ready, UnixMillis::now())?;
+    let [finished] = store
+        .advance_volume_moves(UnixMillis::now())?
+        .try_into()
+        .map_err(|_| "expected one move")?;
+    assert_eq!(
+        (finished.id, finished.state),
+        (volumes[2].id, volume::State::Removed)
+    );
     Ok(())
 }

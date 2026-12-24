@@ -762,6 +762,7 @@ impl Shards {
             generation: route.generation,
             keeper: route.keeper(),
             fencing: route.fencing,
+            copying: !route.previous.is_empty(),
         };
         let limit = limit_bytes(&route);
         self.with_store(class, shard, |store| {

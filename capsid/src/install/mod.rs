@@ -17,7 +17,7 @@ use std::{
 
 use capsid_client::DEFAULT_SOCKET;
 use capsid_cluster::agent;
-use capsid_core::{IgnoreNotFound as _, files::atomic_write_at};
+use capsid_core::{ErrorReport as _, IgnoreNotFound as _, diagnostic, files::atomic_write_at};
 use capsid_daemon::doctor::{CheckStatus, DoctorReport, STORAGE_CHECK};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
@@ -339,8 +339,11 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
         }
 
         let joined = request::join(role, setup.api_listen, join).await;
-        if stops && joined.is_err() {
-            systemctl(false, &["start", "--", unit_name(role)]).await?;
+        if stops
+            && joined.is_err()
+            && let Err(error) = systemctl(false, &["start", "--", unit_name(role)]).await
+        {
+            diagnostic::warning!("starting the daemon again: {}", error.report());
         }
 
         joined?;

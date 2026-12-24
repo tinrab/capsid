@@ -197,3 +197,43 @@ impl HolderReads {
         read
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use capsid_core::{Category, testing::Result as TestResult};
+    use capsid_model::{checkpoint::CheckpointRoute, cluster::Role};
+
+    use super::*;
+
+    #[test]
+    fn test_only_the_readers_of_a_checkpoint_open_its_files() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let root = StateRoot::new(directory.path());
+        let (here, reader, checkpoint) = (NodeId::new(), NodeId::new(), CheckpointId::new());
+        let open = |from| {
+            let ends = Ends {
+                here,
+                from,
+                role: Role::Worker,
+            };
+            Held::open(&root, checkpoint, ends)
+                .err()
+                .map(|error| error.category())
+        };
+        assert_eq!(open(reader), Some(Category::PermissionDenied));
+        RouteTable {
+            checkpoints: vec![CheckpointRoute {
+                checkpoint,
+                holder: here,
+                readers: vec![reader],
+                copy: None,
+            }],
+            ..RouteTable::default()
+        }
+        .store(&root)?;
+        // The files themselves are missing, so a reader gets past the refusal.
+        assert_ne!(open(reader), Some(Category::PermissionDenied));
+        assert_eq!(open(NodeId::new()), Some(Category::PermissionDenied));
+        Ok(())
+    }
+}

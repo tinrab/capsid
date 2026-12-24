@@ -289,6 +289,40 @@ async fn test_calls_wait_for_the_sequencer_to_settle_and_follow_the_route() -> R
     Ok(())
 }
 
+// What a worker that was taken over can ask of a ledger's sequencer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_calls_come_only_from_workers_whose_sandboxes_bind_the_ledger() -> Result {
+    let mut fixture = Fixture::create(3)?;
+    let (client, stranger) = (NodeId::new(), NodeId::new());
+    let route = LedgerRoute {
+        clients: vec![client],
+        ..fixture.route.clone()
+    };
+    fixture.settle(route).await?;
+    let sequencer = fixture.ledgers(fixture.route.sequencer)?;
+    let ask = async |from, call: Call| {
+        let bodies = Vec::new();
+        let answer = sequencer.call(from, fixture.ledger, call, bodies).await;
+        category(answer.map_err(Into::into))
+    };
+    let tail = || Call::Tail {
+        linearizable: false,
+    };
+    assert_eq!(ask(client, tail()).await, None);
+    assert_eq!(
+        ask(stranger, tail()).await,
+        Some(Category::PermissionDenied)
+    );
+    // Nor is a worker the operator, whose writes no claim stops.
+    let claim = Call::Claim {
+        writer: Writer::Operator,
+        request_id: RequestId::new(),
+        expect_next: None,
+    };
+    assert_eq!(ask(client, claim).await, Some(Category::PermissionDenied));
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_claims_fence_writers_and_a_release_takes_only_a_claim() -> Result {
     let mut fixture = Fixture::create(3)?;

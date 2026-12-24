@@ -205,7 +205,8 @@ pub struct ObjectClaim {
 }
 
 // What a replica's own routes say of a shard: its project, its generation, the
-// worker that may claim the whole shard at it, and how its writers are fenced.
+// worker that may claim the whole shard at it, how its writers are fenced, and
+// whether it has replicas that still have to be copied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Routed {
     pub(crate) project: ProjectId,
@@ -215,6 +216,8 @@ pub(crate) struct Routed {
     pub(crate) keeper: Option<NodeId>,
 
     pub(crate) fencing: Fencing,
+
+    pub(crate) copying: bool,
 }
 
 impl Routed {
@@ -223,15 +226,18 @@ impl Routed {
     //
     // A shard fenced by its owner takes every request only from the owner's
     // worker. In a key-fenced shard each key's sandbox writes from its own
-    // worker, which shows the key's seat for it; the keeper claims the whole
-    // shard and copies it to new replicas, and writes no key.
+    // worker, which shows the key's seat for it; the keeper writes no key, and
+    // claims the whole shard only to copy it to new replicas.
     fn check(&self, from: NodeId, request: &Request, seat: Option<&KeySeat>) -> Result<()> {
         if self.fencing == Fencing::Shard || request.writer().is_none() {
-            if self.keeper == Some(from) {
+            let reads = matches!(request, Request::Fetch { .. });
+            if self.keeper == Some(from)
+                && (self.fencing == Fencing::Shard || self.copying || reads)
+            {
                 return Ok(());
             }
 
-            if self.fencing == Fencing::Shard || !matches!(request, Request::Fetch { .. }) {
+            if self.fencing == Fencing::Shard || !reads {
                 return Err(Error::denied(format!(
                     "worker {from} does not own the shard at generation {}",
                     self.generation
@@ -366,11 +372,19 @@ pub(crate) fn serve(
         } => {
             if routed.fencing == Fencing::Key
                 && let Some(writer) = writer
-                && let Some(newer) = store.fence_key(name, *writer)?
             {
-                return Ok(Reply::Refused {
-                    generation: newer.generation,
-                });
+                // It would shut out every sandbox that the key has after it.
+                if copy.version.writer() > *writer {
+                    return Err(Error::denied(format!(
+                        "worker {from} sent a copy that is newer than its own claim"
+                    )));
+                }
+
+                if let Some(newer) = store.fence_key(name, *writer)? {
+                    return Ok(Reply::Refused {
+                        generation: newer.generation,
+                    });
+                }
             }
 
             store.install(name, copy, limit_bytes, routed.fencing)?;

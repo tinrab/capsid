@@ -1,4 +1,4 @@
-use std::{iter, num::NonZeroU16, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, io::ErrorKind, iter, num::NonZeroU16, sync::Arc, time::Duration};
 
 use capsid_attachment::{Destination, Operation, Ticket, direct::DirectAttachment};
 use capsid_authority::Authority;
@@ -11,11 +11,16 @@ use capsid_host::{StateRoot, net::write_frame, testing::free_address};
 use capsid_identity::{ControlTransport, ControllerCredentials, Credentials, Membership};
 use capsid_ledger_storage::{Ledgers, NoLedgerKeys};
 use capsid_model::{
-    AttemptId, InstanceId, NodeId, ProjectId, TicketId, WorkloadId, cluster::Role, time::UnixMillis,
+    AttemptId, DurableClassId, InstanceId, NodeId, ProjectId, ServiceId, TicketId, WorkloadId,
+    cluster::Role,
+    durable::ObjectCall,
+    private_network::{Endpoint, Routes, ServeRoute},
+    time::UnixMillis,
 };
 use capsid_proxy::ingress::Call;
+use serde_json::json;
 use tokio::{
-    io::AsyncReadExt as _,
+    io::{self, AsyncReadExt as _, AsyncWriteExt as _},
     net::{TcpListener, TcpStream},
     task::JoinHandle,
     time,
@@ -28,6 +33,7 @@ use crate::{
     edge::Shares,
     ingress_server::{self, Serving},
     ledgers::SegmentPeers,
+    peer_streams::PeerStream,
     private_calls::CallCounter,
     private_services::RouteTable,
     replicas::ReplicaPeers,
@@ -201,6 +207,120 @@ async fn test_a_revoked_worker_loses_its_open_connections_and_gets_no_new_one() 
         let error = Pair::refused(served).await?;
         assert_eq!(error.category(), Category::PermissionDenied);
         assert_eq!(error.to_string(), revoked);
+    }
+    Ok(())
+}
+
+// The far end of a request that this worker sent on to a guest elsewhere.
+#[tokio::test]
+async fn test_a_stream_to_a_worker_breaks_once_it_is_revoked() -> Result {
+    let directory = tempfile::tempdir()?;
+    let root = StateRoot::new(directory.path().join("here"));
+    files::private_directory(&root)?;
+    let (calls, node) = (CallCounter::default(), NodeId::new());
+    let (near, mut far) = io::duplex(64);
+    let mut stream = PeerStream::new(Box::new(near), &root, &calls, node);
+    cut_off_worker(NodeId::new()).store(&root)?;
+    calls.routes_changed();
+    far.write_u8(7).await?;
+    assert_eq!(stream.read_u8().await?, 7);
+    stream.write_u8(8).await?;
+
+    let reading = tokio::spawn(async move {
+        let read = stream.read_u8().await;
+        (read, stream.write_u8(9).await)
+    });
+    cut_off_worker(node).store(&root)?;
+    calls.routes_changed();
+    let (read, written) = time::timeout(ANSWER_TIMEOUT, reading).await??;
+    for refused in [read.err(), written.err()] {
+        let refused = refused.ok_or("the stream outlived the revocation")?;
+        assert_eq!(refused.kind(), ErrorKind::ConnectionAborted);
+    }
+    Ok(())
+}
+
+// What a worker that was taken over can ask of another: a private service that
+// doesn't admit its sandboxes, and the replicas and durables behind the edges'
+// routes.
+#[tokio::test]
+async fn test_a_worker_reaches_no_guest_that_the_routes_do_not_open_to_it() -> Result {
+    let directory = tempfile::tempdir()?;
+    let pair = Pair::create(&StateRoot::new(directory.path())).await?;
+    let port = NonZeroU16::new(80).ok_or("a zero port")?;
+    let backend = Endpoint {
+        instance: InstanceId::new(),
+        attempt: AttemptId::new(),
+        node: pair.served.node(),
+    };
+    let service = ServiceId::new();
+    let admitted = Endpoint {
+        instance: InstanceId::new(),
+        attempt: AttemptId::new(),
+        node: NodeId::new(),
+    };
+    RouteTable {
+        routes: Routes {
+            serves: vec![ServeRoute {
+                backend,
+                service,
+                port,
+                callers: vec![admitted],
+                http: Vec::new(),
+                identities: BTreeMap::new(),
+            }],
+            ..Routes::default()
+        },
+        ..RouteTable::default()
+    }
+    .store(&pair.here)?;
+    let private = |service| {
+        json!({
+            "source": {
+                "instance": admitted.instance,
+                "attempt": admitted.attempt,
+                "address": "10.1.0.1",
+                "port": port,
+            },
+            "service": service,
+            "backend": backend.instance,
+            "attempt": backend.attempt,
+        })
+    };
+    let durable = ObjectCall {
+        class: DurableClassId::new(),
+        shard: 0,
+        generation: 1,
+        key: "a".to_owned(),
+    };
+    for (protocol, call, reason) in [
+        // It says it is the sandbox that the service admits.
+        (
+            WorkerProtocol::PrivateService,
+            private(service),
+            "this worker's private routes do not admit the caller",
+        ),
+        (
+            WorkerProtocol::PrivateService,
+            private(ServiceId::new()),
+            "this worker's private routes have no such ready backend",
+        ),
+        (
+            WorkerProtocol::Edge,
+            json!({"kind": "replica", "backend": backend, "port": port}),
+            "the worker may not be an edge",
+        ),
+        (
+            WorkerProtocol::Edge,
+            json!({"kind": "durable", "call": durable}),
+            "the worker may not be an edge",
+        ),
+    ] {
+        let (mut stream, served) = pair.connect(protocol).await?;
+        write_frame(&mut stream, &call).await?;
+        let error = Pair::refused(served).await?;
+        assert_eq!(error.category(), Category::PermissionDenied);
+        assert_eq!(error.to_string(), reason);
     }
     Ok(())
 }

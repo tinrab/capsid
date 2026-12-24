@@ -73,7 +73,7 @@ async fn admit<T: Stream>(
             })?;
     let DirectAttachment { proxy, ticket } = vouchers::open(root, &member.cluster, &voucher, None)?;
     if let Some(origin) = origin {
-        origin.proxy(Some(proxy))?;
+        origin.proxy(proxy)?;
     }
 
     let node = ticket.target.node();

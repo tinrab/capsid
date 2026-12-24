@@ -97,9 +97,9 @@ A controller that was away too long gets the snapshot first, and then the change
 
 ## Where the code is
 
-| Crate              | What it holds                                                                                |
-| ------------------ | -------------------------------------------------------------------------------------------- |
-| `capsid-raft`      | The [openraft](https://github.com/databendlabs/openraft) library over SQLite                 |
-| `capsid-authority` | The controller's databases on top of it, leadership, joins, and snapshots in `src/snapshot/` |
-| `capsid-database`  | Transactions and record helpers that the databases share                                     |
-| `capsid-api`       | What a follower answers, and the check of its copy before a token's                          |
+| Crate              | What it holds                                                                                                                        |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `capsid-raft`      | The [openraft](https://github.com/databendlabs/openraft) library over SQLite                                                         |
+| `capsid-authority` | The controller's databases on top of it, leadership, joins, snapshots in `src/snapshot/`, eras in `src/succession/` and `src/fence/` |
+| `capsid-database`  | Transactions and record helpers that the databases share                                                                             |
+| `capsid-api`       | What a follower answers, and the check of its copy before a token's                                                                  |

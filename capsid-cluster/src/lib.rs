@@ -16,6 +16,7 @@ mod keys;
 mod ledgers;
 mod log_export;
 mod peer_connections;
+mod peer_streams;
 mod polling;
 mod private_calls;
 mod private_services;

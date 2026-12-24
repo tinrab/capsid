@@ -114,6 +114,7 @@ capsid: the controllers of this state directory were replaced by a restored or r
 ```
 
 If you set the cluster up with [`capsid cluster up`](/docs/guides/set-up-a-cluster), run that again, and it joins them.
+If it gives up on a host after two minutes, that daemon hadn't yet found out that it was replaced: run it once more.
 
 Otherwise, on the controller that leads now, write an enrollment file and copy it:
 
@@ -211,7 +212,8 @@ role: worker
 ```
 
 The worker is `online` again in `capsid cluster nodes`, with the sandboxes that it had.
-If you wrote a request but don't use it, the daemon doesn't start until you finish or make a request again.
+Once you wrote a request, the daemon doesn't start until you finish.
+If you lost the request, write another one with `--replace-pending`.
 
 The worker on a controller's host gets its certificate from the controller, so it never needs this.
 For the host of a proxy, use [`capsid proxy recovery-request`](/docs/reference/cli/clusters#capsid-proxy-recovery-request) and `capsid proxy recover`.

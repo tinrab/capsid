@@ -47,7 +47,9 @@ use tokio::{
 };
 use tokio_rustls::server::TlsStream;
 
-use crate::{ingress_server::Ends, private_calls::CallCounter, private_services};
+use crate::{
+    ingress_server::Ends, peer_streams::PeerStream, private_calls::CallCounter, private_services,
+};
 
 // How long the owner's worker may take to answer before the call is tried
 // again.
@@ -117,7 +119,12 @@ impl ShardOwners {
             private_services::connect_peer(&self.root, node, WorkerProtocol::Durable).await?;
         write_frame(&mut stream, call).await?;
         match read_frame(&mut stream).await? {
-            Answer::Open => Ok(stream),
+            Answer::Open => Ok(Box::new(PeerStream::new(
+                stream,
+                &self.root,
+                &self.calls,
+                node,
+            ))),
             Answer::Failed(failure) => Err(failure.error()),
             Answer::Moved | Answer::Full => Err(match call {
                 Opened::Object(call) => Error::conflict(format!(

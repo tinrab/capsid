@@ -140,8 +140,9 @@ fn test_a_node_that_joined_between_a_snapshot_and_its_restore_is_adopted() -> Re
     let nodes = registry.list_nodes(Moment::now()?)?;
     assert_eq!(nodes.len(), 2);
     for node in nodes {
+        // The known one never had a session that it could come back to.
         assert_eq!(node.adopted, node.id != known);
-        assert!(node.awaited, "neither has come back yet");
+        assert_eq!(node.awaited, node.id != known);
     }
 
     // One that says it joined after the restore is unknown for another reason.

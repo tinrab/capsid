@@ -129,6 +129,13 @@ pub(crate) fn join(
         request.api,
         now,
     )?;
+    // One that votes has a log, which its files moving aside would take from it.
+    if registry.connection.votes(member) {
+        return Err(Error::conflict(format!(
+            "controller {member} joined with this credential already"
+        )));
+    }
+
     registry
         .connection
         .add_learner(member, &request.address.to_string())?;

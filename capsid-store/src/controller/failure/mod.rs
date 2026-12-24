@@ -11,7 +11,7 @@ use crate::controller::{
     ControllerStore,
     dispatch::departures,
     durables, instances, ledgers, metering, relocations, saves,
-    volumes::{update_backup, update_volume},
+    volumes::{fail_backup, update_volume},
 };
 
 const LOST_WORKER_BY_NODE: &str = "SELECT record FROM lost_workers WHERE node = ?1";
@@ -179,10 +179,7 @@ impl ControllerStore {
         let backups: Vec<backup::Backup> =
             records::list(&tx, LIST_PENDING_BACKUPS_ON_WORKER, [node])?;
         for mut pending in backups {
-            pending.state = backup::State::Failed {
-                reason: WORKER_LOST.into(),
-            };
-            update_backup(&tx, &pending, now)?;
+            fail_backup(&tx, &mut pending, WORKER_LOST, now)?;
         }
 
         tx.commit()?;

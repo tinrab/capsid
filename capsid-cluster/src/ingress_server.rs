@@ -150,7 +150,7 @@ impl Ends {
         match (origin, role) {
             (None, _) => {}
             (Some(origin), Role::Worker) => origin.worker(&PeerDigest::of(certificate))?,
-            (Some(origin), Role::Proxy) => origin.proxy(Some(from))?,
+            (Some(origin), Role::Proxy) => origin.proxy(from)?,
             (Some(origin), Role::Controller) => origin.controller()?,
         }
 
@@ -201,11 +201,6 @@ where
         .alpn_protocol()
         .and_then(WorkerProtocol::parse)
         .ok_or_else(|| Error::denied("a connection to a worker names its protocol"))?;
-    // Who attaches directly shows a voucher instead.
-    if protocol != WorkerProtocol::Attachment {
-        peer_certificate(stream.get_ref().1, "a connection to a worker")?;
-    }
-
     let ends = Ends::create(
         &root,
         &membership,

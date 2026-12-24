@@ -433,6 +433,7 @@ impl World {
             generation: node.route.generation,
             keeper: node.route.keeper(fencing),
             fencing,
+            copying: !node.route.previous.is_empty(),
         };
         let kept = node.route.replicas.contains(&to) || node.route.previous.contains(&to);
         if !kept {

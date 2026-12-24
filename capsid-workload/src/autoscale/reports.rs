@@ -13,6 +13,10 @@ use crate::{
 
 const PERCENT: u64 = 100;
 
+// How long the number of replicas waits for a worker that says nothing of its
+// calls before it counts none there.
+const CALLS_TTL: Duration = Duration::from_secs(300);
+
 const CPU_MILLI: u64 = 1000;
 
 pub(crate) struct Reports {
@@ -84,7 +88,7 @@ impl Reports {
                             }
                         }
                     }
-                    _ if silence < SILENCE_TTL => missing.push(Reporter::Worker { node }),
+                    _ if silence < CALLS_TTL => missing.push(Reporter::Worker { node }),
                     _ => {}
                 }
             }

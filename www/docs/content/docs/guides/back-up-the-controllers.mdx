@@ -6,7 +6,8 @@ description: Save the state of the controllers to a file each night, and rebuild
 In this guide, you back up what the controllers know: projects, workloads, secrets, tokens, and the cluster's certificate authority.
 Then you restore it, on the same host or another one.
 
-A snapshot doesn't contain volumes, which have [their own backups](/docs/guides/run-a-database#back-it-up), nor images, checkpoints, and the objects of buckets.
+A snapshot has no volumes, images, checkpoints, datasets, or objects of buckets.
+[Backups of volumes](/docs/guides/run-a-database#back-it-up) and datasets are files on the controllers' disks, so copy the ones that you can't lose somewhere else.
 
 ## Before you start
 
@@ -33,7 +34,7 @@ sudo capsid cluster snapshot save /var/backups/capsid/first.snapshot
 snapshot of entry 898 written to /var/backups/capsid/first.snapshot
 ```
 
-The file is encrypted, also the key of the certificate authority in it.
+The file is encrypted, including the certificate authority's key.
 You can see what it is without the key:
 
 ```sh
@@ -146,8 +147,12 @@ sudo capsid-VERSION/bin/capsid install --api-listen 10.0.0.10:7443
 Capsid VERSION runs as capsid.service
 ```
 
-What ran on the old host is lost with its disk, including volumes that lived there.
-Give up its worker, so that Capsid starts its services elsewhere and restores its volumes from their backups:
+Without a seal file, leave out `--seal-file` in the restore and pipe the shares into it, and add `--no-seal-file` to the install.
+Then [open the keyring](/docs/guides/unlock-with-key-shares#open-the-keyring-after-a-restart) with the shares.
+
+What ran on the old host is lost with its disk, including its volumes.
+So are the datasets and the backups of volumes that only the old controllers had.
+Give up the host's worker, so that Capsid starts its services elsewhere:
 
 ```sh
 sudo capsid cluster forget NODE --yes
@@ -155,10 +160,14 @@ sudo capsid cluster forget NODE --yes
 
 `NODE` is the old host in `capsid cluster nodes`.
 
+The controller has another ID on this host, and its certificate names it by that.
+So contexts that were made from a credentials file no longer connect: [make them again](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens).
+If Prometheus scrapes the controller, change the [`server_name`](/docs/guides/watch-a-cluster) of its job.
+
 ### At another address
 
-If the host can't have the old address, add `--endpoint 10.0.0.15:7000` to the restore.
-After the install, store where the API is now:
+If the host can't have the old address, add `--endpoint 10.0.0.15:7000` to the restore, and use the new address in `--api-listen` of the install.
+After that, store where the API is now:
 
 ```sh
 sudo capsid cluster init --endpoint 10.0.0.15:7000
@@ -172,7 +181,7 @@ sudo capsid node controllers 10.0.0.15:7000 --state-dir /var/lib/capsid-worker
 sudo systemctl start capsid-worker
 ```
 
-Your contexts have the old address too, so [make another one](/docs/guides/use-capsid-from-another-machine#let-people-in-with-tokens).
+On the host of a proxy, use [`capsid proxy controllers`](/docs/reference/cli/clusters#capsid-proxy-controllers) the same way.
 
 ## Check the cluster
 
@@ -192,11 +201,7 @@ MEMBER  ROLE    TERM  LEADER  VOTERS  LEARNERS  LOG  APPLIED  SNAPSHOT
 A worker that hasn't come back since the restore is `awaited`.
 Each one connects within seconds if its host runs and reaches the controller, also one that joined after the snapshot.
 One that joined later has no labels or taints, so [set them again](/docs/guides/add-workers#join-the-second-host).
-The controller then compares what runs there with the snapshot:
-
-- What both know keeps running.
-- What was started after the snapshot is stopped.
-- What the snapshot has and the worker doesn't is lost, and services start other replicas.
+The controller then compares what runs there with the snapshot, keeps what both know, and [gives up the rest](/docs/architecture/failures#continue-with-one-controller).
 
 If you had more controllers, [bring them back into the cluster](/docs/guides/recover-a-cluster#bring-the-other-controllers-back).
 

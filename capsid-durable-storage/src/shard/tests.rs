@@ -48,6 +48,7 @@ fn answer(fixture: &mut Fixture, generation: u64, routed: u64) -> Result<Reply, 
         generation: routed,
         keeper: Some(owner),
         fencing: Fencing::Shard,
+        copying: false,
     };
     let claim = Request::Claim {
         class: fixture.class,

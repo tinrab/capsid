@@ -83,7 +83,7 @@ From other workers, it gets only what the leader allows it:
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | Calls to a private service                | A worker that runs an instance which may call the service                                          |
 | Calls to a durable                        | A worker that runs an instance or a script which binds the durable's class, and the edges          |
-| Changes to a stored database              | The worker that runs the durable's owner, or the sandbox of the key                                |
+| Changes to a stored database              | The worker that runs the durable's owner or the key's sandbox, or that copies it to a new replica  |
 | Calls to a ledger                         | A worker that runs an instance which binds the ledger                                              |
 | The bytes of a bucket object              | A worker with an instance that may read them, which the leader checks first, and the other holders |
 | A service's published port                | Nobody: a worker lets in only the controllers and the proxies that serve the port                  |
@@ -92,13 +92,17 @@ From other workers, it gets only what the leader allows it:
 
 So a project that has nothing on the worker, neither instances nor stored data, loses nothing with it.
 A project that does can lose more than what's on the host: a sandbox that binds a durable class can call any key of it, and so can the worker that runs the sandbox.
+A worker whose instance may write to a project's bucket can also read any object of that project whose digest it knows.
 
 For most of these, the leader tells each worker whom to accept.
 For the bytes of buckets, the claim of a stored key, and connections from the CLI, the asking worker shows a **voucher** instead, a statement that a controller signed.
-It names the worker that may use it and what for, and it ends after an hour at most.
+A voucher says what it is for.
+One for a worker names the worker, and ends after an hour at most.
+One for the CLI is good for one connection, and ends after a minute.
 
 A worker also reports its own capacity, runtimes, and GPUs, and the leader believes them, so one that is taken over can attract more new instances than it has room for.
-It can't attract those of other projects: the controllers keep each worker's labels and taints, and only a cluster administrator changes them.
+It can't attract instances that placement rules keep off it: the controllers keep each worker's labels and taints, and only a cluster administrator changes them.
+So keep the hosts of a project that you don't trust apart with a [taint](/docs/concepts/clusters).
 
 An [edge](/docs/architecture/edge#who-may-be-an-edge) holds more than other workers: the routes of all projects, the keys of the certificates it serves, and every request that passes through it.
 
@@ -106,8 +110,8 @@ An [edge](/docs/architecture/edge#who-may-be-an-edge) holds more than other work
 
 1. Run [`capsid cluster revoke NODE`](/docs/reference/cli/clusters#capsid-cluster-revoke), or [`capsid cluster forget`](/docs/architecture/failures#when-it-isnt-coming-back) if the host is off and its work should start elsewhere.
    The controllers refuse the worker at once.
-   Within seconds, every other host does too, and closes the connections that the worker had open, such as an edge's stream to a sandbox.
-   A connection that another worker opened to this one can stay open without use for up to 4 minutes.
+   Within seconds, so does every other host that reaches the leader, and it closes the connections between the two, such as an edge's stream to a sandbox.
+   Two kinds stay: an unused connection between workers, for up to 4 minutes, and a client's connection to a port that a sandbox there publishes, until it ends.
 2. Switch the host off, or block it in your network.
    Its VMs keep running until then, with the secrets that they have.
 3. Change the secrets that its instances had, and the certificates in `--edge-certificates` if it was an edge.
@@ -123,11 +127,15 @@ The network API needs a token or a session.
 
 A copy of a controller's state directory is dangerous too.
 It holds everything the table [below](#what-is-encrypted) lists for controllers, and the controller's own certificate with its key.
-With them, someone who reaches your network can act as that controller until the certificate ends, after 24 hours at most.
-They can't make certificates for other hosts: the key of the cluster's certificate authority is sealed like a secret, so it takes the [seal](#the-chain-of-keys) to open it.
+With them, someone who reaches your network can act as that controller until the certificate ends, after 24 hours at most, or until you remove the controller.
+They can also ask another controller for the key that opens the secrets and the cluster's certificate authority.
+Without that, the state directory opens neither: both are sealed, so it takes the [seal](#the-chain-of-keys).
 
-If the disk of one of several controllers is stolen, [remove that controller](/docs/guides/run-three-controllers#replace-a-controller), and [cut off](#cut-off-a-worker) the worker on its host.
+If the disk of one of several controllers is stolen, [remove that controller](/docs/guides/run-three-controllers#replace-a-controller) at once, and [cut off](#cut-off-a-worker) the worker on its host.
 Every other host then refuses the certificate within seconds.
+The certificate of its API lasts for 90 days, and removing the controller doesn't end it, so a client that is sent to a false host at the old address still trusts it.
+
+If the seal file was on that disk too, treat every secret in the cluster as disclosed, and its certificate authority, which can't be replaced: set up another cluster.
 
 ## The API on the internet
 

@@ -146,6 +146,10 @@ impl ReplicatedConnection {
         )])))
     }
 
+    pub fn votes(&self, member: MemberId) -> bool {
+        self.replica.group.voters().contains(&member)
+    }
+
     pub fn promote_caught_up(&self) -> Result<Vec<MemberId>> {
         let metrics = self.replica.group.metrics();
         let Some(replication) = &metrics.replication else {
@@ -172,7 +176,7 @@ impl ReplicatedConnection {
     }
 
     pub fn remove_member(&self, member: MemberId) -> Result<()> {
-        if self.replica.group.voters().contains(&member) {
+        if self.votes(member) {
             self.change(ChangeMembers::RemoveVoters(BTreeSet::from([member])))?;
         }
         self.change(ChangeMembers::RemoveNodes(BTreeSet::from([member])))

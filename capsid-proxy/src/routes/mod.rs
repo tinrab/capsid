@@ -357,10 +357,14 @@ pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<RouteAssign
         run: request.agent.generation.get(),
         sequence: request.sequence.get(),
     };
+    // The workers take no connection from one that was closed or silent.
+    let heard_at = Instant::now();
+    let shut_out = previous.is_none_or(|previous| previous.closed)
+        || silence(&commits, workload.id, member.node, heard_at) >= SILENCE_TTL;
     let reporter = Reporter::Proxy { node: member.node };
     if !commits
         .loads()
-        .record(workload.id, reporter, order, load, Instant::now())
+        .record(workload.id, reporter, order, load, heard_at)
     {
         return Err(Error::conflict(
             "a later poll of this proxy overtook this one",
@@ -383,7 +387,7 @@ pub fn poll_routes(worker: Worker<'_>, request: RoutePoll) -> Result<RouteAssign
     )?;
     let controllers = controllers(&tx)?;
     tx.commit()?;
-    if previous.is_none_or(|previous| previous.closed) {
+    if shut_out {
         commits.routes_changed();
     }
 

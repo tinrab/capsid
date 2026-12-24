@@ -2,12 +2,11 @@
 """Save a snapshot of the controllers, lose them, and restore the cluster from it."""
 
 import json
-import subprocess
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession, seal_key
-from cluster_fixture import Cluster, Controller, join_controller
+from cluster_fixture import Cluster, Controller, join_controller, offline, sandbox
 
 
 def main():
@@ -28,30 +27,6 @@ def main():
         cluster = Cluster(report, session, 1, cpus=None)
         worker = cluster.workers[0]
 
-        def sandbox(name, node):
-            session.command(
-                *("run", "-d", "--node", node, "--name", name),
-                *("--memory-mib", "128", "--writable-mib", "32"),
-                *("--entrypoint", "/bin/busybox", "base", "--", "sleep", "3600"),
-            )
-            session.wait(
-                lambda: session.inspect(name)["observed"]["kind"] == "running", 120
-            )
-            return session.inspect(name)
-
-        def offline(*argv, expected=0):
-            """Inspect or restore a snapshot on this host, without a daemon."""
-            result = subprocess.run(
-                [capsid, "--json", *map(str, argv)],
-                capture_output=True,
-                text=True,
-                timeout=120,
-                env=session.environment,
-            )
-            accepted = expected if isinstance(expected, frozenset) else {expected}
-            assert result.returncode in accepted, (argv, result.stdout, result.stderr)
-            return json.loads(result.stdout) if expected == 0 else result.stderr
-
         def runtime(attempt):
             path = worker.root / "attempts" / attempt / "status.json"
             if not path.exists():
@@ -61,11 +36,11 @@ def main():
         [node] = cluster.up()
         session.json("secret", "put", "kept", input="before the snapshot")
         session.import_image(args.layout, "base")
-        before = sandbox("before", node)
+        before = sandbox(session, "before", node)
 
         snapshot = root / "cluster.snapshot"
         saved = session.json("cluster", "snapshot", "save", snapshot)
-        header = offline("cluster", "snapshot", "inspect", snapshot)
+        header = offline(session, "cluster", "snapshot", "inspect", snapshot)
         assert header["index"] == saved["header"]["index"] > 0, (saved, header)
         assert header["root_seal"], "a keyring with a seal file puts it in the snapshot"
         assert b"before the snapshot" not in snapshot.read_bytes()
@@ -73,7 +48,7 @@ def main():
 
         # Changes after the snapshot: the restore loses them.
         session.json("secret", "put", "later", input="after the snapshot")
-        after = sandbox("after", node)
+        after = sandbox(session, "after", node)
         assert runtime(after["attempt"]) == "running"
 
         session.stop_daemon()
@@ -81,9 +56,9 @@ def main():
             *("cluster", "snapshot", "restore", snapshot),
             *("--state-dir", state, "--seal-file", seal),
         )
-        refused = offline(*restore, expected=FAILURE)
+        refused = offline(session, *restore, expected=FAILURE)
         assert "already holds a controller" in refused, refused
-        restored = offline(*restore, "--replace")
+        restored = offline(session, *restore, "--replace")
         assert restored["index"] == header["index"], restored
         report.check("a restore replaces a controller only when it is told to")
 

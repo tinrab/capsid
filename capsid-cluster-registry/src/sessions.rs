@@ -473,7 +473,7 @@ impl Registry {
                 && role == Role::Worker
                 && node
                     .controller_epoch
-                    .is_none_or(|seen| era(seen) < era(epoch));
+                    .map_or(adopted, |seen| era(seen) < era(epoch));
             if revoked {
                 node.availability = Availability::Revoked;
                 node.awaited = false;

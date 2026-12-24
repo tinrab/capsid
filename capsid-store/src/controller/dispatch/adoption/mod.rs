@@ -21,7 +21,7 @@ use crate::controller::{
     failure::{LIST_INSTANCES_ON_WORKER, LIST_VOLUMES_ON_WORKER},
     instances::{INSERT_ATTEMPT_HISTORY, update_instance},
     metering, sleep,
-    volumes::update_volume,
+    volumes::{fail_backup, find_backup, update_volume},
 };
 
 // A worker outlives the controllers that a restore or a rebuild replaces, and may
@@ -263,8 +263,12 @@ fn settle_volumes(
             _ => continue,
         };
         volume.state = state;
-        volume.backup = None;
-        volume.moving = None;
+        if let Some(pending) = volume.backup.take() {
+            let mut pending = find_backup(connection, pending)?;
+            fail_backup(connection, &mut pending, MISSING_AFTER_RESTORE, now)?;
+        }
+
+        // A move ends in `advance_volume_moves`, which knows what depends on it.
         update_volume(connection, &volume, now)?;
     }
     Ok(())
@@ -284,7 +288,7 @@ fn renumber(connection: &Connection, node: NodeId, received: Option<&Receipt>) -
             put_assignment(connection, instance.id, &entry)?;
         }
     }
-    departures::adopt(connection, node, received.sequence)
+    departures::renumber(connection, node, received.sequence)
 }
 
 #[cfg(test)]

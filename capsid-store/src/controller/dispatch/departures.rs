@@ -113,9 +113,9 @@ pub(crate) fn departed(connection: &Connection, node: NodeId) -> Result<Vec<Inst
         .collect())
 }
 
-// Does for the instances that left `node` what `dispatch::adopt` does for those
+// Does for the instances that left `node` what `adoption::renumber` does for those
 // that are on it.
-pub(crate) fn adopt(connection: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<()> {
+pub(crate) fn renumber(connection: &Connection, node: NodeId, accepted: NonZeroU64) -> Result<()> {
     for mut departure in records::list::<Departure>(connection, LIST_DEPARTURES_FROM_NODE, [node])?
     {
         if let Some(entry) = &mut departure.assignment {

@@ -449,3 +449,84 @@ fn instance_image(
         id: instance.spec.image,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU64;
+
+    use capsid_core::{Category, testing::Result as TestResult};
+    use capsid_model::{AgentId, AgentTag, ClusterId, ProjectId, cluster::WorkerSession};
+    use capsid_store::testing;
+
+    use super::*;
+
+    fn refused<T>(result: Result<T>) -> bool {
+        result.is_err_and(|error| error.category() == Category::PermissionDenied)
+    }
+
+    #[test]
+    fn test_a_worker_reads_only_the_files_of_its_own_instances() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let root = StateRoot::new(directory.path());
+        let mut store = testing::store()?;
+        let spec = testing::small_spec("app");
+        let image = spec.image.clone();
+        let instance =
+            testing::running_instance(&mut store, testing::new_instance(RequestId::new(), spec))?
+                .id;
+        let (own, other) = (testing::node(), NodeId::new());
+        let session = WorkerSession {
+            cluster: ClusterId::new(),
+            node: own,
+            agent: AgentTag {
+                id: AgentId::new(),
+                generation: NonZeroU64::MIN,
+            },
+            controller_epoch: NonZeroU64::MIN,
+        };
+        let digest = ContentDigest::of(b"file");
+
+        let asset = |image: &ContentDigest| Asset {
+            session,
+            instance,
+            image: image.clone(),
+            digest: digest.clone(),
+            offset: 0,
+        };
+        image_object(&store, own, asset(&image))?;
+        assert!(refused(image_object(&store, own, asset(&digest))));
+        assert!(refused(image_object(&store, other, asset(&image))));
+        assert!(refused(instance_image(&root, &store, other, instance)));
+
+        for node in [own, other] {
+            let bundle = BundleChunk {
+                session,
+                instance,
+                bundle: digest.clone(),
+                offset: 0,
+            };
+            assert!(refused(bundle_chunk(&store, node, bundle)));
+            let dataset = DatasetChunk {
+                session,
+                instance,
+                version: Key {
+                    project: ProjectId::DEFAULT,
+                    manifest: digest.clone(),
+                },
+                file: None,
+                offset: 0,
+            };
+            assert!(refused(dataset_chunk(&store, node, dataset)));
+            let checkpoint = CheckpointChunk {
+                session,
+                checkpoint: CheckpointId::new(),
+                part: Part::Manifest,
+                offset: 0,
+            };
+            assert!(refused(checkpoint_chunk(
+                &root, &mut store, node, checkpoint
+            )));
+        }
+        Ok(())
+    }
+}

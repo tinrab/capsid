@@ -57,6 +57,7 @@ use crate::{
         traffic::Uncounted,
     },
     ingress_server::{self, Ends},
+    peer_streams::PeerStream,
     polling::current_session,
     private_calls::CallCounter,
 };
@@ -446,7 +447,9 @@ impl Replicas {
         .await?;
         write_frame(&mut stream, &call).await?;
         Ok(match read_frame(&mut stream).await? {
-            Answer::Open => Connected::Open(stream),
+            Answer::Open => {
+                Connected::Open(Box::new(PeerStream::new(stream, root, &self.calls, node)))
+            }
             Answer::Full => Connected::Full,
             Answer::Moved => Connected::Moved,
             Answer::Failed(failure) => return Err(failure.error()),

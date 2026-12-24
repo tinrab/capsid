@@ -46,6 +46,8 @@ struct Rebuilt {
 
     active_at: UnixMillis,
 
+    replaced: bool,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     succession: Option<Succeeded>,
 }
@@ -59,6 +61,13 @@ impl Rebuilt {
             self.member, self.term, self.last, self.applied
         )?;
         let Some(succession) = &self.succession else {
+            if self.replaced {
+                writeln!(
+                    out,
+                    "\nThis controller stopped because its cluster was restored or rebuilt elsewhere. Rebuild from it only if that cluster is gone; otherwise join it again with `capsid node join-controller --replace`."
+                )?;
+            }
+
             return writeln!(
                 out,
                 "\nNothing changed. If more than one controller is left, rebuild from the one with the highest term, and of those the last entry, and join the others to it. Then run this again with --yes."
@@ -86,6 +95,7 @@ pub(crate) fn run(args: RebuildArgs, output: Output) -> Result<ExitCode> {
         last: survivor.last,
         applied: survivor.applied,
         active_at: survivor.active_at,
+        replaced: survivor.replaced,
         succession,
     };
     output.show(&rebuilt, |out| rebuilt.describe(out))?;

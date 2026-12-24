@@ -1,5 +1,6 @@
 use std::{net::SocketAddr, time::Duration};
 
+use capsid_authority::ADMIT_CONTROLLER;
 use capsid_cluster_protocol::{Enrollment, Grant, TOKEN_LENGTH, TokenRequest};
 use capsid_core::{
     range,
@@ -34,11 +35,6 @@ const CONTROLLER_BY_TOKEN: &str =
 const ACCEPT_CONTROLLER_TOKEN: &str = "UPDATE enrollment_tokens SET node = ?2 WHERE sha256 = ?1";
 
 const INSERT_NODE: &str = "INSERT INTO nodes (id, role) VALUES (?1, ?2)";
-
-// A host that ran a controller before, which was removed or lost, may run one again.
-const ADMIT_CONTROLLER: &str = "
-    INSERT INTO nodes (id, role) VALUES (?1, 'controller')
-    ON CONFLICT(id, role) DO UPDATE SET revoked_at = NULL";
 
 const MEMBER_BY_NODE: &str = "SELECT member FROM controllers WHERE node = ?1";
 

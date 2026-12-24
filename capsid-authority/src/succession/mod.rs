@@ -12,7 +12,10 @@ use rusqlite::{Connection, params};
 
 use crate::{
     database::{Database, registry_path},
-    log::{EPOCH_LABEL, ERA_LABEL, JOINING_LABEL, MEMBER_LABEL, label, log_path, number, regular},
+    log::{
+        EPOCH_LABEL, ERA_LABEL, JOINING_LABEL, MEMBER_LABEL, label, log_path, number, regular,
+        replaced_path,
+    },
     replica::FIRST_MEMBER,
 };
 
@@ -29,7 +32,8 @@ const CONTROLLER_ADDRESS: &str = "SELECT address, api FROM controllers WHERE nod
 const REVOKE_CONTROLLERS: &str =
     "UPDATE nodes SET revoked_at = ?1 WHERE role = 'controller' AND revoked_at IS NULL";
 
-const ADMIT_CONTROLLER: &str = "
+// Also a host that ran a controller before, which was removed or lost.
+pub const ADMIT_CONTROLLER: &str = "
     INSERT INTO nodes (id, role) VALUES (?1, 'controller')
     ON CONFLICT(id, role) DO UPDATE SET revoked_at = NULL";
 
@@ -241,6 +245,9 @@ pub struct Survivor {
 
     // When it last wrote to its log, also only a vote.
     pub active_at: UnixMillis,
+
+    // Whether it stopped for controllers of a newer era.
+    pub replaced: bool,
 }
 
 fn active_at(log: &Path) -> Result<UnixMillis> {
@@ -278,6 +285,7 @@ pub fn inspect_survivor(controller: &Path) -> Result<Survivor> {
         last: end.index,
         applied: end.applied,
         active_at,
+        replaced: regular(&replaced_path(controller))?,
     })
 }
 

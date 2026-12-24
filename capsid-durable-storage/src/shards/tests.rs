@@ -1023,6 +1023,9 @@ async fn test_only_the_worker_of_a_keys_seat_reaches_its_object() -> Result {
         ask(request, seat).is_err_and(|error| error.category() == Category::PermissionDenied)
     };
     let own = KeySeat::of(&first);
+    let Reply::Fetched { copy: Some(file) } = ask(&fetch, Some(&own))? else {
+        return Err("the replica has no copy of the key's object".into());
+    };
     let others = [
         KeySeat {
             key: "another".to_owned(),
@@ -1046,6 +1049,38 @@ async fn test_only_the_worker_of_a_keys_seat_reaches_its_object() -> Result {
 
     // Its own seat is no way to a newer generation of the key.
     assert!(denied(&claim(2), Some(&own)));
+    let install = |writer, version| Request::Install {
+        class: route.class,
+        shard: route.shard,
+        generation: route.generation,
+        name: object_name(&key),
+        writer,
+        copy: Arc::new(ObjectFile {
+            version,
+            ..file.clone()
+        }),
+    };
+    let newer = Version {
+        generation: 2,
+        ..file.version
+    };
+    assert!(denied(
+        &install(Some(file.version.writer()), newer),
+        Some(&own)
+    ));
+
+    // The keeper copies the shard only to a new replica, and there is none.
+    let keeper = fixture.workers[0].node;
+    let whole = Request::Claim {
+        class: route.class,
+        shard: route.shard,
+        generation: route.generation,
+        object: None,
+    };
+    for request in [&whole, &install(None, newer)] {
+        let refused = replica.shards.serve(keeper, request, None);
+        assert!(refused.is_err_and(|error| error.category() == Category::PermissionDenied));
+    }
 
     // Once the key moved, its old seat reads nothing either.
     assert!(matches!(

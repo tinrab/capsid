@@ -256,7 +256,7 @@ What only the controller has is lost, as after `capsid cluster forget`, and what
   `--revoke` names the hosts that mustn't come back.
 
 The old controllers can't disturb the cluster.
-Each rebuild or restore begins another **era**, which every message from a controller carries.
+Each rebuild or restore begins another [era](/docs/architecture/replication#when-most-controllers-are-gone), which every message from a controller carries.
 Workers refuse a controller of an older era, and an older controller that meets a newer one stops for good.
 Its host can [join again](/docs/guides/recover-a-cluster#bring-the-other-controllers-back) with what runs there.
 Two groups that can't reach each other don't find out, so stop the old controllers first.

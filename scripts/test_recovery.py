@@ -35,6 +35,8 @@ from cluster_fixture import (
     Worker,
     join,
     join_controller,
+    offline,
+    sandbox,
 )
 
 # A certificate this short ends while a case waits, and its worker renews it on
@@ -136,20 +138,6 @@ class Scene(Report):
         return file
 
 
-def offline(session, *argv, expected=0):
-    """Run a command on the host of `session`, whose daemon does not run."""
-    result = subprocess.run(
-        [session.capsid, "--json", *map(str, argv)],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        env=session.environment,
-    )
-    accepted = expected if isinstance(expected, frozenset) else {expected}
-    assert result.returncode in accepted, (argv, result.stdout, result.stderr)
-    return json.loads(result.stdout) if expected == 0 else result.stderr
-
-
 def restore(session, file, seal, *options, expected=0):
     return offline(
         session,
@@ -161,25 +149,6 @@ def restore(session, file, seal, *options, expected=0):
 
 def own_node(session):
     return session.json("whoami")["controller"]
-
-
-def sandbox(session, name, node, volume=False):
-    """Run a sandbox on `node`, with a file in a volume if asked for one."""
-    mounts = ()
-    if volume:
-        session.command(
-            "volume", "create", f"{name}-data", "--node", node, "--size", "32MiB"
-        )
-        mounts = ("--mount", f"volume={name}-data,target=/data")
-    session.command(
-        *("run", "-d", "--node", node, "--name", name, *mounts),
-        *("--memory-mib", "128", "--writable-mib", "32"),
-        *("--entrypoint", "/bin/busybox", "base", "--", "sleep", "3600"),
-    )
-    session.wait(lambda: session.inspect(name)["observed"]["kind"] == "running", 120)
-    if volume:
-        shell(session, name, f"echo {name} > /data/name && /bin/busybox sync")
-    return session.inspect(name)
 
 
 def shell(session, name, command):

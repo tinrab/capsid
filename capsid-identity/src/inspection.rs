@@ -97,7 +97,11 @@ pub fn member_node(cluster: ClusterId, role: Role, der: &[u8]) -> Result<NodeId>
 
 // The member of `cluster` that a certificate names.
 pub fn member(cluster: ClusterId, der: &[u8]) -> Result<(Role, NodeId)> {
-    inspect(der)?
+    named_member(cluster, &inspect(der)?)
+}
+
+fn named_member(cluster: ClusterId, inspection: &Inspection) -> Result<(Role, NodeId)> {
+    inspection
         .names
         .iter()
         .find_map(|name| match name {
@@ -126,14 +130,7 @@ pub fn certified(cluster: &Info, der: &[u8]) -> Result<Certified> {
         .map_err(|error| {
             Error::denied("certificate is not from this cluster").with_source(error)
         })?;
-    let (role, node) = inspection
-        .names
-        .iter()
-        .find_map(|name| match name {
-            SubjectName::Uri(uri) => member_name(cluster.id, uri),
-            _ => None,
-        })
-        .ok_or_else(|| Error::denied("certificate does not name a member"))?;
+    let (role, node) = named_member(cluster.id, &inspection)?;
     Ok(Certified {
         certificate: Certificate {
             member: MemberInfo {

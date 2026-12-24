@@ -24,7 +24,9 @@ pub use snapshot::{
     Backup, RestoredSnapshot, read_header, restore_snapshot, snapshot_id, write_snapshot,
 };
 pub use status::ControllerStatus;
-pub use succession::{Succession, Successor, Survivor, inspect_survivor, rebuild};
+pub use succession::{
+    ADMIT_CONTROLLER, Succession, Successor, Survivor, inspect_survivor, rebuild,
+};
 pub use work::Changed;
 
 // The controller schema, for tests that build a controller database by hand.
