@@ -38,6 +38,12 @@ impl Files {
         }
     }
 
+    // Gives the member of `other` the same snapshot, if there is one.
+    pub(crate) fn link(&self, other: &Self) -> Result<()> {
+        fs::hard_link(&self.current, &other.current).ignore_not_found()?;
+        Ok(())
+    }
+
     fn partial(&self) -> Scratch {
         let mut name = self.current.as_os_str().to_owned();
         name.push(format!(".{}.partial", unique()));

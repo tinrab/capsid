@@ -12,6 +12,7 @@ use capsid_authority::Authority;
 use capsid_cluster::{
     ControllerConnections, RaftPeers, Service,
     agent::{self, HostWorker},
+    finish_replacement,
 };
 use capsid_controller::{Admission, Channel, Core};
 use capsid_core::{ErrorReport as _, diagnostic, thread::JoinExt as _, throttle::Every};
@@ -107,6 +108,7 @@ pub async fn serve(config: Config) -> Result<Exit> {
     let registry = pull::registry_options(registry_http_loopback, &registry_ca)?;
     let lock = lock_state(&host.root)?;
     let root = StateRoot::new(fs::canonicalize(&host.root)?);
+    finish_replacement(&root)?;
     // A controller without a worker keeps checkpoints too.
     capsid_host::atomic_json(&root.storage_options(), &host.storage)?;
     let mode = host.mode;
@@ -166,6 +168,7 @@ pub async fn serve(config: Config) -> Result<Exit> {
         .map_or_else(CancellationToken::new, ServiceTask::finished);
     let stopping = authority.clone();
     let poisoned = authority.clone();
+    let replaced = authority.clone();
     let result = api::serve(
         listener,
         api::Config {
@@ -186,6 +189,7 @@ pub async fn serve(config: Config) -> Result<Exit> {
             tokio::select! {
                 () = shutdown.requested() => {}
                 () = failed.cancelled() => {}
+                () = replaced.replaced() => {}
                 () = poisoned.poisoned() => {
                     diagnostic::error!(
                         "a write of this controller went without an answer; \
@@ -205,8 +209,11 @@ pub async fn serve(config: Config) -> Result<Exit> {
     cluster.shutdown().await;
     drain(&uploads, &socket, actor).await?;
     let poisoned = authority.is_poisoned();
+    let replaced = authority.check_replaced();
     drop(authority);
     drop(lock);
+    // What else failed while stopping failed for want of the group.
+    replaced?;
     let stopped = result.and(worked);
     if !poisoned {
         stopped?;

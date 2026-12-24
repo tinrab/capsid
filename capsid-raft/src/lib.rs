@@ -15,7 +15,8 @@ use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 use capsid_core::millis;
 pub use command::{Command, Outcome};
 pub use database::{
-    Restored, applied_index, backup, backup_index, caught_up, replicated_tables, restore, seed,
+    LogEnd, Restored, applied_index, backup, backup_index, caught_up, log_end, replicated_tables,
+    restore, salvage, seed,
 };
 pub use error::{Error, Result};
 pub use log::LogStore;
@@ -41,7 +42,7 @@ pub type Metrics = openraft::RaftMetrics<MemberId, BasicNode>;
 
 // A member that installs a snapshot writes every database to disk first. One
 // that runs out of time starts over, and never catches up.
-const INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
+pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 // The entries one request carries. A request that a follower doesn't answer
 // within a heartbeat is sent again whole, so a larger one might never succeed.

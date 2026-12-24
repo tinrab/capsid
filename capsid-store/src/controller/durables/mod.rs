@@ -839,7 +839,8 @@ impl ControllerStore {
         match (&instance, durable.instance) {
             (Some(current), previous) if previous != Some(current.id) => {
                 durable.instance = Some(current.id);
-                durable.generation += 1;
+                // Past those that the replicas saw before a restore, too.
+                durable.generation = durable.generation.max(class.last_generation) + 1;
             }
             (None, Some(_)) => durable.instance = None,
             _ => {}

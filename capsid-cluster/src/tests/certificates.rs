@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use capsid_authority::ReplicatedConnection;
+use capsid_cluster_registry::Moment;
 use capsid_core::units::HOUR_MS;
 use capsid_host::StateRoot;
 use capsid_identity::{Certificate, Identity, SigningRequest};
@@ -102,6 +104,68 @@ fn test_a_certificate_of_a_member_the_registry_refuses_is_not_taken_in() -> Resu
     assert!(refused(&mut registry, &certificate, now)?.contains("revoked"));
     registry.forget(worker, now)?;
     assert!(refused(&mut registry, &certificate, now)?.contains("forgotten"));
+    Ok(())
+}
+
+#[test]
+fn test_a_node_that_joined_between_a_snapshot_and_its_restore_is_adopted() -> Result {
+    let cluster = Cluster::create()?;
+    let mut registry = cluster.registry()?;
+    let now = UnixMillis::now();
+    let hour = Duration::from_millis(HOUR_MS);
+    let known = cluster.worker()?.node;
+    let joined = unseen(
+        &cluster.identity,
+        NodeId::new(),
+        Role::Worker,
+        now - hour * 2,
+    )?;
+    assert!(refused(&mut registry, &joined, now)?.contains("unknown"));
+
+    let mut connection = ReplicatedConnection::open_registry(&cluster.authority)?;
+    let tx = connection.write()?;
+    tx.execute(
+        "UPDATE controller_epoch
+         SET generation = generation + (1 << 32), restored_at = ?1",
+        [now - hour],
+    )?;
+    tx.commit()?;
+    registry.take_in(&der(&joined)?, now)?;
+    let digest = &joined.member.certificate_sha256;
+    assert_eq!(
+        registry.authorize(digest, now, Role::Worker)?.node,
+        joined.member.node
+    );
+
+    let nodes = registry.list_nodes(Moment::now()?)?;
+    assert_eq!(nodes.len(), 2);
+    for node in nodes {
+        assert_eq!(node.adopted, node.id != known);
+        assert!(node.awaited, "neither has come back yet");
+    }
+
+    // One that says it joined after the restore is unknown for another reason.
+    let later = unseen(&cluster.identity, NodeId::new(), Role::Worker, now)?;
+    assert!(refused(&mut registry, &later, now)?.contains("unknown"));
+    let controller = unseen(
+        &cluster.identity,
+        NodeId::new(),
+        Role::Controller,
+        now - hour * 2,
+    )?;
+    assert!(refused(&mut registry, &controller, now)?.contains("unknown"));
+
+    // An operator named it with `--revoke`.
+    registry.revoke(joined.member.node, now)?;
+    let again = unseen(
+        &cluster.identity,
+        joined.member.node,
+        Role::Worker,
+        now - hour * 2,
+    )?;
+    assert!(refused(&mut registry, &again, now)?.contains("revoked"));
+    let revoked = registry.list_nodes(Moment::now()?)?;
+    assert!(revoked.iter().any(|node| !node.awaited));
     Ok(())
 }
 

@@ -33,8 +33,7 @@ pub fn pem(label: &str, der: &[u8]) -> String {
         pem.push('\n');
     }
 
-    pem.push_str(&format!("-----END {label}-----\n"));
-    pem
+    pem + &format!("-----END {label}-----\n")
 }
 
 #[cfg(test)]

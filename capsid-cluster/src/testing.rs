@@ -1,4 +1,4 @@
-use std::{num::NonZeroU64, path::Path};
+use std::{fs::Permissions, io, num::NonZeroU64, os::unix::fs::PermissionsExt, path::Path};
 
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{
@@ -20,6 +20,13 @@ use capsid_placement::node::Report;
 use capsid_store::ControllerStore;
 
 use crate::bootstrap;
+
+// A state directory that only this user can read, as a daemon wants its own.
+pub(crate) fn state_directory() -> io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()
+}
 
 // Creates the cluster of `state` and opens it to other hosts at `endpoint`.
 pub(crate) fn initialize(
@@ -106,7 +113,7 @@ impl Cluster {
     }
 
     pub(crate) fn at(endpoint: Endpoint) -> Result<Self, Error> {
-        let root = tempfile::tempdir()?;
+        let root = state_directory()?;
         let state = StateRoot::new(root.path());
         let authority = Authority::isolated(&state.controller_db())?;
         let identity = initialize(

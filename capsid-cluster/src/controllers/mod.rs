@@ -1,18 +1,19 @@
 pub(crate) mod artifacts;
 mod connections;
 pub(crate) mod keyring;
+pub(crate) mod replacement;
+pub(crate) mod succession;
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
-use capsid_authority::{Authority, ReplicatedConnection, prepare_join};
+use capsid_authority::{Authority, Joining, ReplicatedConnection, prepare_join};
 use capsid_cluster_protocol::{Call, Grant, Route};
 use capsid_cluster_registry::Registry;
-use capsid_core::files;
 use capsid_error::{Error, Result};
-use capsid_host::{StateRoot, present};
+use capsid_host::StateRoot;
 use capsid_identity::{ControlTransport, Identity, Info};
 use capsid_model::{
-    AuthorityEpoch, NodeId,
+    NodeId,
     cluster::{Endpoint, Role},
     time::UnixMillis,
 };
@@ -38,9 +39,7 @@ pub(crate) struct JoinRequest {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct JoinReply {
-    member: u64,
-
-    epoch: AuthorityEpoch,
+    joining: Joining,
 
     identity: Identity,
 }
@@ -128,8 +127,11 @@ pub(crate) fn join(
     joined.node = request.node;
     joined.endpoint = Some(Endpoint::try_from(request.address)?);
     Ok(JoinReply {
-        member,
-        epoch: registry.connection.epoch(),
+        joining: Joining {
+            member,
+            epoch: registry.connection.epoch(),
+            era: authority.era(),
+        },
         identity: joined,
     })
 }
@@ -139,11 +141,23 @@ pub async fn join_controller(
     grant: &Grant,
     address: SocketAddr,
     api: Option<SocketAddr>,
-) -> Result<u64> {
+    replace: bool,
+) -> Result<Joined> {
     grant.cluster.validate()?;
-    files::private_directory(root)?;
-    let node = WorkerJournal::open(&root.worker_db()).and_then(|journal| journal.node_id())?;
-    join_cluster(root, grant, node, address, api).await
+    let _lock = succession::lock(root)?;
+    replacement::finish(root)?;
+    let journal = WorkerJournal::open(&root.worker_db())?;
+    succession::check_host(&journal, &grant.cluster)?;
+    join_cluster(root, grant, journal.node_id()?, address, api, replace).await
+}
+
+#[derive(Debug, Serialize)]
+pub struct Joined {
+    pub member: u64,
+
+    // Where the files of the controller that was here are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<PathBuf>,
 }
 
 async fn join_cluster(
@@ -152,13 +166,21 @@ async fn join_cluster(
     node: NodeId,
     address: SocketAddr,
     api: Option<SocketAddr>,
-) -> Result<u64> {
+    replace: bool,
+) -> Result<Joined> {
     if grant.role != Role::Controller {
         return Err(Error::invalid("joining requires a controller credential"));
     }
 
-    if present(&root.cluster().identity())? {
-        return Err(Error::conflict("this node already belongs to a cluster"));
+    succession::check_controller(root, replace)?;
+    // The files of another cluster stay, whatever `replace` says.
+    if let Some(identity) = Identity::load_if_present(root)?
+        && identity.info.ca_certificate != grant.cluster.ca_certificate
+    {
+        return Err(succession::other_cluster(
+            identity.info.id,
+            grant.cluster.id,
+        ));
     }
 
     let reply = capsid_cluster_protocol::call(
@@ -179,10 +201,13 @@ async fn join_cluster(
         return Err(Error::conflict("join reply belongs to another cluster"));
     }
 
-    files::private_directory(&root.cluster())?;
-    prepare_join(&root.controller_db(), reply.member, reply.epoch)?;
-    capsid_host::atomic_json(&root.cluster().identity(), &reply.identity)?;
-    Ok(reply.member)
+    let staging = replacement::stage(root)?;
+    prepare_join(&staging.controller_db(), reply.joining)?;
+    capsid_host::atomic_json(&staging.cluster().identity(), &reply.identity)?;
+    Ok(Joined {
+        member: reply.joining.member,
+        replaced: replacement::commit(root, &staging)?,
+    })
 }
 
 #[cfg(test)]

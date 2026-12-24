@@ -106,10 +106,8 @@ fn requires_test(meta: &Meta) -> bool {
             };
             if list.path.is_ident("all") {
                 parts.iter().any(requires_test)
-            } else if list.path.is_ident("any") {
-                !parts.is_empty() && parts.iter().all(requires_test)
             } else {
-                false
+                list.path.is_ident("any") && !parts.is_empty() && parts.iter().all(requires_test)
             }
         }
         Meta::NameValue(_) => false,

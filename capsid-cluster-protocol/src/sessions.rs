@@ -119,6 +119,14 @@ pub struct Node {
     #[serde(default)]
     pub lost: bool,
 
+    // Joined after the state that the cluster was restored from.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub adopted: bool,
+
+    // Known from before the restore, and not heard from since.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub awaited: bool,
+
     pub id: NodeId,
 
     pub role: Role,

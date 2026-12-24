@@ -31,6 +31,14 @@ const TAKE_IN_CERTIFICATE: &str =
 const MEMBER_STANDING: &str = "SELECT certified_after, revoked_at IS NOT NULL, forgotten FROM nodes
         WHERE id = ?1 AND role = ?2 AND role <> 'controller'";
 
+// A node that joined between the state that this registry was restored from and
+// the restore, which the certificate it brings proves.
+const ADOPT_MEMBER: &str = "
+    INSERT INTO nodes (id, role, adopted)
+    SELECT ?1, ?2, 1 FROM controller_epoch
+    WHERE id = 1 AND ?3 <= restored_at
+        AND NOT EXISTS (SELECT 1 FROM nodes WHERE id = ?1 AND role <> 'controller')";
+
 const CERTIFY_AFTER: &str = "UPDATE nodes SET certified_after = ?3 WHERE id = ?1 AND role = ?2";
 
 const DELETE_MEMBER_CERTIFICATES: &str = "DELETE FROM certificates WHERE node = ?1 AND role = ?2";
@@ -215,8 +223,16 @@ impl Registry {
             return Ok(());
         }
 
-        check_standing(&tx, &certified, now)?;
         let member = &certified.certificate.member;
+        if member.role != Role::Controller {
+            records::execute(
+                &tx,
+                ADOPT_MEMBER,
+                params![member.node, member.role, certified.issued_at],
+            )?;
+        }
+
+        check_standing(&tx, &certified, now)?;
         reserve_certificate(&tx, member.node, now)?;
         records::execute(
             &tx,

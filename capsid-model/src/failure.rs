@@ -52,6 +52,13 @@ pub struct Uncertainty {
 
 pub const WORKER_LOST: &str = "worker lost: the operator declared its host gone";
 
+// What a restored controller says of an instance that its worker no longer has.
+pub const MISSING_AFTER_RESTORE: &str =
+    "its worker had nothing of it when the cluster came back from an earlier state";
+
+// And of an attempt that the worker made and ended since the state it has.
+pub const UNKNOWN_AFTER_RESTORE: &str = "it ended after the state that the cluster came back from";
+
 // A worker the operator declared gone for good. Its executions count as
 // terminated, its volumes as lost, and it never rejoins with this identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

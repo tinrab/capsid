@@ -12,7 +12,7 @@ use openraft::{
     Entry, LogId, LogState, OptionalSend, RaftLogReader, StorageError, Vote,
     storage::{LogFlushed, RaftLogStorage},
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{MemberId, Result, TypeConfig, error::storage};
@@ -118,6 +118,14 @@ impl LogStore {
     pub fn open(path: &Path) -> Result<Self> {
         Ok(Self {
             connection: Arc::new(Mutex::new(connect(path)?)),
+        })
+    }
+
+    // Leaves the log of a stopped member as it is.
+    pub fn read(path: &Path) -> Result<Self> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(Self {
+            connection: Arc::new(Mutex::new(connection)),
         })
     }
 

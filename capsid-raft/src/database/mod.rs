@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub use backup::{Restored, backup, backup_index, restore, seed};
+pub use backup::{LogEnd, Restored, backup, backup_index, log_end, restore, salvage, seed};
 use capsid_core::{Scratch, frame, sync::lock};
 use openraft::{
     Entry, EntryPayload, LogId, OptionalSend, RaftSnapshotBuilder, Snapshot, SnapshotMeta,

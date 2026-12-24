@@ -82,7 +82,7 @@ impl Controller {
 }
 
 async fn first() -> Result<Controller> {
-    let controller = Controller::start(tempfile::tempdir()?)?;
+    let controller = Controller::start(testing::state_directory()?)?;
     controller
         .service()?
         .initialize(
@@ -96,9 +96,17 @@ async fn first() -> Result<Controller> {
 
 async fn join(leader: &Controller) -> Result<Controller> {
     let grant = leader.service()?.token(Role::Controller, 600_000).await?;
-    let root = tempfile::tempdir()?;
+    let root = testing::state_directory()?;
     let node = NodeId::new();
-    join_cluster(&StateRoot::new(root.path()), &grant, node, address()?, None).await?;
+    join_cluster(
+        &StateRoot::new(root.path()),
+        &grant,
+        node,
+        address()?,
+        None,
+        false,
+    )
+    .await?;
     let controller = Controller::start(root)?;
     controller.service()?.start(node).await?;
     Ok(controller)
@@ -348,6 +356,55 @@ async fn test_only_the_leader_takes_in_a_certificate() -> Result {
     let digest = &unseen.member.certificate_sha256;
     wait(|| Ok(follower.authorize(digest, now, Role::Worker).is_ok())).await?;
     drop((leader, follower, authority));
+    for controller in [&mut a, &mut b] {
+        controller.stop().await;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_a_survivor_goes_on_and_the_other_controller_joins_it_again() -> Result {
+    let mut a = first().await?;
+    create(a.store_mut()?)?;
+    let mut b = join(&a).await?;
+    wait(|| Ok(b.store()?.find_ledger("tasks").is_ok())).await?;
+    a.stop().await;
+    b.stop().await;
+
+    let root = StateRoot::new(b.root.path());
+    let node = identity(&b)?.node;
+    let kept = succession::survivor(&root)?;
+    let rebuilt = succession::rebuild(&root, succession::Options::default())?;
+    assert_eq!(rebuilt.node, node);
+    assert_eq!(rebuilt.index, kept.last);
+    let mut b = Controller::start(b.root)?;
+    b.service()?.start(node).await?;
+    wait(|| Ok(b.store()?.authority().leadership().is_leader())).await?;
+    assert!(b.store()?.find_ledger("tasks").is_ok());
+
+    // The other one meets the new era, which ends it.
+    let host = identity(&a)?.node;
+    let mut a = Controller::start(a.root)?;
+    a.service()?.start(host).await?;
+    let authority = a.store()?.authority();
+    time::timeout(Duration::from_secs(15), authority.replaced()).await?;
+    drop(authority);
+    a.stop().await;
+    let mut a = Controller {
+        running: None,
+        root: a.root,
+    };
+    let root = StateRoot::new(a.root.path());
+    WorkerJournal::open(&root.worker_db())?;
+
+    let grant = b.service()?.token(Role::Controller, 600_000).await?;
+    let refused = join_cluster(&root, &grant, host, address()?, None, false).await;
+    assert!(refused.is_err());
+    let joined = join_cluster(&root, &grant, host, address()?, None, true).await?;
+    assert!(joined.replaced.is_some());
+    a = Controller::start(a.root)?;
+    a.service()?.start(host).await?;
+    wait(|| Ok(a.store()?.find_ledger("tasks").is_ok())).await?;
     for controller in [&mut a, &mut b] {
         controller.stop().await;
     }

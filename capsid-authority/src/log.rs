@@ -5,12 +5,19 @@ use capsid_host::{FileKind, file_kind};
 use capsid_model::AuthorityEpoch;
 use capsid_raft::{LogStore, MemberId, caught_up};
 use rusqlite::Connection as Sqlite;
+use serde::{Deserialize, Serialize};
 
 use crate::database::Database;
 
 pub(crate) const EPOCH_LABEL: &str = "controller_epoch";
 
 pub(crate) const MEMBER_LABEL: &str = "controller_member";
+
+// The era of this controller's group, which each restore and rebuild raises.
+pub(crate) const ERA_LABEL: &str = "controller_era";
+
+// The era of the group that replaced this one.
+pub(crate) const REPLACED_LABEL: &str = "controller_replaced";
 
 pub(crate) const JOINING_LABEL: &str = "controller_joining";
 
@@ -63,7 +70,26 @@ pub fn check_recovery_projection(source: &Sqlite, controller: &Path) -> Result<(
     Ok(())
 }
 
-pub fn prepare_join(controller: &Path, member: MemberId, epoch: AuthorityEpoch) -> Result<()> {
+pub(crate) fn number(store: &LogStore, label: &str) -> Result<Option<u64>> {
+    store
+        .label(label)?
+        .map(|value| value.parse())
+        .transpose()
+        .map_err(|error| StoreError::authority(format!("invalid {label} label")).with_source(error))
+}
+
+// What a controller that joins begins with, from the leader's answer.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Joining {
+    pub member: MemberId,
+
+    pub epoch: AuthorityEpoch,
+
+    pub era: u64,
+}
+
+pub fn prepare_join(controller: &Path, joining: Joining) -> Result<()> {
     let log = log_path(controller);
     if regular(&log)? || regular(controller)? {
         return Err(StoreError::authority(
@@ -72,8 +98,9 @@ pub fn prepare_join(controller: &Path, member: MemberId, epoch: AuthorityEpoch) 
     }
 
     let store = LogStore::open(&log)?;
-    store.put_label(EPOCH_LABEL, &epoch.to_string())?;
-    store.put_label(MEMBER_LABEL, &member.to_string())?;
+    store.put_label(EPOCH_LABEL, &joining.epoch.to_string())?;
+    store.put_label(MEMBER_LABEL, &joining.member.to_string())?;
+    store.put_label(ERA_LABEL, &joining.era.to_string())?;
     store.put_label(JOINING_LABEL, "true")?;
     Ok(())
 }

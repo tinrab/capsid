@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use crate::{AuthorityEpoch, ClusterId, NodeId, time::UnixMillis};
 
-pub const SNAPSHOT_FORMAT: u32 = 1;
+pub const SNAPSHOT_FORMAT: u32 = 2;
 
 // The clear part of a snapshot file: what it holds and the keys that open
 // the rest, each sealed so that only the cluster's root key opens them.

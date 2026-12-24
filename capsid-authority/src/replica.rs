@@ -8,7 +8,7 @@ use std::{
 use capsid_database::{Result, StoreError, schema, sql::Transactions};
 use capsid_host::StateRoot;
 use capsid_model::AuthorityEpoch;
-use capsid_raft::{BasicNode, LogStore, MemberId, Request, Response, Transport, applied_index};
+use capsid_raft::{LogStore, MemberId, Request, Response, applied_index};
 use rusqlite::Connection as Sqlite;
 use tokio::sync::watch;
 
@@ -16,8 +16,12 @@ use crate::{
     commits::Commits,
     connection::history,
     database::Database,
+    fence::{Fence, Fenced, FencedPeers, Peers, replaced},
     group::{Group, Mode},
-    log::{EPOCH_LABEL, JOINING_LABEL, MEMBER_LABEL, label, log_path, regular},
+    log::{
+        EPOCH_LABEL, ERA_LABEL, JOINING_LABEL, MEMBER_LABEL, REPLACED_LABEL, label, log_path,
+        number, regular,
+    },
 };
 
 pub const FIRST_MEMBER: MemberId = 1;
@@ -28,6 +32,8 @@ pub(crate) struct Replica {
     pub(crate) group: Group,
 
     pub(crate) epoch: AuthorityEpoch,
+
+    pub(crate) fence: Arc<Fence>,
 
     pub(crate) paths: BTreeMap<Database, PathBuf>,
 
@@ -42,18 +48,16 @@ pub(crate) struct Replica {
     _ephemeral: Option<tempfile::TempDir>,
 }
 
-// The transport of a replica with no controller peers: a test store or an offline
-// tool.
+// What a replica without other controllers has: a test store or an offline tool.
 #[derive(Clone, Copy)]
 struct Isolated;
 
-impl Transport for Isolated {
+impl Peers for Isolated {
     fn call(
         &self,
-        _target: MemberId,
-        _node: &BasicNode,
-        _request: Request,
-    ) -> impl Future<Output = io::Result<Response>> + Send {
+        _address: &str,
+        _request: Fenced<Request>,
+    ) -> impl Future<Output = io::Result<Fenced<Response>>> + Send {
         future::ready(Err(StoreError::authority(
             "controller has no peer transport",
         )
@@ -67,8 +71,8 @@ impl Transport for Isolated {
 pub struct Authority(pub(crate) Arc<Replica>);
 
 impl Authority {
-    pub fn start(path: &Path, transport: impl Transport) -> Result<Self> {
-        Ok(Self(Arc::new(start(path, None, transport)?)))
+    pub fn start(path: &Path, peers: impl Peers) -> Result<Self> {
+        Ok(Self(Arc::new(start(path, None, peers)?)))
     }
 
     pub fn isolated(path: &Path) -> Result<Self> {
@@ -102,8 +106,33 @@ impl Authority {
         let _ = poisoned.wait_for(|poisoned| *poisoned).await;
     }
 
-    pub async fn serve_raft(&self, request: Request) -> Response {
-        capsid_raft::serve(&self.0.group.raft, request).await
+    // Returns once a restored or rebuilt cluster took the place of this
+    // controller's group, which `check_replaced` refuses.
+    pub async fn replaced(&self) {
+        self.0.fence.replaced().await;
+    }
+
+    pub fn check_replaced(&self) -> Result<()> {
+        if self.0.fence.is_replaced() {
+            return Err(replaced());
+        }
+        Ok(())
+    }
+
+    pub fn era(&self) -> u64 {
+        self.0.fence.era()
+    }
+
+    // Answers another controller, unless it belongs to another era.
+    pub async fn serve_raft(&self, request: Fenced<Request>) -> Result<Fenced<Response>> {
+        let answer = match self.0.fence.open(request)? {
+            Some(request) => Some(capsid_raft::serve(&self.0.group.raft, request).await),
+            None => None,
+        };
+        Ok(Fenced {
+            era: self.era(),
+            message: answer,
+        })
     }
 }
 
@@ -188,26 +217,21 @@ fn prepare(path: &Path, fresh: bool, database: Database) -> Result<Sqlite> {
     Ok(projection)
 }
 
-fn start(
-    path: &Path,
-    ephemeral: Option<tempfile::TempDir>,
-    transport: impl Transport,
-) -> Result<Replica> {
+fn start(path: &Path, ephemeral: Option<tempfile::TempDir>, peers: impl Peers) -> Result<Replica> {
     let log = log_path(path);
     let fresh = !regular(&log)?;
-    let (member, joining) = if fresh {
-        (FIRST_MEMBER, false)
+    let (member, era, joining) = if fresh {
+        (FIRST_MEMBER, 0, false)
     } else {
         let labels = LogStore::open(&log)?;
-        let member = labels
-            .label(MEMBER_LABEL)?
-            .map(|value| value.parse::<MemberId>())
-            .transpose()
-            .map_err(|error| {
-                StoreError::authority("invalid controller member label").with_source(error)
-            })?
-            .unwrap_or(FIRST_MEMBER);
-        (member, labels.label(JOINING_LABEL)?.is_some())
+        if labels.label(REPLACED_LABEL)?.is_some() {
+            return Err(replaced());
+        }
+        (
+            number(&labels, MEMBER_LABEL)?.unwrap_or(FIRST_MEMBER),
+            number(&labels, ERA_LABEL)?.unwrap_or(0),
+            labels.label(JOINING_LABEL)?.is_some(),
+        )
     };
     let mode = match (fresh, joining) {
         (true, _) => Mode::Fresh,
@@ -243,6 +267,11 @@ fn start(
         .iter()
         .map(|(database, path)| (database.as_str(), path.clone()))
         .collect();
+    let fence = Arc::new(Fence::new(era, log.clone()));
+    let transport = FencedPeers {
+        peers,
+        fence: Arc::clone(&fence),
+    };
     let group = Group::start(&databases, &log, mode, member, transport)?;
     if mode == Mode::Joining {
         // Once started, the member restarts from its own log like any other.
@@ -252,6 +281,7 @@ fn start(
         member,
         group,
         epoch,
+        fence,
         writers: paths
             .keys()
             .map(|database| (*database, Mutex::new(())))

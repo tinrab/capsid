@@ -34,14 +34,17 @@ impl FromStr for UnixMillis {
     }
 }
 
+impl From<SystemTime> for UnixMillis {
+    fn from(time: SystemTime) -> Self {
+        Self(millis(time.duration_since(UNIX_EPOCH).unwrap_or_default()))
+    }
+}
+
 impl UnixMillis {
     pub const MAX: Self = Self(u64::MAX);
 
     pub fn now() -> Self {
-        let elapsed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        Self(millis(elapsed))
+        SystemTime::now().into()
     }
 
     pub const fn from_ms(ms: u64) -> Self {

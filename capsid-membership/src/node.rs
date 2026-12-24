@@ -2,7 +2,7 @@ use capsid_cluster_protocol::{AsNode, IdentityQuery, node_role};
 use capsid_core::IgnoreNotFound;
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, StateRoot, present};
-use capsid_identity::{MemberInfo, Membership, private_read};
+use capsid_identity::{ControlTransport, MemberInfo, Membership, private_read};
 use capsid_model::cluster::{Endpoint, Role};
 use capsid_protocol::ContentDigest;
 
@@ -21,6 +21,27 @@ pub(crate) fn save_controllers(root: &StateRoot, controllers: &[Endpoint]) -> Re
         return Ok(());
     }
     Ok(capsid_host::atomic_json(&path, &controllers)?)
+}
+
+// Tells a stopped member where the controllers of its cluster are now. It hears of
+// every later change from them.
+pub fn set_controllers(
+    root: &StateRoot,
+    role: Role,
+    controllers: Vec<Endpoint>,
+) -> Result<MemberInfo> {
+    let _lock = lock(root)?;
+    let mut member = load_membership(root, role)?;
+    if member.cluster.control_transport == ControlTransport::Libp2p {
+        return Err(Error::unsupported(
+            "a member that reaches its controller over libp2p finds it by its peer ID, at any address",
+        ));
+    }
+
+    member.cluster.controllers.clone_from(&controllers);
+    member.cluster.validate()?;
+    save_controllers(root, &controllers)?;
+    Ok(member.certificate.member)
 }
 
 pub fn load_membership(root: &StateRoot, role: Role) -> Result<Membership> {

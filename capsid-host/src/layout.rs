@@ -79,6 +79,11 @@ directory! {
         membership = "membership.json";
         worker_db = "worker.db";
         controller_db = "controller.db";
+        // The files of a controller that take the place of the ones here: while
+        // they are written, once they are whole, and while they move in.
+        controller_staging = ".controller-staging";
+        controller_ready = ".controller-ready";
+        controller_placing = ".controller-placing";
         pulls_db = "pulls.db";
         images_db = "images.db";
         artifacts = "artifacts";

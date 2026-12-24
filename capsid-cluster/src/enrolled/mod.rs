@@ -87,7 +87,7 @@ impl Enrolled {
     pub(crate) fn start(mut worker: Worker) -> Result<Self> {
         let mut intents = WorkerJournal::open(&worker.root.worker_db())?;
         intents.check_execution_history()?;
-        let known = intents.list_worker_volumes()?;
+        let known = intents.list_held_volumes()?;
         let volume_root = worker.root.volumes();
         if volume_root.try_exists()? {
             for entry in fs::read_dir(&volume_root)? {

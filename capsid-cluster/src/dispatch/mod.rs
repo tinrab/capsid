@@ -9,7 +9,6 @@ use capsid_attachment::{
 use capsid_cluster_protocol::{Call, Route};
 use capsid_cluster_registry::{Moment, Registry, Worker, check_edge};
 use capsid_controller::{Context, Request};
-use capsid_core::is_default;
 use capsid_dataset::{Key, Output};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::{self as guest, GuestReply, calls::GuestCallRequest};
@@ -21,7 +20,7 @@ use capsid_model::{
     dataset::{Manifest, Missing},
     durable::{Activity, KeyAlarm, Settled, ShardReport},
     edge::{Traffic, passes::Entered},
-    execution::{Command, Observation, Receipt},
+    execution::{Command, Inventory, Observation, Receipt},
     ledger::{LedgerReport, LedgerSettled},
     load::{Calls, Usage},
     private_network::Network,
@@ -61,6 +60,10 @@ pub(crate) struct WorkerPoll {
 
     // The last command the worker accepted.
     pub receipt: Option<Receipt>,
+
+    // What the worker has, once the leader asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory: Option<Inventory>,
 
     // Digests of what the worker holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,12 +114,28 @@ pub(crate) struct Polled {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub strays: Vec<InstanceId>,
 
-    // Asks the worker to report every instance again, after a restore.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub resend: bool,
+    // Asks for the worker's inventory, after a restore: the reply has nothing else.
+    // It says which of these instances the worker removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unadopted: Option<Vec<InstanceId>>,
 }
 
 impl Polled {
+    fn empty(session: WorkerSession) -> Self {
+        Self {
+            session,
+            commands: Vec::new(),
+            volumes: None,
+            private_networks: None,
+            withdrawn_gpus: None,
+            private_routes: None,
+            edge: None,
+            errors: Vec::new(),
+            strays: Vec::new(),
+            unadopted: None,
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.commands.is_empty()
             && self.volumes.is_none()
@@ -125,7 +144,7 @@ impl Polled {
             && self.private_routes.is_none()
             && self.edge.is_none()
             && self.strays.is_empty()
-            && !self.resend
+            && self.unadopted.is_none()
     }
 }
 
@@ -755,18 +774,26 @@ fn poll(worker: Worker<'_>, request: &WorkerPoll, keyring: &Keyring) -> Result<H
     let nodes = worker.registry.list_nodes_in(worker.epoch, worker.now)?;
     let controllers = worker.registry.controller_nodes()?;
     worker.execute(request.session, |store, report| {
+        let receipt = request.receipt.as_ref();
+        if let Some(created) = store.worker_unadopted(node, receipt)? {
+            let Some(inventory) = &request.inventory else {
+                return Ok(Held {
+                    polled: Polled {
+                        unadopted: Some(created),
+                        ..Polled::empty(request.session)
+                    },
+                    routed: false,
+                });
+            };
+            store.adopt_worker(node, receipt, inventory, now)?;
+        }
+
         let mut polled = Polled {
-            session: request.session,
-            commands: store.worker_commands(node, request.receipt.as_ref())?,
-            volumes: None,
-            private_networks: None,
+            commands: store.worker_commands(node, receipt)?,
             withdrawn_gpus: Some(store.list_withdrawn_gpus(node)?)
                 .filter(|withdrawn| *withdrawn != request.withdrawn_gpus),
-            private_routes: None,
-            edge: None,
-            errors: Vec::new(),
             strays: store.worker_strays(node)?,
-            resend: store.take_worker_resend(node)?,
+            ..Polled::empty(request.session)
         };
         if report.has(Capability::Volumes) {
             let snapshot = store.volume_snapshot(cluster, node)?;

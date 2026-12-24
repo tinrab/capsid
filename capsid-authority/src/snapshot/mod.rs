@@ -8,7 +8,7 @@ use capsid_core::{
     frame, len_u64,
     units::{KIB, MIB, bytes_usize},
 };
-use capsid_database::{Result, StoreError, records};
+use capsid_database::{Result, StoreError};
 use capsid_host::{
     Error as HostError,
     secret::{Context, MAX_SECRET_BYTES, SealedReader, SealedWriter, SealingKey, StreamBinding},
@@ -18,14 +18,14 @@ use capsid_model::{
     snapshot::{SNAPSHOT_FORMAT, SnapshotHeader},
     versions,
 };
-use capsid_raft::{LogStore, MemberId};
-use rusqlite::Connection;
+use capsid_raft::MemberId;
 use uuid::Uuid;
 
 use crate::{
     database::{Database, registry_path},
-    log::{EPOCH_LABEL, MEMBER_LABEL, log_path},
-    replica::{Authority, FIRST_MEMBER},
+    log::log_path,
+    replica::Authority,
+    succession::{Succession, Successor, succeed},
 };
 
 const MAGIC: &[u8; 8] = b"CAPSIDS1";
@@ -33,24 +33,6 @@ const MAGIC: &[u8; 8] = b"CAPSIDS1";
 const MAX_HEADER_BYTES: usize = bytes_usize(64 * KIB);
 
 const MAX_IDENTITY_BYTES: u64 = MIB;
-
-// Generations are counted within an era in the low 32 bits; a restore starts
-// the next era, so every generation it hands out is above any a worker saw
-// before it, even one newer than the snapshot.
-const RESTORE_ERA: &str = "
-    UPDATE controller_epoch SET generation = ((generation >> 32) + 1) << 32";
-
-const OTHER_CONTROLLERS: &str = "DELETE FROM controllers WHERE member <> ?1";
-
-// Each worker's next poll adopts the commands it accepted after the snapshot.
-const ADOPT_CHANNELS: &str = "
-    UPDATE execution_channels
-    SET record = json_set(
-        record,
-        '$.adopt', json('true'),
-        '$.restored', json('true'),
-        '$.resend', json('true')
-    )";
 
 // Both databases at one replicated entry, built by the leader.
 pub struct Backup {
@@ -229,17 +211,24 @@ impl<R: Read> Read for Payload<'_, R> {
     }
 }
 
-// Writes a controller's state from a snapshot file into a new directory,
-// opened by the root key: the identity through `identity`, both databases, and a
-// log that starts at the snapshot's entry with this controller as the only voter.
-// The controller generation moves to a new era and every worker channel waits to
-// adopt what its worker accepted since.
+// What a snapshot file gave.
+pub struct RestoredSnapshot {
+    pub header: SnapshotHeader,
+
+    // The cluster identity of the controller that made it.
+    pub identity: Vec<u8>,
+
+    pub succession: Succession,
+}
+
+// Writes both databases of a snapshot file, opened by the root key, into a new
+// directory, as the state of `successor`, which goes on with it alone.
 pub fn restore_snapshot(
     input: &mut impl Read,
     controller: &Path,
     root: &SealingKey,
-    identity: impl FnOnce(&[u8]) -> io::Result<()>,
-) -> Result<SnapshotHeader> {
+    successor: &Successor,
+) -> Result<RestoredSnapshot> {
     let header = read_header(input)?;
     if header.schema != versions::STORE_SCHEMA {
         return Err(StoreError::invalid(format!(
@@ -277,9 +266,8 @@ pub fn restore_snapshot(
 
     let length = usize::try_from(length)
         .map_err(|error| invalid_snapshot("identity is too large").with_source(error))?;
-    let mut written = vec![0; length];
-    payload.read_exact(&mut written)?;
-    identity(&written)?;
+    let mut identity = vec![0; length];
+    payload.read_exact(&mut identity)?;
 
     let registry = registry_path(controller);
     let databases = [
@@ -287,22 +275,19 @@ pub fn restore_snapshot(
         (Database::Registry.as_str(), registry.as_path()),
     ];
     let restored = capsid_raft::restore(&databases, &mut payload)?;
-    let member = header.member;
-    {
-        let registry = Connection::open(&registry)?;
-        records::execute(&registry, OTHER_CONTROLLERS, [member])?;
-        records::execute(&registry, RESTORE_ERA, [])?;
-        records::execute(&Connection::open(controller)?, ADOPT_CHANNELS, [])?;
-    }
-
-    let log = log_path(controller);
-    capsid_raft::seed(&log, &databases, &restored, member)?;
-    let store = LogStore::open(&log)?;
-    store.put_label(EPOCH_LABEL, &header.authority.to_string())?;
-    if member != FIRST_MEMBER {
-        store.put_label(MEMBER_LABEL, &member.to_string())?;
-    }
-    Ok(header)
+    let succession = succeed(
+        controller,
+        &restored,
+        header.authority,
+        header.member,
+        header.controller,
+        successor,
+    )?;
+    Ok(RestoredSnapshot {
+        header,
+        identity,
+        succession,
+    })
 }
 
 // A new snapshot ID.

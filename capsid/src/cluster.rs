@@ -37,7 +37,7 @@ use crate::{
     cli::{ConfirmArgs, RequestArgs, Scope, parse},
     cluster_up,
     output::{JsonFile, Output, Table, joined, or_dash},
-    peer, session,
+    peer, rebuild, session,
     sign_in::known_host,
     snapshot,
 };
@@ -55,6 +55,11 @@ pub(crate) enum Command {
         about = "Snapshots of the controllers' state for backups, and restores from them"
     )]
     Snapshot(snapshot::Command),
+
+    #[command(
+        about = "Let this host's stopped controller go on alone, with everything it has, when the others are gone for good"
+    )]
+    Rebuild(rebuild::RebuildArgs),
 
     #[command(
         about = "Install and configure hosts to match a cluster file, over your own ssh: install the release, start or join the cluster, and add a context for you"
@@ -258,7 +263,7 @@ impl Command {
     pub(crate) fn scope(&self) -> Scope {
         match self {
             Self::Snapshot(command) => command.scope(),
-            Self::Up(_) | Self::Down(_) => Scope::Host,
+            Self::Rebuild(_) | Self::Up(_) | Self::Down(_) => Scope::Host,
             Self::Daemon(_) => Scope::Daemon,
         }
     }
@@ -271,6 +276,7 @@ pub(crate) async fn run(
 ) -> Result<ExitCode> {
     match command {
         Command::Snapshot(command) => snapshot::run(command, target, output).await,
+        Command::Rebuild(args) => rebuild::run(args, output),
         Command::Up(args) => cluster_up::up(args, output).await,
         Command::Down(args) => cluster_up::down(args, output).await,
         Command::Daemon(command) => {
@@ -607,6 +613,8 @@ fn list_nodes(nodes: &[Node]) -> Table {
             node.id,
             if node.lost {
                 "lost"
+            } else if node.awaited {
+                "awaited"
             } else {
                 node.availability.as_str()
             },

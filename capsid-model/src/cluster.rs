@@ -20,6 +20,15 @@ const MAX_LABEL_KEY_BYTES: usize = 63;
 
 const MAX_LABEL_VALUE_BYTES: usize = 127;
 
+// A controller's epoch counts generations in its low bits, within the era in the
+// high ones, which a restore and a rebuild begin. Every epoch of a new era is
+// above any that a worker saw before.
+pub const ERA_BITS: u32 = 32;
+
+pub fn era(controller_epoch: NonZeroU64) -> u64 {
+    controller_epoch.get() >> ERA_BITS
+}
+
 named_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -43,6 +52,12 @@ pub struct WorkerSession {
     pub agent: AgentTag,
 
     pub controller_epoch: NonZeroU64,
+}
+
+impl WorkerSession {
+    pub fn era(&self) -> u64 {
+        era(self.controller_epoch)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

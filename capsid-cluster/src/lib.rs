@@ -25,7 +25,11 @@ mod transport;
 mod workspaces;
 
 pub use crate::{
-    controllers::{ControllerConnections, RaftPeers, join_controller, remove_controller},
+    controllers::{
+        ControllerConnections, Joined, RaftPeers, join_controller, remove_controller,
+        replacement::finish as finish_replacement,
+        succession::{Options as SuccessionOptions, Succeeded, rebuild, restore, survivor},
+    },
     dispatch::ConfigurePeer,
     edge::addresses::{AddressView, Reported},
     egress_authority::require_egress,

@@ -28,7 +28,17 @@ const UPDATE_WORKER_VOLUME: &str = "UPDATE worker_volumes SET record = ?2 WHERE 
 
 const VOLUME_HEAD: &str = "SELECT record FROM volume_head WHERE id = 1";
 
-const SET_VOLUME_HEAD: &str = "UPDATE volume_head SET record = ?1 WHERE id = 1";
+const VOLUME_ERA: &str = "SELECT era FROM volume_head WHERE id = 1";
+
+const SET_VOLUME_HEAD: &str = "UPDATE volume_head SET era = ?1, record = ?2 WHERE id = 1";
+
+const UNCLAIMED_VOLUME_BY_ID: &str = "SELECT record FROM unclaimed_volumes WHERE id = ?1";
+
+const LIST_UNCLAIMED_VOLUMES: &str = "SELECT record FROM unclaimed_volumes ORDER BY id";
+
+const PUT_UNCLAIMED_VOLUME: &str = "INSERT INTO unclaimed_volumes (id, record) VALUES (?1, ?2)";
+
+const DELETE_UNCLAIMED_VOLUME: &str = "DELETE FROM unclaimed_volumes WHERE id = ?1";
 
 pub(crate) fn check(connection: &Connection) -> Result<()> {
     let tx = connection.snapshot()?;
@@ -92,6 +102,49 @@ fn list_worker_volumes(connection: &Connection) -> Result<Vec<Volume>> {
     records::list(connection, LIST_WORKER_VOLUMES, [])
 }
 
+// Everything whose files this worker keeps, with what the controllers don't know.
+pub(crate) fn list_held(connection: &Connection) -> Result<Vec<Volume>> {
+    let mut volumes = list_worker_volumes(connection)?;
+    volumes.extend(records::list::<Volume>(
+        connection,
+        LIST_UNCLAIMED_VOLUMES,
+        [],
+    )?);
+    Ok(volumes)
+}
+
+// Volumes that controllers from an earlier state no longer have: this worker keeps
+// their files, which the state may come back for, and tells nobody of them.
+fn set_aside(connection: &Connection, snapshot: &Snapshot) -> Result<()> {
+    for volume in list_worker_volumes(connection)? {
+        if snapshot.volumes.iter().any(|next| next.id == volume.id) {
+            continue;
+        }
+
+        records::execute(connection, DELETE_WORKER_VOLUME, [volume.id])?;
+        if volume.state != State::Removed {
+            records::execute(
+                connection,
+                PUT_UNCLAIMED_VOLUME,
+                params![volume.id, records::encode(&volume)?],
+            )?;
+        }
+    }
+
+    for next in &snapshot.volumes {
+        let held: Option<Volume> = records::get(connection, UNCLAIMED_VOLUME_BY_ID, [next.id])?;
+        if let Some(held) = held {
+            records::execute(
+                connection,
+                PUT_WORKER_VOLUME,
+                params![held.id, records::encode(&held)?],
+            )?;
+            records::execute(connection, DELETE_UNCLAIMED_VOLUME, [held.id])?;
+        }
+    }
+    Ok(())
+}
+
 fn get_head(connection: &Connection) -> Result<Option<Snapshot>> {
     let head: Option<String> = records::one(connection, VOLUME_HEAD, [])?;
     head.map(|head| records::decode(&head)).transpose()
@@ -135,7 +188,11 @@ impl WorkerJournal {
             ));
         }
 
-        if let Some(previous) = get_head(&tx)? {
+        // The leader took in what this worker has before it sent this one.
+        let known: u64 = records::one(&tx, VOLUME_ERA, [])?;
+        if session.era() > known {
+            set_aside(&tx, snapshot)?;
+        } else if let Some(previous) = get_head(&tx)? {
             for intent in previous.volumes {
                 let kept = snapshot.volumes.iter().any(|next| {
                     protocol::same_allocation(&intent, next) && advances(&intent.state, &next.state)
@@ -191,7 +248,11 @@ impl WorkerJournal {
                 }
                 value
             } else {
-                if !matches!(intent.state, State::Creating | State::Deleting) {
+                // One that was removed leaves nothing here.
+                if !matches!(
+                    intent.state,
+                    State::Creating | State::Deleting | State::Removed
+                ) {
                     return Err(StoreError::conflict(
                         "existing volume has no worker provisioning history",
                     ));
@@ -205,7 +266,11 @@ impl WorkerJournal {
             )?;
         }
 
-        records::execute(&tx, SET_VOLUME_HEAD, [records::encode(snapshot)?])?;
+        records::execute(
+            &tx,
+            SET_VOLUME_HEAD,
+            params![session.era(), records::encode(snapshot)?],
+        )?;
         Ok(tx.commit()?)
     }
 
@@ -222,6 +287,11 @@ impl WorkerJournal {
 
     pub fn list_worker_volumes(&self) -> Result<Vec<Volume>> {
         list_worker_volumes(&self.connection)
+    }
+
+    // The same with those that the controllers don't know since a restore.
+    pub fn list_held_volumes(&self) -> Result<Vec<Volume>> {
+        list_held(&self.connection)
     }
 
     // Ready volumes the controllers asked this worker to upload for a move.

@@ -1,22 +1,26 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
+    fs::{self, File},
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
 use capsid_core::sync::lock;
 use openraft::{LogId, Membership, SnapshotMeta, StoredMembership, Vote};
+use rusqlite::{Connection, MAIN_DB, OpenFlags, backup::Progress};
 
 use crate::{
     BasicNode, Error, MemberId, Raft, Result,
-    database::{Applied, Database, PROGRESS, record_applied, restore_all},
-    log::{PURGED, VOTE, connect, write_meta},
+    database::{Applied, Database, DatabaseStore, PROGRESS, record_applied, restore_all},
+    log::{self, PURGED, VOTE, connect, last_index, read_meta, write_meta},
     snapshot::{self, Files},
 };
 
 const BACKUP_TIMEOUT: Duration = Duration::from_secs(120);
+
+// Where `salvage` keeps its copy of the log while it applies the entries.
+const SALVAGED_LOG: &str = "salvaged-log";
 
 // Builds a snapshot of every database at the member's applied entry, as it
 // does for a peer, and opens it.
@@ -43,7 +47,8 @@ pub fn backup_index(backup: &mut impl Read) -> Result<u64> {
         .map_or(0, |log_id| log_id.index))
 }
 
-// Databases written from a backup, waiting for `seed` to start their log.
+// Databases written from a backup or a member that stopped, waiting for `seed`
+// to start their log.
 pub struct Restored {
     last_log_id: LogId<MemberId>,
 
@@ -71,13 +76,104 @@ pub fn restore(databases: &[(&str, &Path)], backup: &mut impl Read) -> Result<Re
         .map(|(name, path)| Database::open(name, path))
         .collect::<Result<Vec<_>>>()?;
     restore_all(&opened, backup)?;
-    let nodes = meta
-        .last_membership
+    Ok(Restored {
+        last_log_id,
+        nodes: nodes(&meta.last_membership),
+    })
+}
+
+// How far the log of a stopped member goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogEnd {
+    pub term: u64,
+
+    pub index: u64,
+
+    // The last entry that the member knew to be committed.
+    pub applied: u64,
+}
+
+// `None` for a member that never received an entry.
+pub fn log_end(log: &Path) -> Result<Option<LogEnd>> {
+    let connection = Connection::open_with_flags(log, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let last = match last_index(&connection)? {
+        Some(index) => log::entries(&connection, index, index.saturating_add(1))?
+            .pop()
+            .map(|entry| entry.log_id),
+        None => read_meta::<LogId<MemberId>>(&connection, PURGED)?,
+    };
+    let applied = read_meta::<Applied>(&connection, PROGRESS)?.unwrap_or_default();
+    Ok(last.map(|last| LogEnd {
+        term: last.leader_id.get_term(),
+        index: last.index,
+        applied: applied.index(),
+    }))
+}
+
+fn copy_database(from: &Path, to: &Path) -> Result<()> {
+    require_new(to)?;
+    let source = Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    source.backup(MAIN_DB, to, None::<fn(Progress)>)?;
+    Ok(())
+}
+
+fn within(directory: &Path, path: &Path) -> Result<PathBuf> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| Error::invalid("a database has no file name"))?;
+    Ok(directory.join(name))
+}
+
+// Copies the databases of a stopped member into `directory`, under the names they
+// have, and applies the rest of its log to them, also the entries that it doesn't
+// know to be committed. The member's own files stay as they are.
+pub fn salvage(log: &Path, databases: &[(&str, &Path)], directory: &Path) -> Result<Restored> {
+    let scratch = directory.join(SALVAGED_LOG);
+    fs::create_dir(&scratch)?;
+    let copied = within(&scratch, log)?;
+    copy_database(log, &copied)?;
+    Files::new(log).link(&Files::new(&copied))?;
+    let copies = databases
+        .iter()
+        .map(|(name, path)| {
+            let copy = within(directory, path)?;
+            copy_database(path, &copy)?;
+            Ok((*name, copy))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let named: Vec<(&str, &Path)> = copies
+        .iter()
+        .map(|(name, path)| (*name, path.as_path()))
+        .collect();
+    let store = DatabaseStore::open(&named, &copied)?;
+    let applied = store.state()?.index();
+    let rest = log::entries(&lock(&store.log), applied + 1, u64::MAX)?;
+    for (entry, index) in rest.iter().zip(applied + 1..) {
+        if entry.log_id.index != index {
+            return Err(Error::corrupt(format!(
+                "the log lacks entry {index}, though it has entry {}",
+                entry.log_id.index
+            )));
+        }
+    }
+
+    store.apply_entries(rest)?;
+    let state = store.state()?;
+    let last_log_id = state
+        .log_id
+        .ok_or_else(|| Error::corrupt("the log holds no entry"))?;
+    let nodes = nodes(&state.membership);
+    drop(store);
+    fs::remove_dir_all(&scratch)?;
+    Ok(Restored { last_log_id, nodes })
+}
+
+fn nodes(membership: &StoredMembership<MemberId, BasicNode>) -> BTreeMap<MemberId, BasicNode> {
+    membership
         .membership()
         .nodes()
         .map(|(member, node)| (*member, node.clone()))
-        .collect();
-    Ok(Restored { last_log_id, nodes })
+        .collect()
 }
 
 fn require_new(path: &Path) -> Result<()> {

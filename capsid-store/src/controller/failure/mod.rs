@@ -16,10 +16,10 @@ use crate::controller::{
 
 const LOST_WORKER_BY_NODE: &str = "SELECT record FROM lost_workers WHERE node = ?1";
 
-const LIST_INSTANCES_ON_WORKER: &str = "
+pub(crate) const LIST_INSTANCES_ON_WORKER: &str = "
     SELECT record FROM instances WHERE node = ?1 AND state <> 'removed' ORDER BY rowid";
 
-const LIST_VOLUMES_ON_WORKER: &str =
+pub(crate) const LIST_VOLUMES_ON_WORKER: &str =
     "SELECT record FROM volumes WHERE node = ?1 AND state <> 'removed' ORDER BY rowid";
 
 const LIST_PENDING_BACKUPS_ON_WORKER: &str = "
@@ -209,7 +209,7 @@ impl ControllerStore {
                     && instance.desired != DesiredState::Absent
                     && relocations::under_way(&self.connection, instance.id)?.is_none()
                 {
-                    instance = self.lose_sleep(instance.id, now)?;
+                    instance = self.lose_sleep(instance.id, WORKER_LOST, now)?;
                 }
 
                 let observed = if instance.desired == DesiredState::Absent {

@@ -30,6 +30,13 @@ const ACCEPT_CONTROLLER_TOKEN: &str = "UPDATE enrollment_tokens SET node = ?2 WH
 
 const INSERT_NODE: &str = "INSERT INTO nodes (id, role) VALUES (?1, ?2)";
 
+// A host that ran a controller before, which was removed or lost, may run one again.
+const ADMIT_CONTROLLER: &str = "
+    INSERT INTO nodes (id, role) VALUES (?1, 'controller')
+    ON CONFLICT(id, role) DO UPDATE SET revoked_at = NULL";
+
+const MEMBER_BY_NODE: &str = "SELECT member FROM controllers WHERE node = ?1";
+
 const NEXT_MEMBER: &str = "SELECT COALESCE(MAX(member), 0) + 1 FROM controllers";
 
 const INSERT_CONTROLLER: &str =
@@ -128,8 +135,14 @@ impl Registry {
             }
         }
 
+        if let Some(member) = records::value::<u64>(&tx, MEMBER_BY_NODE, [node])? {
+            return Err(Error::conflict(format!(
+                "this host is still controller {member} of the cluster; remove it with `capsid cluster controller-remove {member}` first"
+            )));
+        }
+
         records::execute(&tx, ACCEPT_CONTROLLER_TOKEN, params![hash, node])?;
-        records::execute(&tx, INSERT_NODE, params![node, Role::Controller])?;
+        records::execute(&tx, ADMIT_CONTROLLER, [node])?;
         let member: u64 = records::one(&tx, NEXT_MEMBER, [])?;
         records::execute(
             &tx,

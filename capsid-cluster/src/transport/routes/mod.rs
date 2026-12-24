@@ -7,6 +7,7 @@ mod workspaces;
 
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
+use capsid_authority::Fenced;
 use capsid_cluster_protocol::{
     Audience, BULK_PROTOCOL, BindRequest, Call, Check, Enrollment, HostEnrollment, IdentityQuery,
     LEADER_HEADER, Renewal, Route, Traffic,
@@ -30,6 +31,7 @@ use capsid_model::{
 };
 use capsid_p2p::PeerId;
 use capsid_proxy::routes::{Close, RoutePoll};
+use capsid_raft::Request as RaftRequest;
 use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
 use hyper::{
     body::{Bytes, Incoming},
@@ -161,9 +163,13 @@ async fn respond(
     match route {
         Route::JoinController => json(&join(received).await?),
         Route::Raft => {
-            controller_member(connection).await?;
-            let request = read(received.request, route).await?;
-            json(&connection.authority.serve_raft(request).await)
+            let node = controller_certificate(connection)?;
+            let request: Fenced<RaftRequest> = read(received.request, route).await?;
+            // One of another era learns that rather than that it was removed.
+            if request.era == connection.authority.era() {
+                check_controller(connection, node).await?;
+            }
+            json(&connection.authority.serve_raft(request).await?)
         }
         Route::ControllerArtifact => Ok(binary(controller_artifact(received).await?)),
         Route::ControllerKeyring => {
@@ -471,12 +477,21 @@ fn traffic_allows(protocol: Option<&str>, traffic: Traffic) -> bool {
 // Raft and artifact replication come only from current members of the
 // controller group, on the controller listener.
 async fn controller_member(connection: &Connection) -> Result<NodeId> {
+    let node = controller_certificate(connection)?;
+    check_controller(connection, node).await?;
+    Ok(node)
+}
+
+fn controller_certificate(connection: &Connection) -> Result<NodeId> {
     controller_listener(connection)?;
     let certificate = connection
         .certificate
         .clone()
         .ok_or_else(|| Error::denied("controller client certificate is required"))?;
-    let node = controllers::authorize(&connection.identity, &certificate)?;
+    controllers::authorize(&connection.identity, &certificate)
+}
+
+async fn check_controller(connection: &Connection, node: NodeId) -> Result<()> {
     let (authority, identity) = (
         connection.authority.clone(),
         Arc::clone(&connection.identity),
@@ -484,8 +499,7 @@ async fn controller_member(connection: &Connection) -> Result<NodeId> {
     connection
         .operations
         .run(move || controllers::check_removed(&authority, &identity, node))
-        .await?;
-    Ok(node)
+        .await
 }
 
 fn controller_listener(connection: &Connection) -> Result<()> {

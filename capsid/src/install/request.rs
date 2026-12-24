@@ -158,6 +158,7 @@ pub(crate) async fn join(role: HostRole, api: Option<SocketAddr>, join: Join) ->
                 &join.grant,
                 endpoint,
                 api,
+                false,
             )
             .await?;
         }

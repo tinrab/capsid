@@ -23,7 +23,9 @@ use crate::controller::{ControllerStore, placement, projects::policy};
 const COUNT_PENDING_ON_WORKER: &str = "
     SELECT COUNT(*) FROM volumes WHERE node = ?1 AND state IN ('creating', 'deleting')";
 
-const LIST_ON_WORKER: &str = "SELECT record FROM volumes WHERE node = ?1 ORDER BY id";
+// A worker has nothing of a lost volume.
+const LIST_ON_WORKER: &str =
+    "SELECT record FROM volumes WHERE node = ?1 AND state <> 'lost' ORDER BY id";
 
 impl ControllerStore {
     // The worker for a new volume that names none: of those the project may
