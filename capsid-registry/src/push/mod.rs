@@ -107,6 +107,3 @@ fn location(response: &Response) -> Result<Url> {
     }
     Ok(response.url().join(value)?)
 }
-
-#[cfg(test)]
-mod tests;

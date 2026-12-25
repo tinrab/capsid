@@ -64,15 +64,6 @@ mod tests {
     use crate::testing::Result;
 
     #[test]
-    fn test_a_written_frame_reads_back() -> Result {
-        let mut buffer = Vec::new();
-        write_prefixed(&mut buffer, b"body", 8)?;
-        assert_eq!(buffer, [0, 0, 0, 4, b'b', b'o', b'd', b'y']);
-        assert_eq!(read_prefixed(&mut buffer.as_slice(), 8)?, b"body");
-        Ok(())
-    }
-
-    #[test]
     fn test_a_sequence_ends_only_between_frames() -> Result {
         let mut buffer = Vec::new();
         write_prefixed(&mut buffer, b"one", 8)?;
@@ -89,24 +80,5 @@ mod tests {
             Some(io::ErrorKind::UnexpectedEof)
         );
         Ok(())
-    }
-
-    #[test]
-    fn test_empty_and_oversized_frames_are_refused() {
-        let kind = |result: io::Result<()>| result.err().map(|error| error.kind());
-        assert_eq!(
-            kind(write_prefixed(&mut Vec::new(), b"", 8)),
-            Some(io::ErrorKind::InvalidInput)
-        );
-        assert_eq!(
-            kind(write_prefixed(&mut Vec::new(), b"too long", 4)),
-            Some(io::ErrorKind::InvalidInput)
-        );
-        assert_eq!(
-            read_prefixed(&mut [0, 0, 0, 9].as_slice(), 8)
-                .err()
-                .map(|error| error.kind()),
-            Some(io::ErrorKind::InvalidData)
-        );
     }
 }

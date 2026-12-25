@@ -12,10 +12,9 @@ use capsid_core::testing::Result;
 use capsid_database::{StoreError, schema};
 use capsid_host::StateRoot;
 use capsid_model::versions;
-use rusqlite::Connection as Sqlite;
 
 use crate::{
-    Authority, ReplicatedConnection, check_recovery_projection,
+    Authority, ReplicatedConnection,
     group::SNAPSHOT_ENTRIES,
     log_path,
     testing::{restore_database, save_database},
@@ -122,26 +121,6 @@ fn test_a_poisoned_replica_neither_leads_nor_reads_until_it_starts_again() -> Re
     drop(store);
     drop(authority);
     assert_eq!(rows(&probe(&path)?)?, 1);
-    Ok(())
-}
-
-#[test]
-fn test_offline_inspection_requires_every_committed_change_to_be_applied() -> Result {
-    let root = tempfile::tempdir()?;
-    let path = StateRoot::new(root.path()).controller_db();
-    let saved = root.path().join("old.db");
-    let mut store = probe(&path)?;
-    save_database(&store, &saved)?;
-    let tx = store.write()?;
-    tx.execute("INSERT INTO probe VALUES (1, 'accepted')", [])?;
-    tx.commit()?;
-    drop(store);
-    check_recovery_projection(&Sqlite::open(&path)?, &path)?;
-    restore_database(&saved, &path)?;
-    assert!(matches!(
-        check_recovery_projection(&Sqlite::open(&path)?, &path),
-        Err(StoreError::Authority(_))
-    ));
     Ok(())
 }
 

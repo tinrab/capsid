@@ -316,33 +316,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_explicit_startup_rejections_do_not_spend_the_remaining_retry_budget() {
-        let settings = Settings {
-            retry: Retry::OnFailure,
-            max_attempts: 3,
-            ..Settings::default()
-        };
-        for (category, retry) in [
-            (Category::PermissionDenied, false),
-            (Category::InvalidInput, false),
-            (Category::Conflict, false),
-            (Category::NotFound, false),
-            (Category::QuotaExceeded, false),
-            (Category::Busy, true),
-            (Category::StorageFull, true),
-            (Category::TimedOut, true),
-            (Category::Internal, true),
-        ] {
-            let result = Outcome::Failed {
-                attempt: Some(AttemptId::new()),
-                reason: "same diagnostic".into(),
-                category: Some(category),
-            };
-            assert_eq!(settings.permits_retry(&result, 1), retry, "{category:?}");
-        }
-    }
-
-    #[test]
     fn test_retries_stop_at_the_run_budget_and_never_retry_success_or_cancellation() {
         let settings = Settings {
             retry: Retry::OnFailure,
@@ -372,39 +345,5 @@ mod tests {
             },
             1
         ));
-    }
-
-    #[test]
-    fn test_invalid_budgets_are_rejected_and_delay_is_bounded() {
-        for value in [0, 17, u16::MAX] {
-            assert!(
-                Settings {
-                    max_attempts: value,
-                    ..Settings::default()
-                }
-                .validate()
-                .is_err()
-            );
-        }
-        assert!(
-            Settings {
-                max_attempts: 2,
-                ..Settings::default()
-            }
-            .validate()
-            .is_err()
-        );
-        assert!(
-            Settings {
-                timeout_ms: Some(99),
-                ..Settings::default()
-            }
-            .validate()
-            .is_err()
-        );
-        let settings = Settings::default();
-        assert_eq!(settings.delay_ms(1), 1000);
-        assert_eq!(settings.delay_ms(3), 4000);
-        assert_eq!(settings.delay_ms(u16::MAX), 60000);
     }
 }

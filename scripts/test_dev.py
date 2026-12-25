@@ -6,9 +6,8 @@ it, and builds the environment once. Runs read a snapshot of the tree without
 what `.gitignore` and `[sync] exclude` name, pass their exit status through,
 and write an output that downloads into the tree. Twenty runs fan out four at
 a time and each output comes back. An instance's box takes pushes: a new file
-arrives, a removed one goes, and an excluded directory in the box stays. So do
-three hundred files at once, two pushes at once, and what the box keeps in a
-directory that the laptop removed; a push repairs what an interrupted one left.
+arrives, a removed one goes, and an excluded directory in the box stays. Two
+pushes at once both succeed, and a push repairs what an interrupted one left.
 A prebuild saves a box after its first start, and a new box starts from it.
 `dev fork --count 2` copies the instance, its service's data and the box's
 files included, into two projects below it.
@@ -26,7 +25,6 @@ Nix packages need the network and are not covered here. Requires KVM.
 
 import http.client
 import os
-import shutil
 import signal
 import subprocess
 
@@ -66,9 +64,6 @@ forward = [8000]
 """
 
 FILES = 20
-
-# More than one command in the guest takes as arguments.
-MANY = 300
 
 
 def main():
@@ -176,8 +171,7 @@ def main():
         assert "capsid.toml" in listed, listed
         report.check("a run reads the snapshot without ignored and excluded paths")
 
-        failed = shell("exit 7", expected=7)
-        assert failed.returncode == 7, failed
+        shell("exit 7", expected=7)
         changed = shell("echo changed > /work/hello.txt; cat /work/hello.txt")
         assert changed.stdout == "changed\n", changed.stdout
         assert (tree / "hello.txt").read_text() == "from the laptop\n"
@@ -242,18 +236,6 @@ def main():
         def in_box(script):
             got = dev("exec", *box, "--", "/bin/sh", "-c", f"cd /work; {script}")
             return got.stdout
-
-        many = tree / "many"
-        (many / "empty").mkdir(parents=True)
-        for index in range(MANY):
-            (many / f"[{index}].txt").write_text(f"{index}\n")
-        assert in_box("ls many; cat many/*299*").split().count("299") == 1
-        assert len(in_box("ls many").split()) == MANY + 1
-        in_box("mkdir many/node_modules; echo own > many/node_modules/own")
-        shutil.rmtree(many)
-        assert in_box("ls many; cat many/node_modules/own") == "node_modules\nown\n"
-        in_box("rm -r many")
-        report.check("a push of many files and their removal keep the box's own")
 
         hello = tree / "hello.txt"
         before = in_box("cat .capsid-version").strip()

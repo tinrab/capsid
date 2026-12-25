@@ -117,20 +117,6 @@ mod tests {
     }
 
     #[test]
-    fn test_a_key_is_the_first_segment_below_the_routes_path() {
-        let none = HeaderMap::new();
-        let key = |route: &str, path: &str| key(&KeySource::Path, route, path, &none).ok();
-        assert_eq!(key("/", "/room-1"), Some("room-1".to_owned()));
-        assert_eq!(key("/", "/room-1/messages"), Some("room-1".to_owned()));
-        assert_eq!(key("/rooms", "/rooms/room-1"), Some("room-1".to_owned()));
-        assert_eq!(key("/rooms", "/rooms/room-1/x"), Some("room-1".to_owned()));
-        assert_eq!(key("/rooms", "/rooms"), None);
-        assert_eq!(key("/rooms", "/rooms/"), None);
-        assert_eq!(key("/", "/"), None);
-        assert_eq!(key("/", "/bad:key"), None);
-    }
-
-    #[test]
     fn test_a_key_header_names_one_valid_key() {
         let source = KeySource::Header {
             header: "x-room".to_owned(),

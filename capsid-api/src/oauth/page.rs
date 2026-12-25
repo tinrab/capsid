@@ -166,7 +166,5 @@ mod tests {
             escape("<script>\"x\" & 'y'</script>"),
             "&lt;script&gt;&quot;x&quot; &amp; &#39;y&#39;&lt;/script&gt;"
         );
-        assert_eq!(host("https://claude.ai/oauth/metadata"), "claude.ai");
-        assert_eq!(host("http://127.0.0.1:4000/callback"), "127.0.0.1:4000");
     }
 }

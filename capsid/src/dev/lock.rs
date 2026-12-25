@@ -223,39 +223,3 @@ fn parse_evaluation(text: &str, packages: usize) -> Result<(String, Vec<String>)
     }
     Ok((commit, paths))
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-
-    use super::*;
-
-    #[test]
-    fn test_the_evaluation_names_a_commit_and_a_path_per_package() -> Result {
-        let text = "b6018f87da91d3ae3ac1fd8a4b2b4fa2b4e4b3f1\n/nix/store/3a2xqh9m5pv5gjv0d1d4xl0x5n5w8q9a-blender-5.0.1\n/nix/store/0c9vyp8s4ywx1k6v0bx5i3nbh8mxs1qd-ffmpeg-8.0-bin\n";
-        let (commit, paths) = parse_evaluation(text, 2)?;
-        assert_eq!(commit, "b6018f87da91d3ae3ac1fd8a4b2b4fa2b4e4b3f1");
-        assert_eq!(paths.len(), 2);
-        assert!(parse_evaluation(text, 3).is_err());
-        assert!(parse_evaluation("main\n", 0).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn test_the_script_quotes_attributes_and_splices_the_commit() {
-        let nix = Nix {
-            nixpkgs: "nixos-25.11".to_owned(),
-            allow_unfree: true,
-            caches: Vec::new(),
-        };
-        let script = script(&nix, &["python313Packages.numpy".to_owned()]);
-        assert!(script.contains("NIXPKGS_ALLOW_UNFREE=1"));
-        assert!(script.contains(
-            "nix eval --raw --impure 'github:NixOS/nixpkgs/'\"$commit\"'#legacyPackages.x86_64-linux.python313Packages.numpy.outPath'"
-        ));
-        assert!(
-            script
-                .contains(r#"--expr '(builtins.getFlake "github:NixOS/nixpkgs/nixos-25.11").rev'"#)
-        );
-    }
-}

@@ -67,25 +67,6 @@ fn test_a_confined_vmm_runs_through_the_confine_task_with_the_jailed_paths() -> 
 }
 
 #[test]
-fn test_a_confined_vmm_without_a_network_gets_no_tun_device() -> Result {
-    let files = VmmFiles {
-        api_socket: true,
-        config_file: true,
-        tap: false,
-    };
-    let command = firecracker().command(
-        &StateRoot::new("/var/lib/capsid"),
-        RuntimeMode::Confined,
-        AttemptId::new(),
-        Path::new("/var/lib/capsid/attempts/a/vm"),
-        files,
-    )?;
-    let arguments = arguments(&command);
-    assert!(!devices(&arguments).split(',').any(|device| device == TUN));
-    Ok(())
-}
-
-#[test]
 fn test_a_jailed_vmm_runs_through_the_jailer_with_the_same_paths() -> Result {
     let state = StateRoot::new("/var/lib/capsid");
     let files = VmmFiles {

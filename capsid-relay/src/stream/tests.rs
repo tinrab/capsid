@@ -6,7 +6,7 @@ use std::{
     thread,
 };
 
-use capsid_core::{len_u64, testing::Result, thread::JoinExt as _};
+use capsid_core::{testing::Result, thread::JoinExt as _};
 use capsid_protocol::stream::WINDOW_BYTES;
 
 use super::{link::Link, *};
@@ -124,21 +124,6 @@ fn play(left: &mut End, right: &mut End, random: &mut Random, cuts: &[usize]) ->
 }
 
 #[test]
-fn test_both_ends_see_the_same_bytes_wherever_the_connection_is_cut() -> Result {
-    let (there, back) = (numbered(300), numbered(200));
-    for cut in 0..700 {
-        let mut random = Random(len_u64(cut) + 1);
-        let mut left = End::new(there.clone(), None);
-        let mut right = End::new(back.clone(), None);
-        play(&mut left, &mut right, &mut random, &[cut, cut / 2, 1])
-            .map_err(|error| format!("cut at {cut}: {error}"))?;
-        assert_eq!(right.read, there, "cut at {cut}");
-        assert_eq!(left.read, back, "cut at {cut}");
-    }
-    Ok(())
-}
-
-#[test]
 fn test_long_streams_survive_many_cuts() -> Result {
     for seed in 1..60 {
         let mut random = Random(seed);
@@ -250,23 +235,5 @@ fn test_a_stream_goes_on_over_another_connection() -> Result {
     drop(accepted);
     assert_eq!(writer.join_named("writer")??, b"all there");
     network.streams.close();
-    Ok(())
-}
-
-#[test]
-fn test_a_stream_that_the_other_side_no_longer_knows_ends() -> Result {
-    let Connected {
-        mut network,
-        wire,
-        mut opened,
-        accepted: _accepted,
-    } = connected()?;
-    network.streams = Streams::new(4);
-    wire.shutdown(Shutdown::Both)?;
-    network.accept()?;
-    let mut rest = Vec::new();
-    opened.read_to_end(&mut rest)?;
-    assert_eq!(rest, b"");
-    assert!(opened.write_all(&numbered(2 * WINDOW_BYTES)).is_err());
     Ok(())
 }

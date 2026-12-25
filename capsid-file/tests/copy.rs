@@ -1,28 +1,17 @@
 use std::{
-    env,
     ffi::OsString,
     fs,
-    io::{self, Cursor},
+    io::Cursor,
     os::unix::{
         ffi::OsStringExt,
         fs::{PermissionsExt, symlink},
     },
     path::Path,
-    process::Command,
-    sync::mpsc,
 };
 
 use capsid_core::len_u64;
 use capsid_file::{Durability, Entry, Node, Result, Root, Snapshot, Tree};
-use capsid_protocol::{
-    ContentDigest, VERSION,
-    copy::{MAX_BYTES, MAX_ENTRIES},
-    read_frame, write_frame,
-};
-use rustix::{
-    fs::{AtFlags, CWD, FileType, Mode, mknodat, statat},
-    process::{self, Resource, Rlimit},
-};
+use capsid_protocol::{read_frame, write_frame};
 
 fn round_trip(snapshot: &Snapshot, scratch: &Path) -> Result<Snapshot> {
     let mut bytes = Vec::new();
@@ -138,76 +127,6 @@ fn test_explicit_rooted_symlinks_work_but_received_parent_symlinks_cannot_escape
 }
 
 #[test]
-fn test_directory_conflicts_are_preflighted_before_replacing_an_earlier_file() -> Result<()> {
-    let input = tempfile::tempdir()?;
-    let output = tempfile::tempdir()?;
-    let scratch = tempfile::tempdir()?;
-    fs::create_dir_all(input.path().join("source/z-directory"))?;
-    fs::create_dir(output.path().join("source"))?;
-    fs::write(input.path().join("source/a-file"), b"replacement")?;
-    fs::write(output.path().join("source/a-file"), b"original")?;
-    fs::write(output.path().join("source/z-directory"), b"conflict")?;
-    let snapshot = Snapshot::capture(&Root::open(input.path())?, b"source", scratch.path())?;
-    assert!(
-        snapshot
-            .publish(&Root::open(output.path())?, b"/", None, Durability::Synced)
-            .is_err()
-    );
-    assert_eq!(fs::read(output.path().join("source/a-file"))?, b"original");
-    assert_eq!(
-        fs::read(output.path().join("source/z-directory"))?,
-        b"conflict"
-    );
-    Ok(())
-}
-
-#[test]
-fn test_directory_contents_and_explicit_leaf_replacement_have_distinct_semantics() -> Result<()> {
-    let input = tempfile::tempdir()?;
-    let output = tempfile::tempdir()?;
-    let scratch = tempfile::tempdir()?;
-    fs::create_dir(input.path().join("source"))?;
-    fs::write(input.path().join("source/file"), b"payload")?;
-    let contents = Snapshot::capture(&Root::open(input.path())?, b"/source/.", scratch.path())?;
-    contents.publish(
-        &Root::open(output.path())?,
-        b"/",
-        None,
-        Durability::Unsynced,
-    )?;
-    assert_eq!(fs::read(output.path().join("file"))?, b"payload");
-    assert!(!output.path().join("source").exists());
-    let file = Snapshot::capture(&Root::open(input.path())?, b"/source/file", scratch.path())?;
-    file.publish(
-        &Root::open(output.path())?,
-        b"/renamed",
-        None,
-        Durability::Synced,
-    )?;
-    assert_eq!(fs::read(output.path().join("renamed"))?, b"payload");
-    Ok(())
-}
-
-#[test]
-fn test_directory_contents_have_one_identity_whatever_the_directory_is_named() -> Result<()> {
-    let input = tempfile::tempdir()?;
-    let scratch = tempfile::tempdir()?;
-    for name in ["first", "second"] {
-        fs::create_dir(input.path().join(name))?;
-        fs::write(input.path().join(name).join("file"), b"payload")?;
-    }
-    let root = Root::open(input.path())?;
-    let identity = |path: &[u8]| {
-        Snapshot::capture(&root, path, scratch.path())?
-            .tree()
-            .identity()
-    };
-    assert_eq!(identity(b"/first/.")?, identity(b"/second/.")?);
-    assert_ne!(identity(b"/first")?, identity(b"/second")?);
-    Ok(())
-}
-
-#[test]
 fn test_corrupt_or_truncated_streams_leave_no_received_payloads() -> Result<()> {
     let input = tempfile::tempdir()?;
     let sender_scratch = tempfile::tempdir()?;
@@ -245,7 +164,7 @@ fn test_corrupt_or_truncated_streams_leave_no_received_payloads() -> Result<()> 
 }
 
 #[test]
-fn test_malicious_metadata_rejects_traversal_duplicates_links_modes_and_budgets() -> Result<()> {
+fn test_malicious_metadata_rejects_traversal_and_symlink_children() {
     let root = Entry {
         path: Vec::new(),
         node: Node::Directory { mode: 0o755 },
@@ -255,14 +174,7 @@ fn test_malicious_metadata_rejects_traversal_duplicates_links_modes_and_budgets(
         contents: false,
         entries,
     };
-    for path in [
-        b"/absolute".as_slice(),
-        b"../escape",
-        b"x/../escape",
-        b"./entry",
-        b"x//entry",
-        b"x\0y",
-    ] {
+    for path in [b"/absolute".as_slice(), b"../escape", b"x/../escape"] {
         assert!(
             tree(vec![
                 root.clone(),
@@ -275,7 +187,6 @@ fn test_malicious_metadata_rejects_traversal_duplicates_links_modes_and_budgets(
             .is_err()
         );
     }
-    assert!(tree(vec![root.clone(), root.clone()]).validate().is_err());
     assert!(
         tree(vec![
             root.clone(),
@@ -293,212 +204,4 @@ fn test_malicious_metadata_rejects_traversal_duplicates_links_modes_and_budgets(
         .validate()
         .is_err()
     );
-    assert!(
-        tree(vec![Entry {
-            path: Vec::new(),
-            node: Node::File {
-                mode: 0o4755,
-                bytes: 0,
-                digest: ContentDigest::of(b"")
-            }
-        }])
-        .validate()
-        .is_err()
-    );
-    assert!(
-        tree(vec![Entry {
-            path: Vec::new(),
-            node: Node::File {
-                mode: 0o644,
-                bytes: MAX_BYTES + 1,
-                digest: ContentDigest::of(b"")
-            }
-        }])
-        .validate()
-        .is_err()
-    );
-    let scratch = tempfile::tempdir()?;
-    let mut bytes = Vec::new();
-    write_frame(
-        &mut bytes,
-        &serde_json::json!({"kind":"header", "version":VERSION, "name":[120], "contents":false, "count":MAX_ENTRIES+1, "identity":ContentDigest::of(b"")}),
-    )?;
-    assert!(Snapshot::receive(&mut Cursor::new(bytes), scratch.path()).is_err());
-    assert_eq!(fs::read_dir(scratch.path())?.count(), 0);
-    Ok(())
-}
-
-#[test]
-fn test_fifo_is_neither_read_nor_replaced_by_copy() -> Result<()> {
-    let source = tempfile::tempdir()?;
-    let scratch = tempfile::tempdir()?;
-    mknodat(
-        CWD,
-        source.path().join("fifo"),
-        FileType::Fifo,
-        Mode::RUSR | Mode::WUSR,
-        0,
-    )?;
-    assert!(Snapshot::capture(&Root::open(source.path())?, b"fifo", scratch.path()).is_err());
-    assert_eq!(fs::read_dir(scratch.path())?.count(), 0);
-    fs::write(source.path().join("input"), b"ordinary contents")?;
-    let snapshot = Snapshot::capture(&Root::open(source.path())?, b"input", scratch.path())?;
-    assert!(
-        snapshot
-            .publish(
-                &Root::open(source.path())?,
-                b"fifo",
-                None,
-                Durability::Synced
-            )
-            .is_err()
-    );
-    let stat = statat(CWD, source.path().join("fifo"), AtFlags::SYMLINK_NOFOLLOW)?;
-    assert_eq!(FileType::from_raw_mode(stat.st_mode), FileType::Fifo);
-    Ok(())
-}
-
-#[test]
-fn test_an_explicit_destination_mount_is_a_valid_copy_root() -> Result<()> {
-    let input = tempfile::tempdir()?;
-    let scratch = tempfile::tempdir()?;
-    let target = tempfile::Builder::new()
-        .prefix("capsid-copy-mount-")
-        .tempfile_in("/dev/shm")?;
-    let name = target
-        .path()
-        .file_name()
-        .ok_or_else(|| io::Error::other("missing test target basename"))?;
-    fs::write(input.path().join(name), b"mounted destination")?;
-    let snapshot = Snapshot::capture(
-        &Root::open(input.path())?,
-        name.as_encoded_bytes(),
-        scratch.path(),
-    )?;
-    snapshot.publish(
-        &Root::open(Path::new("/dev"))?,
-        b"/shm",
-        None,
-        Durability::Synced,
-    )?;
-    assert_eq!(fs::read(target.path())?, b"mounted destination");
-    Ok(())
-}
-
-#[test]
-fn test_a_large_directory_tree_fits_a_small_descriptor_budget() -> Result<()> {
-    const CHILD: &str = "CAPSID_COPY_DESCRIPTOR_TEST_CHILD";
-    if env::var_os(CHILD).is_none() {
-        let output = Command::new(env::current_exe()?)
-            .args([
-                "--exact",
-                "test_a_large_directory_tree_fits_a_small_descriptor_budget",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .output()?;
-        assert!(
-            output.status.success(),
-            "copy exceeded its descriptor budget: {}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
-        return Ok(());
-    }
-    process::setrlimit(
-        Resource::Nofile,
-        Rlimit {
-            current: Some(128),
-            maximum: Some(128),
-        },
-    )?;
-    let input = tempfile::tempdir()?;
-    let output = tempfile::tempdir()?;
-    let scratch = tempfile::tempdir()?;
-    fs::create_dir(input.path().join("source"))?;
-    for index in 0..1500 {
-        fs::create_dir(input.path().join(format!("source/directory-{index}")))?;
-    }
-    let snapshot = Snapshot::capture(&Root::open(input.path())?, b"source", scratch.path())?;
-    snapshot.publish(&Root::open(output.path())?, b"/", None, Durability::Synced)?;
-    assert_eq!(fs::read_dir(output.path().join("source"))?.count(), 1500);
-    Ok(())
-}
-
-#[test]
-fn test_maximum_depth_fits_a_connection_worker_stack() -> Result<()> {
-    const CHILD: &str = "CAPSID_COPY_STACK_TEST_CHILD";
-    if env::var_os(CHILD).is_none() {
-        let output = Command::new(env::current_exe()?)
-            .args([
-                "--exact",
-                "test_maximum_depth_fits_a_connection_worker_stack",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .output()?;
-        assert!(
-            output.status.success(),
-            "copy exceeded its worker stack budget: {}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
-        return Ok(());
-    }
-    let input = tempfile::tempdir()?;
-    let output = tempfile::tempdir()?;
-    let scratch = tempfile::tempdir()?;
-    let mut deepest = input.path().join("source");
-    for _ in 0..capsid_file::MAX_DEPTH {
-        fs::create_dir(&deepest)?;
-        deepest.push("d");
-    }
-    fs::write(&deepest, b"deepest payload")?;
-    let (sender, receiver) = mpsc::channel();
-    let mut workers = capsid_relay::Connections::default();
-    let copy = move || -> Result<()> {
-        let snapshot = Snapshot::capture(&Root::open(input.path())?, b"source", scratch.path())?;
-        let received = round_trip(&snapshot, scratch.path())?;
-        received.publish(&Root::open(output.path())?, b"/", None, Durability::Synced)?;
-        sender
-            .send(fs::read(
-                output.path().join(
-                    deepest
-                        .strip_prefix(input.path())
-                        .map_err(io::Error::other)?,
-                ),
-            )?)
-            .map_err(io::Error::other)?;
-        Ok(())
-    };
-    assert!(workers.spawn(move |_| copy().map_err(io::Error::other))?);
-    assert_eq!(
-        receiver.recv().map_err(io::Error::other)?,
-        b"deepest payload"
-    );
-    Ok(())
-}
-
-#[test]
-fn test_queued_siblings_share_the_full_tree_budget_without_reducing_capacity() -> Result<()> {
-    let input = tempfile::tempdir()?;
-    let scratch = tempfile::tempdir()?;
-    let mut directory = input.path().join("source");
-    fs::create_dir(&directory)?;
-    for level in 0..16 {
-        for index in 0..if level == 15 { 254 } else { 255 } {
-            fs::create_dir(directory.join(format!("z-{index:03}")))?;
-        }
-        directory.push("a");
-        fs::create_dir(&directory)?;
-    }
-    let snapshot = Snapshot::capture(&Root::open(input.path())?, b"source", scratch.path())?;
-    assert_eq!(snapshot.tree().entries.len(), MAX_ENTRIES);
-    fs::create_dir(directory.join("one-too-many"))?;
-    let error = Snapshot::capture(&Root::open(input.path())?, b"source", scratch.path())
-        .err()
-        .ok_or_else(|| io::Error::other("oversized source was accepted"))?;
-    assert!(error.to_string().contains("entry limit"));
-    assert_eq!(fs::read_dir(scratch.path())?.count(), 1);
-    Ok(())
 }

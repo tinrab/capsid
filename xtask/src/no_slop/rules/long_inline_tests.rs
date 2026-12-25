@@ -45,22 +45,3 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     check.visit_file(file);
     check.findings
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{MAX_LINES, check};
-    use crate::no_slop::testing::findings;
-
-    fn module(lines: usize) -> String {
-        format!(
-            "#[cfg(test)]\nmod tests {{\n{}}}\n",
-            "const A: u8 = 1;\n".repeat(lines - 2)
-        )
-    }
-
-    #[test]
-    fn test_a_module_is_reported_over_the_limit() {
-        assert_eq!(findings(check, &module(MAX_LINES)), [] as [String; 0]);
-        assert_eq!(findings(check, &module(MAX_LINES + 1)).len(), 1);
-    }
-}

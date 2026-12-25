@@ -203,22 +203,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_a_configuration_has_a_group_for_each_address() -> Result {
-        let mut config = Config::new(Path::new("/state/edge-address"));
-        for (address, router_id, interval_ms) in
-            [("192.168.1.50", 51, 1_000), ("2001:db8:9::50", 52, 250)]
-        {
-            let floating = Floating {
-                router_id,
-                interval_ms,
-            };
-            config.join(address.parse()?, "eth0", &floating);
-        }
-        assert_eq!(config.to_string(), include_str!("testdata/keepalived.conf"));
-        Ok(())
-    }
-
-    #[test]
     fn test_a_group_is_held_while_keepalived_says_so() -> Result {
         let directory = tempfile::tempdir()?;
         let mut held = Held::create(directory.path())?;

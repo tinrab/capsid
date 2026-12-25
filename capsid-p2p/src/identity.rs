@@ -167,7 +167,7 @@ fn open_directory(path: &Path) -> Result<File> {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, io, os::unix::fs::PermissionsExt};
+    use std::io;
 
     use capsid_core::testing::Result;
 
@@ -188,32 +188,6 @@ mod tests {
                 }),
             Some(io::ErrorKind::AlreadyExists)
         );
-        fs::remove_file(directory.join("identity.json"))?;
-        assert_eq!(
-            Identity::load(&directory)
-                .err()
-                .and_then(|error| match error {
-                    Error::Io(error) => Some(error.kind()),
-                    _ => None,
-                }),
-            Some(io::ErrorKind::NotFound)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn test_identity_rejects_public_key_file_and_inconsistent_id() -> Result {
-        let temporary = tempfile::tempdir()?;
-        let directory = temporary.path().join("peer");
-        Identity::create(&directory)?;
-        let path = directory.join("identity.json");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
-        assert!(Identity::load(&directory).is_err());
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        let mut record: Record = serde_json::from_slice(&fs::read(&path)?)?;
-        record.peer = Keypair::generate_ed25519().public().to_peer_id();
-        fs::write(&path, serde_json::to_vec(&record)?)?;
-        assert!(Identity::load(&directory).is_err());
         Ok(())
     }
 

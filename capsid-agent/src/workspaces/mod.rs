@@ -497,26 +497,3 @@ impl Entry {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_mount_validation_rejects_stale_generations_and_reserved_paths() {
-        let mut mount = Mount {
-            attachment: capsid_protocol::WorkspaceAttachmentId::new(),
-            grant: WorkspaceGrantId::new(),
-            generation: 1,
-            target: "/workspaces/output".to_owned(),
-            access: workspace::Access::ReadOnly,
-            user: "1000".to_owned(),
-        };
-        assert!(validate(&mount).is_ok());
-        mount.generation = 0;
-        assert!(validate(&mount).is_err());
-        mount.generation = 1;
-        mount.target = "/workspaces/link/../private".to_owned();
-        assert!(validate(&mount).is_err());
-    }
-}

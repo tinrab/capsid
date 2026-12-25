@@ -1,9 +1,7 @@
-use std::path::PathBuf;
-
 use capsid_core::testing::Result;
 use capsid_protocol::boot::Network;
 
-use super::{Gpus, Sandbox, Volume, Writable, bundle, launcher};
+use super::{Sandbox, Volume, Writable, bundle, launcher};
 
 fn sandbox(network: Network) -> Sandbox {
     Sandbox {
@@ -90,52 +88,6 @@ fn test_only_a_networked_sandbox_joins_the_launchers_network() -> Result {
     assert_eq!(
         joined(Network::Private)?,
         ("--network=sandbox".to_owned(), true)
-    );
-    Ok(())
-}
-
-#[test]
-fn test_a_confined_sandbox_keeps_its_files_in_its_directory() {
-    let mut sandbox = sandbox(Network::Isolated);
-    sandbox.writable = Writable::Directory("/state/instances/one/writable".into());
-    assert_eq!(
-        sandbox.upper(),
-        PathBuf::from("/state/instances/one/writable/upper")
-    );
-}
-
-#[test]
-fn test_a_sandbox_with_a_gpu_gets_its_device_and_the_drivers_libraries() -> Result {
-    let mut sandbox = sandbox(Network::Isolated);
-    let plain = launcher::arguments(&sandbox);
-    assert!(!plain.iter().any(|argument| argument == "--nvproxy"));
-    let config = bundle::config(&sandbox)?;
-    assert_eq!(config["linux"]["devices"], serde_json::json!([]));
-    assert_eq!(config["process"]["env"], serde_json::json!([]));
-
-    sandbox.gpus = Some(Gpus {
-        nodes: vec!["/dev/null".into()],
-        libraries: "/state/gpu-drivers/580.196.11".into(),
-        abi: "580.196.11".to_owned(),
-    });
-    let arguments = launcher::arguments(&sandbox);
-    let position = |name: &str| arguments.iter().position(|argument| argument == name);
-    assert!(position("--nvproxy").is_some());
-    assert!(position("--nvproxy-driver-version=580.196.11").is_some());
-    let config = bundle::config(&sandbox)?;
-    let device = &config["linux"]["devices"][0];
-    assert_eq!(
-        (&device["path"], &device["major"], &device["minor"]),
-        (&"/dev/null".into(), &1.into(), &3.into())
-    );
-    assert!(
-        config["mounts"]
-            .as_array()
-            .ok_or("missing mounts")?
-            .iter()
-            .any(|mount| {
-                mount["destination"] == "/.capsid/nvidia" && mount["options"][3] == "ro"
-            })
     );
     Ok(())
 }

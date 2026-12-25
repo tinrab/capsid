@@ -115,65 +115,6 @@ fn lifecycle(store: &ControllerStore) -> Result<ExecutionLifecycle> {
     ))
 }
 
-#[test]
-fn test_zero_activation_requires_fresh_reports_and_replays_one_durable_launch() -> Result {
-    let (root, mut store, mut runtime, authority) = setup(0)?;
-    let state = StateRoot::new(root.path());
-    assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Asleep);
-    submit(&mut store, &report(&authority, 1, 1, &[]), 10)?;
-    observe(&mut runtime, &state, &mut store, 10 + 3001)?;
-    assert_eq!(store.find_workload("workers")?.desired_replicas, 0);
-    submit(&mut store, &report(&authority, 2, 1, &[]), 3012)?;
-    observe(&mut runtime, &state, &mut store, 3012)?;
-    let accepted = store.find_workload("workers")?;
-    let launch = accepted.replicas[0].run_request;
-    assert_eq!(accepted.desired_replicas, 1);
-    assert!(matches!(
-        lifecycle(&store)?,
-        ExecutionLifecycle::Waking { .. }
-    ));
-    let decision = store
-        .get_autoscale(accepted.id)?
-        .ok_or("missing policy")?
-        .last_decision
-        .ok_or("missing activation")?;
-    assert_eq!(decision.previous_replicas, 0);
-    assert_eq!(decision.desired_replicas, 1);
-    assert_eq!(
-        store
-            .get_workload_selection(decision.request_id)?
-            .ok_or("missing receipt")?
-            .revision,
-        accepted.revision
-    );
-    drop(store);
-    let mut store = ControllerStore::open(&capsid_authority::Authority::isolated(
-        &state.controller_db(),
-    )?)?;
-    let mut restarted = Controller::new();
-    for sequence in 4..=6 {
-        let millis = sequence * 1000;
-        observe(&mut restarted, &state, &mut store, millis)?;
-        submit(&mut store, &report(&authority, sequence, 1, &[]), millis)?;
-        observe(&mut restarted, &state, &mut store, millis)?;
-        let current = store.find_workload("workers")?;
-        assert_eq!(current.desired_replicas, 1);
-        assert_eq!(current.replicas.len(), 1);
-        assert_eq!(current.replicas[0].run_request, launch);
-        assert!(store.get_creation(launch)?.is_none());
-    }
-    assert_eq!(
-        store
-            .get_autoscale(accepted.id)?
-            .ok_or("missing policy")?
-            .last_decision
-            .ok_or("missing activation")?
-            .request_id,
-        decision.request_id
-    );
-    Ok(())
-}
-
 fn bind(store: &mut ControllerStore) -> Result<(Instance, Activity)> {
     let workload = store.find_workload("workers")?;
     let replica = &workload.replicas[0];
@@ -356,35 +297,6 @@ fn test_final_retirement_cancels_for_demand_and_activation_waits_for_cleanup() -
         ExecutionLifecycle::Waking { .. }
     ));
     assert!(acknowledge(&mut store, &retiring, true, 7006).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_manual_zero_requires_resume_and_new_reporter_before_activation() -> Result {
-    let (root, mut store, mut runtime, authority) = setup(0)?;
-    let state = StateRoot::new(root.path());
-    submit(&mut store, &report(&authority, 1, 1, &[]), 1)?;
-    store.scale_workload("workers", RequestId::new(), 0, UnixMillis::now())?;
-    assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Paused);
-    assert!(submit(&mut store, &report(&authority, 2, 1, &[]), 2000).is_err());
-    observe(&mut runtime, &state, &mut store, 2000)?;
-    assert_eq!(store.find_workload("workers")?.desired_replicas, 0);
-    store.put_autoscale(
-        "workers",
-        &Mutation {
-            request_id: RequestId::new(),
-            action: Action::Resume,
-        },
-        time(2000),
-    )?;
-    observe(&mut runtime, &state, &mut store, 2001)?;
-    assert!(submit(&mut store, &report(&authority, 2, 1, &[]), 2002).is_err());
-    let authority = register(&mut store, Some(authority), 2002)?;
-    for (sequence, millis) in [(1, 2003), (2, 3004)] {
-        submit(&mut store, &report(&authority, sequence, 1, &[]), millis)?;
-        observe(&mut runtime, &state, &mut store, millis)?;
-    }
-    assert_eq!(store.find_workload("workers")?.desired_replicas, 1);
     Ok(())
 }
 

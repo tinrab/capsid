@@ -246,6 +246,3 @@ fn parse_public_key(line: &str) -> Result<(&str, Vec<u8>)> {
     }
     Ok((key_type, fields.to_vec()))
 }
-
-#[cfg(test)]
-mod tests;

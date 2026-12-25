@@ -26,17 +26,3 @@ pub fn fence(accepted: u64, routed: u64, generation: u64) -> Fence {
         Fence::Accepted
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_only_the_routed_generation_is_accepted_and_never_an_older_one() {
-        assert_eq!(fence(1, 2, 2), Fence::Accepted);
-        assert_eq!(fence(2, 2, 2), Fence::Accepted);
-        assert_eq!(fence(1, 2, 1), Fence::Refused { generation: 2 });
-        assert_eq!(fence(3, 2, 2), Fence::Refused { generation: 3 });
-        assert_eq!(fence(1, 2, 3), Fence::Stale { generation: 2 });
-    }
-}

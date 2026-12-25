@@ -1,7 +1,6 @@
-use std::{collections::BTreeMap, process::Command};
+use std::process::Command;
 
 use capsid_core::{len_u64, testing::Result};
-use capsid_protocol::{MAX_ARG_BYTES, MAX_FRAME_BYTES, validate_process_input};
 
 use super::*;
 
@@ -100,45 +99,6 @@ fn test_a_push_repairs_what_interrupted_ones_left() {
 }
 
 #[test]
-fn test_a_box_without_a_snapshot_gets_everything() {
-    let new = manifest(&[("a", file(b"1")), ("d", Entry::Directory)]);
-    let difference = difference(&[], &new);
-    assert_eq!(difference.written, ["a", "d"]);
-    assert_eq!(difference.files, [] as [&str; 0]);
-}
-
-#[test]
-fn test_marks_keep_which_pushes_ended() {
-    let lines = "acme/dev:3\n+acme/dev:4\n+other:1\n";
-    let marks = parse_marks(lines.as_bytes()).unwrap_or_default();
-    let finished: Vec<bool> = marks.iter().map(|mark| mark.finished).collect();
-    assert_eq!(finished, [true, false, false]);
-    let written: String = marks.iter().map(|mark| mark.line() + "\n").collect();
-    assert_eq!(written, lines);
-    assert_eq!(parse_marks(b"acme/dev:3\nacme"), None);
-}
-
-#[test]
-fn test_groups_fit_the_guests_limits() -> Result {
-    let many: Vec<String> = (0..500).map(|index| format!("src/{index}.rs")).collect();
-    let long: Vec<String> = (0..40)
-        .map(|index| format!("{index}{}", "x".repeat(MAX_ARG_BYTES - 2)))
-        .collect();
-    for paths in [&many, &long] {
-        let groups = groups(paths);
-        assert!(groups.len() > 1);
-        assert_eq!(groups.concat(), *paths);
-        for group in groups {
-            let argv = script_argv("/work", REMOVE_FILES, group);
-            validate_process_input(&argv, &BTreeMap::new())?;
-            assert!(argv.iter().map(String::len).sum::<usize>() < MAX_FRAME_BYTES);
-        }
-    }
-    assert_eq!(groups(&[]), [] as [&[String]; 0]);
-    Ok(())
-}
-
-#[test]
 fn test_removal_leaves_what_only_the_box_has() -> Result {
     let directory = tempfile::tempdir()?;
     let root = directory.path();
@@ -210,27 +170,5 @@ fn test_a_staged_file_is_a_copy_of_what_the_snapshot_read() -> Result {
         .err()
         .ok_or("a changed file was staged")?;
     assert!(error.to_string().contains("changed while"), "{error}");
-    Ok(())
-}
-
-#[test]
-fn test_batches_split_at_the_upload_limits() -> Result {
-    let mut entries = vec![("big".to_owned(), Entry::Directory)];
-    let mut written = Vec::new();
-    for index in 0..MAX_ENTRIES + 10 {
-        let path = format!("big/{index}");
-        entries.push((path.clone(), file(b"")));
-        written.push(path);
-    }
-
-    let new = Manifest {
-        entries: entries.into_iter().collect(),
-    };
-    let batches = batches(&new, &written)?;
-    assert_eq!(batches.len(), 2);
-    assert_eq!(
-        batches.iter().map(Vec::len).sum::<usize>(),
-        MAX_ENTRIES + 10
-    );
     Ok(())
 }

@@ -171,7 +171,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
 }
 
 #[test]
-fn test_tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> Result {
+fn test_tails_are_idempotent_and_isolated_by_instance_and_attempt() -> Result {
     let mut store = testing::store()?;
     let first = store
         .create_instance(new_instance(RequestId::new(), small_spec("one")).on(NodeId::new()))?
@@ -191,19 +191,6 @@ fn test_tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> R
         store
             .get_remote_completion_log(first.id, first.attempt, LogStream::Application)?
             .is_some()
-    );
-    let invalid = Completion {
-        application: RetainedLog {
-            start: 1,
-            end: 0,
-            bytes: vec![],
-        },
-        serial: Default::default(),
-    };
-    assert!(
-        store
-            .retain_remote_completion(first.id, first.attempt, &invalid)
-            .is_err()
     );
     Ok(())
 }

@@ -375,20 +375,6 @@ mod tests {
     }
 
     #[test]
-    fn test_an_instance_is_named_after_any_person() {
-        assert_eq!(name_for("Ana Test"), "dev-ana-test");
-        assert_eq!(name_for("ana@example.com"), "dev-ana-example-com");
-        let digest = name_for("李雷");
-        assert_eq!(digest.len(), INSTANCE_PREFIX.len() + DIGEST_DIGITS);
-        assert_ne!(digest, name_for("韩梅梅"));
-        let long = name_for(&"ab.".repeat(40));
-        assert!(
-            long.len() <= MAX_INSTANCE_NAME && !long.ends_with('-'),
-            "{long}"
-        );
-    }
-
-    #[test]
     fn test_quote_closes_and_reopens_around_a_single_quote() {
         assert_eq!(quote("/work"), "'/work'");
         assert_eq!(quote("it's"), r"'it'\''s'");

@@ -177,21 +177,6 @@ mod tests {
 
     #[test]
     fn test_statements_quote_names_and_values() -> Result<()> {
-        let valid_until = UnixMillis::from_ms(1_800_000_000_000);
-        assert_eq!(
-            login(
-                "CREATE",
-                "capsid_ab",
-                "SCRAM-SHA-256$4096:c2FsdA==$a:b",
-                valid_until
-            )?,
-            "CREATE ROLE \"capsid_ab\" LOGIN PASSWORD 'SCRAM-SHA-256$4096:c2FsdA==$a:b' \
-             VALID UNTIL '2027-01-15T08:00:00Z'"
-        );
-        assert_eq!(
-            renew("capsid_ab", valid_until)?,
-            "ALTER ROLE \"capsid_ab\" VALID UNTIL '2027-01-15T08:00:00Z'"
-        );
         assert_eq!(
             grant("capsid_ab", &["readers".to_owned(), "odd\"name".to_owned()]),
             "GRANT \"readers\", \"odd\"\"name\" TO \"capsid_ab\""

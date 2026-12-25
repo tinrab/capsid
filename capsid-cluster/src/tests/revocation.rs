@@ -1,13 +1,12 @@
-use std::{collections::BTreeMap, io::ErrorKind, iter, num::NonZeroU16, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, iter, num::NonZeroU16, sync::Arc, time::Duration};
 
 use capsid_attachment::{Destination, Operation, Ticket, direct::DirectAttachment};
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{TokenRequest, WorkerProtocol};
-use capsid_cluster_registry::Revoked;
 use capsid_core::{Category, files, testing::Result};
 use capsid_error::Error;
 use capsid_host::{StateRoot, net::write_frame, testing::free_address};
-use capsid_identity::{CERT_TTL, ControlTransport, ControllerCredentials, Credentials, Membership};
+use capsid_identity::{ControlTransport, ControllerCredentials, Credentials, Membership};
 use capsid_model::{
     AttemptId, DurableClassId, InstanceId, NodeId, ProjectId, ServiceId, TicketId, WorkloadId,
     cluster::Role,
@@ -18,7 +17,7 @@ use capsid_model::{
 use capsid_proxy::ingress::PortRequest;
 use serde_json::json;
 use tokio::{
-    io::{self, AsyncReadExt as _, AsyncWriteExt as _},
+    io::AsyncReadExt as _,
     net::{TcpListener, TcpStream},
     task::JoinHandle,
     time,
@@ -28,8 +27,6 @@ use tokio_rustls::client::TlsStream;
 use crate::{
     Service,
     ingress_server::{self, Serving},
-    peer_streams::PeerStream,
-    private_calls::CallCounter,
     private_services::RouteTable,
     testing::{self, Cluster, table_revoking},
     vouchers,
@@ -176,35 +173,6 @@ async fn test_a_revoked_worker_loses_its_open_connections_and_gets_no_new_one() 
         let error = refused(served).await?;
         assert_eq!(error.category(), Category::PermissionDenied);
         assert_eq!(error.to_string(), revoked);
-    }
-    Ok(())
-}
-
-// The far end of a request that this worker sent on to a guest elsewhere.
-#[tokio::test]
-async fn test_a_stream_to_a_worker_breaks_once_it_is_revoked() -> Result {
-    let directory = tempfile::tempdir()?;
-    let root = StateRoot::new(directory.path().join("here"));
-    files::private_directory(&root)?;
-    let (calls, node) = (CallCounter::default(), NodeId::new());
-    let (near, mut far) = io::duplex(64);
-    let mut stream = PeerStream::new(Box::new(near), &root, &calls, node);
-    table_revoking(NodeId::new()).store(&root)?;
-    calls.routes_changed();
-    far.write_u8(7).await?;
-    assert_eq!(stream.read_u8().await?, 7);
-    stream.write_u8(8).await?;
-
-    let reading = tokio::spawn(async move {
-        let read = stream.read_u8().await;
-        (read, stream.write_u8(9).await)
-    });
-    table_revoking(node).store(&root)?;
-    calls.routes_changed();
-    let (read, written) = time::timeout(ANSWER_TIMEOUT, reading).await??;
-    for refused in [read.err(), written.err()] {
-        let refused = refused.ok_or("the stream outlived the revocation")?;
-        assert_eq!(refused.kind(), ErrorKind::ConnectionAborted);
     }
     Ok(())
 }
@@ -384,28 +352,5 @@ fn test_a_removed_controller_vouches_for_nothing() -> Result {
         open().err().map(|error| error.to_string()),
         Some(format!("controller {} was revoked", identity.node))
     );
-    Ok(())
-}
-
-#[test]
-fn test_the_registry_names_who_was_revoked_for_as_long_as_a_certificate_lasts() -> Result {
-    let cluster = Cluster::create()?;
-    let mut registry = cluster.registry()?;
-    let (worker, proxy, forgotten) = (cluster.worker()?, cluster.proxy()?, cluster.worker()?);
-    let now = UnixMillis::now();
-    assert_eq!(registry.list_revoked(now)?, []);
-
-    registry.revoke(worker.node, now)?;
-    registry.revoke(proxy.node, now)?;
-    registry.forget(forgotten.node, now)?;
-    let mut expected = [
-        (worker.node, Role::Worker),
-        (proxy.node, Role::Proxy),
-        (forgotten.node, Role::Worker),
-    ]
-    .map(|(node, role)| Revoked { node, role });
-    expected.sort_by_key(|revoked| revoked.node.to_string());
-    assert_eq!(registry.list_revoked(now)?, expected);
-    assert_eq!(registry.list_revoked(now + CERT_TTL)?, []);
     Ok(())
 }

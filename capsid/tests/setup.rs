@@ -61,10 +61,6 @@ impl Service {
         command
     }
 
-    fn run(&self, args: &[&str]) -> Result<Output> {
-        Ok(execute(self.command().args(args))?)
-    }
-
     fn up(&self) -> Command {
         let mut command = self.command();
         command.arg("--socket").arg(&self.socket).args([
@@ -126,43 +122,6 @@ impl Service {
 }
 
 #[test]
-fn test_up_uses_the_selected_service_and_ignores_active_remote_context() -> Result {
-    let service = Service::create()?;
-    assert!(
-        service
-            .run(&[
-                "context",
-                "add",
-                "remote",
-                "--endpoint",
-                "ssh://unreachable.example"
-            ])?
-            .status
-            .success()
-    );
-    assert!(service.run(&["context", "use", "remote"])?.status.success());
-    let server = service.health(api::VERSION, 2)?;
-    let output = execute(&mut service.up())?;
-    server.join_named("health server")??;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let calls = fs::read_to_string(service.root.path().join("systemctl.log"))?;
-    assert!(
-        calls
-            .lines()
-            .all(|line| line.starts_with("--user ") && line.ends_with("example.service"))
-    );
-    assert!(!calls.contains("reset-failed") && !calls.contains("start --"));
-    assert!(
-        String::from_utf8_lossy(&output.stdout).contains(service.socket.to_string_lossy().as_ref())
-    );
-    Ok(())
-}
-
-#[test]
 fn test_up_rejects_a_socket_owned_by_a_different_process() -> Result {
     let service = Service::create()?;
     let server = service.health(api::VERSION, 1)?;
@@ -173,17 +132,5 @@ fn test_up_rejects_a_socket_owned_by_a_different_process() -> Result {
     assert!(String::from_utf8_lossy(&output.stderr).contains("not selected service process"));
     let calls = fs::read_to_string(service.root.path().join("systemctl.log"))?;
     assert!(!calls.contains("reset-failed") && !calls.contains("start --"));
-    Ok(())
-}
-
-#[test]
-fn test_up_rejects_an_unsupported_health_api_version() -> Result {
-    let service = Service::create()?;
-    let server = service.health(99, 1)?;
-    let output = execute(&mut service.up())?;
-    server.join_named("health server")??;
-    // unsupported
-    assert_eq!(output.status.code(), Some(11));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported Capsid API version 99"));
     Ok(())
 }

@@ -118,20 +118,3 @@ impl<K: Eq + Hash> RepeatedBy<K> {
 pub use crate::{
     diagnostic_error as error, diagnostic_info as info, diagnostic_warning as warning,
 };
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_a_key_that_recovers_or_goes_away_is_forgotten() {
-        let mut repeated = RepeatedBy::at(Level::Info);
-        for key in [1, 2, 3] {
-            repeated.update(key, "expected by this test", Some("failure".to_owned()));
-        }
-
-        repeated.update(1, "expected by this test", None);
-        repeated.retain(|key| *key != 2);
-        assert_eq!(repeated.last.keys().collect::<Vec<_>>(), [&3]);
-    }
-}

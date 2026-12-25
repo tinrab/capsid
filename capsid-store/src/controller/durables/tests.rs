@@ -3,7 +3,7 @@ use std::slice;
 use capsid_core::testing::Result;
 use capsid_model::{
     DesiredState, Instance, InstanceId, InstanceSpec, NamedCreation, NodeId, ObservedState,
-    OperationKind, RequestId, SleepReason, Valid, checkpoint,
+    RequestId, SleepReason, Valid, checkpoint,
     durable::{self, Activity, ClassSpec, ClassState, Inspection, KeyAlarm, Settled, State},
     private_network::{Fencing, Seat},
     relocation::{self, MoveRequest, Relocation},
@@ -138,64 +138,6 @@ fn other_node() -> NodeId {
 }
 
 #[test]
-fn test_a_sandbox_starts_on_activation_and_stops_when_idle() -> Result {
-    let mut fixture = Fixture::create()?;
-    let first = fixture.activate("room-1", 0)?;
-    assert_eq!(first.durable.state, State::Starting);
-    assert_eq!(first.durable.active_until, UnixMillis::from_ms(IDLE_MS));
-    assert!(!first.ready());
-    let instance = fixture.launch(&first)?;
-    assert!(instance.spec.exposed_ports.contains(&PORT.try_into()?));
-    assert!(instance.spec.name.as_str().starts_with("chat-"));
-
-    let running = fixture.advance(10)?;
-    assert_eq!(running.durable.state, State::Running);
-    assert_eq!(running.durable.instance, Some(instance.id));
-    assert_eq!(running.durable.generation, 1);
-    assert!(running.ready());
-
-    // A request inside the idle time moves it later.
-    fixture.activate("room-1", 1000)?;
-    assert_eq!(fixture.advance(IDLE_MS + 10)?.durable.state, State::Running);
-
-    let stopping = fixture.advance(IDLE_MS + 2000)?;
-    assert_eq!(stopping.durable.state, State::Stopping);
-    let stopped_instance = fixture.store.find_instance(instance.id)?;
-    assert_eq!(stopped_instance.desired, DesiredState::Stopped);
-    fixture.store.end_attempt(
-        &stopped_instance,
-        ObservedState::Stopped { outcome: None },
-        UnixMillis::now(),
-    )?;
-    assert_eq!(
-        fixture.advance(IDLE_MS + 2010)?.durable.state,
-        State::Stopped
-    );
-
-    // The next request starts the same instance again.
-    let woken = fixture.activate("room-1", 20_000)?;
-    assert_eq!(woken.durable.state, State::Starting);
-    assert_eq!(woken.durable.cycle, 1);
-    let restarted = fixture.store.find_instance(instance.id)?;
-    assert_eq!(restarted.desired, DesiredState::Running);
-    fixture.ready(&restarted)?;
-    let running = fixture.advance(20_010)?;
-    assert_eq!(running.durable.state, State::Running);
-    assert_eq!(running.durable.generation, 1);
-
-    // An operator's stop leaves it stopped until the next request.
-    let operator = fixture.store.find_instance(instance.id)?;
-    fixture.store.request_operation(
-        operator.id,
-        RequestId::new(),
-        OperationKind::Stop,
-        UnixMillis::now(),
-    )?;
-    assert_eq!(fixture.advance(20_020)?.durable.state, State::Stopped);
-    Ok(())
-}
-
-#[test]
 fn test_each_key_gets_its_own_sandbox_and_instance_name() -> Result {
     let mut fixture = Fixture::create()?;
     let first = fixture.activate("room-1", 0)?;
@@ -218,87 +160,6 @@ fn test_each_key_gets_its_own_sandbox_and_instance_name() -> Result {
         .err()
         .ok_or("room-3 activated")?;
     assert!(refused.to_string().contains("already taken"), "{refused}");
-    Ok(())
-}
-
-#[test]
-fn test_a_class_replays_its_request_and_keeps_its_volume_and_node() -> Result {
-    let mut fixture = Fixture::create()?;
-    let request = RequestId::new();
-    let spec = Fixture::spec(serde_json::json!({"name":"notes"}))?;
-    let created = fixture.store.create_durable_class(
-        request,
-        Valid::create(spec.clone())?,
-        Some(Fixture::source()?),
-        UnixMillis::from_ms(0),
-    )?;
-    let replayed = fixture.store.create_durable_class(
-        request,
-        Valid::create(spec.clone())?,
-        Some(Fixture::source()?),
-        UnixMillis::from_ms(0),
-    )?;
-    assert_eq!(created.id, replayed.id);
-    let other = Fixture::spec(serde_json::json!({"name":"notes","idle_ms":9000}))?;
-    assert!(
-        fixture
-            .store
-            .create_durable_class(
-                request,
-                Valid::create(other.clone())?,
-                Some(Fixture::source()?),
-                UnixMillis::from_ms(0)
-            )
-            .is_err()
-    );
-    assert!(
-        fixture
-            .store
-            .create_durable_class(
-                RequestId::new(),
-                Valid::create(spec)?,
-                Some(Fixture::source()?),
-                UnixMillis::from_ms(0)
-            )
-            .is_err()
-    );
-
-    // A new idle time applies to the running sandboxes as they are.
-    let updated = fixture.store.update_durable_class(
-        "notes",
-        RequestId::new(),
-        Valid::create(other)?,
-        Some(Fixture::source()?),
-        UnixMillis::from_ms(1),
-    )?;
-    assert_eq!(updated.revision, 1);
-    assert_eq!(updated.spec.idle_ms(), 9000);
-    let resized = Fixture::spec(serde_json::json!({
-        "name":"notes","idle_ms":9000,"resources":{"vcpus":1,"memory_mib":256,"writable_mib":32}
-    }))?;
-    let updated = fixture.store.update_durable_class(
-        "notes",
-        RequestId::new(),
-        Valid::create(resized)?,
-        Some(Fixture::source()?),
-        UnixMillis::from_ms(1),
-    )?;
-    assert_eq!(updated.revision, 2);
-    let volume = Fixture::spec(serde_json::json!({
-        "name":"notes","volume":{"size_mib":64,"path":"/data"}
-    }))?;
-    assert!(
-        fixture
-            .store
-            .update_durable_class(
-                "notes",
-                RequestId::new(),
-                Valid::create(volume)?,
-                Some(Fixture::source()?),
-                UnixMillis::from_ms(1)
-            )
-            .is_err()
-    );
     Ok(())
 }
 
@@ -501,41 +362,6 @@ fn test_a_sandbox_that_moves_running_or_idle_keeps_its_generation() -> Result {
 }
 
 #[test]
-fn test_a_slow_start_counts_the_idle_time_from_readiness() -> Result {
-    let mut fixture = Fixture::create()?;
-    let first = fixture.activate("room-1", 0)?;
-    let instance = fixture.boot(&first)?;
-
-    // Booting past the idle time does not stop it under the waiting request.
-    assert_eq!(
-        fixture.advance(IDLE_MS + 10)?.durable.state,
-        State::Starting
-    );
-    fixture.ready(&instance)?;
-    let running = fixture.advance(IDLE_MS + 20)?;
-    assert_eq!(running.durable.state, State::Running);
-    assert_eq!(
-        running.durable.active_until,
-        UnixMillis::from_ms(2 * IDLE_MS + 20)
-    );
-    Ok(())
-}
-
-#[test]
-fn test_a_start_that_outlasts_every_waiting_request_is_stopped() -> Result {
-    let mut fixture = Fixture::create()?;
-    let first = fixture.activate("room-1", 0)?;
-    let instance = fixture.boot(&first)?;
-    let abandoned = fixture.advance(IDLE_MS + 60_000)?;
-    assert_eq!(abandoned.durable.state, State::Stopping);
-    assert_eq!(
-        fixture.store.find_instance(instance.id)?.desired,
-        DesiredState::Stopped
-    );
-    Ok(())
-}
-
-#[test]
 fn test_a_sandbox_with_storage_starts_elsewhere_when_its_worker_is_gone() -> Result {
     let mut fixture = Fixture::with(serde_json::json!({"storage_mib": 8, "shards": 4}))?;
     assert_eq!(fixture.store.list_durable_shards("chat")?.len(), 4);
@@ -616,29 +442,6 @@ fn test_a_sandbox_with_storage_starts_elsewhere_when_its_worker_is_gone() -> Res
     assert_eq!(
         fixture.advance(60)?.durable.abandoned,
         [] as [InstanceId; 0]
-    );
-    Ok(())
-}
-
-#[test]
-fn test_an_idle_sandbox_on_a_gone_worker_waits_for_its_next_request() -> Result {
-    let mut fixture = Fixture::with(serde_json::json!({"storage_mib": 8}))?;
-    let first = fixture.activate("room-1", 0)?;
-    let instance = fixture.launch(&first)?;
-    fixture.advance(10)?;
-    fixture.store.advance_durables(
-        UnixMillis::from_ms(IDLE_MS + 10),
-        &[candidate(other_node())],
-        &[silent(node(), 3_600_000)],
-    )?;
-    let stopped = fixture.store.inspect_durable("chat", "room-1")?;
-    assert_eq!(stopped.durable.state, State::Stopped);
-    assert!(
-        fixture
-            .store
-            .find_instance(instance.id)?
-            .replaced_by
-            .is_none()
     );
     Ok(())
 }

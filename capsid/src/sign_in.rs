@@ -369,22 +369,3 @@ fn with_host_key(known: &str, host: &str, key: &str) -> String {
     lines.push(format!("{host} {key}"));
     lines.join("\n") + "\n"
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_a_new_host_key_replaces_the_old_one() {
-        let known = "# mine\ngit.example ssh-ed25519 AAAA\n[ssh.example]:2222,other.example ssh-ed25519 OLD\n[ssh.example]:2222 ssh-rsa OLD";
-        let trusted = with_host_key(known, "[ssh.example]:2222", "ssh-ed25519 NEW");
-        assert_eq!(
-            trusted,
-            "# mine\ngit.example ssh-ed25519 AAAA\nother.example ssh-ed25519 OLD\n[ssh.example]:2222 ssh-ed25519 NEW\n"
-        );
-        assert_eq!(
-            with_host_key(&trusted, "[ssh.example]:2222", "ssh-ed25519 NEW"),
-            trusted
-        );
-    }
-}

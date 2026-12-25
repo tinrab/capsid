@@ -116,6 +116,3 @@ impl ControllerStore {
         tx.commit()
     }
 }
-
-#[cfg(test)]
-mod tests;

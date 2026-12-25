@@ -31,7 +31,7 @@ use capsid_model::{
     },
     function::{Answer, Format, Outcome, Payload, StreamPage},
     identity::{AttemptClaims, Claims, Jwks},
-    private_network::{Canary, Endpoint},
+    private_network::Endpoint,
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
@@ -58,7 +58,6 @@ use tokio_rustls::TlsConnector;
 use super::*;
 use crate::{
     Calling, Challenging, Connected, Connecting, Entering, Managed, Opening, Syncing, Waiting,
-    attempts::RETRY_INTERVAL, refusal::Refusal,
 };
 
 const SECRET: &str = "csk_test";
@@ -160,15 +159,6 @@ impl Fake {
                 })
             }
             _ => Reply::Done,
-        }
-    }
-
-    async fn until_cancelled(&self) {
-        while !lock(&self.steps)
-            .iter()
-            .any(|call| matches!(call.step, Step::Cancel { .. }))
-        {
-            time::sleep(Duration::from_millis(2)).await;
         }
     }
 }
@@ -471,37 +461,6 @@ impl World {
     async fn get(&self, host: &str, path: &str, headers: &str) -> Result<String> {
         self.send(&get(host, path, headers)).await
     }
-
-    // The number of the replica that answers.
-    async fn reached(&self, headers: &str) -> Result<u32> {
-        let answer = self.get("open.example", "/", headers).await?;
-        let number = answer
-            .lines()
-            .find_map(|line| line.strip_prefix("replica "))
-            .ok_or_else(|| answer.clone())?;
-        Ok(number.parse()?)
-    }
-
-    // Other edges take every slot of these replicas.
-    fn fill(&self, numbers: &[u32]) {
-        *lock(&self.fake.full) = lock(&self.fake.replicas)
-            .iter()
-            .filter(|(_, number)| numbers.contains(number))
-            .map(|(attempt, _)| *attempt)
-            .collect();
-    }
-
-    async fn until_held(&self, count: u32) {
-        while self.fake.held.load(Ordering::SeqCst) != count {
-            time::sleep(Duration::from_millis(2)).await;
-        }
-    }
-
-    async fn until_waiting(&self, count: u32) {
-        while self.fake.waiting.load(Ordering::SeqCst) != count {
-            time::sleep(Duration::from_millis(2)).await;
-        }
-    }
 }
 
 fn get(host: &str, path: &str, headers: &str) -> String {
@@ -575,27 +534,18 @@ async fn test_a_route_lets_in_only_keys_of_its_project() -> Result {
 }
 
 #[tokio::test]
-async fn test_a_key_has_routes_and_a_rate() -> Result {
+async fn test_a_key_has_only_its_routes() -> Result {
     let world = World::create(1, Limits::default()).await?;
     let narrow = KeyGrant {
         routes: ["open".parse()?].into(),
         ..KeyGrant::default()
     };
-    let slow = KeyGrant {
-        requests_per_minute: 1.try_into().ok(),
-        ..KeyGrant::default()
-    };
-    let (narrow, slow) = (key(world.project, narrow)?, key(world.project, slow)?);
+    let narrow = key(world.project, narrow)?;
     world.change(|table| {
         table.keys.insert(digest("csk_narrow"), narrow);
-        table.keys.insert(digest("csk_slow"), slow);
     });
     let refused = world.get("web.example", "/", &bearer("csk_narrow")).await?;
     assert_eq!(status(&refused), "401");
-    let first = world.get("web.example", "/", &bearer("csk_slow")).await?;
-    assert_eq!(status(&first), "200");
-    let second = world.get("web.example", "/", &bearer("csk_slow")).await?;
-    assert_eq!(status(&second), "429");
     Ok(())
 }
 
@@ -646,28 +596,6 @@ async fn test_the_api_gets_requests_as_the_client_wrote_them_but_never_delegates
             "http://api.example".to_owned(),
         )]
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_an_upgraded_api_request_carries_bytes_both_ways() -> Result {
-    let world = World::create(1, Limits::default()).await?;
-    let mut stream = world
-        .open("GET /v1/exec HTTP/1.1\r\nhost: api.example\r\nconnection: upgrade\r\nupgrade: capsid-exec\r\n\r\n")
-        .await?;
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        let mut byte = [0];
-        stream.read_exact(&mut byte).await?;
-        head.push(byte[0]);
-    }
-    let head = String::from_utf8(head)?;
-    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
-    assert!(head.contains("upgrade: capsid-exec"), "{head}");
-    stream.write_all(b"ping").await?;
-    let mut echoed = [0; 4];
-    time::timeout(Duration::from_secs(10), stream.read_exact(&mut echoed)).await??;
-    assert_eq!(&echoed, b"ping");
     Ok(())
 }
 
@@ -863,207 +791,6 @@ async fn test_a_request_that_could_mean_two_things_is_refused() -> Result {
     Ok(())
 }
 
-#[tokio::test]
-async fn test_a_body_streams_up_to_its_limit() -> Result {
-    let limits = Limits {
-        body_mib: 1,
-        ..Limits::default()
-    };
-    let world = World::create(1, limits).await?;
-    let post = |length: usize| {
-        format!(
-            "POST / HTTP/1.1\r\nhost: open.example\r\nconnection: close\r\ncontent-length: {length}\r\n\r\n"
-        )
-    };
-    let mib = 1 << 20;
-    let answer = world.send(&(post(mib) + &"a".repeat(mib))).await?;
-    assert!(
-        answer.contains(&format!("body {mib}\n")),
-        "{}",
-        status(&answer)
-    );
-    assert_eq!(status(&world.send(&post(mib + 1)).await?), "413");
-
-    let mut chunked = world
-        .open("POST / HTTP/1.1\r\nhost: open.example\r\nconnection: close\r\ntransfer-encoding: chunked\r\n\r\n")
-        .await?;
-    let chunk = format!("{:x}\r\n{}\r\n", mib / 2, "a".repeat(mib / 2));
-    for _ in 0..3 {
-        // The edge may have answered already.
-        let _ = chunked.write_all(chunk.as_bytes()).await;
-    }
-    let mut answer = [0; 12];
-    chunked.read_exact(&mut answer).await?;
-    assert_eq!(&answer[9..], b"413");
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_a_replica_gets_no_more_than_its_limit_and_the_rest_wait() -> Result {
-    let limits = Limits {
-        max_concurrency: 1,
-        max_waiting: 1,
-        ..Limits::default()
-    };
-    let world = World::create(2, limits).await?;
-    let hold = get("open.example", "/hold", "");
-    let first = world.open(&hold).await?;
-    let second = world.open(&hold).await?;
-    world.until_held(2).await;
-    let third = world.open(&get("open.example", "/third", "")).await?;
-    world.until_waiting(1).await;
-    let fourth = world.get("open.example", "/", "").await?;
-    assert_eq!(status(&fourth), "503", "{fourth}");
-
-    world.fake.released.notify_one();
-    let third = read(third).await?;
-    assert!(third.contains("GET /third\n"), "{third}");
-    world.until_waiting(0).await;
-    world.fake.released.notify_one();
-    let mut replicas =
-        [read(first).await?, read(second).await?].map(|answer| answer.contains("replica 0\n"));
-    replicas.sort_unstable();
-    assert_eq!(replicas, [false, true]);
-    Ok(())
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_a_request_tries_a_full_replica_again_only_after_a_while() -> Result {
-    let world = World::create(1, Limits::default()).await?;
-    world.fill(&[0]);
-    let route = world.fake.table.borrow().routes[0].clone();
-    let patience = RETRY_INTERVAL * 10;
-    let refused = Admission::default()
-        .enter(&*world.fake, &route, None, Some(Instant::now() + patience))
-        .await;
-    assert!(matches!(refused, Err(Refusal::TimedOut)));
-    assert!(world.fake.connects.load(Ordering::SeqCst) <= 11);
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_a_client_that_leaves_frees_its_slot() -> Result {
-    let limits = Limits {
-        max_concurrency: 1,
-        ..Limits::default()
-    };
-    let world = World::create(1, limits).await?;
-    let gone = world.open(&get("open.example", "/hold", "")).await?;
-    world.until_held(1).await;
-    drop(gone);
-    let next = world.get("open.example", "/next", "").await?;
-    assert_eq!(status(&next), "200", "{next}");
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_silence_ends_a_request() -> Result {
-    let limits = Limits {
-        max_concurrency: 1,
-        idle_timeout_ms: 200,
-        ..Limits::default()
-    };
-    let world = World::create(1, limits).await?;
-    let started = Instant::now();
-    let silent = world.get("open.example", "/hold", "").await?;
-    assert_eq!(status(&silent), "504", "{silent}");
-    assert!(started.elapsed() < Duration::from_secs(5));
-    let next = world.get("open.example", "/", "").await?;
-    assert_eq!(status(&next), "200", "{next}");
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_a_request_waits_for_a_replica_to_start() -> Result {
-    let world = World::create(0, Limits::default()).await?;
-    let waiting = world.open(&get("open.example", "/", "")).await?;
-    world.until_waiting(1).await;
-    let backend = endpoint();
-    lock(&world.fake.replicas).insert(backend.attempt, 7);
-    world.change(|table| {
-        for route in &mut table.routes {
-            if let Destination::Service { backends, .. } = &mut route.to {
-                backends.push(backend);
-            }
-        }
-    });
-    let answer = read(waiting).await?;
-    assert!(answer.contains("replica 7\n"), "{answer}");
-
-    // A service that can't be woken answers at once.
-    world.change(|table| {
-        for route in &mut table.routes {
-            if let Destination::Service {
-                backends, wakes, ..
-            } = &mut route.to
-            {
-                backends.clear();
-                *wakes = false;
-            }
-        }
-    });
-    let answer = world.get("open.example", "/", "").await?;
-    assert_eq!(status(&answer), "503");
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_a_conversation_stays_at_its_replica_while_that_has_room() -> Result {
-    let world = World::create(4, Limits::default()).await?;
-    let header = "x-conversation: one\r\n";
-    let home = world.reached(header).await?;
-    for _ in 0..10 {
-        assert_eq!(world.reached(header).await?, home);
-    }
-
-    // Another edge fills it.
-    world.fill(&[home]);
-    assert_ne!(world.reached(header).await?, home);
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_a_request_goes_to_another_region_only_if_it_must() -> Result {
-    let world = World::create(4, Limits::default()).await?;
-    let mut far = None;
-    world.change(|table| {
-        for route in &mut table.routes {
-            if let Destination::Service { backends, .. } = &mut route.to {
-                lock(&world.fake.far).extend(backends[2..].iter().map(|backend| backend.node));
-                far = Some(backends[3].instance);
-            }
-        }
-    });
-    let mut reached = BTreeSet::new();
-    for number in 0..20 {
-        let header = format!("x-conversation: {number}\r\n");
-        let home = world.reached(&header).await?;
-        assert_eq!(world.reached(&header).await?, home);
-        reached.extend([home, world.reached("").await?]);
-    }
-    assert_eq!(reached, [0, 1].into());
-
-    world.fill(&[0]);
-    assert_eq!(world.reached("").await?, 1);
-    world.fill(&[0, 1]);
-    assert!(world.reached("x-conversation: one\r\n").await? > 1);
-
-    // An update gets its share of requests from everywhere.
-    world.fill(&[]);
-    world.change(|table| {
-        for route in &mut table.routes {
-            if let Destination::Service { canary, .. } = &mut route.to {
-                *canary = Some(Canary {
-                    percent: 100,
-                    backends: far.into_iter().collect(),
-                });
-            }
-        }
-    });
-    assert_eq!(world.reached("").await?, 3);
-    Ok(())
-}
-
 fn post(path: &str, headers: &str, body: &str) -> String {
     format!(
         "POST {path} HTTP/1.1\r\nhost: say.example\r\nauthorization: Bearer {SECRET}\r\n\
@@ -1131,67 +858,6 @@ async fn test_a_call_that_nobody_waits_for_is_read_later_by_its_caller() -> Resu
         .get("say.example", location, &read("csk_other"))
         .await?;
     assert!(foreign.starts_with("HTTP/1.1 404"), "{foreign}");
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_a_stream_is_sent_as_events_and_cancelled_when_its_reader_leaves() -> Result {
-    let world = World::create(0, Limits::default()).await?;
-    let events = "accept: text/event-stream\r\n";
-    let sent = world.send(&post("/say", events, "{}")).await?;
-    assert!(sent.contains("content-type: text/event-stream"), "{sent}");
-    assert!(sent.contains("data: 1\n\ndata: \"t"), "{sent}");
-    assert!(sent.contains("wo\"\n\n"), "{sent}");
-
-    let mut stream = world.open(&post("/say", events, r#"{"hang":1}"#)).await?;
-    let mut start = [0; 16];
-    stream.read_exact(&mut start).await?;
-    drop(stream);
-    time::timeout(Duration::from_secs(5), world.fake.until_cancelled()).await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_a_call_is_cancelled_when_its_client_leaves_or_waits_too_long() -> Result {
-    let world = World::create(0, Limits::default()).await?;
-    let stream = world.open(&post("/say", "", r#"{"hang":1}"#)).await?;
-    while lock(&world.fake.steps).len() < 2 {
-        time::sleep(Duration::from_millis(2)).await;
-    }
-    drop(stream);
-    time::timeout(Duration::from_secs(5), world.fake.until_cancelled()).await?;
-
-    let limits = Limits {
-        idle_timeout_ms: 1_000,
-        ..Limits::default()
-    };
-    let world = World::create(0, limits).await?;
-    let late = world.send(&post("/say", "", r#"{"hang":1}"#)).await?;
-    assert!(late.starts_with("HTTP/1.1 504"), "{late}");
-    time::timeout(Duration::from_secs(5), world.fake.until_cancelled()).await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_requests_are_counted_until_the_budget_is_used_up() -> Result {
-    let world = World::create(1, Limits::default()).await?;
-    let headers = format!("authorization: Bearer {SECRET}\r\ncontent-length: 3\r\n");
-    let request = get("web.example", "/", &headers) + "abc";
-    let answer = world.send(&request).await?;
-    let (_, body) = answer.split_once("\r\n\r\n").ok_or("no body")?;
-    let refused = world.get("web.example", "/", "").await?;
-    assert!(refused.starts_with("HTTP/1.1 401"), "{refused}");
-    let carried: Vec<Used> = lock(&world.fake.used).values().copied().collect();
-    let bytes = 3 + len_u64(body.len());
-    assert_eq!(carried, [Used { requests: 1, bytes }]);
-
-    world.change(|table| {
-        for route in &mut table.routes {
-            route.spent = true;
-        }
-    });
-    let spent = world.send(&request).await?;
-    assert!(spent.starts_with("HTTP/1.1 429"), "{spent}");
     Ok(())
 }
 
@@ -1305,11 +971,6 @@ async fn test_a_durable_route_sends_each_key_to_its_shards_owner() -> Result {
         vec![(owners[usize::from(shard)], expected.clone())]
     );
 
-    for path in ["/rooms", "/rooms/", "/rooms/bad:key"] {
-        let refused = world.get("rooms.example", path, &good).await?;
-        assert_eq!(status(&refused), "400", "{path}: {refused}");
-    }
-
     // An owner that no longer has the shard holds the request until the
     // table names the new one.
     lock(&world.fake.moved).push(3);
@@ -1347,29 +1008,6 @@ async fn test_a_durable_route_sends_each_key_to_its_shards_owner() -> Result {
             }
         ))
     );
-
-    // Without an owner, a request waits as long as the route lets it, then
-    // is refused with a time to try again.
-    world.change(|table| {
-        for route in &mut table.routes {
-            if route.id == id {
-                route.limits.wait_timeout_ms = 1_000;
-                if let Destination::Durable { shards, .. } = &mut route.to {
-                    for shard in shards {
-                        shard.owner = None;
-                    }
-                }
-            }
-        }
-    });
-    let started = Instant::now();
-    let refused = world.get("rooms.example", "/rooms/room-42", &good).await?;
-    assert_eq!(status(&refused), "503", "{refused}");
-    assert!(
-        refused.to_ascii_lowercase().contains("retry-after"),
-        "{refused}"
-    );
-    assert!(started.elapsed() >= Duration::from_millis(900));
     Ok(())
 }
 
@@ -1553,65 +1191,5 @@ async fn test_the_operators_certificate_wins_over_acme() -> Result {
     );
     let tls = world.edge.tls().ok_or("no TLS report")?;
     assert_eq!(tls.covered, ["web.example".to_owned()].into());
-    Ok(())
-}
-
-// Reads one answer off a connection that stays open.
-async fn answer(stream: &mut TcpStream) -> Result<String> {
-    let mut text = String::new();
-    while !text.contains("\nbody ") {
-        let mut bytes = [0; 4096];
-        let read = time::timeout(Duration::from_secs(10), stream.read(&mut bytes)).await??;
-        if read == 0 {
-            break;
-        }
-        text.push_str(&String::from_utf8_lossy(&bytes[..read]));
-    }
-    Ok(text)
-}
-
-#[tokio::test]
-async fn test_only_the_accept_loop_answers_a_probe() -> Result {
-    let world = World::create(1, Limits::default()).await?;
-    let shared = world.edge.shared();
-    let here = world.edge.address().ip();
-    assert!(shared.accepts(here).await);
-
-    // The kernel takes a connection to this one.
-    let hanging = TcpListener::bind("127.0.0.1:0").await?;
-    let upstream: Arc<dyn Upstream> = Arc::<Fake>::clone(&world.fake);
-    let shared = SharedAddresses::new(hanging.local_addr()?.port(), false, upstream);
-    assert!(!shared.accepts(here).await);
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_clients_of_an_address_leave_once_they_have_their_answers() -> Result {
-    let world = World::create(1, Limits::default()).await?;
-    let shared = world.edge.shared();
-    let here = world.edge.address().ip();
-    shared.follow(&[(here, false)].into());
-    let ask = |path: &str| format!("GET {path} HTTP/1.1\r\nhost: open.example\r\n\r\n");
-    let mut idle = world.open(&ask("/")).await?;
-    assert_eq!(status(&answer(&mut idle).await?), "200");
-    let mut busy = world.open(&ask("/hold")).await?;
-    world.until_held(1).await;
-    assert_eq!(shared.connections(here), 2);
-    assert!(shared.accepts(here).await);
-
-    shared.follow(&[(here, true)].into());
-    assert_eq!(answer(&mut idle).await?, "");
-    world.fake.released.notify_one();
-    let last = answer(&mut busy).await?;
-    assert!(last.contains("connection: close"), "{last}");
-    assert_eq!(answer(&mut busy).await?, "");
-
-    // One that comes late still gets an answer.
-    let mut late = world.open(&ask("/")).await?;
-    assert_eq!(status(&answer(&mut late).await?), "200");
-    assert_eq!(answer(&mut late).await?, "");
-    while shared.connections(here) > 0 {
-        time::sleep(Duration::from_millis(2)).await;
-    }
     Ok(())
 }

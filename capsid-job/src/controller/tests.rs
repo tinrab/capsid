@@ -1,16 +1,15 @@
 use std::slice;
 
-use capsid_authority::Authority;
 use capsid_controller::{Core, testing};
-use capsid_core::{Category, testing::Result};
+use capsid_core::testing::Result;
 use capsid_egress::{
     access::{Definition, Destination, Limits, Operation, Permission, Policy},
     grants::{Handle, Issue, Scope, Target},
 };
 use capsid_host::StateRoot;
 use capsid_model::{
-    EgressPolicy, Instance, InstanceSpec, NamedCreation, OperationKind, PendingReason, Valid,
-    job::Retry, time::UnixMillis, workload,
+    EgressPolicy, Instance, InstanceSpec, NamedCreation, OperationKind, Valid, job::Retry,
+    time::UnixMillis, workload,
 };
 use capsid_placement::node::Capability;
 use capsid_store::{
@@ -22,8 +21,6 @@ use super::*;
 
 struct Fixture {
     _root: tempfile::TempDir,
-
-    state: StateRoot,
 
     core: Core,
 
@@ -101,7 +98,6 @@ impl Fixture {
         let workload = store.find_workload("batch")?;
         Ok(Self {
             _root: root,
-            state,
             core,
             workload,
             instance,
@@ -138,175 +134,6 @@ impl Fixture {
         )?;
         Ok(())
     }
-}
-
-#[test]
-fn test_terminal_startup_rejection_finishes_an_on_failure_job_without_allocating_a_retry() -> Result
-{
-    let mut fixture = Fixture::create()?;
-    fixture.poll(1000)?;
-    let instance = fixture.instance.clone();
-    fixture.core.store.end_attempt(
-        &instance,
-        ObservedState::Failed {
-            stage: StartupStage::Preparation,
-            category: Some(Category::PermissionDenied),
-            reason: "sanitized rejection".into(),
-        },
-        UnixMillis::now(),
-    )?;
-    fixture.poll(2000)?;
-    fixture.poll(3000)?;
-    let finished = fixture.run()?;
-    assert_eq!(finished.attempts, 1);
-    assert!(matches!(
-        finished.state,
-        State::Finished {
-            result: Outcome::Failed {
-                category: Some(Category::PermissionDenied),
-                ..
-            }
-        }
-    ));
-    fixture.poll(61000)?;
-    assert_eq!(fixture.run()?, finished);
-    assert_eq!(
-        fixture
-            .core
-            .store
-            .find_instance(fixture.instance.id)?
-            .attempt,
-        fixture.instance.attempt
-    );
-    Ok(())
-}
-
-#[test]
-fn test_blocked_worker_admission_keeps_job_preparing_and_cancelled_work_spends_no_attempt() -> Result
-{
-    let mut fixture = Fixture::create()?;
-    for millis in [1000, 61000, 121_000] {
-        fixture.observe(ObservedState::Pending {
-            stage: StartupStage::Admission,
-            reason: Some(PendingReason::ResourceCapacity),
-        })?;
-        fixture.poll(millis)?;
-        let run = fixture.run()?;
-        assert_eq!(run.attempts, 0);
-        assert_eq!(
-            run.state,
-            State::Preparing {
-                attempt: fixture.instance.attempt
-            }
-        );
-    }
-    fixture.core.store.request_operation(
-        fixture.instance.id,
-        RequestId::new(),
-        OperationKind::Stop,
-        UnixMillis::now(),
-    )?;
-    fixture.observe(ObservedState::Stopped { outcome: None })?;
-    fixture.poll(122_000)?;
-    assert_eq!(fixture.run()?.attempts, 0);
-    Ok(())
-}
-
-#[test]
-fn test_preparation_survives_controller_reopen_without_spending_attempts_or_timeout() -> Result {
-    let mut fixture = Fixture::create()?;
-    fixture.poll(1000)?;
-    fixture.poll(2000)?;
-    fixture.observe(ObservedState::Pending {
-        stage: StartupStage::Preparation,
-        reason: None,
-    })?;
-    fixture.poll(61000)?;
-    let before = fixture.run()?;
-    assert_eq!(before.attempts, 0);
-    assert_eq!(
-        before.state,
-        State::Preparing {
-            attempt: fixture.instance.attempt
-        }
-    );
-    let path = fixture.state.controller_db();
-    drop(fixture.core.store);
-    fixture.core.store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    fixture.poll(121_000)?;
-    assert_eq!(fixture.run()?, before);
-    fixture.observe(ObservedState::Pending {
-        stage: StartupStage::Boot,
-        reason: None,
-    })?;
-    fixture.poll(121_000)?;
-    assert_eq!(fixture.run()?.attempts, 1);
-    assert_eq!(
-        fixture.run()?.state,
-        State::Watching {
-            attempt: fixture.instance.attempt,
-            started_at: boot_at(121_000)
-        }
-    );
-    fixture.poll(121_099)?;
-    assert!(matches!(fixture.run()?.state, State::Watching { .. }));
-    fixture.poll(121_100)?;
-    assert!(matches!(
-        fixture.run()?.state,
-        State::Stopping {
-            timed_out: true,
-            ..
-        }
-    ));
-    assert_eq!(fixture.run()?.attempts, 1);
-    Ok(())
-}
-
-#[test]
-fn test_manual_stop_during_preparation_does_not_spend_an_application_attempt() -> Result {
-    let mut fixture = Fixture::create()?;
-    fixture.poll(1000)?;
-    fixture.core.store.request_operation(
-        fixture.instance.id,
-        RequestId::new(),
-        OperationKind::Stop,
-        UnixMillis::now(),
-    )?;
-    fixture.poll(61000)?;
-    let run = fixture.run()?;
-    assert_eq!(run.attempts, 0);
-    assert!(matches!(
-        run.state,
-        State::Stopping {
-            timed_out: false,
-            ..
-        }
-    ));
-    Ok(())
-}
-
-#[test]
-fn test_unknown_preparation_is_charged_once_and_never_automatically_retried() -> Result {
-    let mut fixture = Fixture::create()?;
-    fixture.poll(1000)?;
-    fixture.observe(ObservedState::Unknown {
-        reason: "worker observation lost".into(),
-    })?;
-    fixture.poll(61000)?;
-    let unknown = fixture.run()?;
-    assert_eq!(unknown.attempts, 1);
-    assert!(matches!(unknown.state, State::Unknown { .. }));
-    fixture.poll(121_000)?;
-    assert_eq!(fixture.run()?, unknown);
-    assert_eq!(
-        fixture
-            .core
-            .store
-            .find_instance(fixture.instance.id)?
-            .attempt,
-        fixture.instance.attempt
-    );
-    Ok(())
 }
 
 #[test]

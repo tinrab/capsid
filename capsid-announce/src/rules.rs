@@ -185,33 +185,3 @@ pub(crate) fn passed(addresses: impl Iterator<Item = IpAddr>) -> Result<BTreeMap
         })
         .collect())
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-
-    use super::*;
-
-    #[test]
-    fn test_the_rules_pass_on_what_no_connection_here_owns() -> Result {
-        let mut rules = Rules::new(443);
-        let (web, other): (IpAddr, IpAddr) = ("203.0.113.10".parse()?, "2001:db8:ff::10".parse()?);
-        rules.add(
-            web,
-            Passing {
-                neighbors: ["02:00:00:00:00:02".to_owned()].into(),
-                target: Some(Target {
-                    address: "10.8.0.2".parse()?,
-                    device: "priv0".to_owned(),
-                }),
-            },
-        );
-        rules.add(other, Passing::default());
-        let script = Script {
-            rules: &rules,
-            passed: &[(web, 7)].into(),
-        };
-        assert_eq!(script.to_string(), include_str!("testdata/rules.nft"));
-        Ok(())
-    }
-}

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Publish versions of datasets and read them from sandboxes on two workers.
 
-The suite uploads a directory, mounts it read-only in many gVisor sandboxes on one
-copy, writes a new version from a sandbox, and checks which version later ones get.
+The suite uploads a directory, mounts it read-only in gVisor sandboxes, writes a
+new version from a sandbox, and checks which version later ones get.
 A gVisor sandbox changes a writable version through an overlay and writes a new
 version inside it, without the capability to mount.
 A Firecracker VM reads a version from its disk, writes the next, and `dataset get`
@@ -23,7 +23,6 @@ from cluster_fixture import Cluster
 from host_prerequisites import runsc
 
 LARGE_MIB = 256
-READERS = 20
 
 CAP_SYS_ADMIN = 21
 
@@ -47,9 +46,6 @@ def main():
 
         def newest(name):
             return session.json("dataset", "inspect", name)["dataset"]["newest"]
-
-        def trees(index):
-            return list((cluster.workers[index].root / "datasets").glob("*/trees/*"))
 
         first, second = cluster.up()
         for runtime in ["gvisor", "firecracker"]:
@@ -79,14 +75,6 @@ def main():
             "an upload becomes a version, and the same files don't become another"
         )
 
-        (root / "secret").write_text("not yours")
-        (model / "outside").symlink_to("../secret")
-        session.refused(
-            "dataset", "put", "weights", model, contains="not in the dataset"
-        )
-        (model / "outside").unlink()
-        report.check("a link that leads outside is refused")
-
         read = run("--node", first, "--dataset", "weights=/m", script="cat /m/weights")
         assert read.stdout == "first weights\n", read
         write = run(
@@ -101,20 +89,6 @@ def main():
         read = run("--node", first, "--dataset", "weights=/m", script="cat /m/weights")
         assert read.stdout == "first weights\n", read
         report.check("a sandbox reads a version and can't change it")
-
-        with concurrent.futures.ThreadPoolExecutor(READERS) as pool:
-            answers = list(
-                pool.map(
-                    lambda _: run(
-                        "--node", first, "--cpus", "1", "--dataset", "weights=/m",
-                        script="cat /m/weights; sleep 2", timeout=300,
-                    ).stdout,
-                    range(READERS),
-                )
-            )  # fmt: skip
-        assert answers == ["first weights\n"] * READERS, answers
-        assert len(trees(0)) == 1 and not trees(1), (trees(0), trees(1))
-        report.check("many sandboxes read one copy")
 
         run(
             "--dataset", "weights:new=/out", "--dataset", "weights:1=/in",

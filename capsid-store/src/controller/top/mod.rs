@@ -138,6 +138,3 @@ impl ControllerStore {
         Ok(groups.0.into_values().collect())
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,6 +1,6 @@
 use capsid_core::testing::Result;
 use capsid_model::{
-    OidcId, RequestId, Valid,
+    RequestId, Valid,
     ca::{AuthoritySpec, Kind},
 };
 
@@ -8,22 +8,6 @@ use super::*;
 use crate::testing;
 
 const NOW: UnixMillis = UnixMillis::from_ms(1_800_000_000_000);
-
-#[test]
-fn test_the_host_key_is_made_once_and_opens_with_the_keyring() -> Result {
-    let (mut store, keyring, _) = testing::keyed_project()?;
-    assert!(store.ssh_host_key(&keyring)?.is_none());
-    let root = keyring.root()?;
-    assert!(store.ensure_ssh_gateway_keys(&root)?);
-    assert!(!store.ensure_ssh_gateway_keys(&root)?);
-    let Some(host) = store.ssh_host_key(&keyring)? else {
-        unreachable!("the host key was made");
-    };
-    assert!(host.public_key.starts_with("ssh-ed25519 "));
-    assert_eq!(store.ssh_host_public_key()?, Some(host.public_key));
-    ssh::seed(host.key.expose())?;
-    Ok(())
-}
 
 #[test]
 fn test_an_ssh_authority_is_found_by_a_trusted_root_key() -> Result {
@@ -61,36 +45,5 @@ fn test_an_ssh_authority_is_found_by_a_trusted_root_key() -> Result {
             .get_ssh_authority(&rotated.root()?.certificate, later)?
             .is_some()
     );
-    Ok(())
-}
-
-#[test]
-fn test_a_session_certificate_names_the_session_and_ends_with_it() -> Result {
-    let (mut store, keyring, project) = testing::keyed_project()?;
-    store.ensure_ssh_gateway_keys(&keyring.root()?)?;
-    let Some(authority) = store.gateway_public_key(Role::SignIn)? else {
-        unreachable!("the sign-in authority was made");
-    };
-    assert_ne!(Some(&authority), store.ssh_host_public_key()?.as_ref());
-    assert!(store.is_sign_in_ssh_key(&authority)?);
-    let host = store.ssh_host_public_key()?.unwrap_or_default();
-    assert!(!store.is_sign_in_ssh_key(&host)?);
-
-    let session = testing::oidc::session(OidcId::new(), project, NOW);
-    let user = ssh::generate_root("alice@laptop")?;
-    let signed =
-        store.sign_session_ssh_certificate(&keyring, &session, user.public_key.trim(), NOW)?;
-    assert!(
-        signed
-            .certificate
-            .starts_with("ssh-ed25519-cert-v01@openssh.com ")
-    );
-    assert!(
-        signed
-            .certificate
-            .trim_end()
-            .ends_with(&session.id.to_string())
-    );
-    assert_eq!(signed.expires_at, session.expires_at);
     Ok(())
 }

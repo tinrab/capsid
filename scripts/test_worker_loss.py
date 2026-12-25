@@ -158,14 +158,6 @@ def main():
         assert lost["node"] == nodes[0]
         expected = [*originals.values(), durable["durable"]["volume"]]
         assert sorted(lost["volumes"]) == sorted(expected), lost
-        assert lost == session.json(
-            "cluster", "forget", nodes[0], "--yes", "--request-id", lost["request_id"]
-        )
-        listed = session.json("cluster", "nodes")
-        report.check(
-            "a forgotten worker is recorded as lost, with its instances and volumes",
-            next(node for node in listed if node["id"] == nodes[0])["lost"],
-        )
 
         def held_back():
             current = session.inspect("held")
@@ -185,12 +177,6 @@ def main():
         assert restored["volume"]["worker"] == nodes[1]
         assert restored["restored_from"]["id"] == backups["data"]["id"]
         assert held["spec"]["mounts"][0]["volume"] == restored["volume"]["id"]
-        moves = session.json("moves")
-        assert any(
-            entry["name"] == "held"
-            and entry["volumes"][0]["restored"]["backup"] == backups["data"]["id"]
-            for entry in moves
-        ), moves
         report.check("a sandbox on the lost worker comes back with its newest backup")
 
         def durable_back():

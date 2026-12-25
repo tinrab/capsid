@@ -279,10 +279,8 @@ def through_relay(peers):
     command(
         *("nft", "-f", "-"),
         input="""table inet capsid_p2p {
-            counter direct_denied { }
             chain forward {
                 type filter hook forward priority filter; policy drop;
-                counter name direct_denied drop;
             }
         }""",
     )
@@ -300,24 +298,7 @@ def through_relay(peers):
         peers.configs[name]["relays"] = [relay]
         peers.start(name)
     peers.exchange("a", "b", relayed=True)
-    listed = command(
-        "nft", "-j", "list", "counter", "inet", "capsid_p2p", "direct_denied"
-    )
-    counters = [
-        row["counter"] for row in json.loads(listed)["nftables"] if "counter" in row
-    ]
-    assert counters[0]["packets"] > 0, counters
     peers.report.check("peers that can't reach each other exchange the same by a relay")
-
-    def reserved(name):
-        return peers.ids["relay"] in peers.inspect(name)["status"]["reservations"]
-
-    peers.stop("relay")
-    wait(lambda: not reserved("a"), "the loss of the relay")
-    peers.start("relay")
-    wait(lambda: reserved("b"), "a new reservation at the relay", 65)
-    peers.exchange("a", "b", relayed=True)
-    peers.report.check("peers come back to a relay that restarted")
 
 
 def main():

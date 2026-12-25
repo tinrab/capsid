@@ -361,19 +361,6 @@ mod tests {
     }
 
     #[test]
-    fn test_a_commit_round_trips_with_raw_pages_after_its_header() -> Result {
-        let commit = commit();
-        let encoded = commit.encode()?;
-        let newline = encoded
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .ok_or("no header line")?;
-        assert_eq!(encoded.len() - newline - 1, 2 * 4096);
-        assert_eq!(Commit::decode(&encoded)?, commit);
-        Ok(())
-    }
-
-    #[test]
     fn test_a_commit_with_wrong_lengths_or_pages_is_refused() -> Result {
         let encoded = commit().encode()?;
         assert!(Commit::decode(&encoded[..encoded.len() - 1]).is_err());

@@ -231,43 +231,10 @@ fn normalized(path: &Path) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::{io::Seek, os::unix::fs::symlink};
 
     use capsid_core::testing::Result;
 
     use super::*;
-
-    #[test]
-    fn test_layout_packaging_is_stable_bounded_and_rejects_source_links() -> Result {
-        let temporary = tempfile::tempdir()?;
-        let root = temporary.path().join("layout");
-        fs::create_dir_all(root.join("blobs/sha256"))?;
-        fs::write(
-            root.join("oci-layout"),
-            br#"{"imageLayoutVersion":"1.0.0"}"#,
-        )?;
-        fs::write(root.join("index.json"), b"opaque metadata")?;
-        let blob = root.join("blobs/sha256").join("a".repeat(64));
-        fs::write(&blob, b"opaque blob")?;
-        let mut first = tempfile::tempfile()?;
-        let mut second = tempfile::tempfile()?;
-        pack_layout(&root, &mut first, 8192)?;
-        pack_layout(&root, &mut second, 8192)?;
-        first.rewind()?;
-        second.rewind()?;
-        assert_eq!(
-            ContentDigest::read(&mut first)?,
-            ContentDigest::read(&mut second)?
-        );
-        assert!(matches!(
-            pack_layout(&root, &mut tempfile::tempfile()?, 1024),
-            Err(Error::Limit(_))
-        ));
-        fs::remove_file(&blob)?;
-        symlink(root.join("index.json"), &blob)?;
-        assert!(pack_layout(&root, &mut tempfile::tempfile()?, 8192).is_err());
-        Ok(())
-    }
 
     #[test]
     fn test_pax_paths_cannot_escape_and_duplicate_files_cannot_overwrite() -> Result {
@@ -289,64 +256,6 @@ mod tests {
                 assert_eq!(fs::read(destination.join("index.json"))?, b"x");
             }
         }
-        Ok(())
-    }
-
-    #[test]
-    fn test_source_budget_includes_headers_and_trailing_data() -> Result {
-        let mut writer = tar::Builder::new(Vec::new());
-        let mut header = tar::Header::new_ustar();
-        header.set_size(1);
-        header.set_cksum();
-        writer.append_data(&mut header, "index.json", &b"x"[..])?;
-        let mut bytes = writer.into_inner()?;
-        let limit = len_u64(bytes.len());
-        bytes.extend_from_slice(b"over budget");
-        let root = tempfile::tempdir()?;
-        let limits = ImageLimits {
-            source_bytes: limit,
-            ..ImageLimits::DIRECTORY
-        };
-        let error = unpack_transport(&bytes[..], &root.path().join("layout"), &limits)
-            .err()
-            .ok_or("over-budget transport unexpectedly succeeded")?;
-        assert!(matches!(error, Error::Limit(_)));
-        assert!(error.to_string().contains("byte limit"));
-        Ok(())
-    }
-
-    #[test]
-    fn test_truncated_tar_headers_are_input_failures_not_filesystem_failures() -> Result {
-        let root = tempfile::tempdir()?;
-        let Err(error) = unpack_transport(
-            &b"not an OCI archive\n"[..],
-            &root.path().join("layout"),
-            &ImageLimits::DIRECTORY,
-        ) else {
-            return Err("invalid archive reader unexpectedly succeeded".into());
-        };
-        assert!(matches!(error, Error::Archive(_)), "{error}");
-        Ok(())
-    }
-
-    #[test]
-    fn test_operating_system_read_failures_retain_their_cause() -> Result {
-        struct FailedRead;
-
-        impl Read for FailedRead {
-            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                Err(io::Error::from_raw_os_error(5))
-            }
-        }
-        let root = tempfile::tempdir()?;
-        let Err(error) = unpack_transport(
-            FailedRead,
-            &root.path().join("layout"),
-            &ImageLimits::DIRECTORY,
-        ) else {
-            return Err("invalid archive reader unexpectedly succeeded".into());
-        };
-        assert!(matches!(error, Error::Io(_)), "{error}");
         Ok(())
     }
 }

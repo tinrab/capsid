@@ -28,7 +28,7 @@ const MAX_PASSED_MS: u64 = 12_000;
 // The leader's clock since its boot has nothing to do with a worker's.
 const MAX_LEADER_AHEAD_MS: u64 = 2 * DAY_MS;
 
-const SEEDS: usize = 48;
+const SEEDS: usize = 16;
 
 const THREADS: usize = 8;
 

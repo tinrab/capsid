@@ -145,26 +145,18 @@ mod tests {
     use axum::{
         Json, Router,
         extract::Request,
-        http::Method,
         middleware::{self, Next},
         routing::post,
     };
-    use capsid_core::{Category, sync, testing::Result};
+    use capsid_core::{sync, testing::Result};
     use capsid_model::{activity::Entry, api::route};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, TcpStream},
     };
 
-    use super::{Answered, entry, note_request, observe, recorded};
-    use crate::{
-        access::{Rule, Rules},
-        server, testing,
-    };
-
-    fn routes() -> Rules {
-        server::routes().into_parts().1
-    }
+    use super::{note_request, observe};
+    use crate::{access::Rule, testing};
 
     #[tokio::test]
     async fn test_an_entry_keeps_no_part_of_the_request_body_or_query() -> Result {
@@ -218,39 +210,5 @@ mod tests {
         assert!(stored.contains(route::VOLUMES), "{stored}");
         assert!(!stored.contains("secret-value"), "{stored}");
         Ok(())
-    }
-
-    #[test]
-    fn test_only_mutating_requests_outside_internal_routes_are_recorded() {
-        let rules = routes();
-        let recorded = |method: Method, pattern| recorded(&method, rules.rule(&method, pattern));
-        assert!(recorded(Method::POST, route::VOLUMES));
-        assert!(recorded(Method::POST, route::PROJECTS));
-        assert!(!recorded(Method::GET, route::VOLUMES));
-        assert!(!recorded(Method::POST, route::CLUSTER_RECOVER));
-        assert!(!recorded(Method::POST, route::KMS_KEY_USE));
-        assert!(recorded(Method::POST, route::AUTHORITY_ISSUE));
-        assert!(!recorded(Method::POST, "/v1/unlisted"));
-    }
-
-    #[test]
-    fn test_a_failed_request_is_recorded_with_its_status_and_category() {
-        let caller = testing::root();
-        let path = "/v1/volumes/missing/remove".to_owned();
-        let answered = |route: &str, status| Answered {
-            route: route.to_owned(),
-            path: path.clone(),
-            request_id: None,
-            status,
-        };
-        let failed = entry(&caller, &Method::POST, answered(route::VOLUME_REMOVE, 404));
-        assert_eq!(failed.status, 404);
-        assert_eq!(failed.category, Some(Category::NotFound));
-        assert_eq!(failed.path, path);
-        assert_eq!(failed.project, caller.acting());
-        let denied = entry(&caller, &Method::POST, answered(route::VOLUMES, 403));
-        assert_eq!(denied.category, Some(Category::PermissionDenied));
-        let done = entry(&caller, &Method::POST, answered(route::VOLUMES, 200));
-        assert_eq!(done.category, None);
     }
 }

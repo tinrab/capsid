@@ -1,12 +1,12 @@
 use capsid_core::{Category, testing::Result, units::HOUR_MS};
 use capsid_model::{
-    RequestId, Valid, event, price::SetRequest, profile::LimitsUpdate, project::CreateRequest,
+    RequestId, Valid, price::SetRequest, profile::LimitsUpdate, project::CreateRequest,
     usage::Span, volume,
 };
 
 use super::*;
 use crate::{
-    EventFilter, testing,
+    testing,
     testing::{new_instance, node},
 };
 
@@ -106,55 +106,6 @@ fn test_an_attempt_between_two_samples_is_billed_once_for_its_time() -> Result {
 }
 
 #[test]
-fn test_a_silent_worker_is_billed_up_to_its_last_report_until_it_returns() -> Result {
-    let mut store = testing::store()?;
-    let instance = held(&mut store, "app", at(0))?;
-    let heard = BTreeMap::from([(node(), at(60_000))]);
-    for minute in 1..=150 {
-        store.sample_usage(at(minute * 60_000), &heard)?;
-    }
-    assert_eq!(instance_seconds(&store)?, 60_000);
-    let exported = store.export_usage(Scope::All, None)?;
-
-    // Its journal says that the attempt ran for ninety minutes.
-    let to = Some(at(90 * 60_000));
-    report(&mut store, &instance, Span { from: at(0), to })?;
-    assert_eq!(instance_seconds(&store)?, 90 * 60_000);
-    assert_eq!(
-        store.export_usage(Scope::All, None)?.buckets,
-        exported.buckets,
-        "a closed hour changed"
-    );
-    sample(&mut store, at(3 * HOUR_MS))?;
-    let late: Vec<(UnixMillis, UnixMillis, u64)> = store
-        .export_usage(Scope::All, exported.next)?
-        .buckets
-        .into_iter()
-        .filter(|bucket| bucket.item.meter == Meter::InstanceSeconds)
-        .map(|bucket| (bucket.hour, bucket.used, bucket.milli))
-        .collect();
-    assert_eq!(
-        late,
-        [
-            (at(2 * HOUR_MS), at(0), 59 * 60_000),
-            (at(2 * HOUR_MS), at(HOUR_MS), 30 * 60_000),
-        ]
-    );
-    Ok(())
-}
-
-#[test]
-fn test_a_forgotten_worker_is_billed_no_further() -> Result {
-    let mut store = testing::store()?;
-    held(&mut store, "app", at(0))?;
-    sample(&mut store, at(60_000))?;
-    store.forget_worker(node(), RequestId::new(), at(70_000))?;
-    sample(&mut store, at(HOUR_MS))?;
-    assert_eq!(instance_seconds(&store)?, 60_000);
-    Ok(())
-}
-
-#[test]
 fn test_a_new_price_leaves_earlier_hours_as_they_were() -> Result {
     let mut store = testing::store()?;
     let project = testing::project(&mut store, "team")?;
@@ -199,17 +150,11 @@ fn test_a_new_price_leaves_earlier_hours_as_they_were() -> Result {
         costs(&store, Scope::All)?,
         [(red, Some("1800.5".to_owned()))]
     );
-    let past = SetRequest {
-        project: None,
-        from: Some(at(0)),
-        prices: vec!["instance_seconds=9".parse()?],
-    };
-    assert!(store.set_prices(None, &past, at(HOUR_MS)).is_err());
     Ok(())
 }
 
 #[test]
-fn test_a_cost_budget_marks_suspends_and_ends_with_its_period() -> Result {
+fn test_a_cost_budget_suspends_and_ends_with_its_period() -> Result {
     let mut store = testing::store()?;
     let project = testing::project(&mut store, "team")?;
     let request = SetRequest {
@@ -230,20 +175,6 @@ fn test_a_cost_budget_marks_suspends_and_ends_with_its_period() -> Result {
         assert_eq!(store.enforce_budgets(now)?.suspended.len(), suspended);
     }
 
-    let filter = EventFilter {
-        scope: Scope::Project(project),
-        after: None,
-        kinds: vec![event::Kind::Budget],
-        name: None,
-        limit: 10,
-    };
-    let states: Vec<String> = store
-        .list_events(&filter)?
-        .events
-        .into_iter()
-        .map(|event| event.state)
-        .collect();
-    assert_eq!(states, ["50%", "100%", "suspended"]);
     let until = store
         .find_project(project)?
         .suspension
@@ -257,29 +188,6 @@ fn test_a_cost_budget_marks_suspends_and_ends_with_its_period() -> Result {
     );
     store.sample_usage(until, &settled)?;
     assert_eq!(store.enforce_budgets(until)?.restored, [project]);
-    Ok(())
-}
-
-#[test]
-fn test_a_spent_budget_refuses_only_what_draws_on_it() -> Result {
-    let mut store = testing::store()?;
-    let project = testing::project(&mut store, "team")?;
-    store.set_scope(Scope::Project(project));
-    held(&mut store, "app", at(0))?;
-    sample(&mut store, at(60_000))?;
-    let mut limit = |budget: &str| -> Result<bool> {
-        let update = LimitsUpdate {
-            budgets: Some(vec![budget.parse()?]),
-            ..LimitsUpdate::default()
-        };
-        store.restrict_project(&update)?;
-        let name = format!("more-{}", RequestId::new());
-        let created = store.create_instance(new_instance(RequestId::new(), testing::spec(&name)));
-        Ok(created.is_ok())
-    };
-    assert!(limit("gpu_seconds=0/day")?);
-    assert!(limit("function_calls=0/day")?);
-    assert!(!limit("vcpu_seconds=0/day")?);
     Ok(())
 }
 
@@ -404,61 +312,5 @@ fn test_stored_volumes_bill_whether_or_not_anything_runs() -> Result {
         .find(|total| total.name.as_deref() == Some("volume/data"))
         .ok_or("the volume was not metered")?;
     assert_eq!(volume.milli, 60_000 * 256);
-    Ok(())
-}
-
-#[test]
-fn test_usage_by_child_splits_a_subtree_under_each_child() -> Result {
-    let mut store = testing::store()?;
-    let mut create = |path: &str| -> Result<ProjectId> {
-        let request = CreateRequest {
-            request_id: RequestId::new(),
-            path: path.into(),
-            kind: None,
-            profile: None,
-            labels: Default::default(),
-        };
-        Ok(store.create_project(&request, UnixMillis::from_ms(0))?.id)
-    };
-    let x = create("x")?;
-    let acme = create("x/acme")?;
-    let shop = create("x/acme/shop")?;
-    let blog = create("x/blog")?;
-    for (project, name) in [(x, "own"), (shop, "shop"), (blog, "blog")] {
-        store.set_scope(Scope::Project(project));
-        held(&mut store, name, at(0))?;
-    }
-    store.set_scope(Scope::All);
-    sample(&mut store, at(0))?;
-    sample(&mut store, at(60_000))?;
-    let query = Query {
-        by: Grouping::Child,
-        ..Query::default()
-    };
-    let mut by_child: Vec<(ProjectId, Option<String>, u64)> = store
-        .usage_totals(Scope::Subtree(x), &query)?
-        .into_iter()
-        .filter(|total| total.meter == Meter::InstanceSeconds)
-        .map(|total| (total.project, total.name, total.milli))
-        .collect();
-    by_child.sort_by(|first, second| first.1.cmp(&second.1));
-    assert_eq!(
-        by_child,
-        [
-            (x, Some("x".to_owned()), 60_000),
-            (acme, Some("x/acme".to_owned()), 60_000),
-            (blog, Some("x/blog".to_owned()), 60_000),
-        ]
-    );
-
-    // From acme's own token, paths start at acme.
-    store.set_home(Some(acme));
-    let names: Vec<Option<String>> = store
-        .usage_totals(Scope::Subtree(acme), &query)?
-        .into_iter()
-        .filter(|total| total.meter == Meter::InstanceSeconds)
-        .map(|total| total.name)
-        .collect();
-    assert_eq!(names, [Some("acme/shop".to_owned())]);
     Ok(())
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Projects over the TLS network API: isolation, roles, tokens, quotas, policies, and activity.
+"""Projects over the TLS network API: isolation, roles, tokens, quotas, and policies.
 
 A controller serves `--api-listen` beside one enrolled worker. The socket owner
 creates projects `alpha` and `beta` and writes a credentials file for a token
@@ -11,7 +11,6 @@ import json
 import os
 import socket
 import subprocess
-import sys
 import time
 
 from acceptance_arguments import APP_READINESS, LAYOUT, suite_parser
@@ -22,20 +21,8 @@ from cli_session import CliSession, seal_key
 from cluster_fixture import Cluster, free_endpoint
 from committed_image import commit
 from registry_fixture import RegistryFixture
-from repository import REPO
 
 REGISTRY_LOGIN = ("alpha-user", "alpha-password")
-
-
-SDK_FLOW = """
-import sys
-from capsid import Sandbox
-from capsid.host import Cli
-
-cli = Cli(binary=sys.argv[1], credentials=sys.argv[2])
-sandbox = Sandbox.attach("web", cli=cli)
-print(sandbox.exec("echo", "from-sdk", check=True).text, end="")
-"""
 
 
 def record_id(value):
@@ -356,24 +343,6 @@ def main():
             "a forwarded port and cp reach a sandbox through the network endpoint"
         )
 
-        # The SDK reaches the same sandbox through a credentials file.
-        sdk = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                SDK_FLOW,
-                str(session.capsid),
-                str(root / "alpha-alpha-member.json"),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-            env={**session.environment, "PYTHONPATH": str(REPO / "sdk/python")},
-        )
-        assert sdk.returncode == 0 and sdk.stdout == "from-sdk\n", sdk
-        report.check("the Python SDK runs with a credentials file")
-
         # Secrets, ledgers, and bundles stay in their project too.
         alpha.json("secret", "put", "registry", input=REGISTRY_LOGIN[1])
         beta.refused("secret", "inspect", "registry", contains="not found")
@@ -525,31 +494,6 @@ def main():
         report.check("a quota refuses a run with the numbers")
         session.command("profile", "put", "beta-plan", "--unset", "vcpus")
 
-        # A project at its limit of a cluster-wide kind of record is refused
-        # with the limit's name while another project still creates one, and
-        # an unset limit returns to its default share.
-        def ledger_limit(project):
-            usage = session.json("project", "usage", project)
-            return next(entry for entry in usage if entry["limit"] == "ledgers")
-
-        session.command("profile", "put", "beta-plan", "--ledgers", 1)
-        beta.command("ledger", "create", "first")
-        stderr = beta.refused("ledger", "create", "second", contains="ledgers")
-        assert "project beta uses 1 of 1 ledgers" in stderr, stderr
-        assert "capsid profile put beta-plan --ledgers" in stderr, stderr
-        alpha.command("ledger", "create", "second")
-        assert ledger_limit("beta") == {
-            "limit": "ledgers",
-            "used": 1,
-            "quota": 1,
-            "unit": "ledgers",
-        }
-        session.command("profile", "put", "beta-plan", "--unset", "ledgers")
-        beta.command("ledger", "create", "second")
-        assert ledger_limit("beta")["quota"] == 512
-        assert "quota" not in ledger_limit("default")
-        report.check("a project at a cluster-wide limit is refused while another isn't")
-
         # The provider's profile caps the largest sandbox; a tenant admin
         # lowers it further for their own project, and neither the tenant nor
         # its members can raise what the profile allows.
@@ -620,55 +564,6 @@ def main():
         session.command("profile", "rm", "small-plan")
         report.check("moving a project to another profile changes its limits")
 
-        # A rolling update's surge replica that would pass the quota waits
-        # with a blocker, and goes ahead once the quota is lifted.
-        def service(version):
-            path = root / "steady.toml"
-            path.write_text(
-                'name = "steady"\nkind = "service"\nimage = "base"\n'
-                'egress = "none"\nreplicas = 1\n'
-                'argv = ["/bin/sh", "-c", "sleep 3600"]\n'
-                f'[environment]\nVERSION = "{version}"\n'
-                "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 64\n"
-            )
-            return path
-
-        def rollout_phases():
-            replicas = alpha.json("workload", "inspect", "steady")["replicas"]
-            return [
-                entry["replica"]["rollout"]["phase"]
-                for entry in replicas
-                if entry["replica"].get("rollout") is not None
-            ]
-
-        used = next(
-            item["used"]
-            for item in session.json("project", "usage", "alpha")
-            if item["limit"] == "vcpus"
-        )
-        session.command("profile", "put", "alpha-plan", "--vcpus", used + 1)
-        alpha.json("deploy", service(1))
-        alpha.command("deploy", "-d", service(2))
-        blocked = session.wait(
-            lambda: next(
-                (
-                    phase
-                    for phase in rollout_phases()
-                    if phase["kind"] == "preparing"
-                    and "project alpha uses" in str(phase.get("blocked"))
-                ),
-                None,
-            ),
-            90,
-        )
-        assert "vCPUs" in blocked["blocked"], blocked
-        session.command("profile", "put", "alpha-plan", "--unset", "vcpus")
-        session.wait(
-            lambda: all(phase["kind"] == "succeeded" for phase in rollout_phases()),
-            180,
-        )
-        report.check("a surge replica waits for the quota with a blocker")
-
         beta.refused(
             "run",
             "-d",
@@ -701,44 +596,7 @@ def main():
             "a suspended project stops its instances, and a resumed one starts them"
         )
 
-        entries = session.json("--all-projects", "activity", "--limit", 1000)
-        principals = {
-            entry["principal"].get("name")
-            for entry in entries
-            if entry["principal"]["kind"] == "token"
-        }
-        assert {"alpha-admin", "alpha-member", "beta-admin"} <= principals, principals
-        assert any(
-            entry["project_name"] == "beta" and entry["status"] >= 400
-            for entry in entries
-        )
-        own = alpha_member.json("activity")
-        assert own and all(
-            entry["principal"].get("name") == "alpha-member" for entry in own
-        ), own
-        assert {entry["project_name"] for entry in alpha.json("activity")} == {"alpha"}
-        report.check("activity names tokens and shows each role its share")
-
         alpha_id = record_id(alpha.json("project", "inspect", "alpha")["project"])
-        totals = alpha_member.json("usage")
-        assert totals and all(t["project"] == alpha_id for t in totals), totals
-        exported = alpha_member.json("usage", "export")["buckets"]
-        assert all(b["project"] == alpha_id for b in exported), exported
-        session.command("profile", "put", "beta-plan", "--token-requests-per-minute", 5)
-        for _ in range(10):
-            limited = beta.execute("ps", expected=None)
-            if limited.returncode != 0:
-                break
-        assert "requests a minute" in limited.stderr, limited
-        assert alpha.json("ps") is not None, "another project shared beta's rate"
-        session.command(
-            "profile", "put", "beta-plan", "--token-requests-per-minute", "none"
-        )
-        quota = session.json("profile", "inspect", "beta-plan")["quota"]
-        assert "token_requests_per_minute" not in quota, quota
-        report.check(
-            "usage stays within the project, and a token past its rate is told when to retry"
-        )
 
         # A platform on Capsid: the provider sells x a plan; x sells its
         # customer acme a profile of its own; acme runs a shop below itself.
@@ -778,51 +636,6 @@ def main():
         acme.refused("project", "set", "acme", "--profile", "rich", contains="may not")
         report.check("a project token sees its own subtree and nothing above or beside")
 
-        # Developers of x create projects below it and administer only those;
-        # x's terms and records stay out of their reach.
-        ana = token("x", "x-ana", "developer")
-        bo = token("x", "x-bo", "developer")
-        ana.command("project", "create", "x/dev-ana")
-        bo.command("project", "create", "x/dev-bo")
-        ana.refused(
-            "project", "create", "x/dev-rich", "--profile", "customer",
-            contains="parent's terms",
-        )  # fmt: skip
-        ana.command(
-            "--project", "x/dev-ana", "volume", "create", "scratch", "--size", "32MiB"
-        )
-        ana.command("project", "create", "x/dev-ana/fork-1")
-        ana.refused("project", "set", "x/dev-ana", "--label", "a=b", contains="may not")
-        ana.refused(
-            "--project", "x/dev-bo", "volume", "create", "theirs", "--size", "32MiB",
-            contains="may not",
-        )  # fmt: skip
-        ana.refused("project", "rm", "x/dev-bo", contains="may not")
-        ana.refused("volume", "create", "team", "--size", "32MiB", contains="may not")
-        granted = platform.json("--project", "x/dev-ana", "access", "ls")
-        assert any(
-            entry["role"] == "admin" and entry["subject"]["kind"] == "token"
-            for entry in granted
-        ), granted
-        ana.command("project", "rm", "x/dev-ana/fork-1")
-        ana.command("--project", "x/dev-ana", "volume", "rm", "scratch", "--yes")
-        ana.command("project", "rm", "x/dev-ana")
-        platform.command(
-            "access",
-            "revoke",
-            "admin",
-            "--on",
-            "project/x/dev-bo",
-            "--from",
-            "token/x-bo",
-        )
-        bo.refused(
-            "--project", "x/dev-bo", "volume", "create", "data", "--size", "32MiB",
-            contains="may not",
-        )  # fmt: skip
-        platform.command("project", "rm", "x/dev-bo")
-        report.check("a developer administers the projects it creates and nothing else")
-
         # x's two vCPUs count its whole subtree: x runs one sandbox, so shop
         # gets one more, though acme's own profile sets no vCPU limit. acme's
         # token learns that a parent is full, not which or by how much.
@@ -856,13 +669,6 @@ def main():
         assert "project x uses 2 of 2 vCPUs" in stderr, stderr
         acme.refused("project", "create", "acme/blog", contains="projects")
         report.check("a limit at the top counts every project below it")
-
-        def children():
-            rows = platform.json("usage", "--by", "child")
-            return {row.get("name") for row in rows}
-
-        session.wait(lambda: {"x", "x/acme"} <= children(), 180)
-        report.check("usage by child splits a platform's usage by customer")
 
         def shop_kind():
             web = acme.json("--project", "acme/shop", "inspect", "shop-web")

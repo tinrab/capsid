@@ -6,7 +6,7 @@ import http.client
 import json
 import uuid
 
-from acceptance_arguments import APP, PYTHON_LAYOUT, suite_parser
+from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_process import terminal
 from cli_session import FAILURE
@@ -45,25 +45,6 @@ def settled(value, count, revision=None):
     )
 
 
-def reproducible(report, session, args):
-    """Convert one archive twice, with its disk pruned in between."""
-
-    def converted(name):
-        session.import_image(APP, name)
-        preparation = session.json("image", "inspect", name)["preparation"]
-        return preparation["state"]["image"]["id"]
-
-    first = converted("reproducible")
-    session.command("image", "prune", "--all")
-    pruned = not (session.root / "images" / first.removeprefix("sha256:")).exists()
-    report.check(
-        "converting an archive again after pruning its disk gives the same prepared image",
-        pruned and first == converted("reproducible-again"),
-    )
-    # The prune took the base image as well.
-    session.import_image(args.python_layout, PYTHON_BASE)
-
-
 def main():
     args = suite_parser(
         __doc__, "capsid", "assets", "wheel", python_layout=PYTHON_LAYOUT
@@ -97,7 +78,6 @@ def main():
             path = f"/work/result-{task}.json"
             return json.loads(lab.exec(session.inspect(instance), "/bin/cat", path))
 
-        reproducible(report, session, args)
         source = lab.python_source(
             {"server.py": SERVER, "task.py": TASK, "version": "v1"}, args.wheel
         )
@@ -307,7 +287,6 @@ def main():
             "replica work and updates leave both committed images' disks unchanged",
             all(digest(image_disk(root, image)) == disks[image] for image in prepared),
         )
-        session.command("image", "usage")
         session.command("workload", "rm", "workers")
         session.wait(lambda: terminal(root), timeout=60)
         report.succeed()

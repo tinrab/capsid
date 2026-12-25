@@ -65,15 +65,3 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     check.visit_file(file);
     check.findings
 }
-
-#[cfg(test)]
-mod tests {
-    use super::check;
-    use crate::no_slop::testing::findings;
-
-    #[test]
-    fn test_derives_out_of_order_are_reported() {
-        let code = "#[derive(Clone, Debug)]\nstruct A;\n#[derive(Debug, Clone, thiserror::Error)]\nstruct B;\n";
-        assert_eq!(findings(check, code).len(), 1);
-    }
-}

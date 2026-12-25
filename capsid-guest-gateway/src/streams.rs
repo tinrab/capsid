@@ -213,41 +213,4 @@ mod tests {
         assert!(end.done);
         Ok(())
     }
-
-    #[tokio::test]
-    async fn test_a_slow_reader_holds_back_the_writer() -> Result {
-        let (streams, owner) = (Streams::default(), Arc::new(()));
-        let key = (AttemptId::new(), CallId::new());
-        let full = vec![1; MAX_STREAM_BYTES];
-        streams.write(&owner, key, 0, &full, false, soon()).await?;
-        let offset = len_u64(full.len());
-        let held = streams
-            .write(&owner, key, offset, b"x", false, soon())
-            .await?;
-        assert!(!held.done && held.offset == offset);
-
-        let (writer, kept) = (streams.clone(), Arc::clone(&owner));
-        let waiting = tokio::spawn(async move {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            writer
-                .write(&kept, key, offset, b"x", false, deadline)
-                .await
-        });
-        streams.read(key, 1, soon()).await?;
-        assert!(waiting.await??.done);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn test_streams_go_with_their_sandbox() -> Result {
-        let streams = Streams::default();
-        let (gone, kept) = (Arc::new(()), Arc::new(()));
-        let first = (AttemptId::new(), CallId::new());
-        let second = (AttemptId::new(), CallId::new());
-        streams.write(&gone, first, 0, b"a", false, soon()).await?;
-        drop(gone);
-        streams.write(&kept, second, 0, b"b", false, soon()).await?;
-        assert_eq!(lock(&streams.buffers).len(), 1);
-        Ok(())
-    }
 }

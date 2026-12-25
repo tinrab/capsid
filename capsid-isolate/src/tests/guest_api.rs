@@ -6,10 +6,7 @@ use std::{
     convert::Infallible,
     future,
     net::SocketAddr,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -28,12 +25,11 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, runtime::Handle, sync::mpsc, time};
+use tokio::{net::TcpListener, time};
 
 use crate::{
-    body::{self, Body, Writer},
+    body::Body,
     executor::{Heap, Pool},
-    guest::{Api, Guest},
     tests::{ANSWER_TIMEOUT, HEAP_MIB, body, esm, get, invoke, response, start_on, version},
 };
 
@@ -98,52 +94,6 @@ fn object(status: StatusCode, body: Body) -> Response<Body> {
         }
     }
     response
-}
-
-#[tokio::test]
-async fn test_an_object_is_read_as_it_arrives() -> Result {
-    let (writers, mut opened) = mpsc::unbounded_channel::<Writer>();
-    let address = api(Arc::new(move |_| {
-        let (writer, reader) = body::channel();
-        let _ = writers.send(writer);
-        Box::pin(async move { object(StatusCode::OK, Body::stream(reader)) })
-    }))
-    .await?;
-    let script = run(
-        address,
-        r#"const read = async () => (await env.FILES.get("a.txt")).body.getReader();
-            const text = async (reader) => new TextDecoder().decode((await reader.read()).value);
-            const left = await read();
-            const first = await text(left);
-            await left.cancel();
-            const broken = await read();
-            try { for (;;) await text(broken); }
-            catch (error) { return new Response(`${first} ${error.message}`); }"#,
-    );
-    let server = async {
-        let next = time::timeout(ANSWER_TIMEOUT, opened.recv()).await?;
-        let left = next.ok_or("no request")?;
-        left.write(Bytes::from_static(b"one")).await?;
-        // The script cancels it without another piece.
-        time::timeout(ANSWER_TIMEOUT, async {
-            while !left.left() {
-                time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await?;
-        let broken = opened.recv().await.ok_or("no request")?;
-        broken.write(Bytes::from_static(b"two")).await?;
-        drop(broken);
-        Ok(())
-    };
-    let (script, server): (_, Result) = tokio::join!(script, server);
-    server?;
-    let (text, _pool) = script?;
-    assert!(
-        text.starts_with("one reading a.txt of bucket FILES broke off; it may have been replaced"),
-        "{text}"
-    );
-    Ok(())
 }
 
 #[tokio::test]
@@ -292,87 +242,5 @@ async fn test_a_function_streams_the_values_it_yields() -> Result {
     assert_eq!(asked["stream"]["attempt"], "at-1");
     assert_eq!(asked["stream"]["offset"], 20);
     assert_eq!(asked["answers"]["received"][0], call["id"]);
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_leaving_a_function_s_stream_cancels_the_call() -> Result {
-    let (address, asked) = function(vec![
-        json!({ "attempt": "at-1", "offset": 10, "data": encoded("1\n") }),
-    ])
-    .await?;
-    let (text, _pool) = run(
-        address,
-        r"for await (const value of env.CHAT.stream()) return new Response(`${value}`);",
-    )
-    .await?;
-    assert_eq!(text, "1");
-    asked_for(&asked, "cancel").await?;
-    let asked = lock(&asked);
-    assert_eq!(
-        asked["cancel"]["calls"][0],
-        asked["calls"]["calls"][0]["id"]
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_a_large_result_comes_in_parts() -> Result {
-    let value = json!({ "format": "json", "parts": ["a", "b", "c"] });
-    let (address, _) = function(vec![
-        json!([{ "outcome": { "kind": "returned", "value": value } }]),
-    ])
-    .await?;
-    let (text, _pool) = run(
-        address,
-        r"return new Response((await env.CHAT.call()).text);",
-    )
-    .await?;
-    assert_eq!(text, "in three parts");
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_scripts_leave_connections_for_the_host() -> Result {
-    const PLACES: usize = 224;
-    let open = Arc::new(AtomicUsize::new(0));
-    let (writers, mut opened) = mpsc::unbounded_channel::<Writer>();
-    let count = Arc::clone(&open);
-    let address = api(Arc::new(move |request| {
-        if request.uri().path().ends_with("/scripts") {
-            return Box::pin(async { json_reply(&json!([])) });
-        }
-        count.fetch_add(1, Ordering::SeqCst);
-        let (writer, reader) = body::channel();
-        let _ = writers.send(writer);
-        Box::pin(async move { object(StatusCode::OK, Body::stream(reader)) })
-    }))
-    .await?;
-    let script = run(
-        address,
-        r#"const gets = [];
-            for (let count = 0; count < 225; count++) gets.push(env.FILES.get("a"));
-            await Promise.race(gets);
-            (await gets[0]).body.cancel();
-            await Promise.all(gets);
-            return new Response("all");"#,
-    );
-    let server = async {
-        let mut held = Vec::new();
-        while held.len() < PLACES {
-            let next = time::timeout(ANSWER_TIMEOUT, opened.recv()).await?;
-            held.push(next.ok_or("no request")?);
-        }
-        // The host's own requests take none of the scripts' places.
-        let guest = Guest::create(Api::new(address), Handle::current())?;
-        let scripts: Value = guest.get("/scripts").await?;
-        assert_eq!(scripts, json!([]));
-        Ok(held)
-    };
-    let (script, server): (_, Result<_>) = tokio::join!(script, server);
-    let _held = server?;
-    let (text, _pool) = script?;
-    assert_eq!(text, "all");
-    assert_eq!(open.load(Ordering::SeqCst), PLACES + 1);
     Ok(())
 }

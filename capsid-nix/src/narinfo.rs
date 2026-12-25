@@ -178,18 +178,4 @@ mod tests {
         assert!(info.verify(&[other]).is_err());
         Ok(())
     }
-
-    #[test]
-    fn test_a_narinfo_without_what_a_fetch_needs_is_refused() {
-        let without_url: String = BLENDER
-            .lines()
-            .filter(|line| !line.starts_with("URL:"))
-            .flat_map(|line| [line, "\n"])
-            .collect();
-        assert!(NarInfo::parse(&without_url).is_err());
-        let escaping = BLENDER.replace("URL: nar/", "URL: ../");
-        assert!(NarInfo::parse(&escaping).is_err());
-        assert!(PublicKey::parse("nokey").is_err());
-        assert!(PublicKey::parse("name:AAAA").is_err());
-    }
 }

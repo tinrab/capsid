@@ -77,9 +77,6 @@ def main():
                 "fixture",
                 contains="readiness",
             )
-        assert session.json("ps") == []
-        assert not list((root / "images").iterdir())
-        report.check("an invalid check fails before anything is transferred or created")
         session.import_image(args.app, "fixture")
 
         port = unused_port()

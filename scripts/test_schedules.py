@@ -5,8 +5,7 @@ The suite writes a small project that imports the SDK from `sdk/python`,
 deploys it with `app.deploy()` against a disposable daemon, and watches the
 controller call the functions: one that is due every few seconds runs again and
 again, a slow one whose `overlap` is `skip` drops the slots that come while it
-runs, an endless one with `replace` is stopped at each slot, and a redeploy
-keeps the schedule and runs the new code.
+runs, and a redeploy keeps the schedule and runs the new code.
 """
 
 from acceptance_arguments import suite_parser
@@ -36,17 +35,6 @@ def tick():
 @app.function(image=IMAGE, memory_mib=256, writable_mib=256, schedule="*/2 * * * * *")
 def slow():
     time.sleep(12)
-
-
-@app.function(
-    image=IMAGE,
-    memory_mib=256,
-    writable_mib=256,
-    schedule="*/6 * * * * *",
-    overlap="replace",
-)
-def endless():
-    time.sleep(600)
 """
 
 DEPLOY = """
@@ -120,14 +108,6 @@ def main():
         )
         session.command("function", "rm", "timer-slow")
 
-        session.wait(lambda: len(outcomes("timer-endless")) >= 2, 180)
-        report["endless"] = outcomes("timer-endless")
-        report.check(
-            "replace stops a call that is still going when the next slot comes",
-            set(report["endless"]) == {"cancelled"},
-        )
-        session.command("function", "rm", "timer-endless")
-
         deploy("v2")
 
         def latest():
@@ -142,8 +122,8 @@ def main():
             schedule("timer-tick")["started"] > state["started"],
         )
 
-        # The v2 deploy declared `slow` and `endless` again.
-        for name in ("timer-tick", "timer-slow", "timer-endless"):
+        # The v2 deploy declared `slow` again.
+        for name in ("timer-tick", "timer-slow"):
             session.command("function", "rm", name)
 
         session.wait(

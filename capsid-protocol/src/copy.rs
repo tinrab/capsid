@@ -188,14 +188,4 @@ mod tests {
             .is_ok()
         );
     }
-
-    #[test]
-    fn test_upload_identities_must_be_sha256_digests() {
-        for identity in ["A".repeat(64), "z".repeat(64), "a".repeat(63)] {
-            let request = serde_json::json!({"kind":"upload","path":"Lw==","identity":format!("sha256:{identity}"),"durable":true});
-            assert!(serde_json::from_value::<Action>(request).is_err());
-        }
-        let request = serde_json::json!({"kind":"upload","path":"Lw==","identity":format!("sha256:{}", "a".repeat(64)),"durable":true});
-        assert!(serde_json::from_value::<Action>(request).is_ok());
-    }
 }

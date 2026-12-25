@@ -24,7 +24,6 @@ thiserror.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
-capsid-relay.workspace = true
 rustix = { workspace = true, features = ["process"] }
 
 [lints]

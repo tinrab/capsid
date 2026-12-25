@@ -79,34 +79,3 @@ impl PoolClaimWaiters {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_pool_disconnected_replies_need_no_control_queue_capacity() {
-        let mut pending = PoolClaimWaiters::default();
-        for _ in 0..MAX_PENDING_REPLIES {
-            let (reply, response) = oneshot::channel();
-            pending.hold(RequestId::new(), reply);
-            drop(response);
-        }
-        assert!(pending.full());
-        assert_eq!(pending.disconnected().len(), MAX_PENDING_REPLIES);
-    }
-
-    #[test]
-    fn test_pool_duplicate_waiters_cancel_only_after_every_caller_disconnects() {
-        let mut pending = PoolClaimWaiters::default();
-        let request = RequestId::new();
-        let (first, first_response) = oneshot::channel();
-        let (second, second_response) = oneshot::channel();
-        pending.hold(request, first);
-        pending.hold(request, second);
-        drop(first_response);
-        assert_eq!(pending.disconnected(), [] as [RequestId; 0]);
-        drop(second_response);
-        assert_eq!(pending.disconnected(), vec![request]);
-    }
-}

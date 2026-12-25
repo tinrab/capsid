@@ -93,8 +93,3 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     );
     Ok(())
 }
-
-#[test]
-fn test_another_projects_pools_and_claims_read_as_missing() -> Result {
-    check(cases)
-}

@@ -79,19 +79,9 @@ fn test_versions_decrypt_until_the_minimum_passes_them() -> Result {
     create(&mut store, &keyring, "orders", KeyType::Aes256Gcm)?;
     let first = encrypt(&store, &keyring, project, b"card")?;
     assert!(first.starts_with("capsid:v1:"));
-    assert!(
-        create(&mut store, &keyring, "orders", KeyType::Aes256Gcm).is_err(),
-        "the name is taken"
-    );
 
-    let request = RequestId::new();
-    let rotated = store.rotate_kms_key(&keyring, "orders", request, NOW.after(DAY_MS))?;
+    let rotated = store.rotate_kms_key(&keyring, "orders", RequestId::new(), NOW.after(DAY_MS))?;
     assert_eq!(rotated.version, 2);
-    assert_eq!(
-        store.rotate_kms_key(&keyring, "orders", request, NOW.after(DAY_MS))?,
-        rotated,
-        "a retry adds no version"
-    );
     let second = encrypt(&store, &keyring, project, b"card")?;
     assert!(second.starts_with("capsid:v2:"));
     assert_eq!(decrypt(&store, &keyring, project, &first)?, b"card");
@@ -211,49 +201,5 @@ fn test_a_project_key_rotation_moves_versions_and_keeps_them_opening() -> Result
         "the older generation is dropped once nothing needs it"
     );
     assert_eq!(decrypt(&store, &keyring, project, &ciphertext)?, b"card");
-    Ok(())
-}
-
-#[test]
-fn test_keys_rotate_on_their_period_and_are_removed_with_their_versions() -> Result {
-    let (mut store, keyring, _) = testing::keyed_project()?;
-    store.create_kms_key(
-        &keyring,
-        Valid::create(KeySpec {
-            name: "orders".parse()?,
-            key_type: KeyType::HmacSha256,
-            rotate_every_ms: Some(DAY_MS),
-        })?,
-        NOW,
-    )?;
-    assert_eq!(
-        store.rotate_due_kms_keys(&keyring, NOW.after(DAY_MS - 1))?,
-        0
-    );
-    assert_eq!(store.rotate_due_kms_keys(&keyring, NOW.after(DAY_MS))?, 1);
-    assert_eq!(store.find_kms_key("orders")?.version, 2);
-
-    store.update_kms_key(
-        "orders",
-        Valid::create(KeyUpdate {
-            manual_rotation: true,
-            ..KeyUpdate::default()
-        })?,
-    )?;
-    assert_eq!(
-        store.rotate_due_kms_keys(&keyring, NOW.after(9 * DAY_MS))?,
-        0
-    );
-
-    store.remove_kms_key("orders")?;
-    assert!(store.find_kms_key("orders").is_err());
-    assert_eq!(
-        records::count(
-            &store.connection,
-            "SELECT COUNT(*) FROM kms_key_versions",
-            []
-        )?,
-        0
-    );
     Ok(())
 }

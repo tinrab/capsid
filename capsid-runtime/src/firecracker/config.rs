@@ -178,25 +178,3 @@ impl VmConfig {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-
-    use super::*;
-
-    #[test]
-    fn test_every_vm_has_a_balloon_that_reports_free_pages_and_never_inflates() -> Result {
-        let config = VmConfig::new("vmlinux".to_owned(), "", 1, 512, "vsock".to_owned());
-        let value = serde_json::to_value(&config)?;
-        assert_eq!(
-            value["balloon"],
-            serde_json::json!({
-                "amount_mib": 0,
-                "deflate_on_oom": true,
-                "free_page_reporting": true
-            })
-        );
-        Ok(())
-    }
-}

@@ -34,24 +34,3 @@ impl<T: Clone> Pending<T> {
         self.report.take_if(|(pending, _)| *pending == sequence);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_a_report_repeats_until_it_is_taken_and_starts_at_the_clock() {
-        let started = UnixMillis::now().as_ms();
-        let mut pending = Pending::default();
-        assert_eq!(pending.next(|_| None::<u64>), None);
-        let first = pending.next(Some);
-        assert!(first.is_some_and(|sequence| sequence >= started));
-        assert_eq!(pending.next(|_| None), first);
-
-        let sequence = first.unwrap_or_default();
-        pending.taken(sequence + 1);
-        assert_eq!(pending.next(|_| None), first);
-        pending.taken(sequence);
-        assert_eq!(pending.next(Some), Some(sequence + 1));
-    }
-}

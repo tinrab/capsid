@@ -168,14 +168,6 @@ def main():
         session.import_image(LAYOUT, "base")
         file = definition("v1")
         session.command("deploy", file, "-d")
-        session.wait(
-            lambda: any(r["replica"].get("blocked") for r in inspect()["replicas"]),
-            timeout=90,
-        )
-        report.check(
-            "a published service waits while no worker takes connections",
-            not any(r["instance"] for r in inspect()["replicas"]),
-        )
         cluster.stop(0)
         start_agent(0)
         first = session.wait(lambda: running(1), timeout=90)[0]
@@ -186,9 +178,6 @@ def main():
             "certificate"
         ]["member"]
         assert before["node"] == after["node"]
-        report["worker_certificate_renewed"] = (
-            before["certificate_sha256"] != after["certificate_sha256"]
-        )
         assert not (state / "attempts" / first["attempt"]).exists()
         assert not (workers[0].root / "controller.db").exists()
         producer = publisher()["process"]
@@ -318,7 +307,6 @@ def main():
 
         # An earlier request may hold its place for a moment longer.
         session.wait(filled, 10)
-        report["data_connections_held"] = len(held)
         assert refused(selected, controller())
         started = time.monotonic()
         session.command("exec", selected["id"], "--", "/bin/busybox", "true")

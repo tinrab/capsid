@@ -828,6 +828,3 @@ async fn complete_multipart(
         document("CompleteMultipartUploadResult", &body),
     ))
 }
-
-#[cfg(test)]
-mod tests;

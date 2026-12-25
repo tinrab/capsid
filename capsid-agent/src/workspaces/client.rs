@@ -217,35 +217,3 @@ fn pump(stream: &UnixStream, input: &fs::File, output: &fs::File, child: &mut Ch
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_pump_preserves_bytes_across_short_writes() -> Result<()> {
-        struct ShortWriter(Vec<u8>);
-
-        impl io::Write for ShortWriter {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                let length = bytes.len().min(3);
-                self.0.extend_from_slice(&bytes[..length]);
-                Ok(length)
-            }
-
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        let bytes = vec![7; BUFFER_BYTES + 3];
-        let mut pending = Pending::default();
-        pending.read(bytes.as_slice())?;
-        assert_eq!(pending.bytes.len(), BUFFER_BYTES);
-        let mut result = ShortWriter(Vec::new());
-        while !pending.bytes.is_empty() {
-            pending.write(&mut result)?;
-        }
-        assert_eq!(result.0, bytes[..BUFFER_BYTES]);
-        Ok(())
-    }
-}

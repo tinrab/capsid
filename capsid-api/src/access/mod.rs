@@ -271,11 +271,6 @@ impl Rules {
     pub(crate) fn rule(&self, method: &Method, pattern: &str) -> Option<Rule> {
         self.0.get(pattern).map(|access| access.rule(method))
     }
-
-    #[cfg(test)]
-    pub(crate) fn patterns(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.0.keys().copied()
-    }
 }
 
 // The router and its access table, built together so that no route is

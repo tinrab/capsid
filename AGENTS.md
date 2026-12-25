@@ -30,12 +30,12 @@ Run Python through `uv`; the justfile does this for every script.
 | Format Rust and Python                                                                                    | `just format` (`just format-check` only checks)                                   |
 | Type-check every target and feature                                                                       | `just check`                                                                      |
 | Formatting, links, Ruff, no-slop, the API schema, the TypeScript workspace, then Clippy with denied lints | `just lint` (`--fix`, `--package <crate>`)                                        |
-| Workspace tests and doctests, host-only Python tests, then the TypeScript tests                           | `just test` (a filter runs only matching Rust tests)                              |
+| Workspace tests, then the tests of the Python SDK                                                         | `just test` (a filter runs only matching Rust tests)                              |
 | Build the binaries                                                                                        | `just build`                                                                      |
 | Build a release archive in `dist/`                                                                        | `just release`                                                                    |
 | Run the CLI from the checkout                                                                             | `just run <args>`, such as `just run doctor`                                      |
 | An acceptance suite                                                                                       | `just test-cli --report-dir <dir>`                                                |
-| Every acceptance suite, after building fixtures                                                           | `just test-all <report-dir>` (`--only <suite or group>`)                          |
+| Every acceptance suite, after building fixtures                                                           | `just test-all <report-dir>` (`--only <suite or group>`, `--jobs <n>`)            |
 | Build the root-capable test VM, then drive it                                                             | `just vm-build`, `just vm up`, `just vm run <recipe>`                             |
 | The command reference in `www/docs`, from the commands' help                                              | `just docs-cli`                                                                   |
 | Repository syntax rules                                                                                   | `cargo xtask no-slop` (`--fix`, `--fix-dry-run`, `-p <crate>`)                    |
@@ -249,9 +249,9 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `scripts/`: fixture builders, the suite runner, and the acceptance suites with their shared modules.
 - `nix/`: the test VM.
 - `sdk/python`: the Python SDK, the `capsid` package.
-- `sdk/typescript`: the TypeScript packages published under `@capsidjs`: `sdk`, the client of the HTTP API with `@capsidjs/sdk/guest` for programs in a sandbox and `@capsidjs/sdk/protocol` for fakes that answer it, whose types `scripts/generate.ts` writes from `schema/api.json`; `testing`, a fake daemon on a Unix socket that the SDK's tests run against, and ledgers kept in memory for the tests of a `Replica`; and `script`, the types of a script's handlers, `env`, and `ctx`.
-  They are ESM with no runtime dependencies, built with `tsc` and tested with `node --test`; their compiler, lint, and format settings are in `sdk/typescript` itself.
-- The root is a pnpm and Turborepo workspace of `www/docs`, the packages in `sdk/typescript`, `examples/databases`, and `examples/scripts/typed`; run `pnpm install`, `pnpm build`, `pnpm lint`, `pnpm typecheck`, and `pnpm test` from the root.
+- `sdk/typescript`: the TypeScript packages published under `@capsidjs`: `sdk`, the client of the HTTP API with `@capsidjs/sdk/guest` for programs in a sandbox and `@capsidjs/sdk/protocol` for fakes that answer it, whose types `scripts/generate.ts` writes from `schema/api.json`; `testing`, a fake daemon on a Unix socket and ledgers kept in memory, for the tests of programs that use the SDK; and `script`, the types of a script's handlers, `env`, and `ctx`.
+  They are ESM with no runtime dependencies, built with `tsc`; `just test-typescript-sdk` runs them against a daemon; their compiler, lint, and format settings are in `sdk/typescript` itself.
+- The root is a pnpm and Turborepo workspace of `www/docs`, the packages in `sdk/typescript`, `examples/databases`, and `examples/scripts/typed`; run `pnpm install`, `pnpm build`, `pnpm lint`, and `pnpm typecheck` from the root.
   Node and pnpm come from the host.
   `www/docs` is the documentation site, built with Fumadocs on TanStack Start; its pages are MDX files in `www/docs/content/docs`, and `pnpm lint` (Oxlint), `pnpm format` (Oxfmt), and `pnpm typecheck` check it.
   It has tabs for getting started and concepts, guides, reference, and architecture; `www/docs/README.md` says what belongs in each and how to write it.
@@ -265,7 +265,10 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - Tests that `cargo test` runs by default must not need KVM, root, or a network.
   A test that does is marked `#[ignore = "requires …"]` and names what it requires, like the native VM tests in `capsid-cluster/src/enrolled/management/tests/`.
 - Anything that starts a VM, a container, or a daemon is an acceptance test in `scripts/`, run through a `just test-*` recipe.
-  `just test` also runs the few Python tests that need neither, such as `scripts/test_scratch.py`.
+  `just test` also runs `scripts/test_sdk.py`, which needs neither.
+- Fewer tests are better.
+  Write one when its failure would mean lost data, a hole between tenants, guests, and host, two owners of one thing, or a main feature that doesn't work, and when no other test would fail for the same mistake.
+  Don't test single fields, limits, formats, messages, derives, libraries, or that something removed is still gone.
 - Every acceptance suite runs with only `--report-dir`; the other options default to the debug binary and the fixtures in `fixtures/`.
   Suites write reports and the state of failed runs outside the repository, and exit 77 when a host prerequisite is missing, which the runner reports as `BLOCKED`.
   Shared helpers live in modules such as `acceptance_arguments.py`, `cli_session.py`, `cluster_fixture.py`, and `host_prerequisites.py`; a suite never imports another suite.

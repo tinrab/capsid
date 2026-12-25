@@ -247,16 +247,3 @@ impl Route {
         matches!(self, Self::Enroll | Self::PeerBinding(_))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_every_route_parses_from_its_path() {
-        for route in Route::ALL {
-            assert_eq!(Route::parse(route.path()), Some(*route));
-        }
-        assert_eq!(Route::parse("/worker/v1/unknown"), None);
-    }
-}

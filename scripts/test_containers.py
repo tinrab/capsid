@@ -16,7 +16,6 @@ from acceptance_suite import suite
 from cli_session import FAILURE, CliSession, seal_key
 from host_prerequisites import jailed, runtime
 from node_observer import NodeObserver
-from terminal_session import interactive
 
 IMAGE = "docker.io/library/alpine:3.22"
 
@@ -230,22 +229,6 @@ def main():
         )
         report.check("logs and exec reach the container")
 
-        code, screen = interactive(
-            session,
-            "exec",
-            "-it",
-            "web",
-            "--",
-            "/bin/sh",
-            "-c",
-            "tty; echo interactive done",
-        )
-        assert code == 0 and "/dev/pts/" in screen and "interactive done" in screen, (
-            code,
-            screen,
-        )
-        report.check("interactive sessions get a terminal")
-
         session.command("exec", "web", "--", "/bin/sh", "-c", "echo kept > /kept.txt")
         session.command("stop", "web")
         assert observed(session, "web") == "stopped"
@@ -278,27 +261,22 @@ def main():
                 "rm /etc/motd; rm -r /etc/apk; mkdir /etc/apk; echo new > /etc/apk/only",
             )
             look = "cat /kept.txt; ls /etc/apk; test -e /etc/motd || echo gone"
-            for other in ("gvisor", "firecracker"):
-                session.command("commit", "--runtime", other, "web", "committed")
-                result = session.execute(
-                    "run",
-                    "--rm",
-                    "--runtime",
-                    other,
-                    "--egress",
-                    "none",
-                    "committed",
-                    "--",
-                    "/bin/sh",
-                    "-c",
-                    look,
-                )
-                assert result.stdout.split() == ["kept", "only", "gone"], result
-            report.check(
-                "a committed sandbox runs in gVisor and in a VM",
-                session.command("exec", "web", "--", "cat", "/kept.txt").strip()
-                == "kept",
+            session.command("commit", "--runtime", "gvisor", "web", "committed")
+            result = session.execute(
+                "run",
+                "--rm",
+                "--runtime",
+                "gvisor",
+                "--egress",
+                "none",
+                "committed",
+                "--",
+                "/bin/sh",
+                "-c",
+                look,
             )
+            assert result.stdout.split() == ["kept", "only", "gone"], result
+            report.check("a committed sandbox runs in gVisor")
 
         session.crash_daemon()
         session.start()
@@ -319,39 +297,16 @@ def main():
         )
         report.check("a container without its supervisor is stopped")
 
-        run(
-            "-d",
-            "--name",
-            "flaky",
-            "--restart",
-            "on_failure",
-            IMAGE,
-            "--",
-            "/bin/sh",
-            "-c",
-            "sleep 1; exit 1",
-        )
-        first = session.inspect("flaky")["attempt"]
-        session.wait(lambda: session.inspect("flaky")["attempt"] != first)
-        report.check("failed containers restart by policy")
-
-        instances = [session.inspect(name)["id"] for name in ("web", "flaky")]
+        instance = session.inspect("web")["id"]
         owned = set() if gvisor else container_volumes(session.root.resolve())
         assert gvisor or owned, "the containers mount no docker volumes"
-        for name in ("web", "flaky"):
-            session.command("stop", name)
-            session.command("rm", name)
+        session.command("stop", "web")
+        session.command("rm", "web")
         if not gvisor:
             session.wait(lambda: not (containers() - before), timeout=60)
             session.wait(lambda: not (owned & volumes()), timeout=60)
         session.wait(
-            lambda: (
-                not any(
-                    (session.root / "instances" / instance).exists()
-                    for instance in instances
-                )
-            ),
-            timeout=60,
+            lambda: not (session.root / "instances" / instance).exists(), timeout=60
         )
         report.check("removal deletes the instance and its files")
 

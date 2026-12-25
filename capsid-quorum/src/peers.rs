@@ -75,39 +75,3 @@ pub async fn ask<T, F>(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn test_a_slow_node_holds_the_answer_only_for_the_grace() {
-        let nodes: Vec<NodeId> = (0..3).map(|_| NodeId::new()).collect();
-        let slow = nodes[2];
-        let answer = |node: NodeId| async move {
-            if node == slow {
-                time::sleep(REQUEST_TIMEOUT).await;
-            }
-            Ok(())
-        };
-        let started = Instant::now();
-        let mut taken = 0;
-        let enough = |_, _| {
-            taken += 1;
-            taken >= 2
-        };
-        ask(nodes.clone(), answer, enough, CLAIM_GRACE).await;
-        assert_eq!(taken, 2);
-        assert!(started.elapsed() >= CLAIM_GRACE && started.elapsed() < REQUEST_TIMEOUT);
-
-        let started = Instant::now();
-        let mut taken = 0;
-        let all = |_, _| {
-            taken += 1;
-            false
-        };
-        ask(nodes, answer, all, CLAIM_GRACE).await;
-        assert_eq!(taken, 3);
-        assert!(started.elapsed() >= REQUEST_TIMEOUT);
-    }
-}

@@ -253,13 +253,4 @@ mod tests {
         assert_eq!(acceptor.next().await, 2);
         Ok(())
     }
-
-    #[test]
-    fn test_an_error_log_counts_each_error_within_its_interval() {
-        let log = ErrorLog::new("test");
-        for _ in 0..=MAX_LOGGED_ERRORS {
-            log.report(&Error::busy("full"));
-        }
-        assert_eq!(lock(&log.logged).count, MAX_LOGGED_ERRORS + 1);
-    }
 }

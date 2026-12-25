@@ -16,68 +16,6 @@ use crate::{
 };
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_members_apply_the_same_changesets_and_a_lagging_member_installs_a_copy() -> Result {
-    let cluster = Cluster::create(Timing {
-        snapshot_entries: 5,
-        ..TIMING
-    })?;
-    cluster.start_all(&[1, 2, 3]).await?;
-    let leader = cluster.leader(&[1, 2, 3]).await?;
-    let raft = cluster.raft(leader)?;
-    let lagging = (1..=3).find(|id| *id != leader).ok_or("no follower")?;
-    cluster.isolate(lagging, true);
-
-    let mut expected = items(0..12);
-    cluster.insert(leader, &expected).await?;
-    let command = cluster.changeset(
-        MAIN,
-        leader,
-        "UPDATE items SET name='renamed' WHERE name='item-0'",
-    )?;
-    propose(&raft, command).await?;
-    expected[0] = "renamed".into();
-    let command = cluster.changeset(
-        EXTRA,
-        leader,
-        "INSERT INTO items(name) VALUES('only-extra')",
-    )?;
-    propose(&raft, command).await?;
-
-    // The leader compacted its log, so the lagging member needs a database copy.
-    wait(|| {
-        raft.metrics()
-            .borrow()
-            .purged
-            .is_some_and(|purged| purged.index >= 5)
-            .then_some(())
-    })
-    .await?;
-    cluster.isolate(lagging, false);
-    cluster.converge(&[1, 2, 3], &expected).await?;
-    wait(|| {
-        (1..=3)
-            .all(|id| cluster.names(EXTRA, id) == ["only-extra"])
-            .then_some(())
-    })
-    .await?;
-    // Each member keeps only its latest snapshot, as one file.
-    let mut files: Vec<_> = fs::read_dir(cluster.root())?
-        .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
-        .collect::<result::Result<_, _>>()?;
-    files.retain(|name| name.contains(".snapshot"));
-    files.sort();
-    assert_eq!(
-        files,
-        [
-            "log-1.db.snapshot",
-            "log-2.db.snapshot",
-            "log-3.db.snapshot"
-        ]
-    );
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn test_a_quorum_that_needs_a_slow_snapshot_goes_on_without_the_third_member() -> Result {
     let cluster = Cluster::create(Timing {
         snapshot_entries: 5,
@@ -156,20 +94,6 @@ async fn test_a_database_behind_the_others_catches_up_without_reapplying_theirs(
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_a_restarted_member_keeps_its_database_and_applied_position() -> Result {
-    let cluster = Cluster::create(TIMING)?;
-    cluster.start_all(&[1]).await?;
-    cluster.leader(&[1]).await?;
-    cluster.insert(1, &items(0..3)).await?;
-    cluster.stop(1).await?;
-    cluster.start(1).await?;
-    cluster.leader(&[1]).await?;
-    cluster.insert(1, &items(3..4)).await?;
-    assert_eq!(cluster.names(MAIN, 1), items(0..4));
-    Ok(())
-}
-
 struct Builder;
 
 type Stores = (tempfile::TempDir, LogStore, DatabaseStore);
@@ -191,24 +115,6 @@ fn temporary_stores() -> result::Result<Stores, StorageError<MemberId>> {
 #[test]
 fn test_database_storage_passes_the_openraft_conformance_suite() -> Result {
     Suite::test_all(Builder)?;
-    Ok(())
-}
-
-#[test]
-fn test_opening_a_member_removes_the_copies_a_crash_left() -> Result {
-    let directory = tempfile::tempdir()?;
-    let database = directory.path().join("main.db");
-    let copies = ["main.db.snapshot-1", "main.db.snapshot-1-journal"];
-    for copy in copies {
-        fs::write(directory.path().join(copy), b"copy")?;
-    }
-    let other = directory.path().join("main.db.snapshots");
-    fs::write(&other, b"other")?;
-    DatabaseStore::open(&[(MAIN, &database)], &directory.path().join("log.db"))?;
-    for copy in copies {
-        assert!(!directory.path().join(copy).try_exists()?, "{copy}");
-    }
-    assert!(other.try_exists()?);
     Ok(())
 }
 

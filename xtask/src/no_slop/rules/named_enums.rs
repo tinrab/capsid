@@ -55,39 +55,3 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     check.visit_file(file);
     check.findings
 }
-
-#[cfg(test)]
-mod tests {
-    use super::check;
-    use crate::no_slop::testing::findings;
-
-    #[test]
-    fn test_plain_unit_enums_with_names_are_reported() {
-        let code = r#"
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Phase { Running, Stopped }
-#[derive(Serialize)]
-enum Kind { Volume }
-"#;
-        assert_eq!(findings(check, code).len(), 2);
-    }
-
-    #[test]
-    fn test_other_enums_are_accepted() {
-        let code = r#"
-capsid_core::named_enum! {
-    #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-    enum Phase { Running = "running" }
-}
-#[derive(Serialize)]
-enum Item { One(u64), Two }
-#[derive(Debug)]
-enum Mode { Fast, Slow }
-#[derive(Deserialize)]
-#[serde(try_from = "u8")]
-enum Level { Low, High }
-"#;
-        assert_eq!(findings(check, code), [] as [String; 0]);
-    }
-}

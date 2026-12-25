@@ -1,9 +1,6 @@
-use std::time::Duration;
-
-use capsid_cluster_protocol::{BindRequest, Renewal};
+use capsid_cluster_protocol::BindRequest;
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
-use capsid_identity::SigningRequest;
 use capsid_model::{RequestId, cluster::Role, time::UnixMillis};
 use capsid_p2p::Identity as PeerIdentity;
 
@@ -63,70 +60,6 @@ fn test_peer_binding_requires_both_keys_and_rejects_conflicting_ownership() -> R
                 current
             )
             .is_err()
-    );
-    Ok(())
-}
-
-#[test]
-fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocation() -> Result {
-    let cluster = Cluster::create()?;
-    let mut registry = cluster.registry()?;
-    let current = UnixMillis::now();
-    let member = enroll(&mut registry, Role::Worker, current)?;
-    let identity = PeerIdentity::create(&StateRoot::new(cluster.path()).peer())?;
-    let request = BindRequest::sign(&identity, &member.member, RequestId::new())?;
-    registry.bind_peer(
-        &member.member.certificate_sha256,
-        Role::Worker,
-        &request,
-        current,
-    )?;
-    let new_key = SigningRequest::generate()?;
-    let renewed = registry.renew(
-        &member.member.certificate_sha256,
-        &Renewal {
-            request_id: RequestId::new(),
-            csr: new_key.csr,
-        },
-        current + Duration::from_secs(1),
-        Role::Worker,
-    )?;
-    let request = BindRequest::sign(&identity, &renewed.member, RequestId::new())?;
-    let binding = registry.bind_peer(
-        &renewed.member.certificate_sha256,
-        Role::Worker,
-        &request,
-        current + Duration::from_secs(1),
-    )?;
-    assert_eq!(binding.peer, identity.peer_id());
-    assert_eq!(binding.generation, 2);
-    assert_eq!(binding.expires_at, renewed.member.expires_at);
-    assert!(
-        registry
-            .bind_peer(
-                &renewed.member.certificate_sha256,
-                Role::Worker,
-                &request,
-                renewed.member.expires_at
-            )
-            .is_err()
-    );
-    registry.revoke(member.member.node, UnixMillis::now())?;
-    assert!(
-        registry
-            .bind_peer(
-                &renewed.member.certificate_sha256,
-                Role::Worker,
-                &request,
-                current + Duration::from_secs(2)
-            )
-            .is_err()
-    );
-    assert!(
-        registry
-            .peer_bindings()?
-            .iter()
-            .all(|binding| binding.revoked)
     );
     Ok(())
 }

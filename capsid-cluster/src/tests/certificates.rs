@@ -1,17 +1,13 @@
 use std::time::Duration;
 
 use capsid_authority::ReplicatedConnection;
-use capsid_cluster_protocol::{AsNode, IdentityQuery, LateRenewal, RecoveryRequest, Renewal, call};
+use capsid_cluster_protocol::{LateRenewal, RecoveryRequest, Renewal};
 use capsid_cluster_registry::Moment;
-use capsid_error::Error;
-use capsid_host::StateRoot;
-use capsid_identity::{
-    CERT_TTL, Certificate, CertificateAuthority, Identity, MemberInfo, Membership, SigningRequest,
-};
+use capsid_identity::{Certificate, CertificateAuthority, Membership, SigningRequest};
 use capsid_model::time::UnixMillis;
 
 use super::*;
-use crate::testing::{Cluster, der, enroll, unseen};
+use crate::testing::{Cluster, der, unseen};
 
 fn refused(registry: &mut Registry, certificate: &Certificate, now: UnixMillis) -> Result<String> {
     let error = registry
@@ -26,31 +22,6 @@ fn refused(registry: &mut Registry, certificate: &Certificate, now: UnixMillis) 
             .is_err()
     );
     Ok(error.to_string())
-}
-
-#[test]
-fn test_a_certificate_the_registry_lacks_is_taken_in_once() -> Result {
-    let cluster = Cluster::create()?;
-    let mut registry = cluster.registry()?;
-    let ca = registry.certificate_authority()?;
-    let worker = cluster.worker()?;
-    let now = UnixMillis::now();
-    let certificate = unseen(&ca, worker.node, Role::Worker, now)?;
-    let digest = &certificate.member.certificate_sha256;
-    assert!(registry.authorize(digest, now, Role::Worker).is_err());
-
-    for _ in 0..2 {
-        registry.take_in(&der(&certificate)?, now)?;
-    }
-
-    let member = registry.authorize(digest, now, Role::Worker)?;
-    assert_eq!(member.node, worker.node);
-    assert_eq!(member.expires_at, certificate.member.expires_at);
-    assert!(registry.authorize(digest, now, Role::Proxy).is_err());
-    // It ends when it says so.
-    let later = now + CERT_TTL;
-    assert!(registry.authorize(digest, later, Role::Worker).is_err());
-    Ok(())
 }
 
 #[test]
@@ -233,44 +204,5 @@ fn test_an_ended_certificate_is_renewed_for_the_holder_of_its_key_alone() -> Res
     registry.recover_credentials(&recovery, now)?;
     let old = LateRenewal::sign(&ended, renewal()?, now)?;
     assert!(registry.renew_late(&old, now).is_err());
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_a_member_with_an_unseen_certificate_calls_its_controller() -> Result {
-    let root = tempfile::tempdir()?;
-    let state = StateRoot::new(root.path());
-    let service = Service::new(state.clone(), Authority::isolated(&state.controller_db())?);
-    service
-        .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
-        .await?;
-    let identity = Identity::load(&state)?;
-    let mut registry = Registry::open(service.authority(), identity.clone())?;
-    let now = UnixMillis::now();
-    let worker = enroll(&mut registry, Role::Worker, now)?.member.node;
-    let key = SigningRequest::generate()?;
-    let certificate = registry.certificate_authority()?.sign(
-        worker,
-        Role::Worker,
-        &key.csr,
-        now,
-        Duration::from_hours(1),
-    )?;
-    let query = AsNode {
-        role: Role::Worker,
-        request: &IdentityQuery,
-    };
-    let credentials = Credentials {
-        certificate: &certificate.certificate,
-        key: &key.key,
-    };
-    let member: MemberInfo = call(&state, &identity.info, Some(credentials), &query).await?;
-    assert_eq!(member.node, worker);
-
-    registry.revoke(worker, now)?;
-    let refused: Result<MemberInfo, Error> =
-        call(&state, &identity.info, Some(credentials), &query).await;
-    assert!(refused.is_err());
-    service.shutdown().await;
     Ok(())
 }

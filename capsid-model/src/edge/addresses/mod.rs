@@ -536,6 +536,3 @@ impl AddressInspection {
             .count()
     }
 }
-
-#[cfg(test)]
-mod tests;

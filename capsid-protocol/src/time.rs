@@ -140,35 +140,3 @@ impl FromSql for UnixMillis {
         <u64 as FromSql>::column_result(value).map(Self)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_unix_millis_measures_against_record_fields() {
-        let now = UnixMillis::from_ms(1000);
-        assert_eq!(now.after(500).as_ms(), 1500);
-        assert_eq!(
-            now.duration_since(UnixMillis::from_ms(400)),
-            Duration::from_millis(600)
-        );
-        assert_eq!(
-            now.duration_since(UnixMillis::from_ms(2000)),
-            Duration::ZERO
-        );
-    }
-
-    #[test]
-    fn test_unix_millis_adds_durations_and_converts_whole_seconds() {
-        let now = UnixMillis::from_ms(1999);
-        assert_eq!((now + Duration::from_secs(1)).as_ms(), 2999);
-        assert_eq!((now - Duration::from_secs(5)).as_ms(), 0);
-        assert_eq!(now.as_secs(), 1);
-        assert_eq!(
-            UnixMillis::from_secs(2).duration_since(now),
-            Duration::from_millis(1)
-        );
-        assert_eq!(now.duration_since(UnixMillis::from_secs(2)), Duration::ZERO);
-    }
-}

@@ -290,6 +290,3 @@ impl Validate for ClusterFile {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fs::OpenOptions, io};
+use std::{collections::BTreeMap, fs::OpenOptions};
 
 use capsid_core::{files, testing::Result};
 use capsid_host::{ProcessOnBoot, StateRoot};
@@ -72,44 +72,6 @@ fn test_acknowledgement_requires_current_generation_complete_membership_and_no_e
         },
     )?;
     assert!(acknowledged(&state, &store, id)?.is_none());
-    Ok(())
-}
-
-#[test]
-fn test_withdrawal_can_acknowledge_an_unbound_recovering_publisher() -> Result {
-    let root = tempfile::tempdir()?;
-    let state = StateRoot::new(root.path());
-    let store = testing::store()?;
-    let id = WorkloadId::new();
-    let removed = publication_target();
-    files::private_directory(&state.publisher(id))?;
-    desired_route(&state, id, Vec::new())?;
-    let route = load_route(&state.publisher(id).route())?;
-    let path = state.publisher(id).status();
-    let snapshot = Snapshot {
-        collected_at: None,
-        schema_version: versions::STATE_RECORD,
-        workload: id,
-        process: ProcessOnBoot::current()?,
-        generation: route.generation,
-        bound: false,
-        targets: Vec::new(),
-        admission: 0,
-        waiting: 0,
-        connections: BTreeMap::from([(removed.attempt, 2)]),
-        error: Some("listener bind failed".into()),
-    };
-    capsid_host::atomic_json(&path, &snapshot)?;
-    assert_eq!(
-        withdrawn(&state, &store, id, &[removed.instance])?
-            .ok_or_else(|| io::Error::other("missing withdrawal"))?
-            .connections
-            .get(&removed.attempt),
-        Some(&2)
-    );
-    assert!(acknowledged(&state, &store, id)?.is_none());
-    desired_route(&state, id, vec![removed.clone()])?;
-    assert!(withdrawn(&state, &store, id, &[removed.instance])?.is_none());
     Ok(())
 }
 

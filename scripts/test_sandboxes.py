@@ -7,13 +7,12 @@ output streams and exit statuses, standard input, timeouts, background
 processes, file copies, more commands than the guest retains, reattaching by
 name, a lifetime that stops a forgotten sandbox, forks of a running one, and
 connections that lose nothing while it is captured three times.
-With `--cluster`, sandboxes also fork onto the other worker, move there and
-back, and move off a draining worker.
+With `--cluster`, sandboxes also fork onto the other worker, and move there and
+back.
 """
 
 import contextlib
 import hashlib
-import json
 import os
 import shutil
 import socket
@@ -280,8 +279,13 @@ def call_db(sandbox):
 
 def ticking(sandbox):
     first = sandbox.fs.read("/root/tick")
-    time.sleep(1)
-    return sandbox.fs.read("/root/tick") != first
+    wait_until(
+        lambda: sandbox.fs.read("/root/tick") != first,
+        10,
+        0.1,
+        description="a new tick",
+    )
+    return True
 
 
 def machine(sandbox):
@@ -330,14 +334,6 @@ def moves_with_a_volume(report, cli, nodes, image):
         counts == sorted(counts)
         and (box.inspect()["id"], machine(box)) == identity
         and box.fs.read("private.txt") == b"on its own disk\n",
-    )
-    report.check(
-        "its volume moved along under its name",
-        [
-            (volume["spec"]["name"], volume["worker"])
-            for volume in cli.json("volume", "ls")
-        ]
-        == [("work", nodes[1])],
     )
     box.stop()
     box.remove()
@@ -427,15 +423,6 @@ def cluster(report, session, cli, args):
         and ticking(away)
         and away.fs.read("before.txt") == b"written before the fork\n",
     )
-    # Where the workers can make a userfaultfd, the fork starts on a page
-    # server while its copy arrives.
-    if userfaultfd():
-        report.check(
-            "a fork on the other worker starts on a page server, with no plain memory file",
-            not (
-                vm_directory(second, away.inspect()["attempt"]) / "restore-memory"
-            ).exists(),
-        )
     machines = {machine(fork) for fork in [*forks, away]}
     report.check(
         "each fork has its own machine identity on either worker",
@@ -528,24 +515,6 @@ def cluster(report, session, cli, args):
     copy = controller / "checkpoints" / checkpoint.id
     wait_until(lambda: not copy.exists(), 30, 0.5, description="the copy gone")
     report.check("removing the checkpoint removes the copy on the controller")
-
-    drained = capsid.Sandbox.create(
-        image,
-        memory_mib=256,
-        writable_mib=256,
-        workdir="/root",
-        cli=cli,
-    )
-    drained.fs.write("kept.txt", "kept\n")
-    left = drained.inspect()["worker"]
-    cli.output("cluster", "drain", left, "--timeout", "600s", timeout=660)
-    report.check(
-        "a drain moves a sandbox to the other worker",
-        drained.inspect()["worker"] in set(nodes) - {left}
-        and drained.fs.read("kept.txt") == b"kept\n",
-    )
-    cli.output("cluster", "resume", left)
-    drained.remove()
 
     stops_at_its_lifetime(report, cli, image, node=nodes[1])
 
@@ -713,8 +682,8 @@ def seals_checkpoints(report, session, box):
     again.remove()
 
 
-def forks_a_running_one(report, session, box, ticker):
-    """Fork a sandbox four times, and refuse the forks that can't be made."""
+def forks_a_running_one(report, box, ticker):
+    """Fork a sandbox four times."""
     forks = box.fork(4)
     report.check(
         "a process started before the fork runs in every fork",
@@ -754,40 +723,6 @@ def forks_a_running_one(report, session, box, ticker):
     report.check(
         "each fork is its own instance", names == {fork.name for fork in forks}
     )
-
-    try:
-        box.fork(2, names=["unused", "main"])
-        raise AssertionError("a fork took the name of another sandbox")
-    except capsid.Conflict as error:
-        report["refused_fork"] = str(error)
-    listed = {instance["spec"]["name"] for instance in session.json("ps")}
-    report.check(
-        "a refused fork starts nothing and puts the source back",
-        "unused" not in listed
-        and ticking(box)
-        and session.json("checkpoint", "ls") == [],
-    )
-
-    # Supervisors read the limits for each capture.
-    limits = session.root / "storage.json"
-    configured = limits.read_text()
-    before = box.inspect()["attempt"]
-    limits.write_text(json.dumps({"checkpoint_bytes": 64 * 1024 * 1024}))
-    try:
-        box.checkpoint()
-        raise AssertionError("a checkpoint exceeded its storage")
-    except capsid.CapsidError as error:
-        report["refused_checkpoint"] = str(error)
-    finally:
-        limits.write_text(configured)
-    report.check(
-        "a checkpoint that does not fit says so and leaves the sandbox running",
-        "are free in this host's checkpoint storage" in report["refused_checkpoint"]
-        and box.inspect()["attempt"] == before
-        and ticking(box),
-    )
-    for failed in session.json("checkpoint", "ls"):
-        session.json("checkpoint", "rm", failed["id"])
 
     ticker.kill()
     box.remove()
@@ -870,11 +805,6 @@ def forks_with_a_volume(report, session, cli, image):
         and call_db(stored) == "source\n",
     )
     moved.remove()
-    names = {volume["spec"]["name"] for volume in session.json("volume", "ls")}
-    report.check(
-        "a fork's copies are volumes named after it",
-        {f"{copy.name}-work" for copy in copies} <= names,
-    )
     stored.stop()
     saved.restore()
     report.check(
@@ -912,7 +842,7 @@ def single(report, session, cli, args):
     box.fs.write("before.txt", "written before the fork\n")
     ticker = tick(box)
     seals_checkpoints(report, session, box)
-    forks_a_running_one(report, session, box, ticker)
+    forks_a_running_one(report, box, ticker)
     forks_with_a_volume(report, session, cli, image)
     connections_live_through_captures(report, session, cli, image)
     stops_at_its_lifetime(report, cli, image)

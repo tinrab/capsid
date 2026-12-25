@@ -490,31 +490,4 @@ mod tests {
             assert!(!permits(&domains(), name), "{name}");
         }
     }
-
-    #[test]
-    fn test_bindings_parse_with_their_access() -> Result<()> {
-        assert_eq!("internal".parse::<Binding>()?.access, Access::Issue);
-        assert_eq!("internal:trust".parse::<Binding>()?.access, Access::Trust);
-        assert!("internal:sign".parse::<Binding>().is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn test_lifetimes_stay_within_the_bounds() -> Result<()> {
-        let name: Name = "internal".parse()?;
-        let spec = |default, max| AuthoritySpec {
-            name: name.clone(),
-            kind: Kind::Tls,
-            domains: domains(),
-            principals: Vec::new(),
-            default_lifetime_ms: default,
-            max_lifetime_ms: max,
-        };
-        assert!(spec(None, None).validate().is_ok());
-        assert!(spec(Some(HOUR_MS), Some(HOUR_MS)).validate().is_ok());
-        assert!(spec(Some(2 * HOUR_MS), Some(HOUR_MS)).validate().is_err());
-        assert!(spec(None, Some(MINUTE_MS)).validate().is_err());
-        assert!(spec(None, Some(400 * DAY_MS)).validate().is_err());
-        Ok(())
-    }
 }

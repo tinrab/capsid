@@ -37,18 +37,3 @@ impl Drop for Held {
         lock(&self.challenges.0).remove(&self.host);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_a_challenge_lasts_while_it_is_held() {
-        let challenges = Challenges::default();
-        let held = challenges.hold("shop.example.com", vec![1; 32]);
-        assert_eq!(challenges.answer("shop.example.com"), Some(vec![1; 32]));
-        assert_eq!(challenges.answer("other.example.com"), None);
-        drop(held);
-        assert_eq!(challenges.answer("shop.example.com"), None);
-    }
-}

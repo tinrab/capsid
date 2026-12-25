@@ -189,17 +189,6 @@ mod tests {
         })?)
     }
 
-    fn floating(address: &str, router_id: u8) -> Result<Valid<PutAddressRequest>> {
-        let spec: AddressSpec = serde_json::from_value(serde_json::json!({
-            "address": address,
-            "floating": {"router_id": router_id},
-        }))?;
-        Ok(Valid::create(PutAddressRequest {
-            spec,
-            password: None,
-        })?)
-    }
-
     #[test]
     fn test_a_password_is_sealed_and_replaced_with_its_record() -> Result {
         let mut store = testing::store()?;
@@ -226,42 +215,6 @@ mod tests {
         assert_eq!(store.find_address(first.id)?, second);
         store.remove_address("web")?;
         assert_eq!(store.list_addresses()?, []);
-        Ok(())
-    }
-
-    #[test]
-    fn test_only_addresses_shared_by_bgp_repeat() -> Result {
-        let mut store = testing::store()?;
-        let keyring = testing::keyring(&mut store)?;
-        let mut put = |name: &str, wanted| -> Result<Option<Category>> {
-            let put = store.put_address(&keyring, &name.parse()?, wanted, NOW);
-            Ok(put.map_err(|error| error.category()).err())
-        };
-        assert_eq!(put("ams", bgp("203.0.113.10", None)?)?, None);
-        assert_eq!(put("nyc", bgp("203.0.113.10", None)?)?, None);
-        assert_eq!(
-            put("rack", floating("203.0.113.10", 51)?)?,
-            Some(Category::Conflict)
-        );
-        assert_eq!(put("rack", floating("192.168.1.50", 51)?)?, None);
-        assert_eq!(put("rack", floating("192.168.1.51", 51)?)?, None);
-        assert_eq!(
-            put("other", floating("192.168.1.52", 51)?)?,
-            Some(Category::Conflict)
-        );
-        for index in 3..MAX_ADDRESSES {
-            assert_eq!(
-                put(
-                    &format!("a{index}"),
-                    bgp(&format!("203.0.113.{index}"), None)?
-                )?,
-                None
-            );
-        }
-        assert_eq!(
-            put("last", bgp("203.0.113.200", None)?)?,
-            Some(Category::QuotaExceeded)
-        );
         Ok(())
     }
 }

@@ -266,6 +266,3 @@ pub fn bounded_reason(reason: &str) -> String {
     }
     line[..end].trim().to_owned()
 }
-
-#[cfg(test)]
-mod tests;

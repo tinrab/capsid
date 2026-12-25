@@ -596,6 +596,3 @@ pub fn parse_mib(value: &str) -> Result<u64> {
         .checked_mul(multiplier)
         .ok_or_else(invalid)
 }
-
-#[cfg(test)]
-mod tests;

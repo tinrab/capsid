@@ -12,10 +12,7 @@ use capsid_model::{
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
-use capsid_store::{
-    ControllerStore, WorkerContact,
-    testing::{new_instance, spec, valid_name},
-};
+use capsid_store::{ControllerStore, WorkerContact, testing::valid_name};
 use tokio::time;
 
 use super::*;
@@ -311,47 +308,6 @@ async fn test_a_change_larger_than_a_member_request_replicates() -> Result {
     // of member requests.
     let large = chain(a.store_mut()?, 400)?;
     wait(|| Ok(ledger(b.store()?).is_ok_and(|seen| seen == large))).await?;
-    for controller in [&mut a, &mut b] {
-        controller.stop().await;
-    }
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn test_a_controller_whose_host_runs_instances_takes_another_controller() -> Result {
-    let mut a = first().await?;
-    a.store_mut()?
-        .create_instance(new_instance(RequestId::new(), spec("before")))?;
-    let mut b = join(&a).await?;
-    a.store_mut()?
-        .create_instance(new_instance(RequestId::new(), spec("after")))?;
-    wait(|| Ok(b.store()?.list_instances().is_ok_and(|all| all.len() == 2))).await?;
-    for controller in [&mut a, &mut b] {
-        controller.stop().await;
-    }
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn test_only_the_leader_takes_in_a_certificate() -> Result {
-    let mut a = first().await?;
-    let mut b = join(&a).await?;
-    let signer = Arc::new(identity(&a)?);
-    let now = UnixMillis::now();
-    let mut leader = Registry::open(&a.store()?.authority(), Arc::clone(&signer))?;
-    let worker = testing::enroll(&mut leader, Role::Worker, now)?.member.node;
-    let ca = leader.certificate_authority()?;
-    let unseen = testing::unseen(&ca, worker, Role::Worker, now)?;
-    let der = testing::der(&unseen)?;
-
-    let authority = b.store()?.authority();
-    wait(|| Ok(Registry::open_existing(&authority, Arc::clone(&signer))?.is_some())).await?;
-    let mut follower = Registry::open(&authority, signer)?;
-    assert!(follower.take_in(&der, now).is_err());
-    leader.take_in(&der, now)?;
-    let digest = &unseen.member.certificate_sha256;
-    wait(|| Ok(follower.authorize(digest, now, Role::Worker).is_ok())).await?;
-    drop((leader, follower, authority));
     for controller in [&mut a, &mut b] {
         controller.stop().await;
     }

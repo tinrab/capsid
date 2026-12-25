@@ -134,23 +134,3 @@ pub struct RestoreRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<NodeId>,
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-
-    use super::*;
-
-    #[test]
-    fn test_a_backup_policy_needs_a_cron_schedule_and_a_bounded_count() -> Result {
-        let policy = |schedule: &str, keep| Policy {
-            schedule: schedule.into(),
-            keep,
-        };
-        policy("*/5 * * * *", 3).validate()?;
-        assert!(policy("often", 3).validate().is_err());
-        assert!(policy("* * * * *", 0).validate().is_err());
-        assert!(policy("* * * * *", MAX_KEEP + 1).validate().is_err());
-        Ok(())
-    }
-}

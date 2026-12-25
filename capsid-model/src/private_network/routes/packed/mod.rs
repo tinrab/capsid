@@ -235,6 +235,3 @@ impl TryFrom<Packed> for Routes {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

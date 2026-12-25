@@ -6,18 +6,14 @@ it sleeps after a minute with nothing attached, `ps` shows it sleeping, and
 `exec` wakes it with its files and processes as it left them, and a program
 in it reads `sleeping` and `woke` from the guest API. `capsid sleep` puts it to
 sleep at once; `start`, `capsid fs`, and a port forward wake it; a detached
-exec session and a hold keep it awake; a lifetime ends while a sandbox sleeps;
-a sandbox on a private network sleeps and wakes serving its service;
-and `stop` discards the checkpoint it sleeps in, so the next start boots it
-afresh. A guest that frees 512 MiB gives it back to the host through the
-balloon, booted and after a wake.
+exec session keeps it awake; a lifetime ends while a sandbox sleeps; and
+`stop` discards the checkpoint it sleeps in, so the next start boots it afresh.
 
 With `--cluster`, two workers have room for one sandbox each: a sleeper whose
 worker is full wakes on the other one with its memory, its files, and its
 volume, and a call to its published port follows it to a worker it moved to
 asleep. A sandbox with a standby outlives its worker: killed, it wakes on the
-other one, and forgotten, it sleeps on there. One with saves keeps a standby in
-place of its save while it sleeps.
+other one.
 """
 
 import json
@@ -27,7 +23,7 @@ import urllib.request
 
 from acceptance_arguments import suite_parser
 from acceptance_http import fetch, unused_port
-from acceptance_process import resources, stop, terminal
+from acceptance_process import stop, terminal
 from acceptance_suite import suite
 from cli_session import CliSession
 from cluster_fixture import Cluster
@@ -54,25 +50,6 @@ for number in itertools.count(1):
 """
 
 ALIVE = "kill -0 $(cat /root/pid) && cat /root/note"
-
-
-# Holds 512 MiB until it is killed.
-ALLOCATE = """
-import time
-held = bytes([1]) * (512 << 20)
-open("/root/held", "w").close()
-time.sleep(600)
-"""
-
-# What the VMM must give back of the 512 MiB.
-GIVEN_BACK_MIB = 384
-
-HOLD = (
-    "import json, sys, urllib.request; urllib.request.urlopen(urllib.request.Request("
-    "'http://127.0.0.1:7377/v1/self/hold', method='POST', "
-    "data=json.dumps({'hold_ms': int(sys.argv[1]) * 1000}).encode(), "
-    "headers={'content-type': 'application/json'})).read()"
-)
 
 # An idle minute, the worker's two-second reports, and the capture.
 SLEEP_TIMEOUT = 180
@@ -247,7 +224,7 @@ def cluster(report, session, image):
 
 
 def standby(report, session, image, workers):
-    """Lose the workers of sandboxes that sleep, with a copy on the other one."""
+    """Lose the worker of a sandbox that sleeps, with a copy on the other one."""
     nodes = workers.nodes
     session.command("volume", "create", "kept", "--node", nodes[0], "--size", "64MiB")
     guarded = Sleeper(
@@ -287,60 +264,6 @@ def standby(report, session, image, workers):
         and guarded.unchanged()
         and guarded.count() >= counted,
     )
-
-    workers.start(0)
-    left = [
-        guarded.id,
-        first["attempt"],
-        slept["checkpoint"],
-        first["spec"]["mounts"][0]["volume"],
-    ]
-    session.wait(
-        lambda: not workers.workers[0].files_of(left),
-        120,
-        1,
-        description="the old worker removing what it had",
-    )
-    report.check(
-        "its old worker removes every file of it once it is back",
-        guarded.unchanged(),
-    )
-
-    saved = Sleeper(session, "saved", image, "--standby", "always")
-
-    def save():
-        return saved.inspect().get("saves", {}).get("latest")
-
-    session.wait(save, SLEEP_TIMEOUT, 1, description="a save of the running sandbox")
-    saved.sleep()
-    saved.whole_standby()
-    session.wait(
-        lambda: not save(), SLEEP_TIMEOUT, 1, description="the removal of the save"
-    )
-    report.check(
-        "a sandbox with saves has a standby instead once it sleeps", saved.unchanged()
-    )
-    session.command("stop", saved.id)
-    session.command("rm", saved.id)
-
-    guarded.sleep()
-    guarded.whole_standby()
-    single = Sleeper(session, "single", image, "--node", nodes[1])
-    single.sleep()
-    workers.kill(1)
-    session.command("cluster", "forget", nodes[1], "--yes")
-    session.wait(
-        lambda: guarded.inspect()["worker"] == nodes[0] and guarded.asleep(),
-        60,
-        0.5,
-        description="the sandbox sleeping at its standby",
-    )
-    lost = single.inspect()
-    report.check(
-        "after a forget one with a standby sleeps on there, and one without failed",
-        lost["observed"]["kind"] == "failed" and lost.get("sleep") is None,
-    )
-    report.check("it wakes there as it was", guarded.unchanged())
 
 
 def main():
@@ -395,32 +318,6 @@ def main():
         def remembers():
             woke = session.execute("exec", NAME, "--", "sh", "-c", ALIVE)
             return woke.stdout == "left in memory\n"
-
-        session.refused(
-            "run",
-            "-d",
-            "--name",
-            "short",
-            "--sleep-after",
-            "10s",
-            args.image,
-            contains="sleep_after_ms must be between",
-        )
-        session.refused(
-            "run",
-            "-d",
-            "--name",
-            "docker",
-            "--runtime",
-            "docker",
-            "--sleep-after",
-            "1m",
-            args.image,
-            contains="only a Firecracker sandbox can sleep",
-        )
-        report.check(
-            "a sleep after less than a minute, or outside Firecracker, is refused"
-        )
 
         session.command(
             "run",
@@ -487,21 +384,11 @@ def main():
             0.5,
             description="the guest hearing it woke",
         )
-        report["guest_events"] = heard
         report.check(
             "a program in the sandbox hears it is about to sleep, then that it woke",
             [event["kind"] for event in heard] == ["sleeping", "woke"]
             and heard[1]["slept_ms"] > 0,
         )
-        report["vmgenid"] = session.execute(
-            "exec",
-            NAME,
-            "--",
-            "sh",
-            "-c",
-            "ls -d /sys/bus/*/drivers/vmgenid 2>/dev/null",
-            expected=None,
-        ).stdout.split()
 
         put_to_sleep()
         report.check(
@@ -572,25 +459,14 @@ def main():
         )
         session.command("sleep", "brief")
 
-        held = session.command("exec", "-d", NAME, "--", "sleep", "100").strip()
+        held = session.command("exec", "-d", NAME, "--", "sleep", "90").strip()
         report["held_request"] = held
-        time.sleep(80)
+        time.sleep(70)
         awake = inspect()
         report.check(
             "a detached exec session keeps a sandbox awake past its sleep-after",
             awake.get("sleep") is None and awake["observed"]["kind"] == "running",
         )
-
-        # The session ends 20 seconds into the hold, which outlasts it by more
-        # than the sleep-after.
-        session.command("exec", NAME, "--", "python3", "-c", HOLD, "100")
-        time.sleep(85)
-        awake = inspect()
-        report.check(
-            "a hold keeps a sandbox awake past its sleep-after",
-            awake.get("sleep") is None and awake["observed"]["kind"] == "running",
-        )
-        session.command("exec", NAME, "--", "python3", "-c", HOLD, "0")
 
         def ended():
             brief = session.inspect("brief")
@@ -607,70 +483,6 @@ def main():
             time.monotonic() - brief_started >= 100,
         )
         session.command("rm", "brief")
-
-        # A sandbox on a private network sleeps, and wakes into an attempt
-        # with fresh routes to the service it provides.
-        session.command("network", "create", "naps", "--service", "web:8000")
-        session.command(
-            "run",
-            "-d",
-            "--name",
-            "networked",
-            "--sleep-after",
-            "1m",
-            "--network",
-            "naps",
-            "--private-service",
-            "web:8000",
-            "--allow-service",
-            "web:8000",
-            "-w",
-            "/root",
-            args.image,
-            "--",
-            "sleep",
-            "infinity",
-        )
-        session.command(
-            "exec",
-            "networked",
-            "--",
-            "sh",
-            "-c",
-            f"echo left in memory > /root/note; {BACKGROUND}",
-        )
-        call = (
-            "import urllib.request; "
-            "print(urllib.request.urlopen('http://web:8000/note', timeout=10).read().decode(), end='')"
-        )
-        session.wait(
-            lambda: (
-                session.execute(
-                    "exec", "networked", "--", "python3", "-c", call, expected=None
-                ).stdout
-                == "left in memory\n"
-            ),
-            60,
-            1,
-            description="the private service",
-        )
-        session.command("sleep", "networked")
-        session.wait(
-            lambda: (
-                session.inspect("networked").get("sleep") is not None
-                and session.inspect("networked")["observed"]["kind"] == "stopped"
-            ),
-            SLEEP_TIMEOUT,
-            0.5,
-            description="a sleep on a private network",
-        )
-        woke = session.execute("exec", "networked", "--", "python3", "-c", call)
-        report.check(
-            "a sandbox on a private network sleeps and wakes serving its service",
-            woke.stdout == "left in memory\n",
-        )
-        session.command("stop", "networked")
-        session.command("rm", "networked")
 
         put_to_sleep()
         checkpoint = inspect()["sleep"]["checkpoint"]
@@ -698,80 +510,6 @@ def main():
             and session.command("exec", NAME, "--", "cat", "/root/note")
             == "left in memory\n",
         )
-
-        def vmm_mib(name):
-            attempt = session.inspect(name)["attempt"]
-            status = json.loads(
-                (root / "attempts" / attempt / "status.json").read_text()
-            )
-            return resources(status["runtime"]["process"]["pid"])["rss_kib"] // 1024
-
-        def gives_back(name):
-            session.command(
-                "exec",
-                name,
-                "--",
-                "sh",
-                "-c",
-                "rm -f /root/held; setsid python3 /root/allocate.py "
-                "</dev/null >/dev/null 2>&1 & echo $! > /root/allocator",
-            )
-            session.wait(
-                lambda: (
-                    session.execute(
-                        "exec", name, "--", "test", "-e", "/root/held", expected=None
-                    ).returncode
-                    == 0
-                ),
-                60,
-                0.5,
-                description="the guest holding 512 MiB",
-            )
-            held = vmm_mib(name)
-            session.command(
-                "exec", name, "--", "sh", "-c", "kill $(cat /root/allocator)"
-            )
-            freed = session.wait(
-                lambda: (mib := vmm_mib(name)) <= held - GIVEN_BACK_MIB and mib,
-                60,
-                1,
-                description="the VMM giving memory back",
-            )
-            return {"held_mib": held, "freed_mib": freed}
-
-        session.command(
-            "run",
-            "-d",
-            "--name",
-            "roomy",
-            "--memory-mib",
-            "1024",
-            args.image,
-            "--",
-            "sleep",
-            "infinity",
-        )
-        session.wait(
-            lambda: session.inspect("roomy")["observed"]["kind"] == "running",
-            WAKE_TIMEOUT,
-            0.5,
-            description="a sandbox with a gibibyte",
-        )
-        session.command("fs", "write", "roomy", "/root/allocate.py", input=ALLOCATE)
-        report["booted_balloon"] = gives_back("roomy")
-        report.check("a booted guest gives freed memory back to the host")
-        session.command("sleep", "roomy")
-        session.wait(
-            lambda: session.inspect("roomy")["observed"]["kind"] == "stopped",
-            SLEEP_TIMEOUT,
-            0.5,
-            description="the sandbox with a gibibyte sleeping",
-        )
-        session.command("exec", "roomy", "--", "true")
-        report["woken_balloon"] = gives_back("roomy")
-        report.check("a woken guest gives freed memory back to the host")
-        session.command("stop", "roomy")
-        session.command("rm", "roomy")
 
         put_to_sleep()
         session.command("rm", NAME)

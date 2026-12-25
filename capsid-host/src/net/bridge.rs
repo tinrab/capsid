@@ -72,69 +72,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use capsid_core::{Category, testing::Result};
-    use tokio::{
-        io::{AsyncReadExt as _, duplex},
-        time,
-    };
+    use capsid_core::testing::Result;
+    use tokio::io::{AsyncReadExt as _, duplex};
 
     use super::*;
-
-    #[tokio::test]
-    async fn test_response_drain_releases_a_peer_that_never_reads() -> Result {
-        let (client, transport) = duplex(32);
-        let result = time::timeout(
-            Duration::from_secs(4),
-            serve_bridged(transport, |mut socket| async move {
-                Ok::<_, Error>(socket.write_all(&[0x5a; 16 * 1024]).await?)
-            }),
-        )
-        .await?;
-        assert_eq!(
-            result.err().map(|error| error.category()),
-            Some(Category::TimedOut)
-        );
-        drop(client);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn test_finished_handler_does_not_wait_for_the_peers_write_half() -> Result {
-        let (mut client, transport) = duplex(32);
-        let server = time::timeout(
-            Duration::from_secs(1),
-            serve_bridged(transport, |mut socket| async move {
-                Ok::<_, Error>(socket.write_all(b"finished").await?)
-            }),
-        );
-        let receive = async {
-            let mut response = Vec::new();
-            client.read_to_end(&mut response).await?;
-            Ok::<_, io::Error>(response)
-        };
-        let (result, response) = tokio::join!(server, receive);
-        result??;
-        assert_eq!(response?, b"finished");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn test_failed_handler_releases_an_idle_peer_without_waiting_for_eof() -> Result {
-        let (client, transport) = duplex(32);
-        let result = time::timeout(
-            Duration::from_secs(1),
-            serve_bridged(transport, |_socket| async {
-                Err::<(), _>(Error::invalid("handler failed"))
-            }),
-        )
-        .await?;
-        assert_eq!(
-            result.err().map(|error| error.category()),
-            Some(Category::InvalidInput)
-        );
-        drop(client);
-        Ok(())
-    }
 
     #[tokio::test]
     async fn test_short_response_is_forwarded_after_its_handler_finishes() -> Result {

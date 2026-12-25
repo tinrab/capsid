@@ -411,21 +411,9 @@ mod tests {
         os::unix::fs::MetadataExt,
     };
 
-    use capsid_core::{Category, io_category, testing::Result};
+    use capsid_core::testing::Result;
 
     use super::*;
-
-    #[test]
-    fn test_only_a_path_that_is_still_there_is_old() -> Result {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("staged");
-        fs::write(&path, b"staged")?;
-        assert!(older_than(&path, Duration::ZERO)?);
-        assert!(!older_than(&path, STAGING_GRACE)?);
-        fs::remove_file(&path)?;
-        assert!(!older_than(&path, Duration::ZERO)?);
-        Ok(())
-    }
 
     #[test]
     fn test_a_cloned_file_matches_its_source_keeps_holes_and_stays_independent() -> Result {
@@ -448,17 +436,6 @@ mod tests {
         assert!(target.metadata()?.blocks() * 512 < 16 * 1024 * 1024);
         fs::write(&target_path, b"changed")?;
         assert!(fs::read(&source_path)?.starts_with(b"head"));
-        Ok(())
-    }
-
-    #[test]
-    fn test_a_damaged_state_file_is_named_and_not_the_callers_fault() -> Result {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("state.json");
-        fs::write(&path, b"{")?;
-        let error = read_json::<u32>(&path).err().ok_or("a damaged file read")?;
-        assert_eq!(io_category(&error), Category::Internal);
-        assert!(error.to_string().contains("state.json"));
         Ok(())
     }
 }

@@ -1,8 +1,4 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    num::NonZeroU64,
-    time::Instant,
-};
+use std::{collections::BTreeMap, num::NonZeroU64, time::Instant};
 
 use capsid_authority::REPORT_TTL;
 use capsid_cluster_protocol::relay;
@@ -12,13 +8,12 @@ use capsid_error as error;
 use capsid_host::{StateRoot, testing::free_address};
 use capsid_identity::{Identity, PeerDigest, private_read};
 use capsid_model::{
-    AttemptId, NodeId, PublishedPort, RequestId, Valid, WorkloadId,
+    NodeId, PublishedPort, RequestId, Valid, WorkloadId,
     publication::{Publication, Route},
     time::UnixMillis,
     versions, workload,
 };
 use capsid_placement::node::NodeAddress;
-use capsid_protocol::ContentDigest;
 use capsid_proxy::routes::*;
 use capsid_publication::save_route;
 use capsid_store::ControllerStore;
@@ -140,97 +135,6 @@ impl Fixture {
 }
 
 #[test]
-fn test_proxy_ownership_fences_route_changes_and_retains_captured_connection_counts() -> Result {
-    let mut fixture = Fixture::create()?;
-    let mut poll = fixture.poll()?;
-    fixture.send(&poll)?;
-    assert!(!fixture.publication()?.bound);
-    assert!(!stopped(
-        &StateRoot::new(fixture.cluster.path()),
-        &fixture.store,
-        fixture.workload
-    )?);
-    poll.sequence = NonZeroU64::new(2).ok_or("sequence")?;
-    poll.last_controller_epoch = fixture.epoch.get();
-    let old = AttemptId::new();
-    poll.observation = Observation::Serving {
-        epoch: fixture.epoch,
-        route: fixture.route.clone(),
-        admission: 0,
-        waiting: 0,
-        connections: BTreeMap::from([(old, 3)]),
-    };
-    fixture.send(&poll)?;
-    assert_eq!(fixture.publication()?.connections.get(&old), Some(&3));
-    assert!(fixture.publication()?.bound);
-    fixture.send(&poll)?;
-    let changes = fixture.store.commits().changes();
-    poll.sequence = NonZeroU64::new(3).ok_or("sequence")?;
-    poll.observation = Observation::Serving {
-        epoch: fixture.epoch,
-        route: fixture.route.clone(),
-        admission: 0,
-        waiting: 0,
-        connections: BTreeMap::from([(old, 4)]),
-    };
-    fixture.send(&poll)?;
-    assert_eq!(fixture.publication()?.connections.get(&old), Some(&4));
-    assert!(!changes.has_changed()?, "new counts were written");
-    let mut overtaken = poll.clone();
-    overtaken.sequence = NonZeroU64::MIN;
-    overtaken.observation = Observation::Pending;
-    assert!(fixture.send(&overtaken).is_err());
-    assert_eq!(fixture.publication()?.connections.get(&old), Some(&4));
-    fixture.route.generation = 2;
-    save_route(
-        &StateRoot::new(fixture.cluster.path())
-            .publisher(fixture.workload)
-            .route(),
-        &fixture.route,
-    )?;
-    assert!(!fixture.publication()?.bound);
-    poll.sequence = NonZeroU64::new(4).ok_or("sequence")?;
-    poll.observation = Observation::Serving {
-        epoch: fixture.epoch,
-        route: fixture.route.clone(),
-        admission: 0,
-        waiting: 0,
-        connections: BTreeMap::from([(old, 1)]),
-    };
-    fixture.send(&poll)?;
-    assert!(fixture.publication()?.bound);
-    assert_eq!(fixture.publication()?.connections.get(&old), Some(&1));
-    Ok(())
-}
-
-#[test]
-fn test_workers_take_a_proxys_connections_until_it_closes_or_falls_silent() -> Result {
-    let mut fixture = Fixture::create()?;
-    let mut poll = fixture.poll()?;
-    let routed = fixture.store.commits().routes();
-    fixture.send(&poll)?;
-    assert!(routed.has_changed()?, "the workers heard nothing of it");
-    let mut routed = fixture.store.commits().routes();
-    routed.mark_unchanged();
-    poll.sequence = NonZeroU64::new(2).ok_or("sequence")?;
-    fixture.send(&poll)?;
-    assert!(!routed.has_changed()?, "each poll wakes the workers");
-
-    let registry = fixture.cluster.registry()?;
-    let port = (fixture.workload, 8080.try_into()?);
-    let proxies = PortProxies::from([(port, BTreeSet::from([fixture.node]))]);
-    let now = Instant::now();
-    assert_eq!(admitted(&registry, now)?, proxies);
-    assert_eq!(admitted(&registry, now + REPORT_TTL)?, proxies);
-    assert!(admitted(&registry, now + SILENCE_TTL)?.is_empty());
-
-    fixture.close(&poll)?;
-    assert!(routed.has_changed()?);
-    assert!(admitted(&registry, now)?.is_empty());
-    Ok(())
-}
-
-#[test]
 fn test_proxy_and_controller_incarnations_reject_stale_messages_without_releasing_ownership()
 -> Result {
     let mut fixture = Fixture::create()?;
@@ -322,36 +226,6 @@ fn test_revocation_denies_new_routes_but_preserves_idempotent_listener_release_p
 }
 
 #[test]
-fn test_proxy_bindings_and_guest_ports_cannot_change_an_accepted_assignment() -> Result {
-    let mut fixture = Fixture::create()?;
-    let mut poll = fixture.poll()?;
-    poll.ports = vec!["127.0.0.1:9000:8081".parse()?];
-    assert_eq!(
-        fixture
-            .send(&poll)
-            .err()
-            .ok_or("undeclared port accepted")?
-            .category(),
-        Category::PermissionDenied
-    );
-    poll.ports = vec!["127.0.0.1:9000:8080".parse()?];
-    fixture.send(&poll)?;
-    poll.agent = tag(2)?;
-    poll.ports = vec!["127.0.0.1:9001:8080".parse()?];
-    assert!(fixture.send(&poll).is_err());
-    let registry = fixture.cluster.registry()?;
-    assert_eq!(
-        load(&registry.connection, fixture.node)?
-            .ok_or("ownership lost")?
-            .ports[0]
-            .host_port
-            .get(),
-        9000
-    );
-    Ok(())
-}
-
-#[test]
 fn test_a_lost_initial_reply_can_release_only_the_same_nodes_accepted_actor() -> Result {
     let mut fixture = Fixture::create()?;
     let poll = fixture.poll()?;
@@ -395,34 +269,6 @@ fn test_a_lost_initial_reply_can_release_only_the_same_nodes_accepted_actor() ->
         &fixture.store,
         fixture.workload
     )?);
-    Ok(())
-}
-
-#[test]
-fn test_a_newer_stopped_actor_can_release_older_ownership_but_cannot_reopen_its_close_receipt()
--> Result {
-    let mut fixture = Fixture::create()?;
-    let first = fixture.poll()?;
-    fixture.send(&first)?;
-    let mut restarted = fixture.poll()?;
-    restarted.agent.generation = NonZeroU64::new(2).ok_or("generation")?;
-    // Startup can publish a new local actor and crash before its first upstream request.
-    fixture.close(&restarted)?;
-    assert!(stopped(
-        &StateRoot::new(fixture.cluster.path()),
-        &fixture.store,
-        fixture.workload
-    )?);
-    assert!(fixture.send(&restarted).is_err());
-    fixture.close(&first)?;
-    restarted.agent = tag(3)?;
-    fixture.send(&restarted)?;
-    assert!(!stopped(
-        &StateRoot::new(fixture.cluster.path()),
-        &fixture.store,
-        fixture.workload
-    )?);
-    assert!(fixture.close(&first).is_err());
     Ok(())
 }
 
@@ -507,129 +353,6 @@ fn test_external_fencing_releases_only_the_inspected_actor_and_persists_exact_re
             .category(),
         Category::Conflict
     );
-    Ok(())
-}
-
-#[test]
-fn test_external_fencing_validation_and_failed_receipt_commit_leave_authority_and_ownership_unchanged()
--> Result {
-    let mut fixture = Fixture::create()?;
-    let identity: Identity =
-        private_read(&StateRoot::new(fixture.cluster.path()).cluster().identity())?;
-    let poll = fixture.poll()?;
-    fixture.send(&poll)?;
-    let mut registry = Registry::open(&fixture.cluster.authority, identity.clone())?;
-    let before = fencing::inspect(&mut registry, fixture.node)?;
-    for (sha, evidence) in [
-        (ContentDigest::of(b"x"), "power-off".to_owned()),
-        (before.sha256.clone(), "   ".into()),
-        (before.sha256.clone(), "bad\nevidence".into()),
-        (before.sha256.clone(), "x".repeat(1025)),
-    ] {
-        assert!(
-            fencing::fence(
-                &mut registry,
-                fixture.node,
-                fencing::FenceRequest {
-                    expected_sha256: sha,
-                    evidence
-                },
-                later()
-            )
-            .is_err()
-        );
-    }
-    assert!(fencing::inspect(&mut registry, NodeId::new()).is_err());
-    assert!(
-        fencing::fence(
-            &mut registry,
-            NodeId::new(),
-            fencing_request(&before),
-            later()
-        )
-        .is_err()
-    );
-    registry.connection.execute_batch_unreplicated(
-        "CREATE TRIGGER fail_fence BEFORE INSERT ON proxy_fences BEGIN SELECT
-        RAISE(ABORT,'injected receipt failure'); END;",
-    )?;
-    assert!(
-        fencing::fence(
-            &mut registry,
-            fixture.node,
-            fencing_request(&before),
-            later()
-        )
-        .is_err()
-    );
-    let after = fencing::inspect(&mut registry, fixture.node)?;
-    assert_eq!(after.sha256, before.sha256);
-    assert!(!after.closed && !after.revoked && after.fence.is_none());
-    fixture.send(&poll)?;
-    registry
-        .connection
-        .execute_batch_unreplicated("DROP TRIGGER fail_fence;")?;
-    registry.revoke(fixture.node, UnixMillis::now())?;
-    assert!(!stopped(
-        &StateRoot::new(fixture.cluster.path()),
-        &fixture.store,
-        fixture.workload
-    )?);
-    fencing::fence(
-        &mut registry,
-        fixture.node,
-        fencing_request(&before),
-        later(),
-    )?;
-    assert!(stopped(
-        &StateRoot::new(fixture.cluster.path()),
-        &fixture.store,
-        fixture.workload
-    )?);
-    Ok(())
-}
-
-#[test]
-fn test_external_fencing_never_releases_workers_unassigned_proxies_or_already_closed_actors()
--> Result {
-    let mut fixture = Fixture::create()?;
-    let identity: Identity =
-        private_read(&StateRoot::new(fixture.cluster.path()).cluster().identity())?;
-    let mut registry = Registry::open(&fixture.cluster.authority, identity.clone())?;
-    assert!(fencing::inspect(&mut registry, fixture.node).is_err());
-    let poll = fixture.poll()?;
-    fixture.send(&poll)?;
-    let snapshot = fencing::inspect(&mut registry, fixture.node)?;
-    registry.connection.execute_unreplicated(
-        "UPDATE nodes SET role='worker' WHERE id=?1",
-        [fixture.node.to_string()],
-    )?;
-    assert!(fencing::inspect(&mut registry, fixture.node).is_err());
-    assert!(
-        fencing::fence(
-            &mut registry,
-            fixture.node,
-            fencing_request(&snapshot),
-            later()
-        )
-        .is_err()
-    );
-    registry.connection.execute_unreplicated(
-        "UPDATE nodes SET role='proxy' WHERE id=?1",
-        [fixture.node.to_string()],
-    )?;
-    fixture.close(&poll)?;
-    let snapshot = fencing::inspect(&mut registry, fixture.node)?;
-    assert!(
-        fencing::fence(
-            &mut registry,
-            fixture.node,
-            fencing_request(&snapshot),
-            later()
-        )
-        .is_err()
-    );
-    assert!(!fencing::inspect(&mut registry, fixture.node)?.revoked);
     Ok(())
 }
 

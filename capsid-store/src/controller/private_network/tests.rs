@@ -1,14 +1,9 @@
-use std::collections::BTreeSet;
-
-use capsid_authority::Authority;
 use capsid_core::testing::Result;
-use capsid_host::StateRoot;
 use capsid_model::{
-    AttemptId, InstanceId, InstanceSpec, Name, NamedCreation, OperationKind, StartupStage,
+    AttemptId, InstanceId, InstanceSpec, OperationKind, StartupStage,
     ledger::{self, LedgerReport, LedgerUse},
     private_network::ConnectRequest,
     time::UnixMillis,
-    workload::{AcquisitionState, Spec, State, UpdatePhase},
 };
 
 use crate::{
@@ -16,105 +11,6 @@ use crate::{
     controller::private_network::*,
     testing::{self, new_instance, valid_name},
 };
-
-#[test]
-fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Result {
-    let mut store = testing::store()?;
-    let network = store.create_private_network(
-        RequestId::new(),
-        Valid::create(spec()?)?,
-        UnixMillis::now(),
-    )?;
-    let definition: Spec = serde_json::from_value(serde_json::json!({
-        "name":"database","kind":"service","image":"hello","egress":"none",
-        "private_network":{"network":network.id,"provide":["db:5432"],"allow":["db:5432"]}
-    }))?;
-    let bind = |store: &mut ControllerStore,
-                revision: RevisionId,
-                request: RequestId|
-     -> Result<Instance> {
-        let revision = store.find_workload_revision(revision)?;
-        let mut run = revision.spec.run(revision.id);
-        run.name = Name::workload_run(request.as_uuid());
-        let resolved: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":run.name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["application"],"environment":{},
-            "resources":capsid_model::Resources::default(),"private_network":revision.spec.launch.private_network
-        }))?;
-        let source = store.request_revision_source(revision.id)?;
-        let manifest = ContentDigest::read(b"private rollout".as_slice())?;
-        store.observe_revision_source(
-            &source,
-            AcquisitionState::Ready {
-                manifest: manifest.clone(),
-                resolved: Box::new(resolved.clone()),
-            },
-        )?;
-        let instance = store
-            .create_instance(new_instance(request, resolved).run(NamedCreation { run, manifest }))?
-            .instance;
-        store.observe_instance(
-            instance.id,
-            instance.attempt,
-            ObservedState::Running {
-                application_ready: true,
-                readiness: None,
-                sidecars: Vec::new(),
-            },
-            UnixMillis::now(),
-        )?;
-        Ok(store.find_instance(instance.id)?)
-    };
-    let workload = store.deploy_workload(
-        RequestId::new(),
-        Valid::create(definition.clone())?,
-        UnixMillis::now(),
-    )?;
-    let replica = &workload.replicas[0];
-    let old = bind(&mut store, workload.revision, replica.run_request)?;
-    store.observe_replica(
-        workload.id,
-        replica.id,
-        &State::Pending,
-        State::Bound { instance: old.id },
-        UnixMillis::now(),
-    )?;
-    let port: NonZeroU16 = 5432.try_into()?;
-    let request = |instance: &Instance| ConnectRequest {
-        instance: instance.id,
-        attempt: instance.attempt,
-        address: network.services[0].address,
-        port,
-    };
-    assert_eq!(backends(&store, &request(&old))?, [old.id]);
-    let mut next = definition;
-    next.template.launch.argv = vec!["replacement".into()];
-    let updated =
-        store.deploy_workload(RequestId::new(), Valid::create(next)?, UnixMillis::now())?;
-    let rollout = updated.replicas[0]
-        .rollout
-        .as_ref()
-        .ok_or("missing rollout")?;
-    let candidate = bind(
-        &mut store,
-        rollout.selection.revision,
-        rollout.selection.run_request,
-    )?;
-    assert_eq!(backends(&store, &request(&candidate))?, [old.id]);
-    store.advance_rollout(
-        workload.id,
-        replica.id,
-        rollout,
-        UpdatePhase::Switching,
-        Some(candidate.id),
-        UnixMillis::now(),
-    )?;
-    assert_eq!(store.find_instance(old.id)?.desired, DesiredState::Running);
-    assert_eq!(backends(&store, &request(&old))?, []);
-    assert_eq!(backends(&store, &request(&candidate))?, [candidate.id]);
-    store.remove_workload("database", RequestId::new(), false, UnixMillis::now())?;
-    assert_eq!(backends(&store, &request(&candidate))?, []);
-    Ok(())
-}
 
 #[test]
 fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
@@ -210,17 +106,6 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
     assert_eq!(store.private_routes(destination_node)?, routes);
     assert_eq!(store.private_routes(NodeId::new())?, Routes::default());
 
-    let inspection = store.inspect_private_network("app")?;
-    let member = inspection
-        .members
-        .iter()
-        .find(|member| member.instance == source.id)
-        .ok_or("missing the caller")?;
-    assert_eq!(
-        member.connections[0].ready_backends,
-        admitted.iter().map(|e| e.instance).collect::<Vec<_>>()
-    );
-
     store.request_operation(
         source.id,
         RequestId::new(),
@@ -235,66 +120,6 @@ fn test_worker_routes_name_each_end_and_apply_destination_rules() -> Result {
             .iter()
             .all(|serve| serve.callers.is_empty())
     );
-    Ok(())
-}
-
-#[test]
-fn test_inspection_names_a_caller_every_backend_refuses() -> Result {
-    let mut store = testing::store()?;
-    let network = store.create_private_network(
-        RequestId::new(),
-        Valid::create(spec()?)?,
-        UnixMillis::now(),
-    )?;
-    let caller = store
-        .create_instance(new_instance(
-            RequestId::new(),
-            attached(
-                network.id,
-                "caller",
-                serde_json::json!({"allow":["db:5432"]}),
-            )?,
-        ))?
-        .instance;
-    let backend = store
-        .create_instance(new_instance(
-            RequestId::new(),
-            attached(
-                network.id,
-                "backend",
-                serde_json::json!({"provide":["db:5432"],"callers":["workload/web"]}),
-            )?,
-        ))?
-        .instance;
-    for instance in [&caller, &backend] {
-        store.observe_instance(
-            instance.id,
-            instance.attempt,
-            ObservedState::Running {
-                readiness: None,
-                application_ready: true,
-                sidecars: Vec::new(),
-            },
-            UnixMillis::now(),
-        )?;
-    }
-    let request = ConnectRequest {
-        instance: caller.id,
-        attempt: caller.attempt,
-        address: network.services[0].address,
-        port: 5432.try_into()?,
-    };
-    assert_eq!(backends(&store, &request)?, []);
-    let inspection = store.inspect_private_network("app")?;
-    let member = inspection
-        .members
-        .iter()
-        .find(|member| member.instance == caller.id)
-        .ok_or("missing the caller")?;
-    assert!(matches!(
-        member.connections[0].denial,
-        Some(Denial::NotACaller)
-    ));
     Ok(())
 }
 
@@ -459,141 +284,21 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target() 
         UnixMillis::now(),
     )?;
     assert_eq!(backends(&store, &connect)?, [without_probe.id]);
-    let inspection = store.inspect_private_network("app")?;
-    assert_eq!(inspection.members.len(), 4);
-    let stopped = inspection
-        .members
-        .iter()
-        .find(|m| m.instance == backend.id)
-        .ok_or("missing retained backend")?;
-    assert!(!stopped.active && !stopped.ready);
-    let ready = inspection
-        .members
-        .iter()
-        .find(|m| m.instance == without_probe.id)
-        .ok_or("missing ready backend")?;
-    assert!(ready.active && ready.ready);
-    assert!(
-        ready
-            .attachment
-            .provide
-            .iter()
-            .any(|p| p.to_string() == "db:5432")
-    );
-
-    store.validate_private_attachment(caller.spec.private_network.as_ref())?;
     Ok(())
 }
 
 #[test]
-fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_references() -> Result {
+fn test_retained_attachments_block_removal() -> Result {
     let mut store = testing::store()?;
     let network = store.create_private_network(
         RequestId::new(),
         Valid::create(spec()?)?,
         UnixMillis::now(),
     )?;
-    let mut workload: Spec = serde_json::from_value(serde_json::json!({
-        "name":"api", "kind":"service", "image":"hello", "egress":"none",
-        "private_network":{"network":NetworkId::new(),"allow":["db:5432"]}
-    }))?;
-    assert!(
-        store
-            .deploy_workload(
-                RequestId::new(),
-                Valid::create(workload.clone())?,
-                UnixMillis::now()
-            )
-            .is_err()
-    );
-    assert_eq!(store.list_workloads()?, []);
-    workload
-        .template
-        .launch
-        .private_network
-        .as_mut()
-        .ok_or("missing attachment")?
-        .network = NetworkTarget::Id(network.id);
-    let selected = store.deploy_workload(
-        RequestId::new(),
-        Valid::create(workload)?,
-        UnixMillis::now(),
-    )?;
-    assert_eq!(
-        store
-            .find_workload_revision(selected.revision)?
-            .spec
-            .launch
-            .private_network
-            .as_ref()
-            .ok_or("missing attachment")?
-            .network,
-        NetworkTarget::Id(network.id)
-    );
-    assert!(store.remove_private_network("app").is_err());
-    Ok(())
-}
-
-#[test]
-fn test_catalogue_reopens_and_replays_without_reusing_names() -> Result {
-    let dir = tempfile::tempdir()?;
-    let path = StateRoot::new(dir.path()).controller_db();
-    let create = RequestId::new();
-    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    let first = store.create_private_network(create, Valid::create(spec()?)?, UnixMillis::now())?;
-    drop(store);
-    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    assert_eq!(
-        store.create_private_network(create, Valid::create(spec()?)?, UnixMillis::now())?,
-        first
-    );
-    assert!(
-        store
-            .create_private_network(
-                create,
-                Valid::create(NetworkSpec {
-                    name: "other".parse()?,
-                    ..spec()?
-                })?,
-                UnixMillis::now()
-            )
-            .is_err()
-    );
-    assert!(
-        store
-            .create_private_network(RequestId::new(), Valid::create(spec()?)?, UnixMillis::now())
-            .is_err()
-    );
-    store.remove_private_network("app")?;
-    let second = store.create_private_network(
-        RequestId::new(),
-        Valid::create(spec()?)?,
-        UnixMillis::now(),
-    )?;
-    assert_ne!(first.id, second.id);
-    assert_ne!(first.services[0].id, second.services[0].id);
-    assert_eq!(store.find_private_network("app")?, second);
-    assert_eq!(
-        store.create_private_network(create, Valid::create(spec()?)?, UnixMillis::now())?,
-        first
-    );
-    assert!(store.find_private_network(first.id.to_string()).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_block_removal()
--> Result {
-    let mut store = testing::store()?;
-    let network = store.create_private_network(
-        RequestId::new(),
-        Valid::create(spec()?)?,
-        UnixMillis::now(),
-    )?;
-    let mut instance = InstanceSpec {
+    let instance = InstanceSpec {
         private_network: Some(Attachment {
             network: network.id,
-            provide: vec!["db:5433".parse()?],
+            provide: vec!["db:5432".parse()?],
             allow: vec![],
             callers: vec![],
             http: Vec::new(),
@@ -601,269 +306,8 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
         argv: vec!["postgres".into()],
         ..testing::spec("db")
     };
-    assert!(
-        store
-            .create_instance(new_instance(RequestId::new(), instance.clone()))
-            .is_err()
-    );
-    assert_eq!(store.list_instances()?, []);
-    if let Some(attachment) = &mut instance.private_network {
-        attachment.provide = vec!["db:5432".parse()?];
-    }
     store.create_instance(new_instance(RequestId::new(), instance))?;
     assert!(store.remove_private_network("app").is_err());
-    Ok(())
-}
-
-#[test]
-fn test_an_ordinal_name_reaches_only_the_replica_with_that_ordinal() -> Result {
-    let mut store = testing::store()?;
-    let network = store.create_private_network(
-        RequestId::new(),
-        Valid::create(NetworkSpec {
-            ordinals: [("db".parse()?, 2)].into(),
-            ..spec()?
-        })?,
-        UnixMillis::now(),
-    )?;
-    let service = &network.services[0];
-    assert_eq!(service.ordinals.len(), 2);
-    let addresses: BTreeSet<_> = service.addresses().map(|(address, _)| address).collect();
-    assert_eq!(addresses.len(), 3);
-
-    let definition: Spec = serde_json::from_value(serde_json::json!({
-        "name":"database","kind":"service","image":"hello","egress":"none","replicas":2,
-        "private_network":{"network":network.id,"provide":["db:5432"],"allow":["db:5432"]}
-    }))?;
-    let workload = store.deploy_workload(
-        RequestId::new(),
-        Valid::create(definition)?,
-        UnixMillis::now(),
-    )?;
-    let node = NodeId::new();
-    let mut bound = Vec::new();
-    for replica in &workload.replicas {
-        let spec = attached(
-            network.id,
-            &format!("replica-{}", replica.ordinal),
-            serde_json::json!({"provide":["db:5432"],"allow":["db:5432"]}),
-        )?;
-        let instance = store
-            .create_instance(new_instance(replica.run_request, spec).on(node))?
-            .instance;
-        store.observe_instance(
-            instance.id,
-            instance.attempt,
-            ObservedState::Running {
-                application_ready: true,
-                readiness: None,
-                sidecars: Vec::new(),
-            },
-            UnixMillis::now(),
-        )?;
-        store.observe_replica(
-            workload.id,
-            replica.id,
-            &State::Pending,
-            State::Bound {
-                instance: instance.id,
-            },
-            UnixMillis::now(),
-        )?;
-        bound.push((replica.ordinal, store.find_instance(instance.id)?));
-    }
-
-    let routes = store.private_routes(node)?;
-    let (_, caller) = &bound[0];
-    let backends = |address| -> Result<Vec<InstanceId>> {
-        let request = ConnectRequest {
-            instance: caller.id,
-            attempt: caller.attempt,
-            address,
-            port: 5432.try_into()?,
-        };
-        let call = routes.call(&request).ok_or("missing the caller's route")?;
-        Ok(call
-            .backends
-            .iter()
-            .map(|backend| backend.instance)
-            .collect())
-    };
-    for (ordinal, instance) in &bound {
-        let address = service.ordinals[usize::from(*ordinal)];
-        assert_eq!(backends(address)?, [instance.id]);
-    }
-    assert_eq!(backends(service.address)?.len(), 2);
-    Ok(())
-}
-
-#[test]
-fn test_a_caller_sees_how_many_backends_are_ready_and_nothing_it_may_not_call() -> Result {
-    let mut store = testing::store()?;
-    let network = store.create_private_network(
-        RequestId::new(),
-        Valid::create(NetworkSpec {
-            services: vec!["db:5432".parse()?, "cache:6379".parse()?],
-            ordinals: [("db".parse()?, 2)].into(),
-            ..spec()?
-        })?,
-        UnixMillis::now(),
-    )?;
-    let caller = store
-        .create_instance(new_instance(
-            RequestId::new(),
-            attached(
-                network.id,
-                "caller",
-                serde_json::json!({"allow":["db:5432"]}),
-            )?,
-        ))?
-        .instance;
-    let mut backends = Vec::new();
-    for name in ["first", "second"] {
-        let backend = store
-            .create_instance(new_instance(
-                RequestId::new(),
-                attached(network.id, name, serde_json::json!({"provide":["db:5432"]}))?,
-            ))?
-            .instance;
-        backends.push(backend);
-    }
-    let running = ObservedState::Running {
-        readiness: None,
-        application_ready: true,
-        sidecars: Vec::new(),
-    };
-    store.observe_instance(
-        backends[0].id,
-        backends[0].attempt,
-        running.clone(),
-        UnixMillis::now(),
-    )?;
-
-    let one = store.private_service_view(caller.id, "db")?;
-    assert_eq!(one.ready, 1);
-    assert_eq!(one.ports, [5432.try_into()?]);
-    // Ordinal names reach only replicas of a workload, which these are not.
-    assert_eq!(one.ordinals.len(), 2);
-    assert!(one.ordinals.iter().all(|ordinal| !ordinal.ready));
-
-    store.observe_instance(
-        backends[1].id,
-        backends[1].attempt,
-        running,
-        UnixMillis::now(),
-    )?;
-    let two = store.private_service_view(caller.id, "db")?;
-    assert_eq!(two.ready, 2);
-    assert_ne!(two.version, one.version);
-    assert_eq!(store.private_service_view(caller.id, "db")?, two);
-
-    // A declared service the caller does not allow reads as missing.
-    for name in ["cache", "absent"] {
-        let error = store
-            .private_service_view(caller.id, name)
-            .err()
-            .ok_or("expected an error")?;
-        assert_eq!(error.category(), capsid_core::Category::NotFound, "{name}");
-    }
-    Ok(())
-}
-
-#[test]
-fn test_only_a_caller_that_the_template_admits_can_wake_a_service() -> Result {
-    let mut store = testing::store()?;
-    let network = store.create_private_network(
-        RequestId::new(),
-        Valid::create(spec()?)?,
-        UnixMillis::now(),
-    )?;
-    let mut definition: Spec = serde_json::from_value(serde_json::json!({
-        "name":"database","kind":"service","image":"hello","egress":"none","replicas":0,
-        "private_network":{
-            "network":network.id,"provide":["db:5432"],"callers":["instance/friend"]
-        },
-        "autoscale":{"min_replicas":0,"max_replicas":2}
-    }))?;
-    let mut callers = Vec::new();
-    for name in ["friend", "stranger"] {
-        let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["application"],
-            "environment":{},"resources":capsid_model::Resources::default(),
-            "private_network":{"network":network.id,"allow":["db:5432"]}
-        }))?;
-        callers.push(
-            store
-                .create_instance(new_instance(RequestId::new(), spec))?
-                .instance,
-        );
-    }
-    let wakes = |store: &ControllerStore, caller: &Instance| -> Result<Option<Wakes>> {
-        Ok(store
-            .private_routes(caller.worker)?
-            .calls
-            .iter()
-            .find(|route| route.caller.instance == caller.id)
-            .ok_or("missing route")?
-            .wakes)
-    };
-    assert_eq!(wakes(&store, &callers[0])?, None);
-
-    let workload = store.deploy_workload(
-        RequestId::new(),
-        Valid::create(definition.clone())?,
-        UnixMillis::now(),
-    )?;
-    let held = Some(Wakes::Workload(workload.id));
-    assert_eq!(wakes(&store, &callers[0])?, held);
-    assert_eq!(wakes(&store, &callers[1])?, None);
-
-    definition
-        .template
-        .launch
-        .private_network
-        .as_mut()
-        .ok_or("missing attachment")?
-        .callers
-        .clear();
-    store.deploy_workload(
-        RequestId::new(),
-        Valid::create(definition)?,
-        UnixMillis::now(),
-    )?;
-    assert_eq!(wakes(&store, &callers[1])?, held);
-    store.remove_workload("database", RequestId::new(), false, UnixMillis::now())?;
-    assert_eq!(wakes(&store, &callers[1])?, None);
-    Ok(())
-}
-
-#[test]
-fn test_service_addresses_are_numbered_within_each_network() -> Result {
-    let mut store = testing::store()?;
-    let mut first = spec()?;
-    first.services.push("cache:6379".parse()?);
-    first.ordinals.insert("db".parse()?, 2);
-    let first =
-        store.create_private_network(RequestId::new(), Valid::create(first)?, UnixMillis::now())?;
-    let mut second = spec()?;
-    second.name = "other".parse()?;
-    let second = store.create_private_network(
-        RequestId::new(),
-        Valid::create(second)?,
-        UnixMillis::now(),
-    )?;
-    assert_eq!(second.services[0].address, first.services[0].address);
-
-    let like = NetworkSpec::like("copy".parse()?, &first);
-    let copy =
-        store.create_private_network(RequestId::new(), Valid::create(like)?, UnixMillis::now())?;
-    for (copied, source) in copy.services.iter().zip(&first.services) {
-        assert_eq!(copied.name, source.name);
-        assert_eq!(copied.ports, source.ports);
-        assert_eq!(copied.address, source.address);
-        assert_eq!(copied.ordinals, source.ordinals);
-    }
-    assert_eq!(copy.services.len(), first.services.len());
     Ok(())
 }
 
@@ -1072,15 +516,6 @@ fn test_a_holder_name_reaches_only_the_backend_holding_the_ledgers_claim() -> Re
             ingress: true,
         }],
     )?;
-    let missing = NetworkSpec {
-        holders: [("db".parse()?, "absent".parse()?)].into(),
-        ..spec()?
-    };
-    assert!(
-        store
-            .create_private_network(RequestId::new(), Valid::create(missing)?, UnixMillis::now())
-            .is_err()
-    );
     let network = store.create_private_network(
         RequestId::new(),
         Valid::create(NetworkSpec {

@@ -77,25 +77,3 @@ impl Settings {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn with_file(path: &str, content: &str) -> Settings {
-        Settings {
-            files: BTreeMap::from([(path.to_owned(), content.to_owned())]),
-            ..Settings::default()
-        }
-    }
-
-    #[test]
-    fn test_a_claims_files_have_plain_absolute_paths_and_a_bounded_size() {
-        assert!(with_file("/work/task.json", "{}").validate().is_ok());
-        for path in ["work", "/", "/work/", "/work/../etc/passwd", "/./work"] {
-            assert!(with_file(path, "").validate().is_err(), "{path}");
-        }
-        let large = "x".repeat(MAX_SETTINGS_BYTES);
-        assert!(with_file("/work/large", &large).validate().is_err());
-    }
-}

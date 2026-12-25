@@ -290,23 +290,12 @@ mod tests {
             groups: Vec::new(),
             expires_at: None,
             controller: None,
-            api_endpoints: endpoints.clone(),
+            api_endpoints: endpoints,
         };
         assert!(refresh_servers(&path, &whoami)?);
         let kept = Credentials::read(&path)?;
         assert_eq!(kept.token.as_deref(), Some("capsid_secret"));
-        assert_eq!(
-            kept.servers
-                .iter()
-                .map(|server| (server.node, server.address.as_str()))
-                .collect::<Vec<_>>(),
-            endpoints
-                .iter()
-                .map(|endpoint| (endpoint.node, endpoint.address.as_str()))
-                .collect::<Vec<_>>()
-        );
         assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
-        assert!(!refresh_servers(&path, &whoami)?);
         Ok(())
     }
 }

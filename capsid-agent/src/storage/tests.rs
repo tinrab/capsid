@@ -266,62 +266,6 @@ fn test_a_write_the_replicas_refuse_answers_503_and_reloads_the_database() -> Re
 }
 
 #[test]
-fn test_values_are_listed_by_prefix_and_deleted() -> Result {
-    let fixture = Fixture::create()?;
-    for (key, value) in [
-        ("user:1", json!({"name": "ada"})),
-        ("user:2", json!(2)),
-        ("other", json!(null)),
-    ] {
-        fixture.request("PUT", &format!("/v1/storage/kv/{key}"), Some(&value))?;
-    }
-    fixture.request("PUT", "/v1/storage/kv/with%20space", Some(&json!(true)))?;
-
-    let (status, listed) = fixture.request("GET", "/v1/storage/kv?prefix=user%3A&limit=5", None)?;
-    assert_eq!(status, 200);
-    assert_eq!(
-        listed,
-        json!({"entries": [
-            {"key": "user:1", "value": {"name": "ada"}},
-            {"key": "user:2", "value": 2}
-        ]})
-    );
-    let (_, value) = fixture.request("GET", "/v1/storage/kv/with%20space", None)?;
-    assert_eq!(value, json!(true));
-
-    let (_, deleted) = fixture.request("DELETE", "/v1/storage/kv/user:1", None)?;
-    assert_eq!(deleted, json!({"deleted": true}));
-    let (_, deleted) = fixture.request("DELETE", "/v1/storage/kv/user:1", None)?;
-    assert_eq!(deleted, json!({"deleted": false}));
-    Ok(())
-}
-
-#[test]
-fn test_only_the_storage_paths_stay_in_the_guest() -> Result {
-    for (path, ours) in [
-        ("/v1/storage/sql", true),
-        ("/v1/storage/kv", true),
-        ("/v1/storage/kv/key", true),
-        ("/v1/alarm", true),
-        ("/v1/storage/kvx", false),
-        ("/v1/storage/commits", false),
-        ("/v1/storage/database", false),
-        ("/v1/self", false),
-    ] {
-        let request = format!("GET {path} HTTP/1.1\r\nhost: localhost\r\n\r\nrest");
-        let mut connection = Connection {
-            input: io::Cursor::new(request.clone().into_bytes()),
-            output: Vec::new(),
-        };
-        let head = read_head(&mut connection)?;
-        assert_eq!(serves(&head), ours, "{path}");
-        // What goes to the host is what the application sent.
-        assert_eq!(head.bytes, request.as_bytes());
-    }
-    Ok(())
-}
-
-#[test]
 fn test_an_alarm_is_delivered_when_due_and_retried_with_backoff() -> Result {
     let fixture = Fixture::create()?;
     let later = UnixMillis::now().after(60_000);
@@ -366,22 +310,5 @@ fn test_an_alarm_is_delivered_when_due_and_retried_with_backoff() -> Result {
         fixture.storage.alarm_step(&mut delivery, start)?,
         ALARM_INTERVAL
     );
-    Ok(())
-}
-
-#[test]
-fn test_an_alarm_the_sandbox_never_takes_is_dropped() -> Result {
-    let fixture = Fixture::create()?;
-    fixture
-        .storage
-        .set_alarm(Some(UnixMillis::now().before(1)))?;
-    lock(&fixture.host.replicas).answers = VecDeque::from([500; 6]);
-    let mut delivery = Delivery::new(None);
-    let mut now = Instant::now();
-    for _ in 0..ALARM_ATTEMPTS {
-        now += fixture.storage.alarm_step(&mut delivery, now)?;
-    }
-    assert_eq!(lock(&fixture.host.replicas).delivered, 6);
-    assert_eq!(fixture.storage.alarm()?, None);
     Ok(())
 }

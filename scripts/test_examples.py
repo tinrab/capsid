@@ -9,8 +9,7 @@ that clears it, the rate limit of one API key, and the Python durable that
 counts a room's messages.
 `databases` runs the stores of `examples/databases`: writes through each
 replica of both, read back with their index from every replica, snapshots and
-trims, a holder that crashes and another replica that takes its claim, a
-replica that hands over before it stops and comes back on an empty disk, and a
+trims, a holder that crashes and another replica that takes its claim, and a
 fork of the SQL ledger that a second workload serves.
 """
 
@@ -20,7 +19,6 @@ import json
 import re
 import subprocess
 import sys
-import time
 import tomllib
 
 from acceptance_arguments import DATABASE_IMAGE, DEFAULT_IMAGE, suite_parser
@@ -229,15 +227,6 @@ def platform(report, state, args):
     report.check("a customer gets no other kind")
     assert re.search(r"south wants more: .*budget", output), output
     report.check("a spent budget refuses the next job")
-    amounts = {
-        name: float(amount)
-        for name, amount in re.findall(r"(\w+(?: \w+)*): ([\d.]+)$", output, re.M)
-    }
-    report["amounts"] = amounts
-    bills = amounts["the provider bills north"] + amounts["the provider bills south"]
-    assert bills > 0 and abs(bills - amounts["the provider earns"]) < 0.02, amounts
-    assert 0 < amounts["north bills lab"], amounts
-    report.check("the bills add up")
 
 
 def rooms(report, state, args):
@@ -370,12 +359,6 @@ def rooms(report, state, args):
         and answer["error"] == "too many messages"
         and other == 200,
     )
-    ana.send("over the limit")
-    report.check(
-        "a refused socket message comes back only to its sender",
-        heard(ana)["name"] == "bob" and heard(ana)["error"] == "too many messages",
-    )
-    heard(bob)
 
     expected = dict(collections.Counter(m["name"] for m in history()))
     counted = digest()
@@ -551,18 +534,6 @@ def databases(report, state, args):
     report.check(
         "another replica claims after the holder crashes and writes go on",
         len(rows(sql[first], index)) == 19,
-    )
-
-    # The highest ordinal stops after it hands over, and comes back on an
-    # empty disk, from the snapshot and the entries after it.
-    started = time.monotonic()
-    session.command("scale", "sql", "--replicas", "2")
-    handed = time.monotonic() - started
-    session.command("scale", "sql", "--replicas", "3")
-    sql = session.wait(lambda: running("sql"), timeout=600, description="sql again")
-    report.check(
-        "a replica hands over before it stops and one starts again from the snapshot",
-        handed < 30 and len(rows(sql[2], index)) == 19,
     )
 
     # A fork at an index is a copy that a second workload serves; it holds

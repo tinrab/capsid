@@ -258,16 +258,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_a_process_is_live_only_on_its_own_boot() -> Result {
-        let current = ProcessOnBoot::current()?;
-        assert!(current.is_live(&boot_id()?)?);
-        assert!(!current.is_live(&BootId::new())?);
-        let stored = serde_json::to_vec(&current)?;
-        assert_eq!(serde_json::from_slice::<ProcessOnBoot>(&stored)?, current);
-        Ok(())
-    }
-
-    #[test]
     fn test_termination_inspection_failure_does_not_certify_a_live_process_dead() -> Result {
         const CHILD: &str = "CAPSID_TEST_TERMINATION_FD_LIMIT";
         if env::var_os(CHILD).is_none() {

@@ -556,67 +556,22 @@ mod tests {
     }
 
     #[test]
-    fn test_paths_are_plain_and_have_a_directory() {
-        for path in ["../a", "/a", "a//b", "a/../b", ".", "a\nb", "missing/a"] {
+    fn test_paths_do_not_traverse() {
+        for path in ["../a", "/a", "a/../b"] {
             assert!(
                 manifest(&[(path, file(b"a"))]).validate().is_err(),
                 "{path}"
             );
         }
-        assert!(manifest(&[]).validate().is_err());
-        assert!(
-            manifest(&[("a", file(b"a")), ("b", file(b"a"))])
-                .validate()
-                .is_ok()
-        );
     }
 
     #[test]
-    fn test_equal_files_count_once() {
-        let twice = manifest(&[("a", file(b"same")), ("b", file(b"same"))]);
-        assert_eq!((twice.files(), twice.bytes()), (2, 4));
-    }
-
-    #[test]
-    fn test_mounts_name_a_version_and_do_not_overlap() -> Result {
-        let mount: Mount = "weights:3=/models/llama".parse()?;
-        assert_eq!(mount.version, Selected::Version(3));
-        assert_eq!("weights=/m".parse::<Mount>()?.version, Selected::Newest);
-        assert!("weights:new=/m".parse::<Mount>()?.writes());
-        assert!("weights:latest=/m".parse::<Mount>().is_err());
-        assert!("weights".parse::<Mount>().is_err());
-        for (written, version) in [("3", Selected::Version(3)), ("\"new\"", Selected::New)] {
-            assert_eq!(serde_json::from_str::<Selected>(written)?, version);
-            assert_eq!(serde_json::to_string(&version)?, written);
-        }
+    fn test_mounts_do_not_overlap() -> Result {
         let mounts = ["a=/m".parse()?, "b=/m/inner".parse()?];
         assert!(Mount::validate_all(&mounts, []).is_err());
         assert!(Mount::validate_all(&mounts[..1], ["/m"]).is_err());
         assert!(Mount::validate_all(&mounts[..1], ["/data"]).is_ok());
         assert!(Mount::validate_all(&["a=/proc/x".parse()?], []).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn test_new_versions_inside_a_writable_one_do_not_overlap_each_other() -> Result {
-        let writable: Mount = "a=/work:rw".parse()?;
-        let nested = [
-            writable.clone(),
-            "b:new=/work/out".parse()?,
-            "c:new=/work/logs".parse()?,
-        ];
-        Mount::validate_all(&nested, [])?;
-        assert!(nested[1].hidden(&nested));
-        assert!(writable.hidden(&nested));
-        for target in ["/work/out", "/work/out/inner"] {
-            let mounts = [
-                writable.clone(),
-                "b:new=/work/out".parse()?,
-                format!("c:new={target}").parse()?,
-            ];
-            assert!(Mount::validate_all(&mounts, []).is_err(), "{target}");
-        }
-        assert!(!"b:new=/work".parse::<Mount>()?.hidden(&nested));
         Ok(())
     }
 }

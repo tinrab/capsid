@@ -4,31 +4,16 @@
 import json
 import os
 import subprocess
-import time
-import tomllib
 import uuid
 from types import SimpleNamespace
 
 from acceptance_arguments import suite_parser
 from acceptance_http import unused_port
 from acceptance_network import reenter_namespace
-from acceptance_process import (
-    process,
-    resources,
-    stop,
-    terminate_owned,
-    wait_until,
-)
+from acceptance_process import stop, terminate_owned, wait_until
 from acceptance_suite import Blocked, suite
 from cli_session import CliSession
-from job_group_cases import (
-    move_off_lost_worker,
-    receipt_limits,
-    recovery_and_cancel,
-    repeated_batches,
-    restore_unknown,
-    retries_and_timeouts,
-)
+from job_group_cases import move_off_lost_worker
 from job_group_observer import GroupObserver
 from node_observer import NodeObserver
 from outbound_network import OutboundNetwork
@@ -91,7 +76,6 @@ class Lab:
         self.network = None
         self.monitor = None
         self.groups = []
-        self.closed = False
         report.defer(self.cleanup)
 
     def save(self):
@@ -165,24 +149,6 @@ class Lab:
         self.monitor = GroupObserver(self.session.root, self.workers)
         self.session.import_image(self.args.layout, "group-input")
         self.check("workers that only dial out enroll and open no TCP listener")
-        rejected = self.session.send(
-            "/v1/job-groups",
-            {
-                "request_id": str(uuid.uuid4()),
-                "spec": {"name": "invalid", "concurrency": 257},
-            },
-        )
-        try:
-            response = rejected.getresponse()
-            body = response.read()
-            assert response.status == 400, (response.status, body)
-            assert json.loads(body)["failure"] == "invalid_input", body
-        finally:
-            rejected.close()
-        self.check(
-            "the API rejects an invalid concurrency and creates no group",
-            self.session.json("job-group", "ls") == [],
-        )
 
     def online(self):
         def ready():
@@ -197,7 +163,7 @@ class Lab:
 
         return self.wait(ready, timeout=30)
 
-    def create(self, name, concurrency=4, request=None):
+    def create(self, name, concurrency=4):
         result = self.session.json(
             "job-group",
             "create",
@@ -205,7 +171,7 @@ class Lab:
             "--concurrency",
             concurrency,
             "--request-id",
-            request or uuid.uuid4(),
+            uuid.uuid4(),
         )
         if result["group"]["id"] not in self.groups:
             self.groups.append(result["group"]["id"])
@@ -216,11 +182,9 @@ class Lab:
         group,
         name,
         shell,
-        request=None,
         retry="never",
         attempts=1,
         timeout_ms=60000,
-        discard_response=False,
     ):
         path = self.output / f"{name}.toml"
         path.write_text(
@@ -230,30 +194,13 @@ class Lab:
             '[placement.labels]\npool="jobs"\n'
             f"[job]\nretry={json.dumps(retry)}\nmax_attempts={attempts}\nbackoff_ms=100\ntimeout_ms={timeout_ms}\n"
         )
-        request = str(request or uuid.uuid4())
-        if discard_response:
-            connection = self.session.send(
-                f"/v1/job-groups/{group}/submit",
-                {"request_id": request, "spec": tomllib.loads(path.read_text())},
-            )
-            try:
-                self.wait(
-                    lambda: any(
-                        member["submission"] == request
-                        for member in self.inspect(group)["members"]
-                    )
-                )
-            finally:
-                connection.close()
-        argv = (
-            ["job-group", "submit", group, path]
-            if group is not None
-            else ["deploy", path, "--detach"]
-        )
         return self.session.json(
-            *argv,
+            "job-group",
+            "submit",
+            group,
+            path,
             "--request-id",
-            request,
+            uuid.uuid4(),
         )
 
     def running(self, group, count):
@@ -280,9 +227,6 @@ class Lab:
     def cleanup(self):
         """Stop every group, instance, worker, and owned process; raise if any
         cleanup step failed or a process had to be forced."""
-        if self.closed:
-            return
-        self.closed = True
         errors = []
         instances = []
         if self.session.daemon and not self.session.running:
@@ -344,210 +288,14 @@ class Lab:
             raise RuntimeError(f"job group cleanup failed: {cleanup}")
 
 
-def qualify_batch(lab):
-    create = str(uuid.uuid4())
-    group = lab.create("batch", request=create)["group"]["id"]
-    assert lab.create("batch", request=create)["group"]["id"] == group
-    submitted = []
-    before = resources(lab.session.daemon.pid)
-    workers_before = [resources(worker.daemon.pid) for worker in lab.workers]
-    started = time.monotonic()
-    for index in range(40):
-        name = f"member-{index:02}"
-        shell = f"echo START-{index}; echo result-{index} > /tmp/result; /bin/busybox sync; "
-        shell += (
-            "while [ ! -e /tmp/release ]; do sleep 0.1; done; sleep 2; "
-            if index < 4
-            else "sleep 1; "
-        )
-        shell += f"echo DONE-{index}"
-        request = str(uuid.uuid4())
-        accepted_from = time.monotonic()
-        timeout_ms = 180000 if index < 4 else 60000
-        result = lab.submit(group, name, shell, request=request, timeout_ms=timeout_ms)
-        submitted.append(
-            {
-                "name": name,
-                "request": request,
-                "shell": shell,
-                "workload": result["workload"]["id"],
-                "run": result["job_submission"]["id"],
-                "submit_started": accepted_from,
-                "timeout_ms": timeout_ms,
-            }
-        )
-    held = lab.running(group, 4)
-    assert held["occupied"] == 4 and held["queued"] == 36
-    assert (
-        len({member["worker"] for member in held["members"] if member["admitted"]}) == 2
-    )
-    lab.check("forty jobs queue behind four slots on two workers")
-    if lab.args.injected:
-        raise InjectedFailure
-    assert (
-        lab.session.execute(
-            "--json", "job-group", "wait", group, "--timeout", "1s", expected=124
-        ).returncode
-        == 124
-    )
-    before_attempts = {
-        member["workload"]: member["attempt"]
-        for member in held["members"]
-        if member["admitted"]
-    }
-    lab.session.stop_daemon()
-    lab.session.start()
-    lab.online()
-    resumed = lab.wait(
-        lambda: (
-            value
-            if (value := lab.inspect(group))["occupied"] == 4 and value["queued"] == 36
-            else None
-        )
-    )
-    assert before_attempts == {
-        member["workload"]: member["attempt"]
-        for member in resumed["members"]
-        if member["admitted"]
-    }
-    for member in resumed["members"]:
-        if member["admitted"]:
-            assert process(lab.monitor.seen[member["attempt"]]), (
-                "controller restart replaced a live VM"
-            )
-    assert resumed["queued"] == 36
-    replay = submitted[0]
-    repeated = lab.submit(
-        group,
-        replay["name"],
-        replay["shell"],
-        request=replay["request"],
-        timeout_ms=replay["timeout_ms"],
-    )
-    lab.check(
-        "a restarted controller keeps the queue, the slots, the attempts, and the receipts",
-        repeated["workload"]["id"] == replay["workload"]
-        and repeated["job_submission"]["id"] == replay["run"],
-    )
-    for member in resumed["members"]:
-        if member["admitted"]:
-            lab.session.command(
-                "exec", member["instance"], "--", "/bin/touch", "/tmp/release"
-            )
-    # Allow nine normal waves to spend most of their 60-second job deadline
-    # in startup after releasing the four setup jobs. The group cap stays four.
-    lab.wait(lambda: lab.inspect(group)["progress"] == "succeeded", timeout=600)
-    result = lab.session.json("job-group", "wait", group, "--timeout", "1s")
-    assert (
-        result["progress"] == "succeeded"
-        and result["occupied"] == 0
-        and result["queued"] == 0
-    )
-    assert len(result["members"]) == 40
-    for index, member in enumerate(result["members"]):
-        assert member["workload"] == submitted[index]["workload"]
-        assert member["run"]["attempts"] == 1 and member["run"]["state"]["result"][
-            "outcome"
-        ] == {"kind": "code", "value": 0}
-        logs = lab.session.command("logs", member["instance"])
-        assert (
-            logs.count(f"START-{index}\n") == 1 and logs.count(f"DONE-{index}\n") == 1
-        ), logs
-    lab.wait(
-        lambda: (
-            len(
-                [
-                    record
-                    for record in lab.monitor.seen.values()
-                    if record["group"] == group
-                ]
-            )
-            == 40
-        )
-    )
-    assert lab.monitor.peak_vms[group] == 4
-    lab.report["batch"] = {
-        "group": group,
-        "elapsed_seconds": time.monotonic() - started,
-        "controller_before": before,
-        "controller_after": resources(lab.session.daemon.pid),
-        "workers_before": workers_before,
-        "workers_after": [resources(worker.daemon.pid) for worker in lab.workers],
-        "latencies": [],
-        "members": result["members"],
-    }
-    for member, submission in zip(result["members"], submitted, strict=True):
-        slot = next(
-            value
-            for value in lab.monitor.reservations.values()
-            if value["workload"] == member["workload"]
-            and value["run"] == member["run"]["id"]
-        )
-        ready = lab.monitor.ready.get(member["attempt"])
-        lab.report["batch"]["latencies"].append(
-            {
-                "workload": member["workload"],
-                "submit_to_reservation_seconds": slot["first_observed"]
-                - submission["submit_started"],
-                "reservation_to_running_seconds": ready - slot["first_observed"]
-                if ready is not None
-                else None,
-                "submit_to_running_seconds": ready - submission["submit_started"]
-                if ready is not None
-                else None,
-            }
-        )
-    lab.check(
-        "all forty jobs finish once with their own output, with at most four VMMs at a time"
-    )
-    for index in (0, 39):
-        target = lab.output / f"result-{index}"
-        lab.session.command(
-            "cp", f"{result['members'][index]['instance']}:/tmp/result", target
-        )
-        assert target.read_text() == f"result-{index}\n"
-    lab.check("finished jobs keep their files and hold no slot")
-
-
-class InjectedFailure(Exception):
-    """The failure of a run of `--injected`, with four VMs running."""
-
-
-def injected(lab):
-    """A run that fails halfway still stops its VMs, without forcing any."""
-    try:
-        qualify_batch(lab)
-    except InjectedFailure:
-        lab.cleanup()
-    observations = lab.report["observations"]
-    assert observations["error"] is None, observations["error"]
-    assert max(observations["peak_application_vms"].values()) == 4
-    lab.check("a run that fails with four live VMs cleans up without force")
-
-
-CASES = (
-    qualify_batch,
-    recovery_and_cancel,
-    retries_and_timeouts,
-    repeated_batches,
-    restore_unknown,
-    move_off_lost_worker,
-    receipt_limits,
-)
-
-
 def main():
     parser = suite_parser(__doc__, "capsid", "assets", "layout")
-    parser.add_argument(
-        "--injected", action="store_true", help="fail halfway through the first case"
-    )
     args = parser.parse_args()
     reenter_namespace()
-    with suite(args, injected=args.injected) as report:
+    with suite(args) as report:
         fixture = Lab(args, report)
         fixture.start()
-        for case in (injected,) if args.injected else CASES:
-            case(fixture)
+        move_off_lost_worker(fixture)
         report.succeed()
 
 

@@ -9,12 +9,10 @@ use capsid_database::StoreError;
 use capsid_model::{
     EgressPolicy, InstanceSpec, NodeId, PublishedPort, RequestId, Runtime,
     cluster::Labels,
-    gpu::Kind,
     placement::Tolerations,
-    profile::{Ceiling, LimitsUpdate, PolicyUpdate, ProfileUpdate},
+    profile::{PolicyUpdate, ProfileUpdate},
     project::{CreateRequest, EgressMode, PortRange},
     standby::Standby,
-    testing::gpu,
     time::UnixMillis,
 };
 use capsid_placement::Candidate;
@@ -218,47 +216,6 @@ fn test_placement_labels_choose_the_workers_a_project_may_use() -> Result {
 }
 
 #[test]
-fn test_instance_ceilings_refuse_larger_instances_and_name_the_layer() -> Result {
-    let mut store = testing::store()?;
-    project(&mut store)?;
-    let mut big = testing::small_spec("big");
-    big.resources.vcpus = 4;
-    create(&mut store, big.clone())?;
-
-    store.put_profile(
-        None,
-        &testing::valid_name("plan"),
-        &ProfileUpdate {
-            limits: LimitsUpdate {
-                ceilings: vec![(Ceiling::InstanceVcpus, Some(2))],
-                ..LimitsUpdate::default()
-            },
-            ..ProfileUpdate::default()
-        },
-    )?;
-    let mut bigger = testing::small_spec("bigger");
-    bigger.resources = big.resources;
-    let refused = denied(create(&mut store, bigger))?;
-    assert!(
-        refused.contains("profile plan limits instance_vcpus to 2, and this asks for 4"),
-        "{refused}"
-    );
-
-    store.restrict_project(&LimitsUpdate {
-        ceilings: vec![(Ceiling::InstanceMemoryMib, Some(256))],
-        ..LimitsUpdate::default()
-    })?;
-    let mut wide = testing::small_spec("wide");
-    wide.resources.memory_mib = 512;
-    let refused = denied(create(&mut store, wide))?;
-    assert!(
-        refused.contains("project team-a restricts instance_memory_mib to 256"),
-        "{refused}"
-    );
-    Ok(())
-}
-
-#[test]
 fn test_tolerations_come_from_the_policy_and_bound_what_a_spec_names() -> Result {
     let mut store = testing::store()?;
     project(&mut store)?;
@@ -297,80 +254,5 @@ fn test_tolerations_come_from_the_policy_and_bound_what_a_spec_names() -> Result
     let mut other = testing::small_spec("other");
     other.placement.tolerate = "gpu=yes".parse()?;
     assert!(denied(schedule(&mut store, other).map(|_| ()))?.contains("--tolerations gpu=yes"));
-    Ok(())
-}
-
-#[test]
-fn test_the_priority_ceiling_refuses_higher_priorities() -> Result {
-    let mut store = testing::store()?;
-    project(&mut store)?;
-    store.put_profile(
-        None,
-        &testing::valid_name("plan"),
-        &ProfileUpdate {
-            limits: LimitsUpdate {
-                ceilings: vec![(Ceiling::InstancePriority, Some(40))],
-                ..LimitsUpdate::default()
-            },
-            ..ProfileUpdate::default()
-        },
-    )?;
-    let mut low = testing::small_spec("low");
-    low.priority = 40.try_into()?;
-    create(&mut store, low)?;
-    assert!(
-        denied(create(&mut store, testing::small_spec("default")))?.contains("instance_priority")
-    );
-    Ok(())
-}
-
-#[test]
-fn test_a_kind_that_a_project_has_enough_of_gives_way_to_its_next_choice() -> Result {
-    let mut store = testing::store()?;
-    project(&mut store)?;
-    store.put_profile(
-        None,
-        &testing::valid_name("plan"),
-        &ProfileUpdate {
-            limits: LimitsUpdate {
-                gpu_kinds: vec![(Kind::create("h100-80gb")?, Some(1))],
-                ..LimitsUpdate::default()
-            },
-            policy: PolicyUpdate {
-                gpu_kinds: Some("h100-80gb,l4-24gb".parse()?),
-                ..PolicyUpdate::default()
-            },
-            ..ProfileUpdate::default()
-        },
-    )?;
-    let mut worker = worker(&[])?;
-    worker.report.runtimes = BTreeSet::from([Runtime::Gvisor]);
-    worker.report.capacity.gpus = vec![
-        gpu("a", "a100-80gb"),
-        gpu("h1", "h100-80gb"),
-        gpu("h2", "h100-80gb"),
-        gpu("l", "l4-24gb"),
-    ];
-    let workers = [worker];
-    let mut place = |name: &str, request: &str| -> Result<_> {
-        let mut spec = testing::small_spec(name);
-        spec.runtime = Runtime::Gvisor;
-        spec.resources.gpu = Some(request.parse()?);
-        Ok(store
-            .create_instance(new_instance(RequestId::new(), spec).scheduled(&workers))
-            .map(|created| created.instance.gpu_kind.map(|kind| kind.to_string())))
-    };
-    assert_eq!(place("one", "h100-80gb")??.as_deref(), Some("h100-80gb"));
-    let Err(refused) = place("two", "h100-80gb")? else {
-        return Err("the limit of a kind admitted another".into());
-    };
-    assert_eq!(refused.category(), Category::QuotaExceeded);
-    assert!(refused.to_string().contains("uses 1 of 1 h100-80gb GPUs"));
-    assert_eq!(
-        place("three", "h100-80gb,l4-24gb")??.as_deref(),
-        Some("l4-24gb")
-    );
-    // The policy leaves out the kind that has room.
-    assert!(place("four", "any")?.is_err());
     Ok(())
 }

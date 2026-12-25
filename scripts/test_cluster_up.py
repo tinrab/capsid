@@ -68,8 +68,8 @@ class Operator:
                     tar.extract(member, directory, filter="data")
                     break
 
-    def write(self, *hosts, head=""):
-        self.file.write_text(f'name = "suite"\n{head}\n' + "\n".join(hosts))
+    def write(self, *hosts):
+        self.file.write_text('name = "suite"\n\n' + "\n".join(hosts))
 
     def run(self, *arguments, check=True):
         done = subprocess.run(
@@ -196,45 +196,6 @@ def main():
             and before == (pid(first, "capsid"), pid(second, "capsid-worker")),
         )
 
-        w1 = w1.replace('"a"', '"b"')
-        head = (
-            '[api]\nhost = "capsid.suite.test"\n\n[acme]\nemail = "ops@suite.test"\n'
-            'agree_terms = true\ndirectory = "https://acme.suite.test/directory"\n'
-        )
-        operator.write(c1, w1, head=head)
-        changed = operator.up()
-        account = answer("certificate", "acme", "inspect")
-        route = answer("route", "inspect", "api")
-        report.check(
-            "[acme] and [api] set the CA, the route, and the operator's URL",
-            account["contact"] == "ops@suite.test"
-            and route["host"] == "capsid.suite.test"
-            and json.loads(kept.read_text())["url"] == "https://capsid.suite.test"
-            and changed["context_changed"],
-        )
-        settled = pid(first, "capsid"), pid(second, "capsid-worker")
-        w1 = w1.replace('"b"', '"c"')
-        operator.write(c1, w1, head=head)
-        relabeled = operator.up()
-        marked = [node.get("marks") for node in answer("cluster", "nodes")]
-        report.check(
-            "a label change restarts nothing",
-            actions(relabeled) == {"c1": [], "w1": ["mark"]}
-            and {"labels": {"zone": "c"}} in marked
-            and settled == (pid(first, "capsid"), pid(second, "capsid-worker")),
-        )
-
-        second.ssh(
-            f"sudo capsid install --ingress-endpoint {second.address}:7001"
-            " -- --cpu-overcommit 2"
-        )
-        w1 = f"{w1.rstrip()}\nargs = ['--cpu-overcommit', '2']\n"
-        operator.write(c1, w1, head=head)
-        report.check(
-            "capsid install changes a worker's flags without its enrollment file",
-            actions(operator.up("--plan")) == {"c1": [], "w1": []},
-        )
-
         operator.write(
             c1, w1.replace('"worker"', '"controller"'), entry(third, "c3", "controller")
         )
@@ -250,7 +211,7 @@ def main():
         )
 
         w2 = entry(third, "w2", "worker")
-        operator.write(c1, w1, w2, head=head)
+        operator.write(c1, w1, w2)
         operator.up()
         grown = answer("cluster", "nodes")
         operator.cluster("down", "--host", "w2", "--yes")

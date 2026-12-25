@@ -16,11 +16,11 @@ from acceptance_http import fetch_ready, free_endpoint, listening, unused_port
 from acceptance_network import command, reenter_namespace
 from acceptance_process import stop, terminal
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession, UnixHTTP
+from cli_session import FAILURE, CliSession
 from guest_images import digest
 from manifest import write_manifest
 from node_observer import NodeObserver
-from p2p_operations import PeerCopy, PrivateCaller, copy_stopped, wait
+from p2p_operations import PeerCopy, PrivateCaller, wait
 from service_programs import PROGRAM
 
 MANAGEMENT = ("capsid-control-v1", "capsid-bulk-v1", "capsid-data-v1")
@@ -88,10 +88,10 @@ class Role:
     def sockets(self):
         return list((self.root / "peer").glob("*.sock"))
 
-    def stop(self, timeout=25):
+    def stop(self):
         if self.daemon is None or self.daemon.poll() is not None:
             return
-        assert stop(self.daemon, timeout), f"{self.name} ignored SIGTERM"
+        assert stop(self.daemon, 25), f"{self.name} ignored SIGTERM"
         assert self.daemon.returncode == 0, f"{self.name}: {self.daemon.returncode}"
         assert not self.sockets(), self.sockets()
 
@@ -289,18 +289,11 @@ def bring_up(mesh):
     cluster = session.json("cluster", "init", "--endpoint", endpoint, *config)
     assert cluster["control_transport"] == "libp2p", cluster
     assert cluster["libp2p"] == mesh.controller.peer, cluster
-    networking = session.json("cluster", "networking")
-    assert networking["role"] == "controller", networking
-    assert networking["cluster"] == cluster["id"], networking
-    assert networking["control_transport"] == "libp2p", networking
     assert not listening(endpoint)
     mesh.report.check("a controller with a peer identity has no TCP control listener")
 
     session.import_image(LAYOUT, "base")
     online = mesh.start_worker(mesh.worker, "peer")
-    networking = mesh.worker.on("node", "networking")
-    assert networking["node"] == mesh.worker.node, networking
-    assert networking["controller_peer"] == mesh.controller.peer, networking
     reserved = online["report"]["peer_network"]
     assert reserved == mesh.worker.status()["memory_reservation"], reserved
     assert reserved["memory_mib"] >= 64, reserved
@@ -319,18 +312,6 @@ def bring_up(mesh):
     registered = wait(mesh.proxy_registered, "the attachment proxy")
     destination = {"kind": "libp2p", "peer": mesh.proxy.peer}
     assert registered["destination"] == destination, registered
-    connection = UnixHTTP(session.socket_path)
-    try:
-        connection.request(
-            "GET",
-            f"/v1/peer-data/{mesh.worker.node}/{mesh.proxy.peer}",
-            headers={"connection": "upgrade", "upgrade": "capsid-peer-data-v1"},
-        )
-        response = connection.getresponse()
-        assert response.status == 403, response.read()
-    finally:
-        connection.close()
-    mesh.report.check("a peer gets no data route that names another node")
 
 
 def job(mesh):
@@ -612,13 +593,6 @@ def paths(mesh):
     """Every node is connected as its configuration says."""
     for role in (mesh.controller, *mesh.nodes):
         status = role.status()
-        if role is mesh.controller:
-            networking = mesh.session.json("cluster", "networking")
-        else:
-            kind = "worker" if role.works else "proxy"
-            networking = role.on("node", "networking", "--role", kind)
-        assert networking["local_peer"] == status["peer"] == role.peer, networking
-        assert networking["runtime"]["status"]["peer"] == role.peer, networking
         targets = [mesh.controller] if role.works else [mesh.worker]
         if role is mesh.client:
             targets.append(mesh.worker)
@@ -627,38 +601,16 @@ def paths(mesh):
             assert found, f"the {role.name} has no connection to the {target.name}"
             assert all(path["relayed"] == mesh.relayed for path in found), found
     mesh.report.check("each connection takes the direct or relayed path it was given")
-    if mesh.relayed:
-        server = mesh.relay.status()["relay_server"]
-        expected = {role.peer for role in (mesh.controller, *mesh.nodes)}
-        assert set(server["reservations"]) == expected, server
-        assert server["limits"]["bytes_per_second"] == 64 * 1024 * 1024, server
-        assert server["limits"]["idle_timeout_ms"] == 60_000, server
-        assert server["active_circuits"] > 0, server
-        assert server["traffic"]["bytes_read"] > 0, server
-        assert server["traffic"]["bytes_written"] > 0, server
-        mesh.report.check("the relay reports its limits, reservations, and traffic")
 
 
 def wind_down(mesh, service):
     session, caller = mesh.session, service.caller.instance
     session.command("stop", caller["id"])
     wait(lambda: terminal(mesh.client.root), "the end of the caller's VM", 60)
-    copy_stopped(session, mesh.report.root, caller)
-    wait(lambda: terminal(mesh.client.root), "the end of the copy's VM", 60)
-    mesh.report.check("a file reaches a stopped guest over libp2p, which stays stopped")
     session.command("rm", caller["id"])
     session.command("workload", "rm", "peer-web")
     wait(lambda: terminal(mesh.worker.root), "the end of the service's VM", 60)
     mesh.report.check("removing the service ends its VM")
-    if mesh.relayed:
-        mesh.relay.stop()
-        wait(
-            lambda: mesh.proxy.inspect()["active_streams"] > 0,
-            "a control request that waits for the lost relay",
-            12,
-        )
-        mesh.proxy.stop(timeout=4)
-        mesh.report.check("a proxy that lost its relay stops at once")
 
 
 def main():

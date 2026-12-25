@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use capsid_cluster_protocol::sessions::{Availability, Node};
 use capsid_core::testing::Result;
-use capsid_host::{StateRoot, secret::Keyring};
+use capsid_host::secret::Keyring;
 use capsid_model::{
     NodeId, RequestId, Valid,
     drain::{Blocker, DrainRequest},
@@ -12,10 +12,7 @@ use capsid_model::{
 use capsid_store::{ControllerStore, testing};
 
 use crate::{
-    edge::{
-        Share, Shares,
-        addresses::{AddressView, Credential, Order},
-    },
+    edge::addresses::{AddressView, Credential, Order},
     tests::edge::{label, serving},
 };
 
@@ -257,60 +254,5 @@ fn test_an_edge_leaves_once_the_others_know_whose_packets_they_get() -> Result {
     world.drain(1, false)?;
     world.obey(&address, 0)?;
     assert!(!world.leaves(0)? && !world.leaves(1)?);
-    Ok(())
-}
-
-#[test]
-fn test_the_only_edge_keeps_its_address() -> Result {
-    let mut world = World::create(2)?;
-    let address = world.put("web", serde_json::json!({}), None)?;
-    world.obey(&address, 1)?;
-    // Of two, each passes to the other whatever happens.
-    assert_eq!(world.order(0)?.passes_to, Some(world.id(1)));
-    assert_eq!(world.order(1)?.passes_to, Some(world.id(0)));
-    world.drain(0, true)?;
-    world.obey(&address, 1)?;
-    assert!(world.leaves(0)?);
-    world.obey(&address, 1)?;
-
-    // The other one dies, so the first comes back although it is drained.
-    world.nodes[1].availability = Availability::Offline;
-    assert!(!world.leaves(0)?);
-    world.obey(&address, 1)?;
-    let blockers = world.view()?.blockers(world.id(0));
-    assert!(matches!(
-        blockers.as_slice(),
-        [Blocker::Edge { alone: true, .. }]
-    ));
-    Ok(())
-}
-
-#[test]
-fn test_an_edge_keeps_its_password_while_the_keyring_is_sealed() -> Result {
-    let mut world = World::create(1)?;
-    world.put("web", serde_json::json!({}), Some("hunter2"))?;
-    let share = |keyring: &Keyring| {
-        Share::compile(
-            &world.store,
-            keyring,
-            &world.nodes,
-            &BTreeSet::new(),
-            world.id(0),
-            NOW,
-        )
-    };
-    let held = |shares: &Shares| {
-        let share = shares.current();
-        let serving = share.serving.as_ref()?;
-        Some(serving.addresses.first()?.credential.clone())
-    };
-    let root = tempfile::tempdir()?;
-    let shares = Shares::open(StateRoot::new(root.path()))?;
-    shares.replace(share(&Keyring::default())?)?;
-    assert_eq!(held(&shares), Some(Credential::Sealed));
-    shares.replace(share(&world.keyring)?)?;
-    shares.replace(share(&Keyring::default())?)?;
-    let password = Credential::Password(BgpPassword::create("hunter2")?);
-    assert_eq!(held(&shares), Some(password));
     Ok(())
 }

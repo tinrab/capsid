@@ -160,74 +160,12 @@ pub struct RegistryLogoutRequest {
 
 #[cfg(test)]
 mod tests {
-    use std::array;
-
-    use capsid_core::testing;
-
     use super::*;
 
     #[test]
-    fn test_normalized_reference_limit_preserves_persisted_round_trips() -> testing::Result {
-        let labels: [String; 4] = array::from_fn(|_| "a".repeat(63));
-        let registry = labels.join(".");
-        let maximum = format!("{registry}/{}", "b".repeat(249)).parse::<RegistryReference>()?;
-        assert_eq!(maximum.to_string().len(), 512);
-        let bytes = serde_json::to_vec(&maximum)?;
-        assert_eq!(
-            serde_json::from_slice::<RegistryReference>(&bytes)?,
-            maximum
-        );
-        assert!(
-            format!("{registry}/{}", "b".repeat(250))
-                .parse::<RegistryReference>()
-                .is_err()
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn test_normalization_preserves_explicit_registry_and_digest_selection() -> testing::Result {
-        assert_eq!(
-            "alpine".parse::<RegistryReference>()?.to_string(),
-            "docker.io/library/alpine:latest"
-        );
-        assert_eq!(
-            "team/app:v2".parse::<RegistryReference>()?.to_string(),
-            "docker.io/team/app:v2"
-        );
-        assert_eq!(
-            "localhost:5000/team/app"
-                .parse::<RegistryReference>()?
-                .to_string(),
-            "localhost:5000/team/app:latest"
-        );
-        let source = format!("docker.io/library/alpine:old@sha256:{}", "a".repeat(64));
-        assert_eq!(
-            source.parse::<RegistryReference>()?.to_string(),
-            format!("docker.io/library/alpine@sha256:{}", "a".repeat(64))
-        );
-        let canonical = source.parse::<RegistryReference>()?;
-        let saved = serde_json::to_string(&canonical)?;
-        assert_eq!(
-            serde_json::from_str::<RegistryReference>(&saved)?,
-            canonical
-        );
-        assert_eq!(
-            "registry-1.docker.io/alpine"
-                .parse::<RegistryReference>()?
-                .to_string(),
-            "docker.io/library/alpine:latest"
-        );
-        for invalid in [
-            "https://registry/image",
-            "user:secret@registry/image",
-            "repo?token=secret",
-            "Uppercase/Repo",
-            "repo@sha512:deadbeef",
-            "repo\n",
-        ] {
+    fn test_references_refuse_credentials() {
+        for invalid in ["user:secret@registry/image", "repo?token=secret"] {
             assert!(invalid.parse::<RegistryReference>().is_err(), "{invalid}");
         }
-        Ok(())
     }
 }

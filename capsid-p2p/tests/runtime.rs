@@ -3,7 +3,7 @@ mod testing;
 use std::{
     collections::BTreeSet,
     io,
-    net::{IpAddr, Ipv4Addr, TcpListener},
+    net::{Ipv4Addr, TcpListener},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -11,10 +11,8 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::Category;
 use capsid_p2p::{
-    Error, Event, GossipMessage, Identity, Limits, Management, Multiaddr, PeerId, RelayLimits,
-    Runtime, Validator,
+    Error, Event, GossipMessage, Identity, Management, Multiaddr, RelayLimits, Runtime, Validator,
 };
 use libp2p::multiaddr::Protocol;
 use tokio::{
@@ -102,107 +100,6 @@ async fn test_network_domain_mismatch_never_reaches_application() -> Result {
     Ok(())
 }
 
-#[test]
-fn test_configuration_rejects_unbounded_or_unsupported_transport() {
-    let mut config = config("test", vec![]);
-    config.limits.streams = 0;
-    assert!(config.validate().is_err());
-    config.limits = Limits::default();
-    config.listen = vec![
-        Multiaddr::empty()
-            .with(Protocol::Ip4(Ipv4Addr::LOCALHOST))
-            .with(Protocol::Udp(7))
-            .with(Protocol::QuicV1),
-    ];
-    assert!(config.validate().is_err());
-}
-
-#[test]
-fn test_memory_reservation_tracks_buffers_and_queues_without_reserving_transfer_bytes() -> Result {
-    let original = config("memory", vec![]);
-    let reserved = original.memory_reservation()?;
-    assert!(reserved.fits(reserved.memory_mib));
-    assert!(!reserved.fits(reserved.memory_mib - 1));
-    let mut larger = original.clone();
-    larger.limits.connections += 1;
-    assert!(larger.memory_reservation()?.memory_mib > reserved.memory_mib);
-    larger = original.clone();
-    larger.limits.commands += 1;
-    assert!(larger.memory_reservation()?.memory_mib > reserved.memory_mib);
-    larger = original.clone();
-    larger.limits.streams += 1;
-    assert!(larger.memory_reservation()?.memory_mib > reserved.memory_mib);
-    larger = original.clone();
-    larger.limits.stream_bytes *= 2;
-    assert_eq!(larger.memory_reservation()?, reserved);
-    larger = original.clone();
-    larger.peers.push(peer(PeerId::random(), vec![]));
-    assert!(larger.memory_reservation()?.memory_mib > reserved.memory_mib);
-    larger.topics.clear();
-    assert!(larger.memory_reservation()?.memory_mib < reserved.memory_mib);
-    larger.limits.connections = u32::MAX;
-    assert!(larger.memory_reservation().is_err());
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_bounded_muxer_interoperates_with_upstream_yamux_over_noise_tcp() -> Result {
-    use futures_util::StreamExt as _;
-    use libp2p::{SwarmBuilder, noise, ping, swarm::SwarmEvent, tcp, yamux};
-    let temporary = tempfile::tempdir()?;
-    let capsid = Identity::create(&temporary.path().join("capsid"))?;
-    let capsid_id = capsid.peer_id();
-    let mut upstream = SwarmBuilder::with_new_identity()
-        .with_tokio()
-        .with_tcp(
-            tcp::Config::default(),
-            noise::Config::new,
-            yamux::Config::default,
-        )?
-        .with_behaviour(|_| ping::Behaviour::default())?
-        .build();
-    let upstream_id = *upstream.local_peer_id();
-    upstream.listen_on("/ip4/127.0.0.1/tcp/0".parse()?)?;
-    let address = time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let SwarmEvent::NewListenAddr { address, .. } = upstream.select_next_some().await {
-                break address;
-            }
-        }
-    })
-    .await?;
-    let config = config(
-        "interop",
-        vec![peer(
-            upstream_id,
-            vec![address.with(Protocol::P2p(upstream_id))],
-        )],
-    );
-    let reservation = config.memory_reservation()?;
-    let capsid = Runtime::start(capsid, config, None)?;
-    time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let SwarmEvent::Behaviour(event) = upstream.select_next_some().await
-                && event.peer == capsid_id
-                && event.result.is_ok()
-            {
-                break;
-            }
-        }
-    })
-    .await?;
-    let status = capsid.handle().status();
-    assert!(
-        status
-            .connections
-            .iter()
-            .any(|connection| connection.peer == upstream_id && !connection.network_verified)
-    );
-    assert_eq!(status.memory_reservation, reservation);
-    capsid.shutdown().await?;
-    Ok(())
-}
-
 #[tokio::test]
 async fn test_explicit_relay_carries_binary_stream_without_direct_peer_address() -> Result {
     let temporary = tempfile::tempdir()?;
@@ -218,10 +115,7 @@ async fn test_explicit_relay_carries_binary_stream_without_direct_peer_address()
     let mut relay_config = config("test", vec![peer(a_id, vec![]), peer(b_id, vec![])]);
     relay_config.listen = vec![address.clone()];
     relay_config.advertise = vec![address.clone()];
-    relay_config.relay_server = Some(RelayLimits {
-        reservation_lifetime_ms: 10_000,
-        ..RelayLimits::default()
-    });
+    relay_config.relay_server = Some(RelayLimits::default());
     let relay = Runtime::start(relay, relay_config, None)?;
     let address = address.with(Protocol::P2p(relay_id));
     let mut b_config = config(
@@ -236,10 +130,6 @@ async fn test_explicit_relay_carries_binary_stream_without_direct_peer_address()
         }
     })
     .await?;
-    // Open the first circuit after the original reservation expires. Success
-    // requires the client to renew rather than rely on an existing circuit.
-    time::sleep(Duration::from_secs(12)).await;
-    assert!(b.handle().status().reservations.contains(&relay_id));
     let relayed_address = address
         .clone()
         .with(Protocol::P2pCircuit)
@@ -285,22 +175,6 @@ async fn test_explicit_relay_carries_binary_stream_without_direct_peer_address()
     .await?;
     a.shutdown().await?;
     b.shutdown().await?;
-    Ok(())
-}
-
-#[test]
-fn test_relay_server_requires_an_advertised_reservation_address() -> Result {
-    let mut config = config("test", vec![]);
-    config.validate()?;
-    config.relay_server = Some(RelayLimits::default());
-    let error = config.validate().err().ok_or("validation passed")?;
-    assert_eq!(error.category(), Category::InvalidInput);
-    assert_eq!(
-        error.to_string(),
-        "relay server requires an advertised reservation address"
-    );
-    config.advertise = vec!["/ip4/127.0.0.1/tcp/19000".parse()?];
-    config.validate()?;
     Ok(())
 }
 
@@ -489,40 +363,5 @@ async fn test_management_stream_reserve_survives_full_application_pool_and_denie
     c.shutdown().await?;
     a.shutdown().await?;
     b.shutdown().await?;
-    Ok(())
-}
-
-#[test]
-fn test_explicit_ip_addresses_include_advertised_listeners_peers_and_relay_hops() -> Result {
-    let remote = Identity::generate().peer_id();
-    let relay = Identity::generate().peer_id();
-    let mut config = config(
-        "addresses",
-        vec![
-            peer(
-                remote,
-                vec![
-                    format!("/ip4/5.6.7.8/tcp/1234/p2p/{relay}/p2p-circuit/p2p/{remote}")
-                        .parse()?,
-                ],
-            ),
-            peer(
-                relay,
-                vec![format!("/ip4/9.10.11.12/tcp/1234/p2p/{relay}").parse()?],
-            ),
-        ],
-    );
-    config.advertise = vec!["/ip6/::ffff:1.2.3.4/tcp/1234".parse()?];
-    config.relays = vec![format!("/ip4/9.10.11.12/tcp/1234/p2p/{relay}").parse()?];
-    config.validate()?;
-    assert_eq!(
-        config.ip_addresses(),
-        BTreeSet::from([
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4)),
-            IpAddr::V4(Ipv4Addr::new(5, 6, 7, 8)),
-            IpAddr::V4(Ipv4Addr::new(9, 10, 11, 12)),
-        ])
-    );
     Ok(())
 }

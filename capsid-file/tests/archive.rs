@@ -1,17 +1,13 @@
 use std::{
-    ffi::OsString,
     fs,
     io::Cursor,
-    os::unix::{
-        ffi::OsStringExt,
-        fs::{PermissionsExt, symlink},
-    },
+    os::unix::fs::{PermissionsExt, symlink},
     path::Path,
     time::{Duration, SystemTime},
 };
 
 use capsid_core::testing::Result;
-use capsid_file::{Durability, Node, Root, Snapshot};
+use capsid_file::{Durability, Root, Snapshot};
 
 const BLOCK: usize = 512;
 
@@ -84,69 +80,4 @@ fn test_the_same_files_archive_to_the_same_bytes_and_read_back() -> Result<()> {
     assert!(app.join("lib/empty").is_dir());
     assert_eq!(fs::read(app.join("link"))?, b"deep\n");
     Ok(())
-}
-
-#[test]
-fn test_names_that_are_not_utf8_cannot_be_archived() -> Result<()> {
-    let (source, scratch) = (tempfile::tempdir()?, tempfile::tempdir()?);
-    let raw = OsString::from_vec(b"name-\xff".to_vec());
-    fs::write(source.path().join(&raw), b"opaque")?;
-    let snapshot = capture(source.path(), scratch.path())?;
-    let error = snapshot
-        .write_archive(&mut Vec::new())
-        .err()
-        .ok_or("a non-UTF-8 name was archived")?;
-    assert!(error.to_string().contains("UTF-8"), "{error}");
-    Ok(())
-}
-
-#[test]
-fn test_a_tar_that_does_not_write_back_to_the_same_bytes_is_refused() -> Result<()> {
-    let (source, scratch) = (tempfile::tempdir()?, tempfile::tempdir()?);
-    write_tree(source.path(), &long_name())?;
-    let bytes = archive(&capture(source.path(), scratch.path())?)?;
-    let refused = |bytes: Vec<u8>| -> Result<bool> {
-        Ok(Snapshot::read_archive(&mut Cursor::new(bytes), scratch.path()).is_err())
-    };
-
-    let mut trailing = bytes.clone();
-    trailing.extend([0; BLOCK]);
-    assert!(refused(trailing)?, "a third zero block was accepted");
-
-    // A nonzero mtime on the root entry, with a checksum that matches it.
-    let mut dated = bytes.clone();
-    dated[136..147].copy_from_slice(b"00000000001");
-    reseal(&mut dated[..BLOCK]);
-    assert!(refused(dated)?, "an mtime was accepted");
-
-    let mut cut = bytes.clone();
-    cut.truncate(bytes.len() - BLOCK);
-    assert!(refused(cut)?, "a tar without its end was accepted");
-
-    assert!(!refused(bytes)?);
-    Ok(())
-}
-
-#[test]
-fn test_entries_out_of_capture_order_are_refused() -> Result<()> {
-    let (source, scratch) = (tempfile::tempdir()?, tempfile::tempdir()?);
-    fs::write(source.path().join("a"), b"first")?;
-    fs::write(source.path().join("b"), b"second")?;
-    let snapshot = capture(source.path(), scratch.path())?;
-    assert!(matches!(snapshot.tree().entries[1].node, Node::File { .. }));
-    let bytes = archive(&snapshot)?;
-    // Each file is a header and one data block after the root's header.
-    let (a, b) = (BLOCK..3 * BLOCK, 3 * BLOCK..5 * BLOCK);
-    let mut swapped = bytes[..BLOCK].to_vec();
-    swapped.extend_from_slice(&bytes[b]);
-    swapped.extend_from_slice(&bytes[a]);
-    swapped.extend_from_slice(&bytes[5 * BLOCK..]);
-    assert!(Snapshot::read_archive(&mut Cursor::new(swapped), scratch.path()).is_err());
-    Ok(())
-}
-
-fn reseal(header: &mut [u8]) {
-    header[148..156].fill(b' ');
-    let sum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
-    header[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
 }

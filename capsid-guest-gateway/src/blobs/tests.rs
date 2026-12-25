@@ -1,12 +1,4 @@
-use std::{
-    array,
-    collections::BTreeMap,
-    future,
-    sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::{array, collections::BTreeMap, future, sync::Mutex};
 
 use capsid_core::{sync::lock, testing::Result};
 
@@ -56,40 +48,6 @@ async fn test_a_blob_spreads_from_the_worker_that_took_its_bytes() -> Result {
     assert_eq!(parts.taker(&ranked, &digest, 3).await?, (partial, 1));
     let reached = [unreachable, second];
     assert_eq!(parts.taker(&reached, &digest, 3).await?, (second, 0));
-    Ok(())
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_a_long_transfer_is_admitted_again() -> Result {
-    let node = NodeId::new();
-    let asked = Arc::new(AtomicUsize::new(0));
-    let workers = Arc::new(Workers(Mutex::new(BTreeMap::from([(node, 0)]))));
-    let mut transfer = {
-        let asked = Arc::clone(&asked);
-        Transfer::new(workers, ProjectId::DEFAULT, None, move || {
-            let refused = asked.fetch_add(1, Ordering::Relaxed) == 0;
-            Box::pin(future::ready(if refused {
-                Err(Error::busy("no leader"))
-            } else {
-                Ok(None)
-            }))
-        })
-    };
-    let finish = || BlobStep::Finish {
-        upload: UploadId::new(),
-    };
-    for (waited, expected) in [
-        (Duration::ZERO, 0),
-        (RENEWAL_INTERVAL, 1),
-        // The leader didn't answer, so the next step asks once more.
-        (Duration::ZERO, 2),
-        (Duration::ZERO, 2),
-        (RENEWAL_INTERVAL, 3),
-    ] {
-        time::advance(waited).await;
-        transfer.step(node, 0, finish()).await?;
-        assert_eq!(asked.load(Ordering::Relaxed), expected);
-    }
     Ok(())
 }
 

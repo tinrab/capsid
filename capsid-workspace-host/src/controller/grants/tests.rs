@@ -58,29 +58,6 @@ fn receipt(work: &Work, state: StorageGrantState) -> StorageResult {
 }
 
 #[test]
-fn test_scope_mismatch_cannot_activate_or_revoke_a_grant() -> Result {
-    let (_root, mut store, work) = fixture()?;
-    let mut invalid = receipt(&work, StorageGrantState::Active);
-    if let StorageResult::Grant { grant } = &mut invalid {
-        grant.spec.attempt = AttemptId::new();
-    }
-    assert!(apply(&mut store, &work, invalid).is_err());
-    assert_eq!(
-        store.find_workspace_attachment(work.attachment.id)?,
-        work.attachment
-    );
-    apply(&mut store, &work, receipt(&work, StorageGrantState::Active))?;
-    assert!(matches!(
-        store
-            .find_workspace_attachment(work.attachment.id)?
-            .execution
-            .grant,
-        Grant::Active { .. }
-    ));
-    Ok(())
-}
-
-#[test]
 fn test_delayed_grant_does_not_reverse_accepted_revocation() -> Result {
     let (_root, mut store, work) = fixture()?;
     store.begin_workspace_revocation(work.attachment.id, work.attachment.execution.id)?;

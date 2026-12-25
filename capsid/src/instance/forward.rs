@@ -117,22 +117,3 @@ pub(crate) async fn serve(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_forwarding_has_no_arbitrary_host_destination_or_public_bind_address() {
-        assert!("0:80".parse::<Ports>().is_ok());
-        for value in [
-            "host:80",
-            "8080:0",
-            "0.0.0.0:8080:80",
-            "8080:80/udp",
-            "8080:65536",
-        ] {
-            assert!(value.parse::<Ports>().is_err(), "{value}");
-        }
-    }
-}

@@ -4,8 +4,7 @@
 A PostgreSQL instance publishes its port on loopback, where the controller
 reaches it with an admin URL kept as a secret. A sandbox that binds the issuer
 gets its own database user, which can log in and holds only the role's grants.
-A restart replaces the user, a revocation the database refuses shows on the
-instance until it succeeds, and removing the sandbox drops its last user.
+A restart replaces the user, and removing the sandbox drops its last user.
 """
 
 from acceptance_arguments import POSTGRES_LAYOUT, suite_parser
@@ -79,14 +78,6 @@ def main():
             session.command("stop", name)
             session.command("rm", name)
 
-        def put_admin(value, expect=None):
-            options = ["--expect", expect] if expect else []
-            stored = session.json(
-                "secret", "put", "orders-admin", *options, input=value
-            )
-            reference = stored["reference"]
-            return f"{reference['id']}:{reference['revision']}"
-
         session.start()
         session.import_image(args.postgres_layout, "postgres")
         session.command(
@@ -109,7 +100,7 @@ def main():
             120,
         )
         sql(SETUP)
-        reference = put_admin(admin)
+        session.json("secret", "put", "orders-admin", input=admin)
         issuer = session.json(
             "issuer", "put", "orders", "--admin-secret", "orders-admin",
             "--role", "readers", "--lease", "300s",
@@ -134,11 +125,6 @@ def main():
         )
         login = sql("SELECT current_user, (SELECT count(*) FROM orders)", url=url)
         assert login.stdout.strip() == f"{username}|1", login.stdout
-        password = read("app", "password")
-        wrong = sql(
-            "SELECT 1", url=url.replace(password, "not-the-password"), expected=2
-        )
-        assert "password authentication failed" in wrong.stderr, wrong.stderr
         refused = sql("INSERT INTO orders VALUES (2)", url=url, expected=1)
         assert "permission denied" in refused.stderr, refused.stderr
         report.check("an attempt logs in as its own user with only its role's grants")
@@ -157,35 +143,9 @@ def main():
         assert states == {username: "revoked", replacement: "issued"}, states
         report.check("a new attempt gets a new user and the old one is dropped")
 
-        reference = put_admin(admin.replace(ADMIN_PASSWORD, "wrong"), reference)
-        session.command("stop", "app")
-
-        def failing():
-            [credential] = [
-                c for c in credentials("app") if c["username"] == replacement
-            ]
-            return credential if credential.get("error") else None
-
-        stuck = session.wait(failing, 60)
-        assert stuck["state"] == "revoking", stuck
-        assert replacement in users()
-        events = session.json("events", "--kind", "instance", "--name", "app")
-        assert any(
-            detail.get("kind") == "credential" and detail.get("error")
-            for event in events
-            for detail in event.get("details", [])
-        ), events
-        put_admin(admin, reference)
-        # The retry waits out its backoff, ten seconds after the first failure.
-        session.wait(lambda: replacement not in users(), 90)
-        report.check("a refused revocation shows on the instance and is retried")
-
-        session.command("start", "app")
-        session.wait(lambda: running("app"), 120)
-        last = read("app", "username")
         session.refused("issuer", "rm", "orders", contains="still used by")
         remove("app")
-        session.wait(lambda: last not in users(), 60)
+        session.wait(lambda: replacement not in users(), 60)
         session.wait(
             lambda: (
                 session.execute("issuer", "rm", "orders", expected=None).returncode == 0

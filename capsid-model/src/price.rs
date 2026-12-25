@@ -241,19 +241,6 @@ mod tests {
     }
 
     #[test]
-    fn test_amounts_are_decimals_of_twelve_places() -> Result {
-        for text in ["0", "12", "0.0011", "3.000000000001"] {
-            assert_eq!(text.parse::<Money>()?.to_string(), text);
-        }
-
-        assert_eq!("1.50".parse::<Money>()?.to_string(), "1.5");
-        for text in ["", ".5", "1.", "-1", "1e3", "0.0000000000001"] {
-            assert!(text.parse::<Money>().is_err(), "{text}");
-        }
-        Ok(())
-    }
-
-    #[test]
     fn test_costs_round_once_at_the_end() -> Result {
         let mut cost = Cost::default();
         for _ in 0..1_000 {

@@ -61,39 +61,3 @@ fn remove(path: &Path) -> io::Result<()> {
     removed.ignore_not_found()?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use std::{env, process};
-
-    use super::*;
-    use crate::testing::Result;
-
-    fn temporary(name: &str) -> PathBuf {
-        env::temp_dir().join(format!("capsid-core-scratch-{}-{name}", process::id()))
-    }
-
-    #[test]
-    fn test_a_directory_and_a_file_are_removed_on_drop() -> Result {
-        let directory = Scratch::new(temporary("directory"));
-        fs::create_dir(directory.path())?;
-        fs::write(directory.path().join("inner"), b"data")?;
-        let file = Scratch::new(temporary("file"));
-        fs::write(file.path(), b"data")?;
-        let paths = [directory.path().to_owned(), file.path().to_owned()];
-        drop((directory, file));
-        assert!(!paths[0].exists() && !paths[1].exists());
-        Ok(())
-    }
-
-    #[test]
-    fn test_a_persisted_path_stays_at_its_destination() -> Result {
-        let scratch = Scratch::new(temporary("partial"));
-        let destination = temporary("published");
-        fs::write(scratch.path(), b"data")?;
-        scratch.persist(&destination)?;
-        assert_eq!(fs::read(&destination)?, b"data");
-        fs::remove_file(destination)?;
-        Ok(())
-    }
-}

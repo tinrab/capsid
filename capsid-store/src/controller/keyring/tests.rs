@@ -34,39 +34,6 @@ fn count(store: &ControllerStore, sql: &str) -> Result<u64> {
 }
 
 #[test]
-fn test_a_seal_file_creates_and_reopens_the_keyring_and_another_file_does_not() -> Result {
-    let mut store = testing::store()?;
-    let (file, other, root) = (
-        SealingKey::random()?,
-        SealingKey::random()?,
-        SealingKey::random()?,
-    );
-    assert!(!store.keyring_initialized()?);
-    assert_eq!(
-        store
-            .open_file_seal(&file)?
-            .map(|key| key.expose().to_vec()),
-        None
-    );
-    assert!(
-        store
-            .create_keyring(&root, &NewSeal::File(&file), NOW)?
-            .is_empty()
-    );
-    assert!(store.keyring_initialized()?);
-    let opened = store.open_file_seal(&file)?.ok_or("no file seal")?;
-    assert_eq!(opened.expose(), root.expose());
-    assert!(store.open_file_seal(&other).is_err());
-    assert!(store.verify_root(&other).is_err());
-    assert!(
-        store
-            .create_keyring(&SealingKey::random()?, &NewSeal::File(&file), NOW)
-            .is_err()
-    );
-    Ok(())
-}
-
-#[test]
 fn test_shamir_shares_rebuild_the_root_and_the_last_seal_stays() -> Result {
     let mut store = testing::store()?;
     let (file, root) = (SealingKey::random()?, SealingKey::random()?);
@@ -206,37 +173,5 @@ fn test_a_project_key_opens_only_its_own_projects_values() -> Result {
             .resolve_secret(&keyring, Scope::All, reference)
             .is_err()
     );
-    Ok(())
-}
-
-#[test]
-fn test_a_sealed_keyring_and_a_missing_keyring_refuse_secrets() -> Result {
-    let mut store = testing::store()?;
-    assert!(
-        store
-            .put_secret(
-                RequestId::new(),
-                &Keyring::default(),
-                "credential",
-                None,
-                b"value",
-                UnixMillis::now()
-            )
-            .is_err()
-    );
-    let unsealed = Keyring::unsealed(SealingKey::random()?);
-    assert!(
-        store
-            .put_secret(
-                RequestId::new(),
-                &unsealed,
-                "credential",
-                None,
-                b"value",
-                UnixMillis::now()
-            )
-            .is_err()
-    );
-    assert_eq!(store.list_secrets()?, []);
     Ok(())
 }

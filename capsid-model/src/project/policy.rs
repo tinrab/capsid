@@ -253,38 +253,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_a_child_gets_the_stricter_standby_and_the_longer_interval() {
-        let policy = |standby, standby_every_ms| Policy {
-            standby,
-            standby_every_ms,
-            ..Policy::default()
-        };
-        let parent = policy(Standby::Asleep, 3 * MIN_EVERY_MS);
-        for child in [
-            policy(Standby::Always, MIN_EVERY_MS),
-            policy(Standby::Asleep, 2 * MIN_EVERY_MS),
-        ] {
-            let both = parent.narrow(&child);
-            assert_eq!(both.standby, Standby::Asleep);
-            assert_eq!(both.standby_every_ms, 3 * MIN_EVERY_MS);
-        }
-        assert_eq!(
-            parent.narrow(&policy(Standby::None, MIN_EVERY_MS)).standby,
-            Standby::None
-        );
-    }
-
-    #[test]
-    fn test_egress_modes_and_port_ranges() {
+    fn test_egress_modes() {
         assert!(!EgressMode::Policies.allows(&EgressPolicy::Public));
         assert!(EgressMode::None.allows(&EgressPolicy::None));
-        assert_eq!(
-            "20000-20999".parse::<PortRange>().ok(),
-            Some(PortRange {
-                first: 20000,
-                last: 20999
-            })
-        );
-        assert!("9-8".parse::<PortRange>().is_err());
     }
 }

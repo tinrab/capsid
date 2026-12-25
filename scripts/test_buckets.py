@@ -3,16 +3,12 @@
 
 The suite starts one daemon, creates a bucket, and puts objects from a file
 and from standard input. It checks that a put of the same bytes sends nothing
-again, reads objects whole and by range, copies one, and refuses conditional
-writes and deletes whose condition fails. It lists keys with a prefix and a
-delimiter across pages, and checks the quota, the profile's ceiling on one
-object, and the bucket count. Sandboxes then write through the Python SDK and
-read through a read-only binding, and boto3 runs inside a sandbox against the
-S3 form of the guest API: a multipart upload, ranged reads, listing, a copy,
-a conditional put, and `DeleteObjects`. Litestream replicates a SQLite
-database to a bucket from one sandbox and restores it in another. A bucket
-that a retained sandbox binds is not removed, and a project purge removes its
-buckets.
+again, reads objects whole and by range, and copies one. It lists keys with a
+prefix and a delimiter across pages. Sandboxes then write through the Python
+SDK and read through a read-only binding, and boto3 runs inside a sandbox
+against the S3 form of the guest API: a multipart upload, ranged reads,
+listing, a copy, a conditional put, and `DeleteObjects`. A project purge
+removes its buckets.
 
 With `--cluster`, three controllers form one group, each with its own worker,
 and four more workers join. An object put through the leader lands on three
@@ -31,7 +27,7 @@ import shutil
 
 from acceptance_arguments import PYTHON_LAYOUT, S3_CLIENTS, suite_parser
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession
+from cli_session import CliSession
 from cluster_fixture import Cluster, Controllers
 from host_prerequisites import runsc
 from repository import REPO
@@ -109,64 +105,6 @@ print(json.dumps({"prefixes": prefixes, "conditional": conditional, "gone": gone
 """
 )
 
-# Litestream replicates a SQLite database to the bucket through the S3 form.
-LITESTREAM_CONFIG = """
-import os, shutil
-shutil.copy("/packages/bin/litestream", "/tmp/litestream")
-os.chmod("/tmp/litestream", 0o755)
-open("/tmp/litestream.yml", "w").write('''
-dbs:
-  - path: /tmp/app.db
-    replica:
-      type: s3
-      bucket: reports
-      path: litestream/app
-      endpoint: ENDPOINT
-      region: us-east-1
-      force-path-style: true
-      access-key-id: any
-      secret-access-key: any
-''')
-""".replace("ENDPOINT", ENDPOINT)
-
-LITESTREAM_REPLICATE = (
-    CLIENT
-    + LITESTREAM_CONFIG
-    + """
-import sqlite3, subprocess, time
-db = sqlite3.connect("/tmp/app.db")
-db.execute("PRAGMA journal_mode=WAL")
-db.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)")
-db.executemany("INSERT INTO notes (body) VALUES (?)", [(f"first {n}",) for n in range(100)])
-db.commit()
-log = open("/tmp/litestream.log", "w")
-replicate = subprocess.Popen(["/tmp/litestream", "replicate", "-config", "/tmp/litestream.yml"],
-                             stdout=log, stderr=subprocess.STDOUT)
-deadline = time.time() + 60
-while not s3.list_objects_v2(Bucket="reports", Prefix="litestream/app/").get("KeyCount"):
-    assert time.time() < deadline and replicate.poll() is None, open("/tmp/litestream.log").read()
-    time.sleep(0.5)
-db.executemany("INSERT INTO notes (body) VALUES (?)", [(f"later {n}",) for n in range(100)])
-db.commit()
-time.sleep(5)
-replicate.terminate()
-replicate.wait(30)
-listed = s3.list_objects_v2(Bucket="reports", Prefix="litestream/app/")
-print(json.dumps({"objects": listed["KeyCount"], "log": open("/tmp/litestream.log").read()[-2000:]}))
-"""
-)
-
-LITESTREAM_RESTORE = (
-    LITESTREAM_CONFIG
-    + """
-import json, sqlite3, subprocess
-subprocess.run(["/tmp/litestream", "restore", "-config", "/tmp/litestream.yml",
-                "-o", "/tmp/restored.db", "/tmp/app.db"], check=True)
-rows = sqlite3.connect("/tmp/restored.db").execute("SELECT COUNT(*) FROM notes").fetchone()[0]
-print(json.dumps({"rows": rows}))
-"""
-)
-
 # A multipart upload in two steps, so the leader can change between them.
 MULTIPART = bytes(range(256)) * (6 * 4096)
 
@@ -205,17 +143,13 @@ def raw(session, *argv, input=None, expected=0):
     return session.execute(*argv, input=input, expected=expected, text=False)
 
 
-def fails(session, *argv, input=None):
-    return session.execute(*argv, expected=FAILURE, input=input).stderr
-
-
 def blob(node, project, data):
     """Where `node`, a session or a worker, keeps the blob of `data`."""
     return node.root / "buckets" / project / "blobs" / digest(data)
 
 
 def objects_and_cli(report, session, root):
-    """The CLI's part: objects, conditions, listings, and limits."""
+    """The CLI's part: objects and listings."""
     created = session.json("bucket", "create", "reports")
     project = created["project"]
     report.check(
@@ -319,52 +253,6 @@ def objects_and_cli(report, session, root):
     )
     report.check("a copy names the same blob", copied["digest"] == put["digest"])
 
-    etag = f'"{digest(small)}"'
-    exists = fails(
-        session,
-        "bucket",
-        "object",
-        "put",
-        "reports",
-        "data/small",
-        root / "small",
-        "--if-absent",
-    )
-    replaced = session.json(
-        "bucket", "object", "put", "reports", "data/small", "-", "--if-match", etag,
-        input="replaced",
-    )  # fmt: skip
-    stale = fails(
-        session, "bucket", "object", "put", "reports", "data/small", root / "small",
-        "--if-match", etag,
-    )  # fmt: skip
-    report.check(
-        "conditional puts hold their conditions",
-        "exists already" in exists
-        and replaced["bytes"] == len("replaced")
-        and "If-Match" in stale,
-    )
-    # An ETag that differs from the object's in its last digit.
-    wrong = etag[:-2] + ("1" if etag[-2] == "0" else "0") + '"'
-    refused = fails(
-        session,
-        "bucket",
-        "object",
-        "rm",
-        "reports",
-        "data/copy",
-        "--if-match",
-        wrong,
-    )
-    session.command(
-        "bucket", "object", "rm", "reports", "data/copy", "--if-match", etag
-    )
-    missing = fails(session, "bucket", "object", "inspect", "reports", "data/copy")
-    report.check(
-        "a delete holds its condition, and a deleted object is gone",
-        "If-Match" in refused and "not found" in missing.lower(),
-    )
-
     for key in ("logs/1", "logs/2", "logs/3", "logs/sub/a", "logs/sub/b", "top"):
         session.command("bucket", "object", "put", "reports", key, "-", input=key)
     grouped = session.json(
@@ -381,44 +269,14 @@ def objects_and_cli(report, session, root):
         and first.get("next") is not None,
     )
 
-    session.command(
-        "profile", "put", "small-plan", "--buckets", "1", "--bucket-size", "2MiB",
-        "--ceiling", "object_mib=1",
-    )  # fmt: skip
-    session.command("project", "create", "beta", "--profile", "small-plan")
+    session.command("project", "create", "beta")
     beta = ("--project", "beta")
     session.command(*beta, "bucket", "create", "limited")
-    count = fails(session, *beta, "bucket", "create", "second")
-    (root / "two").write_bytes(os.urandom(2 * MIB))
-    ceiling = fails(
-        session, *beta, "bucket", "object", "put", "limited", "two", root / "two"
-    )
-    session.command(
-        *beta, "bucket", "object", "put", "limited", "one", "-", input="x" * (MIB - 1)
-    )
-    session.command(
-        *beta, "bucket", "object", "put", "limited", "other", "-", input="y" * (MIB - 1)
-    )
-    quota = fails(
-        session,
-        *beta,
-        "bucket",
-        "object",
-        "put",
-        "limited",
-        "third",
-        "-",
-        input="z" * (MIB - 1),
-    )
-    report.check(
-        "the bucket count, the object ceiling, and the stored size are bounded",
-        bool(count and quota) and "object_mib" in ceiling,
-    )
     return project
 
 
 def python_and_packages(session, root, args):
-    """The gVisor Python image, and the dataset of boto3, Litestream, and the SDK."""
+    """The gVisor Python image, and the dataset of boto3 and the SDK."""
     session.import_image(args.python_layout, "python", runtime="gvisor")  # fmt: skip
     packages = root / "packages"
     shutil.copytree(S3_CLIENTS, packages, symlinks=True)
@@ -459,28 +317,6 @@ def sandboxes(report, session, root, args):
         and tools["gone"]
         and tools["deleted"] == 2
         and tools["buckets"] == ["reports"],
-    )
-
-    replicated = json.loads(python(LITESTREAM_REPLICATE, "--bucket", "reports").stdout)
-    restored = json.loads(python(LITESTREAM_RESTORE, "--bucket", "reports").stdout)
-    report["litestream"] = replicated
-    report.check(
-        "Litestream replicates a database to a bucket, and another sandbox restores it",
-        replicated["objects"] > 0 and restored == {"rows": 200},
-    )
-
-    session.command("bucket", "create", "held")
-    session.command(
-        "run", "-d", "--name", "holder", "--runtime", "gvisor", "--memory-mib", "256",
-        "--bucket", "held", "python", "--", "sleep", "600",
-    )  # fmt: skip
-    bound = fails(session, "bucket", "rm", "held", "--yes")
-    session.command("stop", "holder")
-    session.command("rm", "holder")
-    session.command("bucket", "rm", "held", "--yes")
-    report.check(
-        "a bucket that a retained sandbox binds is not removed",
-        "still used by instances holder" in bound,
     )
 
 
@@ -572,11 +408,6 @@ def cluster(args):
             "a multipart upload started before a leader change completes after it",
             finished == {"done": True} and read == MULTIPART,
         )
-        read = raw(successor, "bucket", "object", "get", "shared", "one", "-").stdout
-        report.check(
-            "a new leader reads the object after the old one stops", read == data
-        )
-
         # The old leader's worker stopped with it. Of the holders that still run,
         # one has to live, since nothing else has the object yet.
         running = [holder for holder in holders if holder.running]

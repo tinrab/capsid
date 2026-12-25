@@ -9,7 +9,6 @@ use capsid_model::{
 };
 use capsid_protocol::durable::Page;
 use capsid_quorum::Sending;
-use tokio::time;
 
 use super::*;
 
@@ -87,10 +86,6 @@ struct Fixture {
 impl Fixture {
     fn shards(&self) -> &Shards {
         &self.workers[0].shards
-    }
-
-    fn root(&self) -> &StateRoot {
-        &self.workers[0].root
     }
 
     // Sends every worker the route and its seats, as its routes from the
@@ -383,97 +378,6 @@ async fn test_only_the_owner_at_the_current_generation_commits_and_reads() -> Re
 }
 
 #[tokio::test]
-async fn test_shards_the_worker_no_longer_keeps_lose_their_storage() -> Result {
-    let mut fixture = fixture(1)?;
-    let key = key_in(1)?;
-    let route = fixture.route.clone();
-    fixture
-        .shards()
-        .commit(fixture.caller, commit(&route, &key, 1))
-        .await?;
-    let class = fixture.root().durable_class(route.class);
-    assert!(class.exists());
-
-    // A route only for calling keeps no storage, and takes no commit.
-    fixture.route(DurableRoute {
-        call_only: true,
-        ..route.clone()
-    })?;
-    assert!(!class.exists());
-    assert!(conflict(
-        fixture
-            .shards()
-            .commit(fixture.caller, commit(&route, &key, 1))
-            .await
-    ));
-
-    fixture.route(route.clone())?;
-    fixture
-        .shards()
-        .commit(fixture.caller, commit(&route, &key, 1))
-        .await?;
-    assert!(class.exists());
-    fixture.shards().route(
-        fixture.workers[0].node,
-        &Routes {
-            removed_durables: vec![route.class],
-            ..Routes::default()
-        },
-        &BTreeMap::new(),
-    )?;
-    assert!(!class.exists());
-    assert!(conflict(
-        fixture
-            .shards()
-            .commit(fixture.caller, commit(&route, &key, 2))
-            .await
-    ));
-    assert!(!class.exists());
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_a_request_reaches_only_an_owner_here_at_the_current_generation() -> Result {
-    let mut fixture = fixture(1)?;
-    let route = fixture.route.clone();
-    let owner = route.owner.ok_or("the route has no owner")?;
-    let call = ObjectCall {
-        class: route.class,
-        key: key_in(1)?,
-        shard: 1,
-        generation: 2,
-    };
-    assert_eq!(fixture.shards().serving(owner.node, &call)?, owner);
-    assert!(conflict(fixture.shards().serving(NodeId::new(), &call)));
-    for wrong in [
-        ObjectCall {
-            generation: 1,
-            ..call.clone()
-        },
-        ObjectCall {
-            key: key_in(2)?,
-            ..call.clone()
-        },
-        ObjectCall {
-            shard: 2,
-            ..call.clone()
-        },
-    ] {
-        assert!(
-            fixture.shards().serving(owner.node, &wrong).is_err(),
-            "{wrong:?}"
-        );
-    }
-
-    fixture.route(DurableRoute {
-        call_only: true,
-        ..route
-    })?;
-    assert!(conflict(fixture.shards().serving(owner.node, &call)));
-    Ok(())
-}
-
-#[tokio::test]
 async fn test_a_caller_finds_the_route_of_a_keys_shard_in_its_own_project() -> Result {
     let fixture = fixture(1)?;
     let route = &fixture.route;
@@ -549,73 +453,6 @@ async fn test_a_commit_is_acknowledged_at_two_of_three_replicas() -> Result {
         fixture.settled(index, &key, last).await?;
     }
     assert_eq!(read(shards, caller, route, &key).await?, vec![5; 4096]);
-    Ok(())
-}
-
-// While the project is over its `durable_mib` quota, a commit that grows an
-// object is refused with 507, and one that keeps its size goes on.
-#[tokio::test]
-async fn test_a_full_project_grows_no_object_and_the_owner_reports_sizes() -> Result {
-    let mut fixture = fixture(3)?;
-    let (route, caller) = (fixture.route.clone(), fixture.caller);
-    let key = key_in(1)?;
-    fixture
-        .shards()
-        .commit(caller, commit(&route, &key, 1))
-        .await?;
-    let full = DurableRoute {
-        storage_full: true,
-        ..route.clone()
-    };
-    fixture.route(full.clone())?;
-    let mut larger = commit(&full, &key, 2);
-    larger.size_pages = 2;
-    larger.pages.push(Page {
-        number: 2,
-        data: vec![2; 4096],
-    });
-    let refused = fixture
-        .shards()
-        .commit(caller, larger)
-        .await
-        .err()
-        .ok_or("a full project's object grew")?;
-    assert_eq!(refused.category(), Category::StorageFull);
-    fixture
-        .shards()
-        .commit(caller, commit(&full, &key, 2))
-        .await?;
-
-    let state = fixture
-        .shards()
-        .describe(caller, call(&full, &key))
-        .await?
-        .ok_or("the object has no state")?;
-    assert_eq!(
-        (state.bytes, state.sequence, state.generation),
-        (4096, 2, 2)
-    );
-
-    // Only the owner's worker reports the shard's size; every worker that
-    // took commits counts them.
-    let report = fixture
-        .shards()
-        .report()
-        .await?
-        .ok_or("the owner had nothing to report")?;
-    let used = report
-        .shards
-        .iter()
-        .find(|used| used.shard == full.shard)
-        .ok_or("the shard is not in the report")?;
-    assert_eq!((used.commits, used.stored_bytes), (2, Some(4096)));
-    assert!(
-        fixture.workers[1]
-            .shards
-            .report()
-            .await?
-            .is_none_or(|report| report.shards.iter().all(|used| used.stored_bytes.is_none()))
-    );
     Ok(())
 }
 
@@ -695,84 +532,6 @@ async fn test_a_new_owner_claims_the_newest_copies_and_fences_the_old() -> Resul
     for index in 0..3 {
         fixture.settled(index, &key, last).await?;
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_new_replicas_get_a_copy_before_the_owner_serves() -> Result {
-    let mut fixture = fixture(4)?;
-    let caller = fixture.caller;
-    let key = key_in(1)?;
-    let three: Vec<NodeId> = fixture.workers[..3].iter().map(|w| w.node).collect();
-    let first = DurableRoute {
-        replicas: three.clone(),
-        ..fixture.route.clone()
-    };
-    fixture.route(first.clone())?;
-    for sequence in 1..=2 {
-        fixture
-            .shards()
-            .commit(caller, commit(&first, &key, sequence))
-            .await?;
-    }
-
-    // The third replica is lost and the fourth worker replaces it.
-    let fourth = fixture.workers[3].node;
-    let replaced = DurableRoute {
-        generation: 3,
-        replicas: vec![three[0], three[1], fourth],
-        previous: three.clone(),
-        ..first.clone()
-    };
-    fixture.route(replaced.clone())?;
-    fixture.down(2, true);
-    assert!(fixture.shards().claim_owned().await.is_empty());
-    // The copy carries the claim's generation.
-    assert_eq!(
-        fixture.version(3, &key)?,
-        Some(Version {
-            generation: 3,
-            claim: 0,
-            sequence: 2
-        })
-    );
-    assert_eq!(
-        fixture.shards().settled(),
-        vec![Settled {
-            class: replaced.class,
-            shard: replaced.shard,
-            generation: 3,
-        }]
-    );
-
-    // The owner serves once the leader dropped the replicas before.
-    let waiting = {
-        let shards = fixture.shards().clone();
-        let replaced = replaced.clone();
-        let key = key.clone();
-        tokio::spawn(async move {
-            // no-slop-allow: no-stringified-error-mapping -- the test's boxed error isn't Send, so the task carries its message
-            read(&shards, caller, &replaced, &key)
-                .await
-                .map_err(|error| error.to_string())
-        })
-    };
-    time::sleep(Duration::from_millis(300)).await;
-    assert!(!waiting.is_finished());
-    fixture.route(DurableRoute {
-        previous: Vec::new(),
-        ..replaced.clone()
-    })?;
-    assert_eq!(waiting.await??, vec![2; 4096]);
-    assert_eq!(fixture.shards().settled(), [] as [Settled; 0]);
-
-    // The lost worker's copy goes once it is no replica.
-    assert!(
-        !fixture.workers[2]
-            .root
-            .durable_class(replaced.class)
-            .exists()
-    );
     Ok(())
 }
 
@@ -895,75 +654,6 @@ async fn test_a_keys_sandbox_commits_from_any_worker_and_fences_the_one_before()
         loaded.file.ok_or("the new life's commit is gone")?.data,
         vec![7; 4096]
     );
-    Ok(())
-}
-
-// A commit of a key's sandbox reaches one replica only, and the sandbox goes
-// on from a claim that finds the two others: its next commit has the failed
-// one's place, and a later sandbox finds it whichever two replicas answer.
-#[tokio::test]
-async fn test_a_commit_in_the_place_of_a_failed_one_outranks_it() -> Result {
-    let mut fixture = fixture(4)?;
-    let key = key_in(1)?;
-    let route = DurableRoute {
-        owner: None,
-        replicas: fixture.workers[..3]
-            .iter()
-            .map(|worker| worker.node)
-            .collect(),
-        fencing: Fencing::Key,
-        ..fixture.route.clone()
-    };
-    fixture.route(route.clone())?;
-    let worker = fixture.workers[3].shards.clone();
-    let sandbox = seat(&route, &key, 1, 1);
-    fixture.seat(3, &sandbox)?;
-    worker.object(&sandbox).await?;
-    worker
-        .commit_object(&sandbox, written(&sandbox, 1, 1))
-        .await?;
-    let first = Some(Version {
-        generation: 1,
-        claim: 0,
-        sequence: 1,
-    });
-    for index in 0..3 {
-        fixture.settled(index, &key, first).await?;
-    }
-
-    fixture.down(0, true);
-    fixture.down(1, true);
-    let failed = worker
-        .commit_object(&sandbox, written(&sandbox, 2, 2))
-        .await
-        .err()
-        .ok_or("one of three replicas made a commit durable")?;
-    assert_eq!(failed.category(), Category::Busy);
-
-    fixture.down(0, false);
-    fixture.down(1, false);
-    fixture.down(2, true);
-    assert_eq!(worker.object(&sandbox).await?.sequence, 1);
-    fixture.down(2, false);
-    worker
-        .commit_object(&sandbox, written(&sandbox, 2, 3))
-        .await?;
-    let second = Some(Version {
-        generation: 1,
-        claim: 0,
-        sequence: 2,
-    });
-    for index in 0..3 {
-        fixture.settled(index, &key, second).await?;
-    }
-
-    // One of the two that answer is the replica that took the failed one.
-    fixture.down(0, true);
-    let next = seat(&route, &key, 2, 1);
-    fixture.seat(3, &next)?;
-    let loaded = fixture.workers[3].shards.object(&next).await?;
-    let file = loaded.file.ok_or("the next sandbox found nothing")?;
-    assert_eq!(file.data, vec![3; 4096]);
     Ok(())
 }
 

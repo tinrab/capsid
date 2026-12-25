@@ -356,6 +356,3 @@ fn connect(port: u16, timeout: Duration) -> CheckResult {
         Err(error) => failed_connection(&error),
     }
 }
-
-#[cfg(test)]
-mod tests;

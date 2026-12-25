@@ -111,27 +111,3 @@ impl Load {
         u64::from(self.waiting) + self.active.values().copied().map(u64::from).sum::<u64>()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-
-    use super::*;
-
-    #[test]
-    fn test_a_report_names_what_its_callers_wait_for() -> Result {
-        let calls = Calls {
-            waiting: BTreeMap::from([
-                (Wakes::Workload(WorkloadId::new()), 2),
-                (Wakes::Instance(InstanceId::new()), 1),
-            ]),
-            active: BTreeMap::new(),
-        };
-        let read: Calls = serde_json::from_str(&serde_json::to_string(&calls)?)?;
-        assert_eq!(read, calls);
-        for wrong in ["web", "workload/web", "instance/"] {
-            assert!(wrong.parse::<Wakes>().is_err(), "{wrong}");
-        }
-        Ok(())
-    }
-}

@@ -104,10 +104,6 @@ def main():
         report.check("max_parallel replaces two replicas at once")
 
         canary = {**batches, "canary": 1}
-        planned = session.command(
-            "deploy", "--plan", manifest("web", "three", replicas=3, update=canary)
-        )
-        assert "canary=1" in planned and "replace\tcanary" in planned, planned
         paused = session.execute(
             "deploy", manifest("web", "three", replicas=3, update=canary)
         )

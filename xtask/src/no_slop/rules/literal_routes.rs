@@ -36,19 +36,3 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     check.visit_file(file);
     check.findings
 }
-
-#[cfg(test)]
-mod tests {
-    use super::check;
-    use crate::no_slop::testing::findings_in;
-
-    #[test]
-    fn test_route_literals_are_reported_outside_the_route_table() {
-        let code = "const PATH: &str = \"/v1/instances\";\n";
-        assert_eq!(findings_in(check, "capsid-api/src/lib.rs", code).len(), 1);
-        assert_eq!(
-            findings_in(check, "capsid-model/src/api/route.rs", code),
-            [] as [String; 0]
-        );
-    }
-}

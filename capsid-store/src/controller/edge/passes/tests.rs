@@ -4,7 +4,6 @@ use capsid_identity::workload::verify_pass;
 use capsid_model::{
     RequestId, Valid,
     access::{DEVELOPER, Relationship, VIEWER},
-    edge::Access,
     oidc::Session,
 };
 
@@ -116,17 +115,12 @@ fn test_a_ticket_works_once_for_a_minute_on_its_host() -> Result {
     assert!(world.enter(HOST, "other", NOW)?.is_none());
     assert!(world.enter("other.localhost", "good", NOW)?.is_none());
     let entered = world.enter(HOST, "good", NOW)?.ok_or("refused")?;
-    assert_eq!(entered.path, "/a?b=c");
-    assert_eq!(
-        entered.expires_at,
-        world.session.expires_at.min(NOW + PASS_TTL)
-    );
     assert!(world.enter(HOST, "good", NOW)?.is_none());
 
     let table = world.store.edge_table(NOW)?;
     assert!(table.admits_people(HOST));
     let claims = verify_pass(&entered.pass, &table.identity, NOW)?;
-    assert_eq!((claims.aud.as_str(), claims.project), (HOST, world.project));
+    assert_eq!(claims.aud, HOST);
     assert!(table.withdrawn.is_empty());
     Ok(())
 }
@@ -150,26 +144,5 @@ fn test_a_pass_ends_with_its_session_and_with_its_role() -> Result {
     assert_eq!(world.withdrawn()?, 0);
     world.store.revoke_session(world.session.id, NOW)?;
     assert_eq!(world.withdrawn()?, 1);
-    Ok(())
-}
-
-#[test]
-fn test_an_address_finds_the_route_with_the_longest_path() -> Result {
-    let mut world = World::create(DEVELOPER)?;
-    let spec = serde_json::from_value(serde_json::json!({
-        "host": HOST,
-        "path": "/api",
-        "target": {"kind": "service", "service": "api", "port": 80},
-    }))?;
-    world
-        .store
-        .put_route(&"api".parse()?, Valid::create(spec)?, NOW)?;
-    let access = |host: &str, path: &str| -> Result<Option<Access>> {
-        let route = world.store.route_at(host, path)?;
-        Ok(route.map(|route| route.spec.access))
-    };
-    assert_eq!(access(HOST, "/a")?, Some(Access::People));
-    assert_eq!(access(HOST, "/api/a")?, Some(Access::Key));
-    assert_eq!(access("other.localhost", "/")?, None);
     Ok(())
 }

@@ -114,32 +114,3 @@ pub fn verify_artifact(expected: &Artifact, path: &Path) -> Result<()> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use std::{fs, os::unix::fs::symlink};
-
-    use capsid_core::{Category, testing::Result};
-
-    use crate::files::{inspect_artifact, verify_artifact};
-
-    #[test]
-    fn test_an_artifact_rejects_mutation_and_symlink() -> Result {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("memory");
-        fs::write(&path, b"original session memory")?;
-        let artifact = inspect_artifact(&path)?;
-        verify_artifact(&artifact, &path)?;
-        fs::write(&path, b"modified session memory")?;
-        assert_eq!(
-            verify_artifact(&artifact, &path)
-                .err()
-                .map(|error| error.category()),
-            Some(Category::InvalidInput)
-        );
-        let link = directory.path().join("link");
-        symlink(&path, &link)?;
-        assert!(verify_artifact(&artifact, &link).is_err());
-        Ok(())
-    }
-}

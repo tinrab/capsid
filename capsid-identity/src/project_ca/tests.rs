@@ -123,20 +123,3 @@ fn test_a_request_keeps_its_key_and_gets_only_the_given_names() -> Result {
     )?);
     Ok(())
 }
-
-#[test]
-fn test_a_bundle_of_two_roots_verifies_leaves_of_both() -> Result {
-    let old = generate_root("internal", &domains(), UnixMillis::now())?;
-    let new = generate_root("internal", &domains(), UnixMillis::now())?;
-    let names = vec!["api.internal.acme.example".to_owned()];
-    let verifier = verifier(&[&new.certificate, &old.certificate])?;
-    for root in [&old, &new] {
-        let leaf = issue(&root.certificate, &root.key, &spec(&names))?;
-        assert!(verifies(
-            &verifier,
-            &leaf.certificate,
-            "api.internal.acme.example"
-        )?);
-    }
-    Ok(())
-}

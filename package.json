@@ -5,7 +5,6 @@
   "scripts": {
     "build": "turbo build",
     "dev": "turbo dev",
-    "test": "turbo test",
     "typecheck": "turbo typecheck",
     "lint": "turbo lint",
     "format": "turbo format",

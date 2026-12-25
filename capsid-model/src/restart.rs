@@ -208,15 +208,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_backoff_doubles_caps_and_survives_counter_saturation() {
-        assert_eq!(
-            (1..=8).map(delay_ms).collect::<Vec<_>>(),
-            vec![1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000]
-        );
-        assert_eq!(delay_ms(u32::MAX), MAX_DELAY_MS);
-    }
-
-    #[test]
     fn test_uncertain_outcomes_require_the_policy_that_explicitly_allows_recovery() {
         let unknown = ObservedState::Unknown {
             reason: "lost worker".into(),

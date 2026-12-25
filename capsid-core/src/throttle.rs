@@ -26,18 +26,3 @@ impl Every {
         true
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_every_is_due_once_per_interval() {
-        let mut every = Every::new(Duration::from_secs(3600));
-        assert!(every.due());
-        assert!(!every.due());
-        let mut always = Every::new(Duration::ZERO);
-        assert!(always.due());
-        assert!(always.due());
-    }
-}

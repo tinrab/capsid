@@ -44,7 +44,6 @@ zeroize.workspace = true
 capsid-authority = { workspace = true, features = ["testing"] }
 capsid-identity = { workspace = true, features = ["testing"] }
 capsid-model = { workspace = true, features = ["sql", "testing"] }
-capsid-p2p.workspace = true
 capsid-worker-journal = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 

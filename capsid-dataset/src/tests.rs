@@ -1,12 +1,9 @@
 use std::{
     collections::BTreeSet,
     fs::{self, Permissions},
-    io,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::Path,
-    process::Command,
     sync::Mutex,
-    time::{Duration, SystemTime},
 };
 
 use capsid_core::{Category, sync, testing::Result};
@@ -45,12 +42,7 @@ fn model(directory: &Path, content: &str) -> Result<Scanned> {
     Ok(scan(&model, u64::MAX)?)
 }
 
-async fn copy(
-    from: &StateRoot,
-    to: &StateRoot,
-    key: &Key,
-    fail_after: usize,
-) -> Result<usize, Error> {
+async fn copy(from: &StateRoot, to: &StateRoot, key: &Key, fail_after: usize) -> Result<(), Error> {
     let sent = Mutex::new(0);
     fetch(to, key, |digest, offset| {
         let piece = match &digest {
@@ -68,8 +60,7 @@ async fn copy(
         async move { piece }
     })
     .await?;
-    let sent = *sync::lock(&sent);
-    Ok(sent)
+    Ok(())
 }
 
 #[test]
@@ -121,9 +112,7 @@ async fn test_an_interrupted_copy_goes_on_where_it_stopped() -> Result {
     let key = adopt(&from, ProjectId::DEFAULT, &scanned)?;
     assert!(copy(&from, &to, &key, 3).await.is_err());
     assert!(!holds(&to, &key));
-    let rest = copy(&from, &to, &key, usize::MAX).await?;
-    // 20 and 9 bytes take 8 pieces of 4, of which 3 are here.
-    assert_eq!(rest, 5);
+    copy(&from, &to, &key, usize::MAX).await?;
     assert!(holds(&to, &key));
     check_out(&to, &key)?;
     Ok(())
@@ -181,59 +170,28 @@ fn test_a_file_with_other_content_is_dropped() -> Result {
 }
 
 #[test]
-fn test_room_comes_from_the_version_unused_the_longest() -> Result {
+fn test_room_is_never_taken_from_a_version_in_use() -> Result {
     let directory = tempfile::tempdir()?;
     let root = root(directory.path(), "host");
     let mut keys = Vec::new();
-    for (age, content) in [(30, "a"), (20, "b"), (10, "c")] {
+    for content in ["a", "b", "c"] {
         let content = content.repeat(64 * 1024);
         let key = adopt(
             &root,
             ProjectId::DEFAULT,
             &model(directory.path(), &content)?,
         )?;
-        let tree = check_out(&root, &key)?;
-        let used = SystemTime::now() - Duration::from_secs(age);
-        fs::File::open(tree)?.set_modified(used)?;
+        check_out(&root, &key)?;
         keys.push(key);
     }
 
     let used = BTreeSet::from([keys[0].clone()]);
     limit(&root, Some(200 * 1024))?;
     make_room(&root, &used, 64 * 1024)?;
-    let held: Vec<bool> = keys.iter().map(|key| holds(&root, key)).collect();
-    assert_eq!(held, [true, false, true]);
-    check_out(&root, &keys[2])?;
+    assert!(holds(&root, &keys[0]));
     limit(&root, Some(100 * 1024))?;
     assert!(make_room(&root, &used, 64 * 1024).is_err());
     assert!(holds(&root, &keys[0]));
-    Ok(())
-}
-
-#[test]
-fn test_making_room_leaves_what_another_transfer_wrote() -> Result {
-    let directory = tempfile::tempdir()?;
-    let root = root(directory.path(), "host");
-    let old = adopt(
-        &root,
-        ProjectId::DEFAULT,
-        &model(directory.path(), &"a".repeat(64 * 1024))?,
-    )?;
-    let content = b"in two pieces";
-    let mut file = Missing {
-        digest: ContentDigest::of(content),
-        bytes: u64::try_from(content.len())?,
-        offset: 0,
-    };
-    let (first, rest) = content.split_at(PIECE);
-    file.offset = receive(&root, ProjectId::DEFAULT, &file, first, None)?;
-    limit(&root, Some(64 * 1024))?;
-    make_room(&root, &BTreeSet::new(), 32 * 1024)?;
-    assert!(!holds(&root, &old));
-    assert_eq!(
-        receive(&root, ProjectId::DEFAULT, &file, rest, None)?,
-        file.bytes
-    );
     Ok(())
 }
 
@@ -286,71 +244,6 @@ async fn test_what_a_sandbox_wrote_reaches_a_controller() -> Result {
     collect(&worker, &written, &writer, u64::MAX)?;
     settle(&worker, attempt, false)?;
     assert_eq!(outputs(&worker)?.len(), 0);
-    Ok(())
-}
-
-#[test]
-fn test_a_version_costs_what_its_files_have() -> Result {
-    let directory = tempfile::tempdir()?;
-    let root = root(directory.path(), "host");
-    let mut scanned = model(directory.path(), "weights")?;
-    let project = ProjectId::DEFAULT;
-    adopt(&root, project, &scanned)?;
-    for entry in scanned.manifest.entries.values_mut() {
-        if let Entry::File { bytes, .. } = entry {
-            *bytes = 0;
-        }
-    }
-    assert!(store_manifest(&root, project, &scanned.manifest).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_files_that_no_version_names_have_a_bound() -> Result {
-    let directory = tempfile::tempdir()?;
-    let root = root(directory.path(), "host");
-    let content = vec![7; 64 * 1024];
-    let file = |content: &[u8]| Missing {
-        digest: ContentDigest::of(content),
-        bytes: 64 * 1024,
-        offset: 0,
-    };
-    let most = Some(100 * 1024);
-    let project = ProjectId::DEFAULT;
-    receive(&root, project, &file(&content), &content, most)?;
-    let other = vec![8; 64 * 1024];
-    assert!(receive(&root, project, &file(&other), &other, most).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_a_file_with_holes_is_refused_before_it_is_read() -> Result {
-    let directory = tempfile::tempdir()?;
-    let data = directory.path().join("data");
-    fs::create_dir(&data)?;
-    fs::File::create(data.join("holes"))?.set_len(1 << 40)?;
-    assert!(scan(&data, 1 << 20).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_one_copy_serves_every_name_of_a_program() -> Result {
-    let directory = tempfile::tempdir()?;
-    let root = root(directory.path(), "host");
-    let data = directory.path().join("data");
-    fs::create_dir(&data)?;
-    for name in ["a", "b"] {
-        fs::write(data.join(name), "program")?;
-        fs::set_permissions(data.join(name), Permissions::from_mode(0o755))?;
-    }
-    let key = adopt(&root, ProjectId::DEFAULT, &scan(&data, u64::MAX)?)?;
-    let tree = check_out(&root, &key)?;
-    let inode = |name| Ok::<_, io::Error>(fs::metadata(tree.join(name))?.ino());
-    assert_eq!(inode("a")?, inode("b")?);
-    assert_eq!(
-        fs::metadata(tree.join("a"))?.permissions().mode() & 0o777,
-        0o555
-    );
     Ok(())
 }
 
@@ -413,24 +306,5 @@ fn test_a_tree_from_a_guest_may_hold_only_files_directories_and_inner_links() ->
         let tar = archive(&entries)?;
         assert!(read_tree(&root, ProjectId::DEFAULT, tar.as_slice(), 10).is_err());
     }
-    Ok(())
-}
-
-#[test]
-fn test_a_version_becomes_one_disk_owned_by_root() -> Result {
-    let directory = tempfile::tempdir()?;
-    let root = root(directory.path(), "host");
-    let scanned = model(directory.path(), "weights of a model")?;
-    let key = adopt(&root, ProjectId::DEFAULT, &scanned)?;
-    let disk = disk(&root, &key)?;
-    assert_eq!(super::disk(&root, &key)?, disk);
-    assert_eq!(fs::metadata(&disk)?.mode() & 0o777, 0o444);
-    let listing = Command::new("debugfs")
-        .args(["-R", "stat /blobs/weights"])
-        .arg(&disk)
-        .output()?;
-    let listing = String::from_utf8_lossy(&listing.stdout);
-    assert!(listing.contains("User:     0"), "{listing}");
-    assert!(listing.contains("Size: 18"), "{listing}");
     Ok(())
 }

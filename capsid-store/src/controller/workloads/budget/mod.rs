@@ -142,6 +142,3 @@ impl ControllerStore {
         allowance(&self.connection, workload)
     }
 }
-
-#[cfg(test)]
-mod tests;

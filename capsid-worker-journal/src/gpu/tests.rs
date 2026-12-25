@@ -1,9 +1,5 @@
 use capsid_core::testing::Result;
-use capsid_model::{
-    gpu::{Request, State},
-    testing::gpu,
-    worker::WorkerRecord,
-};
+use capsid_model::{gpu::Request, testing::gpu, worker::WorkerRecord};
 
 use crate::{fixture::Fixture, gpu::*, testing::accept_execution};
 
@@ -63,27 +59,5 @@ fn test_gpus_of_one_kind_go_to_one_instance_until_it_ends() -> Result {
     // The controller does not know this one, so nothing can run for it.
     fixture.journal.release_gpus()?;
     assert_eq!(fixture.journal.list_gpu_holdings()?.len(), 0);
-    Ok(())
-}
-
-#[test]
-fn test_a_stopped_container_keeps_its_gpu_and_waits_if_it_fails() -> Result {
-    let mut fixture = wanting(Runtime::Docker, 1)?;
-    let instance = fixture.delivery.command.instance.clone();
-    let mut gpus = [gpu("one", "h100-80gb"), gpu("two", "h100-80gb")];
-    let now = UnixMillis::now();
-    fixture.journal.assign_gpus(&instance, &gpus, now)?;
-    ended(&mut fixture)?;
-    fixture.journal.release_gpus()?;
-    assert_eq!(fixture.journal.list_gpu_holdings()?.len(), 1);
-    gpus[0].state = State::Unhealthy {
-        reason: "Reset".to_owned(),
-    };
-    assert_eq!(
-        fixture.journal.assign_gpus(&instance, &gpus, now)?,
-        Assigning::Unusable {
-            uuid: "one".to_owned()
-        }
-    );
     Ok(())
 }

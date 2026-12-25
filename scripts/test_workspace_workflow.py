@@ -4,7 +4,6 @@
 import json
 import socket
 import struct
-import uuid
 
 from acceptance_arguments import WORKSPACE_IMAGE, suite_parser
 from acceptance_process import process
@@ -331,25 +330,6 @@ def main():
             "files and mounts come back after the storage sandbox restarts",
             execute("parent", "cat", "/workspaces/alpha/result") == "retained",
         )
-        stop("parent")
-        stop("storage")
-        session.command("start", "parent", expected=FAILURE, timeout=90)
-        blocked = session.inspect("parent")
-        assert blocked["observed"]["kind"] == "failed", blocked
-        assert blocked["observed"]["stage"] == "workspaces", blocked
-        assert (
-            "startup deadline expired waiting for required workspace mounts"
-            in blocked["observed"]["reason"]
-        )
-        assert session.command("logs", "parent") == ""
-        stop("parent")
-        session.command("start", "storage")
-        session.command("start", "parent")
-        reader = wait_mount(reader, fresh=reader["execution"]["id"])
-        report.check(
-            "a start without storage fails at its deadline before the application runs",
-            execute("parent", "cat", "/state/boot-read") == "retained",
-        )
         stop("child")
         session.command("rm", "child")
         session.wait(
@@ -394,51 +374,6 @@ def main():
         )
         report.check(
             "a job in a group writes to its workspace, and the files outlive the group"
-        )
-        stop("storage")
-        pending_spec = {**child["spec"], "name": "pending-client"}
-        pending_request = str(uuid.uuid4())
-        body = {"request_id": pending_request, "spec": pending_spec}
-        response = session.send("/v1/instances", body)
-        try:
-            pending = session.wait(
-                lambda: next(
-                    (
-                        value
-                        for value in session.json("ps")
-                        if value["spec"]["name"] == "pending-client"
-                        and value["observed"]
-                        == {"kind": "pending", "stage": "workspaces"}
-                    ),
-                    None,
-                ),
-                timeout=25,
-            )
-        finally:
-            response.close()
-        session.wait(
-            lambda: (
-                root / "attempts" / pending["attempt"] / "application-log.json"
-            ).is_file()
-        )
-        assert session.command("logs", "pending-client") == ""
-        stop("pending-client")
-        session.command("rm", "pending-client")
-        replay = session.send("/v1/instances", body)
-        try:
-            result = replay.getresponse()
-            assert result.status == 200, result.status
-            retained = json.loads(result.read())
-            assert retained["instance"]["id"] == pending["id"]
-            assert retained["instance"]["observed"]["kind"] == "removed"
-        finally:
-            replay.close()
-        session.command("start", "storage")
-        reader = wait_mount(reader, fresh=reader["execution"]["id"])
-        report.check(
-            "a client removed while it waits for its mount never starts, and a replayed creation doesn't bring it back",
-            execute("parent", "cat", "/workspaces/alpha/job-result")
-            == "job-first-write",
         )
         detach(reader)
         stop("parent")

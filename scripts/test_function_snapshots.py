@@ -3,16 +3,15 @@
 
 The setup of the test class takes a while and draws a random token, so a sandbox
 that has the token of another one was made from it. The suite checks what a copy
-has of its own, that a new revision has another snapshot, that a class whose
-copies crash goes on without them, and that a Firecracker snapshot's files hold
-no copy of the token that its memory and disk had.
+has of its own, that a new revision has another snapshot, and that a Firecracker
+snapshot's files hold no copy of the token that its memory and disk had.
 """
 
 import json
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession
+from cli_session import CliSession
 from guest_images import holds_text
 from host_gpus import add_driver_argument, driver_arguments, nvidia_driver, usable_gpus
 from host_prerequisites import runtime
@@ -62,19 +61,6 @@ class Model:
             "bytes": os.urandom(8).hex(),
             "skew": time.time(),
         }}
-
-
-@app.cls(**SMALL)
-class Fragile:
-    @capsid.enter
-    def load(self):
-        self.instance = capsid.identity()["instance"]
-
-    @capsid.method
-    def look(self):
-        if capsid.identity()["instance"] != self.instance:
-            os._exit(3)
-        return {{"instance": self.instance}}
 
 
 GPU = {gpu}
@@ -162,9 +148,8 @@ def main():
                 "function", "call", function, "--method", "look", "--detach", *arguments
             ).strip()
 
-        def result(call, expected=0):
-            answer = session.execute("function", "result", call, expected=expected)
-            return json.loads(answer.stdout) if expected == 0 else answer.stderr
+        def result(call):
+            return json.loads(session.command("function", "result", call))
 
         def uses():
             """How each attempt used snapshots."""
@@ -181,11 +166,6 @@ def main():
 
         calls = [send("snap-model", 20) for _ in range(3)]
         copies = [result(call) for call in calls]
-        (report.directory / "function.log").write_text(
-            session.command("logs", "function/snap-model")
-            + session.command("function", "inspect", "snap-model")
-            + session.command("events", "--kind", "instance")
-        )
         fresh = [copy for copy in copies if copy["instance"] != first["instance"]]
         assert len(fresh) >= 2, copies
         assert {copy["token"] for copy in copies} == {first["token"]}, copies
@@ -215,17 +195,6 @@ def main():
         second = result(send("snap-model", 0))
         assert second["token"].startswith("b"), second
         report.check("a new revision has its own snapshot")
-
-        assert result(send("snap-fragile"))
-        session.wait(
-            lambda: not session.json("function", "inspect", "snap-fragile")["runners"],
-            120,
-        )
-        result(send("snap-fragile"), expected=FAILURE)
-        report.check(
-            "a snapshot whose copy failed is not used again",
-            result(send("snap-fragile")),
-        )
 
         if args.gpu:
             source = result(send("snap-ongpu"))

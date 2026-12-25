@@ -17,7 +17,6 @@ import secrets
 import socket
 import ssl
 import subprocess
-import time
 import urllib.request
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
@@ -424,16 +423,13 @@ def over_mcp(report, current, browser, issuer, access):
         "fs_write", sandbox="mcp-box", path="/tmp/mcp.txt", content="written over MCP\n"
     )
     read = answer("fs_read", sandbox="mcp-box", path="/tmp/mcp.txt")
-    forked = answer("sandbox_fork", sandbox="mcp-box")
-    for name in [*forked["names"], "mcp-box"]:
-        answer("sandbox_remove", sandbox=name)
+    answer("sandbox_remove", sandbox="mcp-box")
     report["mcp_sandbox"] = started
     report.check(
-        "tools over HTTP run a sandbox, exec, write and read a file, fork, and remove",
+        "tools over HTTP run a sandbox, exec, write and read a file, and remove",
         started["name"] == "mcp-box"
         and ran["stdout"] == "over mcp\n"
-        and read["content"] == "written over MCP\n"
-        and len(forked["names"]) == 1,
+        and read["content"] == "written over MCP\n",
     )
 
     current.command("project", "create", "other", "--profile", "operators")
@@ -568,22 +564,6 @@ def main():
 
         browser_sign_in(report, current, followers[0].edge, trusted)
 
-        # The leader stops with its edge; the others reach its successor. The
-        # sandbox may have been on the stopped node, so only the API is asked.
-        current.stop_daemon()
-        survivor = next(c for c in followers if c.running)
-        after = remote(survivor.edge, "agent")
-        started = time.monotonic()
-        after.wait(
-            lambda: after.execute("whoami", expected=None).returncode == 0,
-            180,
-            description="the API through an edge after the leader stopped",
-            daemon=False,
-        )
-        report["successor_seconds"] = time.monotonic() - started
-        report.check("an edge reaches the leader that follows a stopped one")
-        # A sandbox on the stopped node ends only once its worker runs again.
-        current.start()
         report.succeed()
 
 

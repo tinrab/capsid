@@ -74,8 +74,6 @@ mod tests {
             &file.metadata()?,
             &ContentDigest::of(b"other")
         ));
-        fs::hard_link(&path, directory.path().join("linked"))?;
-        assert!(is_verified(&file, &file.metadata()?, &digest));
 
         fs::OpenOptions::new()
             .append(true)

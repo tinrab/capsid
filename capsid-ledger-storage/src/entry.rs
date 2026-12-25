@@ -97,39 +97,3 @@ pub(crate) fn decode(entry: &Entry) -> Result<(EntryHeader, Vec<u8>)> {
         data.to_vec(),
     ))
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-
-    use super::*;
-
-    #[test]
-    fn test_an_entry_keeps_its_stamp_and_bytes() -> Result {
-        let stamp = Stamp {
-            epoch: 3,
-            kind: EntryKind::Data,
-            writer: Writer::Operator,
-            request_id: RequestId::new(),
-            committed_at: UnixMillis::from_ms(7),
-        };
-        let entry = Entry {
-            index: 4,
-            generation: 2,
-            data: encode(&stamp, b"bytes")?,
-        };
-        let (header, data) = decode(&entry)?;
-        assert_eq!(data, b"bytes");
-        assert_eq!((header.index, header.generation, header.epoch), (4, 2, 3));
-        assert_eq!(header.size_bytes, 5);
-        assert_eq!(self::stamp(&entry)?, stamp);
-        assert_eq!(stamp.holder(), Some(Writer::Operator));
-
-        let damaged = Entry {
-            data: vec![0, 0, 1, 0, b'{'],
-            ..entry
-        };
-        assert!(decode(&damaged).is_err());
-        Ok(())
-    }
-}

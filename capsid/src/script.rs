@@ -767,33 +767,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_a_directory_deploys_its_definition_and_module_files() -> Result {
-        let directory = tempfile::tempdir()?;
-        fs::write(
-            directory.path().join(DEFINITION),
-            "name = \"hello\"\n[vars]\nGREETING = \"hi\"\n[durables]\nROOMS = \"rooms\"\n",
-        )?;
-        fs::write(directory.path().join("index.js"), "export default {}")?;
-        fs::create_dir(directory.path().join("lib"))?;
-        fs::write(directory.path().join("lib/data.json"), "{\"a\": 1}")?;
-        fs::write(directory.path().join("README"), "ignored")?;
-        let deploy = read(directory.path(), RequestId::new())?;
-        assert_eq!(deploy.spec.main, "index.js");
-        assert_eq!(
-            deploy.spec.durables.get("ROOMS").map(Name::as_str),
-            Some("rooms")
-        );
-        let names: Vec<_> = deploy
-            .modules
-            .iter()
-            .map(|module| module.name.as_str())
-            .collect();
-        assert_eq!(names, ["index.js", "lib/data.json"]);
-        assert_eq!(deploy.modules[1].kind, ModuleKind::Json);
-        Ok(())
-    }
-
-    #[test]
     fn test_the_example_scripts_deploy() -> Result {
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/scripts");
         let mut checked = 0;

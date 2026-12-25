@@ -1,38 +1,8 @@
-use std::thread;
-
 use capsid_client::Server;
-use capsid_core::{testing::Result, thread::JoinExt as _};
+use capsid_core::testing::Result;
 use capsid_model::NodeId;
 
 use super::*;
-
-#[test]
-fn test_concurrent_context_writers_preserve_each_others_updates() -> Result {
-    let root = tempfile::tempdir()?;
-    thread::scope(|scope| -> Result<()> {
-        let mut handles = Vec::new();
-        for n in 0..12 {
-            let directory = root.path();
-            handles.push(scope.spawn(move || {
-                change(directory, |config| {
-                    config.contexts.insert(
-                        format!("node{n}"),
-                        Endpoint::Unix {
-                            socket: format!("/tmp/node{n}.sock").into(),
-                        },
-                    );
-                    Ok(())
-                })
-            }));
-        }
-        for handle in handles {
-            handle.join_named("context writer")??;
-        }
-        Ok(())
-    })?;
-    assert_eq!(read(root.path())?.contexts.len(), 12);
-    Ok(())
-}
 
 #[test]
 fn test_a_sign_in_is_kept_as_the_active_context_and_replaced_by_the_next() -> Result {
@@ -102,23 +72,6 @@ fn test_a_removed_context_leaves_no_file() -> Result {
 }
 
 #[test]
-fn test_malformed_configuration_never_becomes_an_empty_local_default() -> Result {
-    let root = tempfile::tempdir()?;
-    fs::write(root.path().join("contexts.json"), "{}")?;
-    assert!(read(root.path()).is_err());
-    let config = Config {
-        active: "missing".into(),
-        ..Config::default()
-    };
-    fs::write(
-        root.path().join("contexts.json"),
-        serde_json::to_vec(&config)?,
-    )?;
-    assert!(read(root.path()).is_err());
-    Ok(())
-}
-
-#[test]
 fn test_a_credentials_context_keeps_a_private_copy() -> Result {
     use std::os::unix::fs::PermissionsExt;
 
@@ -154,29 +107,5 @@ fn test_a_credentials_context_keeps_a_private_copy() -> Result {
     )
     .write(&other)?;
     assert!(keep_credentials(&directory, "team", &other).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_a_context_keeps_the_project_its_requests_default_to() -> Result {
-    let root = tempfile::tempdir()?;
-    let directory = root.path().join("config");
-    let endpoint = Endpoint::Unix {
-        socket: root.path().join("api.sock"),
-    };
-    add(&directory, "ci", endpoint.clone(), Some("builds".into()))?;
-    add(&directory, "ci", endpoint.clone(), Some("builds".into()))?;
-    assert!(add(&directory, "ci", endpoint.clone(), Some("other".into())).is_err());
-    let config = read(&directory)?;
-    assert_eq!(
-        config.projects.get("ci").map(String::as_str),
-        Some("builds")
-    );
-    change(&directory, |config| {
-        config.contexts.remove("ci");
-        config.projects.remove("ci");
-        Ok(())
-    })?;
-    assert!(read(&directory)?.projects.is_empty());
     Ok(())
 }

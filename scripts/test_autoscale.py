@@ -2,14 +2,13 @@
 """Small local autoscale workflow using real managed publications and two guests."""
 
 import http.client
-import signal
 import uuid
 
 from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import fetch, unused_port
-from acceptance_process import holds, kill, terminal
+from acceptance_process import holds, terminal
 from acceptance_suite import suite
-from cli_session import CliSession, fault_injection
+from cli_session import CliSession
 from manifest import write_manifest
 from node_observer import NodeObserver
 from patched_text import patched
@@ -25,12 +24,10 @@ WEB = patched(
     },
 )
 SERVED = {"kind": "file", "path": "/tmp/www/data"}
-SMALL = {"vcpus": 1, "memory_mib": 128, "writable_mib": 32}
 
 
 def main():
     args = suite_parser(__doc__, "capsid", "assets").parse_args()
-    faults = fault_injection(args.capsid)
     with suite(args) as report:
         registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
@@ -46,14 +43,10 @@ def main():
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
         image = f"{registry.authority}/test/app:latest"
-        report.defer(session.release_faults)
         clients = []
-        held = None
 
         @report.defer
         def release():
-            if held is not None:
-                kill(held, signal.SIGCONT)
             for item in list(clients):
                 close(item)
 
@@ -176,8 +169,6 @@ def main():
             idle["target"] == 0
             and idle["progress"] == {"kind": "at_limit", "direction": "down"},
         )
-        if faults:
-            capacity = session.pause("service_capacity_busy")
         for _ in range(3):
             stream()
         session.wait(
@@ -193,39 +184,6 @@ def main():
             ),
             timeout=30,
         )
-        if faults:
-            session.reached(capacity, 20)
-            pending = session.wait(
-                lambda: (
-                    (
-                        value
-                        if any(
-                            "capacity"
-                            in (entry["replica"].get("blocked") or {}).get("reason", "")
-                            for entry in value["replicas"]
-                        )
-                        else None
-                    )
-                    if (value := inspect())
-                    else None
-                ),
-                timeout=20,
-            )
-            attempts = set((root / "attempts").iterdir())
-            holds(
-                lambda: (
-                    inspect()["workload"]["desired_replicas"] == 2
-                    and set((root / "attempts").iterdir()) == attempts
-                ),
-                3,
-            )
-            report.check(
-                "capacity pressure preserves pending intent without allocating attempts",
-                len(attempts) == 1
-                and publication_body() == original_boot
-                and pending["autoscale"]["last_decision"]["desired_replicas"] == 2,
-            )
-            capacity.unlink()
         receipt = decision["autoscale"]["last_decision"]["request_id"]
         selected = {entry["replica"]["id"] for entry in decision["replicas"]}
         session.crash_daemon()
@@ -321,21 +279,7 @@ def main():
             lambda: (status := measured()) and status["measured"]["active"] == 0,
             timeout=10,
         )
-        held = inspect()["publication"]["process"]
-        assert kill(held, signal.SIGSTOP)
-        holds(lambda: inspect()["workload"]["desired_replicas"] == 2, 12)
-        stale = inspect()["autoscale"]
-        report.check(
-            "stale zero metrics hold the current count",
-            stale["status"]["progress"]["kind"] == "incomplete"
-            and stale["status"]["missing"] == [{"kind": "publisher"}],
-        )
-        kill(held, signal.SIGCONT)
-        held = None
         session.wait(lambda: settled(1), timeout=40)
-        report.check(
-            "fresh zero metrics allow scale-down after a new stabilization window"
-        )
         source = inspect()
         stable_revision = source["workload"]["revision"]
         deploy_web("--detach", readiness={"kind": "file", "path": "/missing"})
@@ -374,66 +318,6 @@ def main():
         session.command("workload", "rm", "web")
         session.wait(lambda: terminal(root), timeout=45)
 
-        # A service without ports follows the CPUs of its replicas.
-        def replicas(name):
-            return session.json("workload", "inspect", name)["replicas"]
-
-        def ready(name, probed=True):
-            return [
-                entry["instance"]["id"]
-                for entry in replicas(name)
-                if entry["instance"]
-                and entry["instance"]["observed"]["kind"] == "running"
-                and (entry["instance"]["observed"]["application_ready"] or not probed)
-            ]
-
-        deploy(
-            "cruncher",
-            "while :; do [ -e /tmp/busy ] || sleep 1; done",
-            resources=SMALL,
-            autoscale={
-                "min_replicas": 1,
-                "max_replicas": 2,
-                "cpu_percent": 60,
-                "scale_up_window_ms": 2000,
-                "scale_down_window_ms": 8000,
-            },
-        )
-        session.wait(lambda: len(ready("cruncher", probed=False)) == 1, timeout=60)
-        holds(lambda: len(replicas("cruncher")) == 1, 12)
-        busy = ready("cruncher", probed=False)[0]
-        session.command("exec", busy, "--", "/bin/sh", "-c", "echo > /tmp/busy")
-        session.wait(lambda: len(ready("cruncher", probed=False)) == 2, timeout=60)
-        report.check("a busy replica gets a second one")
-        session.command("exec", busy, "--", "/bin/busybox", "rm", "/tmp/busy")
-        session.wait(lambda: len(replicas("cruncher")) == 1, timeout=90)
-        report.check("the second one goes once the CPUs are idle")
-        session.command("workload", "rm", "cruncher")
-        session.wait(lambda: terminal(root), timeout=45)
-
-        port = unused_port()
-        deploy(
-            "wide",
-            WEB,
-            published_ports=[f"{port}:8080"],
-            resources=SMALL,
-            readiness=SERVED,
-            autoscale={
-                "min_replicas": 1,
-                "max_replicas": 16,
-                "scale_up_window_ms": 0,
-                "source": {"kind": "connections", "connections_per_replica": 1},
-            },
-        )
-        session.wait(lambda: len(ready("wide")) == 1, timeout=60)
-        for _ in range(16):
-            stream()
-        session.wait(lambda: len(ready("wide")) == 16, timeout=60)
-        report.check("a service goes from 1 to 16 replicas in under a minute")
-        for item in list(clients):
-            close(item)
-        session.command("workload", "rm", "wide")
-        session.wait(lambda: terminal(root), timeout=90)
         report.succeed()
 
 

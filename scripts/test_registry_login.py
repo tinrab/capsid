@@ -36,10 +36,6 @@ def main():
         image = f"{registry.authority}/test/app:latest"
 
         session.start()
-        refused = session.execute("pull", "--runtime", "docker", image, expected=None)
-        assert refused.returncode != 0, refused
-        report.check("anonymous pull is refused")
-
         session.command("secret", "put", "registry", input=PASSWORD)
         session.command(
             "registry",

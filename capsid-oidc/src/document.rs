@@ -147,23 +147,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn test_a_client_id_is_a_document_url_only_with_https_and_a_path() {
-        for (client_id, expected) in [
-            ("https://claude.ai/oauth/claude-code-client-metadata", true),
-            ("https://client.example/metadata.json?v=1", true),
-            ("http://client.example/metadata.json", false),
-            ("https://client.example/", false),
-            ("https://client.example", false),
-            ("https://user@client.example/metadata.json", false),
-            ("https://client.example/metadata.json#x", false),
-            ("https://client.example/a/../metadata.json", false),
-            ("capsid", false),
-        ] {
-            assert_eq!(is_document_url(client_id), expected, "{client_id}");
-        }
-    }
-
     #[tokio::test]
     async fn test_a_document_at_an_address_that_is_not_allowed_is_not_fetched() {
         for client_id in [

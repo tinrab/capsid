@@ -152,21 +152,6 @@ def main():
             "restarted storage finishes the deletion, and a replayed creation doesn't undo it",
             session.json(*create) == removed,
         )
-        second = session.json("workspace", "create", "result", "--storage", "storage")
-        second = wait_workspace(second["id"], "ready")
-        assert second["id"] != ready["id"]
-        report.check(
-            "a workspace that reuses a name gets a user ID of its own",
-            second["uid"] > ready["uid"],
-        )
-        session.command("workspace", "rm", second["id"])
-        wait_workspace(second["id"], "removed")
-        restarted = running_vm(replacement)
-        session.command("stop", "storage")
-        session.wait(lambda: not process(restarted), timeout=15)
-        session.command("rm", "storage")
-        session.command("volume", "rm", "--yes", "data")
-        report.check("storage without workspaces can be removed with its volume")
         report.succeed()
 
 

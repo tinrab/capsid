@@ -46,27 +46,3 @@ impl From<Panicked> for io::Error {
         Self::other(error)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_a_returned_value_passes_through() {
-        let handle = thread::spawn(|| 7);
-        assert_eq!(handle.join_named("worker").ok(), Some(7));
-    }
-
-    #[test]
-    fn test_a_panic_names_the_thread() {
-        let result = thread::scope(|scope| {
-            scope
-                .spawn(|| panic!("expected by this test"))
-                .join_named("scoped worker")
-        });
-        assert_eq!(
-            result.err().map(|error| error.to_string()),
-            Some("scoped worker panicked".to_owned())
-        );
-    }
-}

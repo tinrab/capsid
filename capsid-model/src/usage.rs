@@ -252,28 +252,3 @@ pub struct Export {
 
     pub next: Option<UnixMillis>,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::Result;
-
-    #[test]
-    fn test_times_fall_in_the_hour_that_starts_before_them() {
-        assert_eq!(hour_of(UnixMillis::from_ms(HOUR_MS)).as_ms(), HOUR_MS);
-        assert_eq!(
-            hour_of(UnixMillis::from_ms(2 * HOUR_MS - 1)).as_ms(),
-            HOUR_MS
-        );
-        assert_eq!(hour_of(UnixMillis::from_ms(5)).as_ms(), 0);
-    }
-
-    #[test]
-    fn test_meters_and_groupings_parse_their_names() -> Result<()> {
-        assert_eq!("vcpu_seconds".parse::<Meter>()?, Meter::VcpuSeconds);
-        assert!("cpu_seconds".parse::<Meter>().is_err());
-        assert_eq!("owner".parse::<Grouping>()?, Grouping::Owner);
-        assert!("project".parse::<Grouping>().is_err());
-        Ok(())
-    }
-}

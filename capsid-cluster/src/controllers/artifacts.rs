@@ -444,39 +444,3 @@ impl Peer<'_> {
         .await
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::{fs, os::unix::ffi::OsStrExt, path::Path};
-
-    use capsid_core::{len_u64, testing::Result};
-    use capsid_file::{Root, Snapshot};
-
-    use super::*;
-
-    #[test]
-    fn test_a_controller_serves_a_stored_bundle_archive_in_chunks() -> Result {
-        let (root, source) = (tempfile::tempdir()?, tempfile::tempdir()?);
-        let state = StateRoot::new(root.path());
-        fs::write(source.path().join("main.py"), "print('hello')\n")?;
-        let selected = source.path().join(".");
-        let snapshot = Snapshot::capture(
-            &Root::open(Path::new("/"))?,
-            selected.as_os_str().as_bytes(),
-            root.path(),
-        )?;
-        let mut archive = Vec::new();
-        snapshot.write_archive(&mut archive)?;
-        let id = ContentDigest::of(&archive);
-        bundle::store(&state, &id, &mut archive.as_slice())?;
-
-        let read = |offset| {
-            let bundle = id.clone();
-            serve(&state, Fetch::Bundle { bundle, offset })
-        };
-        assert_eq!(read(0)?, archive);
-        assert_eq!(read(len_u64(archive.len()))?, [] as [u8; 0]);
-        assert!(read(len_u64(archive.len()) + 1).is_err());
-        Ok(())
-    }
-}

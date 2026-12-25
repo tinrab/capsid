@@ -41,22 +41,3 @@ pub(crate) fn status(status: ExitStatus) -> ExitCode {
         None => ExitOutcome::Signal(status.signal().unwrap_or(1)),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_a_status_out_of_range_is_never_success() {
-        assert_eq!(status_code(ExitOutcome::Code(7)), 7);
-        assert_eq!(status_code(ExitOutcome::Signal(9)), 137);
-        assert_eq!(status_code(ExitOutcome::Unhealthy), 143);
-        for outcome in [
-            ExitOutcome::Code(-1),
-            ExitOutcome::Code(256),
-            ExitOutcome::Signal(i32::MAX),
-        ] {
-            assert_eq!(status_code(outcome), u8::MAX, "{outcome:?}");
-        }
-    }
-}

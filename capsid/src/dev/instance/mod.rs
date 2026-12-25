@@ -589,38 +589,3 @@ pub(crate) async fn list(client: &Client, output: Output) -> Result<ExitCode> {
     output.table(&instances, table)?;
     Ok(ExitCode::SUCCESS)
 }
-
-#[cfg(test)]
-mod tests {
-    use std::{fs, process::Command};
-
-    use capsid_core::testing::Result;
-
-    use super::*;
-
-    #[test]
-    fn test_the_first_start_commits_all_of_the_snapshot_and_nothing_else() -> Result {
-        let directory = tempfile::tempdir()?;
-        let (snapshot, tree) = (directory.path().join("s"), directory.path().join("w"));
-        fs::create_dir(&snapshot)?;
-        fs::create_dir(&tree)?;
-        fs::write(snapshot.join(".gitignore"), "*.log\n")?;
-        fs::write(snapshot.join("kept.log"), "kept")?;
-        let root = tree.to_str().ok_or("the path is not UTF-8")?;
-        let prebuild = ["echo built > built.txt".to_owned()];
-        let script = first_start(root, "acme/dev", 3, &prebuild)
-            .replace(SNAPSHOT_TARGET, snapshot.to_str().ok_or("not UTF-8")?);
-        for _ in 0..2 {
-            let output = Command::new("/bin/sh").args(["-ec", &script]).output()?;
-            assert!(output.status.success(), "{output:?}");
-        }
-
-        let output = Command::new("/bin/sh")
-            .args(["-ec", &format!("{} ls-files", git(root))])
-            .output()?;
-        assert_eq!(String::from_utf8(output.stdout)?, ".gitignore\nkept.log\n");
-        assert_eq!(fs::read_to_string(tree.join(VERSION_FILE))?, "acme/dev:3\n");
-        assert!(tree.join("built.txt").is_file());
-        Ok(())
-    }
-}

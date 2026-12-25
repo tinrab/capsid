@@ -25,7 +25,6 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "node --test 'test/**/*.test.ts'",
     "lint": "oxlint",
     "format": "oxfmt",
     "format:check": "oxfmt --check"

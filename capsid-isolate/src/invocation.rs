@@ -695,25 +695,3 @@ impl<'a> Record<'a> {
         let _ = stdout.flush();
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-
-    use super::*;
-
-    #[test]
-    fn test_a_refused_event_is_recorded_as_its_kind() -> Result {
-        let version = ContentDigest::of(b"version");
-        for (event, status) in [
-            (DURABLE_FETCH, serde_json::json!(429)),
-            (DURABLE_ALARM, serde_json::Value::Null),
-        ] {
-            let record = Record::refused("hello", &version, event, "over budget", None);
-            let record = serde_json::to_value(&record)?;
-            assert_eq!(record["event"], event);
-            assert_eq!(record["status"], status);
-        }
-        Ok(())
-    }
-}

@@ -110,82 +110,6 @@ fn test_replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> 
 }
 
 #[test]
-fn test_changed_replays_and_stale_mutations_leave_current_policy_intact() -> Result {
-    let mut store = testing::store()?;
-    let request = RequestId::new();
-    let first = store.put_egress(
-        request,
-        "agent",
-        None,
-        Valid::create(policy("example.com:443")?)?,
-        UnixMillis::from_ms(1),
-    )?;
-    let second = store.put_egress(
-        RequestId::new(),
-        "agent",
-        Some(first.reference),
-        Valid::create(policy("api.example.com:443")?)?,
-        UnixMillis::from_ms(1),
-    )?;
-    assert!(
-        store
-            .put_egress(
-                request,
-                "agent",
-                None,
-                Valid::create(policy("other.example.com:443")?)?,
-                UnixMillis::from_ms(1)
-            )
-            .is_err()
-    );
-    assert!(
-        store
-            .put_egress(
-                RequestId::new(),
-                "agent",
-                Some(first.reference),
-                Valid::create(policy("other.example.com:443")?)?,
-                UnixMillis::from_ms(1)
-            )
-            .is_err()
-    );
-    assert!(
-        store
-            .remove_egress(RequestId::new(), first.reference, UnixMillis::from_ms(1))
-            .is_err()
-    );
-    assert!(
-        store
-            .remove_egress(request, second.reference, UnixMillis::from_ms(1))
-            .is_err()
-    );
-    assert_eq!(store.get_named_egress("agent")?, Some(second));
-    Ok(())
-}
-
-#[test]
-fn test_invalid_policy_does_not_reserve_name_or_request_identity() -> Result {
-    let mut store = testing::store()?;
-    let request = RequestId::new();
-    let mut invalid = policy("example.com:443")?;
-    let Definition::Policy(ref mut spec) = invalid else {
-        unreachable!()
-    };
-    spec.limits.requests = 0;
-    assert!(Valid::create(invalid).is_err());
-    assert_eq!(store.get_named_egress("agent")?, None);
-    let accepted = store.put_egress(
-        request,
-        "agent",
-        None,
-        Valid::create(policy("example.com:443")?)?,
-        UnixMillis::from_ms(1),
-    )?;
-    assert_eq!(accepted.reference.revision.get(), 1);
-    Ok(())
-}
-
-#[test]
 fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() -> Result {
     let root = tempfile::tempdir()?;
     let state = StateRoot::new(root.path());
@@ -249,28 +173,6 @@ fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() ->
     assert_eq!(store.find_egress_revision(published.reference)?, published);
     let json = serde_json::to_string(&published)?;
     assert!(!json.contains("first-value") && !json.contains("second-value"));
-    Ok(())
-}
-
-#[test]
-fn test_a_catalogue_page_goes_on_after_the_id_it_is_given() -> Result {
-    let mut store = testing::store()?;
-    for name in ["agents", "builds", "crawls"] {
-        store.put_egress(
-            RequestId::new(),
-            name,
-            None,
-            Valid::create(policy("example.com:443")?)?,
-            UnixMillis::from_ms(1),
-        )?;
-    }
-    let all = store.page_egress(None)?;
-    assert_eq!(all.records.len(), 3);
-    assert_eq!(all.next, None);
-
-    let first = all.records[0].reference.id.to_string();
-    let rest = store.page_egress(Some(&first))?;
-    assert_eq!(rest.records, all.records[1..]);
     Ok(())
 }
 

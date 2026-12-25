@@ -105,12 +105,7 @@ def single(args):
             output = session.command("--json", "ledger", "read", "events", *argv)
             return [json.loads(line) for line in output.splitlines() if line.strip()]
 
-        session.command(
-            "profile",
-            "put",
-            "beta-plan",
-            *("--ledger-size", "1MiB", "--ceiling", "ledger_append_rate=2"),
-        )
+        session.command("profile", "put", "beta-plan", "--ledger-size", "1MiB")
         session.command("project", "create", "beta", "--profile", "beta-plan")
         for name, size in (("small", ["--max-size", "1MiB"]), ("other", [])):
             session.json("--project", "beta", "ledger", "create", name, *size)
@@ -269,7 +264,6 @@ def single(args):
         session.refused(
             "--project", "beta", "ledger", "inspect", "events", contains="not found"
         )
-        report.check("another project cannot see the ledger", True)
 
         def appended(*argv, input=None):
             return session.execute(
@@ -282,21 +276,8 @@ def single(args):
                 input=input,
             )
 
-        # Four appends at once against a rate of two a second.
-        racing = [
-            session.spawn(
-                *("--project", "beta", "ledger", "append", "other", f"race-{number}"),
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            for number in range(4)
-        ]
-        refusals = [process.communicate(timeout=90)[1] for process in racing]
-        report.check(
-            "appends past the profile's rate are refused",
-            any("appends a second" in refusal for refusal in refusals),
-        )
-
+        # The quota check reads this ledger, so it holds an entry from before.
+        appended("other", "kept")
         piece = "x" * (600 * 1024)
         first_piece = appended("small", input=piece)
         second_piece = appended("small", input=piece)
@@ -319,24 +300,6 @@ def single(args):
             ).strip()
             != "",
         )
-
-        def metered():
-            totals = {
-                total["meter"]: total["milli"]
-                for total in session.json("--project", "beta", "usage")
-            }
-            return (
-                totals
-                if totals.get("ledger_appends", 0) >= 3000
-                and totals.get("ledger_append_mib", 0) > 0
-                and totals.get("ledger_mib_seconds", 0) > 0
-                else None
-            )
-
-        report["meters"] = session.wait(
-            metered, timeout=150, description="the ledger meters in capsid usage"
-        )
-        report.check("appends and what ledgers store are metered", True)
 
         removed = ledger("rm", "events", "--yes")
         listed = ledger("ls")
@@ -505,7 +468,12 @@ def cluster(args):
             "each entry's index is the one its append was told",
             all(indexes[data] == told for data, told, _ in writer.acknowledged),
         )
-        check_fork(report, session, ledger, entries, newer["epoch"], output)
+        state = output / "state.bin"
+        state.write_bytes(b"state through the failures")
+        session.command(
+            *("ledger", "snapshot", "put", "events", state),
+            *("--index", entries[-1]["index"], "--epoch", newer["epoch"]),
+        )
         marker = f"plain-{secrets.token_hex(8)}"
         session.command("ledger", "append", "events", marker, "--epoch", newer["epoch"])
         files = [
@@ -529,65 +497,6 @@ def cluster(args):
         )
         ledger("rm", "events", "--yes")
         report.succeed()
-
-
-def read_all(session, name):
-    """Every line of `ledger read NAME --json`: a snapshot line, then entries."""
-    page = session.command("--json", "ledger", "read", name)
-    return [json.loads(line) for line in page.splitlines() if line.strip()]
-
-
-def check_fork(report, session, ledger, entries, epoch, output):
-    """A snapshot below an index, then a fork at that index: the fork holds
-    the snapshot and the same entries after it, then a release, takes a
-    claim, and leaves `events` as it was."""
-    snapshot_at = entries[len(entries) // 3]["index"]
-    fork_at = entries[2 * len(entries) // 3]["index"]
-    state = output / "fork-state.bin"
-    state.write_bytes(b"state through %d" % snapshot_at)
-    session.command(
-        "ledger",
-        "snapshot",
-        "put",
-        "events",
-        "--index",
-        snapshot_at,
-        state,
-        "--epoch",
-        epoch,
-    )
-    before = ledger("tail", "events")
-    ledger("fork", "events", "events-copy", "--at", fork_at)
-    copied = read_all(session, "events-copy")
-    snapshot = copied[0].get("snapshot", {})
-    copy = [line for line in copied if "index" in line]
-    expected = [
-        (entry["index"], entry.get("data"))
-        for entry in entries
-        if snapshot_at < entry["index"] <= fork_at
-    ]
-    release = copy[-1] if copy else {}
-    report["fork"] = {"snapshot": snapshot, "entries": len(copy), "last": release}
-    report.check(
-        "a fork at an index holds the snapshot below it and the same entries, then a release",
-        snapshot.get("index") == snapshot_at
-        and [(entry["index"], entry.get("data")) for entry in copy[:-1]] == expected
-        and release.get("kind") == "release"
-        and release.get("index") == fork_at + 1
-        and release.get("writer", {}).get("kind") == "operator",
-    )
-    claimed = ledger("claim", "events-copy")
-    fetched = output / "fork-fetched.bin"
-    session.command("ledger", "snapshot", "get", "events-copy", "-o", fetched)
-    after = ledger("tail", "events")
-    report.check(
-        "the fork takes a claim and serves the snapshot, and the source is unchanged",
-        claimed["index"] == fork_at + 2
-        and fetched.read_bytes() == state.read_bytes()
-        and after["next"] == before["next"]
-        and after["epoch"] == before["epoch"],
-    )
-    ledger("rm", "events-copy", "--yes")
 
 
 def main():

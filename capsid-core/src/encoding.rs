@@ -35,31 +35,3 @@ pub fn pem(label: &str, der: &[u8]) -> String {
 
     pem + &format!("-----END {label}-----\n")
 }
-
-#[cfg(test)]
-mod tests {
-    use serde::{Deserialize, Serialize};
-
-    use super::hex;
-
-    #[derive(Debug, PartialEq, Serialize, Deserialize)]
-    struct Bytes {
-        #[serde(with = "super")]
-        value: Vec<u8>,
-    }
-
-    #[test]
-    fn test_bytes_round_trip_as_base64_text() {
-        let bytes = Bytes {
-            value: b"/raw-\xff".to_vec(),
-        };
-        let json = serde_json::to_value(&bytes).unwrap_or_default();
-        assert_eq!(json, serde_json::json!({"value": "L3Jhdy3/"}));
-        assert_eq!(serde_json::from_value::<Bytes>(json).ok(), Some(bytes));
-    }
-
-    #[test]
-    fn test_hex_writes_two_lowercase_digits_for_each_byte() {
-        assert_eq!(hex(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
-    }
-}

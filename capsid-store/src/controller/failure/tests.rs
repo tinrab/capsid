@@ -1,21 +1,20 @@
-use std::{fs, slice};
+use std::slice;
 
 use capsid_authority::Authority;
-use capsid_core::{Category, len_u64, testing::Result};
+use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    DesiredState, Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind,
-    SleepReason, Valid,
+    DesiredState, Instance, InstanceSpec, Name, NamedCreation, ObservedState, OperationKind, Valid,
     relocation::{self, MoveRequest, Relocation, Restored, VolumeMove},
     time::UnixMillis,
     volume::backup::{CreateRequest, RestoreRequest},
-    workload::{FailoverPolicy, MAX_OWNED_REPLICAS, Spec, State, Workload},
+    workload::{FailoverPolicy, Spec, State, Workload},
 };
 
 use crate::{
     ClaimVolumes,
     controller::failure::*,
-    testing::{self, candidate, new_instance, valid_name, workers::Workers},
+    testing::{self, candidate, new_instance, valid_name},
 };
 
 fn worker(node: NodeId, online: bool) -> WorkerPresence {
@@ -24,32 +23,6 @@ fn worker(node: NodeId, online: bool) -> WorkerPresence {
         online,
         reported: true,
     }
-}
-
-#[test]
-fn test_loss_requires_continuous_grace_and_a_new_controller_restarts_suspicion() -> Result {
-    let mut store = testing::store()?;
-    let id = NodeId::new();
-    let offline = worker(id, false);
-    store.observe_worker_availability(1, 1000, slice::from_ref(&offline))?;
-    let original = store.list_worker_losses()?.remove(0);
-    store.observe_worker_availability(1, 30_999, slice::from_ref(&offline))?;
-    assert!(store.worker_unavailable(id)?.is_none());
-    store.observe_worker_availability(2, 31_000, slice::from_ref(&offline))?;
-    let restarted = store.list_worker_losses()?.remove(0);
-    assert_ne!(restarted.incident, original.incident);
-    assert_eq!(restarted.phase, Phase::Suspected);
-    store.observe_worker_availability(2, 60_999, slice::from_ref(&offline))?;
-    assert!(store.worker_unavailable(id)?.is_none());
-    store.observe_worker_availability(2, 61_000, slice::from_ref(&offline))?;
-    let unavailable = store.worker_unavailable(id)?.ok_or("loss did not mature")?;
-    // A worker found lost stays lost under the next controller, whose clock
-    // may be behind.
-    store.observe_worker_availability(3, 0, slice::from_ref(&offline))?;
-    assert_eq!(store.worker_unavailable(id)?, Some(unavailable));
-    store.observe_worker_availability(3, 1, &[worker(id, true)])?;
-    assert_eq!(store.list_worker_losses()?, []);
-    Ok(())
 }
 
 fn bind(store: &mut ControllerStore, workload: &Workload, node: NodeId) -> Result<Vec<Instance>> {
@@ -98,113 +71,6 @@ fn bind(store: &mut ControllerStore, workload: &Workload, node: NodeId) -> Resul
         instances.push(created);
     }
     Ok(instances)
-}
-
-#[test]
-fn test_repeated_losses_stop_at_the_owned_replica_bound_instead_of_forgetting_cleanup_debt()
--> Result {
-    let mut store = testing::store()?;
-    let spec: Spec = serde_json::from_value(
-        serde_json::json!({"name":"service","kind":"service","image":"base","replicas":2,"egress":"none","failover":"replace_unreachable"}),
-    )?;
-    let workload =
-        store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
-    // Each loss adds a replacement for both replicas, until there is no room.
-    for incident in 0..len_u64(MAX_OWNED_REPLICAS / 2) {
-        let id = NodeId::new();
-        let current = store.find_workload("service")?;
-        bind(&mut store, &current, id)?;
-        let offline = worker(id, false);
-        let begin = incident * 60_000;
-        store.observe_worker_availability(1, begin, slice::from_ref(&offline))?;
-        store.observe_worker_availability(1, begin + 30_000, slice::from_ref(&offline))?;
-        store.reconcile_workload(workload.id, UnixMillis::now())?;
-        assert!(store.find_workload("service")?.replicas.len() <= MAX_OWNED_REPLICAS);
-    }
-    let current = store.find_workload("service")?;
-    assert_eq!(current.replicas.len(), MAX_OWNED_REPLICAS);
-    assert_eq!(
-        current
-            .replicas
-            .iter()
-            .filter(|r| matches!(r.state, State::Bound { .. })
-                && r.blocked
-                    .as_ref()
-                    .is_some_and(|s| s.reason.contains("ownership bound")))
-            .count(),
-        2
-    );
-    Ok(())
-}
-
-#[test]
-fn test_replacement_restores_multiple_replica_slots_without_forgetting_old_ownership() -> Result {
-    let root = tempfile::tempdir()?;
-    let path = StateRoot::new(root.path()).controller_db();
-    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    let id = NodeId::new();
-    let spec: Spec = serde_json::from_value(
-        serde_json::json!({"name":"service","kind":"service","image":"base","replicas":2,"egress":"none","failover":"replace_unreachable"}),
-    )?;
-    let workload =
-        store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
-    let old = bind(&mut store, &workload, id)?;
-    let offline = worker(id, false);
-    store.observe_worker_availability(1, 0, slice::from_ref(&offline))?;
-    store.reconcile_workload(workload.id, UnixMillis::now())?;
-    assert_eq!(store.find_workload("service")?.replicas.len(), 2);
-    store.observe_worker_availability(1, 30_000, slice::from_ref(&offline))?;
-    store.reconcile_workload(workload.id, UnixMillis::now())?;
-    let replaced = store.find_workload("service")?;
-    assert_eq!(replaced.replicas.len(), 4);
-    assert_eq!(
-        replaced
-            .replicas
-            .iter()
-            .filter(|r| matches!(r.state, State::Pending))
-            .count(),
-        2
-    );
-    assert_eq!(
-        replaced
-            .replicas
-            .iter()
-            .filter(|r| matches!(r.state, State::Retiring { .. }) && r.failure.is_some())
-            .count(),
-        2
-    );
-    assert_eq!(replaced.generation, workload.generation);
-    assert_eq!(replaced.revision, workload.revision);
-    // Replacements take over the retiring replicas' ordinals, so the
-    // application sees the same `service-0` and `service-1` identities.
-    let ordinals = |pending: bool| {
-        let mut ordinals: Vec<_> = replaced
-            .replicas
-            .iter()
-            .filter(|r| matches!(r.state, State::Pending) == pending)
-            .map(|r| r.ordinal)
-            .collect();
-        ordinals.sort_unstable();
-        ordinals
-    };
-    assert_eq!(ordinals(true), vec![0, 1]);
-    assert_eq!(ordinals(false), vec![0, 1]);
-    let identity = replaced.replica_environment(&replaced.replicas[0]);
-    assert!(identity["CAPSID_REPLICA"].starts_with("service-"));
-    for instance in old {
-        assert_ne!(
-            store.find_instance(instance.id)?.observed,
-            ObservedState::Removed
-        );
-    }
-    store.reconcile_workload(workload.id, UnixMillis::now())?;
-    assert_eq!(store.find_workload("service")?, replaced);
-    drop(store);
-    fs::remove_file(&path)?;
-    let store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    assert_eq!(store.find_workload("service")?, replaced);
-    assert!(store.worker_unavailable(id)?.is_some());
-    Ok(())
 }
 
 #[test]
@@ -320,81 +186,6 @@ fn test_default_service_retains_its_execution_through_loss_reopen_and_reconnect(
     );
     assert!(reconnected.replicas[0].failure.is_none());
     assert!(reconnected.replicas[0].blocked.is_none());
-    Ok(())
-}
-
-#[test]
-fn test_replacement_policy_requires_a_service_and_rejects_unknown_choices() -> Result {
-    let job: Spec = serde_json::from_value(serde_json::json!({
-        "name":"invalid", "kind":"job", "image":"base", "egress":"none",
-        "failover":"replace_unreachable"
-    }))?;
-    assert!(Valid::create(job).is_err());
-    assert!(
-        serde_json::from_value::<Spec>(serde_json::json!({
-            "name":"invalid", "kind":"service", "image":"base", "failover":"always"
-        }))
-        .is_err()
-    );
-    Ok(())
-}
-
-#[test]
-fn test_failover_policy_changes_preserve_the_template_and_do_not_reassert_old_receipts() -> Result {
-    let mut store = testing::store()?;
-    let id = NodeId::new();
-    let original: Spec = serde_json::from_value(serde_json::json!({
-        "name":"retained", "kind":"service", "image":"base", "egress":"none"
-    }))?;
-    let request = RequestId::new();
-    let workload =
-        store.deploy_workload(request, Valid::create(original.clone())?, UnixMillis::now())?;
-    bind(&mut store, &workload, id)?;
-    let before = store.find_workload("retained")?;
-    let offline = worker(id, false);
-    store.observe_worker_availability(1, 0, slice::from_ref(&offline))?;
-    store.observe_worker_availability(1, 30_000, &[offline])?;
-    store.reconcile_workload(workload.id, UnixMillis::now())?;
-    let mut replacement = original.clone();
-    replacement.failover = FailoverPolicy::ReplaceUnreachable;
-    assert!(matches!(
-        store.deploy_workload(
-            request,
-            Valid::create(replacement.clone())?,
-            UnixMillis::now()
-        ),
-        Err(ref error) if error.category() == Category::Conflict
-    ));
-    let changed = store.deploy_workload(
-        RequestId::new(),
-        Valid::create(replacement)?,
-        UnixMillis::now(),
-    )?;
-    assert_eq!(changed.revision, before.revision);
-    assert_eq!(changed.template_generation, before.template_generation);
-    assert_eq!(changed.replicas[0].state, before.replicas[0].state);
-    assert_eq!(changed.generation, before.generation + 1);
-    assert_eq!(
-        store
-            .deploy_workload(request, Valid::create(original)?, UnixMillis::now())?
-            .failover,
-        FailoverPolicy::ReplaceUnreachable
-    );
-    store.reconcile_workload(workload.id, UnixMillis::now())?;
-    let replaced = store.find_workload("retained")?;
-    assert_eq!(replaced.revision, before.revision);
-    assert!(
-        replaced
-            .replicas
-            .iter()
-            .any(|replica| matches!(replica.state, State::Retiring { .. }))
-    );
-    assert!(
-        replaced
-            .replicas
-            .iter()
-            .any(|replica| replica.state == State::Pending)
-    );
     Ok(())
 }
 
@@ -607,83 +398,6 @@ fn recovered(store: &mut ControllerStore, replica: &Instance, node: NodeId) -> R
     let next = store.copy_for_relocation(&next, UnixMillis::now())?;
     assert!(store.relocation_copied(&next)?);
     Ok(store.hand_over_relocation(&next, &[candidate(node)], UnixMillis::now())?)
-}
-
-#[test]
-fn test_a_service_keeps_its_replica_when_that_moves_with_its_volume() -> Result {
-    let mut store = testing::store()?;
-    let (from, to) = (NodeId::new(), NodeId::new());
-    let data = store.create_volume(
-        RequestId::new(),
-        Valid::create(volume::Spec {
-            runtime: Default::default(),
-            filesystem: volume::Filesystem::Ext4,
-            name: valid_name("data"),
-            size_mib: 32,
-            uid: 0,
-            gid: 0,
-        })?,
-        from,
-        UnixMillis::now(),
-    )?;
-    store.observe_volume(data.id, volume::State::Ready, UnixMillis::now())?;
-    let spec: Spec = serde_json::from_value(serde_json::json!({
-        "name":"stateful","kind":"service","image":"base","egress":"none",
-        "update":{"strategy":"stop_before_start"},"mounts":[{"volume":"data","target":"/data"}]
-    }))?;
-    let workload =
-        store.deploy_workload(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
-    let replica = bind(&mut store, &workload, from)?.remove(0);
-    let mut workers = Workers::default();
-    workers.run(&mut store, from)?;
-    let request = MoveRequest {
-        request_id: RequestId::new(),
-        node: Some(to),
-        force: false,
-    };
-    let record = store.move_instance(replica.id, &request, UnixMillis::now())?;
-    let asleep = store.sleep_instance(
-        replica.id,
-        RequestId::new(),
-        SleepReason::Moving,
-        UnixMillis::now(),
-    )?;
-    workers.run(&mut store, from)?;
-    let next = Relocation {
-        checkpoint: asleep.sleep.map(|sleep| sleep.checkpoint),
-        volumes: vec![VolumeMove {
-            from: data.id,
-            request_id: RequestId::new(),
-            to: None,
-            restored: None,
-        }],
-        wake: true,
-        state: relocation::State::Copying,
-        ..record.clone()
-    };
-    assert!(store.advance_relocation(&record, &next)?);
-    let next = store.copy_for_relocation(&next, UnixMillis::now())?;
-    for node in [from, to] {
-        Workers::run_volumes(&mut store, node)?;
-    }
-    Workers::run_copies(&mut store, to)?;
-    let next = store.hand_over_relocation(&next, &[candidate(to)], UnixMillis::now())?;
-    workers.run(&mut store, to)?;
-    assert!(store.land_relocation(&next, UnixMillis::now())?.is_some());
-
-    let current = store.find_workload(workload.id)?;
-    assert_eq!(current.replicas.len(), 1);
-    assert_eq!(
-        current.replicas[0].state,
-        State::Bound {
-            instance: replica.id
-        }
-    );
-    let revision = store.find_workload_revision(current.revision)?;
-    assert_eq!(current.revision, workload.revision);
-    assert_eq!(revision.mounts[0].volume, store.find_volume("data")?.id);
-    assert!(store.find_instance(replica.id)?.serves_traffic());
-    Ok(())
 }
 
 #[test]

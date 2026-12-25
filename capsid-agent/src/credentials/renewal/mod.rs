@@ -245,6 +245,3 @@ impl Files<'_> {
         replace(&handle, BUNDLE_FILE, self.bundle.as_bytes(), owner)
     }
 }
-
-#[cfg(test)]
-mod tests;

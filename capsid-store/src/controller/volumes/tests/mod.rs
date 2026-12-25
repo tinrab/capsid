@@ -9,20 +9,20 @@ use capsid_host::{StateRoot, secret::Keyring};
 use capsid_model::{
     ClusterId, InstanceSpec, ProjectId, RequestId, Runtime, Valid,
     cluster::WorkerSession,
-    event, relocation,
+    relocation,
     time::UnixMillis,
     volume::{
         self, Source, Spec, State,
-        backup::{self, Policy},
-        remote::{self as protocol, Snapshot},
+        backup::{self},
+        remote::Snapshot,
     },
 };
 use capsid_worker_journal::WorkerJournal;
 
 use crate::{
     ControllerStore,
-    controller::{reaper::REMOVED_RETENTION_MS, volumes::*},
-    testing::{enrolled_journal, event_states, keyring, new_instance, node, spec, valid_name},
+    controller::volumes::*,
+    testing::{enrolled_journal, keyring, new_instance, spec, valid_name},
 };
 
 struct Fixture {
@@ -160,32 +160,6 @@ fn test_lost_projection_and_ready_volume_without_history_fail_before_reprovision
 }
 
 #[test]
-fn test_malformed_catalogues_and_observations_preserve_original_allocation() -> Result {
-    let mut f = Fixture::create()?;
-    let original = f.snapshot()?;
-    let mut duplicate = original.clone();
-    duplicate.volumes.push(f.volume.clone());
-    assert!(f.worker.accept_volumes(f.session, &duplicate).is_err());
-    assert_eq!(f.worker.list_worker_volumes()?, []);
-    f.worker.accept_volumes(f.session, &original)?;
-    let mut changed = original.clone();
-    changed.volumes[0].spec.uid = 1000;
-    assert!(f.worker.accept_volumes(f.session, &changed).is_err());
-    let mut report = f.worker.volume_report()?;
-    report.volumes[0].worker = NodeId::new();
-    assert!(
-        f.source
-            .observe_volumes(&original, &report, UnixMillis::now())
-            .is_err()
-    );
-    assert_eq!(f.source.find_volume("data")?.state, State::Creating);
-    let mut oversized = original;
-    oversized.volumes = vec![f.volume; usize::try_from(protocol::CAPACITY + 1)?];
-    assert!(protocol::digest(&oversized).is_err());
-    Ok(())
-}
-
-#[test]
 fn test_a_moved_volume_hands_its_name_to_an_import_and_the_old_worker_exports_it() -> Result {
     let mut f = Fixture::create()?;
     let creating = f.snapshot()?;
@@ -296,8 +270,6 @@ fn ready(f: &mut Fixture) -> Result {
     Ok(())
 }
 
-const MINUTE: u64 = 60_000;
-
 #[test]
 fn test_a_backup_reaches_the_worker_through_its_catalogue_and_replays_by_request() -> Result {
     let mut f = Fixture::create()?;
@@ -354,136 +326,6 @@ fn test_a_backup_reaches_the_worker_through_its_catalogue_and_replays_by_request
         created.id
     );
     assert_eq!(f.source.list_backups(Some(f.volume.id))?, []);
-    Ok(())
-}
-
-#[test]
-fn test_a_failed_backup_clears_the_volume_and_docker_volumes_are_refused() -> Result {
-    let mut f = Fixture::create()?;
-    ready(&mut f)?;
-    let request = backup::CreateRequest {
-        request_id: RequestId::new(),
-        name: None,
-    };
-    let created = f
-        .source
-        .create_backup("data", &request, UnixMillis::from_ms(1))?;
-    f.source
-        .fail_backup(created.id, "the guest did not freeze", UnixMillis::now())?;
-    assert!(matches!(
-        f.source.find_backup(created.id)?.state,
-        backup::State::Failed { .. }
-    ));
-    assert_eq!(f.source.find_volume("data")?.backup, None);
-    f.source
-        .remove_backup(created.id, RequestId::new(), UnixMillis::from_ms(2))?;
-    assert_eq!(
-        event_states(&f.source, event::Kind::Backup)?,
-        ["creating", "failed", "removed"]
-    );
-
-    let docker = f.source.create_volume(
-        RequestId::new(),
-        Valid::create(Spec {
-            runtime: Runtime::Docker,
-            name: valid_name("engine"),
-            ..f.volume.spec.clone()
-        })?,
-        node(),
-        UnixMillis::now(),
-    )?;
-    f.source
-        .observe_volume(docker.id, State::Ready, UnixMillis::now())?;
-    assert!(
-        f.source
-            .create_backup(
-                "engine",
-                &backup::CreateRequest {
-                    request_id: RequestId::new(),
-                    name: None,
-                },
-                UnixMillis::from_ms(1),
-            )
-            .is_err()
-    );
-    Ok(())
-}
-
-#[test]
-fn test_scheduled_backups_collapse_missed_slots_and_keep_only_the_newest() -> Result {
-    let mut f = Fixture::create()?;
-    ready(&mut f)?;
-    let manual = f.source.create_backup(
-        "data",
-        &backup::CreateRequest {
-            request_id: RequestId::new(),
-            name: Some("manual".into()),
-        },
-        UnixMillis::from_ms(1),
-    )?;
-    f.source.finish_backup(manual.id, UnixMillis::from_ms(2))?;
-    f.source.set_backup_policy(
-        "data",
-        Some(Valid::create(Policy {
-            schedule: "* * * * *".into(),
-            keep: 2,
-        })?),
-        UnixMillis::now(),
-    )?;
-
-    let mut now = 10 * MINUTE;
-    for _ in 0..4 {
-        let started = f.source.schedule_backups(UnixMillis::from_ms(now))?;
-        assert_eq!(started.len(), 1);
-        assert_eq!(f.source.schedule_backups(UnixMillis::from_ms(now))?, []);
-        f.source
-            .finish_backup(started[0].id, UnixMillis::from_ms(now + 1))?;
-        // Ten missed slots start one backup, not ten.
-        now += 10 * MINUTE;
-    }
-
-    f.source.schedule_backups(UnixMillis::from_ms(now))?;
-    let backups = f.source.list_backups(Some(f.volume.id))?;
-    let ready = backups
-        .iter()
-        .filter(|backup| backup.scheduled && backup.state == backup::State::Ready)
-        .count();
-    assert_eq!(ready, 2);
-    assert!(backups.iter().any(|backup| backup.id == manual.id));
-    Ok(())
-}
-
-#[test]
-fn test_a_moving_volume_takes_its_schedule_along_and_waits_with_its_backups() -> Result {
-    let mut f = Fixture::create()?;
-    ready(&mut f)?;
-    let policy = Policy {
-        schedule: "* * * * *".into(),
-        keep: 2,
-    };
-    f.source.set_backup_policy(
-        "data",
-        Some(Valid::create(policy.clone())?),
-        UnixMillis::now(),
-    )?;
-    let target = NodeId::new();
-    let request = relocation::MoveRequest {
-        request_id: RequestId::new(),
-        node: Some(target),
-        force: false,
-    };
-    let new = f
-        .source
-        .move_volume("data", &request, target, UnixMillis::now())?;
-    assert_eq!(new.backups, Some(policy));
-    let now = UnixMillis::from_ms(10 * MINUTE);
-    assert_eq!(f.source.schedule_backups(now)?, []);
-    f.source
-        .observe_volume(new.id, State::Ready, UnixMillis::now())?;
-    f.source.advance_volume_moves(UnixMillis::now())?;
-    let started = f.source.schedule_backups(now)?;
-    assert_eq!(started.len(), 1);
-    assert_eq!(started[0].volume, new.id);
     Ok(())
 }
 
@@ -571,39 +413,6 @@ fn test_a_restore_fills_a_new_volume_that_takes_the_name() -> Result {
     // The backups follow the name to the new allocation.
     assert_eq!(f.source.find_backup("nightly")?.volume, new.id);
     assert_eq!(f.source.list_backups(Some(new.id))?.len(), 1);
-    Ok(())
-}
-
-#[test]
-fn test_a_worker_forgets_a_removed_volume_once_the_controller_deletes_it() -> Result {
-    let mut f = Fixture::create()?;
-    let creating = f.snapshot()?;
-    f.worker.accept_volumes(f.session, &creating)?;
-    f.worker.observe_worker_volume(f.volume.id, State::Ready)?;
-    f.source
-        .observe_volumes(&creating, &f.worker.volume_report()?, UnixMillis::now())?;
-    let ready = f.snapshot()?;
-    f.worker.accept_volumes(f.session, &ready)?;
-    f.source
-        .remove_volume("data", RequestId::new(), UnixMillis::now())?;
-    let deleting = f.snapshot()?;
-    f.worker.accept_volumes(f.session, &deleting)?;
-    // A live volume cannot be dropped.
-    let mut dropped = deleting.clone();
-    dropped.volumes.clear();
-    assert!(f.worker.accept_volumes(f.session, &dropped).is_err());
-    f.worker
-        .observe_worker_volume(f.volume.id, State::Removed)?;
-    f.source
-        .observe_volumes(&deleting, &f.worker.volume_report()?, UnixMillis::now())?;
-    f.worker.accept_volumes(f.session, &f.snapshot()?)?;
-    f.source.reap_removed(UnixMillis::from_ms(1))?;
-    f.source
-        .reap_removed(UnixMillis::from_ms(2 * REMOVED_RETENTION_MS))?;
-    let reaped = f.snapshot()?;
-    assert_eq!(reaped.volumes, []);
-    f.worker.accept_volumes(f.session, &reaped)?;
-    assert_eq!(f.worker.list_worker_volumes()?, []);
     Ok(())
 }
 

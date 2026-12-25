@@ -155,8 +155,6 @@ def main():
             )
 
         nodes = cluster.up(WORKERS)
-        listed = session.command("cluster", "nodes")
-        assert "pool=x" in listed and "zone=b" in listed, listed
         session.import_image(args.layout, "base")
 
         deploy("web", 2, 'spread = "zone"\nmax_per_worker = 1')

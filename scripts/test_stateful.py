@@ -177,13 +177,6 @@ def main():
             "a removed workload leaves its volumes, and the next deploy adopts them"
         )
 
-        session.command("volume", "create", "web-data-0", "--size", "32MiB")
-        session.refused(
-            "deploy", manifest("web", replicas=1), contains="is not this workload's"
-        )
-        session.command("volume", "rm", "web-data-0", "--yes")
-        report.check("a volume with a claimed name and another owner is refused")
-
         # A replica's checkpoint seeds another workload: each new replica
         # starts from it, with a copy of its volume.
         session.json("deploy", manifest("src", replicas=1))
@@ -191,7 +184,6 @@ def main():
         session.command(
             "exec", source, "--", "/bin/sh", "-c", "echo warm > /data/marker"
         )
-        session.refused("checkpoint", "create", source, contains="keep_running")
         session.json(
             "checkpoint",
             "create",

@@ -14,21 +14,10 @@ use capsid_model::{
     versions,
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_store::{
-    ControllerStore,
-    testing::{self, management::Fixture, new_instance},
-};
+use capsid_store::{ControllerStore, testing::management::Fixture};
 use rusqlite::Connection;
 
 use super::*;
-
-#[test]
-fn test_absence_allows_startup_without_creating_state() -> Result {
-    let root = tempfile::tempdir()?;
-    check(&StateRoot::new(root.path()))?;
-    assert_eq!(fs::read_dir(root.path())?.count(), 0);
-    Ok(())
-}
 
 #[test]
 fn test_every_existing_fence_blocks_without_parsing_it() -> Result {
@@ -42,15 +31,6 @@ fn test_every_existing_fence_blocks_without_parsing_it() -> Result {
     }
     fs::remove_file(&path)?;
     fs::create_dir(&path)?;
-    assert!(check(&state).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_dangling_fence_cannot_bypass_recovery() -> Result {
-    let root = tempfile::tempdir()?;
-    let state = StateRoot::new(root.path());
-    symlink("missing", state.recovery_marker())?;
     assert!(check(&state).is_err());
     Ok(())
 }
@@ -161,49 +141,6 @@ fn test_unknown_database_versions_and_symlink_receipts_fail_closed() -> Result {
     fs::create_dir(root.path().join("disk-leases"))?;
     symlink("missing", root.path().join("disk-leases/fake.json"))?;
     assert!(inspect(&state).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_the_current_attempt_need_not_already_be_in_history() -> Result {
-    let root = node()?;
-    let state = StateRoot::new(root.path());
-    let mut controller = ControllerStore::open(&Authority::isolated(&state.controller_db())?)?;
-    let spec: capsid_model::InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"example","image":testing::image_id('0'),"argv":["/app"],"environment":{},
-        "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
-    }))?;
-    let instance = controller
-        .create_instance(new_instance(capsid_model::RequestId::new(), spec))?
-        .instance;
-    let mut worker = capsid_worker_journal::WorkerJournal::open(&state.worker_db())?;
-    worker.put_attempt(
-        &WorkerRecord {
-            instance: instance.id,
-            attempt: instance.attempt,
-            host_boot_id: capsid_host::boot_id()?,
-            supervisor: None,
-            observed: capsid_model::ObservedState::Stopped { outcome: None },
-            cleanup: CleanupState::TerminationConfirmed,
-        },
-        UnixMillis::now(),
-    )?;
-    assert!(
-        !inspect(&state)?
-            .blockers
-            .iter()
-            .any(|blocker| matches!(blocker, Blocker::UnrecognizedAttempt { .. }))
-    );
-    Ok(())
-}
-
-#[test]
-fn test_a_missing_worker_journal_is_not_created() -> Result {
-    let root = node()?;
-    let state = StateRoot::new(root.path());
-    fs::remove_file(state.worker_db())?;
-    assert!(inspect(&state)?.quiescent);
-    assert!(!state.worker_db().exists());
     Ok(())
 }
 

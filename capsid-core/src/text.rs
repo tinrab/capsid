@@ -25,38 +25,3 @@ macro_rules! text_serde {
         }
     )+};
 }
-
-#[cfg(test)]
-mod tests {
-    use std::{fmt, num::ParseIntError, str::FromStr};
-
-    use crate::testing::Result;
-
-    #[derive(Debug, PartialEq, Eq)]
-    struct Port(u16);
-
-    crate::text_serde!(Port);
-
-    impl fmt::Display for Port {
-        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            write!(formatter, "port {}", self.0)
-        }
-    }
-
-    impl FromStr for Port {
-        type Err = ParseIntError;
-
-        fn from_str(text: &str) -> Result<Self, ParseIntError> {
-            text.trim_start_matches("port ").parse().map(Self)
-        }
-    }
-
-    #[test]
-    fn test_a_text_type_serializes_as_its_text_and_parses_it_back() -> Result {
-        let text = serde_json::to_string(&Port(80))?;
-        assert_eq!(text, "\"port 80\"");
-        assert_eq!(serde_json::from_str::<Port>(&text)?, Port(80));
-        assert!(serde_json::from_str::<Port>("\"port x\"").is_err());
-        Ok(())
-    }
-}

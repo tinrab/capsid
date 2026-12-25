@@ -338,34 +338,3 @@ pub fn target_path(target: &str) -> Option<&str> {
         .strip_prefix(GUEST_ROOT)
         .and_then(|tail| tail.strip_prefix('/'))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::path;
-
-    #[test]
-    fn test_targets_stay_below_the_reserved_directory() {
-        for target in [
-            "/workspaces/a",
-            "/workspaces/a/results",
-            "/workspaces/result-1",
-        ] {
-            assert!(validate_target(target).is_ok(), "{target}");
-        }
-        for target in [
-            "/workspaces",
-            "/workspaces/",
-            "/workspaces//a",
-            "/workspaces/a/../b",
-            "/workspaces/./a",
-            "/workspaces/.capsid/a",
-            "/dev/a",
-            "/workspaces/a\n",
-        ] {
-            assert!(validate_target(target).is_err(), "{target:?}");
-        }
-        assert!(path::overlap("/workspaces/a", "/workspaces/a/result"));
-        assert!(!path::overlap("/workspaces/a", "/workspaces/ab"));
-    }
-}

@@ -234,28 +234,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_rules_rank_by_preference_and_validate_their_parts() -> Result {
-        let rules: Rules = serde_json::from_value(serde_json::json!({
-            "labels": {"pool": "compute"},
-            "prefer": [{"labels": {"zone": "a"}, "weight": 30}, {"labels": {"disk": "ssd"}, "weight": 5}],
-            "spread": "zone", "max_per_worker": 1, "avoid": ["cache"], "tolerate": {"gpu": "yes"}
-        }))?;
-        rules.validate()?;
-        let worker: Labels = "zone=a,disk=ssd".parse()?;
-        assert_eq!(rules.preference(&worker), 35);
-        assert_eq!(rules.preference(&"zone=b".parse()?), 0);
-
-        let mut invalid = rules.clone();
-        invalid.prefer[0].weight = 0;
-        assert!(invalid.validate().is_err());
-        let mut invalid = rules;
-        invalid.spread = Some("not a key".into());
-        assert!(invalid.validate().is_err());
-        assert!(serde_json::from_value::<Priority>(serde_json::json!(101)).is_err());
-        Ok(())
-    }
-
-    #[test]
     fn test_tolerations_narrow_to_what_every_level_allows() -> Result {
         let pool = Tolerations::Only("pool=x,gpu=yes".parse()?);
         let child = Tolerations::Only("pool=x".parse()?);

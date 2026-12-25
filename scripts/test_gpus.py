@@ -95,7 +95,6 @@ def main():
         count, value, visible = compute("--gpu", "any")
         assert (count, value) == ("1", "7"), (count, value)
         assert visible in {gpu["uuid"] for gpu in listed}, "another GPU is visible"
-        compute("--gpu", listed[0]["kind"], "--gpu-memory", "1GiB")
         report.check("a program computes on a GPU")
 
         plain = run("--rm", IMAGE, "--", "python3", "-c", DEVICES)

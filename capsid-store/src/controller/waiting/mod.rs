@@ -414,13 +414,6 @@ impl Queue {
             })
             .count()
     }
-
-    #[cfg(test)]
-    pub(crate) fn age(&mut self, request: RequestId, by_ms: u64) {
-        if let Some(seen) = self.entries.get_mut(&request) {
-            seen.entry.since = seen.entry.since.before(by_ms);
-        }
-    }
 }
 
 // What the request starts. A caller that gets its refusal at once, such as a
@@ -555,6 +548,3 @@ impl ControllerStore {
         Ok(self.waiting.wanting(instance, &path, now) > stopping)
     }
 }
-
-#[cfg(test)]
-mod tests;

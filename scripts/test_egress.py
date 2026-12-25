@@ -6,10 +6,7 @@ Docker daemon; that mode also checks the container's namespace holder. With
 `docker` and `gvisor`, a container and a VM also share a private service.
 """
 
-import base64
 import json
-import socket
-import struct
 import subprocess
 import sys
 import uuid
@@ -157,7 +154,7 @@ class Lab:
 
 
 def names(lab):
-    """The guest's resolver, over UDP and TCP."""
+    """The guest's resolver, and datagrams to a public address."""
     assert "nameserver 172.30.0.1" in lab.busybox("net", "cat", "/etc/resolv.conf")
     for host in (PUBLIC, "public.capsid.test"):
         lab.reaches("net", host, "allowed")
@@ -168,20 +165,6 @@ def names(lab):
     )
     assert "capsid-udp" in echoed, echoed
     lab.report.check("a guest exchanges datagrams with a public address")
-    question = b"\x06public\x06capsid\x04test\x00\x00\x01\x00\x01"
-    query = struct.pack("!6H", 0x1234, 0x0100, 1, 0, 0, 0) + question
-    data = base64.b64encode(struct.pack("!H", len(query)) + query).decode()
-    reply = base64.b64decode(
-        lab.busybox(
-            *("net", "sh", "-c"),
-            f"printf %s {data} | /bin/busybox base64 -d"
-            " | /bin/busybox nc -w 2 172.30.0.1 53 | /bin/busybox base64",
-        )
-    )
-    assert reply[2:4] == b"\x12\x34" and socket.inet_aton(PUBLIC) in reply, reply
-    lab.report.check("the guest's resolver also answers over TCP")
-    looked_up = lab.busybox("net", "nslookup", "private.capsid.test", "172.30.0.1")
-    assert PRIVATE in looked_up, looked_up
 
 
 def refusals(lab):

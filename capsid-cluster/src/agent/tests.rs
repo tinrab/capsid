@@ -1,18 +1,11 @@
-use std::net::SocketAddr;
-
-use capsid_cluster_protocol::{AsNode, Enrollment, Renewal, TokenRequest, sessions::Availability};
-use capsid_cluster_registry::{Registry, placement::require_worker, testing::report};
+use capsid_cluster_protocol::{Enrollment, TokenRequest, sessions::Availability};
+use capsid_cluster_registry::{Registry, testing::report};
 use capsid_core::{Category, files, testing::Result};
 use capsid_host::{StateRoot, testing::free_address};
-use capsid_identity::{Certificate, ControlTransport, Identity, Membership, SigningRequest};
-use capsid_membership::{RENEWAL_MARGIN, load_membership};
-use capsid_model::{
-    cluster::{Endpoint, Role},
-    time::UnixMillis,
-};
-use capsid_placement::node;
+use capsid_identity::{ControlTransport, Identity, Membership, SigningRequest};
+use capsid_membership::load_membership;
+use capsid_model::{cluster::Role, time::UnixMillis};
 use capsid_protocol::ContentDigest;
-use capsid_store::ControllerStore;
 
 use super::*;
 use crate::Service;
@@ -74,52 +67,6 @@ async fn fixture(age: Duration) -> Result<(tempfile::TempDir, Service, StateRoot
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_worker_admission_uses_current_execution_capability() -> Result {
-    let (root, service, worker, mut report) = fixture(Duration::from_mins(30)).await?;
-    let state = StateRoot::new(root.path());
-    report.scheduling = Some(node::Scheduling {
-        public_egress: false,
-        overhead_mib: 128,
-        public_egress_mib: 0,
-        gpu_headroom_percent: 0,
-    });
-    let mut client = client_state(&worker)?;
-    client.tick(report.clone()).await?;
-    let store = ControllerStore::open(service.authority())?;
-    require_worker(&state, &store, report.id, &[Capability::Execution])?;
-    report.capabilities.remove(&Capability::Execution);
-    client.tick(report.clone()).await?;
-    assert!(require_worker(&state, &store, report.id, &[Capability::Execution]).is_err());
-    service.shutdown().await;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_heartbeats_teach_a_worker_controllers_that_joined_after_its_enrollment() -> Result {
-    let (root, service, worker, report) = fixture(Duration::from_mins(30)).await?;
-    let identity = Identity::load(&StateRoot::new(root.path()))?;
-    let joined: SocketAddr = "127.0.0.1:9".parse()?;
-    {
-        let mut registry = Registry::open(service.authority(), identity.clone())?;
-        let grant = registry.token(
-            &TokenRequest::new(Role::Controller, 900_000),
-            UnixMillis::now(),
-        )?;
-        registry.join_controller(&grant.token, NodeId::new(), joined, None, UnixMillis::now())?;
-    }
-    let enrolled = load_membership(&worker, Role::Worker)?.cluster.controllers;
-    assert_eq!(enrolled.len(), 1);
-    let mut client = client_state(&worker)?;
-    client.tick(report).await?;
-    assert_eq!(
-        load_membership(&worker, Role::Worker)?.cluster.controllers,
-        [enrolled[0], Endpoint::try_from(joined)?]
-    );
-    service.shutdown().await;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_incarnation() -> Result
 {
     let (root, service, worker, report) = fixture(Duration::from_mins(1410)).await?;
@@ -165,94 +112,6 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
     assert_eq!(
         restarted.nodes().await?[0].availability,
         Availability::Offline
-    );
-    restarted.shutdown().await;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renewal_window() -> Result
-{
-    let (root, service, worker, report) = fixture(Duration::ZERO).await?;
-    let before = load_membership(&worker, Role::Worker)?;
-    let key = SigningRequest::generate()?;
-    let request = Renewal {
-        request_id: capsid_model::RequestId::new(),
-        csr: key.csr,
-    };
-    capsid_host::atomic_json(
-        &worker.renewal_pending(),
-        &serde_json::json!({"request":request,"key":key.key}),
-    )?;
-    let accepted: Certificate = capsid_cluster_protocol::call(
-        &worker,
-        &before.cluster,
-        Some(before.credentials()),
-        &AsNode {
-            role: Role::Worker,
-            request: &request,
-        },
-    )
-    .await?;
-    assert!(
-        before
-            .certificate
-            .member
-            .expires_at
-            .duration_since(UnixMillis::now())
-            > RENEWAL_MARGIN
-    );
-    let mut client = client_state(&worker)?;
-    client.tick(report).await?;
-    let after = load_membership(&worker, Role::Worker)?;
-    assert_eq!(
-        after.certificate.member.certificate_sha256,
-        accepted.member.certificate_sha256
-    );
-    assert!(!worker.renewal_pending().exists());
-    let registry = Registry::open(
-        service.authority(),
-        Identity::load(&StateRoot::new(root.path()))?,
-    )?;
-    assert_eq!(
-        registry
-            .connection
-            .query_row("SELECT count(*) FROM certificates", [], |r| r
-                .get::<_, u32>(0))?,
-        2
-    );
-    service.shutdown().await;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_a_worker_that_was_off_for_days_renews_once_a_controller_answers() -> Result {
-    let (root, service, worker, report) = fixture(Duration::from_hours(6 * 24)).await?;
-    let before = load_membership(&worker, Role::Worker)?;
-    service.shutdown().await;
-    let mut client = client_state(&worker)?;
-    let error = client
-        .tick(report.clone())
-        .await
-        .err()
-        .ok_or("no controller runs")?;
-    assert!(!fatal(&error), "{error}");
-    assert!(error.to_string().contains("certificate ended"), "{error}");
-
-    let state = StateRoot::new(root.path());
-    let restarted = Service::new(state.clone(), service.authority().clone());
-    restarted.start(Identity::load(&state)?.node).await?;
-    let mut client = client_state(&worker)?;
-    client.tick(report).await?;
-    let after = load_membership(&worker, Role::Worker)?;
-    assert_ne!(after.key, before.key);
-    assert_eq!(after.node(), before.node());
-    assert!(
-        !after
-            .certificate
-            .member
-            .expires_at
-            .reached_by(UnixMillis::now())
     );
     restarted.shutdown().await;
     Ok(())

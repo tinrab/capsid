@@ -7,15 +7,14 @@ import json
 import socket
 import uuid
 
-from acceptance_arguments import LAYOUT, PYTHON_LAYOUT, suite_parser
+from acceptance_arguments import PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
 from acceptance_process import process, terminal
 from cli_session import FAILURE, fault_injection
 from committed_image import commit, image_disk, python_suite
 from guest_images import digest
 from manifest import write_manifest
-from prepared_queue import SERVER, TASK, Coordinator, PreparedQueue, definition
-from registry_fixture import RegistryFixture
+from prepared_queue import SERVER, TASK, PreparedQueue, definition
 
 
 class Queue(PreparedQueue):
@@ -43,10 +42,7 @@ def main():
         __doc__, "capsid", "assets", "wheel", python_layout=PYTHON_LAYOUT
     ).parse_args()
     faults = fault_injection(args.capsid)
-    registry = RegistryFixture(LAYOUT)
-    insecure = ("--registry-http-loopback", registry.authority)
-    with python_suite(args, daemon_args=insecure) as (report, session, lab):
-        report.defer(registry.close)
+    with python_suite(args) as (report, session, lab):
         root = session.root
         queue = Queue(session)
         wait, hold = queue.wait, queue.hold
@@ -95,8 +91,8 @@ def main():
             queue.results.append(data)
             return data
 
-        def remove(owner=queue):
-            target = owner.inspect()["workload"]["id"]
+        def remove():
+            target = queue.inspect()["workload"]["id"]
             session.command("workload", "rm", target)
             session.wait(lambda: terminal(root), timeout=45)
             return target
@@ -355,64 +351,6 @@ def main():
             expected=409,
         )
         report.check("workload removal rejects later reports")
-        if faults:
-            capacity = session.pause("service_capacity_busy")
-            deploy(spec)
-            stuck = Queue(session)
-            stuck.register()
-            stuck.enqueue()
-            stuck.wait(
-                lambda value: (
-                    value["workload"]["desired_replicas"] == 1
-                    and value["replicas"][0]["instance"] is None
-                    and value["replicas"][0]["replica"].get("blocked")
-                )
-            )
-            remove(stuck)
-            capacity.unlink()
-            report.check(
-                "removal cancels a pending activation without running its task",
-                len(stuck.pending) == 1 and not live_vmms(),
-            )
-
-        # Exercise deferred image acquisition and later pinned activation separately.
-        image_spec = copy.deepcopy(spec)
-        image_spec["image"] = f"{registry.authority}/test/app:latest"
-        image_spec["published_ports"] = []
-        image_spec["entrypoint"] = "/bin/sh"
-        image_spec["argv"] = ["-c", "touch /tmp/ready; while :; do sleep 1; done"]
-        _, image_initial = deploy(image_spec)
-        image_queue = Coordinator(session)
-        assert image_initial["source"]["state"]["kind"] == "deferred"
-        image_queue.register()
-        image_queue.enqueue()
-        image_queue.wait(lambda value: len(image_queue.active) == 1, timeout=180)
-        image_ready = image_queue.inspect()
-        pinned_image = image_ready["source"]
-        image_queue.release(next(iter(image_queue.active)))
-        image_queue.wait(lambda value: len(image_queue.completed) == 1)
-        retirement = image_queue.wait(
-            lambda value: image_queue.retirement(value, "quiescing")
-        )
-        image_queue.acknowledge(retirement, "acknowledge_idle")
-        image_queue.wait(asleep)
-        session.command("image", "prune", "--all")
-        image_queue.enqueue()
-        image_queue.wait(lambda value: len(image_queue.active) == 1)
-        image_second = image_queue.inspect()
-        report.check(
-            "registry image workers acquire lazily, sleep, and wake from their retained image pin",
-            image_second["source"] == pinned_image
-            and image_second["replicas"][0]["instance"]["id"]
-            != image_ready["replicas"][0]["instance"]["id"],
-        )
-        image_queue.release(next(iter(image_queue.active)))
-        image_queue.wait(lambda value: len(image_queue.completed) == 2)
-        remove(image_queue)
-        report.check(
-            "all source types finish without retaining application VMMs",
-            not live_vmms(),
-        )
         report.succeed()
 
 

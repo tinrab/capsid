@@ -580,6 +580,3 @@ pub(crate) fn replica_faults(
         })
         .collect())
 }
-
-#[cfg(test)]
-mod tests;

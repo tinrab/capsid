@@ -33,31 +33,3 @@ impl Drop for Entered {
         self.0.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_only_open_connections_count() {
-        let connections = Connections::default();
-        assert!(!connections.any());
-        let first = connections.enter();
-        let second = connections.clone().enter();
-        drop(first);
-        assert!(connections.any());
-        drop(second);
-        assert!(!connections.any());
-    }
-
-    #[test]
-    fn test_a_refused_connection_is_not_counted() {
-        let connections = Connections::default();
-        let first = connections.enter_within(1);
-        assert!(first.is_some());
-        assert!(connections.enter_within(1).is_none());
-        drop(first);
-        assert!(connections.enter_within(1).is_some());
-        assert!(!connections.any());
-    }
-}

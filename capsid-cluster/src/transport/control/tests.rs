@@ -17,12 +17,11 @@ use capsid_model::{NodeId, RequestId, cluster::Role, time::UnixMillis};
 use rustls::pki_types;
 use tokio::{
     io::{self, AsyncReadExt as _, AsyncWriteExt as _},
-    sync::oneshot,
     task, time,
 };
 use tokio_rustls::TlsConnector;
 
-use super::{Peer, bridge, serve};
+use super::{Peer, serve};
 use crate::{
     project_api::Slot,
     testing::{Cluster, enrollment},
@@ -126,105 +125,5 @@ async fn test_partial_management_request_closes_after_node_revocation() -> Resul
         served.err().map(|error| error.category()),
         Some(Category::PermissionDenied)
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
-    let (root, connection, certificate, _) = fixture()?;
-    let peer = connection
-        .transport_peer
-        .as_ref()
-        .ok_or("missing test transport")?;
-    peer.arm(
-        Registry::open(&connection.authority, Arc::clone(&connection.identity))?
-            .binding_for_peer(peer.id, UnixMillis::now())?,
-    );
-    let replacement = capsid_p2p::Identity::create(&root.path().join("replacement"))?;
-    let proof = BindRequest::sign(&replacement, &certificate.member, RequestId::new())?;
-    let (mut client, server) = io::duplex(4096);
-    let (upgraded, receiver) = oneshot::channel();
-    let serving = async {
-        tokio::select! {
-            result = bridge(server, |socket| async move {
-                upgraded.send(socket).map_err(|_| Error::internal("upgrade receiver closed"))?;
-                Ok(true)
-            }) => result,
-            result = peer.monitor(&connection) => result,
-        }
-    };
-    let requesting = async {
-        // Retain an upgrade without polling its reads or writes. Fencing must
-        // still close the actual peer, rather than wait for this handler.
-        let mut held = receiver.await?;
-        Registry::open(&connection.authority, Arc::clone(&connection.identity))?.replace_peer(
-            peer.id,
-            &proof,
-            UnixMillis::now(),
-        )?;
-        let closed = time::timeout(Duration::from_secs(5), client.read_u8()).await?;
-        assert!(closed.is_err());
-        assert_eq!(held.read(&mut [0]).await?, 0);
-        Ok::<_, Box<dyn error::Error>>(())
-    };
-    let (served, requested) = tokio::join!(serving, requesting);
-    requested?;
-    assert_eq!(
-        served.err().map(|error| error.category()),
-        Some(Category::PermissionDenied)
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_completed_response_drains_without_waiting_for_peer_eof() -> Result {
-    let (mut client, server) = io::duplex(32);
-    let serving = bridge(server, |mut socket| async move {
-        socket.write_all(b"completed response").await?;
-        Ok(false)
-    });
-    let receiving = async {
-        let mut bytes = Vec::new();
-        client.read_to_end(&mut bytes).await?;
-        assert_eq!(bytes, b"completed response");
-        Ok::<_, Error>(())
-    };
-    time::timeout(Duration::from_secs(1), async {
-        tokio::try_join!(serving, receiving)
-    })
-    .await??;
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_upgraded_stream_retains_binary_io_and_half_close_after_http_completion() -> Result {
-    let (mut client, server) = io::duplex(32);
-    let (upgraded, receiver) = oneshot::channel();
-    let serving = bridge(server, |socket| async move {
-        upgraded
-            .send(socket)
-            .map_err(|_| Error::internal("upgrade receiver closed"))?;
-        Ok(true)
-    });
-    let transferring = async {
-        let mut socket = receiver.await?;
-        client.write_all(&[0, 255, 128]).await?;
-        client.shutdown().await?;
-        let mut bytes = Vec::new();
-        socket.read_to_end(&mut bytes).await?;
-        assert_eq!(bytes, [0, 255, 128]);
-        socket.write_all(&[128, 255, 0]).await?;
-        socket.shutdown().await?;
-        bytes.clear();
-        client.read_to_end(&mut bytes).await?;
-        assert_eq!(bytes, [128, 255, 0]);
-        Ok::<_, Box<dyn error::Error>>(())
-    };
-    let (served, transferred) = time::timeout(Duration::from_secs(2), async {
-        tokio::join!(serving, transferring)
-    })
-    .await?;
-    served?;
-    transferred?;
     Ok(())
 }

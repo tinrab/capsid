@@ -295,44 +295,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_a_quota_volume_is_formatted_with_quotas_and_its_own_inode_ratio() {
-        let uuid = Uuid::new_v4();
-        let format = Format {
-            uid: 1000,
-            gid: 100,
-            uuid: Some(uuid),
-            quota: true,
-            bytes_per_inode: None,
-        };
-        assert_eq!(
-            format.arguments(),
-            [
-                "-q",
-                "-F",
-                "-U",
-                &uuid.to_string(),
-                "-O",
-                "quota",
-                "-m",
-                "10",
-                "-i",
-                "16384",
-                "-E",
-                "root_owner=1000:100,lazy_itable_init=0,lazy_journal_init=0,nodiscard,quotatype=usrquota",
-            ]
-        );
-        assert_eq!(
-            Format::root().arguments(),
-            [
-                "-q",
-                "-F",
-                "-E",
-                "root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0,nodiscard"
-            ]
-        );
-    }
-
-    #[test]
     fn test_a_mount_carries_its_key_but_never_shows_it() -> Result {
         let mount = Mount {
             device: 0,

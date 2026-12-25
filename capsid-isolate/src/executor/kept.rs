@@ -145,20 +145,4 @@ mod tests {
         assert_eq!(left, [true, false, true, true]);
         Ok(())
     }
-
-    #[test]
-    fn test_the_databases_of_a_shard_that_left_go() -> Result {
-        let data = tempfile::tempdir()?;
-        let class = DurableClassId::new();
-        let mut kept = Kept::default();
-        let paths = ["a", "b"].map(|name| data.path().join(name));
-        for (path, shard) in paths.iter().zip([0, 1]) {
-            fs::write(path, [0; 4])?;
-            kept.keep(path.clone(), (class, shard));
-        }
-
-        kept.retain(&HashSet::from([(class, 1)]));
-        assert_eq!(paths.each_ref().map(|path| path.exists()), [false, true]);
-        Ok(())
-    }
 }

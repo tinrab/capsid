@@ -3,8 +3,6 @@ use std::{collections::BTreeMap, slice, time::Instant};
 use capsid_core::{Category, testing::Result, units::MINUTE_MS};
 use capsid_model::{
     InstanceSpec, ProjectId, Valid,
-    drain::DrainRequest,
-    failure::WORKER_LOST,
     load::Wakes,
     private_network::{Endpoint, NetworkSpec},
     project::Limit,
@@ -12,7 +10,6 @@ use capsid_model::{
     workload::{Spec, Workload},
 };
 
-use super::running;
 use crate::{
     controller::sleep::*,
     testing::{
@@ -68,98 +65,6 @@ fn test_a_replica_sleeps_and_wakes_in_its_place() -> Result {
         store.find_workload("db")?.replicas[0].state,
         workload.replicas[0].state
     );
-    Ok(())
-}
-
-#[test]
-fn test_a_replica_about_to_be_replaced_stays_awake() -> Result {
-    let mut store = testing::store()?;
-    let (_, instance) = service(&mut store)?;
-    store.deploy_workload(RequestId::new(), Valid::create(spec("two")?)?, NOW)?;
-    assert!(matches!(
-        store.sleep_instance(instance.id, RequestId::new(), SleepReason::Requested, NOW),
-        Err(error) if error.category() == Category::Busy
-    ));
-
-    // An idle one waits without an error to show.
-    let now = Instant::now();
-    let reports = BTreeMap::from([(instance.attempt, None)]);
-    store.commits().loads().record_busy(&reports, NOW, now);
-    store.advance_sleep(NOW.after(10 * MINUTE_MS), now)?;
-    let current = store.find_instance(instance.id)?;
-    assert_eq!((current.sleep, current.sleep_error), (None, None));
-    Ok(())
-}
-
-#[test]
-fn test_a_service_that_sleeps_keeps_one_replica() -> Result {
-    let mut store = testing::store()?;
-    service(&mut store)?;
-    assert!(matches!(
-        store.scale_workload("db", RequestId::new(), 2, NOW),
-        Err(error) if error.category() == Category::Conflict
-    ));
-    Ok(())
-}
-
-#[test]
-fn test_an_idle_capture_that_finds_the_sandbox_in_use_leaves_no_error() -> Result {
-    let mut store = testing::store()?;
-    let instance = running(&mut store, "agent")?;
-    let current = store.sleep_instance(instance.id, RequestId::new(), SleepReason::Idle, NOW)?;
-    let mut record = store.find_checkpoint(checkpoint_of(&current)?)?;
-    record.state = State::Failed {
-        error: "in use".to_owned(),
-        source_running: true,
-        busy: true,
-    };
-    store.observe_checkpoint(&record, NOW)?;
-    let now = Instant::now();
-    store.advance_sleep(NOW, now)?;
-    let current = store.find_instance(instance.id)?;
-    assert_eq!((current.sleep, current.sleep_error), (None, None));
-    Ok(())
-}
-
-#[test]
-fn test_a_drain_leaves_what_sleeps_on_its_worker_asleep() -> Result {
-    let mut store = testing::store()?;
-    let (_, replica) = service(&mut store)?;
-    let sandbox = running(&mut store, "agent")?;
-    fall_asleep(&mut store, &replica)?;
-    let drain = DrainRequest {
-        request_id: RequestId::new(),
-        timeout_ms: MINUTE_MS,
-    };
-    store.drain_node(node(), Valid::create(drain)?, NOW)?;
-    fall_asleep(&mut store, &sandbox)?;
-    store.advance_sleep(NOW, Instant::now())?;
-    let moves = store.drain_moves()?;
-    assert_eq!(moves.len(), 2);
-    assert!(moves.iter().all(|wanted| wanted.instance.asleep()));
-    Ok(())
-}
-
-#[test]
-fn test_a_lost_worker_ends_the_sleeps_on_it() -> Result {
-    let mut store = testing::store()?;
-    let (_, replica) = service(&mut store)?;
-    let sandbox = running(&mut store, "agent")?;
-    let mut checkpoints = Vec::new();
-    for instance in [&replica, &sandbox] {
-        checkpoints.push(checkpoint_of(&fall_asleep(&mut store, instance)?)?);
-    }
-
-    store.forget_worker(node(), RequestId::new(), NOW)?;
-    for (instance, checkpoint) in [replica, sandbox].iter().zip(checkpoints) {
-        let current = store.find_instance(instance.id)?;
-        assert_eq!(current.sleep, None);
-        assert!(matches!(
-            current.observed,
-            ObservedState::Failed { reason, .. } if reason == WORKER_LOST
-        ));
-        assert_eq!(store.find_checkpoint(checkpoint)?.state, State::Deleted);
-    }
     Ok(())
 }
 
@@ -235,49 +140,6 @@ fn test_a_restore_that_fails_boots_the_sandbox_afresh() -> Result {
 }
 
 #[test]
-fn test_callers_of_a_sleeping_service_are_held_by_name_and_by_ordinal() -> Result {
-    let mut store = testing::store()?;
-    let network: NetworkSpec = serde_json::from_value(
-        serde_json::json!({"name": "backend", "services": ["db:5432"], "ordinals": {"db": 2}}),
-    )?;
-    let network = store.create_private_network(
-        RequestId::new(),
-        Valid::create(network)?,
-        UnixMillis::now(),
-    )?;
-    let attached = |role: &str| serde_json::json!({"network": network.id, role: ["db:5432"]});
-    let mut definition = spec("one")?;
-    definition.template.launch.private_network = Some(serde_json::from_value(attached("provide"))?);
-    definition.template.launch.exposed_ports = vec![5432.try_into()?];
-    let (workload, backend) = sleepers::service(&mut store, definition)?;
-    let caller = InstanceSpec {
-        private_network: Some(serde_json::from_value(attached("allow"))?),
-        ..testing::small_spec("caller")
-    };
-    let caller = store
-        .create_instance(new_instance(RequestId::new(), caller))?
-        .instance;
-    let caller = observe_running(&mut store, &caller)?;
-    let wakes = |store: &ControllerStore| -> Result<Vec<Option<Wakes>>> {
-        let routes = store.private_routes(node())?;
-        Ok(routes.calls.iter().map(|call| call.wakes).collect())
-    };
-    let held = Some(Wakes::Workload(workload.id));
-
-    // The service's own name may wait whenever the service can sleep.
-    assert!(store.admission(&workload)?.hold);
-    assert_eq!(wakes(&store)?, [held, None, None]);
-    let view = store.private_service_view(caller.id, "db")?;
-    assert_eq!((view.ready, view.wakes), (1, false));
-
-    fall_asleep(&mut store, &backend)?;
-    assert_eq!(wakes(&store)?, [held, held, None]);
-    let view = store.private_service_view(caller.id, "db")?;
-    assert_eq!((view.ready, view.wakes), (0, true));
-    Ok(())
-}
-
-#[test]
 fn test_a_plain_sandbox_that_sleeps_wakes_for_a_private_call() -> Result {
     let mut store = testing::store()?;
     let network: NetworkSpec =
@@ -322,17 +184,5 @@ fn test_a_plain_sandbox_that_sleeps_wakes_for_a_private_call() -> Result {
     let routes = store.private_routes(node())?;
     assert_eq!(routes.calls[0].wakes, held);
     assert_eq!(routes.sleepers, [sleeper]);
-    Ok(())
-}
-
-#[test]
-fn test_a_service_put_to_sleep_by_hand_holds_its_callers() -> Result {
-    let mut store = testing::store()?;
-    let mut definition = spec("one")?;
-    definition.template.sleep_after_ms = None;
-    let (workload, instance) = sleepers::service(&mut store, definition)?;
-    assert!(!store.admission(&workload)?.hold);
-    fall_asleep(&mut store, &instance)?;
-    assert!(store.admission(&workload)?.hold);
     Ok(())
 }

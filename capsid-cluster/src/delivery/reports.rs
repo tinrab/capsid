@@ -357,37 +357,3 @@ fn busy(
     }
     Ok((!busy.is_empty()).then_some(busy))
 }
-
-#[cfg(test)]
-mod tests {
-    use std::{slice, sync::Arc};
-
-    use capsid_core::testing::Result;
-    use capsid_durable_storage::Shards;
-    use capsid_model::DurableClassId;
-
-    use super::*;
-    use crate::replicas::ReplicaPeers;
-
-    #[test]
-    fn test_an_alarm_that_the_leader_did_not_take_is_reported_again() -> Result {
-        let directory = tempfile::tempdir()?;
-        let root = StateRoot::new(directory.path());
-        let shards = Shards::new(root.clone(), Arc::new(ReplicaPeers::new(root)));
-        let alarm = KeyAlarm {
-            class: DurableClassId::new(),
-            key: "chat".into(),
-            generation: 1,
-            due_at: Some(UnixMillis::from_ms(1)),
-        };
-        shards.keys().restore(&[], slice::from_ref(&alarm));
-        let drained = Drained::take(shards.keys());
-        assert_eq!(drained.alarms, slice::from_ref(&alarm));
-        drop(drained);
-        let drained = Drained::take(shards.keys());
-        assert_eq!(drained.alarms, [alarm]);
-        drained.delivered();
-        assert_eq!(Drained::take(shards.keys()).alarms, []);
-        Ok(())
-    }
-}

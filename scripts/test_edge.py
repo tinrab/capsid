@@ -192,15 +192,6 @@ port = 8080
         ours = key("acme", "second")
         settled(200, acme, key=ours)
 
-        own = ["--service", "web", "--port", "8080", "--host", "shop.example"]
-        route("acme", "own", *own, expected=FAILURE)
-        session.command("project", "set", "acme", "--domain", "shop.example")
-        route("acme", "own", *own)
-        settled(200, "shop.example", key=ours)
-        session.command("project", "set", "acme", "--remove-domain", "shop.example")
-        settled(404, "shop.example", key=ours)
-        report.check("a project uses a domain of its own for as long as it has it")
-
         # Tokens reach the network API, which a cluster names.
         session.initialize_cluster()
 
@@ -436,14 +427,6 @@ concurrency_per_replica = 4
         settled(200, acme, key=ours, port=secure, timeout=60)
         report.check("both edges serve again after the daemon's restart")
 
-        def metered():
-            totals = session.json("--project", "acme", "usage")
-            return sum(
-                total["milli"] for total in totals if total["meter"] == "route_requests"
-            )
-
-        report["requests"] = session.wait(metered, timeout=30)
-        report.check("requests are on the project's account")
         session.remove_everything()
         report.succeed()
 

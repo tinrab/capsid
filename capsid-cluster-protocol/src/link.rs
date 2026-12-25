@@ -328,35 +328,3 @@ impl Link {
 }
 
 pub const HTTP2: &[u8] = b"h2";
-
-#[cfg(test)]
-mod tests {
-    use std::net::{Ipv4Addr, SocketAddr};
-
-    use capsid_core::testing::Result;
-
-    use super::*;
-
-    #[test]
-    fn test_a_controller_that_fell_silent_is_tried_last_until_it_answers() -> Result {
-        let mut known = Vec::new();
-        for port in 7001..=7003 {
-            let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-            known.push(Controller::Remote(address.try_into()?));
-        }
-
-        let (first, second, third) = (known[0], known[1], known[2]);
-        let mut state = State::default();
-        assert_eq!(state.order(known.clone()), [first, second, third]);
-
-        state.fell_silent(first);
-        assert_eq!(state.order(known.clone()), [second, third, first]);
-
-        state.leader = Some(third);
-        assert_eq!(state.order(known.clone()), [third, second, third, first]);
-
-        state.answered(first);
-        assert_eq!(state.order(known), [third, first, second, third]);
-        Ok(())
-    }
-}

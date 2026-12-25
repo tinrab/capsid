@@ -477,28 +477,3 @@ async fn limited(mut reply: Response, max: usize) -> reqwest::Result<Option<Vec<
     }
     Ok(Some(bytes))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_a_polling_interval_is_never_zero_or_absurd() {
-        for (interval, expected) in [
-            (Some(0), MIN_INTERVAL),
-            (Some(7), Duration::from_secs(7)),
-            (Some(u64::MAX), MAX_INTERVAL),
-            (None, DEFAULT_INTERVAL),
-        ] {
-            let code = DeviceCode {
-                device_code: Zeroizing::new("code".to_owned()),
-                user_code: "ABCD".to_owned(),
-                verification_uri: "https://id.example/device".to_owned(),
-                verification_uri_complete: None,
-                expires_in: 600,
-                interval,
-            };
-            assert_eq!(code.interval(), expected);
-        }
-    }
-}

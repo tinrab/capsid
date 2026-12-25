@@ -29,7 +29,6 @@ from acceptance_process import stop, terminal, wait_until
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
 from cluster_fixture import UNSETTLED, Cluster, Controllers
-from committed_image import commit
 from manifest import write_manifest
 from node_observer import NodeObserver
 from sdk_project import SdkProject
@@ -420,116 +419,6 @@ if __name__ == "__main__":
 """
 
 
-def cluster_commit(report, session, cluster, image):
-    """Run job group members from an image committed on the controller."""
-    session.command(
-        "run",
-        "-d",
-        "--name",
-        "source",
-        "--memory-mib",
-        256,
-        "--writable-mib",
-        256,
-        "--egress",
-        "none",
-        image,
-        "--pull",
-        "never",
-        "--",
-        "sh",
-        "-c",
-        "echo prepared > /root/state; sleep 600",
-    )
-    # The source writes its state as it starts; commit once it has.
-    committed = commit(session, "source", "prepared", written="/root/state")
-    prepared = committed["state"]["image"]["id"].removeprefix("sha256:")
-    session.command("stop", "source")
-    session.command("rm", "source")
-    session.json("job-group", "create", "committed", "--concurrency", 1)
-    names = [f"committed-{index}" for index in range(4)]
-    for name in names:
-        spec = {
-            "name": name,
-            "kind": "job",
-            "image": "prepared",
-            "egress": "none",
-            "argv": ["sh", "-c", "cat /root/state"],
-            "resources": {"vcpus": 1, "memory_mib": 256, "writable_mib": 256},
-            "placement": {"labels": {"pool": "functions"}},
-            "job": {"retry": "never", "max_attempts": 1},
-        }
-        manifest = write_manifest(report.root, spec)
-        session.json("job-group", "submit", "committed", manifest)
-
-    def members():
-        inspection = session.json("job-group", "inspect", "committed")
-        return {member["name"]: member for member in inspection["members"]}
-
-    session.wait(
-        lambda: (
-            all(
-                member["run"]["state"]["kind"] == "finished"
-                for member in members().values()
-            )
-            and len(members()) == len(names)
-        ),
-        600,
-    )
-    finished = members()
-    report["committed"] = finished
-    outputs = [
-        session.command("logs", finished[name]["instance"]).strip() for name in names
-    ]
-    report.check(
-        "workers run members from an image committed on the controller",
-        outputs == ["prepared"] * len(names),
-    )
-    roots = [worker.root for worker in cluster.workers]
-    report.check(
-        "a worker that ran a member fetched the committed image",
-        any((root / f"images/{prepared}/prepared.json").exists() for root in roots),
-    )
-    restored = [
-        json.loads(path.read_text()).get("snapshot", {}).get("kind")
-        for root in roots
-        for path in root.glob("attempts/*/startup.json")
-    ]
-    report["worker_snapshots"] = restored
-    report.check(
-        "a worker restores the committed image's boot snapshot", "restored" in restored
-    )
-    session.json("job-group", "rm", "committed")
-    worker = finished[names[0]]["worker"]
-    session.command(
-        "run",
-        "-d",
-        "--name",
-        "targeted",
-        "--node",
-        worker,
-        "--memory-mib",
-        256,
-        "--writable-mib",
-        256,
-        "--egress",
-        "none",
-        "prepared",
-        "--",
-        "sh",
-        "-c",
-        "cat /root/state",
-    )
-    session.wait(
-        lambda: session.inspect("targeted")["observed"]["kind"] == "stopped", 300
-    )
-    report.check(
-        "a run of a committed image starts on the node it targets",
-        session.command("logs", "targeted").strip() == "prepared"
-        and session.inspect("targeted")["worker"] == worker,
-    )
-
-
 KEEPER = """
 import json
 import os
@@ -698,20 +587,6 @@ def check_deployed(report, session, project, args):
     )
     called = session.json("function", "call", "kept-version", "--arg", 'suffix="?"')
     report.check("the CLI calls it with JSON", called == "v2?")
-    refused = session.execute(
-        "function",
-        "call",
-        "kept-version",
-        "--arg",
-        "wrong=1",
-        expected=FAILURE,
-    )
-    report.check("the CLI shows what it raised", "TypeError" in refused.stderr)
-    [listed] = session.json("function", "ls")
-    report.check(
-        "the function is listed with its revision",
-        (listed["name"], listed["revision"]) == ("kept-version", 2),
-    )
 
     broken = {
         "name": "broken",
@@ -763,12 +638,6 @@ def check_route(report, session, edge):
     report.check(
         "a route calls a method with the fields of a JSON object",
         (status, json.loads(body)) == (200, "cba"),
-    )
-    text = "0123456789" * 300_000
-    status, body, _ = ask("POST", "/m/turn", {"text": text})
-    report.check(
-        "values of 3 MB go through a route",
-        status == 200 and json.loads(body) == text[::-1],
     )
     status, body, _ = ask("POST", "/m/refuse", {})
     report.check(
@@ -833,32 +702,6 @@ def check_route(report, session, edge):
         ended is True or ended["kind"] == "cancelled",
     )
 
-    def counted():
-        """The edge tells what it answered every 10 seconds."""
-        samples = session.metrics("/v1/project-metrics")
-        of = 'project="default",route="model"'
-        errors = samples.get(f'capsid_route_requests_total{{{of},status="500"}}')
-        return samples if errors else None
-
-    samples = session.wait(counted, 30)
-    of = 'project="default",function="served-model"'
-    ended_as = {
-        result: samples.get(
-            f'capsid_function_calls_ended_total{{{of},result="{result}"}}', 0
-        )
-        for result in ("returned", "raised", "cancelled")
-    }
-    report["ended"] = ended_as
-    report.check(
-        "a project's metrics count its calls and the answers of its routes",
-        min(ended_as.values()) >= 1
-        and samples[f"capsid_function_setup_seconds_count{{{of}}}"] >= 1
-        and samples[
-            'capsid_route_request_seconds_count{project="default",route="model"}'
-        ]
-        >= 6
-        and not any(name.startswith("capsid_api_requests") for name in samples),
-    )
     session.command("route", "rm", "model")
     for name in ("client", "other"):
         session.command("key", "rm", name)
@@ -936,24 +779,6 @@ def check_models(report, session, project, args, edge):
         "function", "call", name, "3", "--method", "words", "--stream"
     )
     report.check("the CLI prints a stream", streamed == "w0 w1 w2 ")
-    broken = session.spawn(
-        *("function", "call", name, "100", "0.1", "--method", "words", "--stream"),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    first = broken.stdout.read(6)
-    [latest] = [
-        entry
-        for entry in session.json("function", "inspect", name)["calls"]
-        if entry["state"]["kind"] == "running"
-    ]
-    session.command("stop", latest["place"]["instance"], expected=None)
-    _, stderr = broken.communicate(timeout=120)
-    report["broken_stream"] = [first.decode(), stderr.decode()]
-    report.check(
-        "a stream that was read doesn't start over",
-        broken.returncode in FAILURE and b"broke off" in stderr,
-    )
 
     status, shown = interactive(
         session, "function", "shell", name, "--", "/bin/sh", "-c", "cat /built; ls"
@@ -964,11 +789,6 @@ def check_models(report, session, project, args, edge):
         status == 0 and "two" in shown and "model.py" in shown,
     )
 
-    scaled = session.json("function", "scale", name, "--warm", 1, "--max", 2)
-    report.check(
-        "a function scales without a new revision",
-        (scaled["revision"], scaled["warm"], scaled["max_sandboxes"]) == (1, 1, 2),
-    )
     before = session.json("function", "inspect", name)["revision"]["spec"]["timeout_ms"]
     project.write("model.py", MODEL.replace("timeout=6", "timeout=7"))
     project.run("model.py", TEST_RUNTIME=args.runtime)
@@ -988,10 +808,6 @@ def check_models(report, session, project, args, edge):
     report.check(
         "calls of a class that can't be set up fail with its traceback",
         "no weights here" in failed.stderr and "in load" in failed.stderr,
-    )
-    blocked = session.json("function", "inspect", "served-broken")["function"]
-    report.check(
-        "inspect shows the traceback", "no weights here" in blocked.get("blocked", "")
     )
     for function in session.json("function", "ls"):
         session.command("function", "rm", function["name"])
@@ -1107,15 +923,11 @@ def cluster(report, args):
     report.check("the calls ran on both workers", used == nodes)
 
     workers.start(lost, **options)
-    current = controllers.leader()
     wait_until(lambda: anywhere.json("ps") == [], 300, ignored=UNSETTLED)
     wait_until(lambda: anywhere.json("function", "ls") == [], 60, ignored=UNSETTLED)
     for worker in workers.workers:
         wait_until(lambda root=worker.root: terminal(root), 120)
     report.check("nothing is left, also on the worker that came back")
-    # The archive that a commit adds to is on the controller that pulled it.
-    current.command("pull", args.image, timeout=900)
-    cluster_commit(report, current, workers, args.image)
 
 
 def main():

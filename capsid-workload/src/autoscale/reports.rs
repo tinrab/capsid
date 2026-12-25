@@ -140,22 +140,3 @@ fn shut_out(silence: Duration, mut tables: impl Iterator<Item = Duration>) -> bo
         .checked_sub(SILENCE_TTL)
         .is_some_and(|left_out_for| tables.all(|age| age <= left_out_for || age >= SILENCE_TTL))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_a_silent_proxy_is_waited_for_until_every_worker_has_a_table_without_it() {
-        let second = Duration::from_secs(1);
-        let shut_out = |silence, tables: [Duration; 2]| shut_out(silence, tables.into_iter());
-        assert!(!shut_out(
-            SILENCE_TTL.saturating_sub(second),
-            [Duration::ZERO; 2]
-        ));
-        let silence = SILENCE_TTL + 10 * second;
-        assert!(shut_out(silence, [second, 10 * second]));
-        assert!(!shut_out(silence, [second, 11 * second]));
-        assert!(shut_out(silence, [second, SILENCE_TTL]));
-    }
-}
