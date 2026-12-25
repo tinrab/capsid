@@ -47,6 +47,8 @@ struct SnapshotCreate<'a> {
     snapshot_path: &'a str,
 
     mem_file_path: &'a str,
+
+    sync_snapshot_files: bool,
 }
 
 named_enum! {
@@ -119,6 +121,8 @@ pub fn set_state_within(socket: &Path, state: VmState, timeout: Duration) -> Res
     send(socket, "PATCH", "/vm", &VmStateBody { state }, timeout)
 }
 
+// The files need not survive a crash of the host: what has to is sealed into
+// others.
 pub fn create_snapshot(socket: &Path, machine: &str, memory: &str) -> Result<()> {
     send(
         socket,
@@ -128,6 +132,7 @@ pub fn create_snapshot(socket: &Path, machine: &str, memory: &str) -> Result<()>
             snapshot_type: SnapshotType::Full,
             snapshot_path: machine,
             mem_file_path: memory,
+            sync_snapshot_files: false,
         },
         REQUEST_TIMEOUT,
     )

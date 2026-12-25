@@ -37,7 +37,7 @@ pub use layout::{
 };
 pub use mode::{outer_uid, runtime_mode};
 pub use process::{
-    ProcessOnBoot, bind_to_owner, boot_id, boot_time, detach_supervisor_session,
+    Namespace, ProcessOnBoot, bind_to_owner, boot_id, boot_time, detach_supervisor_session,
     effective_capabilities, inspect_process, join_namespaces, limit_resources, process_identity,
     process_is_live, raise_descriptor_limit, reap, receive_start_token, send_start_token,
     terminate_and_confirm, terminate_process, wait_bounded,

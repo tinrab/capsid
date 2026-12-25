@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use tokio::{runtime::Handle, task};
 
 use crate::{
-    checkpoint,
+    checkpoint::{self, Until},
     cli::parse,
     instance::{self, Change, create::RunArgs, files::Files},
     output::Output,
@@ -534,8 +534,13 @@ impl Call {
             name: None,
             keep_running: true,
         };
-        let record =
-            checkpoint::capture(&self.client, &capture, checkpoint::CREATE_TIMEOUT).await?;
+        let record = checkpoint::capture(
+            &self.client,
+            &capture,
+            Until::Forkable,
+            checkpoint::CREATE_TIMEOUT,
+        )
+        .await?;
         let fork = ForkRequest {
             request_id: step(request_id, 2),
             names: names.clone(),
@@ -655,8 +660,13 @@ impl Call {
             name: input.name,
             keep_running: input.keep_running.unwrap_or(true),
         };
-        let record =
-            checkpoint::capture(&self.client, &request, checkpoint::CREATE_TIMEOUT).await?;
+        let record = checkpoint::capture(
+            &self.client,
+            &request,
+            Until::Ready,
+            checkpoint::CREATE_TIMEOUT,
+        )
+        .await?;
         let mut summary = summary(&record);
         summary["request_id"] = json!(request_id);
         Ok(summary)

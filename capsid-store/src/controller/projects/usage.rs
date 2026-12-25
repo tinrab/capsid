@@ -242,13 +242,13 @@ pub(crate) fn usage_except(
         let places = checkpoint.places();
         match (&checkpoint.state, &checkpoint.manifest) {
             (checkpoint::State::Deleted | checkpoint::State::Failed { .. }, _) => {}
-            (_, Some(manifest)) => {
+            (_, Some(manifest)) if manifest.sealed.is_some() => {
                 usage.raise(
                     Limit::SnapshotMib,
                     places * manifest.size_bytes().div_ceil(MIB),
                 );
             }
-            (_, None) => {
+            _ => {
                 if let Some(instance) = instances::get(connection, checkpoint.instance)? {
                     let estimate = quota::capture_estimate(&instance.spec, &checkpoint.volumes);
                     usage.raise(

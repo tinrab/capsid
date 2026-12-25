@@ -2,7 +2,7 @@ use std::{ffi::OsString, os::unix::process::CommandExt, process::Command};
 
 use capsid_disk as disk;
 use capsid_error::{Error, Result};
-use capsid_host::StateRoot;
+use capsid_host::{Namespace, StateRoot};
 use capsid_model::{AttemptId, ProcessIdentity};
 use capsid_preparation as preparation;
 use capsid_proxy::ingress::Remotes;
@@ -40,6 +40,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
             program,
         } => match firecracker::confine(&root, &devices, &program)? {},
         Task::Join { owner, program } => join(&owner, &program),
+        Task::LendMemory { owner, bytes } => Ok(firecracker::lend_memory(&owner, bytes)?),
         Task::EdgeAddress => edge_address(state),
     }
 }
@@ -65,7 +66,7 @@ fn join(owner: &ProcessIdentity, program: &[OsString]) -> Result<()> {
     let (executable, arguments) = program
         .split_first()
         .ok_or_else(|| Error::invalid("internal join names no program"))?;
-    capsid_host::join_namespaces(owner)?;
+    capsid_host::join_namespaces(owner, &[Namespace::User, Namespace::Network])?;
     Err(Command::new(executable).args(arguments).exec().into())
 }
 

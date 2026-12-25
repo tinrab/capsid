@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 use capsid_core::testing::Result;
 use capsid_model::{
     ClusterId, DesiredState, InstanceId, NodeId, ObservedState, RuntimeMode, StartupStage,
-    checkpoint::{Artifact, Checkpoint, Compatibility, Manifest, Modified, State},
+    checkpoint::{Artifact, Checkpoint, Compatibility, Manifest, Modified, SealedFiles, State},
     execution::{Command, Observation, Receipt},
     time::{BootId, UnixMillis},
     volume,
@@ -43,13 +43,15 @@ pub fn manifest(store: &ControllerStore, record: &Checkpoint) -> Result<Manifest
         source_attempt: record.source_attempt,
         spec,
         compatibility: compatibility(),
-        memory: artifact(),
-        machine_state: artifact(),
-        private_disk: artifact(),
         kernel: artifact(),
         runtime: artifact(),
         application: artifact(),
-        volumes: vec![artifact(); if record.purpose.in_place() { 0 } else { mounts }],
+        sealed: Some(SealedFiles {
+            memory: artifact(),
+            machine_state: artifact(),
+            private_disk: artifact(),
+            volumes: vec![artifact(); if record.purpose.in_place() { 0 } else { mounts }],
+        }),
         left_volumes: vec![
             Modified {
                 seconds: 1,

@@ -15,7 +15,8 @@ Capsid uses the same mechanism to start VMs faster, in snapshots that you don't 
 flowchart LR
   pause["Pause the programs"] --> write["Write memory,<br/>clone disks"]
   write -->|"--keep-running"| resume["Resume the VM"]
-  resume --> seal1["Encrypt beside it"]
+  resume --> open["Forks can start<br/>on this host"]
+  open --> seal1["Encrypt beside it"]
   write -->|"otherwise"| seal2["Encrypt"]
   seal2 --> stop["Stop the VM"]
 ```
@@ -27,14 +28,24 @@ flowchart LR
 4. Firecracker pauses the VM and writes out its memory and CPU state.
    The supervisor clones the private disk and each volume.
 5. With `--keep-running`, the supervisor resumes the VM here.
+   The files it wrote become an [opened copy](#opened-copies), and the checkpoint's state changes from `creating` to `sealing`.
 6. The supervisor encrypts everything, and writes a list of all files with their hashes.
 7. Without `--keep-running`, it then stops the VM.
+
+At the end, the checkpoint is `ready`.
 
 If a step fails, the supervisor resumes the VM and deletes what it wrote.
 
 Stopping is the default because a checkpoint usually precedes a stop.
 With `--keep-running`, the pause lasts while the memory is written and the disks are cloned.
 Cloning a disk copies no data on XFS or Btrfs, which can share blocks between files, and copies all of it on other filesystems.
+
+The memory is first written to the host's own memory, if the host has twice the guest's memory available, so the pause doesn't wait for a disk.
+Otherwise it's written to the disk of the state directory.
+
+While a checkpoint is `sealing`, you can fork it on the worker that captured it.
+Restores, exports, seeds, and forks on other workers need the encrypted files, so they need the state `ready`.
+If you remove the checkpoint meanwhile, the encryption ends, and the forks that have started keep running.
 
 The programs of a sandbox that keeps running keep their memory and connections.
 Exec sessions, forwards, and connections to published ports continue too, because they [outlive the connection](/docs/architecture/guest-agent#streams-that-resume) that the capture cuts.
@@ -61,7 +72,8 @@ You can fork one checkpoint many times, and all forks begin at the same moment.
 A request for several forks places all of them or none.
 Forks start on the worker that has the checkpoint unless you place them elsewhere.
 
-`sandbox.fork()` in Python takes a checkpoint that keeps the sandbox running, starts the forks, and removes the checkpoint.
+`sandbox.fork()` in the SDKs takes a checkpoint that keeps the sandbox running, starts the forks, and removes the checkpoint.
+It doesn't wait for the encryption, unless the forks may start on other workers.
 
 The encrypted files can reach a VM in two ways: through an opened copy, or through a page server.
 
@@ -74,12 +86,13 @@ The VMs map the memory file, and Firecracker reads a page when the guest first t
 Forks share every page that none of them has written, so a fork starts without copying memory.
 A fork's disk is a clone of the opened disk.
 
-When you take a checkpoint, its unencrypted files become its opened copy, so forks right after it decrypt nothing.
+When you take a checkpoint, its unencrypted files become its opened copy, so forks right after it decrypt nothing and don't wait for the encryption.
 For a checkpoint that Capsid took for a move, sleep, or a save, those files are deleted.
 A fork that finds no opened copy makes one.
 
 A host keeps an opened copy while a sandbox uses it and for 10 minutes after the last one stops.
 It removes the copy earlier if you remove the checkpoint, or if no sandbox uses the copy and a new checkpoint needs the space.
+Opened copies aren't synced to the disk, so a worker removes all of them when it starts after a reboot of its host.
 
 ### The page server
 

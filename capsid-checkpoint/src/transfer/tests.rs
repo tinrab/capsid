@@ -24,7 +24,7 @@ use tokio::{
 };
 
 use crate::{
-    fixtures::{artifact, captured},
+    fixtures::{artifact, captured, sealed_memory},
     keys,
     transfer::{
         discard, fetch,
@@ -122,7 +122,7 @@ fn sealed_capture(root: &StateRoot, pieces: usize) -> Result<Manifest> {
         &memory,
     )?;
     fs::remove_file(plain)?;
-    manifest.memory = artifact(&fs::read(folder.join(SNAPSHOT_MEMORY))?);
+    *sealed_memory(&mut manifest)? = artifact(&fs::read(folder.join(SNAPSHOT_MEMORY))?);
     fs::write(folder.join(MANIFEST), serde_json::to_vec(&manifest)?)?;
     Ok(manifest)
 }
@@ -132,7 +132,7 @@ async fn test_a_lazy_copy_fetches_what_is_asked_first_and_publishes_the_whole_co
     let (holder, reader) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let holder = StateRoot::new(holder.path());
     let reader = StateRoot::new(reader.path());
-    let manifest = sealed_capture(&holder, 256)?;
+    let mut manifest = sealed_capture(&holder, 256)?;
     let id = manifest.id;
     let offsets = Arc::new(Mutex::new(Vec::new()));
     let fetching = {
@@ -169,7 +169,7 @@ async fn test_a_lazy_copy_fetches_what_is_asked_first_and_publishes_the_whole_co
     assert!(!present(&reader, id));
     let mut asking =
         UnixStream::connect(lazy::directory(&reader, id).join(lazy::PIECES_SOCKET)).await?;
-    let size = manifest.memory.size_bytes;
+    let size = sealed_memory(&mut manifest)?.size_bytes;
     asking.write_u64(size - 1000).await?;
     asking.write_u64(1000).await?;
     assert_eq!(asking.read_u8().await?, 0);

@@ -10,7 +10,7 @@ use capsid_attempt::{
     keys::{self as handed, Sealed},
 };
 use capsid_core::{
-    files,
+    ErrorReport, IgnoreNotFound, diagnostic, files, procfs,
     units::{GIB, MIB, mib},
 };
 use capsid_error::{Error, Result};
@@ -19,8 +19,8 @@ use capsid_host::{
     secret::{SealingKey, sealed_length},
 };
 use capsid_model::{
-    CheckpointId, RuntimeMode,
-    checkpoint::{Artifact, Compatibility, Manifest, Modified, Purpose},
+    CheckpointId, ProcessIdentity, RuntimeMode,
+    checkpoint::{Artifact, Manifest, Purpose, SealedFiles},
     versions,
 };
 use capsid_protocol::{
@@ -30,7 +30,8 @@ use capsid_protocol::{
 use capsid_runtime::{
     Channel,
     firecracker::{
-        self, API_SOCKET, CHECKPOINT_STAGE, PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY,
+        self, API_SOCKET, CHECKPOINT_STAGE, LentMemory, PRIVATE_DISK, SNAPSHOT_MACHINE,
+        SNAPSHOT_MEMORY,
     },
     label,
 };
@@ -40,7 +41,7 @@ use crate::{
     gate::Gate,
     keys,
     ledger::{self, Reservation},
-    manifest::{CaptureIntent, compatibility, validate},
+    manifest::{CaptureIntent, compatibility, validate, volume_count},
     opened,
 };
 
@@ -48,19 +49,13 @@ const BARRIER_TIMEOUT: Duration = Duration::from_mins(2);
 
 const RESERVE_SLACK_BYTES: u64 = 2 * MIB;
 
+// How often the guest's memory has to fit into what the host has available
+// before a snapshot takes as much once more.
+const SPARE_FACTOR: u64 = 2;
+
 // The most that a save copies while its sandbox stands still, where files can't
 // share blocks.
 const MAX_COPIED_BYTES: u64 = GIB;
-
-struct Sources {
-    compatibility: Compatibility,
-
-    kernel: Artifact,
-
-    runtime: Artifact,
-
-    application: Artifact,
-}
 
 // Checks that this supervisor may capture its VM and promises the space for it,
 // while the VM still runs.
@@ -83,8 +78,8 @@ pub fn reserve(
     }
 
     let private_bytes = open_file(&private)?.metadata()?.len();
-    // The plain memory in the stage, the sealed copies, and, unless the
-    // checkpoint stays in place, the clones of the disk and the volumes.
+    // The plain memory, the sealed copies, and, unless the checkpoint stays in
+    // place, the clones of the disk and the volumes.
     let memory = mib(u64::from(config.spec.resources.memory_mib));
     let mut needed = memory
         .saturating_add(sealed_length(memory))
@@ -135,22 +130,25 @@ fn check_copied(config: &SupervisorConfig, vm: &Path, private: &Path) -> Result<
 pub struct Staged {
     key: SealingKey,
 
-    sources: Sources,
+    // It names no sealed files yet.
+    manifest: Manifest,
 
+    // What the capture wrote to in the VM directory.
     stage: PathBuf,
+
+    lent: Option<LentMemory>,
 
     // The files to seal, with their names in the checkpoint.
     files: Vec<(PathBuf, String)>,
-
-    left_volumes: Vec<Modified>,
 }
 
 // Captures the VM into the space that `reserve` promised. One that keeps running
-// does so from here on.
+// does so from here on, and forks of a kept checkpoint can start.
 pub fn stage(
     root: &StateRoot,
     config: &SupervisorConfig,
     vm: &Path,
+    vmm: ProcessIdentity,
     intent: &CaptureIntent,
     gate: &Gate,
 ) -> Result<Staged> {
@@ -161,40 +159,41 @@ pub fn stage(
     }
 
     let key = handed::handed_over(root, config.attempt, Sealed::Checkpoint(intent.id))?;
-    let sources = inspect_sources(root, config)?;
+    let mut manifest = describe(root, config, intent)?;
     files::private_directory(&destination)?;
     let stage = create_stage(config, vm)?;
+    let lent = lend(root, config, vmm);
+    let snapshot = lent
+        .as_ref()
+        .map_or_else(|| stage.clone(), LentMemory::path);
     let status = prepare(config, vm, intent, gate)?;
     confirm_quiesced(config, &status, intent.id)?;
     pause_and_snapshot(vm, CHECKPOINT_STAGE, gate)?;
     let mounted: Vec<_> = (0..config.spec.mounts.len())
         .map(firecracker::volume_disk)
         .collect();
-    // The paused guest's memory expects the volumes as they are now; they
-    // must reach the disk with it.
-    for name in &mounted {
-        open_file(&vm.join(name))?.sync_all()?;
-    }
-
     // The guest stays paused, so its disks hold still while they are cloned.
     // An in-place checkpoint seals its private disk where it is and leaves its
     // volumes there.
     let mut files = vec![
-        (stage.join(SNAPSHOT_MEMORY), SNAPSHOT_MEMORY.to_owned()),
-        (stage.join(SNAPSHOT_MACHINE), SNAPSHOT_MACHINE.to_owned()),
+        (snapshot.join(SNAPSHOT_MEMORY), SNAPSHOT_MEMORY.to_owned()),
+        (snapshot.join(SNAPSHOT_MACHINE), SNAPSHOT_MACHINE.to_owned()),
     ];
-    let mut left_volumes = Vec::new();
     if intent.purpose.in_place() {
         files.push((disk, PRIVATE_DISK.to_owned()));
         for name in &mounted {
-            left_volumes.push(modified(&vm.join(name))?);
+            // The guest's memory expects the volume as it is now, so that has to
+            // last as long as the checkpoint.
+            let volume = vm.join(name);
+            open_file(&volume)?.sync_all()?;
+            manifest.left_volumes.push(modified(&volume)?);
         }
     } else {
         let mut disks = vec![(disk, PRIVATE_DISK.to_owned())];
         disks.extend(mounted.into_iter().map(|name| (vm.join(&name), name)));
         for (source, name) in disks {
             let clone = stage.join(&name);
-            capsid_host::clone_private(&source, &clone, None)?.sync_all()?;
+            capsid_host::clone_private(&source, &clone, None)?;
             files.push((clone, name));
         }
     }
@@ -204,12 +203,21 @@ pub fn stage(
     if intent.keep_running {
         release(config, vm, intent.id, true, gate)?;
     }
+
+    // Only restores and forks of a kept checkpoint follow soon, so no other
+    // keeps its plaintext.
+    if intent.purpose == Purpose::Kept {
+        let opened = opened::keep(root, &manifest, &files)?;
+        for (file, name) in &mut files {
+            *file = opened.join(name);
+        }
+    }
     Ok(Staged {
         key,
-        sources,
+        manifest,
         stage,
+        lent,
         files,
-        left_volumes,
     })
 }
 
@@ -225,10 +233,10 @@ impl Staged {
     ) -> Result<()> {
         let Self {
             key,
-            sources,
+            manifest,
             stage,
+            lent,
             files,
-            left_volumes,
         } = self;
         let destination = root.checkpoint(intent.id);
         for (source, name) in &files {
@@ -240,61 +248,64 @@ impl Staged {
             )?;
         }
 
-        let volumes = if intent.purpose.in_place() {
-            Vec::new()
-        } else {
-            (0..config.spec.mounts.len())
-                .map(|index| inspect_artifact(&destination.join(firecracker::volume_disk(index))))
-                .collect::<Result<_, _>>()?
-        };
+        let sealed = |name: &str| inspect_artifact(&destination.join(name));
         let manifest = Manifest {
-            mode: config.mode,
-            version: versions::CHECKPOINT,
-            id: intent.id,
-            project: config.project,
-            instance: config.instance,
-            source_attempt: config.attempt,
-            spec: config.spec.clone(),
-            compatibility: sources.compatibility,
-            memory: inspect_artifact(&destination.join(SNAPSHOT_MEMORY))?,
-            machine_state: inspect_artifact(&destination.join(SNAPSHOT_MACHINE))?,
-            private_disk: inspect_artifact(&destination.join(PRIVATE_DISK))?,
-            kernel: sources.kernel,
-            runtime: sources.runtime,
-            application: sources.application,
-            volumes,
-            left_volumes,
+            sealed: Some(SealedFiles {
+                memory: sealed(SNAPSHOT_MEMORY)?,
+                machine_state: sealed(SNAPSHOT_MACHINE)?,
+                private_disk: sealed(PRIVATE_DISK)?,
+                volumes: (0..volume_count(&manifest))
+                    .map(|index| sealed(&firecracker::volume_disk(index)))
+                    .collect::<Result<_, _>>()?,
+            }),
+            ..manifest
         };
         capsid_host::atomic_json(&destination.join(MANIFEST), &manifest)?;
         capsid_host::sync_directory(&destination)?;
         capsid_host::sync_directory(root.checkpoints())?;
-        // Only restores and forks of a kept checkpoint follow soon, so no other
-        // keeps its plaintext.
-        if intent.purpose == Purpose::Kept {
-            opened::keep(root, &manifest, &stage)?;
-        } else {
-            for (file, _) in files.iter().filter(|(file, _)| file.starts_with(&stage)) {
-                fs::remove_file(file)?;
-            }
-        }
-
-        capsid_host::sync_directory(&stage)?;
+        fs::remove_dir_all(&stage)?;
+        drop(lent);
         handed::forget(root, config.attempt, Sealed::Checkpoint(intent.id))
     }
 }
 
-fn inspect_sources(root: &StateRoot, config: &SupervisorConfig) -> Result<Sources> {
+// Removes what a capture left of a checkpoint. One that is still being sealed
+// ends with that; sandboxes that started from it keep what they map.
+pub fn discard(root: &StateRoot, checkpoint: CheckpointId) -> Result<()> {
+    opened::remove(root, checkpoint)?;
+    fs::remove_dir_all(root.checkpoint(checkpoint)).ignore_not_found()?;
+    if root.checkpoints().try_exists()? {
+        capsid_host::sync_directory(root.checkpoints())?;
+    }
+    Ok(())
+}
+
+// What the checkpoint is of, as far as it is known before its files are.
+fn describe(
+    root: &StateRoot,
+    config: &SupervisorConfig,
+    intent: &CaptureIntent,
+) -> Result<Manifest> {
     // Opening the prepared image verifies its files.
     let image = PreparedImage::open(root, &config.spec.image)?;
     let artifact = |file: &capsid_runtime::Artifact| Artifact {
         size_bytes: file.size_bytes,
         digest: file.digest.clone(),
     };
-    Ok(Sources {
+    Ok(Manifest {
+        mode: config.mode,
+        version: versions::CHECKPOINT,
+        id: intent.id,
+        project: config.project,
+        instance: config.instance,
+        source_attempt: config.attempt,
+        spec: config.spec.clone(),
         compatibility: compatibility(&config.runtime.firecracker()?.firecracker)?,
         kernel: artifact(&image.kernel),
         runtime: artifact(&image.runtime),
         application: artifact(&image.application),
+        sealed: None,
+        left_volumes: Vec::new(),
     })
 }
 
@@ -311,6 +322,26 @@ fn create_stage(config: &SupervisorConfig, vm: &Path) -> Result<PathBuf> {
         capsid_host::chown_nobody(&stage)?;
     }
     Ok(stage)
+}
+
+// Memory of the host for the snapshot, which would keep the guest paused for
+// longer on the disk, if the host has enough to spare.
+fn lend(root: &StateRoot, config: &SupervisorConfig, vmm: ProcessIdentity) -> Option<LentMemory> {
+    let memory_mib = u64::from(config.spec.resources.memory_mib);
+    let available = procfs::meminfo().ok()?.available_mib;
+    if available < memory_mib.saturating_mul(SPARE_FACTOR) {
+        return None;
+    }
+
+    LentMemory::create(root, config.mode, config.attempt, vmm, mib(memory_mib))
+        .inspect_err(|error| {
+            diagnostic::warning!(
+                "the snapshot of {} goes to the disk instead of the host's memory: {}",
+                config.instance,
+                error.report()
+            );
+        })
+        .ok()
 }
 
 // Asks the guest to stop its applications at the capture's barrier.

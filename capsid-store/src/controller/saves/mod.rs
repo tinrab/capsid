@@ -261,6 +261,7 @@ fn advance(connection: &Connection, instance: &mut Instance, now: UnixMillis) ->
         checkpoint::State::Failed { error, .. } => Some(error.clone()),
         checkpoint::State::Ready if copied => None,
         checkpoint::State::Creating
+        | checkpoint::State::Sealing
         | checkpoint::State::Captured
         | checkpoint::State::Ready
         | checkpoint::State::Restoring { .. } => {

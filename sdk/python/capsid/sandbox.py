@@ -521,12 +521,15 @@ class Sandbox:
         The sandbox pauses for the capture and resumes; with
         `keep_running=False` the capture stops it.
         """
-        command = ["checkpoint", "create", self.name]
-        if name is not None:
-            command += ["--name", name]
+        options = [] if name is None else ["--name", name]
         if keep_running:
-            command.append("--keep-running")
-        record = self.cli.json(*command, timeout=CHECKPOINT_TIMEOUT)
+            options.append("--keep-running")
+        return self._checkpoint(*options)
+
+    def _checkpoint(self, *options: str) -> Checkpoint:
+        record = self.cli.json(
+            "checkpoint", "create", self.name, *options, timeout=CHECKPOINT_TIMEOUT
+        )
         return Checkpoint(self.cli, record["id"], self)
 
     def fork(
@@ -544,7 +547,11 @@ class Sandbox:
         its own name and identity; connections do not carry over. Placement and
         `network` follow `Checkpoint.fork`.
         """
-        checkpoint = self.checkpoint()
+        # Forks on other workers read the sealed files.
+        beside = node is None and not spread
+        checkpoint = self._checkpoint(
+            "--keep-running", *(["--no-wait-sealed"] if beside else [])
+        )
         try:
             forks = checkpoint.fork(
                 n, names=names, node=node, spread=spread, network=network

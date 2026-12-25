@@ -292,13 +292,14 @@ Capture a running sandbox, which then stops unless `--keep-running`.
 capsid checkpoint create [OPTIONS] <INSTANCE>
 ```
 
-| Option                    | Meaning                                                                   |
-| ------------------------- | ------------------------------------------------------------------------- |
-| `--name NAME`             | A name to call the checkpoint by                                          |
-| `--keep-running`          | The sandbox pauses for the capture and keeps running, instead of stopping |
-| `-d`, `--detach`          | Return without waiting for the result                                     |
-| `--timeout TIMEOUT`       | How long to wait, such as 10m                                             |
-| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once      |
+| Option                    | Meaning                                                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `--name NAME`             | A name to call the checkpoint by                                                                             |
+| `--keep-running`          | The sandbox pauses for the capture and keeps running, instead of stopping                                    |
+| `--no-wait-sealed`        | Return once the sandbox runs again; until the checkpoint is ready, it can only be forked, on the same worker |
+| `-d`, `--detach`          | Return without waiting for the result                                                                        |
+| `--timeout TIMEOUT`       | How long to wait, such as 10m                                                                                |
+| `--request-id REQUEST_ID` | Give the request this ID, which a retry repeats to have it done once                                         |
 
 **Rules**
 

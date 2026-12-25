@@ -333,6 +333,8 @@ export type CheckpointPhase = "preparing" | "quiesced" | "bound" | "running";
 export type CheckpointState = {
   kind: "creating";
 } | {
+  kind: "sealing";
+} | {
   kind: "captured";
 } | {
   kind: "ready";
@@ -1398,16 +1400,13 @@ export type Manifest = {
   instance: InstanceId;
   kernel: Artifact;
   left_volumes?: Modified[];
-  machine_state: Artifact;
-  memory: Artifact;
   mode: RuntimeMode;
-  private_disk: Artifact;
   project: ProjectId;
   runtime: Artifact;
+  sealed?: SealedFiles | null;
   source_attempt: AttemptId;
   spec: InstanceSpec;
   version: number;
-  volumes?: Artifact[];
 };
 
 export type Measured = {
@@ -2309,6 +2308,13 @@ export type ScriptDelivery = {
 };
 
 export type ScriptId = string;
+
+export type SealedFiles = {
+  machine_state: Artifact;
+  memory: Artifact;
+  private_disk: Artifact;
+  volumes?: Artifact[];
+};
 
 export type SecretsDelivery = {
   credentials?: Record<string, CredentialBinding>;

@@ -236,6 +236,7 @@ The manifest beside them, with the sandbox's specification, isn't.
 To start sandboxes from a checkpoint, a worker makes an [opened copy](/docs/architecture/checkpoints#opened-copies) of it: plain files with its memory, CPU state, and disk.
 A checkpoint that you asked for leaves such a copy behind on the worker that captured it.
 The copy stays for 10 minutes after the last sandbox that uses it stops, unless the checkpoint is removed first or the worker needs the space.
+While a sandbox is captured, its memory is written unencrypted to the host's memory, or to the disk if the host has less than twice the guest's memory available.
 A restore on a host with a userfaultfd decrypts memory straight into the VM if there is no opened copy, so then only the disk and the CPU state are written unencrypted.
 
 A setup snapshot of a Firecracker VM holds what the application's setup read.

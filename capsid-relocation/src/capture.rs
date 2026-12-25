@@ -1,12 +1,14 @@
-use std::fs;
+use std::path::Path;
 
 use capsid_attempt::{
     ProcessState, Snapshot, SupervisorConfig,
     keys::{self, KeyRequest, Keys, Lookup, Sealed},
 };
-use capsid_checkpoint::{CaptureDone, CaptureFailure, CaptureIntent, opened, verify_manifest};
+use capsid_checkpoint::{
+    self as checkpoint, CaptureDone, CaptureFailure, CaptureIntent, opened, verify_manifest,
+};
 use capsid_controller::Context;
-use capsid_core::{ErrorReport, IgnoreNotFound};
+use capsid_core::{ErrorReport, diagnostic};
 use capsid_error::{Error, Result};
 use capsid_host::StateRoot;
 use capsid_model::{
@@ -69,6 +71,7 @@ fn settle(context: &mut Context<'_>, record: &Checkpoint) -> Result<()> {
             }
         }
         State::Creating
+        | State::Sealing
         | State::Deleting
         | State::Ready
         | State::Failed { .. }
@@ -85,7 +88,7 @@ pub fn poll_worker(root: &StateRoot, keys: &dyn Keys, journal: &mut WorkerJourna
     for record in journal.list_checkpoint_work()? {
         let mut next = record.clone();
         match &record.state {
-            State::Creating => capture_or_explain(root, keys, &mut next),
+            State::Creating | State::Sealing => capture_or_explain(root, keys, &mut next),
             State::Deleting => {
                 if let Err(error) = delete(root, &mut next) {
                     next.last_error = Some(reason::truncate(&format!(
@@ -114,8 +117,7 @@ fn capture_or_explain(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint
     }
 }
 
-// Whether a supervisor still writes the checkpoint, which takes no notice of a
-// deletion.
+// Whether a supervisor still writes the checkpoint.
 fn being_written(root: &StateRoot, record: &Checkpoint) -> Result<bool> {
     let attempt = root.attempt(record.source_attempt);
     let intent = capsid_host::read_record_optional::<CaptureIntent>(&attempt.checkpoint_intent())?;
@@ -130,14 +132,16 @@ fn being_written(root: &StateRoot, record: &Checkpoint) -> Result<bool> {
 }
 
 fn delete(root: &StateRoot, record: &mut Checkpoint) -> Result<()> {
-    if being_written(root, record)? {
+    let written = being_written(root, record)?;
+    // A sandbox that stops for its capture needs it to go on.
+    if written && !record.keep_running {
         return Ok(());
     }
 
-    opened::remove(root, record.id)?;
-    fs::remove_dir_all(root.checkpoint(record.id)).ignore_not_found()?;
-    if root.checkpoints().try_exists()? {
-        capsid_host::sync_directory(root.checkpoints())?;
+    checkpoint::discard(root, record.id)?;
+    if written {
+        // Its supervisor gives up once it finds the files gone.
+        return Ok(());
     }
 
     record.manifest = None;
@@ -170,6 +174,16 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
             true,
         );
         return Ok(());
+    }
+
+    if record.state == State::Creating && record.keep_running {
+        let copy = opened::directory(root, record.id);
+        if copy.join(MANIFEST).try_exists()? {
+            record.manifest = Some(verified_manifest(root, record, &copy)?);
+            record.state = State::Sealing;
+            record.last_error = None;
+            return Ok(());
+        }
     }
 
     let snapshot = Snapshot::load(root, record.source_attempt)?
@@ -237,13 +251,21 @@ fn capture(root: &StateRoot, keys: &dyn Keys, record: &mut Checkpoint) -> Result
 
 // Takes over what an ended capture left, or keeps why it can't be used.
 fn conclude(root: &StateRoot, record: &mut Checkpoint, refusal: &str, source_running: bool) {
-    match verified_manifest(root, record) {
+    match verified_manifest(root, record, &root.checkpoint(record.id)) {
         Ok(manifest) => {
             record.manifest = Some(manifest);
             record.state = State::Captured;
             record.last_error = None;
         }
         Err(error) => {
+            if let Err(error) = checkpoint::discard(root, record.id) {
+                diagnostic::warning!(
+                    "files of the failed checkpoint {} are left: {}",
+                    record.id,
+                    error.report()
+                );
+            }
+
             let error = reason::truncate(&format!("{refusal}: {}", error.report()));
             record.last_error = Some(error.clone());
             record.state = State::Failed {
@@ -255,8 +277,10 @@ fn conclude(root: &StateRoot, record: &mut Checkpoint, refusal: &str, source_run
     }
 }
 
-fn verified_manifest(root: &StateRoot, record: &Checkpoint) -> Result<Manifest> {
-    let manifest: Manifest = capsid_host::read_json(&root.checkpoint(record.id).join(MANIFEST))?;
+// The manifest in `directory`, which has the checkpoint's sealed files or its
+// opened copy.
+fn verified_manifest(root: &StateRoot, record: &Checkpoint, directory: &Path) -> Result<Manifest> {
+    let manifest: Manifest = capsid_host::read_json(&directory.join(MANIFEST))?;
     if manifest.id != record.id
         || manifest.instance != record.instance
         || manifest.source_attempt != record.source_attempt
@@ -275,7 +299,7 @@ fn verified_manifest(root: &StateRoot, record: &Checkpoint) -> Result<Manifest> 
 
     verify_manifest(
         &manifest,
-        &root.checkpoint(manifest.id),
+        directory,
         root,
         &config.runtime.firecracker()?.firecracker,
     )?;

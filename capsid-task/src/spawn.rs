@@ -19,6 +19,13 @@ pub enum Placement<'a> {
         limits: UnitLimits,
     },
 
+    // A transient unit of its own beside the attempt's, without its limits. The
+    // caller waits until the helper ends.
+    Beside {
+        units: &'a Units,
+        attempt: AttemptId,
+    },
+
     // A transient unit of the system's manager for the ports of a workload.
     Publisher {
         workload: WorkloadId,
@@ -29,8 +36,8 @@ pub enum Placement<'a> {
 }
 
 // Starts `executable` with the invocation and no standard streams. A unit is
-// started through systemd-run, which answers once the unit runs, so only a
-// child comes back.
+// started through systemd-run, which answers once the unit runs or, beside an
+// attempt, has ended, so only a child comes back.
 pub fn spawn_helper(
     executable: &Path,
     invocation: &Invocation,
@@ -63,6 +70,11 @@ pub fn spawn_helper(
             command.args(invocation.args());
             command
         }
+        Placement::Beside { units, attempt } => {
+            let mut command = units.run_beside(attempt, executable);
+            command.args(invocation.args());
+            command
+        }
         Placement::Publisher { workload } => {
             let mut command = Units::System.run_publisher(workload, executable);
             command.args(invocation.args());
@@ -80,7 +92,7 @@ pub fn spawn_helper(
 
     if !command.status()?.success() {
         return Err(capsid_host::Error::internal(format!(
-            "systemd could not start the {} helper",
+            "systemd could not run the {} helper",
             invocation.task.name()
         )));
     }

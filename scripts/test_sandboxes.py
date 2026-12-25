@@ -701,7 +701,7 @@ def seals_checkpoints(report, session, box):
     again.remove()
 
 
-def forks_a_running_one(report, box, ticker):
+def forks_a_running_one(report, session, box, ticker):
     """Fork a sandbox four times."""
     forks = box.fork(4)
     report.check(
@@ -723,6 +723,23 @@ def forks_a_running_one(report, box, ticker):
         == [fork.name for fork in forks]
         and box.fs.read("after.txt") == b"source",
     )
+    # Nothing of the checkpoint is waited for but the guest's memory: neither the
+    # fork nor the removal needs the sealed files.
+    record = box.cli.json(
+        "checkpoint", "create", box.name, "--keep-running", "--no-wait-sealed"
+    )
+    [early] = capsid.Checkpoint(box.cli, record["id"], box).fork(1)
+    box.cli.json("checkpoint", "rm", record["id"])
+    left = [
+        path
+        for path in (session.root / "checkpoints", session.root / "opened")
+        if (path / record["id"]).exists()
+    ]
+    report.check(
+        "a checkpoint that is removed while it is sealed leaves its fork running and no files",
+        record["state"]["kind"] in ("sealing", "ready") and ticking(early) and not left,
+    )
+    early.remove()
     # The image ships no machine ID; a fork writes its own.
     machines = {machine(sandbox) for sandbox in forks} | {machine(box) or "source"}
     randoms = {
@@ -873,7 +890,7 @@ def single(report, session, cli, args):
     box.fs.write("before.txt", "written before the fork\n")
     ticker = tick(box)
     seals_checkpoints(report, session, box)
-    forks_a_running_one(report, box, ticker)
+    forks_a_running_one(report, session, box, ticker)
     forks_with_a_volume(report, session, cli, image)
     connections_live_through_captures(report, session, cli, image)
     stops_at_its_lifetime(report, cli, image)

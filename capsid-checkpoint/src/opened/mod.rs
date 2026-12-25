@@ -1,5 +1,6 @@
 use std::{
     fs::{self, Metadata},
+    io,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -8,16 +9,20 @@ use std::{
 use capsid_core::{IgnoreNotFound, Scratch, files};
 use capsid_error::{Error, Result};
 use capsid_host::{FileLock, MANIFEST, StateRoot, secret::SealingKey};
-use capsid_model::{CheckpointId, RuntimeMode, checkpoint::Manifest};
+use capsid_model::{CheckpointId, RuntimeMode, checkpoint::Manifest, time::BootId};
 use capsid_runtime::firecracker::{
     PRIVATE_DISK, RESTORE_MACHINE, RESTORE_MEMORY, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY,
 };
+use capsid_transfer::open_file;
 
-use crate::{keys, ledger, manifest::files};
+use crate::{keys, ledger, manifest::names};
 
 // How long an opened copy that no sandbox maps is kept for the next restore
 // or fork, such as the forks that follow a capture.
 pub const IDLE_TTL: Duration = Duration::from_mins(10);
+
+// The boot of the host that made the copies, beside them.
+const BOOT: &str = "boot";
 
 // The files a VM maps; a link from a VM directory is a use of the copy.
 const MAPPED: [&str; 2] = [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE];
@@ -25,6 +30,19 @@ const MAPPED: [&str; 2] = [SNAPSHOT_MEMORY, SNAPSHOT_MACHINE];
 // The plaintext of `checkpoint` on this host, which restores link.
 pub fn directory(root: &StateRoot, checkpoint: CheckpointId) -> PathBuf {
     root.opened().join(checkpoint.to_string())
+}
+
+// Removes the copies of an earlier boot of the host. They aren't synced, so a
+// crash may have left any of them damaged.
+pub fn discard_earlier(root: &StateRoot) -> Result<()> {
+    let boot = capsid_host::boot_id()?;
+    let record = root.opened().join(BOOT);
+    if capsid_host::read_json_optional::<BootId>(&record)? != Some(boot) {
+        capsid_host::remove_tree(&root.opened())?;
+        files::private_directory(&root.opened())?;
+        capsid_host::atomic_json(&record, &boot)?;
+    }
+    Ok(())
 }
 
 fn staging(root: &StateRoot, checkpoint: CheckpointId) -> PathBuf {
@@ -68,7 +86,7 @@ pub(crate) fn ensure(
         manifest.size_bytes(),
         vec![stage.clone(), target.clone()],
     )?;
-    let names: Vec<String> = files(manifest).into_iter().map(|(name, _)| name).collect();
+    let names: Vec<String> = names(manifest).collect();
     open(
         &root.checkpoint(manifest.id),
         &stage,
@@ -118,9 +136,14 @@ fn protect(stage: &Path, mode: RuntimeMode) -> Result<()> {
     Ok(())
 }
 
-// Keeps the plaintext a capture left in `stage` as its checkpoint's opened
-// copy, so restores and forks right after the capture decrypt nothing.
-pub(crate) fn keep(root: &StateRoot, manifest: &Manifest, stage: &Path) -> Result<()> {
+// Keeps the plaintext `files` of a capture, with their names in the checkpoint,
+// as its opened copy, so forks need not wait until it is sealed, nor open it
+// after.
+pub(crate) fn keep(
+    root: &StateRoot,
+    manifest: &Manifest,
+    files: &[(PathBuf, String)],
+) -> Result<PathBuf> {
     let _lock = lock(root, manifest.id)?;
     let target = directory(root, manifest.id);
     if target.try_exists()? {
@@ -130,18 +153,41 @@ pub(crate) fn keep(root: &StateRoot, manifest: &Manifest, stage: &Path) -> Resul
     let opening = staging(root, manifest.id);
     capsid_host::remove_tree(&opening)?;
     files::private_directory(&opening)?;
-    for (name, _) in files(manifest) {
-        fs::rename(stage.join(&name), opening.join(&name))?;
+    for (file, name) in files {
+        move_file(file, &opening.join(name))?;
     }
 
     protect(&opening, manifest.mode)?;
-    publish(&opening, &target, manifest)
+    publish(&opening, &target, manifest)?;
+    Ok(target)
 }
 
+// The VMM wrote some of the files, so any of them may be a link.
+fn move_file(source: &Path, target: &Path) -> Result<()> {
+    match fs::rename(source, target) {
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+            io::copy(
+                &mut open_file(source)?,
+                &mut capsid_host::create_private(target)?,
+            )?;
+            fs::remove_file(source)?;
+        }
+        renamed => {
+            renamed?;
+            open_file(target)?;
+        }
+    }
+    Ok(())
+}
+
+// The copy's own manifest names no sealed files, since it has none.
 fn publish(stage: &Path, target: &Path, manifest: &Manifest) -> Result<()> {
-    capsid_host::atomic_json(&stage.join(MANIFEST), manifest)?;
-    capsid_host::sync_directory(stage)?;
-    capsid_host::rename_durable(stage, target)?;
+    let manifest = Manifest {
+        sealed: None,
+        ..manifest.clone()
+    };
+    fs::write(stage.join(MANIFEST), serde_json::to_vec(&manifest)?)?;
+    fs::rename(stage, target)?;
     Ok(())
 }
 
@@ -245,7 +291,7 @@ fn sweep_where(
         let Ok(checkpoint) = name.parse() else {
             continue;
         };
-        if !remove(checkpoint, &path)? {
+        if being_sealed(root, checkpoint)? || !remove(checkpoint, &path)? {
             continue;
         }
 
@@ -256,6 +302,12 @@ fn sweep_where(
         }
     }
     Ok(())
+}
+
+// Whether the opened copy is all there is of the checkpoint.
+fn being_sealed(root: &StateRoot, checkpoint: CheckpointId) -> Result<bool> {
+    let sealed = root.checkpoint(checkpoint);
+    Ok(sealed.try_exists()? && !sealed.join(MANIFEST).try_exists()?)
 }
 
 // Whether no VM has linked the copy's files for `idle`: a link or an unlink

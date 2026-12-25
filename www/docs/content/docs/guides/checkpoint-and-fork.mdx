@@ -42,6 +42,10 @@ The sandbox pauses while its memory and disks are copied, then its programs cont
 Exec sessions and connections to its published ports stay open.
 Without `--keep-running`, the checkpoint stops the sandbox.
 
+The command waits until the checkpoint is encrypted and `ready`.
+With `--no-wait-sealed`, it returns as soon as the sandbox runs again, while the checkpoint is `sealing`.
+You can already fork it then, on the worker that has it.
+
 ## Make copies
 
 ```sh

@@ -594,7 +594,15 @@ export class Sandbox {
 
   // Captures the sandbox's memory and disks; it keeps running unless
   // `keepRunning` is false.
-  async checkpoint(options: { name?: string; keepRunning?: boolean } = {}): Promise<Checkpoint> {
+  checkpoint(options: { name?: string; keepRunning?: boolean } = {}): Promise<Checkpoint> {
+    return this.capture(options, ['creating', 'sealing', 'captured']);
+  }
+
+  // Waits until the checkpoint has left the states in `pending`.
+  private async capture(
+    options: { name?: string; keepRunning?: boolean },
+    pending: CheckpointRecord['state']['kind'][],
+  ): Promise<Checkpoint> {
     const created = await this.transport.call<CheckpointRecord>('POST', '/checkpoints', {
       body: {
         request_id: randomUUID(),
@@ -609,7 +617,7 @@ export class Sandbox {
       if (state.kind === 'failed') {
         throw new Internal(state.error);
       }
-      return state.kind === 'creating' || state.kind === 'captured' ? undefined : true;
+      return pending.includes(state.kind) ? undefined : true;
     });
     return checkpoint;
   }
@@ -617,7 +625,8 @@ export class Sandbox {
   // New sandboxes from a checkpoint of this one, which goes on running; the
   // checkpoint goes once they run.
   async fork(names: string[]): Promise<Sandbox[]> {
-    const checkpoint = await this.checkpoint();
+    // The forks start beside the sandbox, which they can before the files are sealed.
+    const checkpoint = await this.capture({}, ['creating', 'captured']);
     try {
       return await checkpoint.fork(names);
     } finally {

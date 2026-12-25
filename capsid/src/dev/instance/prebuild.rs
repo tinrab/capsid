@@ -21,7 +21,7 @@ use clap::Args;
 use serde::Serialize;
 
 use crate::{
-    checkpoint,
+    checkpoint::{self, Until},
     dev::{
         Found, build,
         instance::{
@@ -395,7 +395,8 @@ async fn capture_shared(
         name,
         keep_running: true,
     };
-    let record = checkpoint::capture(client, &request, checkpoint::CREATE_TIMEOUT).await?;
+    let record =
+        checkpoint::capture(client, &request, Until::Ready, checkpoint::CREATE_TIMEOUT).await?;
     Ok(client
         .post(
             &route::checkpoint_share(record.id),
