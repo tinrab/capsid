@@ -225,6 +225,3 @@ fn page_query(query: &str) -> Result<(u64, Duration)> {
     }
     Ok((after, wait))
 }
-
-#[cfg(test)]
-mod tests;

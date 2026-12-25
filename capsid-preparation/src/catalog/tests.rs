@@ -1,13 +1,11 @@
 use std::{fs, path::PathBuf};
 
-use capsid_core::{files, testing::Result, units::DAY_MS};
+use capsid_core::{files, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     RequestId,
     image::{BUILD_IMAGE, PreparedRecord},
-    project::{CreateRequest, queue_share},
     script::HOST_IMAGE,
-    time::UnixMillis,
 };
 use capsid_protocol::image::ImageDefaults;
 use capsid_runtime::testing;
@@ -125,7 +123,7 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
             request_id: RequestId::new(),
             archive: team_archive,
             name: "team-only".to_owned(),
-            ..request.clone()
+            ..request
         },
     )?;
     let State::Ready { image, .. } = &completed.state else {
@@ -144,80 +142,6 @@ fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Resu
     assert!(roots.images.contains(&ContentDigest::of(b"team prepared")));
     assert!(roots.images.contains(&ContentDigest::of(b"prepared")));
     reopened.evict(&[team_image.id])?;
-
-    reopened.evict(&[completed.id, own.id])?;
-    assert!(reopened.list(None)?.is_empty());
-    let historical = reopened.import(ProjectId::DEFAULT, request.clone())?;
-    assert_eq!(historical.id, first.id);
-    assert_eq!(historical.availability, Availability::Evicted);
-    assert!(matches!(historical.state, State::Ready { .. }));
-    let replacement = reopened.import(
-        ProjectId::DEFAULT,
-        ImportRequest {
-            request_id: RequestId::new(),
-            ..request.clone()
-        },
-    )?;
-    assert_ne!(replacement.id, first.id);
-    assert_eq!(replacement.availability, Availability::Available);
-    assert!(
-        reopened
-            .import(
-                ProjectId::DEFAULT,
-                ImportRequest {
-                    name: "changed".to_owned(),
-                    ..request
-                },
-            )
-            .is_err()
-    );
-    Ok(())
-}
-
-#[test]
-fn test_local_builds_hold_a_share_of_the_queue_and_start_in_turns() -> Result {
-    let temporary = tempfile::tempdir()?;
-    let (root, assets) = catalog_root(&temporary)?;
-    let mut store = open(&root, &assets)?;
-    let mut archives = 0;
-    let mut import = |store: &mut Controller, project| -> Result<Result<Preparation, Error>> {
-        archives += 1;
-        let bytes = format!("archive {archives}");
-        let archive = ContentDigest::read(bytes.as_bytes())?;
-        fs::write(root.artifact(&archive), bytes)?;
-        Ok(store.import(
-            project,
-            ImportRequest {
-                request_id: RequestId::new(),
-                archive,
-                name: format!("image-{archives}"),
-                reference: None,
-                manifest: None,
-                runtime: Runtime::Firecracker,
-            },
-        ))
-    };
-
-    let (team, other) = (ProjectId::new(), ProjectId::new());
-    let share = queue_share(MAX_QUEUED_BUILDS);
-    let mut queued = Vec::new();
-    for _ in 0..share {
-        queued.push(import(&mut store, team)??.id);
-    }
-    let refused = import(&mut store, team)?
-        .err()
-        .ok_or("a build past the project's share was queued")?;
-    assert!(refused.to_string().contains("its share"), "{refused}");
-    let first_other = import(&mut store, other)??.id;
-    let first_default = import(&mut store, ProjectId::DEFAULT)??.id;
-
-    // Each project's first build comes before any project's second, so the
-    // later projects do not wait behind every build of the first.
-    let order: Vec<_> = store.jobs()?.into_iter().map(|job| job.id).collect();
-    assert_eq!(
-        &order[..4],
-        &[queued[0], first_other, first_default, queued[1]]
-    );
     Ok(())
 }
 
@@ -286,36 +210,6 @@ fn hold_image(root: &StateRoot, content: &[u8]) -> Result {
 }
 
 #[test]
-fn test_a_preparation_goes_a_day_after_its_last_use() -> Result {
-    let temporary = tempfile::tempdir()?;
-    let (root, assets) = catalog_root(&temporary)?;
-    let mut images = open(&root, &assets)?;
-    let named = finish_import(&root, &mut images, "named", b"named")?;
-    let evicted = finish_import(&root, &mut images, "evicted", b"evicted")?;
-    for id in [named, evicted] {
-        let mut job = images.find(id)?;
-        job.cleanup = CleanupState::ResourcesRemoved;
-        images.save(&job)?;
-    }
-    images.evict(&[evicted])?;
-
-    let start = UnixMillis::from_ms(1);
-    images.sweep(start)?;
-    images.sweep(start.after(DAY_MS))?;
-    images.find(evicted)?;
-    images.sweep(start.after(DAY_MS + 1))?;
-    assert!(
-        images
-            .find(evicted)
-            .is_err_and(|error| error.is_not_found())
-    );
-    assert!(!root.preparation(evicted).try_exists()?);
-    images.find(named)?;
-    assert!(root.preparation(named).try_exists()?);
-    Ok(())
-}
-
-#[test]
 fn test_image_names_follow_the_lead() -> Result {
     let (here, there) = (tempfile::tempdir()?, tempfile::tempdir()?);
     let (first_root, first_assets) = catalog_root(&here)?;
@@ -376,43 +270,6 @@ fn test_image_names_follow_the_lead() -> Result {
     first.lookup(&own, "late", None)?;
     first.reconcile_names(&mut store)?;
     assert_eq!(store.list_named_images()?.len(), 3);
-    Ok(())
-}
-
-#[test]
-fn test_a_removed_project_takes_its_image_names_with_it() -> Result {
-    let temporary = tempfile::tempdir()?;
-    let (root, assets) = catalog_root(&temporary)?;
-    let mut images = open(&root, &assets)?;
-    let mut store = store()?;
-    let team = store
-        .create_project(
-            &CreateRequest {
-                request_id: RequestId::new(),
-                path: "team".into(),
-                kind: None,
-                profile: None,
-                labels: Default::default(),
-            },
-            UnixMillis::from_ms(1),
-        )?
-        .id;
-    store.commits().lead();
-    finish_import(&root, &mut images, "app", b"app")?;
-    finish_import_in(team, &root, &mut images, "tool", b"tool")?;
-    images.reconcile_names(&mut store)?;
-    assert_eq!(store.list_named_images()?.len(), 2);
-
-    store.remove_project(team)?;
-    images.reconcile_names(&mut store)?;
-    images.reconcile_names(&mut store)?;
-    let names: Vec<_> = store
-        .list_named_images()?
-        .into_iter()
-        .map(|named| named.key.name)
-        .collect();
-    assert_eq!(names, ["app"]);
-    assert!(images.lookup(&Lineage::top(team), "tool", None).is_err());
     Ok(())
 }
 

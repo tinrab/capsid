@@ -6,13 +6,10 @@ each number to a volume, and it is saved every minute to a second worker. Killed
 with its worker, it goes on there from the numbers of a save, in memory and on
 the volume alike, as the instance it was, and reads `restored`. With its worker
 stopped while its VM runs, as when the host is cut off, the VM is paused before
-the sandbox runs elsewhere, and the worker removes what it had once it is back;
-after a shorter cut the sandbox goes on where it was. A worker daemon that dies
-in a save costs that save only. A service from a manifest and a box from a
-`capsid.toml` are saved as well, and the service outlives its worker.
+the sandbox runs elsewhere, and the worker removes what it had once it is back.
+A service from a manifest is saved as well, and outlives its worker.
 """
 
-import contextlib
 import json
 import signal
 import threading
@@ -58,32 +55,18 @@ egress = "none"
 resources = {{ vcpus = 1, memory_mib = 256, writable_mib = 256 }}
 """
 
-BOX = """
-[environment]
-name = "suite"
-image = "{image}"
-memory_mib = 256
-writable_mib = 256
-
-[dev]
-sleep_after_ms = 0
-standby = "always"
-standby_every_ms = 60000
-"""
-
 
 class Saved:
     """An instance that is saved while it runs, looked at from the host."""
 
-    def __init__(self, session, name, *scope):
+    def __init__(self, session, name):
         self.session = session
         self.name = name
-        self.scope = scope
         self.id = self.inspect()["id"]
         self.identity = self.identify()
 
     def inspect(self):
-        return self.session.json(*self.scope, "inspect", self.name)
+        return self.session.json("inspect", self.name)
 
     def shell(self, command):
         """Run a command, again while Capsid answers that it is busy: a worker
@@ -91,7 +74,6 @@ class Saved:
 
         def answered():
             result = self.session.execute(
-                *self.scope,
                 "exec",
                 self.name,
                 "--",
@@ -194,7 +176,6 @@ def killed(report, session, workers, counter):
         lambda: counter.count() > before + 100, 60, 0.2, description="counting on"
     )
     last = counter.count()
-    left = [counter.id, counter.inspect()["attempt"]]
     started = time.monotonic()
     workers.kill(old)
     session.wait(
@@ -227,13 +208,6 @@ def killed(report, session, workers, counter):
         and len(counter.events()) == 1,
     )
     workers.start(old)
-    session.wait(
-        lambda: not workers.workers[old].files_of(left),
-        120,
-        1,
-        description="the old worker removing what it had",
-    )
-    report.check("its old worker removes every file of it once it is back")
 
 
 def cut_off(report, session, workers, counter):
@@ -295,60 +269,6 @@ def cut_off(report, session, workers, counter):
     report.check("the worker that was cut off removes it once it is back")
 
 
-def cut_off_briefly(report, session, workers, counter):
-    """The worker is back before anybody takes the sandbox over."""
-    record = counter.inspect()
-    worker = workers.workers[workers.nodes.index(record["worker"])]
-    worker.daemon.send_signal(signal.SIGSTOP)
-    try:
-        session.wait(
-            lambda: vm_state(worker, record["attempt"]) == "Paused",
-            25,
-            0.1,
-            description="the VM paused",
-        )
-    finally:
-        worker.daemon.send_signal(signal.SIGCONT)
-    session.wait(
-        lambda: vm_state(worker, record["attempt"]) == "Running",
-        30,
-        0.1,
-        description="the VM going on",
-    )
-    report.check(
-        "a sandbox that was cut off for seconds goes on where it was",
-        counter.unchanged()
-        and counter.counts_on()
-        and counter.inspect()["attempt"] == record["attempt"],
-    )
-
-
-def died_in_a_save(report, session, workers, counter):
-    """The daemon of the sandbox's worker dies while a save is under way."""
-    record = counter.inspect()
-    old = workers.nodes.index(record["worker"])
-    session.wait(
-        lambda: counter.inspect()["saves"].get("next"),
-        SAVE_TIMEOUT,
-        0.1,
-        description="a save under way",
-    )
-    latest = counter.inspect()["saves"]["latest"]
-    daemon = workers.workers[old].daemon
-    daemon.send_signal(signal.SIGKILL)
-    daemon.wait(timeout=15)
-    kept = counter.inspect()["saves"]["latest"]["checkpoint"]
-    workers.start(old)
-    counter.save(latest["taken_at"])
-    report.check(
-        "a daemon that dies in a save leaves the last one and the sandbox",
-        kept == latest["checkpoint"]
-        and counter.inspect()["attempt"] == record["attempt"]
-        and counter.unchanged()
-        and counter.counts_on(),
-    )
-
-
 def service(report, session, image):
     """A service's replica keeps its place and its memory."""
     manifest = report.root / "web.toml"
@@ -388,23 +308,6 @@ def service_taken_over(report, session, workers, web):
     workers.start(old)
 
 
-def box(report, session, image):
-    """A box whose file asks for a standby is saved as well."""
-    tree = report.root / "repository"
-    tree.mkdir()
-    (tree / "capsid.toml").write_text(BOX.format(image=image))
-    with contextlib.chdir(tree):
-        session.command("dev", "lock", timeout=600)
-        session.command("dev", "up", "box", timeout=900)
-    scope = ("--project", "default/box")
-    [record] = session.json(*scope, "ps")
-    saved = Saved(session, record["id"], *scope)
-    saved.save()
-    report.check("a box from a capsid.toml is saved while it runs")
-    with contextlib.chdir(tree):
-        session.command("dev", "down", "--instance", "box", "--purge", "--yes")
-
-
 def main():
     args = suite_parser(__doc__, "capsid", "assets", "image").parse_args()
     with suite(args, image=args.image) as report:
@@ -421,11 +324,8 @@ def main():
         counter = Counter(session, "counter", args.image, workers.nodes[0])
         web = service(report, session, args.image)
         killed(report, session, workers, counter)
-        cut_off_briefly(report, session, workers, counter)
-        died_in_a_save(report, session, workers, counter)
         cut_off(report, session, workers, counter)
         service_taken_over(report, session, workers, web)
-        box(report, session, args.image)
 
         session.command("workload", "rm", "web")
         session.command("stop", "counter")

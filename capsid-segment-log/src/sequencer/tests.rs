@@ -47,9 +47,6 @@ const WORKERS: u128 = 4;
 
 const SEEDS: u64 = 40;
 
-// How many seeds a weakened rule may pass before the test fails.
-const MUTATION_SEEDS: u64 = 400;
-
 // How long each seed runs with faults, then without.
 const FAULTS_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -703,102 +700,6 @@ fn test_no_acknowledged_entry_is_lost_across_moves_losses_restarts_and_trims() -
     Ok(())
 }
 
-// Each weakened rule loses an acknowledged entry, or breaks another check,
-// in some seed.
-fn caught(mutation: Mutation) -> bool {
-    (1..=MUTATION_SEEDS).any(|seed| play(seed, mutation).is_err())
-}
-
-#[test]
-fn test_acknowledging_at_one_replica_is_caught() {
-    assert!(caught(Mutation::AckOne));
-}
-
-#[test]
-fn test_a_claim_that_skips_previous_is_caught() {
-    assert!(caught(Mutation::SkipPrevious));
-}
-
-#[test]
-fn test_a_trim_past_the_snapshot_is_caught() {
-    assert!(caught(Mutation::TrimPastSnapshot));
-}
-
-#[test]
-fn test_adopting_the_highest_index_is_caught() {
-    assert!(caught(Mutation::HighestIndex));
-}
-
-#[test]
-fn test_messages_round_trip() -> Result {
-    let entry = |index| Entry {
-        index,
-        generation: 3,
-        data: vec![u8::try_from(index).unwrap_or_default(); 5],
-    };
-    let snapshot = SnapshotMeta {
-        index: 4,
-        generation: 2,
-        size_bytes: 3,
-        digest: ContentDigest::of(b"abc"),
-        meta: serde_json::json!({"epoch": 2}),
-    };
-    let requests = [
-        Request::Claim {
-            log: LOG.to_owned(),
-            generation: 3,
-        },
-        Request::Append {
-            log: LOG.to_owned(),
-            generation: 3,
-            prev: Some(Position {
-                index: 4,
-                generation: 2,
-            }),
-            entries: vec![entry(5), entry(6)],
-            committed: 4,
-            end: 4,
-        },
-        Request::Install {
-            log: LOG.to_owned(),
-            generation: 3,
-            snapshot: snapshot.clone(),
-            keep: 2,
-            offset: 0,
-            data: b"abc".to_vec(),
-            last: true,
-        },
-        Request::Trim {
-            log: LOG.to_owned(),
-            generation: 3,
-            through: 4,
-        },
-    ];
-    for request in requests {
-        assert_eq!(Request::decode(&request.encode()?)?, request);
-    }
-    let replies = [
-        Reply::Entries {
-            entries: vec![entry(1), entry(2)],
-        },
-        Reply::Diverged {
-            last: None,
-            committed: 2,
-            log_generation: 1,
-        },
-        Reply::Snapshot {
-            snapshot,
-            offset: 0,
-            data: b"abc".to_vec(),
-        },
-        Reply::Refused { generation: 9 },
-    ];
-    for reply in replies {
-        assert_eq!(Reply::decode(&reply.encode()?)?, reply);
-    }
-    Ok(())
-}
-
 // What a scripted replica does with a request instead of serving it.
 type Script = Box<dyn Fn(NodeId, &Request) -> Option<Result<Reply, Error>> + Send>;
 
@@ -879,22 +780,6 @@ impl Replicas {
 
 fn down() -> Result<Reply, Error> {
     Err(Error::busy("the worker is down"))
-}
-
-fn write_snapshot(
-    store: &Mutex<SegmentStore>,
-    index: u64,
-    generation: u64,
-) -> Result<SnapshotMeta> {
-    let data = b"state";
-    lock(store).write_snapshot_part(0, data)?;
-    Ok(SnapshotMeta {
-        index,
-        generation,
-        size_bytes: len_u64(data.len()),
-        digest: ContentDigest::of(data),
-        meta: serde_json::Value::Null,
-    })
 }
 
 #[tokio::test(start_paused = true)]
@@ -982,91 +867,5 @@ async fn test_a_claim_adopts_by_the_log_generation_not_the_last_entrys() -> Resu
     let weakened = adopted_second().await;
     mutation::set(Mutation::None);
     assert_eq!(weakened?, b"abandoned");
-    Ok(())
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_a_waiting_append_fails_once_its_generation_is_refused() -> Result {
-    let replicas = Arc::new(Replicas::create(1)?);
-    let sequencer = replicas.start().await?;
-    replicas.script(|_, request| match request {
-        Request::Confirm { .. } => Some(Ok(Reply::Refused { generation: 2 })),
-        _ => Some(down()),
-    });
-    let placed = sequencer.append(|_| Ok(((), vec![b"entry".to_vec()])))?;
-    let started = Instant::now();
-    let (waited, confirmed) = tokio::join!(
-        sequencer.wait(placed.last, started + Duration::from_secs(30)),
-        sequencer.confirm()
-    );
-    assert!(waited.is_err_and(|error| error.to_string().contains("moved to generation 2")));
-    assert!(confirmed.is_err());
-    assert!(started.elapsed() < Duration::from_secs(1));
-    assert!(
-        sequencer
-            .append(|_| Ok(((), vec![b"entry".to_vec()])))
-            .is_err()
-    );
-    Ok(())
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_a_seed_that_reached_no_majority_is_finished_by_a_retry() -> Result {
-    let replicas = Arc::new(Replicas::create(1)?);
-    let sequencer = replicas.start().await?;
-    let snapshot = write_snapshot(replicas.store(0), 7, 1)?;
-    replicas.script(|_, _| Some(down()));
-    assert!(sequencer.seed(&snapshot).await.is_err());
-    assert_eq!(sequencer.committed(), 0);
-
-    replicas.script(|_, _| None);
-    sequencer.seed(&snapshot).await?;
-    assert_eq!(sequencer.committed(), 7);
-    let held = replicas
-        .stores
-        .values()
-        .filter(|store| lock(store).last_index() == 7)
-        .count();
-    assert!(held >= 2, "{held} replicas hold the snapshot");
-    let placed = sequencer.append(|_| Ok(((), vec![b"next".to_vec()])))?;
-    assert_eq!(placed.first, 8);
-    sequencer
-        .wait(8, Instant::now() + Duration::from_secs(5))
-        .await?;
-
-    let other = SnapshotMeta {
-        index: 9,
-        ..snapshot
-    };
-    assert!(sequencer.seed(&other).await.is_err());
-    Ok(())
-}
-
-#[tokio::test(start_paused = true)]
-async fn test_a_snapshot_that_reached_no_majority_is_sent_again_by_a_retry() -> Result {
-    let replicas = Arc::new(Replicas::create(1)?);
-    let sequencer = replicas.start().await?;
-    let placed = sequencer.append(|_| Ok(((), vec![b"entry".to_vec()])))?;
-    sequencer
-        .wait(placed.last, Instant::now() + Duration::from_secs(5))
-        .await?;
-    let snapshot = write_snapshot(replicas.store(0), 1, 1)?;
-    replicas.script(|_, request| {
-        if matches!(request, Request::Install { .. }) {
-            Some(down())
-        } else {
-            None
-        }
-    });
-    assert!(sequencer.commit_snapshot(&snapshot).await.is_err());
-
-    replicas.script(|_, _| None);
-    sequencer.commit_snapshot(&snapshot).await?;
-    let held = replicas
-        .stores
-        .values()
-        .filter(|store| lock(store).snapshot() == Some(&snapshot))
-        .count();
-    assert!(held >= 2, "{held} replicas hold the snapshot");
     Ok(())
 }

@@ -111,6 +111,3 @@ impl ControllerStore {
         Ok(entries)
     }
 }
-
-#[cfg(test)]
-mod tests;

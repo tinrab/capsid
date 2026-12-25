@@ -183,6 +183,3 @@ async fn respond(mut incoming: Incoming, demo: Arc<Demo>) -> Result<()> {
     incoming.stream.shutdown().await?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

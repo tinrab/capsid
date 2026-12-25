@@ -53,20 +53,3 @@ pub(crate) fn decode(text: &str, bytes: usize) -> Result<Vec<u8>> {
     }
     Ok(decoded)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_nix32_round_trips_and_refuses_what_is_not_nix32() {
-        for bytes in [vec![], vec![0xff], vec![1, 2, 3, 4, 5], (0..=31).collect()] {
-            let text = encode(&bytes);
-            assert_eq!(decode(&text, bytes.len()).ok(), Some(bytes));
-        }
-
-        assert!(decode("e", 0).is_err());
-        assert!(decode("0e", 1).is_err());
-        assert!(decode("z0", 1).is_err());
-    }
-}

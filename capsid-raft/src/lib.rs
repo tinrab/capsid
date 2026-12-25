@@ -58,6 +58,9 @@ pub struct Timing {
     pub snapshot_entries: u64,
 }
 
+#[cfg(test)]
+mod testing;
+
 pub async fn start<T: Transport>(
     id: MemberId,
     log: &Path,
@@ -131,9 +134,6 @@ pub async fn read_index<T: Transport>(raft: &Raft, transport: &T) -> Result<()> 
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod testing;
 
 #[cfg(test)]
 mod tests;

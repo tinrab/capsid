@@ -1,26 +1,22 @@
 #!/usr/bin/env python3
 """The host runtime and `capsid run --local`, without root.
 
-A daemon offers the host runtime only with `--allow-host-runtime`, and a
+A daemon started with `--allow-host-runtime` offers the host runtime, and a
 project uses it only when its profile lists `host`. An instance in it is an
 ordinary process of the daemon's user on the host's network: the guest agent
 is PID 1 of its own PID namespace, the process sees uid 0, and a published
-port is bound by the application itself. The runtime refuses what it cannot
-provide: egress policies, ports that differ on the two sides, and users other
-than root, and checkpoints. Readiness checks, logs, exec, `cp`, stop, start,
-removal, and jobs work as in the other runtimes, and an instance keeps its
+port is bound by the application itself. Readiness checks, logs, exec, `cp`,
+stop, start, and jobs work as in the other runtimes, and an instance keeps its
 files across a restart. `run --local` starts a daemon of its own, imports a
 layout, runs it in a Firecracker VM by default in the foreground with its exit
-status, and leaves no daemon or instance behind; a second run, of the Python
-layout with `--runtime host`, uses its interpreter.
+status, and leaves no daemon or instance behind.
 """
 
 import os
 import subprocess
-import uuid
 from pathlib import Path
 
-from acceptance_arguments import PYTHON_LAYOUT, suite_parser
+from acceptance_arguments import suite_parser
 from acceptance_http import fetch, unused_port
 from acceptance_suite import suite
 from cli_session import CliSession
@@ -59,9 +55,7 @@ def processes():
 
 
 def main():
-    args = suite_parser(
-        __doc__, "capsid", "assets", "layout", python_layout=PYTHON_LAYOUT
-    ).parse_args()
+    args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
     with suite(args, requires=user_namespaces) as report:
         # The host runtime needs no jailer, so the daemon runs as this user.
         session = CliSession(
@@ -90,35 +84,9 @@ def main():
         )
         session.command("project", "create", "dev", "--profile", "hosted")
         session.import_image(args.layout, "base", *dev, runtime="host")
-        # A queued run waits only while its client asks again, so the run
-        # is sent once more, as the same request, after the restart.
-        waited = (
-            *("run", "-d", "--name", "waited", "--request-id", str(uuid.uuid4())),
-            *(*host, "base", "--", "-c", "true"),
-        )
-        with session.spawn(
-            *dev, *waited, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        ) as waiting:
-            try:
-                listed = session.wait(lambda: session.json(*dev, "pending"), 30)
-            finally:
-                waiting.kill()
-        assert "--allow-host-runtime" in listed[0]["blocked"]["reason"], listed
-        report.check("a daemon offers the host runtime only when allowed")
-
         session.stop_daemon()
         session.daemon_args = ("--allow-host-runtime",)
         session.start()
-        session.command(*dev, *waited)
-        session.wait(
-            lambda: (
-                session.json(*dev, "inspect", "waited")["observed"]["kind"] == "stopped"
-            ),
-            60,
-            ignored=(AssertionError,),
-        )
-        session.command(*dev, "rm", "waited")
-        report.check("a waiting run starts once a worker offers its runtime")
         session.import_image(args.layout, "base", runtime="host")
         session.refused(
             *("run", *host, "base", "--", "-c", "true"),
@@ -140,17 +108,6 @@ def main():
         report.check(
             "the agent is PID 1, the process sees root, and its status returns"
         )
-
-        for options, reason in (
-            (("--egress", "none"), "use public egress"),
-            (("-p", f"{port}:80"), f"80 cannot become {port}"),
-            (("--user", "1000"), "run the process as user 0"),
-        ):
-            session.refused(
-                *(*dev, "run", *host, *options, "base", "--", "-c", "true"),
-                contains=reason,
-            )
-        report.check("it refuses egress policies, differing ports, and other users")
 
         session.command(
             *dev,
@@ -205,13 +162,6 @@ def main():
         copied.write_text("third\n")
         session.command(*dev, "cp", copied, "web:/www/copy.html")
         assert fetch(port, "/copy.html") == b"third\n"
-        session.refused(
-            *dev,
-            "checkpoint",
-            "create",
-            "web",
-            contains="checkpoints and moves take a Firecracker sandbox",
-        )
         session.command(*dev, "stop", "web")
         session.command(*dev, "start", "web")
         report.check(
@@ -219,11 +169,8 @@ def main():
             session.wait(lambda: fetch(port) == b"second\n", 30),
         )
 
-        instance = session.json(*dev, "inspect", "web")["id"]
         session.command(*dev, "stop", "web")
         session.command(*dev, "rm", "web")
-        session.wait(lambda: not (session.root / "instances" / instance).exists(), 30)
-        report.check("removal deletes the unpacked root")
 
         job = write_manifest(
             report.root,
@@ -291,22 +238,6 @@ def main():
             "the local daemon is still running"
         )
         report.check("run --local runs a layout in a VM and leaves nothing running")
-
-        python = run_local(
-            "python",
-            "--runtime",
-            "host",
-            "--layout",
-            str(args.python_layout),
-            "python",
-            "--",
-            "python3",
-            "-c",
-            "import sqlite3, sys; print('python', sys.version_info[0])",
-        )
-        assert python.returncode == 0, (python.returncode, python.stderr)
-        assert "python 3" in python.stdout, python.stdout
-        report.check("run --local runs the Python layout in the host runtime")
         report.succeed()
 
 

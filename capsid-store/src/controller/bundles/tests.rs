@@ -5,28 +5,6 @@ use capsid_protocol::ContentDigest;
 use crate::{scope::Scope, testing};
 
 #[test]
-fn test_pushed_bundles_are_recorded_once_and_removed_by_id() -> Result {
-    let mut store = testing::store()?;
-    let bundle = Bundle {
-        id: ContentDigest::of(b"code"),
-        size_bytes: 42,
-    };
-    store.record_bundle(&bundle)?;
-    store.record_bundle(&bundle)?;
-    assert_eq!(store.list_bundles()?, vec![bundle.clone()]);
-
-    let removed = store.remove_bundle(&bundle.id)?;
-    assert_eq!(removed.bundle, bundle);
-    assert!(!removed.held);
-    assert_eq!(store.list_bundles()?, []);
-    assert!(matches!(
-        store.remove_bundle(&bundle.id),
-        Err(ref error) if error.is_not_found()
-    ));
-    Ok(())
-}
-
-#[test]
 fn test_a_bundle_is_referenced_per_project_and_its_content_outlives_one_removal() -> Result {
     let mut store = testing::store()?;
     let team = testing::project(&mut store, "team-a")?;

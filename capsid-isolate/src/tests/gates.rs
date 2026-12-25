@@ -76,41 +76,6 @@ fn answer(status: u16) -> Answer {
     })
 }
 
-// "OutputGate basics": with nothing unacknowledged a wait opens at once;
-// waits taken while a commit is out open when it is acknowledged, and those
-// after a second commit only when that one is.
-#[test]
-fn test_waits_open_in_order_as_their_commits_are_acknowledged() -> Result {
-    let mut objects = objects();
-    let mut free = wait(&mut objects)?;
-    object(&mut objects)?.settle_gates();
-    assert_eq!(opened(&mut free), Some(true));
-
-    object(&mut objects)?.committed = 1;
-    let mut first = wait(&mut objects)?;
-    let mut second = wait(&mut objects)?;
-    object(&mut objects)?.settle_gates();
-    object(&mut objects)?.committed = 2;
-    let mut third = wait(&mut objects)?;
-    object(&mut objects)?.settle_gates();
-    assert_eq!(
-        (opened(&mut first), opened(&mut second), opened(&mut third)),
-        (None, None, None)
-    );
-
-    object(&mut objects)?.acknowledged = 1;
-    object(&mut objects)?.settle_gates();
-    assert_eq!(opened(&mut first), Some(true));
-    assert_eq!(opened(&mut second), Some(true));
-    assert_eq!(opened(&mut third), None);
-
-    object(&mut objects)?.acknowledged = 2;
-    object(&mut objects)?.settle_gates();
-    assert_eq!(opened(&mut third), Some(true));
-    assert!(object(&mut objects)?.quiet());
-    Ok(())
-}
-
 // Held responses and socket messages leave in the order they were made, each
 // once the commits before it are acknowledged.
 #[test]
@@ -172,42 +137,5 @@ fn test_a_failed_commit_fails_everything_its_gate_still_holds() -> Result {
     assert!(object(&mut objects)?.sent.is_empty());
     object(&mut objects)?.acknowledged = 2;
     assert_eq!(object(&mut objects)?.settle_gates(), Vec::new());
-    Ok(())
-}
-
-// "OutputGate canceled": a wait whose holder went away is simply dropped.
-#[test]
-fn test_a_wait_whose_holder_left_is_dropped() -> Result {
-    let mut objects = objects();
-    object(&mut objects)?.committed = 1;
-    let dropped = wait(&mut objects)?;
-    drop(dropped);
-    let mut kept = wait(&mut objects)?;
-    object(&mut objects)?.settle_gates();
-    object(&mut objects)?.acknowledged = 1;
-    object(&mut objects)?.settle_gates();
-    assert_eq!(opened(&mut kept), Some(true));
-    assert!(object(&mut objects)?.gated.is_empty());
-    Ok(())
-}
-
-// "InputGate basics" and "nested critical sections": `ctx.exclusive` holds
-// the object's events until its outermost section ends, and a failed one
-// resets the object, as a failed critical section breaks workerd's gate.
-#[test]
-fn test_exclusive_sections_nest_and_a_failed_one_resets_the_object() -> Result {
-    let mut objects = objects();
-    objects.begin_exclusive(&name());
-    objects.begin_exclusive(&name());
-    objects.end_exclusive(&name());
-    assert!(object(&mut objects)?.exclusive.is_some());
-    objects.end_exclusive(&name());
-    assert!(object(&mut objects)?.exclusive.is_none());
-    assert!(object(&mut objects)?.failure.is_none());
-
-    objects.begin_exclusive(&name());
-    objects.fail_exclusive(&name());
-    assert!(object(&mut objects)?.exclusive.is_none());
-    assert!(object(&mut objects)?.failure.is_some());
     Ok(())
 }

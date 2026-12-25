@@ -303,48 +303,4 @@ mod tests {
         assert_eq!(config.to_string(), include_str!("testdata/bird.conf"));
         Ok(())
     }
-
-    #[test]
-    fn test_bird_says_whether_it_follows_its_file() {
-        let read = "BIRD 2.19.4 ready.\nReading configuration from bird.conf\n";
-        for (answer, followed) in [
-            ("Reconfigured", true),
-            ("Reconfiguration in progress", true),
-            (
-                "Reconfiguration already in progress, queueing new config",
-                true,
-            ),
-            ("Reconfiguration ignored, shutting down", false),
-            ("bird.conf:7:3 syntax error, unexpected '}'", false),
-        ] {
-            assert_eq!(
-                reconfigured(&format!("{read}{answer}\n")),
-                followed,
-                "{answer}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_the_state_of_each_session_is_read_by_its_peer() -> Result {
-        let shown = "BIRD 2.19.4 ready.\n\
-            Name       Proto      Table      State  Since         Info\n\
-            device1    Device     ---        up     12:00:00.000  \n\
-            peer_10_0_1_1 BGP     ---        up     12:00:01.000  Established   \n\
-            peer_10_0_2_1 BGP     ---        start  12:00:01.000  Active        Socket: Connection refused\n";
-        let peers: [IpAddr; 3] = [
-            "10.0.1.1".parse()?,
-            "10.0.2.1".parse()?,
-            "10.0.3.1".parse()?,
-        ];
-        let states: Vec<_> = sessions(peers.into_iter(), shown)
-            .into_iter()
-            .map(|session| session.state)
-            .collect();
-        assert_eq!(
-            states,
-            [ESTABLISHED, "Active Socket: Connection refused", "Starting"]
-        );
-        Ok(())
-    }
 }

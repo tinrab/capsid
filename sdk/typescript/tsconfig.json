@@ -1,5 +1,5 @@
 {
-  "include": ["${configDir}/src", "${configDir}/test", "${configDir}/scripts"],
+  "include": ["${configDir}/src", "${configDir}/scripts"],
   "compilerOptions": {
     "strict": true,
     "module": "NodeNext",

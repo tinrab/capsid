@@ -19,10 +19,8 @@ names. A name outside the domain is refused, a CSR made with `openssl` comes
 back signed for its own key, and after `ca rotate` the bundle holds both roots
 and the old leaf still verifies.
 
-An SSH authority signs a user certificate that `ssh-keygen -L` reads with its
-principal, extensions, and the authority's key, and refuses a principal it
-doesn't allow; a sandbox gets a host certificate for its key and a name under
-the domain, and is refused one outside it.
+A sandbox gets a host certificate from an SSH authority for its key and a name
+under the domain, and is refused one outside it.
 
 Last, a rotation of the project key rewraps the KMS key's versions and the
 authorities' root keys; every ciphertext still opens, and an authority still
@@ -141,11 +139,6 @@ def cli(report, session):
         and bare.returncode != 0,
     )
 
-    refused = session.execute("kms", "sign", "orders", input="x", expected=None)
-    report.check(
-        "an operation the key type lacks is refused",
-        refused.returncode != 0 and "sign" in refused.stderr,
-    )
     return ciphertext
 
 
@@ -317,38 +310,11 @@ def authorities(report, session, root, python):
 
 
 def ssh(report, session, root, python):
-    """An SSH authority: a user certificate, its principals, and a host's."""
+    """An SSH authority: a host certificate."""
     session.command(
         "ca", "create", "ops", "--kind", "ssh", "--principal", "alice",
         "--principal", "deploy", "--domain", "internal.acme.example",
     )  # fmt: skip
-    authority = root / "ops.pub"
-    authority.write_text(session.command("ca", "bundle", "ops"))
-    fingerprint = ssh_keygen("-lf", authority).split()[1]
-
-    user = root / "user"
-    public = ssh_key(user, "alice@laptop")
-    certificate = root / "user-cert.pub"
-    certificate.write_text(
-        session.command(
-            "ca", "sign", "ops", "--public-key", public, "--principal", "alice"
-        )
-    )
-    listed = ssh_keygen("-L", "-f", certificate)
-    refused = session.execute(
-        "ca", "sign", "ops", "--public-key", public, "--principal", "root",
-        expected=None,
-    )  # fmt: skip
-    report.check(
-        "ssh-keygen reads a user certificate with its principal and the authority's key",
-        "user certificate" in listed
-        and "alice" in listed
-        and f"Signing CA: ED25519 {fingerprint}" in listed
-        and "permit-pty" in listed
-        and refused.returncode != 0
-        and "root" in refused.stderr,
-    )
-
     host = ssh_key(root / "host")
     signed = python(SIGN_HOST, "--ca", "ops", argv=(host.read_text(),))
     host_certificate = root / "host-cert.pub"

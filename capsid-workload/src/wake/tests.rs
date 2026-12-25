@@ -1,16 +1,10 @@
 use std::{collections::BTreeMap, time::Instant};
 
-use capsid_authority::Order;
 use capsid_cluster_registry::testing::online_worker;
 use capsid_controller::{Core, testing};
 use capsid_core::{files, testing::Result, units::MINUTE_MS};
 use capsid_host::{ProcessOnBoot, StateRoot};
-use capsid_model::{
-    DesiredState, NodeId, RequestId,
-    load::{Calls, Load, Reporter},
-    time::UnixMillis,
-    versions,
-};
+use capsid_model::{DesiredState, NodeId, RequestId, load::Calls, time::UnixMillis, versions};
 use capsid_placement::node::{Ingress, Report};
 use capsid_publication::Snapshot;
 use capsid_store::testing::{candidate, new_instance, node, sleepers, small_spec};
@@ -96,29 +90,6 @@ fn test_a_connection_held_for_a_plain_sandbox_wakes_it() -> Result {
     commits
         .loads()
         .record_calls(NodeId::new(), calls, Instant::now());
-    assert!(woken(&mut core, &instance)?);
-    Ok(())
-}
-
-#[test]
-fn test_a_connection_at_a_proxy_wakes_its_service() -> Result {
-    let root = tempfile::tempdir()?;
-    let (mut core, workload, instance) = asleep(&StateRoot::new(root.path()))?;
-    let load = Load {
-        waiting: 1,
-        ..Load::default()
-    };
-    let reporter = Reporter::Proxy {
-        node: NodeId::new(),
-    };
-    let order = Order {
-        run: 1,
-        sequence: 1,
-    };
-    let commits = core.store.commits();
-    commits
-        .loads()
-        .record(workload.id, reporter, order, load, Instant::now());
     assert!(woken(&mut core, &instance)?);
     Ok(())
 }

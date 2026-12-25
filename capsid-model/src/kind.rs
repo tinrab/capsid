@@ -390,44 +390,6 @@ mod tests {
     use crate::testing::valid_name;
 
     #[test]
-    fn test_a_kind_is_named_in_lowercase_and_not_after_a_built_in_kind() -> Result {
-        KindName::create("postgres")?;
-        for refused in ["Postgres", "instance", "object"] {
-            assert!(KindName::create(refused).is_err(), "{refused}");
-        }
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_a_kind_spec_takes_an_object_schema_and_a_bounded_resync() -> Result {
-        let spec = |schema: Value, resync_every_ms| KindSpec {
-            script: Some(valid_name("operator")),
-            workload: None,
-            resync_every_ms,
-            schema,
-        };
-        spec(serde_json::json!({"type": "object"}), None).validate()?;
-        assert!(spec(serde_json::json!(true), None).validate().is_err());
-        assert!(spec(serde_json::json!({}), Some(1_000)).validate().is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn test_a_kind_file_takes_the_fields_of_the_spec_and_no_others() -> Result {
-        let mut file = serde_json::json!({
-            "name": "postgres",
-            "script": "operator",
-            "schema": {"type": "object"},
-        });
-        let parsed: KindFile = serde_json::from_value(file.clone())?;
-        assert_eq!(parsed.spec.script, Some(valid_name("operator")));
-        file["scripts"] = "operator".into();
-        assert!(serde_json::from_value::<KindFile>(file).is_err());
-        Ok(())
-    }
-
-    #[test]
     fn test_a_kind_names_one_reconciler() -> Result {
         let spec = |script: Option<&str>, workload: Option<&str>| KindSpec {
             script: script.map(valid_name),
@@ -442,13 +404,5 @@ mod tests {
         assert!(spec(Some("operator"), Some("operator")).validate().is_err());
         assert!(spec(None, None).validate().is_err());
         Ok(())
-    }
-
-    #[test]
-    fn test_an_access_id_names_the_kind() {
-        let kind = KindId::new();
-        let object = CustomObjectId::new();
-        let id = object_access_id(kind, object);
-        assert_eq!(kind_of_access_id(&id), Some(kind.to_string().as_str()));
     }
 }

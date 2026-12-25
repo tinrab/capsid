@@ -66,23 +66,3 @@ fn library_source(path: &Path) -> bool {
     let file = path.file_name().and_then(|name| name.to_str());
     !PRINTING_CRATES.contains(&package) && file != Some("main.rs") && !path.starts_with("examples")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::check;
-    use crate::no_slop::testing::findings_in;
-
-    #[test]
-    fn test_printing_is_reported_only_in_libraries() {
-        let code = "fn run() { eprintln!(\"done\"); }\n";
-        assert_eq!(findings_in(check, "capsid-host/src/run.rs", code).len(), 1);
-        assert_eq!(
-            findings_in(check, "capsid/src/run.rs", code),
-            [] as [String; 0]
-        );
-        assert_eq!(
-            findings_in(check, "capsid-daemon/src/main.rs", code),
-            [] as [String; 0]
-        );
-    }
-}

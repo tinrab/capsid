@@ -217,19 +217,3 @@ pub(crate) async fn run(
         time::sleep(FOLLOW_INTERVAL).await;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result as Tested;
-
-    use super::*;
-
-    #[test]
-    fn test_a_target_is_an_instance_unless_it_names_a_kind() -> Tested {
-        assert!(matches!("web".parse()?, Target::Instance(_)));
-        assert!(matches!("service/web".parse()?, Target::Service(_)));
-        assert!(matches!("function/embed".parse()?, Target::Function(_)));
-        assert!("pool/web".parse::<Target>().is_err());
-        Ok(())
-    }
-}

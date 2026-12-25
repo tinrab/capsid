@@ -146,46 +146,6 @@ fn test_remote_deletion_ignores_controller_disk_release_and_retains_storage_depe
 }
 
 #[test]
-fn test_remote_failure_requires_cleanup_even_when_controller_local_claim_is_available() -> Result {
-    let root = tests::node()?;
-    let state_root = StateRoot::new(root.path());
-    let mut store = ControllerStore::open(&Authority::isolated(&state_root.controller_db())?)?;
-    let volume = store.create_volume(
-        RequestId::new(),
-        Valid::create(Spec {
-            runtime: Default::default(),
-            filesystem: Filesystem::Ext4,
-            name: valid_name("failed"),
-            size_mib: 32,
-            uid: 0,
-            gid: 0,
-        })?,
-        NodeId::new(),
-        UnixMillis::now(),
-    )?;
-    store.observe_volume(
-        volume.id,
-        State::Failed {
-            reason: "formatter result unknown".into(),
-        },
-        UnixMillis::now(),
-    )?;
-    let mut local =
-        DiskClaims::acquire(&state_root, vec![Disk::Volume(volume.id)], volume.attempt)?;
-    local.release()?;
-    let failed = crate::inspect(&state_root)?;
-    assert!(!failed.quiescent);
-    assert!(failed.blockers.iter().any(
-        |blocker| matches!(blocker, Blocker::RemoteVolume { volume: id, .. } if *id == volume.id)
-    ));
-    assert!(matches!(
-        failed.remote_volumes[0].state,
-        State::Failed { .. }
-    ));
-    Ok(())
-}
-
-#[test]
 fn test_remote_volume_catalogue_cannot_claim_a_controller_local_directory() -> Result {
     let root = tests::node()?;
     let state = StateRoot::new(root.path());

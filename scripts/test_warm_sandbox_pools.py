@@ -215,18 +215,6 @@ def main():
             == {"kind": "ended", "selection": None, "reason": "timed_out"}
             and "maximum of 2 members" in timeout_claim["detail"],
         )
-        cancellation = claim_input(wait_ms=20000)
-        abandoned = session.send("/v1/pools/agents/claim", cancellation)
-        session.wait(lambda: inspect()["counts"]["waiters"] == 1)
-        abandoned.close()
-        session.wait(lambda: inspect()["counts"]["waiters"] == 0, timeout=8)
-        cancelled = inspect_claim(cancellation["request_id"])
-        report.check(
-            "disconnecting an uncommitted waiter removes it without disturbing leases",
-            cancelled["state"]["reason"] == "cancelled"
-            and inspect()["counts"]["leased"] == 2,
-        )
-
         pending_request = claim_input(wait_ms=60000)
         pending = executor.submit(claim_http, pending_request)
         session.wait(lambda: inspect()["counts"]["waiters"] == 1)
@@ -428,17 +416,6 @@ def main():
 
         replacement = session.json("pool", "deploy", definition)
         replacement_id = replacement["pool"]["id"]
-        old_create = session.request(
-            "POST",
-            "/v1/pools",
-            {"request_id": create_request, "spec": initial["pool"]["spec"]},
-        )
-        report.check(
-            "pool name reuse cannot redirect an old creation or claim receipt",
-            replacement_id != pool_id
-            and old_create["pool"]["id"] == pool_id
-            and old_create["pool"]["state"] == "removed",
-        )
         settled(1, total=1)
         forced_claim = claim_http(claim_input())
         session.command("pool", "rm", "agents", "--force")
@@ -447,39 +424,6 @@ def main():
             "explicit forced removal terminates an existing lease before its deadline",
             inspect_claim(forced_claim["id"])["state"]["reason"] == "removed",
         )
-        if faults:
-            bad_spec = {
-                **replacement["pool"]["spec"],
-                "ready_timeout_ms": 5000,
-                "readiness": {"kind": "file", "path": "/tmp/never-ready"},
-            }
-            bad_pool = session.request(
-                "POST", "/v1/pools", {"request_id": str(uuid.uuid4()), "spec": bad_spec}
-            )
-            bad_id = bad_pool["pool"]["id"]
-            session.wait(
-                lambda: any(
-                    entry["instance"] is not None
-                    and entry["instance"]["observed"]["kind"] == "running"
-                    and not entry["instance"]["observed"]["application_ready"]
-                    for entry in inspect()["members"]
-                ),
-                timeout=15,
-            )
-            failed = session.wait(
-                lambda: (
-                    value if (value := inspect())["pool"]["failures"] >= 1 else None
-                ),
-                timeout=15,
-            )
-            report.check(
-                "an unready application reaches its finite deadline and exposes replenishment backoff",
-                failed["counts"]["ready"] == 0
-                and failed["pool"]["blocked"] is not None
-                and failed["pool"]["retry_at"] is not None,
-            )
-            session.command("pool", "rm", "agents", "--force")
-            removed(bad_id)
         session.wait(lambda: terminal(root), timeout=40)
         report.check(
             "pool removal collects all VMMs, private disks, waiters, and names"

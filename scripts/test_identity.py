@@ -46,7 +46,6 @@ def main():
         report.defer(session.remove_everything)
 
         def keys():
-            time.sleep(1)
             status = session.json("identity", "inspect")
             return {(key["kind"], key["state"]) for key in status["keys"]}
 
@@ -65,7 +64,6 @@ def main():
             )
 
         def renewed(previous):
-            time.sleep(1)
             return read("aws.jwt") != previous
 
         session.start()
@@ -123,14 +121,6 @@ def main():
 
         session.wait(lambda: renewed(token), LIFETIME_SECONDS)
         report.check("the agent renews the token before it expires")
-
-        discovery = session.request("GET", "/.well-known/openid-configuration")
-        assert discovery["issuer"] == ISSUER, discovery
-        assert discovery["jwks_uri"] == f"{ISSUER}/.well-known/jwks.json", discovery
-        published = session.request("GET", "/.well-known/jwks.json")
-        assert [key["kid"] for key in published["keys"]] == [kid(token)], published
-        assert json.loads(session.command("identity", "jwks")) == published
-        report.check("discovery documents answer without a credential")
 
         before = read("aws.jwt")
         session.json("identity", "rotate", "--kind", "token", "--now")

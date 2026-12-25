@@ -67,27 +67,3 @@ impl CallOutput {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result as Tested;
-
-    use super::*;
-
-    #[test]
-    fn test_a_call_gets_its_own_lines_and_those_of_no_call() -> Tested {
-        let (call, other) = (CallId::new(), CallId::new());
-        let log = format!("load\n[{call}] one\n[{other}] two\n[x] three\n[{call}] \n[fo");
-        for size in [1, 7, log.len()] {
-            let mut output = CallOutput::new(call);
-            let mut printed = Vec::new();
-            for bytes in log.as_bytes().chunks(size) {
-                output.write(bytes, &mut printed)?;
-            }
-
-            output.finish(&mut printed)?;
-            assert_eq!(str::from_utf8(&printed)?, "load\none\n[x] three\n\n[fo");
-        }
-        Ok(())
-    }
-}

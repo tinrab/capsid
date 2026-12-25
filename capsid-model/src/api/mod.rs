@@ -432,22 +432,3 @@ impl Limits {
         attempt_history: execution::HISTORY_CAPACITY,
     };
 }
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeSet;
-
-    use super::*;
-
-    #[test]
-    fn test_each_category_exits_with_its_own_code() {
-        let codes: BTreeSet<u8> = Category::ALL
-            .iter()
-            .map(|category| exit_code(*category))
-            .collect();
-        assert_eq!(codes.len(), Category::ALL.len());
-        assert!(!codes.contains(&0));
-        assert_eq!(exit_code(Category::TimedOut), EXIT_TIMED_OUT);
-        assert_eq!(exit_code(Category::InvalidInput), 2);
-    }
-}

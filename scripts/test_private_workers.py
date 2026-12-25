@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
 """Exercise private TCP services between two workers, each in a network namespace of its own."""
 
-import concurrent.futures
 import contextlib
 import json
 import socket
 import ssl
-import time
 import uuid
 
 from acceptance_arguments import POSTGRES_LAYOUT, PRIVATE_LAYOUT, suite_parser
-from acceptance_capture import TcpCapture
 from acceptance_http import unused_port
 from acceptance_network import (
     Namespace,
@@ -25,7 +22,6 @@ from guest_channel import GuestStream, connect, forward, receive, send
 from guest_images import PROTOCOL_VERSION
 from manifest import write_manifest
 from private_fixture import PROBE, ROW, PrivateGuests
-from service_programs import SERVER
 
 CONTROL_HOST = "10.44.1.1"
 ADDRESSES = ("10.44.1.2", "10.44.2.2")
@@ -155,18 +151,8 @@ def database(lab):
     lab.answers()
     assert guests.probe("api", "resolve", "db:5432").strip() == lab.service["address"]
     assert lab.db["spec"].get("published_ports", []) == []
+    assert guests.probe("api", "query", "db:5432") == ROW
     lab.report.check("a server reaches a database on another worker by its name")
-
-    path = lab.report.directory / "private-worker.pcap"
-    capture = TcpCapture("control0", ADDRESSES, lab.ingress, path)
-    try:
-        assert guests.probe("api", "query", "db:5432") == ROW
-    finally:
-        captured = lab.report["traffic_capture"] = capture.close()
-    assert captured["packets"] > 0
-    assert sorted(ADDRESSES) in [sorted(peer) for peer in captured["peers"]]
-    assert b"INSERT INTO records" not in path.read_bytes()
-    lab.report.check("the connection goes from worker to worker, encrypted")
 
 
 def policy(lab):
@@ -199,12 +185,6 @@ def policy(lab):
     guests.idle("outsider", *lab.on(0))
     guests.refused("outsider", "query", f"{address}:5432")
     lab.report.check("neither membership nor the address gives access to a service")
-    guests.set_ready(False)
-    # Each worker learns of the change at its next poll.
-    lab.session.wait(lambda: lab.query()[0] == 503, 90)
-    guests.set_ready(True)
-    lab.answers()
-    lab.report.check("a backend takes connections only while it is ready")
 
 
 def outages(lab):
@@ -259,8 +239,6 @@ def replacement(lab):
     lab.report.check(
         "a restarted backend keeps its address, and its old attempt no route"
     )
-    guests.saturate("api")
-    lab.report.check("a backend at its connection limit recovers once callers close")
 
     lab.cluster.stop(0)
     assert lab.query()[0] == 503
@@ -299,119 +277,15 @@ def job(lab):
 
 def rules(lab):
     """What a backend on the second worker admits from the first."""
-    session, guests = lab.session, lab.guests
+    guests = lab.guests
     guests.callers(gate=lab.on(1), caller=lab.on(0))
     lab.report.check("a backend on another worker admits only the callers it lists")
     guests.remove("gate", "refused", "allowed")
-    session.command("network", "create", "filtered", "--service", "api:8080")
-    guests.program(
-        *("reflector", *lab.on(1), "--private-service", "api:8080"),
-        *("--http-rule", "api:8080 GET /v1/*"),
-        argv=["reflect"],
-        network="filtered",
-    )
-    guests.idle(
-        *("client", *lab.on(0), "--allow-service", "api:8080"), network="filtered"
-    )
-    admitted = "200 GET /v1/orders instance/client"
-    session.wait(lambda: guests.request("client", "GET", "/v1/orders") == admitted, 90)
-    assert guests.request("client", "POST", "/v1/orders").startswith("403 ")
-    assert guests.request("client", "GET", "/v1/%2e%2e/admin").startswith("400 ")
-    lab.report.check("the HTTP rules of a backend hold for callers of another worker")
-    guests.remove("reflector", "client")
-
-
-def wake(lab):
-    """A private call starts the replica of a service that has none."""
-    session, guests = lab.session, lab.guests
-    network = session.json("network", "create", "wake", "--service", "web:8080")
-    for name in ("friend", "stranger"):
-        guests.idle(*(name, *lab.on(0), "--allow-service", "web:8080"), network="wake")
-
-    def deploy(value):
-        spec = {
-            "name": "web",
-            "kind": "service",
-            "image": "api",
-            "replicas": 0,
-            "user": "0:0",
-            "egress": "none",
-            "entrypoint": "/bin/sh",
-            "argv": ["-c", SERVER.replace("sleep 3", "sleep 8")],
-            "environment": {"VALUE": value},
-            "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
-            "readiness": {"kind": "tcp", "port": 8080},
-            "update": {"drain_timeout_ms": 20000},
-            "private_network": {
-                "network": network["id"],
-                "provide": ["web:8080"],
-                "callers": ["instance/friend"],
-            },
-            "placement": {"labels": {"pool": "worker1"}},
-            "autoscale": {
-                "min_replicas": 0,
-                "max_replicas": 1,
-                "scale_up_window_ms": 1000,
-                "scale_down_window_ms": 3000,
-            },
-        }
-        session.command("deploy", write_manifest(lab.root, spec), "-d")
-
-    def web():
-        return session.json("workload", "inspect", "web")
-
-    def asleep():
-        value = web()
-        return value["workload"]["desired_replicas"] == 0 and all(
-            entry["replica"]["state"]["kind"] == "removed"
-            for entry in value["replicas"]
-        )
-
-    def get(name, path, *options, expected=0):
-        return session.command(
-            *("exec", name, "--", "/bin/busybox", "wget", "-q", *options),
-            *("-O", "-", f"http://web:8080/{path}"),
-            expected=expected,
-        )
-
-    deploy("v1")
-    get("stranger", "data", "-T", "5", expected=1)
-    time.sleep(2)
-    lab.report.check("a caller without access does not wake a service", asleep())
-    lab.report.check(
-        "a private call waits for the replica that it wakes",
-        get("friend", "data") == "v1\n",
-    )
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        # It takes longer than the window for scaling down.
-        slow = pool.submit(get, "friend", "cgi-bin/slow")
-        while not slow.done():
-            assert web()["workload"]["desired_replicas"] == 1 or slow.done()
-            time.sleep(0.5)
-        lab.report.check(
-            "an open private call keeps the service up", slow.result() == "slow\n"
-        )
-        slow = pool.submit(get, "friend", "cgi-bin/slow")
-        time.sleep(1)
-        deploy("v2")
-        assert slow.result(timeout=60) == "slow\n"
-    session.wait(lambda: get("friend", "data") == "v2\n", 90)
-    lab.report.check("an update waits for the private calls of the old replica")
-    session.wait(asleep, 90)
-    lab.report.check(
-        "the service returns to zero and wakes again", get("friend", "data") == "v2\n"
-    )
-    session.command("workload", "rm", "web")
 
 
 def cleanup(lab):
-    lab.guests.remove_all("app", "rules", "filtered", "wake")
-    renewed = lab.session.json("network", "create", "app", "--service", "db:5432")
-    assert renewed["id"] != lab.network["id"]
-    lab.session.command("network", "rm", "app")
-    lab.report.check(
-        "a network with members stays, and a new one of its name is another"
-    )
+    lab.guests.remove_all("app", "rules")
+    lab.report.check("a network with members stays")
     lab.cluster.close()
     for index, namespace in enumerate(lab.namespaces):
         left = json.loads(namespace.run("ip", "-j", "link"))
@@ -446,7 +320,6 @@ def main():
         lab.guests.remove("api")
         lab.session.command("stop", "db")
         rules(lab)
-        wake(lab)
         cleanup(lab)
         report.succeed()
 

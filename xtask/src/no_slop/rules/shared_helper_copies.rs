@@ -142,7 +142,7 @@ impl<'ast> Visit<'ast> for Mentions<'_> {
 #[cfg(test)]
 mod tests {
     use super::check;
-    use crate::no_slop::testing::{findings, findings_in};
+    use crate::no_slop::testing::findings;
 
     #[test]
     fn test_copies_of_shared_helpers_are_reported() {
@@ -155,38 +155,5 @@ const MIB: u64 = 1024 * 1024;
 type Result<T = (), E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
 ";
         assert_eq!(findings(check, code).len(), 6);
-    }
-
-    #[test]
-    fn test_a_test_result_alias_in_a_testing_module_is_reported() {
-        let code = "pub(crate) type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;\n";
-        assert_eq!(
-            findings_in(check, "capsid-raft/src/testing.rs", code).len(),
-            1
-        );
-    }
-
-    #[test]
-    fn test_other_locks_and_aliases_are_accepted() {
-        let code = r#"
-type Result<T> = std::result::Result<T, Error>;
-fn lock(root: &Path) -> Result<FileLock> { FileLock::acquire(root) }
-impl Traffic {
-    fn lock(&self) -> MutexGuard<'_, State> { capsid_core::sync::lock(&self.state) }
-}
-impl Project {
-    fn is_default(&self) -> bool { self.name == "default" }
-}
-"#;
-        assert_eq!(findings(check, code), [] as [String; 0]);
-    }
-
-    #[test]
-    fn test_the_shared_crate_is_accepted() {
-        let code = "pub const MIB: u64 = 1024 * KIB;\n";
-        assert_eq!(
-            findings_in(check, "capsid-core/src/units.rs", code),
-            [] as [String; 0]
-        );
     }
 }

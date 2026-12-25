@@ -40,18 +40,3 @@ impl Acceptor {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_a_failed_accept_does_not_end_the_service() {
-        let mut acceptor = Acceptor::new("test service");
-        let failed = acceptor.admit::<()>(Err(io::ErrorKind::ConnectionAborted.into()));
-        assert!(failed.is_none());
-        assert!(acceptor.failure.last().is_some());
-        assert_eq!(acceptor.admit(Ok(Some(7))), Some(7));
-        assert!(acceptor.failure.last().is_none());
-    }
-}

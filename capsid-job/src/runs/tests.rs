@@ -131,21 +131,6 @@ fn image_run_waits_before_creation(cached: bool, target: Option<NodeId>) -> Resu
 }
 
 #[test]
-fn test_cached_image_run_waits_for_capacity_before_creation() -> Result {
-    image_run_waits_before_creation(true, None)
-}
-
-#[test]
-fn test_queued_image_run_waits_for_preparation_and_capacity_before_creation() -> Result {
-    image_run_waits_before_creation(false, None)
-}
-
-#[test]
-fn test_cached_image_run_for_an_offline_worker_stays_pending() -> Result {
-    image_run_waits_before_creation(true, Some(NodeId::new()))
-}
-
-#[test]
 fn test_queued_image_run_for_an_offline_worker_stays_pending() -> Result {
     image_run_waits_before_creation(false, Some(NodeId::new()))
 }

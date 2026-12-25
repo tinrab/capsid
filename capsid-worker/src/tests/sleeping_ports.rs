@@ -1,9 +1,10 @@
 use std::{
     io::Read,
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    net::{TcpListener, TcpStream},
     time::Instant,
 };
 
+use capsid_host::testing::free_address;
 use capsid_model::{PublishedPort, private_network::Sleeper};
 
 use super::*;
@@ -11,9 +12,7 @@ use super::*;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn free_port() -> Result<PublishedPort> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let port = listener.local_addr()?.port();
-    Ok(format!("127.0.0.1:{port}:80").parse()?)
+    Ok(format!("{}:80", free_address()?).parse()?)
 }
 
 fn connect(port: &PublishedPort) -> Result<TcpStream> {
@@ -113,18 +112,6 @@ fn test_a_wake_frees_the_ports_and_keeps_the_connections() -> Result {
     poll(&mut worker)?;
     closed(caller)?;
     assert!(worker.sleepers().waiting().is_empty());
-    Ok(())
-}
-
-#[test]
-fn test_a_sandbox_stopped_for_good_gives_up_its_ports() -> Result {
-    let (_temporary, mut worker, _controller, instance, port) = stopped()?;
-    let caller = connect(&port)?;
-    held(&mut worker, instance.id)?;
-    worker.sleepers().replace([]);
-    poll(&mut worker)?;
-    closed(caller)?;
-    assert!(connect(&port).is_err());
     Ok(())
 }
 

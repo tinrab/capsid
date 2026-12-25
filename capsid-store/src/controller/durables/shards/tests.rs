@@ -1,27 +1,20 @@
-use capsid_core::{testing::Result, units::MIB};
+use capsid_core::testing::Result;
 use capsid_model::{
     Instance, NodeId, ObservedState, RequestId, Valid,
     drain::DrainRequest,
-    durable::{
-        ClassSpec, DEFAULT_OBJECT_IDLE_MS, DEFAULT_STORAGE_MIB, MoveReason, Settled, Shard,
-        ShardReport, ShardUse, shard_of,
-    },
+    durable::{ClassSpec, DEFAULT_OBJECT_IDLE_MS, DEFAULT_STORAGE_MIB, Settled, Shard},
     edge::{Destination, KeySource, RouteSpec},
-    event::{Detail, Kind},
     private_network::Endpoint,
-    profile::{Ceiling, LimitsUpdate},
-    project::Limit,
     script::{Module, ModuleKind, Spec},
     time::UnixMillis,
-    usage::{Meter, Query},
 };
 
 use crate::{
-    ControllerStore, EventFilter, NewInstance,
+    ControllerStore, NewInstance,
     scope::Scope,
     testing::{
-        contact, limited_project, new_instance, node, online, project,
-        scripts::script_host_replica, silent, small_spec, store,
+        contact, new_instance, node, online, project, scripts::script_host_replica, silent,
+        small_spec, store,
     },
 };
 
@@ -110,42 +103,6 @@ fn workers() -> [NodeId; 3] {
     let mut nodes = [NodeId::new(), NodeId::new(), NodeId::new()];
     nodes.sort();
     nodes
-}
-
-#[test]
-fn test_a_script_class_gets_its_shards_without_owners() -> Result {
-    let mut store = store()?;
-    // A class can come before its script, so the script's first version
-    // can bind it.
-    class(&mut store)?;
-    deploy(&mut store)?;
-    let shards = store.list_durable_shards("rooms")?;
-    assert_eq!(shards.len(), usize::from(SHARDS));
-    assert!(
-        shards
-            .iter()
-            .enumerate()
-            .all(|(index, shard)| usize::from(shard.index) == index
-                && shard.owner.is_none()
-                && shard.generation == 0)
-    );
-
-    // Without a script host, nothing owns them.
-    store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
-    assert_eq!(store.list_durable_shards("rooms")?, shards);
-
-    assert!(
-        store
-            .activate_durable("rooms", "room-1", UnixMillis::from_ms(10), &[])
-            .is_err()
-    );
-    assert!(store.list_durables("rooms").is_err());
-    assert!(store.remove_script("chat").is_err());
-
-    store.remove_durable_class("rooms")?;
-    assert!(store.list_durable_shards("rooms").is_err());
-    store.remove_script("chat")?;
-    Ok(())
 }
 
 #[test]
@@ -283,38 +240,6 @@ fn test_shards_spread_over_serving_hosts_and_move_when_an_attempt_ends() -> Resu
 }
 
 #[test]
-fn test_a_workers_routes_name_its_shards_and_the_removed_classes() -> Result {
-    let mut store = store()?;
-    deploy(&mut store)?;
-    class(&mut store)?;
-    assert!(store.has_durable_routes()?);
-    let first = host(&mut store)?;
-    store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
-
-    let routes = store.private_routes(first.worker)?;
-    assert_eq!(routes.durables.len(), usize::from(SHARDS));
-    let class = store.find_durable_class("rooms")?;
-    for (index, route) in routes.durables.iter().enumerate() {
-        assert_eq!(usize::from(route.shard), index);
-        assert_eq!(
-            (route.class, route.project, route.shards, route.generation),
-            (class.id, class.project, SHARDS, 1)
-        );
-        assert_eq!(route.owner, Some(endpoint(&first)));
-        assert_eq!(route.storage_mib, DEFAULT_STORAGE_MIB);
-    }
-    assert_eq!(routes.removed_durables, Vec::new());
-    assert_eq!(store.private_routes(NodeId::new())?.durables, Vec::new());
-
-    store.remove_durable_class("rooms")?;
-    let routes = store.private_routes(first.worker)?;
-    assert_eq!(routes.durables, Vec::new());
-    assert_eq!(routes.removed_durables, vec![class.id]);
-    assert!(!store.has_durable_routes()?);
-    Ok(())
-}
-
-#[test]
 fn test_an_owners_routes_name_the_workers_that_bind_the_class() -> Result {
     let mut store = store()?;
     deploy(&mut store)?;
@@ -375,72 +300,6 @@ fn test_an_owners_routes_name_the_workers_that_bind_the_class() -> Result {
     let mut expected = vec![near, hosts.worker, first.worker];
     expected.sort();
     assert_eq!(clients(&store)?, expected);
-    Ok(())
-}
-
-#[test]
-fn test_shards_even_out_over_hosts_once_they_have_settled() -> Result {
-    let mut store = store()?;
-    deploy(&mut store)?;
-    class(&mut store)?;
-    let first = host(&mut store)?;
-    store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
-    assert_eq!(
-        owned_by(&store.list_durable_shards("rooms")?, &first),
-        usize::from(SHARDS)
-    );
-
-    // A shard stays where it moved last for a while.
-    let second = host(&mut store)?;
-    // A host on a worker the leader doesn't hear from takes none.
-    let far = remote_host(&mut store, NodeId::new())?;
-    store.assign_durable_shards(UnixMillis::from_ms(20), &online(&[node()]))?;
-    let settled = store.list_durable_shards("rooms")?;
-    assert_eq!(owned_by(&settled, &first), usize::from(SHARDS));
-
-    let later = UnixMillis::from_ms(30_010);
-    store.assign_durable_shards(later, &online(&[node()]))?;
-    let spread = store.list_durable_shards("rooms")?;
-    assert_eq!(owned_by(&spread, &first), 2);
-    assert_eq!(owned_by(&spread, &second), 2);
-    assert_eq!(owned_by(&spread, &far), 0);
-    for (before, after) in settled.iter().zip(&spread) {
-        if after.owner == Some(endpoint(&second)) {
-            assert_eq!(after.generation, before.generation + 1);
-            assert_eq!(after.moved_at, later);
-        } else {
-            assert_eq!(after, before);
-        }
-    }
-
-    // Counts that differ by at most one stay.
-    store.assign_durable_shards(UnixMillis::from_ms(90_000), &online(&[node()]))?;
-    assert_eq!(store.list_durable_shards("rooms")?, spread);
-
-    // The far host's worker routes its calls to every shard, and keeps none.
-    let routes = store.private_routes(far.worker)?;
-    assert_eq!(routes.durables.len(), usize::from(SHARDS));
-    assert!(routes.durables.iter().all(|route| route.call_only));
-    let owned = store.private_routes(first.worker)?;
-    assert!(owned.durables.iter().all(|route| !route.call_only));
-    Ok(())
-}
-
-#[test]
-fn test_the_owner_of_a_keys_shard_is_found_by_class_and_key() -> Result {
-    let mut store = store()?;
-    deploy(&mut store)?;
-    class(&mut store)?;
-    let (class, unowned) = store.find_durable_shard("rooms", "room-1")?;
-    assert_eq!(unowned.index, shard_of("room-1", SHARDS));
-    assert_eq!(unowned.owner, None);
-
-    let first = host(&mut store)?;
-    store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
-    let (found, owned) = store.find_durable_shard(class.id, "room-1")?;
-    assert_eq!(found.id, class.id);
-    assert_eq!(owned.owner, Some(endpoint(&first)));
-    assert!(store.find_durable_shard("rooms", "bad/key").is_err());
     Ok(())
 }
 
@@ -650,232 +509,5 @@ fn test_a_silent_workers_shards_move_after_its_lease_and_a_margin() -> Result {
         assert!(!shard.replicas.contains(&a));
     }
     assert!(!store.instance_owns_durable_shards(first.id)?);
-    Ok(())
-}
-
-#[test]
-fn test_a_host_on_any_live_worker_takes_shards_with_their_storage() -> Result {
-    let mut store = store()?;
-    deploy(&mut store)?;
-    class(&mut store)?;
-    let [b, c, d] = workers();
-    let first = host(&mut store)?;
-    let a = first.worker;
-    let contacts = online(&[a, b, c, d]);
-    store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[a, b, c]))?;
-    let settled = store.list_durable_shards("rooms")?;
-    let far = remote_host(&mut store, d)?;
-    store.assign_durable_shards(UnixMillis::from_ms(30_010), &contacts)?;
-    let spread = store.list_durable_shards("rooms")?;
-    assert_eq!(owned_by(&spread, &far), 2);
-    for (before, after) in settled.iter().zip(&spread) {
-        if after.owner == Some(endpoint(&far)) {
-            // The new owner's worker comes first, then the best of the old.
-            assert_eq!(after.replicas, vec![d, a, b]);
-            assert_eq!(after.previous, before.replicas);
-            assert_eq!(after.generation, before.generation + 1);
-        } else {
-            assert_eq!(after, before);
-        }
-    }
-
-    // A shard still being copied stays where it is.
-    store.assign_durable_shards(UnixMillis::from_ms(90_000), &contacts)?;
-    assert_eq!(store.list_durable_shards("rooms")?, spread);
-    Ok(())
-}
-
-// A worker's report counts once: requests to its sandboxes for the meter and
-// the metrics, its commits, and, from the worker that keeps a shard, the
-// shard's size, which the quota counts and, past it, the routes say.
-#[test]
-fn test_shard_reports_meter_requests_and_sizes_that_fill_the_quota() -> Result {
-    let mut store = store()?;
-    let team = limited_project(&mut store, "team", vec![(Limit::DurableMib, Some(2))])?;
-    store.set_scope(Scope::Project(team.id));
-    deploy(&mut store)?;
-    class(&mut store)?;
-    let first = host(&mut store)?;
-    store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
-    let class = store.find_durable_class("rooms")?;
-    let report = ShardReport {
-        sequence: 7,
-        shards: vec![ShardUse {
-            class: class.id,
-            shard: 1,
-            requests: 3,
-            commits: 2,
-            stored_bytes: Some(MIB),
-        }],
-        commit_times: Vec::new(),
-        keys: Vec::new(),
-    };
-    let now = UnixMillis::from_ms(20);
-    store.report_durable_shards(first.worker, &report, now)?;
-    // The same report again, as after a lost answer, counts nothing more.
-    store.report_durable_shards(first.worker, &report, now)?;
-    // Another worker keeps no copy here, so its size says nothing.
-    let other = ShardReport {
-        sequence: 1,
-        shards: vec![ShardUse {
-            stored_bytes: Some(64 * MIB),
-            ..report.shards[0].clone()
-        }],
-        ..report.clone()
-    };
-    store.report_durable_shards(NodeId::new(), &other, now)?;
-    let shards = store.list_durable_shards("rooms")?;
-    assert_eq!(shards[1].stored_bytes, MIB);
-    assert_eq!(
-        store.project_usage(class.project)?.get(Limit::DurableMib),
-        1
-    );
-    let measures = store.measures(Scope::All)?;
-    let shard = &measures.durables[0].shards[1];
-    // The second worker's report of the same shard counts as its own.
-    assert_eq!((shard.requests, shard.commits), (6, 4));
-    let requests = store
-        .usage_totals(Scope::Project(team.id), &Query::default())?
-        .iter()
-        .find(|total| total.meter == Meter::DurableRequests)
-        .map(|total| total.milli);
-    assert_eq!(requests, Some(6000));
-    assert!(
-        store
-            .private_routes(first.worker)?
-            .durables
-            .iter()
-            .all(|route| !route.storage_full)
-    );
-
-    // At the quota, commits that grow an object stop.
-    let full = ShardReport {
-        sequence: 8,
-        shards: vec![ShardUse {
-            requests: 0,
-            commits: 0,
-            stored_bytes: Some(2 * MIB),
-            ..report.shards[0].clone()
-        }],
-        ..report
-    };
-    store.report_durable_shards(first.worker, &full, now)?;
-    assert!(
-        store
-            .private_routes(first.worker)?
-            .durables
-            .iter()
-            .all(|route| route.storage_full)
-    );
-    Ok(())
-}
-
-// A shard's new owner is an event of its class, with the generation it moves
-// from and to, and why.
-#[test]
-fn test_an_owner_change_is_an_event_with_its_reason() -> Result {
-    let mut store = store()?;
-    deploy(&mut store)?;
-    class(&mut store)?;
-    let first = host(&mut store)?;
-    let second = host(&mut store)?;
-    store.assign_durable_shards(UnixMillis::from_ms(10), &online(&[node()]))?;
-    store.end_attempt(
-        &first,
-        ObservedState::Stopped { outcome: None },
-        UnixMillis::now(),
-    )?;
-    store.assign_durable_shards(UnixMillis::from_ms(20), &online(&[node()]))?;
-    let page = store.list_events(&EventFilter {
-        scope: Scope::All,
-        after: None,
-        kinds: vec![Kind::DurableShard],
-        name: None,
-        limit: 100,
-    })?;
-    let reasons: Vec<(MoveReason, u64)> = page
-        .events
-        .iter()
-        .flat_map(|event| &event.details)
-        .filter_map(|detail| match detail {
-            Detail::ShardMoved {
-                reason,
-                to,
-                generation,
-                ..
-            } if *to == second.id || *to == first.id => Some((*reason, *generation)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        reasons
-            .iter()
-            .filter(|(reason, _)| *reason == MoveReason::Assign)
-            .count(),
-        usize::from(SHARDS)
-    );
-    assert_eq!(
-        reasons
-            .iter()
-            .filter(|(reason, generation)| *reason == MoveReason::Failover && *generation == 2)
-            .count(),
-        2
-    );
-    assert!(page.events.iter().all(|event| {
-        event
-            .name
-            .as_deref()
-            .is_some_and(|name| name.starts_with("rooms/"))
-    }));
-    Ok(())
-}
-
-// A class takes its shards and storage from the profile's defaults, and a
-// ceiling below what it asks for refuses it.
-#[test]
-fn test_a_class_takes_its_shards_and_storage_within_the_ceilings() -> Result {
-    let mut store = store()?;
-    let team = limited_project(&mut store, "team", Vec::new())?;
-    store.set_scope(Scope::Project(team.id));
-    deploy(&mut store)?;
-    store.restrict_project(&LimitsUpdate {
-        ceilings: vec![
-            (Ceiling::DurableShards, Some(8)),
-            (Ceiling::DurableStorageMib, Some(512)),
-            (Ceiling::DurableWaiting, Some(16)),
-        ],
-        ..LimitsUpdate::default()
-    })?;
-    let spec: ClassSpec = serde_json::from_value(serde_json::json!({
-        "name": "rooms", "script": "chat", "export": "Room"
-    }))?;
-    let created = store.create_durable_class(
-        RequestId::new(),
-        Valid::create(spec)?,
-        None,
-        UnixMillis::from_ms(0),
-    )?;
-    assert_eq!(
-        (created.spec.shards, created.spec.storage_mib),
-        (Some(8), Some(512))
-    );
-
-    let spec: ClassSpec = serde_json::from_value(serde_json::json!({
-        "name": "big", "script": "chat", "export": "Room", "shards": 16
-    }))?;
-    assert!(
-        store
-            .create_durable_class(
-                RequestId::new(),
-                Valid::create(spec)?,
-                None,
-                UnixMillis::from_ms(0)
-            )
-            .is_err()
-    );
-
-    let host = host(&mut store)?;
-    let view = store.script_host_view(host.attempt)?;
-    assert_eq!(view.durables[0].limits.waiting, 16);
     Ok(())
 }

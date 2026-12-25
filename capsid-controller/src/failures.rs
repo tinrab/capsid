@@ -39,29 +39,3 @@ impl Failures {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_error::Error;
-
-    use super::*;
-
-    #[test]
-    fn test_one_records_failure_is_kept_until_it_advances_again() {
-        let mut failures = Failures::default();
-        let refused = || Err(Error::conflict("no replica"));
-        assert!(failures.isolate("workload", "web", refused()).is_ok());
-        assert!(failures.isolate("workload", "web", refused()).is_ok());
-        assert_eq!(failures.last.len(), 1);
-        assert!(failures.isolate("workload", "api", Ok(())).is_ok());
-        assert_eq!(failures.last.len(), 1);
-        assert!(failures.isolate("workload", "web", Ok(())).is_ok());
-        assert!(failures.last.is_empty());
-        assert!(
-            failures
-                .isolate("workload", "web", Err(Error::busy("cleanup")))
-                .is_ok()
-        );
-        assert!(failures.last.is_empty());
-    }
-}

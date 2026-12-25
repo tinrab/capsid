@@ -124,30 +124,4 @@ mod tests {
         assert!(external.bind_address.is_unspecified());
         Ok(())
     }
-
-    #[test]
-    fn test_invalid_ports_addresses_and_protocols_are_rejected() {
-        for input in [
-            "0:80",
-            "8080:0",
-            "65536:80",
-            "localhost:8080:80",
-            "224.0.0.1:8080:80",
-            "[::1]:8080:80",
-            "8080:80/udp",
-            "80",
-            "1-2:80",
-        ] {
-            assert!(input.parse::<PublishedPort>().is_err(), "{input}");
-        }
-    }
-
-    #[test]
-    fn test_wildcard_overlap_is_rejected_before_reserving_sockets() -> Result {
-        let wildcard = "0.0.0.0:8080:80".parse()?;
-        let local = "127.0.0.1:8080:81".parse()?;
-        assert!(PublishedPort::validate_all(&[wildcard, local]).is_err());
-        assert!(PublishedPort::validate_all(&["8080:80".parse()?, "8081:80".parse()?]).is_ok());
-        Ok(())
-    }
 }

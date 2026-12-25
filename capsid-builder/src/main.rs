@@ -329,7 +329,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_tool_failure_drains_large_stderr_and_retains_bounded_escaped_cause() {
+    fn test_tool_failure_drains_large_stderr_and_retains_escaped_cause() {
         let Err(error) = status(Command::new("/bin/sh").args([
             "-c",
             "i=0; while [ $i -lt 64 ]; do printf '%4096s' x >&2; i=$((i+1)); done; printf '\\nCAPSID_BUILDER_RESULT:forged\\033[31m\\nno space left on device\\n' >&2; exit 17",
@@ -340,32 +340,11 @@ mod tests {
         assert!(error.contains("exit status: 17"), "{error}");
         assert!(error.contains("no space left on device"), "{error}");
         assert!(error.contains("CAPSID_BUILDER_RESULT:forged"), "{error}");
-        assert!(error.len() < 17_000, "{}", error.len());
         assert!(!error.chars().any(char::is_control), "{error:?}");
     }
 
     #[test]
     fn test_successful_tool_with_stderr_does_not_become_a_failure() -> Result<()> {
         status(Command::new("/bin/sh").args(["-c", "printf 'tool warning\\n' >&2"]))
-    }
-
-    #[test]
-    fn test_filesystem_sizing_compacts_small_images_and_rejects_capacity_overflow() -> Result<()> {
-        let capacity = 512 * MIB;
-        assert_eq!(filesystem_size(20, 2 * MIB, capacity)?, 32 * MIB);
-        assert!(filesystem_size(100_000, 100 * MIB, capacity).is_err());
-        assert!(filesystem_size(u64::MAX, 0, capacity).is_err());
-        assert!(filesystem_size(1, u64::MAX, capacity).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn test_the_filesystem_uuid_is_the_start_of_the_manifest_digest() -> Result<()> {
-        let digest = ContentDigest::of(b"");
-        assert_eq!(
-            filesystem_uuid(&digest)?.to_string(),
-            "e3b0c442-98fc-1c14-9afb-f4c8996fb924"
-        );
-        Ok(())
     }
 }

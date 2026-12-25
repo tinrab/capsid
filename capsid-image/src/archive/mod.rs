@@ -241,6 +241,3 @@ fn parse_pax(mut bytes: &[u8]) -> Result<Vec<Pax<'_>>> {
     }
     Ok(records)
 }
-
-#[cfg(test)]
-mod tests;

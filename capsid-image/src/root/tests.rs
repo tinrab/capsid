@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File},
+    fs::{self},
     io::{Seek, Write},
     os::unix::fs::PermissionsExt,
 };
@@ -7,7 +7,7 @@ use std::{
 use capsid_core::{len_u64, testing::Result};
 use tar::{Builder, EntryType, Header};
 
-use super::{LayerFile, Owners, apply_layer, remove_root};
+use super::{LayerFile, Owners, apply_layer};
 use crate::selection::LayerEncoding;
 
 enum Item<'a> {
@@ -112,19 +112,5 @@ fn test_set_id_bits_and_devices_are_dropped_and_links_replace_files() -> Result 
     assert_eq!(mode & 0o7777, 0o755);
     assert!(!root.path().join("console").exists());
     assert!(fs::symlink_metadata(root.path().join("target"))?.is_symlink());
-    Ok(())
-}
-
-#[test]
-fn test_a_root_with_closed_directories_is_removed() -> Result {
-    let root = tempfile::tempdir()?;
-    let tree = root.path().join("tree");
-    fs::create_dir_all(tree.join("locked/inner"))?;
-    File::create(tree.join("locked/inner/file"))?;
-    fs::set_permissions(tree.join("locked/inner"), fs::Permissions::from_mode(0o500))?;
-    fs::set_permissions(tree.join("locked"), fs::Permissions::from_mode(0o500))?;
-    remove_root(&tree)?;
-    assert!(!tree.exists());
-    remove_root(&tree)?;
     Ok(())
 }

@@ -234,26 +234,3 @@ fn resolve<'s>(
         None
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_an_import_resolves_relative_to_its_module() {
-        assert_eq!(
-            resolve_name("index.js", "./lib.js").as_deref(),
-            Some("lib.js")
-        );
-        assert_eq!(
-            resolve_name("lib/a.js", "../b/c.js").as_deref(),
-            Some("b/c.js")
-        );
-        assert_eq!(
-            resolve_name("lib/a.js", "/top.js").as_deref(),
-            Some("top.js")
-        );
-        assert_eq!(resolve_name("index.js", "../escape.js"), None);
-        assert_eq!(resolve_name("index.js", "lodash"), None);
-    }
-}

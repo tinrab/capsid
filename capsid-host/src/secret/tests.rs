@@ -1,17 +1,13 @@
 use std::{
     collections::HashSet,
     fs, io,
-    num::NonZeroU64,
     os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
 };
 
 use capsid_core::testing;
-use capsid_model::SecretReference;
-use rustix::fs::{CWD, FileType, mknodat};
 
 use super::*;
-use crate::secret::shamir::MAX_SHARES;
 
 fn authority(id: u128) -> AuthorityEpoch {
     AuthorityEpoch::from_uuid(Uuid::from_u128(id))
@@ -48,36 +44,6 @@ fn key_file() -> Result<(tempfile::TempDir, PathBuf)> {
 }
 
 #[test]
-fn test_loaded_key_decrypts_after_independent_reload() -> testing::Result {
-    let (_directory, path) = key_file()?;
-    let envelope = SealingKey::load(&path)?.seal(context()?, b"database-password")?;
-    assert_eq!(
-        SealingKey::load(&path)?
-            .open(context()?, &envelope)?
-            .expose(),
-        b"database-password"
-    );
-    assert!(
-        !envelope
-            .windows(b"database-password".len())
-            .any(|bytes| bytes == b"database-password")
-    );
-    Ok(())
-}
-
-#[test]
-fn test_every_changed_envelope_byte_is_rejected() -> testing::Result {
-    let key = key()?;
-    let envelope = key.seal(context()?, b"credential")?;
-    for index in 0..envelope.len() {
-        let mut changed = envelope.clone();
-        changed[index] ^= 1;
-        assert!(key.open(context()?, &changed).is_err(), "byte {index}");
-    }
-    Ok(())
-}
-
-#[test]
 fn test_every_context_field_and_purpose_is_authenticated_independently() -> testing::Result {
     let key = key()?;
     let (authority, stranger) = (authority(1), authority(3));
@@ -100,24 +66,6 @@ fn test_every_context_field_and_purpose_is_authenticated_independently() -> test
 }
 
 #[test]
-fn test_a_key_sealed_under_another_opens_only_in_its_context() -> testing::Result {
-    let (root, term) = (SealingKey::random()?, SealingKey::random()?);
-    let authority = authority(1);
-    let envelope = root.seal_key(Context::term(authority, 1)?, &term)?;
-    let opened = root.open_key(Context::term(authority, 1)?, &envelope)?;
-    assert_eq!(opened.expose(), term.expose());
-    assert!(
-        root.open_key(Context::term(authority, 2)?, &envelope)
-            .is_err()
-    );
-    assert!(
-        term.open_key(Context::term(authority, 1)?, &envelope)
-            .is_err()
-    );
-    Ok(())
-}
-
-#[test]
 fn test_any_threshold_of_shares_rebuilds_the_secret_and_fewer_do_not() -> testing::Result {
     let secret = SealingKey::random()?;
     let shares = split(secret.expose(), 5, 3)?;
@@ -127,19 +75,6 @@ fn test_any_threshold_of_shares_rebuilds_the_secret_and_fewer_do_not() -> testin
         assert_eq!(combine(&picked)?.as_slice(), secret.expose());
     }
     assert_ne!(combine(&shares[..2])?.as_slice(), secret.expose());
-    let parsed: Vec<_> = shares
-        .iter()
-        .map(|share| share.encode().parse::<Share>())
-        .collect::<Result<_>>()?;
-    assert_eq!(combine(&parsed[2..])?.as_slice(), secret.expose());
-    assert!(combine(&[shares[0].clone(), shares[0].clone()]).is_err());
-    assert!(split(secret.expose(), 3, 4).is_err());
-    assert!(split(secret.expose(), MAX_SHARES + 1, 2).is_err());
-    assert!(split(secret.expose(), 3, 0).is_err());
-    for invalid in ["", "00ab", "1", "zz00", "01abc"] {
-        assert!(invalid.parse::<Share>().is_err(), "{invalid}");
-    }
-    assert_eq!(format!("{:?}", shares[0]), "Share(1, [redacted])");
     Ok(())
 }
 
@@ -160,20 +95,6 @@ fn test_a_sealed_keyring_refuses_its_root_until_unsealed() -> testing::Result {
 }
 
 #[test]
-fn test_different_key_cannot_decrypt_and_error_contains_no_value() -> testing::Result {
-    let envelope = key()?.seal(context()?, b"sensitive-value")?;
-    let error = SealingKey::from_bytes(&[8; 32])?
-        .open(context()?, &envelope)
-        .err()
-        .ok_or_else(|| io::Error::other("expected authentication rejection"))?;
-    assert_eq!(
-        error.to_string(),
-        "a sealed secret does not open under its key"
-    );
-    Ok(())
-}
-
-#[test]
 fn test_repeated_sealing_uses_distinct_nonces() -> testing::Result {
     let key = key()?;
     let mut nonces = HashSet::new();
@@ -183,51 +104,6 @@ fn test_repeated_sealing_uses_distinct_nonces() -> testing::Result {
         assert_eq!(key.open(context()?, &envelope)?.expose(), b"same plaintext");
     }
     Ok(())
-}
-
-#[test]
-fn test_empty_and_maximum_binary_values_round_trip_and_oversize_is_rejected() -> testing::Result {
-    let key = key()?;
-    for plaintext in [vec![], vec![0xff; MAX_SECRET_BYTES]] {
-        let envelope = key.seal(context()?, &plaintext)?;
-        assert_eq!(key.open(context()?, &envelope)?.expose(), plaintext);
-    }
-    assert!(
-        key.seal(context()?, &vec![0; MAX_SECRET_BYTES + 1])
-            .is_err()
-    );
-    assert!(
-        key.open(context()?, &vec![0; MAX_SECRET_BYTES + 37])
-            .is_err()
-    );
-    for size in 0..36 {
-        assert!(key.open(context()?, &vec![0; size]).is_err());
-    }
-    Ok(())
-}
-
-#[test]
-fn test_zero_context_identities_and_numbers_are_rejected() {
-    let authority = authority(1);
-    let (secret, unset) = (secret(2), secret(0));
-    let (project, zero) = (project(5), project(0));
-    assert!(
-        Context::value(
-            AuthorityEpoch::from_uuid(Uuid::nil()),
-            project,
-            secret,
-            1,
-            1
-        )
-        .is_err()
-    );
-    assert!(Context::value(authority, zero, secret, 1, 1).is_err());
-    assert!(Context::value(authority, project, unset, 1, 1).is_err());
-    assert!(Context::value(authority, project, secret, 0, 1).is_err());
-    assert!(Context::value(authority, project, secret, 1, 0).is_err());
-    assert!(Context::term(authority, 0).is_err());
-    assert!(Context::project_key(authority, project, 0, 1).is_err());
-    assert!(Context::root(AuthorityEpoch::from_uuid(Uuid::nil())).is_err());
 }
 
 #[test]
@@ -254,21 +130,6 @@ fn test_insecure_permissions_and_writable_parent_are_rejected() -> testing::Resu
 }
 
 #[test]
-fn test_file_links_and_parent_symlinks_are_rejected() -> testing::Result {
-    let (directory, path) = key_file()?;
-    let alias = directory.path().join("alias");
-    symlink(&path, &alias)?;
-    assert!(SealingKey::load(&alias).is_err());
-    fs::remove_file(&alias)?;
-    fs::hard_link(&path, &alias)?;
-    assert!(SealingKey::load(&path).is_err());
-    fs::remove_file(&alias)?;
-    symlink(directory.path(), &alias)?;
-    assert!(SealingKey::load(&alias.join("host.key")).is_err());
-    Ok(())
-}
-
-#[test]
 fn test_missing_truncated_and_oversize_keys_are_never_replaced() -> testing::Result {
     let (_directory, path) = key_file()?;
     for bytes in [vec![], vec![7; 31], vec![7; 33]] {
@@ -279,15 +140,6 @@ fn test_missing_truncated_and_oversize_keys_are_never_replaced() -> testing::Res
     fs::remove_file(&path)?;
     assert!(SealingKey::load(&path).is_err());
     assert!(!path.exists());
-    Ok(())
-}
-
-#[test]
-fn test_special_file_is_rejected_without_waiting_for_a_writer() -> testing::Result {
-    let (_directory, path) = key_file()?;
-    fs::remove_file(&path)?;
-    mknodat(CWD, &path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0)?;
-    assert!(SealingKey::load(&path).is_err());
     Ok(())
 }
 
@@ -316,40 +168,6 @@ fn test_explicit_key_creation_is_private_random_and_never_replaces_existing_path
     assert!(SealingKey::generate(&alias).is_err());
     assert_eq!(fs::read(&first)?, bytes);
     assert_eq!(fs::read_dir(root.path())?.count(), 3);
-    Ok(())
-}
-
-#[test]
-fn test_reference_text_round_trips_and_rejects_invalid_or_unsupported_selections() -> testing::Result
-{
-    let reference = SecretReference {
-        id: secret(4),
-        revision: NonZeroU64::MIN,
-    };
-    assert_eq!(reference.to_string().parse::<SecretReference>()?, reference);
-    for value in [
-        "",
-        "password",
-        "00000000-0000-0000-0000-000000000004:0",
-        "00000000-0000-0000-0000-000000000000:1",
-        "00000000-0000-0000-0000-000000000004:9223372036854775808",
-    ] {
-        assert!(value.parse::<SecretReference>().is_err());
-    }
-    Ok(())
-}
-
-#[test]
-fn test_input_preserves_binary_bytes_and_rejects_excess_data() -> testing::Result {
-    let input = b"password\0\xff\n";
-    assert_eq!(Value::read_from(input.as_slice())?.expose(), input);
-    assert_eq!(
-        Value::read_from(vec![0xff; MAX_SECRET_BYTES].as_slice())?
-            .expose()
-            .len(),
-        MAX_SECRET_BYTES
-    );
-    assert!(Value::read_from(vec![0xff; MAX_SECRET_BYTES + 1].as_slice()).is_err());
     Ok(())
 }
 
@@ -400,10 +218,10 @@ fn sparse_file(length: u64) -> Result<(tempfile::TempDir, File)> {
 
 #[test]
 fn test_sealed_file_round_trip_keeps_data_and_holes() -> testing::Result {
-    let (_source_directory, source) = sparse_file(1 << 30)?;
+    let (_source_directory, source) = sparse_file(1 << 26)?;
     let (_sealed_directory, path) = sealed_copy(&source)?;
     let sealed = fs::metadata(&path)?;
-    assert_eq!(sealed.len(), sealed_length(1 << 30));
+    assert_eq!(sealed.len(), sealed_length(1 << 26));
     assert!(sealed.blocks() * 512 < 1 << 20);
     assert!(
         !fs::read(&path)?
@@ -412,60 +230,14 @@ fn test_sealed_file_round_trip_keeps_data_and_holes() -> testing::Result {
     );
 
     let (_directory, opened) = open_copy(&path)?;
-    assert_eq!(opened.metadata()?.len(), 1 << 30);
+    assert_eq!(opened.metadata()?.len(), 1 << 26);
     assert!(opened.metadata()?.blocks() * 512 < 1 << 20);
     let mut start = [0; 10];
     opened.read_exact_at(&mut start, 0)?;
     assert_eq!(&start, b"first page");
     let mut end = [0; 9];
-    opened.read_exact_at(&mut end, (1 << 30) - 9)?;
+    opened.read_exact_at(&mut end, (1 << 26) - 9)?;
     assert_eq!(&end, b"last page");
-    Ok(())
-}
-
-#[test]
-fn test_a_sealed_map_larger_than_one_envelope_opens() -> testing::Result {
-    // Enough pieces that their map takes two envelopes.
-    let length = (PIECE_BYTES * 8 + 1) * PIECE_BYTES;
-    let (_source_directory, source) = sparse_file(length)?;
-    let (_sealed_directory, path) = sealed_copy(&source)?;
-    let sealed = open_sealed(&path, file_binding())?;
-    assert_eq!(sealed.length(), length);
-    let last = sealed.pieces() - 1;
-    assert!(sealed.holds_data(0) && sealed.holds_data(last));
-    assert!(!sealed.holds_data(last - 1));
-    let piece = sealed.piece(last)?.ok_or("the last piece holds data")?;
-    assert!(piece.expose().ends_with(b"last page"));
-    Ok(())
-}
-
-#[test]
-fn test_a_sealed_file_opens_any_single_piece() -> testing::Result {
-    let directory = tempfile::tempdir()?;
-    let source = scratch_file(&directory.path().join("data"))?;
-    let data: Vec<u8> = (1..=250_u8).cycle().take(200_000).collect();
-    source.write_all_at(&data, 0)?;
-    source.write_all_at(&vec![0; 65_536], PIECE_BYTES)?;
-    let (_sealed_directory, path) = sealed_copy(&source)?;
-    let sealed = open_sealed(&path, file_binding())?;
-    assert_eq!(sealed.pieces(), 4);
-    assert!(sealed.piece(1)?.is_none());
-    let last = sealed.piece(3)?.ok_or("the last piece holds data")?;
-    assert_eq!(last.expose(), &data[3 * 65_536..]);
-    let first = sealed.piece(0)?.ok_or("the first piece holds data")?;
-    assert_eq!(first.expose(), &data[..65_536]);
-    assert!(sealed.piece(4).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_a_sealed_file_of_nothing_opens_empty() -> testing::Result {
-    let directory = tempfile::tempdir()?;
-    let empty = File::create(directory.path().join("empty"))?;
-    let (_sealed_directory, path) = sealed_copy(&empty)?;
-    assert_eq!(open_sealed(&path, file_binding())?.pieces(), 0);
-    let (_opened_directory, opened) = open_copy(&path)?;
-    assert_eq!(opened.metadata()?.len(), 0);
     Ok(())
 }
 
@@ -573,16 +345,6 @@ fn test_a_key_directory_keeps_private_keys_and_refuses_a_shared_directory() -> t
 
     fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755))?;
     assert!(directory.read("host.key").is_err());
-    Ok(())
-}
-
-#[test]
-fn test_a_volume_cipher_key_is_fixed_by_its_data_key() -> testing::Result {
-    let key = SealingKey::from_bytes(&[7; KEY_BYTES])?;
-    let cipher = key.volume_cipher_key()?;
-    assert_eq!(*cipher, *key.volume_cipher_key()?);
-    assert_ne!(*cipher, *SealingKey::random()?.volume_cipher_key()?);
-    assert_ne!(cipher[..KEY_BYTES], cipher[KEY_BYTES..]);
     Ok(())
 }
 

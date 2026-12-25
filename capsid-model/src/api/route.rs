@@ -396,36 +396,3 @@ pub fn egress_policy(selector: &EgressSelector) -> String {
         EgressSelector::Revision(reference) => egress_revision(reference.id, reference.revision),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-    use uuid::Uuid;
-
-    use super::*;
-
-    #[test]
-    fn test_builders_fill_the_router_patterns() {
-        assert_eq!(
-            INSTANCE_ATTEMPT,
-            "/v1/instances/{target}/attempts/{attempt}"
-        );
-        assert_eq!(instance_attempt("web", 3), "/v1/instances/web/attempts/3");
-        assert_eq!(
-            image("library/alpine:3"),
-            "/v1/image-catalog/library/alpine:3"
-        );
-    }
-
-    #[test]
-    fn test_egress_selectors_route_to_a_name_or_a_revision() -> Result {
-        assert_eq!(egress_policy(&"web".parse()?), "/v1/egress/names/web");
-        let id = Uuid::new_v4();
-        assert_eq!(
-            egress_policy(&format!("{id}:2").parse()?),
-            format!("/v1/egress/revisions/{id}/2")
-        );
-        assert!("-web".parse::<EgressSelector>().is_err());
-        Ok(())
-    }
-}

@@ -411,11 +411,6 @@ impl Sockets {
             inner.remove(id, CLOSE_ERROR, "the upgrade did not finish");
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn count(&self) -> usize {
-        lock(&self.inner).entries.len()
-    }
 }
 
 fn check_attachment(attachment: Option<&str>) -> Result<(), SocketError> {

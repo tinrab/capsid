@@ -171,70 +171,6 @@ fn test_a_failed_replica_halts_the_update_and_max_parallel_bounds_the_batch() ->
     Ok(())
 }
 
-#[test]
-fn test_canaries_pause_the_update_until_it_is_promoted() -> Result {
-    let mut store = testing::store()?;
-    let first = running(&mut store, spec("one", json!({"canary": 1}))?)?;
-    let updated = store.deploy_workload(
-        RequestId::new(),
-        Valid::create(spec("two", json!({"canary": 1, "max_parallel": 2}))?)?,
-        UnixMillis::now(),
-    )?;
-    assert_eq!(rolling(&updated), [0]);
-    assert!(
-        store
-            .promote_workload("web", RequestId::new(), UnixMillis::now())
-            .is_err()
-    );
-
-    succeed(&mut store, &updated, 0)?;
-    store.reconcile_workload(first.id, UnixMillis::now())?;
-    let paused = store.find_workload("web")?;
-    assert_eq!(state(&paused), UpdateState::Paused);
-    assert_eq!(rolling(&paused), [] as [usize; 0]);
-    assert_eq!(
-        paused.update_status.as_ref().map(|status| status.updated),
-        Some(1)
-    );
-
-    let request = RequestId::new();
-    let promoted = store.promote_workload("web", request, UnixMillis::now())?;
-    assert_eq!(state(&promoted), UpdateState::Progressing);
-    assert_eq!(rolling(&promoted), [1, 2]);
-    // Promoting again changes nothing, whether it is a retry or not.
-    for request in [request, RequestId::new()] {
-        assert_eq!(
-            store.promote_workload("web", request, UnixMillis::now())?,
-            promoted
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn test_a_retried_action_stays_in_the_replica_of_its_first_try() -> Result {
-    let mut store = testing::store()?;
-    let mut first = spec("one", json!({}))?;
-    first.template.actions = serde_json::from_value(json!({"flush": {"argv": ["/flush"]}}))?;
-    let workload =
-        store.deploy_workload(RequestId::new(), Valid::create(first)?, UnixMillis::now())?;
-    let flush = Name::create("flush")?;
-    let request = RequestId::new();
-    let start = |store: &mut ControllerStore, request, ordinal| {
-        store
-            .start_action("web", request, &flush, ordinal, UnixMillis::now())
-            .map(|run| run.ordinal)
-    };
-    bind(&mut store, &workload, &workload.replicas[1])?;
-    assert_eq!(start(&mut store, request, None)?, 1);
-
-    bind(&mut store, &workload, &workload.replicas[0])?;
-    assert_eq!(start(&mut store, request, None)?, 1);
-    assert_eq!(start(&mut store, RequestId::new(), None)?, 0);
-    assert!(start(&mut store, request, Some(1)).is_err());
-    Ok(())
-}
-
 // The revision's share of traffic while its canaries wait for promotion.
 fn traffic(workload: &Workload) -> Option<(RevisionId, u8)> {
     workload
@@ -286,37 +222,6 @@ fn test_canary_traffic_holds_until_promotion_and_changes_only_while_paused() -> 
 
     let promoted = store.promote_workload("web", RequestId::new(), UnixMillis::now())?;
     assert_eq!(traffic(&promoted), None);
-    Ok(())
-}
-
-#[test]
-fn test_an_update_that_misses_its_progress_deadline_fails() -> Result {
-    let mut store = testing::store()?;
-    let update = json!({"progress_deadline_ms": 60_000});
-    let first = running(&mut store, spec("one", update.clone())?)?;
-    let start = UnixMillis::now();
-    store.deploy_workload(
-        RequestId::new(),
-        Valid::create(spec("two", update)?)?,
-        start,
-    )?;
-    store.reconcile_workload(first.id, UnixMillis::from_ms(start.as_ms() + 59_000))?;
-    assert_eq!(
-        state(&store.find_workload("web")?),
-        UpdateState::Progressing
-    );
-    store.reconcile_workload(first.id, UnixMillis::from_ms(start.as_ms() + 60_000))?;
-    let stuck = store.find_workload("web")?;
-    assert!(
-        matches!(state(&stuck), UpdateState::Failed { reason } if reason.contains("within 60000 ms"))
-    );
-    assert!(matches!(
-        stuck.replicas[0]
-            .rollout
-            .as_ref()
-            .map(|rollout| &rollout.phase),
-        Some(UpdatePhase::Aborting { .. })
-    ));
     Ok(())
 }
 

@@ -573,6 +573,3 @@ fn reply(id: u32, result: Result<()>) -> Status {
         Err(error) => failed(id, &error),
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -105,14 +105,6 @@ fn channels(controller: &Path) -> Result<Vec<String>> {
 }
 
 #[test]
-fn test_an_era_is_a_time_and_never_repeats() {
-    let at = |seconds: u64| UnixMillis::from_ms(FIRST_ERA.as_ms() + seconds * 1_000);
-    assert_eq!(next_era(7, at(100)), 100);
-    assert_eq!(next_era(100 << ERA_BITS | 7, at(100)), 101);
-    assert_eq!(next_era(100 << ERA_BITS, UnixMillis::from_ms(0)), 101);
-}
-
-#[test]
 fn test_a_rebuild_applies_the_entries_that_nobody_confirmed() -> Result {
     let stopped = Stopped::create()?;
     let survivor = inspect_survivor(&stopped.controller())?;

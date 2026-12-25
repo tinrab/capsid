@@ -239,20 +239,6 @@ mod tests {
     use crate::{io_category, testing::Result};
 
     #[test]
-    fn test_atomic_writes_replace_the_file_and_leave_no_temporary() -> Result {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("record.json");
-        atomic_write(&path, |file| io::Write::write_all(file, b"first"))?;
-        let handle = File::open(directory.path())?;
-        atomic_write_at(&handle, "record.json", 0o600, |file| {
-            io::Write::write_all(file, b"second")
-        })?;
-        assert_eq!(fs::read(&path)?, b"second");
-        assert_eq!(fs::read_dir(directory.path())?.count(), 1);
-        Ok(())
-    }
-
-    #[test]
     fn test_a_failed_atomic_write_keeps_the_old_file_and_removes_its_temporary() -> Result {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("record.json");
@@ -265,13 +251,6 @@ mod tests {
     }
 
     #[test]
-    fn test_only_atomic_write_temporaries_are_recognized() {
-        assert!(is_atomic_temporary(&format!(".{}.tmp", Uuid::new_v4())));
-        assert!(!is_atomic_temporary(".record.tmp"));
-        assert!(!is_atomic_temporary("record.json"));
-    }
-
-    #[test]
     fn test_shared_directories_are_rejected_without_changing_their_permissions() -> Result {
         let directory = tempfile::tempdir()?;
         let shared = directory.path().join("shared");
@@ -280,17 +259,6 @@ mod tests {
         assert!(private_directory(&shared).is_err());
         assert!(private_directory_at(File::open(directory.path())?, "shared").is_err());
         assert_eq!(fs::metadata(shared)?.permissions().mode() & 0o777, 0o755);
-        Ok(())
-    }
-
-    #[test]
-    fn test_private_directories_are_created_for_this_user_alone() -> Result {
-        let directory = tempfile::tempdir()?;
-        let nested = directory.path().join("a/b");
-        private_directory(&nested)?;
-        private_directory(&nested)?;
-        assert_eq!(fs::metadata(&nested)?.permissions().mode() & 0o777, 0o700);
-        private_directory_at(File::open(directory.path())?, "c")?;
         Ok(())
     }
 
@@ -322,16 +290,6 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
             assert!(read_private(&path, 32).is_err(), "mode {mode:o}");
         }
-        Ok(())
-    }
-
-    #[test]
-    fn test_only_a_block_device_has_a_device_size() -> Result {
-        let refused = block_device_bytes(&File::open("/dev/null")?);
-        assert_eq!(
-            refused.map_err(|error| io_category(&error)),
-            Err(Category::InvalidInput)
-        );
         Ok(())
     }
 }

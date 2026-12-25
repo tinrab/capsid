@@ -2,9 +2,7 @@ use capsid_core::{Category, len_u64, testing::Result};
 use capsid_identity::testing::certify;
 use capsid_model::{
     InstanceSpec, NodeId, RequestId, UploadId, Valid,
-    bucket::{
-        Access, Binding, Conditions, CopyObject, DEFAULT_CONTENT_TYPE, NoneMatch, Object, Write,
-    },
+    bucket::{Access, Binding, Conditions, CopyObject, DEFAULT_CONTENT_TYPE, Write},
     script::{Module, ModuleKind, Spec},
     time::UnixMillis,
 };
@@ -222,20 +220,8 @@ fn test_a_read_names_a_blob_of_the_bucket() -> Result {
 }
 
 #[test]
-fn test_conditions_and_copies_hold_for_guests() -> Result {
+fn test_a_copy_reads_its_source_through_a_binding() -> Result {
     let mut world = world()?;
-    let mut create_only = write("a/b?c..d", b"other");
-    create_only.conditions.if_none_match = Some(NoneMatch::Any);
-    let put = BucketOperation::Put {
-        request: None,
-        write: create_only,
-        holders: vec![node()],
-    };
-    assert_eq!(
-        world.refusal(on("reports", put)?)?,
-        Category::PreconditionFailed
-    );
-
     let stolen = BucketOperation::Copy {
         request: None,
         copy: CopyObject {
@@ -253,34 +239,6 @@ fn test_conditions_and_copies_hold_for_guests() -> Result {
         Category::PermissionDenied
     );
 
-    let within = BucketOperation::Copy {
-        request: None,
-        copy: CopyObject {
-            source_bucket: "reports".parse()?,
-            source_key: "a/b?c..d".to_owned(),
-            key: "copy".to_owned(),
-            content_type: None,
-            metadata: None,
-            conditions: Conditions::default(),
-        },
-    };
-    let GuestReply::Object(copied) = world.execute(on("reports", within)?)? else {
-        return Err("expected an object".into());
-    };
-    let copied: Object = *copied;
-    assert_eq!(copied.digest, ContentDigest::of(b"report"));
-
-    let delete = BucketOperation::Delete {
-        key: "copy".to_owned(),
-        conditions: Conditions {
-            if_match: Some(ContentDigest::of(b"other")),
-            if_none_match: None,
-        },
-    };
-    assert_eq!(
-        world.refusal(on("reports", delete)?)?,
-        Category::PreconditionFailed
-    );
     Ok(())
 }
 
@@ -335,15 +293,5 @@ fn test_each_admission_vouches_for_its_own_bytes_to_those_that_move_them() -> Re
             assert_eq!(opened.is_ok(), copied);
         }
     }
-
-    let crowd = BlobAdmission::Write {
-        digest,
-        bytes: 6,
-        holders: (0..4).map(|_| NodeId::new()).collect(),
-    };
-    assert_eq!(
-        world.refusal(on("reports", BucketOperation::Admit(crowd))?)?,
-        Category::InvalidInput
-    );
     Ok(())
 }

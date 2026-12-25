@@ -8,25 +8,6 @@ use capsid_protocol::image::ImageDefaults;
 use super::*;
 
 #[test]
-fn test_conversion_identity_pins_manifest_assets_and_materialization_recipe() -> Result {
-    let a = ContentDigest::read(b"manifest-a".as_slice())?;
-    let b = ContentDigest::read(b"manifest-b".as_slice())?;
-    assert_eq!(
-        ConversionKey::create(&a, "assets-a")?,
-        ConversionKey::create(&a, "assets-a")?
-    );
-    assert_ne!(
-        ConversionKey::create(&a, "assets-a")?,
-        ConversionKey::create(&b, "assets-a")?
-    );
-    assert_ne!(
-        ConversionKey::create(&a, "assets-a")?,
-        ConversionKey::create(&a, "assets-b")?
-    );
-    Ok(())
-}
-
-#[test]
 fn test_conversion_ownership_is_exclusive_and_released_with_the_guard() -> Result {
     let root = tempfile::tempdir()?;
     let state = StateRoot::new(root.path());

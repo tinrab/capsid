@@ -55,10 +55,6 @@ pub(crate) fn bootstrap(node: NodeId, endpoint: Endpoint) -> Result<Identity, Er
     Ok(capsid_identity::bootstrap(node, Some(endpoint), UnixMillis::now())?.0)
 }
 
-pub(crate) fn authority() -> Result<Identity, Error> {
-    bootstrap(NodeId::new(), Endpoint::try_from(free_address()?)?)
-}
-
 pub(crate) fn enrollment(grant: &Grant, node: NodeId, role: Role) -> Result<Enrollment, Error> {
     Ok(Enrollment {
         cluster: grant.cluster.id,

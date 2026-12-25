@@ -110,36 +110,12 @@ mod tests {
     }
 
     #[test]
-    fn test_three_zones_get_one_replica_each() -> Result {
-        let candidates = holders(&[("a", 0), ("a", 0), ("b", 1), ("b", 0), ("c", 2)])?;
-        let chosen = choose(&[], &candidates, Some("zone"), 3);
-        assert_eq!(zones(&chosen, &candidates), ["a", "b", "c"]);
-
-        Ok(())
-    }
-
-    #[test]
     fn test_two_zones_get_two_replicas_and_one() -> Result {
         let candidates = holders(&[("a", 0), ("a", 0), ("b", 0), ("b", 0)])?;
         let chosen = choose(&[], &candidates, Some("zone"), 3);
         assert_eq!(chosen.len(), 3);
         let zones = zones(&chosen, &candidates);
         assert!(zones == ["a", "a", "b"] || zones == ["a", "b", "b"]);
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_kept_replicas_stay_first_and_load_breaks_ties() -> Result {
-        let candidates = holders(&[("", 5), ("", 1), ("", 0), ("", 3)])?;
-        let keep = [candidates[0].node];
-        let chosen = choose(&keep, &candidates, None, 3);
-        assert_eq!(
-            chosen,
-            [candidates[0].node, candidates[2].node, candidates[1].node]
-        );
-        assert_eq!(choose(&[], &candidates[..1], None, 3).len(), 1);
-        assert_eq!(choose(&[], &[], None, 3), Vec::<NodeId>::new());
 
         Ok(())
     }

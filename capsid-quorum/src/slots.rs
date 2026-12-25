@@ -93,27 +93,3 @@ impl<K: Copy + Ord, S> Slots<K, S> {
         removed
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-
-    use super::*;
-
-    #[test]
-    fn test_a_request_past_the_routes_finds_a_removed_store_gone() -> Result {
-        let slots: Slots<u8, u32> = Slots::default();
-        let (kept, left) = (slots.slot(1), slots.slot(2));
-        assert_eq!(kept.with(|| Ok(10), |store| Ok(*store))?, Some(10));
-        assert_eq!(left.with(|| Ok(20), |store| Ok(*store))?, Some(20));
-
-        assert_eq!(slots.keep(|key| *key == 1), [(2, 20)]);
-        assert_eq!(kept.with(|| Ok(11), |store| Ok(*store))?, Some(10));
-        assert_eq!(left.with(|| Ok(21), |store| Ok(*store))?, None);
-
-        // It returns, and opens again.
-        assert_eq!(slots.keep(|_| true), [] as [(u8, u32); 0]);
-        assert_eq!(left.with(|| Ok(22), |store| Ok(*store))?, Some(22));
-        Ok(())
-    }
-}

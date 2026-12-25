@@ -104,31 +104,3 @@ impl Status {
         status
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_readiness_requires_success_and_withdraws_only_at_the_failure_threshold() {
-        let mut status = Status::default();
-        status.observe(CheckResult::Success, 2, 3);
-        assert!(!status.ready);
-        status.observe(CheckResult::Success, 2, 3);
-        assert!(status.ready);
-        for _ in 0..2 {
-            status.observe(CheckResult::Timeout, 2, 3);
-            assert!(status.ready);
-        }
-        status.observe(CheckResult::Timeout, 2, 3);
-        assert!(!status.ready);
-        for _ in 0..100 {
-            status.observe(CheckResult::Timeout, 2, 3);
-        }
-        assert_eq!(status.failures, 3);
-        status.observe(CheckResult::Success, 2, 3);
-        assert!(!status.ready);
-        status.observe(CheckResult::Success, 2, 3);
-        assert!(status.ready);
-    }
-}

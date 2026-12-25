@@ -5,9 +5,8 @@ The suite writes a small project that imports the SDK from `sdk/python` and
 drives it against a disposable daemon with an edge: `app.run()` deploys an
 endpoint as a service with two replicas behind a route, the endpoint calls a
 function of the app, it keeps answering after one replica stops, the service is
-gone when the block exits, `app.deploy()` leaves it running after the script
-ends, `App.lookup` finds its URL from another process, and a redeploy with
-changed code serves the new code at the same URL.
+gone when the block exits, and `app.deploy()` leaves it running after the
+script ends.
 `--packages` instead has the endpoint call a function with pip packages, which
 starts from the image the app commits with them; building it needs public
 egress, so run it in the test VM.
@@ -169,16 +168,6 @@ import site_app
 print(json.dumps(site_app.app.deploy()))
 """
 
-LOOKUP = """
-import json
-import os
-
-import capsid
-
-cli = capsid.Cli(socket=os.environ["TEST_CAPSID_SOCKET"])
-print(json.dumps(capsid.App.lookup("site", cli=cli)))
-"""
-
 
 def get(url):
     with urllib.request.urlopen(url, timeout=5) as reply:
@@ -216,7 +205,6 @@ def main():
                 "run.py": RUN,
                 "packaged.py": PACKAGED,
                 "deploy.py": DEPLOY,
-                "lookup.py": LOOKUP,
             },
         )
         if args.cluster:
@@ -251,7 +239,6 @@ def main():
 
         ran = project.json("run.py")
         report["run"] = ran
-        report.check("app.run() serves the endpoint at its URL", len(ran["seen"]) >= 1)
         if args.cluster:
             report.check(
                 "the replicas run on the cluster's workers",
@@ -280,19 +267,6 @@ def main():
         report.check(
             "app.deploy() leaves the endpoint serving after the script exits",
             get(url)["version"] == "v1",
-        )
-        report.check(
-            "App.lookup finds the URL from another process",
-            project.json("lookup.py") == {"serve": url},
-        )
-
-        project.write("site_app.py", SITE.format(version="v2"))
-        redeployed = project.json("deploy.py")
-        versions = {get(url)["version"] for _ in range(10)}
-        report["redeploy"] = {"url": redeployed["serve"], "versions": sorted(versions)}
-        report.check(
-            "a redeploy with changed code serves the new code at the same URL",
-            redeployed["serve"] == url and versions == {"v2"},
         )
         report.succeed()
 

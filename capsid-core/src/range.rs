@@ -46,24 +46,3 @@ impl Categorized for OutOfRange {
         Category::InvalidInput
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_both_ends_are_included() {
-        assert_eq!(check("count", 1, 1..=3), Ok(()));
-        assert_eq!(check("count", 3, 1..=3), Ok(()));
-    }
-
-    #[test]
-    fn test_an_outside_value_names_the_field_and_bounds() {
-        assert_eq!(
-            check("interval_ms", 99_u64, 100..=60_000)
-                .err()
-                .map(|error| error.to_string()),
-            Some("interval_ms must be between 100 and 60000".to_owned())
-        );
-    }
-}

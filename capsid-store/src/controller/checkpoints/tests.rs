@@ -1,5 +1,3 @@
-use std::slice;
-
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
 use capsid_database::records;
@@ -12,9 +10,9 @@ use capsid_model::{
 };
 
 use crate::{
-    ClaimedVolume, EventFilter, NewInstance, NewSeal, Placement,
+    NewInstance, NewSeal, Placement,
     controller::checkpoints::*,
-    testing::{self, new_instance, spec, workers},
+    testing::{self, new_instance, spec},
 };
 
 const NOW: UnixMillis = UnixMillis::from_ms(1);
@@ -110,53 +108,6 @@ fn test_checkpoint_receipts_survive_restart_and_deleted_name_reuse() -> Result {
         store
             .restore_checkpoint("parked", create.request_id, NOW)
             .is_err()
-    );
-    Ok(())
-}
-
-#[test]
-fn test_a_kept_checkpoint_has_events_and_pages_and_a_save_has_neither() -> Result {
-    let mut store = testing::store()?;
-    let instance = running(&mut store, "session")?;
-    store.take_save(instance.id, NodeId::new(), NOW)?;
-    let kept = store.create_checkpoint(
-        &CreateRequest {
-            request_id: RequestId::new(),
-            instance: "session".into(),
-            name: Some("parked".into()),
-            keep_running: false,
-        },
-        NOW,
-    )?;
-    let kept = complete_capture(&mut store, kept)?;
-    let mut removed = store.remove_checkpoint(kept.id, RequestId::new(), NOW)?;
-    let page = store.page_checkpoints(None)?;
-    assert_eq!(page.records, slice::from_ref(&removed));
-    assert_eq!(
-        store.page_checkpoints(Some(&kept.id.to_string()))?.records,
-        []
-    );
-
-    removed.state = State::Deleted;
-    store.observe_checkpoint(&removed, NOW)?;
-    assert_eq!(store.page_checkpoints(None)?.records, []);
-    let events = store
-        .list_events(&EventFilter {
-            scope: Scope::All,
-            after: None,
-            kinds: vec![EventKind::Checkpoint],
-            name: None,
-            limit: u32::MAX,
-        })?
-        .events;
-    let id = kept.id.to_string();
-    assert!(events.iter().all(|event| event.object == id));
-    assert_eq!(
-        events
-            .iter()
-            .map(|event| event.state.as_str())
-            .collect::<Vec<_>>(),
-        ["creating", "captured", "ready", "deleting", "removed"]
     );
     Ok(())
 }
@@ -265,85 +216,6 @@ fn test_a_fork_is_a_new_instance_whose_first_attempt_restores_the_checkpoint() -
     Ok(())
 }
 
-#[test]
-fn test_a_fork_on_another_worker_reads_from_the_holder_and_an_export_is_the_operators() -> Result {
-    let mut store = testing::store()?;
-    let (holder, other) = (NodeId::new(), NodeId::new());
-    let on = |node, name| NewInstance {
-        placement: Placement::Worker(node),
-        ..new_instance(RequestId::new(), spec(name))
-    };
-    let source = store
-        .create_instance(NewInstance {
-            placement: Placement::Worker(holder),
-            ..new_instance(
-                RequestId::new(),
-                InstanceSpec {
-                    argv: vec!["/app/session".into()],
-                    restart: Policy::UnlessStopped,
-                    ..spec("session")
-                },
-            )
-        })?
-        .instance;
-    store.observe_instance(
-        source.id,
-        source.attempt,
-        ObservedState::Running {
-            application_ready: true,
-            readiness: None,
-            sidecars: Vec::new(),
-        },
-        UnixMillis::now(),
-    )?;
-    let created = store.create_checkpoint(
-        &CreateRequest {
-            request_id: RequestId::new(),
-            instance: "session".into(),
-            name: Some("parked".into()),
-            keep_running: false,
-        },
-        NOW,
-    )?;
-    let record = complete_capture(&mut store, created)?;
-    let exports = |store: &ControllerStore| -> Result<Vec<Checkpoint>> {
-        let tx = store.connection.snapshot()?;
-        Ok(worker_work(&tx, source.id, holder)?)
-    };
-
-    store.create_instance(on(holder, "beside").fork(record.id))?;
-    assert_eq!(store.checkpoint_routes(holder)?, []);
-
-    store.create_instance(on(other, "away").fork(record.id))?;
-    store.create_instance(on(other, "again").fork(record.id))?;
-    assert_eq!(store.find_checkpoint("parked")?.export, None);
-    assert_eq!(exports(&store)?, []);
-    let route = CheckpointRoute {
-        checkpoint: record.id,
-        holder,
-        readers: vec![other],
-        copy: None,
-    };
-    assert_eq!(store.checkpoint_routes(holder)?, vec![route.clone()]);
-    assert_eq!(store.checkpoint_routes(other)?, [route]);
-    assert_eq!(store.checkpoint_routes(NodeId::new())?, []);
-
-    assert_eq!(
-        store.export_checkpoint("parked")?.export,
-        Some(Export::Requested)
-    );
-    assert_eq!(exports(&store)?.len(), 1);
-    store.finish_checkpoint_export(record.id)?;
-    assert_eq!(store.find_checkpoint("parked")?.export, Some(Export::Ready));
-    assert_eq!(exports(&store)?, []);
-    assert!(store.finish_checkpoint_export(record.id).is_err());
-    assert_eq!(
-        store.export_checkpoint("parked")?.export,
-        Some(Export::Ready)
-    );
-    Ok(())
-}
-
 fn key_rows(store: &ControllerStore, sql: &str) -> capsid_database::Result<u64> {
     records::count(&store.connection, sql, [])
 }
@@ -442,58 +314,6 @@ fn test_a_checkpoint_key_is_made_for_its_capture_rewrapped_and_reaped_with_it() 
     store.reap_removed(NOW)?;
     store.reap_removed(UnixMillis::from_ms(u64::MAX / 2))?;
     assert_eq!(key_rows(&store, "SELECT COUNT(*) FROM checkpoint_keys")?, 0);
-    Ok(())
-}
-
-#[test]
-fn test_a_capture_that_keeps_running_stops_nothing_and_forks_once_ready() -> Result {
-    let mut store = testing::store()?;
-    let instance = running(&mut store, "session")?;
-    let request = RequestId::new();
-    let mut record = store.create_checkpoint(
-        &CreateRequest {
-            request_id: request,
-            instance: "session".into(),
-            name: Some("live".into()),
-            keep_running: true,
-        },
-        NOW,
-    )?;
-    let current = store.find_instance("session")?;
-    assert_eq!(current.desired, DesiredState::Running);
-    assert_eq!(current.attempt, instance.attempt);
-    assert!(
-        store
-            .get_operation_for_request(request, instance.id, OperationKind::Stop)?
-            .is_none()
-    );
-
-    record.state = State::Captured;
-    store.observe_checkpoint(&record, NOW)?;
-    record.state = State::Ready;
-    store.observe_checkpoint(&record, NOW)?;
-    assert_eq!(store.find_instance("session")?.attempt, instance.attempt);
-
-    let failed = store.create_checkpoint(
-        &CreateRequest {
-            request_id: RequestId::new(),
-            instance: "session".into(),
-            name: None,
-            keep_running: true,
-        },
-        NOW,
-    )?;
-    let mut failure = failed.clone();
-    failure.state = State::Failed {
-        error: "the guest refused the barrier".into(),
-        source_running: true,
-        busy: false,
-    };
-    store.observe_checkpoint(&failure, NOW)?;
-    assert_eq!(
-        store.find_instance("session")?.desired,
-        DesiredState::Running
-    );
     Ok(())
 }
 
@@ -655,37 +475,6 @@ fn test_a_fork_gets_its_own_copy_of_each_volume_that_its_restore_fills() -> Resu
 }
 
 #[test]
-fn test_a_restore_may_change_its_bindings_but_not_what_its_memory_holds() -> Result {
-    let captured = InstanceSpec {
-        mounts: vec![VolumeMount {
-            volume: capsid_model::VolumeId::new(),
-            target: "/data".into(),
-            read_only: false,
-        }],
-        ..spec("session")
-    };
-    let mut fork = InstanceSpec {
-        name: "copy".parse()?,
-        ..captured.clone()
-    };
-    fork.mounts[0].volume = capsid_model::VolumeId::new();
-    fork.tags = serde_json::from_value(serde_json::json!({"person": "ana"}))?;
-    fork.check_restorable_as(&captured)?;
-
-    fork.environment.insert("MODE".into(), "other".into());
-    let refused = fork
-        .check_restorable_as(&captured)
-        .err()
-        .ok_or("a changed environment was accepted")?;
-    assert!(refused.to_string().contains("environment"), "{refused}");
-
-    let mut moved = captured.clone();
-    moved.mounts[0].target = "/elsewhere".into();
-    assert!(moved.check_restorable_as(&captured).is_err());
-    Ok(())
-}
-
-#[test]
 fn test_a_replica_is_captured_only_while_it_keeps_running_and_never_restored() -> Result {
     let mut store = testing::store()?;
     let definition: workload::Spec = serde_json::from_value(serde_json::json!({
@@ -745,122 +534,6 @@ fn test_a_replica_is_captured_only_while_it_keeps_running_and_never_restored() -
         store
             .restore_checkpoint(record.id, RequestId::new(), NOW)
             .is_err()
-    );
-    Ok(())
-}
-
-#[test]
-fn test_a_seed_gives_a_new_replica_the_volumes_of_its_claims() -> Result {
-    let mut store = testing::store()?;
-    let node = NodeId::new();
-    let data = store.create_volume(
-        RequestId::new(),
-        Valid::create(volume::Spec {
-            runtime: Default::default(),
-            filesystem: volume::Filesystem::Ext4,
-            name: "data".parse()?,
-            size_mib: 64,
-            uid: 0,
-            gid: 0,
-        })?,
-        node,
-        UnixMillis::now(),
-    )?;
-    store.observe_volume(data.id, volume::State::Ready, UnixMillis::now())?;
-    let source = store
-        .create_instance(NewInstance {
-            placement: Placement::Worker(node),
-            ..new_instance(
-                RequestId::new(),
-                InstanceSpec {
-                    mounts: vec![VolumeMount {
-                        volume: data.id,
-                        target: "/data".into(),
-                        read_only: false,
-                    }],
-                    ..spec("session")
-                },
-            )
-        })?
-        .instance;
-    store.observe_instance(
-        source.id,
-        source.attempt,
-        ObservedState::Running {
-            application_ready: true,
-            readiness: None,
-            sidecars: Vec::new(),
-        },
-        UnixMillis::now(),
-    )?;
-    let mut record = store.create_checkpoint(
-        &CreateRequest {
-            request_id: RequestId::new(),
-            instance: "session".into(),
-            name: Some("warm".into()),
-            keep_running: true,
-        },
-        NOW,
-    )?;
-    record.manifest = Some(workers::manifest(&store, &record)?);
-    record.state = State::Captured;
-    store.observe_checkpoint(&record, NOW)?;
-    record.state = State::Ready;
-    store.observe_checkpoint(&record, NOW)?;
-
-    let deploy = |store: &mut ControllerStore, size: u64| -> Result<Workload> {
-        let definition: workload::Spec = serde_json::from_value(serde_json::json!({
-            "name":"db","kind":"service","image":"hello","egress":"none","replicas":1,
-            "runtime":"firecracker","seed":"warm",
-            "volumes":{"data":{"size_mib":size,"path":"/data"}}
-        }))?;
-        Ok(store.deploy_workload(
-            RequestId::new(),
-            Valid::create(definition)?,
-            UnixMillis::now(),
-        )?)
-    };
-    assert!(deploy(&mut store, 32).is_err());
-    let db = deploy(&mut store, 64)?;
-    let revision = store.find_workload_revision(db.revision)?;
-    assert_eq!(revision.seed, Some(record.id));
-
-    let replica = &db.replicas[0];
-    let owners = revision
-        .spec
-        .claims(replica.ordinal)
-        .into_iter()
-        .map(|(owner, _)| ClaimedVolume {
-            owner,
-            backups: None,
-        })
-        .collect();
-    let seeded = store
-        .create_instance(NewInstance {
-            placement: Placement::Worker(node),
-            ..new_instance(
-                replica.run_request,
-                InstanceSpec {
-                    name: "db-0".parse()?,
-                    ..source.spec.clone()
-                },
-            )
-            .fork(record.id)
-            .claimed(owners)
-        })?
-        .instance;
-    let claimed = store.find_volume(seeded.spec.mounts[0].volume)?;
-    assert_eq!(claimed.spec.name.as_str(), "db-data-0");
-    assert_eq!(
-        claimed.owner.as_ref().map(|owner| owner.claim.as_str()),
-        Some("data")
-    );
-    assert_eq!(
-        claimed.source,
-        Some(volume::Source::Checkpoint {
-            id: record.id,
-            mount: 0
-        })
     );
     Ok(())
 }

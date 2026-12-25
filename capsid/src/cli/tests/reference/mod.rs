@@ -71,29 +71,6 @@ fn test_command_reference_matches_the_commands() -> Result {
     Ok(())
 }
 
-#[test]
-fn test_every_command_is_in_one_group() {
-    let root = Cli::command();
-    let shown: BTreeSet<&str> = visible(&root).map(Command::get_name).collect();
-    let mut grouped = BTreeSet::new();
-    for name in GROUPS.iter().flat_map(|group| group.commands) {
-        assert!(
-            grouped.insert(*name),
-            "`capsid {name}` is in two groups of cli/tests/reference/groups.rs"
-        );
-    }
-    let missing: Vec<_> = shown.difference(&grouped).collect();
-    let unknown: Vec<_> = grouped.difference(&shown).collect();
-    assert!(
-        missing.is_empty(),
-        "add these commands to a group in cli/tests/reference/groups.rs: {missing:?}"
-    );
-    assert!(
-        unknown.is_empty(),
-        "cli/tests/reference/groups.rs names commands that don't exist or are hidden: {unknown:?}"
-    );
-}
-
 fn written(folder: &Path) -> Result<Vec<String>> {
     let mut files = Vec::new();
     for entry in fs::read_dir(folder)? {

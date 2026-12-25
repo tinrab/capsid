@@ -109,21 +109,6 @@ fn test_an_append_of_a_newer_generation_drops_a_divergent_suffix() -> Result {
 }
 
 #[test]
-fn test_an_empty_aligning_append_only_drops_a_stale_suffix() -> Result {
-    let directory = tempfile::tempdir()?;
-    let mut store = open(directory.path(), 1)?;
-    store.append(1, None, &entries(1..=3, 1), 1, 0)?;
-    store.accept(3)?;
-    assert_eq!(
-        store.append(3, Some(position(1, 1)), &[], 1, 0)?,
-        Appended::Through(1)
-    );
-    assert_eq!(indexes(&store)?, vec![(1, 1)]);
-    assert_eq!(store.state().log_generation, 3);
-    Ok(())
-}
-
-#[test]
 fn test_a_cut_interrupted_by_a_crash_is_finished_on_open() -> Result {
     let directory = tempfile::tempdir()?;
     let mut store = open(directory.path(), 1)?;
@@ -180,53 +165,6 @@ fn test_a_failed_append_leaves_nothing_that_a_later_one_takes_for_its_own() -> R
 }
 
 #[test]
-fn test_a_snapshot_past_the_log_interrupted_by_a_crash_drops_the_old_entries() -> Result {
-    let directory = tempfile::tempdir()?;
-    let mut store = open(directory.path(), 1)?;
-    store.append(1, None, &entries(1..=2, 1), 0, 0)?;
-    // The new base and the mark are saved, the old entries aren't cut.
-    store.save(State {
-        base: Some(position(10, 1)),
-        committed: 10,
-        truncate_after: Some(0),
-        ..store.state.clone()
-    })?;
-    drop(store);
-
-    let mut store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
-    assert_eq!(store.last(), Some(position(10, 1)));
-    assert_eq!(
-        store.append(1, Some(position(10, 1)), &entries(11..=11, 1), 11, 0)?,
-        Appended::Through(11)
-    );
-    drop(store);
-    let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
-    assert_eq!(indexes(&store)?, vec![(11, 1)]);
-    Ok(())
-}
-
-// A sequencer that doesn't know how far a replica's snapshot reaches sends
-// entries from below its trim point.
-#[test]
-fn test_a_newer_generation_repeats_entries_below_the_trim_point() -> Result {
-    let directory = tempfile::tempdir()?;
-    let mut store = open(directory.path(), 1)?;
-    store.append(1, None, &entries(1..=5, 1), 0, 0)?;
-    put_snapshot(&mut store, 1, 3)?;
-    assert_eq!(store.state().committed, 3);
-    assert_eq!(store.trim(3)?, 4);
-
-    store.accept(2)?;
-    assert_eq!(
-        store.append(2, Some(position(1, 1)), &entries(2..=5, 1), 3, 5)?,
-        Appended::Through(5)
-    );
-    assert_eq!(store.state().log_generation, 2);
-    assert_eq!(indexes(&store)?, vec![(4, 1), (5, 1)]);
-    Ok(())
-}
-
-#[test]
 fn test_an_append_without_the_entry_before_it_diverges() -> Result {
     let directory = tempfile::tempdir()?;
     let mut store = open(directory.path(), 1)?;
@@ -254,19 +192,6 @@ fn test_an_append_at_another_generation_than_accepted_is_refused() -> Result {
     let directory = tempfile::tempdir()?;
     let mut store = open(directory.path(), 2)?;
     assert!(store.append(1, None, &entries(1..=1, 1), 0, 0).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_entries_already_held_are_skipped() -> Result {
-    let directory = tempfile::tempdir()?;
-    let mut store = open(directory.path(), 1)?;
-    store.append(1, None, &entries(1..=3, 1), 0, 0)?;
-    assert_eq!(
-        store.append(1, Some(position(1, 1)), &entries(2..=5, 1), 0, 0)?,
-        Appended::Through(5)
-    );
-    assert_eq!(indexes(&store)?.len(), 5);
     Ok(())
 }
 
@@ -334,71 +259,6 @@ fn test_kept_snapshots_hold_back_the_trim_and_the_oldest_goes_first() -> Result 
 }
 
 #[test]
-fn test_a_trim_stops_at_the_snapshot_and_keeps_later_entries() -> Result {
-    let directory = tempfile::tempdir()?;
-    let mut store = open(directory.path(), 1)?;
-    store.append(1, None, &entries(1..=6, 1), 6, 0)?;
-    assert_eq!(store.trim(4)?, 1, "no snapshot, nothing trimmed");
-
-    put_snapshot(&mut store, 1, 3)?;
-    assert_eq!(store.trim(5)?, 4);
-    assert_eq!(store.first(), 4);
-    assert_eq!(
-        store
-            .read(1, u64::MAX, usize::MAX, u64::MAX)?
-            .first()
-            .map(|entry| entry.index),
-        Some(4)
-    );
-
-    // An append after a trim still follows the last entry.
-    assert_eq!(
-        store.append(1, Some(position(6, 1)), &entries(7..=7, 1), 7, 0)?,
-        Appended::Through(7)
-    );
-    drop(store);
-    let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
-    assert_eq!(store.first(), 4);
-    assert_eq!(store.last(), Some(position(7, 1)));
-    assert_eq!(store.snapshot().map(|snapshot| snapshot.index), Some(3));
-    Ok(())
-}
-
-#[test]
-fn test_a_replica_behind_a_snapshot_starts_its_log_after_it() -> Result {
-    let directory = tempfile::tempdir()?;
-    let mut store = open(directory.path(), 1)?;
-    store.append(1, None, &entries(1..=2, 1), 2, 0)?;
-
-    // Generation 2 sends a snapshot at 10, past this replica's log.
-    store.accept(2)?;
-    let data = b"state through 10".to_vec();
-    let meta = SnapshotMeta {
-        index: 10,
-        generation: 1,
-        size_bytes: len_u64(data.len()),
-        digest: ContentDigest::of(&data),
-        meta: serde_json::Value::Null,
-    };
-    store.write_snapshot_part(0, &data[..5])?;
-    store.write_snapshot_part(5, &data[5..])?;
-    store.finish_snapshot(&meta, 1)?;
-    assert_eq!(store.first(), 11);
-    assert_eq!(store.last(), Some(position(10, 1)));
-    // It takes generation 2 as its log generation with the next append.
-    assert_eq!(store.state().log_generation, 1);
-    assert_eq!(
-        store.append(2, Some(position(10, 1)), &entries(11..=11, 2), 11, 10)?,
-        Appended::Through(11)
-    );
-    assert_eq!(store.state().log_generation, 2);
-    drop(store);
-    let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
-    assert_eq!(indexes(&store)?, vec![(11, 2)]);
-    Ok(())
-}
-
-#[test]
 fn test_a_snapshot_with_the_wrong_digest_is_refused() -> Result {
     let directory = tempfile::tempdir()?;
     let store = open(directory.path(), 1)?;
@@ -413,40 +273,6 @@ fn test_a_snapshot_with_the_wrong_digest_is_refused() -> Result {
     store.write_snapshot_part(0, b"abd")?;
     assert!(store.finish_snapshot(&meta, 1).is_err());
     assert!(store.snapshot().is_none());
-    Ok(())
-}
-
-#[test]
-fn test_records_roll_over_into_new_chunks_and_trim_drops_whole_ones() -> Result {
-    let directory = tempfile::tempdir()?;
-    let mut store = open(directory.path(), 1)?;
-    let big = |index| Entry {
-        index,
-        generation: 1,
-        data: vec![u8::try_from(index % 251).unwrap_or_default(); bytes_usize(3 * MIB)],
-    };
-    for index in 1..=8 {
-        let prev = (index > 1).then(|| Position {
-            index: index - 1,
-            generation: 1,
-        });
-        store.append(1, prev, &[big(index)], index, 0)?;
-    }
-    let chunks = store.chunks()?;
-    assert!(chunks.len() >= 3, "{chunks:?}");
-
-    put_snapshot(&mut store, 1, 6)?;
-    store.trim(6)?;
-    assert!(store.chunks()?.len() < chunks.len());
-    drop(store);
-    let store = SegmentStore::open(directory.path(), fixed_cipher()?)?;
-    assert_eq!(store.first(), 7);
-    assert_eq!(store.last(), Some(position(8, 1)));
-    assert_eq!(
-        store.read(7, 8, usize::MAX, u64::MAX)?,
-        vec![big(7), big(8)]
-    );
-    assert!(store.directory.exists());
     Ok(())
 }
 

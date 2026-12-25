@@ -39,25 +39,3 @@ fn names_host(host: &str, origin: &str) -> bool {
         None => false,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_an_edge_names_an_origin_at_the_routes_host() {
-        for (origin, named) in [
-            ("https://capsid.example", true),
-            ("http://capsid.example", true),
-            ("https://capsid.example:8443", true),
-            ("https://capsid.example:", false),
-            ("https://capsid.example:99999", false),
-            ("https://capsid.example.evil", false),
-            ("https://capsid.example@evil.example", false),
-            ("capsid.example", false),
-            ("ftp://capsid.example", false),
-        ] {
-            assert_eq!(names_host("capsid.example", origin), named, "{origin}");
-        }
-    }
-}

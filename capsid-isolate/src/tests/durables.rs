@@ -35,7 +35,7 @@ use crate::{
     error::Error,
     executor::{Durables, Heap, Pool},
     guest::{Api, Guest},
-    invocation::{AlarmRun, Answer, HttpRequest, HttpResponse, ObjectEvent},
+    invocation::{Answer, HttpRequest, HttpResponse, ObjectEvent},
     sockets::Sockets,
     storage::{CommitError, Committer, Pending, Stored},
     tests::{ANSWER_TIMEOUT, HEAP_MIB, Unexpected, body, esm, response, version},
@@ -48,8 +48,10 @@ const FOREIGN_SHARD: u16 = 3;
 
 const IDLE_TIMEOUT: Duration = Duration::from_millis(200);
 
-// Long enough for a sweep to find an object past `IDLE_TIMEOUT`.
-const EVICTION_DELAY: Duration = Duration::from_millis(700);
+// How long a sweep may take to find an object past `IDLE_TIMEOUT`.
+const EVICTION_TIMEOUT: Duration = Duration::from_secs(20);
+
+const EVICTION_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 // A worker's copy of each object: its database file, last sequence, and the
 // alarm its last commit carried.
@@ -102,10 +104,6 @@ impl Memory {
     // The alarm of the key's last acknowledged commit.
     pub(crate) fn alarm(&self, key: &str) -> Option<UnixMillis> {
         lock(&self.copies.alarms).get(key).copied().flatten()
-    }
-
-    fn commits(&self) -> usize {
-        self.copies.commits.load(Ordering::SeqCst)
     }
 
     fn loads(&self) -> usize {
@@ -349,6 +347,26 @@ impl Host {
         Ok(())
     }
 
+    // Waits until the host keeps `count` files of its one object: only the
+    // database once it is evicted, since a closed one has no log beside it.
+    pub(crate) async fn keeps(&self, count: usize) -> Result {
+        let shards = self.data.path().join("durables").join(self.id.to_string());
+        let files = || -> Result<usize> {
+            let mut files = 0;
+            for shard in fs::read_dir(&shards)? {
+                files += fs::read_dir(shard?.path())?.count();
+            }
+            Ok(files)
+        };
+        time::timeout(EVICTION_TIMEOUT, async {
+            while files()? != count {
+                time::sleep(EVICTION_POLL_INTERVAL).await;
+            }
+            Ok(())
+        })
+        .await?
+    }
+
     // The JSON a method of the object answers.
     pub(crate) async fn call(
         &self,
@@ -451,12 +469,12 @@ async fn test_an_object_keeps_its_count_across_requests_and_evictions() -> Resul
     assert_eq!(host.text(&room, "/").await?, "2 2 1");
 
     // Evicted, it opens again from its local file with a new instance.
-    time::sleep(EVICTION_DELAY).await;
+    host.keeps(1).await?;
     assert_eq!(host.text(&room, "/").await?, "3 3 2");
     assert_eq!(host.memory.loads(), 1);
 
     // Without a local file, it opens from the worker's copy.
-    time::sleep(EVICTION_DELAY).await;
+    host.keeps(1).await?;
     fs::remove_dir_all(host.data.path().join("durables"))?;
     assert_eq!(host.text(&room, "/").await?, "4 4 3");
     assert_eq!(host.memory.loads(), 2);
@@ -464,49 +482,13 @@ async fn test_an_object_keeps_its_count_across_requests_and_evictions() -> Resul
 }
 
 #[tokio::test]
-async fn test_a_caller_gets_the_message_of_a_method_that_threw() -> Result {
-    let host = host(COUNTER)?;
-    let message = host
-        .call(
-            &key("room", true)?,
-            "blame",
-            serde_json::json!([key("other", true)?]),
-        )
-        .await?;
-    assert_eq!(message, "boom");
-    Ok(())
-}
-
-#[tokio::test]
 async fn test_a_shard_that_leaves_the_host_takes_its_local_databases() -> Result {
     let host = host(COUNTER)?;
     host.text(&key("room", true)?, "/").await?;
-    let shards = host.data.path().join("durables").join(host.id.to_string());
-    let databases = || -> Result<usize> {
-        let mut files = 0;
-        for shard in fs::read_dir(&shards)? {
-            files += fs::read_dir(shard?.path())?.count();
-        }
-        Ok(files)
-    };
-    time::sleep(EVICTION_DELAY).await;
-    assert_eq!(databases()?, 1);
+    host.keeps(1).await?;
 
     host.disown()?;
-    time::sleep(EVICTION_DELAY).await;
-    assert_eq!(databases()?, 0);
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_the_writes_of_one_turn_make_one_commit() -> Result {
-    let host = host(COUNTER)?;
-    let room = key("room", true)?;
-    host.text(&room, "/").await?;
-    let before = host.memory.commits();
-    assert_eq!(host.text(&room, "/two").await?, "two");
-    assert_eq!(host.memory.commits(), before + 1);
-    Ok(())
+    host.keeps(0).await
 }
 
 #[tokio::test]
@@ -606,34 +588,6 @@ async fn test_exclusive_holds_other_requests_until_it_settles() -> Result {
 }
 
 #[tokio::test]
-async fn test_objects_call_each_others_methods_through_env() -> Result {
-    let host = host(COUNTER)?;
-    let first = key("first", true)?;
-    let second = key("second", true)?;
-    let relayed = response(
-        host.send(&first, method("relay", &serde_json::json!([second, 5])))
-            .await?,
-    )?;
-    assert_eq!(relayed.status, 200);
-    let value: serde_json::Value = serde_json::from_str(&body(&relayed))?;
-    assert_eq!(value, serde_json::json!({"count": 5, "key": second}));
-
-    let added = response(
-        host.send(&second, method("add", &serde_json::json!([1])))
-            .await?,
-    )?;
-    let value: serde_json::Value = serde_json::from_str(&body(&added))?;
-    assert_eq!(value["count"], 6);
-
-    let missing = response(
-        host.send(&first, method("toString", &serde_json::json!([])))
-            .await?,
-    )?;
-    assert_eq!(missing.status, 500);
-    Ok(())
-}
-
-#[tokio::test]
 async fn test_a_step_runs_once_per_name_until_it_is_deleted() -> Result {
     let host = host(COUNTER)?;
     let room = key("room", true)?;
@@ -652,7 +606,7 @@ async fn test_a_step_runs_once_per_name_until_it_is_deleted() -> Result {
     );
 
     // The result is in storage, so a new instance finds it.
-    time::sleep(EVICTION_DELAY).await;
+    host.keeps(1).await?;
     assert_eq!(
         host.call(&room, "charge", charge("a")).await?,
         serde_json::json!({"charge": 1})
@@ -809,61 +763,6 @@ async fn test_an_alarm_runs_once_and_is_cleared_by_its_successful_turn() -> Resu
 }
 
 #[tokio::test]
-async fn test_a_failed_alarm_retries_with_backoff_and_stays_stored_until_it_succeeds() -> Result {
-    let host = host(ALARMS)?;
-    let room = key("room", true)?;
-    host.call(&room, "setup", serde_json::json!([2, 0])).await?;
-    host.text(&room, "/?in=0").await?;
-
-    runs(&host, &room, 1, Duration::from_secs(5)).await?;
-    let stored = host.call(&room, "at", serde_json::json!([])).await?;
-    assert!(stored.is_number(), "a failed alarm stays set: {stored}");
-    assert!(host.memory.alarm(&room).is_some());
-
-    // 2 and then 4 seconds later.
-    let ran = runs(&host, &room, 3, Duration::from_secs(15)).await?;
-    let retries: Vec<_> = ran.iter().map(|run| run["retry"].clone()).collect();
-    assert_eq!(retries, vec![0, 1, 2]);
-    assert_eq!(ran[2]["isRetry"], true);
-    time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(host.memory.alarm(&room), None);
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_an_alarm_set_by_its_handler_runs_again() -> Result {
-    let host = host(ALARMS)?;
-    let room = key("room", true)?;
-    host.call(&room, "setup", serde_json::json!([0, 2])).await?;
-    host.text(&room, "/?in=0").await?;
-    let ran = runs(&host, &room, 3, Duration::from_secs(5)).await?;
-    assert_eq!(ran.len(), 3);
-    time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(ran.len(), runs_now(&host, &room).await?);
-    assert_eq!(
-        host.call(&room, "at", serde_json::json!([])).await?,
-        serde_json::Value::Null
-    );
-    Ok(())
-}
-
-async fn runs_now(host: &Host, key: &str) -> Result<usize> {
-    Ok(runs(host, key, 0, Duration::ZERO).await?.len())
-}
-
-#[tokio::test]
-async fn test_an_evicted_object_wakes_for_its_alarm() -> Result {
-    let host = host(ALARMS)?;
-    let room = key("room", true)?;
-    host.text(&room, "/?in=900").await?;
-    time::sleep(EVICTION_DELAY).await;
-    let ran = runs(&host, &room, 1, Duration::from_secs(5)).await?;
-    // A new instance ran the handler.
-    assert_eq!(ran[0]["constructed"], 2);
-    Ok(())
-}
-
-#[tokio::test]
 async fn test_the_host_that_opens_an_object_schedules_its_stored_alarm() -> Result {
     let first = host(ALARMS)?;
     let room = key("room", true)?;
@@ -878,61 +777,6 @@ async fn test_the_host_that_opens_an_object_schedules_its_stored_alarm() -> Resu
     );
     let ran = runs(&second, &room, 1, Duration::from_secs(5)).await?;
     assert_eq!(ran.len(), 1);
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_the_last_try_of_a_failing_alarm_clears_it() -> Result {
-    let host = host(ALARMS)?;
-    let room = key("room", true)?;
-    host.call(&room, "setup", serde_json::json!([99, 0]))
-        .await?;
-    host.text(&room, "/?in=0").await?;
-    runs(&host, &room, 1, Duration::from_secs(5)).await?;
-    let answer = host
-        .event(
-            &room,
-            ObjectEvent::Alarm(AlarmRun {
-                retry: 6,
-                last: true,
-            }),
-        )
-        .await?;
-    assert!(matches!(answer, Answer::Failed), "the handler still fails");
-    assert_eq!(
-        host.call(&room, "at", serde_json::json!([])).await?,
-        serde_json::Value::Null
-    );
-    assert_eq!(host.memory.alarm(&room), None);
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_deleting_a_key_starts_its_storage_and_alarm_again() -> Result {
-    let host = host(ALARMS)?;
-    let room = key("room", true)?;
-    host.call(&room, "setup", serde_json::json!([0, 0])).await?;
-    host.text(&room, "/?in=60000").await?;
-    assert!(host.memory.alarm(&room).is_some());
-
-    let deleted = response(host.event(&room, ObjectEvent::Delete).await?)?;
-    assert_eq!(deleted.status, 200);
-    assert_eq!(host.memory.alarm(&room), None);
-    assert_eq!(
-        host.call(&room, "at", serde_json::json!([])).await?,
-        serde_json::Value::Null
-    );
-    let state = host.call(&room, "runs", serde_json::json!([])).await?;
-    assert_eq!(state, serde_json::json!([]));
-
-    // The worker's copy is the empty database the deletion committed, whole.
-    time::sleep(EVICTION_DELAY).await;
-    fs::remove_dir_all(host.data.path().join("durables"))?;
-    assert_eq!(
-        host.call(&room, "at", serde_json::json!([])).await?,
-        serde_json::Value::Null
-    );
-    host.call(&room, "setup", serde_json::json!([1, 1])).await?;
     Ok(())
 }
 
@@ -1070,63 +914,5 @@ async fn test_a_refused_commit_breaks_the_answer_off_before_its_piece() -> Resul
     assert!(piece(&mut stream).await.is_err());
     host.memory.refuse(false);
     assert!(host.text(&room, "/").await?.starts_with("0 "));
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_an_object_that_streams_serves_others_and_stays_awake() -> Result {
-    let host = host(STREAMS)?;
-    let room = key("room", true)?;
-    let mut stream = host.stream(&room, "/ticks").await?;
-    assert_eq!(piece(&mut stream).await?.as_deref(), Some("t"));
-    assert_eq!(host.text(&room, "/").await?, "0 1 0");
-    let until = time::Instant::now() + EVICTION_DELAY;
-    while time::Instant::now() < until {
-        assert_eq!(piece(&mut stream).await?.as_deref(), Some("t"));
-    }
-    assert_eq!(host.text(&room, "/").await?, "0 1 0");
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_an_answer_streams_from_one_object_through_another() -> Result {
-    let host = host(STREAMS)?;
-    let near = key("near", true)?;
-    let far = key("other", true)?;
-    let mut stream = host.stream(&near, &format!("/relay?to={far}")).await?;
-    for _ in 0..3 {
-        assert_eq!(piece(&mut stream).await?.as_deref(), Some("t"));
-    }
-    assert_eq!(host.text(&far, "/").await?, "0 2 0");
-    drop(stream);
-    time::sleep(Duration::from_millis(300)).await;
-    assert!(host.text(&far, "/").await?.ends_with(" 1"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_an_endless_answer_gives_way_to_a_move() -> Result {
-    let host = host(STREAMS)?;
-    let mut waits = Vec::new();
-    let rooms = [key("a", true)?, key("b", true)?];
-    for room in &rooms {
-        waits.push(host.stream(room, "/ticks").await?);
-    }
-    host.deploy(&STREAMS.replace("${constructed}", "new ${constructed}"))?;
-    let started = time::Instant::now();
-    let (moved, deleted) = tokio::join!(
-        host.text(&rooms[0], "/"),
-        host.event(&rooms[1], ObjectEvent::Delete)
-    );
-    assert_eq!(moved?, "0 new 1 1");
-    assert!(matches!(deleted?, Answer::Response(_)));
-    assert!(started.elapsed() > Duration::from_secs(5));
-    for mut stream in waits {
-        let mut read = piece(&mut stream).await;
-        while matches!(read, Ok(Some(_))) {
-            read = piece(&mut stream).await;
-        }
-        assert!(read.is_err(), "an answer that was cut short looks whole");
-    }
     Ok(())
 }

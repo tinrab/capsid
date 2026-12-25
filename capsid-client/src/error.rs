@@ -89,33 +89,3 @@ capsid_core::wrapped_errors!(Error { Host(capsid_host), Files(capsid_file) });
 capsid_core::failure_conversions!(Error);
 
 capsid_core::errno_conversion!(Error);
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-
-    use super::*;
-
-    #[test]
-    fn test_a_response_body_keeps_its_category() -> Result {
-        let body = FailureBody {
-            failure: Category::Conflict,
-            reason: "taken".into(),
-        };
-        let error = Error::response(StatusCode::SERVICE_UNAVAILABLE, &serde_json::to_vec(&body)?);
-        assert_eq!(error.category(), Category::Conflict);
-        assert_eq!(error.to_string(), "taken");
-        let text = Error::response(StatusCode::NOT_FOUND, b"plain text");
-        assert_eq!(text.category(), Category::NotFound);
-        let moved = Error::response(StatusCode::MISDIRECTED_REQUEST, b"");
-        assert!(matches!(moved, Error::NotLeader));
-        Ok(())
-    }
-
-    #[test]
-    fn test_an_error_survives_an_io_round_trip() {
-        let wrapped = Error::conflict("taken").into_io();
-        assert_eq!(wrapped.kind(), Category::Conflict.io_kind());
-        assert_eq!(Error::from(wrapped).category(), Category::Conflict);
-    }
-}

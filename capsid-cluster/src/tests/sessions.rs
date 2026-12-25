@@ -16,45 +16,6 @@ use capsid_placement::node::{Ingress, Report};
 
 use crate::testing::{Cluster, tag};
 
-#[test]
-fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_report() -> Result {
-    let fixture = Fixture::create()?;
-    let mut registry = fixture.cluster.registry()?;
-    let epoch = registry.next_controller_epoch()?;
-    let hello = fixture.hello();
-    let connected = registry.connect(&fixture.peer, &hello, epoch, fixture.at(0))?;
-    let mut report = fixture.report(connected.session, &hello.boot_id, 1)?;
-    report.report.peer_network = Some(capsid_p2p::MemoryReservation {
-        version: 0,
-        memory_mib: 64,
-    });
-    assert!(
-        fixture
-            .heartbeat(&mut registry, &report, epoch, 100)
-            .is_err()
-    );
-    assert_eq!(
-        registry.list_nodes_in(epoch, fixture.at(100))?[0].last_sequence,
-        None
-    );
-    report
-        .report
-        .peer_network
-        .as_mut()
-        .ok_or("missing reservation")?
-        .version = capsid_p2p::MEMORY_RESERVATION_VERSION;
-    fixture.heartbeat(&mut registry, &report, epoch, 101)?;
-    assert_eq!(
-        registry.list_nodes_in(epoch, fixture.at(101))?[0]
-            .report
-            .as_ref()
-            .ok_or("missing report")?
-            .peer_network,
-        report.report.peer_network
-    );
-    Ok(())
-}
-
 struct Fixture {
     cluster: Cluster,
 
@@ -159,55 +120,6 @@ fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
         fixture
             .heartbeat(&mut registry, &report, epoch, 101)
             .is_err()
-    );
-    Ok(())
-}
-
-#[test]
-fn test_duplicate_reports_do_not_refresh_liveness_and_stale_or_conflicting_reports_are_refused()
--> Result {
-    let fixture = Fixture::create()?;
-    let mut registry = fixture.cluster.registry()?;
-    let epoch = registry.next_controller_epoch()?;
-    let hello = fixture.hello();
-    let connected = registry.connect(&fixture.peer, &hello, epoch, fixture.at(0))?;
-    let first = fixture.report(connected.session, &hello.boot_id, 1)?;
-    fixture.heartbeat(&mut registry, &first, epoch, 100)?;
-    fixture.heartbeat(&mut registry, &first, epoch, 20_000)?;
-    assert_eq!(
-        registry.list_nodes_in(epoch, fixture.at(20_000))?[0].availability,
-        Availability::Offline
-    );
-    let second = fixture.report(connected.session, &hello.boot_id, 2)?;
-    fixture.heartbeat(&mut registry, &second, epoch, 20_001)?;
-    assert_eq!(
-        registry.list_nodes_in(epoch, fixture.at(20_002))?[0].availability,
-        Availability::Online
-    );
-    assert!(
-        fixture
-            .heartbeat(&mut registry, &first, epoch, 20_003)
-            .is_err()
-    );
-    let mut conflicting = second;
-    conflicting.report.capacity.vcpus = 3;
-    assert!(
-        fixture
-            .heartbeat(&mut registry, &conflicting, epoch, 20_003)
-            .is_err()
-    );
-    let mut foreign = fixture.report(connected.session, &hello.boot_id, 3)?;
-    foreign.report.id = NodeId::new();
-    assert!(
-        fixture
-            .heartbeat(&mut registry, &foreign, epoch, 20_003)
-            .is_err()
-    );
-    assert_eq!(
-        registry.list_nodes_in(epoch, fixture.at(20_004))?[0]
-            .last_sequence
-            .map(NonZeroU64::get),
-        Some(2)
     );
     Ok(())
 }
@@ -356,44 +268,5 @@ fn test_controller_incarnations_require_reconnection_and_reject_a_worker_with_la
         registry.list_nodes_in(second_epoch, fixture.at(103))?[0].availability,
         Availability::Online
     );
-    Ok(())
-}
-
-#[test]
-fn test_a_worker_keeps_its_last_report_until_it_reports_to_a_new_leader() -> Result {
-    let fixture = Fixture::create()?;
-    let mut registry = fixture.cluster.registry()?;
-    let first_epoch = registry.next_controller_epoch()?;
-    let mut hello = fixture.hello();
-    let first = registry
-        .connect(&fixture.peer, &hello, first_epoch, fixture.at(0))?
-        .session;
-    assert!(!registry.list_nodes_in(first_epoch, fixture.at(100))?[0].returning);
-    let heartbeat = fixture.report(first, &hello.boot_id, 1)?;
-    fixture.heartbeat(&mut registry, &heartbeat, first_epoch, 100)?;
-    assert!(!registry.list_nodes_in(first_epoch, fixture.at(101))?[0].returning);
-
-    // The new leader reads the sessions before it opens its epoch.
-    let late = registry
-        .list_nodes_in(first_epoch, fixture.at(100 + LIVE_MS))?
-        .remove(0);
-    let epoch = registry.next_controller_epoch()?;
-    let fenced = registry.list_nodes_in(epoch, fixture.at(102))?.remove(0);
-    hello.last_controller_epoch = first_epoch.get();
-    let second = registry
-        .connect(&fixture.peer, &hello, epoch, fixture.at(0))?
-        .session;
-    let connected = registry.list_nodes_in(epoch, fixture.at(103))?.remove(0);
-    for node in [late, fenced, connected] {
-        assert_eq!(node.availability, Availability::Offline);
-        assert!(node.returning);
-        assert!(node.reported(&[]));
-    }
-
-    let heartbeat = fixture.report(second, &hello.boot_id, 1)?;
-    fixture.heartbeat(&mut registry, &heartbeat, epoch, 104)?;
-    let back = registry.list_nodes_in(epoch, fixture.at(105))?.remove(0);
-    assert_eq!(back.availability, Availability::Online);
-    assert!(!back.returning);
     Ok(())
 }

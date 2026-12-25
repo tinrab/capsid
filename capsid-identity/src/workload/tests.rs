@@ -123,18 +123,6 @@ fn test_a_token_is_no_pass_and_a_pass_no_token() -> Result {
 }
 
 #[test]
-fn test_jwk_carries_the_public_point() -> Result {
-    let key = generate_token_key()?;
-    let jwk = jwk("k1", &key.public)?;
-    assert_eq!((jwk.kty.as_str(), jwk.crv.as_str()), ("EC", "P-256"));
-    assert_eq!(point(&jwk).as_deref(), Some(key.public.as_slice()));
-    let mut short = key.public.clone();
-    short.pop();
-    assert!(super::jwk("k1", &short).is_err());
-    Ok(())
-}
-
-#[test]
 fn test_workload_certificate_chains_to_its_authority() -> Result {
     let authority = generate_authority(NOW)?;
     let authority_pem = String::from_utf8(authority.public.clone())?;

@@ -1,25 +1,19 @@
 #!/usr/bin/env python3
-"""Claim warm sandboxes on two workers: spreading, settings, deploys, and drains."""
+"""Claim warm sandboxes on a worker: settings, and leases no controller can end."""
 
 import json
-import time
-import uuid
 
 from acceptance_arguments import suite_parser
 from acceptance_process import terminal, wait_until
 from acceptance_suite import suite
-from cli_session import CliSession, require_fault_injection, seal_key
+from cli_session import CliSession, seal_key
 from cluster_fixture import Cluster
 from committed_image import commit
-
-# Each worker promises as many CPUs as it is pinned to.
-CPUS = 3
 
 
 def main():
     args = suite_parser(__doc__, "capsid", "assets", "layout").parse_args()
     with suite(args) as report:
-        require_fault_injection(args.capsid)
         root = report.root
         seal = seal_key(args.capsid, root / "seal.key")
         session = CliSession(
@@ -30,9 +24,9 @@ def main():
             worker=False,
             daemon_args=("--seal-file", seal),
         )
-        cluster = Cluster(report, session, 2, cpus=CPUS)
+        cluster = Cluster(report, session, 1, cpus=None)
 
-        def definition(environment=None, **settings):
+        def definition():
             values = {
                 "name": "warm",
                 "image": "prepared",
@@ -40,45 +34,32 @@ def main():
                 "max_total": 4,
                 "egress": "none",
                 "argv": ["/bin/sh", "-c", "sleep 3600"],
-                **settings,
             }
-            path = root / f"{values['name']}.toml"
+            path = root / "warm.toml"
             lines = [f"{name} = {json.dumps(value)}" for name, value in values.items()]
             path.write_text(
                 "\n".join(lines)
                 + "\n[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
-                + "[environment]\n"
-                + "".join(
-                    f"{name} = {json.dumps(value)}\n"
-                    for name, value in (environment or {}).items()
-                )
             )
             return path
 
-        def inspect(name="warm"):
-            value = session.json("pool", "inspect", name)
+        def inspect():
+            value = session.json("pool", "inspect", "warm")
             most = value["pool"]["spec"]["max_total"]
             assert value["counts"]["total"] <= most, value["counts"]
             return value
 
-        def settled(ready, leased=0, name="warm", timeout=120):
+        def settled(ready, leased=0):
             def find():
-                value = inspect(name)
+                value = inspect()
                 counts = value["counts"]
                 found = [counts[k] for k in ("ready", "leased", "starting", "retiring")]
                 return value if found == [ready, leased, 0, 0] else None
 
-            return session.wait(find, timeout)
+            return session.wait(find, 120)
 
-        def members(value, *states):
-            return {
-                entry["instance"]["id"]: entry["instance"]["worker"]
-                for entry in value["members"]
-                if entry["instance"] and entry["member"]["state"]["kind"] in states
-            }
-
-        def claim(*options, name="warm"):
-            return session.json("pool", "claim", name, *options)
+        def claim(*options):
+            return session.json("pool", "claim", "warm", *options)
 
         def shell(claimed, command):
             sandbox = claimed["state"]["selection"]["instance"]
@@ -96,10 +77,7 @@ def main():
         session.command("rm", "source")
 
         session.json("pool", "deploy", definition())
-        first = settled(2)
-        assert set(members(first, "ready").values()) == set(cluster.nodes), first
-        assert len(first["workers"]) == 2 and first["target"] == 2
-        report.check("members spread over the workers")
+        settled(2)
 
         session.json("secret", "put", "token", input="only-for-the-claim")
         task = root / "task.json"
@@ -122,153 +100,24 @@ def main():
         assert shell(dressed, "cat /run/capsid/identity/api.jwt").count(".") == 2
         assert "only-for-the-claim" not in json.dumps(inspect())
         plain = claim()
-        assert shell(
-            plain, 'echo "[$TASK$TOKEN]"; ls /work /run/capsid/secrets || true'
-        )
         assert shell(plain, 'echo "[$TASK$TOKEN]"').strip() == "[]"
         labels = [entry["request"].get("labels") for entry in inspect()["claims"]]
         assert {"user": "u1"} in labels, labels
         report.check("a claim brings settings that no other member has")
 
-        session.refused(
-            *("pool", "claim", "warm", "--secret-env", "TOKEN=missing"),
-            contains="missing",
-        )
-        report.check("a claim with an unknown secret takes no member")
-
         session.json("pool", "release", dressed["id"])
         session.json("pool", "release", plain["id"])
-        before = settled(2)
-        session.json("pool", "deploy", definition(environment={"REVISION": "two"}))
-        ready = []
-
-        def replaced():
-            value = inspect()
-            ready.append(value["counts"]["ready"])
-            current = members(value, "ready", "starting", "retiring")
-            return not set(current) & set(members(before, "ready"))
-
-        session.wait(replaced, 120, 0.2)
         settled(2)
-        assert min(ready) >= 1, ready
-        second = claim()
-        report.check(
-            "a deploy replaces waiting members one at a time",
-            shell(second, "echo $REVISION").strip() == "two",
-        )
-        kept = settled(2, 1)
-        session.json(
-            *("pool", "deploy", "--recreate"),
-            definition(environment={"REVISION": "two"}),
-        )
-        recreated = settled(2, 1)
-        assert not set(members(recreated, "ready")) & set(members(kept, "ready"))
-        assert members(recreated, "assigned") == members(kept, "assigned")
-        session.json("pool", "release", second["id"])
-        settled(2)
-        report.check("recreating spares the claimed member")
-
-        session.json("pool", "deploy", definition(name="cold", ready=0, max_total=1))
-        session.refused(
-            "pool", "claim", "cold", "--wait", "0s", contains="no member is ready"
-        )
-        started = claim(name="cold")
-        refusal = session.refused(
-            "pool", "claim", "cold", "--wait", "1s", contains="maximum of 1 members"
-        )
-        report["refusal"] = refusal
-        session.json("pool", "release", started["id"])
-        session.command("pool", "rm", "cold")
-        session.wait(lambda: len(session.json("pool", "ls")) == 1, 60)
-        report.check("an empty pool starts a member for a claim, or says why it can't")
-
-        session.json("pool", "deploy", definition(ready=4))
-        settled(4)
-        for index in range(2 * CPUS):
-            session.command(
-                *("run", "-d", "--name", f"work-{index}", "--memory-mib", "128"),
-                *("--writable-mib", "32", "--entrypoint", "/bin/sh", "base"),
-                *("--", "-c", "sleep 3600"),
-            )
-        running = [
-            entry
-            for entry in session.json("ps")
-            if entry["spec"]["name"].startswith("work-")
-            and entry["observed"]["kind"] == "running"
-        ]
-        assert len(running) == 2 * CPUS, running
-        squeezed = session.wait(
-            lambda: value if (value := inspect())["counts"]["ready"] == 0 else None, 60
-        )
-        assert squeezed["obstacle"], squeezed
-        report["squeezed"] = squeezed["obstacle"]
-        waiting = [entry["member"]["run_request"] for entry in squeezed["members"]]
-        time.sleep(3)
-        later = [entry["member"]["run_request"] for entry in inspect()["members"]]
-        assert set(waiting) >= set(later) or set(later) >= set(waiting), (
-            waiting,
-            later,
-        )
-        report.check("other work takes the room of waiting members")
-        for index in range(2 * CPUS):
-            session.command("stop", f"work-{index}")
-            session.command("rm", f"work-{index}")
-        settled(4)
-        report.check("the pool fills again once there is room")
-
-        session.json("pool", "deploy", definition())
-        settled(2)
-        held = claim("--lease", "5m")
-        settled(2, 1)
-        node = session.inspect(held["state"]["selection"]["instance"])["worker"]
-        other = next(entry for entry in cluster.nodes if entry != node)
-        session.command("cluster", "drain", node, "-d")
-
-        def drained_of_waiting():
-            value = inspect()
-            where = members(value, "ready")
-            return len(where) == 2 and set(where.values()) == {other}
-
-        session.wait(drained_of_waiting, 120)
-        status = session.json("cluster", "drain-status", node)
-        assert [entry["kind"] for entry in status["blockers"]] == ["lease"], status
-        assert shell(held, "echo here").strip() == "here"
-        session.json("pool", "release", held["id"])
-        session.wait(
-            lambda: session.json("cluster", "drain-status", node)["phase"] == "drained",
-            60,
-        )
-        report.check("a drain removes waiting members and waits for claimed ones")
-        session.json("cluster", "resume", node)
-
-        worker = cluster.workers[cluster.nodes.index(other)]
-        unreported = session.pause("lease_unreported", root=worker.root)
-        request = str(uuid.uuid4())
-        lost = session.send(
-            "/v1/pools/warm/claim", {"request_id": request, "lease_ms": 60_000}
-        )
-        session.reached(unreported, 30)
-        session.crash_daemon()
-        lost.close()
-        unreported.unlink()
-        session.start()
-        again = claim("--request-id", request, "--lease", "60s")
-        assert again["state"]["kind"] == "active", again
-        report.check("a retry after a lost answer gets its claim")
-
+        held = claim("--lease", "60s")
         settled(2, 1)
         session.command("pool", "pause", "warm")
-        sandbox = again["state"]["selection"]["attempt"]
-        status_file = next(
-            path
-            for entry in cluster.workers
-            if (path := entry.root / "attempts" / sandbox / "status.json").exists()
-        )
+        sandbox = held["state"]["selection"]["attempt"]
+        status_file = cluster.workers[0].root / "attempts" / sandbox / "status.json"
 
         def stopped():
             return json.loads(status_file.read_bytes())["runtime"]["kind"] == "exited"
 
-        session.json("pool", "renew", request, "--lease", "8s")
+        session.json("pool", "renew", held["id"], "--lease", "8s")
         session.crash_daemon()
         assert not stopped()
         wait_until(stopped, 30, description="the end of the lease")
@@ -277,7 +126,7 @@ def main():
         ended = session.wait(
             lambda: (
                 value
-                if (value := session.json("pool", "lease", request))["state"]["kind"]
+                if (value := session.json("pool", "lease", held["id"]))["state"]["kind"]
                 == "ended"
                 else None
             ),

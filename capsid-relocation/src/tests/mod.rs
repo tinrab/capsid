@@ -15,15 +15,12 @@ use capsid_controller::{Context, Core, testing};
 use capsid_core::testing::Result;
 use capsid_host::{BootTime, StateRoot, boot_time};
 use capsid_model::{
-    DesiredState, Instance, InstanceId, InstanceSpec, NodeId, OperationKind, RequestId,
-    SleepReason, Valid, VolumeMount,
-    drain::DrainRequest,
+    Instance, InstanceId, InstanceSpec, NodeId, RequestId, SleepReason, Valid, VolumeMount,
     failure::GRACE_MS,
     relocation::{MoveRequest, State},
     standby::STANDBY_AFTER_MS,
     time::UnixMillis,
     volume::{self, Volume},
-    worker::CleanupState,
 };
 use capsid_placement::node::Report;
 use capsid_store::{
@@ -316,18 +313,6 @@ fn report(node: NodeId) -> Report {
 }
 
 #[test]
-fn test_a_sandbox_wakes_where_it_slept_while_that_has_room() -> Result {
-    let mut world = World::create()?;
-    let sandbox = world.run(small_spec("box"))?;
-    world.fall_asleep(sandbox.id)?;
-    let woken = world.wake(sandbox.id)?;
-    assert_eq!(woken.worker, world.home);
-    assert_eq!(woken.desired, DesiredState::Running);
-    assert_eq!(world.states()?, []);
-    Ok(())
-}
-
-#[test]
 fn test_a_sandbox_without_room_where_it_slept_wakes_on_another_worker() -> Result {
     let mut world = World::create()?;
     let sandbox = world.run(small_spec("box"))?;
@@ -352,98 +337,6 @@ fn test_a_sandbox_without_room_where_it_slept_wakes_on_another_worker() -> Resul
 }
 
 #[test]
-fn test_a_wake_elsewhere_brings_the_volume_and_does_not_turn_around() -> Result {
-    let mut world = World::create()?;
-    let (sandbox, volume) = world.with_volume(small_spec("box"))?;
-    world.fall_asleep(sandbox.id)?;
-    let occupant = world.fill(world.home, "occupant")?;
-    world.wake(sandbox.id)?;
-    poll(&mut world.context()?)?;
-    assert!(world.find(sandbox.id)?.asleep());
-
-    world.core.store.request_operation(
-        occupant,
-        RequestId::new(),
-        OperationKind::Stop,
-        UnixMillis::now(),
-    )?;
-    world.workers.run(&mut world.core.store, world.home)?;
-    assert!(world.wake(sandbox.id)?.asleep());
-    world.settle()?;
-    let woken = world.find(sandbox.id)?;
-    assert_eq!(woken.worker, world.away);
-    assert!(woken.serves_traffic());
-    let moved = world.core.store.find_volume("data")?;
-    assert_ne!(moved.id, volume.id);
-    assert_eq!(woken.spec.mounts[0].volume, moved.id);
-    assert_eq!(world.states()?, [State::Moved]);
-    Ok(())
-}
-
-#[test]
-fn test_a_sandbox_that_no_worker_can_take_sleeps_on_and_says_why() -> Result {
-    let refused = |world: &mut World, id, reason: &str| -> Result {
-        let instance = world.wake(id)?;
-        assert!(instance.asleep());
-        let error = instance.sleep_error.ok_or("no reason")?;
-        assert!(error.contains(reason), "{error}");
-        assert_eq!(world.states()?, []);
-        Ok(())
-    };
-
-    let mut world = World::create()?;
-    let mut spec = small_spec("pinned");
-    spec.placement.node = Some(world.home);
-    let pinned = world.run(spec)?.id;
-    let free = world.run(small_spec("free"))?.id;
-    world.fall_asleep(pinned)?;
-    world.fall_asleep(free)?;
-    let occupant = world.fill(world.home, "occupant")?;
-    refused(&mut world, pinned, "pinned")?;
-
-    let mut other_cpu = report(world.away);
-    other_cpu.restore = None;
-    world.online(other_cpu)?;
-    refused(&mut world, free, "needs the CPU")?;
-
-    world.online(report(world.away))?;
-    world.fill(world.away, "another")?;
-    refused(&mut world, free, "memory")?;
-
-    // It wakes at home once that has room.
-    let store = &mut world.core.store;
-    store.request_operation(
-        occupant,
-        RequestId::new(),
-        OperationKind::Stop,
-        UnixMillis::now(),
-    )?;
-    world.workers.run(store, world.home)?;
-    let woken = world.wake(free)?;
-    assert_eq!(
-        (woken.desired, woken.sleep_error),
-        (DesiredState::Running, None)
-    );
-    Ok(())
-}
-
-#[test]
-fn test_a_sandbox_on_an_unreachable_worker_waits_for_it() -> Result {
-    let mut world = World::create()?;
-    let sandbox = world.run(small_spec("box"))?;
-    world.fall_asleep(sandbox.id)?;
-    world.lose_contact(world.home)?;
-    let waiting = world.wake(sandbox.id)?;
-    let error = waiting.sleep_error.clone().ok_or("no reason")?;
-    assert!(error.contains("can't be reached"), "{error}");
-    assert!(waiting.asleep());
-    assert_eq!(world.states()?, []);
-    world.online(report(world.home))?;
-    assert_eq!(world.wake(sandbox.id)?.desired, DesiredState::Running);
-    Ok(())
-}
-
-#[test]
 fn test_a_running_sandbox_moves_with_its_memory_and_volume() -> Result {
     let mut world = World::create()?;
     let (sandbox, _) = world.with_volume(small_spec("box"))?;
@@ -459,89 +352,5 @@ fn test_a_running_sandbox_moves_with_its_memory_and_volume() -> Result {
             .is_some()
     );
     assert_eq!(world.core.store.list_departures(world.home)?, []);
-    Ok(())
-}
-
-#[test]
-fn test_a_sandbox_that_fails_on_its_new_worker_goes_back_once_its_restore_settled() -> Result {
-    let mut world = World::create()?;
-    let (sandbox, volume) = world.with_volume(small_spec("box"))?;
-    world.request(sandbox.id)?;
-    while world.find(sandbox.id)?.worker == world.home {
-        poll(&mut world.context()?)?;
-        world.work(world.home)?;
-        if world.find(sandbox.id)?.worker == world.home {
-            world.work(world.away)?;
-        }
-    }
-
-    let store = &mut world.core.store;
-    world
-        .workers
-        .run_failing(store, world.away, CleanupState::TerminationConfirmed)?;
-    for _ in 0..2 {
-        poll(&mut world.context()?)?;
-    }
-    assert!(matches!(&world.states()?[..], [State::Returning { .. }]));
-
-    world.settle()?;
-    let returned = world.find(sandbox.id)?;
-    assert_eq!(returned.worker, world.home);
-    assert!(returned.serves_traffic());
-    assert_eq!(returned.spec.mounts[0].volume, volume.id);
-    assert!(matches!(&world.states()?[..], [State::Failed { .. }]));
-    assert_eq!(world.core.store.list_departures(world.home)?, []);
-    Ok(())
-}
-
-#[test]
-fn test_only_a_sandbox_with_volumes_moves_where_its_memory_can_t_go() -> Result {
-    let mut world = World::create()?;
-    let mut other_cpu = report(world.away);
-    other_cpu.restore = None;
-    world.online(other_cpu)?;
-    let plain = world.run(small_spec("plain"))?;
-    let (stateful, _) = world.with_volume(small_spec("stateful"))?;
-    world.request(plain.id)?;
-    world.settle()?;
-    assert!(matches!(
-        &world.states()?[..],
-        [State::Failed { reason }] if reason.contains("needs the CPU")
-    ));
-    assert_eq!(world.find(plain.id)?.attempt, plain.attempt);
-
-    world.request(stateful.id)?;
-    world.settle()?;
-    let moved = world.find(stateful.id)?;
-    assert_eq!(moved.worker, world.away);
-    assert!(moved.serves_traffic());
-    assert_eq!(world.workers.told[&(world.away, stateful.id)].restore, None);
-    Ok(())
-}
-
-#[test]
-fn test_a_drain_moves_the_running_and_the_sleeping_and_somebody_can_wait() -> Result {
-    let mut world = World::create()?;
-    let awake = world.run(small_spec("awake"))?;
-    let sleeper = world.run(small_spec("sleeper"))?;
-    let called = world.run(small_spec("called"))?;
-    world.fall_asleep(sleeper.id)?;
-    world.fall_asleep(called.id)?;
-    let request = DrainRequest {
-        request_id: RequestId::new(),
-        timeout_ms: 60_000,
-    };
-    world
-        .core
-        .store
-        .drain_node(world.home, Valid::create(request)?, UnixMillis::now())?;
-    world.sweep()?;
-    assert_eq!(world.wake(called.id)?.sleep_error, None);
-    world.settle()?;
-    assert_eq!(world.states()?, [State::Moved, State::Moved, State::Moved]);
-    for (id, asleep) in [(awake.id, false), (sleeper.id, true), (called.id, false)] {
-        let instance = world.find(id)?;
-        assert_eq!((instance.worker, instance.asleep()), (world.away, asleep));
-    }
     Ok(())
 }

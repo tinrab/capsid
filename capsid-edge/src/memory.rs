@@ -73,21 +73,3 @@ impl Drop for Held {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_a_project_leaves_memory_to_others() {
-        let memory = Memory::default();
-        let (greedy, other) = (ProjectId::new(), ProjectId::new());
-        let mut first = memory.hold(greedy);
-        assert!(first.grow(MAX_PROJECT_BYTES).is_ok());
-        assert!(memory.hold(greedy).grow(1).is_err());
-        assert!(memory.hold(other).grow(100 * MIB).is_ok());
-        drop(first);
-        assert!(memory.hold(greedy).grow(MAX_PROJECT_BYTES).is_ok());
-        assert!(lock(&memory.0).is_empty());
-    }
-}

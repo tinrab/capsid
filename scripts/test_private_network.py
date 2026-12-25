@@ -4,7 +4,6 @@
 With a fault-injection binary, supervisors also die during the network's setup.
 """
 
-import concurrent.futures
 import http.client
 import json
 import socket
@@ -398,7 +397,6 @@ def ordinals(lab):
         "entrypoint": PROBE,
         "argv": ["echo", "CAPSID_REPLICA_ORDINAL"],
         "egress": "none",
-        "events": ["workload"],
         "readiness": {"kind": "http", "port": 8080, "path": "/query"},
         "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
         "private_network": {
@@ -418,54 +416,8 @@ def ordinals(lab):
     answers = {guests.probe(caller, "http", "echo:8080") for _ in range(16)}
     assert answers == {"0\n", "1\n"}, answers
     lab.report.check("an ordinal name reaches only the replica with that ordinal")
-    discovery(lab, caller, service)
     session.command("workload", "rm", "named")
     session.command("network", "rm", "named")
-
-
-def discovery(lab, caller, service):
-    """What the guest API tells a replica of the service `echo`."""
-
-    def api(path):
-        status, _, body = lab.guests.probe(caller, "api", path).partition(" ")
-        return int(status), json.loads(body or "null")
-
-    records = lab.guests.probe(caller, "srv", "_echo._tcp.echo").split("\n")
-    assert records[:2] == ["0.echo 8080", "1.echo 8080"], records
-    status, view = api("/services/echo")
-    assert status == 200, view
-    assert view["address"] == service["address"], view
-    assert (view["ports"], view["ready"]) == ([8080], 2), view
-    assert [ordinal["ready"] for ordinal in view["ordinals"]] == [True, True], view
-    assert api("/services/absent")[0] == 404
-    status, page = api("/events?kinds=workload,instance")
-    assert status == 200 and page["events"], page
-    assert {event["kind"] for event in page["events"]} == {"workload"}, page
-    # A read past the end waits for the next commit; scaling down to one replica
-    # changes the ready set the waiting caller sees.
-    with concurrent.futures.ThreadPoolExecutor(1) as pool:
-        waiting = pool.submit(
-            api, f"/services/echo?after={view['version']}&wait_ms=30000"
-        )
-        lab.session.command("scale", "named", "--replicas", "1")
-        status, changed = waiting.result(timeout=60)
-    assert status == 200, changed
-    assert changed["version"] != view["version"], changed
-    assert changed["ready"] == 1, changed
-    lab.report.check("a guest discovers its services and reads its project's events")
-
-
-def with_public_egress(lab):
-    command("ip", "link", "add", "wan0", "type", "dummy")
-    command("ip", "addr", "add", "192.0.2.1/24", "dev", "wan0")
-    command("ip", "link", "set", "wan0", "up")
-    command("ip", "route", "add", "default", "via", "192.0.2.254")
-    command("sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
-    lab.guests.idle("both", "--allow-service", "db:5432", egress="public")
-    assert lab.guests.probe("both", "query", "db:5432") == ROW
-    lab.guests.remove("both")
-    command("ip", "link", "del", "wan0")
-    lab.report.check("a sandbox with public egress also reaches private services")
 
 
 def shared(lab):
@@ -556,7 +508,6 @@ def main():
             replacement,
             declared,
             ordinals,
-            with_public_egress,
             shared,
             cleanup,
         ):

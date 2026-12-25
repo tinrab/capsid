@@ -107,35 +107,3 @@ pub fn decode_message<T: DeserializeOwned>(encoded: &[u8]) -> Result<(T, Vec<Vec
     }
     Ok((serde_json::from_slice(&head)?, frames))
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-    use serde_json::{Value, json};
-
-    use super::*;
-
-    #[test]
-    fn test_frames_round_trip_with_empty_ones() -> Result {
-        let frames: Vec<&[u8]> = vec![b"one", b"", b"three"];
-        let encoded = encode(&frames)?;
-        assert_eq!(&encoded[..7], &[0, 0, 0, 3, b'o', b'n', b'e']);
-        assert_eq!(decode(&encoded, 3, 8)?, frames);
-        assert!(decode(&encoded, 3, 7).is_err());
-        assert!(decode(&encoded, 2, 8).is_err());
-        assert!(decode(&encoded[..encoded.len() - 1], 3, 8).is_err());
-        assert!(decode(&encoded[..2], 3, 8).is_err());
-        assert_eq!(decode(&[], 3, 8)?, Vec::<Vec<u8>>::new());
-        Ok(())
-    }
-
-    #[test]
-    fn test_a_message_carries_its_json_then_its_bodies() -> Result {
-        let encoded = encode_message(&json!({"call": "tail"}), &[b"x".to_vec()])?;
-        let (head, bodies): (Value, _) = decode_message(&encoded)?;
-        assert_eq!(head, json!({"call": "tail"}));
-        assert_eq!(bodies, vec![b"x".to_vec()]);
-        assert!(decode_message::<Value>(&[]).is_err());
-        Ok(())
-    }
-}

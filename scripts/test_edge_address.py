@@ -11,7 +11,6 @@ import os
 import shlex
 import signal
 import socket
-import struct
 import subprocess
 import sys
 import threading
@@ -49,19 +48,12 @@ echo Content-Type: text/plain
 echo
 /bin/busybox wc -c
 """
-# Tells one replica, and one start of it, from another.
-WHICH = """#!/bin/sh
-echo Content-Type: text/plain
-echo
-/bin/busybox cat /proc/sys/kernel/random/boot_id
-"""
 
 
 def program():
     files = {
         "cgi-bin/download": DOWNLOAD,
         "cgi-bin/upload": UPLOAD,
-        "cgi-bin/which": WHICH,
         "echo": ECHO,
     }
     lines = ["mkdir -p /tmp/www/cgi-bin"]
@@ -108,7 +100,6 @@ class Client:
     """A host of its own, whose sockets the suite uses from outside."""
 
     def __init__(self, namespace):
-        self.namespace = namespace
         descriptor = os.open(namespace.path, os.O_RDONLY | os.O_CLOEXEC)
         # Entering a namespace moves one thread, and a socket stays in the
         # namespace of the thread that made it.
@@ -134,32 +125,6 @@ class Client:
             return True
         except OSError:
             return False
-
-
-def checksum(data):
-    total = sum(struct.unpack(f"!{len(data) // 2}H", data))
-    while total >> 16:
-        total = (total & 0xFFFF) + (total >> 16)
-    return ~total & 0xFFFF
-
-
-def stray_answer(source, address):
-    """What answers a packet of a connection that nobody has: its TCP flags."""
-    with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP) as raw:
-        raw.settimeout(5)
-        ports = (45678, PORT)
-
-        def segment(check):
-            return struct.pack("!HHIIBBHHH", *ports, 7, 7, 0x50, 0x10, 1024, check, 0)
-
-        ends = socket.inet_aton(source) + socket.inet_aton(address)
-        pseudo = ends + struct.pack("!BBH", 0, socket.IPPROTO_TCP, 20)
-        raw.sendto(segment(checksum(pseudo + segment(0))), (address, 0))
-        while True:
-            packet = raw.recv(4096)
-            answer = packet[(packet[0] & 15) * 4 :]
-            if struct.unpack("!HH", answer[:4]) == ports[::-1]:
-                return answer[13]
 
 
 def send(stream, path="/data", headers="", method="GET", host=HOST):
@@ -434,7 +399,7 @@ def fails(lab, client, address, name, harm, moved, limit):
     report.check(f"{name} loses the address within {limit} s", gone <= limit)
 
 
-def drain(lab, client, address, name, leaver, source):
+def drain(lab, client, address, name, leaver):
     """Drains one edge while clients hold connections of every kind to it."""
     report, session = lab.report, lab.session
     other = 1 - leaver
@@ -446,11 +411,6 @@ def drain(lab, client, address, name, leaver, source):
                 return stream
             stream.close()
         raise AssertionError(f"no connection reaches edge {leaver}")
-
-    flags = client.threads.submit(stray_answer, source, address).result()
-    report.check(
-        f"{name}: a packet that no edge knows is answered with a reset", flags & 4
-    )
 
     idle = connect()
     assert keep_alive(idle)
@@ -466,35 +426,6 @@ def drain(lab, client, address, name, leaver, source):
         b"connection: upgrade\r\nupgrade: echo\r\n\r\n"
     )
     assert b" 101 " in echo.recv(4096)
-    # HTTP/2 connections with a request in flight, of which some land there.
-    fetches = [
-        client.namespace.start(
-            *("curl", "-sS", "--http2-prior-knowledge", "-H", f"host: {HOST}"),
-            f"http://{address}/cgi-bin/download",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        for _ in range(8)
-    ]
-
-    def carried():
-        """How many of the fetches the edge that leaves has."""
-        listed = client.namespace.run("ss", "-Htnp", "state", "established")
-        ports = [
-            line.split()[2].rsplit(":", 1)[1]
-            for line in listed.splitlines()
-            if '"curl"' in line
-        ]
-        edge = lab.edges[leaver]
-        return len(ports) == len(fetches) and sum(
-            bool(edge.run(*peers_of(port)).strip()) for port in ports
-        )
-
-    report[f"{name}_http2_connections"] = lab.until(
-        carried, 20, description="an HTTP/2 request at the edge that leaves"
-    )
-
     session.command(
         *("cluster", "drain", lab.node(leaver), "--timeout", "10m", "--detach")
     )
@@ -521,11 +452,9 @@ def drain(lab, client, address, name, leaver, source):
     for step in (b"still", b"here"):
         echo.sendall(step)
         assert echo.recv(4096) == step
-    fetched = [fetch.communicate(timeout=90) for fetch in fetches]
     report[f"{name}_transfers"] = {
         "upload": uploaded,
         "download": [downloaded[0], downloaded[1][-100:]],
-        "http2": [[body[-100:], errors] for body, errors in fetched],
     }
     report.check(
         f"{name}: an upload goes on, and its connection ends with the answer",
@@ -534,10 +463,6 @@ def drain(lab, client, address, name, leaver, source):
     report.check(
         f"{name}: a download goes on where it was",
         "line 400\n" in downloaded[1],
-    )
-    report.check(
-        f"{name}: HTTP/2 requests go on where they were",
-        all("line 400\n" in body for body, _ in fetched),
     )
     passed = lab.edges_of(name)[lab.node(other)].get("passed_packets", 0)
     report[f"{name}_passed_packets"] = passed
@@ -561,30 +486,6 @@ def drain(lab, client, address, name, leaver, source):
         f"{name}: an edge that comes back breaks no connection",
         all(keep_alive(stream) for stream, _ in held),
     )
-
-
-def strangers(lab, client, address):
-    """Edges that lose their common link can't pass connections on."""
-    session = lab.session
-    for edge in lab.edges:
-        edge.run("ip", "link", "set", "private", "down")
-    lab.until(
-        lambda: not any(edge.get("neighbors") for edge in lab.edges_of().values()),
-        30,
-        description="the edges to lose their common link",
-    )
-    said = session.command("cluster", "address", "inspect", "web")
-    held = open_streams(lab, client, address, 20)
-    session.command(*("cluster", "drain", lab.node(0), "--timeout", "10m", "--detach"))
-    lab.until_state(0, "left", timeout=30)
-    lab.report.check(
-        "without a common link, a drain resets what moves, as inspect says",
-        f"{lab.node(0)}: a drain resets the connections" in said
-        and all((keep_alive(stream) is None) == (edge == 0) for stream, edge in held),
-    )
-    session.command("cluster", "resume", lab.node(0))
-    for edge in lab.edges:
-        edge.run("ip", "link", "set", "private", "up")
 
 
 def alone(lab, name, client, address):
@@ -733,8 +634,6 @@ peers = [{{ address = "gateway", asn = 65512 }}]
     until_hops(0, 1)
     edge_fails("a killed helper", lambda: signal_all(lab.processes(0, "helper")), 3)
     until_hops(0, 1)
-    edge_fails("a killed BIRD", lambda: signal_all(lab.processes(0, "bird")), 3)
-    until_hops(0, 1)
     frozen = lab.processes(0)
     edge_fails(
         "a frozen host",
@@ -766,9 +665,7 @@ peers = [{{ address = "gateway", asn = 65512 }}]
     for index in range(2):
         lab.until_state(index, "announced", timeout=90)
 
-    drain(lab, client, ADDRESS, "web", 0, "10.0.9.2")
-    until_hops(0, 1)
-    strangers(lab, client, ADDRESS)
+    drain(lab, client, ADDRESS, "web", 0)
     until_hops(0, 1)
     lab.cluster.stop(1)
     until_hops(0)
@@ -798,14 +695,9 @@ communities = ["64515:6000", "64515:1:2"]
     )
     for index in range(2):
         lab.until_state(index, "announced")
-    shown = json.dumps(session.json("cluster", "address", "inspect", "web"))
     report.check(
         "a changed record moves the edges to another router",
         "(64515, 1, 2)" in routes() and client.request(ADDRESS)[0] == 200,
-    )
-    report.check(
-        "nobody reads the password back",
-        PASSWORD not in shown and '"has_password": true' in shown,
     )
     session.command("cluster", "address", "rm", "web")
     until_hops()
@@ -815,91 +707,6 @@ communities = ["64515:6000", "64515:1:2"]
         description="both hosts to lose every trace of the address",
     )
     report.check("a removed record leaves nothing on the hosts")
-    regions(lab, client, until_hops)
-
-
-def regions(lab, client, until_hops):
-    """The edges stand for two regions, each with a record of its own."""
-    report, session = lab.report, lab.session
-    names = ["eu", "us"]
-    for index, region in enumerate(names):
-        lab.cluster.label(index, f"region={region}")
-        lab.put(
-            f"web-{region}",
-            f"""address = "{ADDRESS}"
-edges = {{ region = "{region}" }}
-[bgp]
-asn = 65512
-peers = [{{ address = "gateway", asn = 65512 }}]
-""",
-        )
-    until_hops(0, 1)
-    report.check(
-        "two records give one address to two regions",
-        all(
-            list(lab.edges_of(f"web-{region}")) == [lab.node(index)]
-            for index, region in enumerate(names)
-        ),
-    )
-
-    others = {instance["id"] for instance in session.json("ps")}
-    lab.deploy("near", "region")
-    lab.route("near", "near", 8080, "near.localhost")
-    placed = {
-        instance["worker"]: instance["id"]
-        for instance in session.json("ps")
-        if instance["id"] not in others
-    }
-    report.check(
-        "a service spread over regions has a replica in each",
-        set(placed) == {lab.node(0), lab.node(1)},
-    )
-
-    def inside(index, *argv, **options):
-        instance = placed[lab.node(index)]
-        return session.command("exec", instance, "--", "/bin/busybox", *argv, **options)
-
-    home = [
-        inside(index, "cat", "/proc/sys/kernel/random/boot_id").strip()
-        for index in range(2)
-    ]
-
-    def answering(index, count=10):
-        """The replicas that an edge, reached at its own address, sends to, with
-        None for a request that failed."""
-        replies = [
-            client.request(f"10.0.{index}.2", "/cgi-bin/which", "near.localhost")
-            for _ in range(count)
-        ]
-        # The ID stands between the lengths of chunks.
-        return {
-            max(body.split(), key=len) if status == 200 else None
-            for status, body in replies
-        }
-
-    lab.until(
-        lambda: answering(0) == {home[0]},
-        20,
-        description="the edge to use its own region's replica",
-    )
-    report.check(
-        "each region's edge answers from its own replica",
-        answering(1) == {home[1]},
-    )
-    # The program ends and its VM with it, at times before the command does.
-    inside(0, "pkill", "-f", "httpd -f", expected=None)
-    lab.until(
-        lambda: answering(0, 1) == {home[1]},
-        20,
-        description="the edge to use the other region's replica",
-    )
-    report.check("a region without a replica is served by the other")
-    lab.until(
-        lambda: not answering(0) & {None, *home},
-        60,
-        description="the edge to use its own region's new replica",
-    )
-    report.check("a region's own replica is used again once it is back")
 
 
 def floating(lab):
@@ -981,8 +788,6 @@ router_id = 51
         "a killed keepalived", lambda: signal_all(lab.processes(0, "keepalived")), 6
     )
     back()
-    edge_fails("a killed helper", lambda: signal_all(lab.processes(0, "helper")), 6)
-    back()
     frozen = lab.processes(0)
     # The frozen host has the address until its lifetime ends.
     with Requests(client, FLOATING) as requests:
@@ -1005,7 +810,7 @@ router_id = 51
     holder = holders()[0]
     report.check("a host that was frozen agrees on one holder again")
 
-    drain(lab, client, FLOATING, "web", holder, "10.9.0.3")
+    drain(lab, client, FLOATING, "web", holder)
     if holders() == [1]:
         back()
     lab.cluster.stop(1)

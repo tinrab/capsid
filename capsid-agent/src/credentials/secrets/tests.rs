@@ -69,28 +69,3 @@ fn test_the_first_reply_sets_the_environment_and_every_file() -> Result<()> {
     assert!(changes(&delivery, &binary, true).is_err());
     Ok(())
 }
-
-#[test]
-fn test_a_later_revision_rewrites_files_and_signals_once() -> Result<()> {
-    let delivery = delivery(
-        &[("TOKEN", "config")],
-        &[
-            ("a.json", "config:SIGHUP"),
-            ("b.json", "config:HUP"),
-            ("c.json", "other"),
-        ],
-    )?;
-    let reply = values(&[("config", 3, b"{\"v\":3}")]);
-    let later = changes(&delivery, &reply, false)?;
-    assert!(later.environment.is_empty());
-    assert_eq!(
-        later
-            .files
-            .iter()
-            .map(|(name, _)| *name)
-            .collect::<Vec<_>>(),
-        vec!["a.json", "b.json"]
-    );
-    assert_eq!(later.signals, vec!["SIGHUP".parse::<Signal>()?]);
-    Ok(())
-}

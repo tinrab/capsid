@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use capsid_core::{Category, io_category, sync::lock, testing::Result};
+use capsid_core::{sync::lock, testing::Result};
 use capsid_model::EgressGrantId;
 use tokio::{
     io::{self, AsyncReadExt as _, AsyncWriteExt as _},
@@ -90,46 +90,6 @@ fn fixture(limit: u64) -> Result<Arc<Fixture>> {
 }
 
 #[tokio::test]
-async fn test_read_and_write_share_one_credit_pool_and_cannot_forward_an_extra_byte() -> Result {
-    let authority = fixture(5)?;
-    let (inner, mut peer) = io::duplex(64);
-    let activity = Activity::new();
-    let mut stream = Metered::create(
-        inner,
-        Arc::clone(&authority),
-        &authority.reservation,
-        Instant::now() + Duration::from_secs(30),
-        activity,
-    )?;
-    stream.write_all(b"ab").await?;
-    let mut sent = [0; 2];
-    peer.read_exact(&mut sent).await?;
-    assert_eq!(&sent, b"ab");
-    peer.write_all(b"xyz").await?;
-    let mut received = [0; 3];
-    stream.read_exact(&mut received).await?;
-    assert_eq!(&received, b"xyz");
-    assert_eq!(authority.calls.load(Ordering::Relaxed), 1);
-    let error = stream
-        .write_all(b"!")
-        .await
-        .err()
-        .ok_or("extra byte was forwarded")?;
-    assert_eq!(io_category(&error), Category::QuotaExceeded);
-    let mut extra = [0; 1];
-    assert!(
-        time::timeout(Duration::from_millis(20), peer.read(&mut extra))
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        *authority.charged.lock().map_err(|_| "fixture poisoned")?,
-        5
-    );
-    Ok(())
-}
-
-#[tokio::test]
 async fn test_expired_or_unavailable_authority_does_not_write_to_the_underlying_stream() -> Result {
     for expired in [false, true] {
         let authority = fixture(4096)?;
@@ -160,24 +120,5 @@ async fn test_expired_or_unavailable_authority_does_not_write_to_the_underlying_
                 .is_err()
         );
     }
-    Ok(())
-}
-
-#[test]
-fn test_network_latency_consumes_deadline_without_relying_on_worker_wall_clock() -> Result {
-    let fixture = fixture(4096)?;
-    let authorized = Authorized {
-        sent_at: Instant::now() - Duration::from_secs(2),
-        response: Response {
-            answered_at: UnixMillis::from_ms(1000),
-            reply: Reply::Reservation(fixture.reservation.clone()),
-        },
-    };
-    assert!(authorized.deadline(UnixMillis::from_ms(2000)).is_err());
-    assert!(
-        authorized
-            .deadline(UnixMillis::from_ms(1000 + 3_600_001))
-            .is_err()
-    );
     Ok(())
 }

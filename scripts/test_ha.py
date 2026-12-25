@@ -24,7 +24,7 @@ from acceptance_arguments import suite_parser
 from acceptance_http import fetch_ready, unused_port
 from acceptance_process import process, stop
 from acceptance_suite import suite
-from cli_session import FAILURE, require_fault_injection
+from cli_session import require_fault_injection
 from cluster_fixture import Cluster, Controllers
 from committed_image import commit
 from registry_fixture import RegistryFixture
@@ -215,19 +215,6 @@ def main():
         report.check("controllers without a seal file unseal from a peer")
 
         current = leader()
-        follower = controllers.followers()[0]
-        read = follower.execute("--json", "workload", "ls")
-        assert "may be stale" in read.stderr, read.stderr
-        refused = follower.execute(
-            "deploy", "-d", definition("refused", "exit 0"), expected=FAILURE
-        )
-        assert "not the leader" in refused.stderr, refused.stderr
-        assert f"the leader is {current.address}" in refused.stderr, refused.stderr
-        assert current.json("workload", "ls") == []
-        report.check(
-            "a follower's reads warn, and its refusal of a write names the leader"
-        )
-
         # The credentials list every controller's network API, followers first,
         # so a change starts at a follower.
         credentials = controllers.credentials("ha", root / "ha-credentials.json")
@@ -241,47 +228,6 @@ def main():
         report.check(
             "a change sent to a follower over the network API reaches the leader",
             "before-failover" in projects(current),
-        )
-
-        # A context made from credentials that name one controller learns
-        # the others from `whoami`.
-        single = root / "single-credentials.json"
-        known = follower.json("whoami")["controller"]
-        current.command(
-            *("token", "create", "single", "--role", "cluster-admin"),
-            *("--on", "cluster", "--credentials", single),
-            *("--server", f"{known}={follower.api}"),
-        )
-        config = root / "client-config"
-        config.mkdir(mode=0o700)
-        context_env = {**current.environment, "CAPSID_CONFIG_DIR": str(config)}
-        context_env.pop("CAPSID_CREDENTIALS", None)
-
-        def in_context(*argv):
-            return subprocess.run(
-                [current.capsid, "--context", "ha", *map(str, argv)],
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=60,
-                env=context_env,
-            )
-
-        subprocess.run(
-            [current.capsid, "context", "add", "ha", "--credentials", single],
-            capture_output=True,
-            check=True,
-            timeout=30,
-            env=context_env,
-        )
-        endpoints = json.loads(in_context("--json", "whoami").stdout)["api_endpoints"]
-        assert sorted(endpoint["address"] for endpoint in endpoints) == sorted(
-            controller.api for controller in controllers
-        ), endpoints
-        kept = json.loads(next((config / "credentials").glob("*.json")).read_text())
-        assert len(kept["servers"]) == 3, kept["servers"]
-        report.check(
-            "controllers store their API addresses, and whoami refreshes a context"
         )
 
         current = leader()

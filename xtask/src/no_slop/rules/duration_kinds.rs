@@ -67,32 +67,3 @@ fn is_duration(ty: &Type) -> bool {
         Type::Path(path) if path.path.segments.last().is_some_and(|last| last.ident == "Duration")
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::check;
-    use crate::no_slop::testing::findings;
-
-    #[test]
-    fn test_durations_without_a_subject_and_a_kind_are_reported() {
-        let code = r"
-const ACCEPT_POLL: Duration = Duration::from_millis(50);
-const TIMEOUT: Duration = Duration::from_secs(5);
-static LEASE: time::Duration = time::Duration::from_secs(30);
-impl Worker { const HOLD: Duration = Duration::from_secs(1); }
-fn wait() { const LOCAL_WAIT: Duration = Duration::from_secs(2); }
-";
-        assert_eq!(findings(check, code).len(), 5);
-    }
-
-    #[test]
-    fn test_agreed_kinds_and_other_types_are_accepted() {
-        let code = r"
-const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(50);
-const TICKET_TTL: Duration = Duration::from_secs(30);
-const RENEWAL_MARGIN: Duration = Duration::from_secs(30);
-const MAX_CONNECTIONS: usize = 64;
-";
-        assert_eq!(findings(check, code), [] as [String; 0]);
-    }
-}

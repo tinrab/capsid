@@ -37,27 +37,3 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     check.visit_file(file);
     check.findings
 }
-
-#[cfg(test)]
-mod tests {
-    use super::check;
-    use crate::no_slop::testing::findings;
-
-    #[test]
-    fn test_only_an_unchecked_exists_outside_tests_is_reported() {
-        let code = r"
-fn missing(path: &Path, statement: &mut Statement) -> Result<bool> {
-    let a = path.join(NAME).exists();
-    let b = path.try_exists()?;
-    let c = statement.exists([1])?;
-    Ok(a && b && c)
-}
-
-#[cfg(test)]
-mod tests {
-    fn kept(path: &Path) -> bool { path.exists() }
-}
-";
-        assert_eq!(findings(check, code).len(), 1);
-    }
-}

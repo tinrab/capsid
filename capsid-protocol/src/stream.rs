@@ -108,36 +108,3 @@ impl Frame {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-
-    use super::*;
-
-    #[test]
-    fn test_frames_round_trip() -> Result {
-        for frame in [
-            Frame::Data(1),
-            Frame::Data(MAX_DATA_BYTES),
-            Frame::End,
-            Frame::Taken(u64::MAX),
-            Frame::Stop,
-            Frame::Ping,
-            Frame::Gone,
-        ] {
-            assert_eq!(Frame::decode(frame.encode())?, frame);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn test_frames_that_no_side_sends_are_refused() {
-        for (kind, value) in [(0, 0), (0, len_u64(MAX_DATA_BYTES) + 1), (1, 1), (6, 0)] {
-            let mut header = [0; HEADER_BYTES];
-            header[0] = kind;
-            header[1..].copy_from_slice(&u64::to_be_bytes(value));
-            assert!(Frame::decode(header).is_err(), "{kind} {value}");
-        }
-    }
-}

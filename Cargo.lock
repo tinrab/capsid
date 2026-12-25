@@ -1151,9 +1151,7 @@ dependencies = [
  "rustix 1.1.5",
  "schemars",
  "serde",
- "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "uuid",
  "zeroize",
 ]
@@ -1423,7 +1421,6 @@ dependencies = [
  "base64 0.22.1",
  "capsid-core",
  "capsid-protocol",
- "capsid-relay",
  "rustix 1.1.5",
  "serde",
  "serde_json",
@@ -1443,7 +1440,6 @@ dependencies = [
  "rustix 1.1.5",
  "serde_json",
  "socket2",
- "tempfile",
  "thiserror 2.0.21",
  "vsock",
 ]
@@ -1679,7 +1675,6 @@ dependencies = [
  "hyper-util",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
  "tokio-util",
 ]
@@ -1749,12 +1744,9 @@ dependencies = [
  "base64 0.22.1",
  "capsid-core",
  "fluent-uri",
- "jsonschema",
- "quickcheck",
  "serde",
  "serde_json",
  "serde_path_to_error",
- "sha2 0.10.9",
  "thiserror 2.0.21",
  "time",
 ]
@@ -2070,7 +2062,6 @@ dependencies = [
  "capsid-identity",
  "capsid-kms",
  "capsid-model",
- "capsid-p2p",
  "capsid-placement",
  "capsid-protocol",
  "capsid-worker-journal",
@@ -5749,15 +5740,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "quickcheck"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95c589f335db0f6aaa168a7cd27b1fc6920f5e1470c804f814d9cd6e62a0f70b"
-dependencies = [
- "rand 0.10.3",
 ]
 
 [[package]]

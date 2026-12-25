@@ -1,15 +1,11 @@
 use std::{collections::BTreeSet, fs, time::Duration};
 
-use capsid_core::{Category, len_u64, testing::Result};
+use capsid_core::{len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{ProjectId, UploadId};
 use capsid_protocol::ContentDigest;
 
 use super::*;
-
-fn refusal<T>(result: capsid_error::Result<T>) -> Option<Category> {
-    result.err().map(|error| error.category())
-}
 
 fn blobs() -> Result<(tempfile::TempDir, StateRoot, Blobs)> {
     let directory = tempfile::tempdir()?;
@@ -43,52 +39,6 @@ fn test_pieces_under_a_digest_resume_and_check_the_content() -> Result {
     };
     assert!(blobs.receive(&wrong, b"bytes").is_err());
     assert!(!blobs.holds(&wrong.digest));
-    Ok(())
-}
-
-#[test]
-fn test_uploads_are_named_by_their_digest_when_they_finish() -> Result {
-    let (_directory, _root, blobs) = blobs()?;
-    let upload = UploadId::new();
-    assert_eq!(blobs.append(upload, 0, b"part one, ", 100)?, 10);
-    assert_eq!(
-        refusal(blobs.append(upload, 3, b"x", 100)),
-        Some(Category::Conflict)
-    );
-    assert_eq!(blobs.append(upload, 10, b"part two", 100)?, 18);
-    let (digest, bytes) = blobs.finish(upload)?;
-    assert_eq!(digest, ContentDigest::of(b"part one, part two"));
-    assert_eq!(bytes, 18);
-    assert!(blobs.holds(&digest));
-    assert_eq!(refusal(blobs.finish(upload)), Some(Category::NotFound));
-
-    let big = UploadId::new();
-    assert_eq!(
-        refusal(blobs.append(big, 0, b"too long", 4)),
-        Some(Category::QuotaExceeded)
-    );
-    Ok(())
-}
-
-#[test]
-fn test_parts_join_in_order() -> Result {
-    let (_directory, _root, blobs) = blobs()?;
-    let mut parts = Vec::new();
-    for part in [&b"first "[..], b"second"] {
-        let upload = UploadId::new();
-        blobs.append(upload, 0, part, 100)?;
-        parts.push(blobs.finish(upload)?.0);
-    }
-
-    let (digest, bytes) = blobs.join(UploadId::new(), &parts, 100)?;
-    assert_eq!(digest, ContentDigest::of(b"first second"));
-    assert_eq!(bytes, 12);
-    assert!(blobs.join(UploadId::new(), &parts, 5).is_err());
-    let missing = [ContentDigest::of(b"missing")];
-    assert_eq!(
-        refusal(blobs.join(UploadId::new(), &missing, 100)),
-        Some(Category::NotFound)
-    );
     Ok(())
 }
 

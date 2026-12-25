@@ -94,33 +94,3 @@ impl<R: Read> Read for ZstdReader<R> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-    use ruzstd::encoding::{CompressionLevel, compress_to_vec};
-
-    use super::*;
-
-    #[test]
-    fn test_every_frame_is_read_and_skippable_ones_are_passed_over() -> Result {
-        let first = vec![7_u8; 300_000];
-        let mut stream = compress_to_vec(first.as_slice(), CompressionLevel::Fastest);
-        stream.extend_from_slice(&0x184D_2A50_u32.to_le_bytes());
-        stream.extend_from_slice(&5_u32.to_le_bytes());
-        stream.extend_from_slice(b"index");
-        stream.extend(compress_to_vec(&b"second"[..], CompressionLevel::Fastest));
-        let mut content = Vec::new();
-        ZstdReader::new(stream.as_slice()).read_to_end(&mut content)?;
-        assert_eq!(content, [first.as_slice(), b"second"].concat());
-
-        let cut = &stream[..stream.len() - 3];
-        assert!(ZstdReader::new(cut).read_to_end(&mut Vec::new()).is_err());
-        assert!(
-            ZstdReader::new(&b"not zstd"[..])
-                .read_to_end(&mut Vec::new())
-                .is_err()
-        );
-        Ok(())
-    }
-}

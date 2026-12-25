@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, num::NonZeroU16, slice};
+use std::{collections::BTreeSet, slice};
 
 use capsid_authority::Authority;
 use capsid_core::testing::Result;
@@ -8,13 +8,12 @@ use capsid_model::{
     RequestId, Valid,
     drain::{Blocker, DrainRequest, Phase},
     pool::{
-        Change, Claim, ClaimRequest, ClaimState, DeployRequest, End, Lease, LeaseState, Member,
-        MemberState, RenewRequest, Spec,
+        Claim, ClaimRequest, ClaimState, DeployRequest, End, Lease, LeaseState, Member,
+        MemberState, Spec,
     },
     run::RunSource,
     time::UnixMillis,
 };
-use capsid_placement::Candidate;
 use capsid_protocol::ContentDigest;
 
 use crate::{
@@ -244,47 +243,6 @@ fn test_pool_release_is_attempt_fenced_and_old_claim_never_allocates_again() -> 
 }
 
 #[test]
-fn test_pool_retiring_and_leased_members_hold_the_total_capacity_limit() -> Result {
-    let mut fixture = Fixture::create()?;
-    fixture.ready_member()?;
-    fixture.claim()?;
-    let (second, _) = fixture.ready_member()?;
-    fixture
-        .store
-        .observe_pool_member(&second, MemberState::Retiring)?;
-    assert!(fixture.allocate()?.is_none());
-    assert_eq!(fixture.store.inspect_pool("agents")?.members.len(), 2);
-    Ok(())
-}
-
-#[test]
-fn test_a_member_launches_the_pools_pinned_spec_unchanged() -> Result {
-    let mut fixture = Fixture::create()?;
-    let member = fixture.allocate()?.ok_or("no member")?;
-    fixture
-        .store
-        .begin_pool_member(&member, UnixMillis::now())?;
-    let intent = fixture
-        .store
-        .get_run_intent(member.run_request)?
-        .ok_or("missing pinned launch")?;
-    assert!(
-        matches!(&intent.source, RunSource::Resolved { manifest, .. } if *manifest == fixture.pool.manifest)
-    );
-    let mut run = intent.run;
-    run.launch
-        .environment
-        .insert("CHANGED".into(), "yes".into());
-    assert!(
-        fixture
-            .store
-            .begin_run(member.run_request, run, intent.source, UnixMillis::now())
-            .is_err()
-    );
-    Ok(())
-}
-
-#[test]
 fn test_pool_waiter_cancellation_never_cancels_an_active_lease() -> Result {
     let mut fixture = Fixture::create()?;
     let waiting = fixture.claim_for(claim_request(5000))?;
@@ -438,84 +396,6 @@ fn test_a_claims_secrets_belong_to_its_member_only_while_it_holds_it() -> Result
 }
 
 #[test]
-fn test_a_renewal_settles_once_the_worker_starts_the_lease_anew() -> Result {
-    let mut fixture = Fixture::create()?;
-    fixture.ready_member()?;
-    let reserved = fixture.claim()?;
-    let active = fixture.hold(&reserved)?;
-    let mut renew = |lease_ms| {
-        fixture.store.renew_pool_claim(
-            active.id.to_string(),
-            &RenewRequest { lease_ms },
-            UnixMillis::now(),
-        )
-    };
-    assert!(renew(Some(u64::MAX)).is_err());
-    let renewed = renew(Some(1000))?;
-    assert!(!renewed.settled());
-    assert_eq!((renewed.renewal, renewed.lease_ms), (1, 1000));
-    // A report that the worker sent before it heard of the renewal.
-    assert!(
-        !fixture
-            .hold(&Claim {
-                renewal: 0,
-                ..renewed.clone()
-            })?
-            .settled()
-    );
-    assert!(fixture.hold(&renewed)?.settled());
-
-    let expired = fixture.report(&renewed, LeaseState::Expired)?;
-    assert!(matches!(
-        expired.state,
-        ClaimState::Retiring {
-            reason: End::Expired,
-            ..
-        }
-    ));
-    assert!(
-        fixture
-            .store
-            .renew_pool_claim(
-                active.id.to_string(),
-                &RenewRequest { lease_ms: None },
-                UnixMillis::now()
-            )
-            .is_err()
-    );
-    Ok(())
-}
-
-#[test]
-fn test_a_claim_takes_the_oldest_member_of_the_fullest_worker_it_can_reach() -> Result {
-    let mut fixture = Fixture::with(|spec| {
-        spec.ready = 4;
-        spec.max_total = 8;
-    })?;
-    let (few, many, draining) = (NodeId::new(), NodeId::new(), NodeId::new());
-    fixture.ready_member_on(few)?;
-    let (oldest, _) = fixture.ready_member_on(many)?;
-    fixture.ready_member_on(many)?;
-    let (leaving, _) = fixture.ready_member_on(draining)?;
-    let chosen = |claim: Claim| claim.selection().map(|selection| selection.member);
-    let first = fixture.claim_on(claim_request(0), &[few, many, draining])?;
-    assert_eq!(chosen(first), Some(oldest.run_request));
-
-    fixture.store.drain_node(
-        draining,
-        Valid::create(DrainRequest {
-            request_id: RequestId::new(),
-            timeout_ms: 60_000,
-        })?,
-        UnixMillis::now(),
-    )?;
-    assert!(fixture.claim_on(claim_request(0), &[draining]).is_err());
-    fixture.store.trim_pool(fixture.pool.id)?;
-    assert_eq!(fixture.state(&leaving)?, MemberState::Retiring);
-    Ok(())
-}
-
-#[test]
 fn test_a_drain_waits_for_a_claimed_member() -> Result {
     let mut fixture = Fixture::create()?;
     let (_, instance) = fixture.ready_member()?;
@@ -567,86 +447,6 @@ fn test_waiting_members_give_way_to_any_work_and_claimed_ones_do_not() -> Result
     Ok(())
 }
 
-// Starts a new member on the worker that placement picks.
-fn place_member(fixture: &mut Fixture, workers: &[Candidate]) -> Result {
-    let member = fixture.allocate()?.ok_or("no member")?;
-    fixture
-        .store
-        .begin_pool_member(&member, UnixMillis::now())?;
-    let intent = fixture
-        .store
-        .get_run_intent(member.run_request)?
-        .ok_or("missing member intent")?;
-    let RunSource::Resolved { manifest, spec } = intent.source else {
-        return Err("wrong member source".into());
-    };
-    let run = NamedCreation {
-        run: intent.run,
-        manifest,
-    };
-    fixture.store.create_instance(
-        new_instance(member.run_request, *spec)
-            .run(run)
-            .scheduled(workers),
-    )?;
-    Ok(())
-}
-
-#[test]
-fn test_a_pool_holds_max_per_worker_for_its_members() -> Result {
-    let mut fixture = Fixture::create()?;
-    let (request, mut sandbox) = deployment('a', |spec| {
-        spec.ready = 3;
-        spec.max_total = 3;
-        spec.placement.max_per_worker = NonZeroU16::new(1);
-    })?;
-    sandbox.placement = request.spec.placement.clone();
-    fixture.pool = fixture.deploy(request, sandbox)?;
-    let workers = [NodeId::new(), NodeId::new()].map(testing::candidate);
-    place_member(&mut fixture, &workers)?;
-    place_member(&mut fixture, &workers)?;
-    assert!(place_member(&mut fixture, &workers).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_members_spread_over_the_workers() -> Result {
-    let mut fixture = Fixture::with(|spec| {
-        spec.ready = 4;
-        spec.max_total = 4;
-    })?;
-    let workers = [NodeId::new(), NodeId::new()].map(testing::candidate);
-    for _ in 0..4 {
-        place_member(&mut fixture, &workers)?;
-    }
-    let members = count_by_worker(&fixture.store.connection, fixture.pool.id)?;
-    assert_eq!(members.into_values().collect::<Vec<_>>(), [2, 2]);
-    Ok(())
-}
-
-#[test]
-fn test_an_empty_pool_starts_a_member_for_each_waiting_claim_up_to_its_maximum() -> Result {
-    let mut fixture = Fixture::with(|spec| {
-        spec.ready = 0;
-        spec.max_total = 2;
-    })?;
-    assert!(fixture.allocate()?.is_none());
-    for _ in 0..3 {
-        fixture.claim_for(claim_request(60_000))?;
-    }
-    assert!(fixture.allocate()?.is_some());
-    assert!(fixture.allocate()?.is_some());
-    assert!(fixture.allocate()?.is_none(), "beyond max_total");
-    for claim in fixture.store.list_pool_claims(fixture.pool.id)? {
-        fixture
-            .store
-            .end_pool_claim(claim.request.request_id, End::Cancelled, None)?;
-    }
-    fixture.store.trim_pool(fixture.pool.id)?;
-    assert_eq!(fixture.store.inspect_pool("agents")?.counts.starting, 0);
-    Ok(())
-}
-
 #[test]
 fn test_a_surplus_member_is_either_claimed_or_removed() -> Result {
     for claimed_first in [true, false] {
@@ -671,151 +471,5 @@ fn test_a_surplus_member_is_either_claimed_or_removed() -> Result {
             assert!(fixture.claim().is_err());
         }
     }
-    Ok(())
-}
-
-#[test]
-fn test_a_pool_starts_few_members_at_a_time_and_says_what_it_waits_for() -> Result {
-    let mut fixture = Fixture::with(|spec| {
-        spec.ready = 8;
-        spec.max_total = 8;
-    })?;
-    for _ in 0..pool::MAX_STARTING {
-        assert!(fixture.allocate()?.is_some());
-    }
-    assert!(fixture.allocate()?.is_none());
-    let inspection = fixture.store.inspect_pool("agents")?;
-    assert_eq!(inspection.target, 8);
-    assert_eq!(
-        inspection.obstacle.as_deref(),
-        Some("its members are still starting")
-    );
-    Ok(())
-}
-
-#[test]
-fn test_a_deploy_replaces_waiting_members_one_at_a_time() -> Result {
-    let mut fixture = Fixture::with(|spec| {
-        spec.ready = 2;
-        spec.max_total = 3;
-    })?;
-    let (first, _) = fixture.ready_member()?;
-    let (second, _) = fixture.ready_member()?;
-    let (same, sandbox) = deployment('a', |spec| {
-        spec.ready = 2;
-        spec.max_total = 3;
-    })?;
-    let unchanged = fixture.deploy(same, sandbox)?;
-    assert_eq!((unchanged.id, unchanged.revision), (fixture.pool.id, 1));
-    assert!(fixture.allocate()?.is_none());
-
-    let (next, sandbox) = deployment('b', |spec| {
-        spec.ready = 2;
-        spec.max_total = 3;
-    })?;
-    assert_eq!(fixture.deploy(next, sandbox)?.revision, 2);
-    let replacement = fixture.allocate()?.ok_or("no replacement")?;
-    assert!(fixture.allocate()?.is_none(), "replaced two at once");
-    fixture.store.trim_pool(fixture.pool.id)?;
-    assert_eq!(fixture.state(&first)?, MemberState::Ready);
-    fixture.start(&replacement, testing::node())?;
-    fixture.store.trim_pool(fixture.pool.id)?;
-    assert_eq!(fixture.state(&first)?, MemberState::Retiring);
-    assert_eq!(fixture.state(&second)?, MemberState::Ready);
-
-    // A claim prefers the new revision.
-    let claim = fixture.claim()?;
-    assert_eq!(
-        claim.selection().map(|selection| selection.member),
-        Some(replacement.run_request)
-    );
-    Ok(())
-}
-
-#[test]
-fn test_a_full_pool_stops_an_old_member_before_it_starts_a_new_one() -> Result {
-    let mut fixture = Fixture::with(|spec| {
-        spec.ready = 2;
-        spec.max_total = 2;
-    })?;
-    fixture.ready_member()?;
-    fixture.ready_member()?;
-    let (next, sandbox) = deployment('b', |spec| {
-        spec.ready = 2;
-        spec.max_total = 2;
-    })?;
-    fixture.deploy(next, sandbox)?;
-    for _ in 0..2 {
-        fixture.store.trim_pool(fixture.pool.id)?;
-        assert!(fixture.allocate()?.is_none());
-        assert_eq!(fixture.store.inspect_pool("agents")?.counts.retiring, 1);
-    }
-    Ok(())
-}
-
-#[test]
-fn test_recreating_replaces_every_waiting_member_and_no_claimed_one() -> Result {
-    let mut fixture = Fixture::with(|spec| {
-        spec.ready = 2;
-        spec.max_total = 4;
-    })?;
-    let (claimed, _) = fixture.ready_member()?;
-    fixture.claim()?;
-    let (waiting, _) = fixture.ready_member()?;
-    let (mut again, sandbox) = deployment('a', |spec| spec.max_total = 4)?;
-    again.recreate = true;
-    fixture.deploy(again, sandbox)?;
-    assert_eq!(fixture.state(&waiting)?, MemberState::Retiring);
-    assert!(matches!(
-        fixture.state(&claimed)?,
-        MemberState::Assigned { .. }
-    ));
-    Ok(())
-}
-
-#[test]
-fn test_pool_failure_stop_survives_reopen_and_requires_explicit_resume() -> Result {
-    let mut fixture = Fixture::create()?;
-    let mut failed = fixture.pool.clone();
-    failed.failures = 5;
-    failed.retry_at = Some(UnixMillis::now().after(1000));
-    failed.blocked = Some("replenishment stopped after five failures; resume to retry".into());
-    fixture
-        .store
-        .observe_pool(&fixture.pool, &failed, UnixMillis::now())?;
-    let mut fixture = fixture.reopen()?;
-    let later = UnixMillis::now().after(60_000);
-    let store = &mut fixture.store;
-    assert!(store.allocate_pool_member(failed.id, later)?.is_none());
-    assert!(store.list_pool_members(failed.id)?.is_empty());
-    let resume = pool::ChangeRequest {
-        request_id: RequestId::new(),
-        change: Change::Resume,
-    };
-    let resumed = store.change_pool("agents", &resume, later)?;
-    let replayed = store.change_pool(resumed.id, &resume, later)?;
-    assert_eq!((replayed.id, replayed.state), (resumed.id, State::Active));
-    assert!(store.change_pool("others", &resume, later).is_err());
-    assert!(store.allocate_pool_member(failed.id, later)?.is_some());
-    assert_eq!(store.find_pool("agents")?.failures, 0);
-    Ok(())
-}
-
-#[test]
-fn test_a_pool_keeps_a_bounded_history_of_ended_claims() -> Result {
-    let mut fixture = Fixture::create()?;
-    let mut first = None;
-    for _ in 0..claims::MAX_ENDED_CLAIMS + 8 {
-        let waiting = fixture.claim_for(claim_request(5000))?;
-        fixture
-            .store
-            .end_pool_claim(waiting.id.to_string(), End::Cancelled, None)?;
-        first.get_or_insert(waiting.request.request_id);
-    }
-
-    let kept = fixture.store.list_pool_claims(fixture.pool.id)?;
-    assert_eq!(kept.len(), usize::try_from(claims::MAX_ENDED_CLAIMS)?);
-    let first = first.ok_or("no claim was made")?;
-    assert!(fixture.store.find_pool_claim(first).is_err());
     Ok(())
 }

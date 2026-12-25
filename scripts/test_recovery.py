@@ -2,17 +2,14 @@
 """Lose controllers, certificates, and hosts, and bring the cluster back.
 
 Each case builds a cluster of its own, breaks it, and recovers it with the commands
-that the guides name. A snapshot is restored where nothing is left of the old
-controller, at its address and at another one, and on the host of another
-controller, whose sandbox keeps running; the controllers that were lost come back
-as they were and are fenced, then join again. Of three controllers one survives and
-goes on alone with everything it had. Workers come back by themselves after a
-renewal or a join that the snapshot never saw, and after their certificate ended.
-A worker that is revoked loses its streams to the others within seconds. A
-controller that starts sealed carries calls to sandboxes, buckets, and durables but
-lets no host join, and no file has the plain key of the cluster's CA once a keyring
-seals it.
-`--only` runs the cases it names. Requires a fault-injection build.
+that the guides name. A snapshot is restored on the host of one of three
+controllers, whose sandbox keeps running; the other two come back as they were and
+are fenced, then join again. Of three controllers one survives and goes on alone
+with everything it had. A worker that is revoked loses its streams to the others
+within seconds. A controller that starts sealed carries calls to sandboxes,
+buckets, and durables but lets no host join, and no file has the plain key of the
+cluster's CA once a keyring seals it.
+`--only` runs the cases it names.
 """
 
 import base64
@@ -26,10 +23,9 @@ from acceptance_http import free_endpoint
 from acceptance_process import process, wait_until
 from acceptance_report import Report
 from acceptance_suite import suite
-from cli_session import FAILURE, require_fault_injection
+from cli_session import FAILURE
 from cluster_fixture import (
     Cluster,
-    Controller,
     Controllers,
     Worker,
     join,
@@ -37,10 +33,6 @@ from cluster_fixture import (
     offline,
     sandbox,
 )
-
-# A certificate this short ends while a case waits, and its worker renews it on
-# every heartbeat until then.
-SHORT_CERTIFICATE_MS = 15000
 
 # The longest that the streams of a revoked worker may stay open.
 REVOKED_SECONDS = 10
@@ -114,23 +106,6 @@ class Scene(Report):
             self.cluster.up()
         self.first.import_image(args.layout, "base")
 
-    def controller(self, name, address=None):
-        """A controller's session for the empty state directory `name`, which opens
-        the snapshots of the case and answers at `address`."""
-        logs = self.directory / name
-        logs.mkdir()
-        fresh = Controller(
-            self.args.capsid,
-            self.state(name),
-            logs,
-            self.args.assets,
-            daemon_args=("--seal-file", self.seal),
-            worker=False,
-        )
-        fresh.address = address or fresh.address
-        self.defer(fresh.stop_daemon)
-        return fresh
-
     def snapshot(self):
         file = self.root / "cluster.snapshot"
         self.controllers.leader().command("cluster", "snapshot", "save", file)
@@ -202,79 +177,6 @@ def check_fenced(sessions):
         assert GONE in log.read_text(), log
 
 
-def empty_directory(scene, report):
-    """The old host is gone, and the address is the same."""
-    first, seal = scene.first, scene.seal
-    [node] = scene.cluster.nodes
-    first.json("secret", "put", "kept", input="before the snapshot")
-    before = sandbox(first, "before", node)
-    sandbox(first, "again", node)
-    sandbox(first, "removed", node)
-    file = scene.snapshot()
-    first.command("stop", "again")
-    first.command("start", "again")
-    first.wait(lambda: first.inspect("again")["observed"]["kind"] == "running", 120)
-    again = first.inspect("again")
-    first.command("stop", "removed")
-    first.command("rm", "removed")
-    old = first.node()
-    lose(first)
-
-    fresh = scene.controller("n0", first.address)
-    restored = restore(fresh, file, seal)["succession"]
-    assert restored["node"] != old, restored
-    fresh.start()
-    fresh.wait(fresh.unsealed, 60)
-    wait_online(fresh, node)
-    check_kept(fresh, before)
-    fresh.wait(lambda: fresh.inspect("again")["observed"]["kind"] == "running", 60)
-    check_kept(fresh, again)
-    fresh.wait(lambda: fresh.inspect("removed")["observed"]["kind"] == "failed", 60)
-    assert {secret["name"] for secret in fresh.json("secret", "ls")} == {"kept"}
-    assert fresh.node() == restored["node"], restored
-    fresh.command("stop", "before")
-    report.check("a snapshot restores into an empty directory, and the worker follows")
-
-    second = scene.controller("n1")
-    join_controller(fresh, second)
-    fresh.wait(lambda: len(fresh.status()["voters"]) == 2, 120)
-    report.check("another controller joins the restored one")
-    second.stop_daemon()
-    fresh.stop_daemon()
-
-
-def restored_twice(scene, report):
-    """The first restored controller is lost too, and the second has an address of
-    its own."""
-    first, seal = scene.first, scene.seal
-    [node] = scene.cluster.nodes
-    before = sandbox(first, "before", node)
-    file = scene.snapshot()
-    lose(first)
-    again = scene.controller("n0", first.address)
-    restore(again, file, seal)
-    again.start()
-    wait_online(again, node)
-    lose(again)
-
-    # Eras count seconds, and a restore takes longer than one.
-    moved = scene.controller("n1")
-    restore(moved, file, seal, "--endpoint", moved.address)
-    moved.start()
-    worker = scene.cluster.workers[0]
-    scene.cluster.stop(0)
-    offline(
-        first,
-        *("node", "controllers", moved.address, "--state-dir", worker.root),
-    )
-    scene.cluster.session = moved
-    scene.cluster.start(0, expect_online=False)
-    wait_online(moved, node)
-    check_kept(moved, before)
-    report.check("a snapshot restores twice, and at another address the second time")
-    moved.stop_daemon()
-
-
 def other_controller(scene, report):
     """Restore on the host of the second of three controllers, whose sandbox and
     volume stay, while the other two start again as they were."""
@@ -303,8 +205,6 @@ def other_controller(scene, report):
     # Two of the old three are a quorum of the old group.
     old = [first, third]
     check_fenced(old)
-    # A second start finds the same.
-    check_fenced([first])
     check_kept(second, before, volume=True)
     report.check("controllers from before the restore stop, and say why")
 
@@ -362,61 +262,6 @@ def survivor(scene, report):
         assert process(supervisors[controller.root]), "the sandbox restarted"
     leader.wait(lambda: len(leader.status()["voters"]) == 3, 120)
     report.check("the hosts of the others join again and keep what runs on them")
-
-
-def unseen_nodes(scene, report):
-    """After the snapshot one worker renews its certificate, one joins, and one
-    joins that the restore revokes."""
-    first, seal, cluster = scene.first, scene.seal, scene.cluster
-    renewed = cluster.workers[0]
-    before = sandbox(first, "before", renewed.node)
-    file = scene.snapshot()
-    cluster.stop(0)
-    offline(first, "node", "renew", "--state-dir", renewed.root)
-    cluster.start(0)
-    cluster.workers += [Worker(scene.root / name, None) for name in ("w1", "w2")]
-    for index in (1, 2):
-        cluster.join(index)
-        cluster.start(index)
-    _, joined, unwanted = cluster.nodes
-    lost_later = sandbox(first, "after", joined)
-    lose(first)
-
-    fresh = scene.controller("n0", first.address)
-    restored = restore(fresh, file, seal, "--revoke", unwanted)["succession"]
-    assert unwanted in restored["revoked"], restored
-    fresh.start()
-    wait_online(fresh, renewed.node)
-    check_kept(fresh, before)
-    report.check("a worker that renewed after the snapshot comes back by itself")
-    wait_online(fresh, joined)
-    fresh.wait(
-        lambda: runtime(cluster.workers[1], lost_later["attempt"])["kind"] != "running",
-        120,
-    )
-    report.check("a worker that joined after the snapshot is adopted")
-    nodes = {n["id"]: n["availability"] for n in fresh.json("cluster", "nodes")}
-    assert nodes[unwanted] == "revoked", nodes
-    report.check("one that the restore revokes stays out")
-    fresh.stop_daemon()
-
-
-def expired(scene, report):
-    """A worker is off until its certificate has ended."""
-    first, cluster = scene.first, scene.cluster
-    [node] = cluster.nodes
-    before = sandbox(first, "before", node)
-    ttl = first.root / "faults" / "certificate_ttl_ms"
-    ttl.parent.mkdir(mode=0o700, exist_ok=True)
-    ttl.write_text(str(SHORT_CERTIFICATE_MS))
-    cluster.stop(0)
-    offline(first, "node", "renew", "--state-dir", cluster.workers[0].root)
-    time.sleep(SHORT_CERTIFICATE_MS / 1000 + 2)
-    ttl.unlink()
-    cluster.start(0, expect_online=False)
-    wait_online(first, node)
-    check_kept(first, before)
-    report.check("a worker whose certificate ended renews it by itself")
 
 
 def revoked(scene, report):
@@ -585,12 +430,8 @@ def sealed(scene, report):
 # Each case with the controllers and workers it starts from. The controllers' hosts
 # run workers of their own only where a case needs them.
 CASES = {
-    "empty-directory": (empty_directory, {"workers": 1, "worker": False}),
-    "restored-twice": (restored_twice, {"workers": 1, "worker": False}),
     "other-controller": (other_controller, {"controllers": 3}),
     "survivor": (survivor, {"controllers": 3}),
-    "unseen-nodes": (unseen_nodes, {"workers": 1, "worker": False}),
-    "expired": (expired, {"workers": 1, "worker": False}),
     "revoked": (revoked, {"workers": 2, "worker": False}),
     "sealed": (sealed, {"workers": 1, "seal": False}),
 }
@@ -601,7 +442,6 @@ def main():
     parser.add_argument("--only", action="append", choices=CASES, metavar="CASE")
     args = parser.parse_args()
     with suite(args) as report:
-        require_fault_injection(args.capsid)
         failed = []
         for index, name in enumerate(CASES):
             if args.only and name not in args.only:

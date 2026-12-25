@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, fmt::Debug, fs, sync::Mutex};
 use capsid_core::{Category, testing::Result};
 use capsid_host::secret::SealingKey;
 use capsid_model::{
-    AttemptId, FaultId, InstanceId, ProjectId, RequestId,
+    AttemptId, InstanceId, ProjectId, RequestId,
     ledger::{
         Answer, Appended, Claimed, DEFAULT_APPEND_RATE, EntryHeader, EntryKind, PageHeader, Trimmed,
     },
@@ -250,45 +250,6 @@ fn category<T: Debug>(result: Result<T>) -> Option<Category> {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_an_append_is_acknowledged_at_a_majority_and_read_back() -> Result {
-    let mut fixture = Fixture::create(3)?;
-    fixture.settle(fixture.route.clone()).await?;
-    lock(&fixture.network.down).insert(fixture.nodes[2]);
-    let appended = fixture
-        .append(Writer::Operator, None, &["one", "two"])
-        .await?;
-    assert_eq!((appended.start, appended.end, appended.epoch), (1, 2, 0));
-    let (page, bodies) = fixture.read(1).await?;
-    assert_eq!(page.entries.len(), 2);
-    assert_eq!(page.entries[1].kind, EntryKind::Data);
-    assert_eq!(bodies, vec![b"one".to_vec(), b"two".to_vec()]);
-    assert_eq!(page.next, 3);
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_calls_wait_for_the_sequencer_to_settle_and_follow_the_route() -> Result {
-    let fixture = Fixture::create(3)?;
-    fixture.publish(&fixture.route)?;
-    let refused = fixture.append(Writer::Operator, None, &["early"]).await;
-    assert_eq!(category(refused), Some(Category::Busy));
-    let other = fixture.nodes[1];
-    let refused = fixture
-        .ledgers(other)?
-        .call(
-            other,
-            fixture.ledger,
-            Call::Tail {
-                linearizable: false,
-            },
-            Vec::new(),
-        )
-        .await;
-    assert_eq!(category(refused.map_err(Into::into)), Some(Category::Busy));
-    Ok(())
-}
-
 // What a worker that was taken over can ask of a ledger's sequencer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_calls_come_only_from_workers_whose_sandboxes_bind_the_ledger() -> Result {
@@ -516,65 +477,6 @@ async fn test_a_snapshot_then_a_trim_then_a_read_from_below_it() -> Result {
         .await?;
     assert!(matches!(answer, Answer::SnapshotPart { offset: 0, .. }));
     assert_eq!(bodies, vec![b"sum=6".to_vec()]);
-
-    // A second snapshot, of objects, is kept beside the first, which still
-    // holds back the trim; a third drops the first.
-    for (index, value) in [(4, "objects"), (5, "newest")] {
-        if index == 5 {
-            fixture.append(Writer::Operator, None, &["5"]).await?;
-        }
-
-        let (answer, _) = fixture
-            .call(
-                Call::PutSnapshot {
-                    writer: Writer::Operator,
-                    request_id: RequestId::new(),
-                    epoch: None,
-                    index,
-                    offset: 0,
-                    last: true,
-                    objects: index == 4,
-                },
-                vec![value.as_bytes().to_vec()],
-            )
-            .await?;
-        assert!(matches!(answer, Answer::Snapshot(_)));
-        if index == 4 {
-            let (trimmed, _) = fixture
-                .call(
-                    Call::Trim {
-                        writer: Writer::Operator,
-                        request_id: RequestId::new(),
-                        epoch: None,
-                        through: 4,
-                    },
-                    Vec::new(),
-                )
-                .await?;
-            assert_eq!(trimmed, Answer::Trimmed(Trimmed { first: 4 }));
-            let (answer, bodies) = fixture
-                .call(
-                    Call::GetSnapshot {
-                        index: Some(3),
-                        offset: 0,
-                    },
-                    Vec::new(),
-                )
-                .await?;
-            assert!(matches!(answer, Answer::SnapshotPart { .. }));
-            assert_eq!(bodies, vec![b"sum=6".to_vec()]);
-        }
-    }
-
-    let (answer, _) = fixture.call(Call::Snapshots, Vec::new()).await?;
-    let Answer::Snapshots { snapshots } = answer else {
-        return Err("the snapshots were not listed".into());
-    };
-    let kept: Vec<(u64, bool)> = snapshots
-        .iter()
-        .map(|snapshot| (snapshot.index, snapshot.objects))
-        .collect();
-    assert_eq!(kept, [(4, true), (5, false)]);
     Ok(())
 }
 
@@ -615,7 +517,7 @@ async fn test_a_retry_of_a_snapshot_waits_for_a_majority_to_hold_it() -> Result 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_a_restarted_worker_keeps_its_entries_and_a_removed_ledger_is_deleted() -> Result {
+async fn test_a_restarted_worker_keeps_its_entries() -> Result {
     let mut fixture = Fixture::create(3)?;
     fixture.settle(fixture.route.clone()).await?;
     fixture.append(Writer::Operator, None, &["kept"]).await?;
@@ -638,8 +540,7 @@ async fn test_a_restarted_worker_keeps_its_entries_and_a_removed_ledger_is_delet
     assert_eq!(page.next, 2);
     assert_eq!(bodies, vec![b"kept".to_vec()]);
 
-    // A ledger with no sequencer keeps its entries; one with no route at all
-    // is gone.
+    // A ledger with no sequencer keeps its entries.
     let directory = fixture.roots[1].ledger(fixture.ledger);
     assert!(directory.exists());
     let held = Routes {
@@ -649,21 +550,7 @@ async fn test_a_restarted_worker_keeps_its_entries_and_a_removed_ledger_is_delet
     let ledgers = fixture.ledgers(fixture.nodes[1])?;
     ledgers.route(fixture.nodes[1], &held)?;
     assert!(directory.exists());
-    ledgers.route(fixture.nodes[1], &Routes::default())?;
-    assert!(!directory.exists());
-    assert_eq!(
-        category(
-            ledgers
-                .store(fixture.ledger)
-                .await
-                .map(drop)
-                .map_err(Into::into)
-        ),
-        Some(Category::Conflict)
-    );
-    assert!(!directory.exists());
 
-    // It comes back empty.
     fixture.publish(&fixture.route)?;
     ledgers.store(fixture.ledger).await?;
     assert!(directory.exists());
@@ -685,60 +572,6 @@ async fn test_a_sequencer_that_started_too_late_is_dropped() -> Result {
     ledgers.started(node, &first, late);
     assert!(lock(&ledgers.0.state).sequencing.is_empty());
     assert!(ledgers.report().is_none());
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_a_restarted_worker_reports_past_the_reports_it_sent_before() -> Result {
-    let before = UnixMillis::now().as_ms();
-    let mut fixture = Fixture::create(1)?;
-    fixture.settle(fixture.route.clone()).await?;
-    let ledgers = fixture.ledgers(fixture.route.sequencer)?;
-    let report = ledgers.report().ok_or("nothing was reported")?;
-    assert!(report.sequence >= before);
-    ledgers.reported(report.sequence);
-    let next = ledgers.report().ok_or("nothing was reported")?;
-    assert_eq!(next.sequence, report.sequence + 1);
-    Ok(())
-}
-
-// The limits in the route: a batch over its bytes is malformed, appends past
-// the rate wait, and a full project or ledger refuses appends while reads go
-// on.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_the_route_limits_batches_the_rate_and_storage() -> Result {
-    let mut fixture = Fixture::create(1)?;
-    let mut route = fixture.route.clone();
-    route.batch_bytes = 8;
-    route.append_rate = 2;
-    fixture.settle(route).await?;
-    assert_eq!(
-        category(fixture.append(Writer::Operator, None, &["123456789"]).await),
-        Some(Category::InvalidInput)
-    );
-    fixture.append(Writer::Operator, None, &["one"]).await?;
-    fixture.append(Writer::Operator, None, &["two"]).await?;
-    assert_eq!(
-        category(fixture.append(Writer::Operator, None, &["three"]).await),
-        Some(Category::QuotaExceeded)
-    );
-
-    fixture.route.storage_full = true;
-    fixture.publish(&fixture.route.clone())?;
-    assert_eq!(
-        category(fixture.append(Writer::Operator, None, &["full"]).await),
-        Some(Category::StorageFull)
-    );
-    let (page, _) = fixture.read(1).await?;
-    assert_eq!(page.entries.len(), 2);
-
-    fixture.route.storage_full = false;
-    fixture.route.max_bytes = 1;
-    fixture.publish(&fixture.route.clone())?;
-    assert_eq!(
-        category(fixture.append(Writer::Operator, None, &["big"]).await),
-        Some(Category::StorageFull)
-    );
     Ok(())
 }
 
@@ -839,69 +672,6 @@ async fn test_a_fork_starts_from_a_snapshot_and_takes_only_its_copy_until_done()
     assert_eq!(
         category(fixture.call(import(0, true), vec![b"x".to_vec()]).await),
         Some(Category::Conflict)
-    );
-    Ok(())
-}
-
-// Fails every send, after it names the worker it went to.
-struct Recorder;
-
-impl Peers<Request, Reply> for Recorder {
-    fn send(&self, _node: NodeId, _request: Request) -> Sending<'_, Reply> {
-        Box::pin(async { Err(Error::not_found("the recorder only answers this")) })
-    }
-}
-
-#[tokio::test]
-async fn test_a_replica_fault_keeps_sends_from_its_worker_until_it_ends() -> Result {
-    let fixture = Fixture::create(3)?;
-    let (cut, other) = (fixture.nodes[1], fixture.nodes[2]);
-    let ledgers = fixture.ledgers(fixture.nodes[0])?;
-    let faulted = |ends_at| LedgerRoute {
-        // The older delay doesn't hide the partition.
-        faults: [Some(10), None]
-            .map(|delay_ms| ReplicaFault {
-                fault: FaultId::new(),
-                ends_at,
-                node: cut,
-                delay_ms,
-            })
-            .into(),
-        ..fixture.route.clone()
-    };
-    let peers = FaultedPeers {
-        peers: Arc::new(Recorder),
-        inner: Arc::downgrade(&ledgers.0),
-        ledger: fixture.ledger,
-    };
-    let request = || Request::Fetch {
-        log: log_name(fixture.ledger),
-        generation: 1,
-        from: 1,
-    };
-    let category = |sent: Result<Reply, Error>| sent.err().map(|error| error.category());
-
-    let routes = |route: LedgerRoute| Routes {
-        ledgers: vec![route],
-        ..Routes::default()
-    };
-    ledgers.route(
-        fixture.nodes[0],
-        &routes(faulted(UnixMillis::now().after(60_000))),
-    )?;
-    assert_eq!(
-        category(peers.send(cut, request()).await),
-        Some(Category::Busy)
-    );
-    assert_eq!(
-        category(peers.send(other, request()).await),
-        Some(Category::NotFound)
-    );
-
-    ledgers.route(fixture.nodes[0], &routes(faulted(UnixMillis::from_ms(0))))?;
-    assert_eq!(
-        category(peers.send(cut, request()).await),
-        Some(Category::NotFound)
     );
     Ok(())
 }

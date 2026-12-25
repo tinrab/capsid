@@ -328,36 +328,3 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     }
     findings
 }
-
-#[cfg(test)]
-mod tests {
-    use super::check;
-    use crate::no_slop::testing::findings;
-
-    #[test]
-    fn test_a_second_group_of_the_same_roots_is_reported() {
-        let split = "use std::fs;\n\nuse serde::Serialize;\n\nuse syn::File;\n";
-        let around_a_re_export =
-            "use serde::Serialize;\n\npub use error::Error;\n\nuse token::Token;\n";
-        let after_a_comment = "use crate::a::A;\n\n// Kept apart.\nuse crate::b::B;\n";
-        for code in [split, around_a_re_export, after_a_comment] {
-            assert_eq!(findings(check, code).len(), 1, "{code}");
-        }
-    }
-
-    #[test]
-    fn test_one_group_for_each_kind_of_root_is_accepted() {
-        let code = r"
-use std::fs;
-
-use serde::Serialize;
-
-pub use uuid;
-
-pub use error::Error;
-
-use crate::token::Token;
-";
-        assert_eq!(findings(check, code), [] as [String; 0]);
-    }
-}

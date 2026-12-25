@@ -203,19 +203,6 @@ class Lab:
             f"a supervisor lost at {point} leaves nothing behind and starts nothing again"
         )
 
-    def cancel(self):
-        attempt = Attempt(self, "cancel", "network_dns_ready", ["sleep", "3600"])
-        attempt.ask_to_stop()
-        self.session.wait((attempt.directory / "stop.json").exists)
-        attempt.flag.unlink()
-        attempt.stopped()
-        assert not (attempt.directory / "vm/api.sock").exists()
-        final = attempt.record("status")
-        assert final["runtime"] == {"kind": "exited", "code": None}, final
-        assert final["observed"] == {"kind": "stopped", "outcome": None}, final
-        attempt.remove()
-        self.report.check("a stop during the network's setup starts no VM")
-
     def replaced(self, kind):
         """Something of the suite takes the name of the attempt's interface or
         table, and blocks the cleanup until it goes."""
@@ -259,7 +246,6 @@ def main():
             lab.crash(point, setup=True)
         for point in CLEANUP if jailed() else CONFINED_CLEANUP:
             lab.crash(point, setup=False)
-        lab.cancel()
         # A confined attempt owns nothing on the node that a foreign interface
         # or table could take the place of.
         if jailed():

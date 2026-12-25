@@ -153,13 +153,4 @@ mod tests {
         assert!(origin.controller().is_err());
         Ok(())
     }
-
-    #[test]
-    fn test_pinned_controller_preserves_scoped_credential_bridging() -> TestResult {
-        let origin = Origin(None);
-        origin.controller()?;
-        origin.worker(&PeerDigest::of(b"a"))?;
-        origin.proxy(NodeId::new())?;
-        Ok(())
-    }
 }

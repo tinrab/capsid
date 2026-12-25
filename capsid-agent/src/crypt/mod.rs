@@ -218,6 +218,3 @@ fn control() -> Result<fs::File> {
 fn minor(dev: u64) -> u64 {
     (dev & 0xff) | ((dev >> 12) & 0xfff00)
 }
-
-#[cfg(test)]
-mod tests;

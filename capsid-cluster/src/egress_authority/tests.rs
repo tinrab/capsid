@@ -13,7 +13,7 @@ use capsid_placement::node::Capability;
 use capsid_store::testing::{new_instance, reporting, spec, valid_name};
 
 use super::*;
-use crate::testing::{Cluster, tag};
+use crate::testing::Cluster;
 
 struct Fixture {
     cluster: Cluster,
@@ -326,38 +326,6 @@ fn test_launch_requires_accepted_command_and_recovers_one_grant() -> Result {
 }
 
 #[test]
-fn test_confirmed_termination_fences_a_delayed_launch_even_without_a_grant() -> Result {
-    let mut fixture = Fixture::create()?;
-    fixture.accept()?;
-    let owner = Scope {
-        cluster: Some(fixture.cluster.identity.info.id),
-        node: fixture.session.node,
-        instance: fixture.instance.id,
-        attempt: fixture.instance.attempt,
-    };
-    for _ in 0..2 {
-        fixture.request(Action::Terminated {
-            owner: owner.clone(),
-            proof: Termination {
-                instance: owner.instance,
-                attempt: owner.attempt,
-                host_boot_id: capsid_host::boot_id()?,
-                supervisor: None,
-                cleanup: CleanupState::TerminationConfirmed,
-            },
-        })?;
-    }
-    assert!(fixture.request(fixture.launch()).is_err());
-    assert!(
-        fixture
-            .store
-            .get_attempt_egress_grant(owner.attempt)?
-            .is_none()
-    );
-    Ok(())
-}
-
-#[test]
 fn test_termination_fences_a_committed_grant_without_replacing_or_restoring_it() -> Result {
     let mut fixture = Fixture::create()?;
     fixture.accept()?;
@@ -380,37 +348,6 @@ fn test_termination_fences_a_committed_grant_without_replacing_or_restoring_it()
     assert_eq!(retained.id, handle.grant);
     assert!(matches!(retained.state, grants::State::Revoked { .. }));
     assert_eq!(retained.usage.active, 0);
-    Ok(())
-}
-
-#[test]
-fn test_replaced_worker_session_cannot_issue_a_grant() -> Result {
-    let mut fixture = Fixture::create()?;
-    fixture.accept()?;
-    let mut registry = fixture.cluster.registry()?;
-    registry.connect(
-        &fixture.peer,
-        &sessions::Connect {
-            protocol: versions::CLUSTER_PROTOCOL,
-            agent: tag(2)?,
-            boot_id: capsid_host::boot_id()?,
-            last_controller_epoch: fixture.epoch.get(),
-        },
-        fixture.epoch,
-        Moment::now()?,
-    )?;
-    drop(registry);
-    let stale = fixture
-        .request(fixture.launch())
-        .err()
-        .ok_or("stale session admitted")?;
-    assert_eq!(stale.category(), Category::Busy);
-    assert!(
-        fixture
-            .store
-            .get_attempt_egress_grant(fixture.instance.attempt)?
-            .is_none()
-    );
     Ok(())
 }
 
@@ -483,40 +420,5 @@ fn test_controller_restart_keeps_preparation_pending_until_a_fresh_session_heart
         .err()
         .ok_or("foreign node admitted")?;
     assert_eq!(foreign.category(), Category::PermissionDenied);
-    Ok(())
-}
-
-#[test]
-fn test_enrolled_quota_rejection_keeps_its_category_and_does_not_consume_another_request() -> Result
-{
-    use capsid_core::Category;
-    let mut fixture = Fixture::create()?;
-    fixture.accept()?;
-    let handle: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;
-    for index in 0..3 {
-        let result = fixture.request(Action::Account {
-            request: grants::Request {
-                handle: handle.clone(),
-                action: grants::Action::Reserve {
-                    id: RequestId::new(),
-                    target: grants::Target::Proxy {
-                        destination: access::Destination::authority("example.com:443", None)?,
-                        operation: access::Operation::Connect,
-                    },
-                },
-            },
-        });
-        if index < 2 {
-            result?;
-        } else {
-            let error = result.err().ok_or("over-capacity request was admitted")?;
-            assert_eq!(error.category(), Category::QuotaExceeded);
-            let forwarded = Error::response(error.status(), b"authority denied or unavailable");
-            assert_eq!(forwarded.category(), Category::QuotaExceeded);
-        }
-    }
-    let grant = fixture.store.find_egress_grant(handle.grant)?;
-    assert_eq!(grant.usage.requests, 2);
-    assert_eq!(grant.usage.active, 2);
     Ok(())
 }

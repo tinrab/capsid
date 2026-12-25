@@ -87,27 +87,6 @@ impl Sink for Recorded {
 }
 
 #[test]
-fn test_a_nar_reads_as_its_tree_in_order() -> Result<()> {
-    let mut recorded = Recorded::default();
-    read(Cursor::new(sample()), &mut recorded)?;
-    assert_eq!(
-        recorded.0,
-        [
-            "d ",
-            "d bin",
-            "f bin/hello true \"#!/bin/sh\\necho hi\\n\"",
-            "l lib bin",
-            "f readme false \"read me\"",
-        ]
-    );
-
-    let mut single = Recorded::default();
-    read(Cursor::new(archive(file(b"x", false))), &mut single)?;
-    assert_eq!(single.0, ["f  false \"x\""]);
-    Ok(())
-}
-
-#[test]
 fn test_a_nar_becomes_a_tar_owned_by_root_and_read_only() -> Result<()> {
     let mut builder = Builder::new(Vec::new());
     read(
@@ -180,46 +159,4 @@ fn test_a_nar_that_breaks_the_format_is_refused() {
             "{name}"
         );
     }
-}
-
-#[test]
-fn test_compressions_other_than_xz_zstd_and_none_are_refused() -> Result<()> {
-    let mut plain = String::new();
-    decompress("none", Cursor::new(b"text"))?.read_to_string(&mut plain)?;
-    assert_eq!(plain, "text");
-    assert!(decompress("bzip2", Cursor::new(b"")).is_err());
-    assert!(
-        decompress("xz", Cursor::new(b"not xz"))
-            .and_then(|mut r| {
-                let mut out = Vec::new();
-                r.read_to_end(&mut out)?;
-                Ok(())
-            })
-            .is_err()
-    );
-    Ok(())
-}
-
-// A compressed archive from a cache, such as blender-5.0.1's `.nar.xz`, at
-// `CAPSID_NAR_SAMPLE`, checked against `testdata/blender.narinfo`.
-#[test]
-#[ignore = "requires blender-5.0.1's .nar.xz from cache.nixos.org at CAPSID_NAR_SAMPLE"]
-fn test_a_cache_archive_unpacks_to_its_nar_hash() -> Result<()> {
-    use std::{env, fs::File};
-
-    use capsid_protocol::HashingReader;
-
-    use crate::NarInfo;
-
-    let info = NarInfo::parse(include_str!("../testdata/blender.narinfo"))?;
-    let path = env::var("CAPSID_NAR_SAMPLE").map_err(|_| Error::invalid("no sample"))?;
-    let compressed = HashingReader::new(File::open(path)?);
-    let mut nar = HashingReader::new(decompress(&info.compression, compressed)?);
-    let mut builder = Builder::new(io::sink());
-    read(
-        &mut nar,
-        &mut TarSink::new(&mut builder, "nix/store/sample"),
-    )?;
-    assert_eq!((nar.digest(), nar.length()), (info.nar_hash, info.nar_size));
-    Ok(())
 }

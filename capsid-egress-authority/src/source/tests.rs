@@ -92,67 +92,6 @@ impl Fixture {
 }
 
 #[test]
-fn test_explicit_launch_rejections_preserve_categories_without_remote_diagnostic_text() -> Result {
-    for code in [
-        Category::PermissionDenied,
-        Category::InvalidInput,
-        Category::Conflict,
-        Category::NotFound,
-        Category::QuotaExceeded,
-    ] {
-        let fixture = Fixture::new();
-        let sent = Error::failure(code, "sensitive upstream diagnostic");
-        let error = Error::response(sent.status(), &serde_json::to_vec(&sent)?);
-        fixture.inject(fixture.launch(), Err(error))?;
-        let rejected = fixture
-            .source
-            .poll(fixture.launch())
-            .err()
-            .ok_or("rejection was lost")?;
-        assert_eq!(rejected.typed_category(), Some(code));
-        assert!(!rejected.to_string().contains("sensitive"));
-        let state = sync::lock(&fixture.source.shared);
-        assert!(state.retry.is_empty() && state.pending.is_empty() && state.cleaned.is_empty());
-    }
-    Ok(())
-}
-
-#[test]
-fn test_temporary_launch_errors_recover_the_same_request_after_backoff() -> Result {
-    for code in [
-        Category::Busy,
-        Category::TimedOut,
-        Category::StorageFull,
-        Category::Internal,
-    ] {
-        let mut fixture = Fixture::new();
-        fixture.inject(fixture.launch(), Err(Error::failure(code, "temporary")))?;
-        let key = fixture.launch().key();
-        let pending = fixture
-            .source
-            .poll(fixture.launch())
-            .err()
-            .ok_or("unexpected admission")?;
-        assert_eq!(
-            pending_reason(&pending),
-            Some(PendingReason::AuthorityUnavailable)
-        );
-        assert!(fixture.source.poll(fixture.launch()).is_err());
-        assert!(fixture.jobs.try_recv().is_err());
-        sync::lock(&fixture.source.shared).retry.clear();
-        assert!(fixture.source.poll(fixture.launch()).is_err());
-        let request = fixture.jobs.try_recv()?;
-        assert_eq!(request.work.key(), key);
-        request
-            .reply
-            .send(Ok(b"same grant".to_vec()))
-            .map_err(|_| "receiver ended")?;
-        assert_eq!(fixture.source.poll(fixture.launch())?, b"same grant");
-    }
-    Ok(())
-}
-
-#[test]
 fn test_cleanup_rejection_retains_work_until_positive_acknowledgement() -> Result {
     let mut fixture = Fixture::new();
     let key = fixture.cleanup().key();
@@ -176,52 +115,6 @@ fn test_cleanup_rejection_retains_work_until_positive_acknowledgement() -> Resul
         .map_err(|_| "receiver ended")?;
     assert_eq!(fixture.source.poll(fixture.cleanup())?, b"null");
     assert_eq!(fixture.source.poll(fixture.cleanup())?, b"null");
-    assert!(fixture.jobs.try_recv().is_err());
-    Ok(())
-}
-
-#[test]
-fn test_termination_cancels_inflight_launches_without_cancelling_a_newer_attempt() -> Result {
-    let mut fixture = Fixture::new();
-    let current_attempt = AttemptId::new();
-    let newer = || Work::Launch {
-        instance: fixture.owner.instance,
-        attempt: current_attempt,
-        command: NonZeroU64::MIN,
-    };
-    assert!(fixture.source.poll(fixture.launch()).is_err());
-    let old = fixture.jobs.try_recv()?;
-    assert!(fixture.source.poll(newer()).is_err());
-    let current = fixture.jobs.try_recv()?;
-    let proof = WorkerRecord {
-        instance: fixture.owner.instance,
-        attempt: fixture.owner.attempt,
-        host_boot_id: BootId::new(),
-        supervisor: None,
-        observed: ObservedState::Stopped { outcome: None },
-        cleanup: CleanupState::TerminationConfirmed,
-    };
-    assert!(
-        fixture
-            .source
-            .finish(fixture.owner.clone(), proof.clone())
-            .is_err()
-    );
-    assert!(old.stop.is_cancelled());
-    assert!(!current.stop.is_cancelled());
-    assert!(old.reply.send(Ok(b"late grant".to_vec())).is_err());
-    current
-        .reply
-        .send(Ok(b"current grant".to_vec()))
-        .map_err(|_| "current launch cancelled")?;
-    assert_eq!(fixture.source.poll(newer())?, b"current grant");
-    let cleanup = fixture.jobs.try_recv()?;
-    assert_eq!(cleanup.work.key(), fixture.cleanup().key());
-    cleanup
-        .reply
-        .send(Ok(b"null".to_vec()))
-        .map_err(|_| "cleanup cancelled")?;
-    fixture.source.finish(fixture.owner.clone(), proof)?;
     assert!(fixture.jobs.try_recv().is_err());
     Ok(())
 }

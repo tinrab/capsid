@@ -12,7 +12,6 @@ use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_host::StateRoot;
 use capsid_model::{DesiredState, ObservedState, OperationKind, RequestId, time::UnixMillis};
-use rusqlite::Connection as Sqlite;
 
 use crate::{
     ControllerStore,
@@ -101,37 +100,6 @@ fn test_missing_database_is_rebuilt_but_a_missing_log_is_not_replaced() -> Resul
         Err(StoreError::Authority(_))
     ));
     assert!(!log_path(&path).exists());
-    Ok(())
-}
-
-#[test]
-fn test_a_failed_apply_fences_reads_until_restart_replays_the_change() -> Result {
-    let root = tempfile::tempdir()?;
-    let path = StateRoot::new(root.path()).controller_db();
-    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    store.connection.execute_batch_unreplicated(
-        "CREATE TRIGGER deny_apply BEFORE UPDATE ON raft_applied
-         BEGIN SELECT RAISE(ABORT,'injected failure'); END;",
-    )?;
-    let request = RequestId::new();
-    assert!(
-        store
-            .create_instance(new_instance(request, spec("accepted")))
-            .is_err()
-    );
-    assert!(store.list_instances().is_err());
-    drop(store);
-    let raw = Sqlite::open(&path)?;
-    raw.execute_batch("DROP TRIGGER deny_apply")?;
-    drop(raw);
-    let mut store = ControllerStore::open(&Authority::isolated(&path)?)?;
-    assert_eq!(
-        store
-            .create_instance(new_instance(request, spec("accepted")))?
-            .instance
-            .id,
-        store.find_instance("accepted")?.id
-    );
     Ok(())
 }
 

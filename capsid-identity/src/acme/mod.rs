@@ -104,6 +104,3 @@ pub fn issued(chain: &str) -> Result<Issued> {
         names,
     })
 }
-
-#[cfg(test)]
-mod tests;

@@ -4,12 +4,8 @@ mod ca;
 mod checkpoints;
 mod children;
 mod events;
-mod identity;
 mod kms;
-mod ledgers;
 mod secrets;
-
-use std::time::Duration;
 
 use capsid_core::{Category, testing::Result};
 use capsid_host::{StateRoot, secret::Keyring};
@@ -19,10 +15,8 @@ use capsid_store::{
     testing::{keyring, node, store},
 };
 use tempfile::TempDir;
-use tokio::time::Instant;
 
 use super::*;
-use crate::authority::decide_waiting;
 
 // A controller's store and one guest of its worker, whose calls it decides.
 struct World {

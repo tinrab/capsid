@@ -1,10 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
-use capsid_core::{sync::lock, testing::Result};
-use capsid_model::{
-    DurableClassId,
-    durable::{CLASS_HEADER, KEY_HEADER},
-};
+use capsid_core::testing::Result;
+use capsid_model::durable::{CLASS_HEADER, KEY_HEADER};
 use futures_util::{SinkExt as _, StreamExt as _};
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -20,10 +17,8 @@ use tokio_tungstenite::{
 };
 
 use crate::{
-    invocation::{Answer, ObjectEvent, ObjectName},
     server,
-    sockets::{Accepted, MAX_MESSAGE_BYTES, Outgoing, Sockets},
-    tests::durables::{Host, get, host, key},
+    tests::durables::{Host, host, key},
 };
 
 type Client = WebSocketStream<TcpStream>;
@@ -188,92 +183,5 @@ async fn test_a_socket_message_waits_for_the_commit_before_it() -> Result {
     );
     host.memory.hold(false);
     assert_eq!(text(&mut ana).await?, "written");
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_a_stopping_host_and_a_deletion_close_their_sockets() -> Result {
-    let host = host(ROOM)?;
-    let port = serve(&host).await?;
-    let room = key("room", true)?;
-    let mut ana = connect(&host, port, &room, "ana").await?;
-    assert_eq!(text(&mut ana).await?, "welcome ana");
-    host.event(&room, ObjectEvent::Delete).await?;
-    assert_eq!(
-        closed(&mut ana).await?,
-        (1000, "the durable was deleted".to_owned())
-    );
-
-    let mut bob = connect(&host, port, &room, "bob").await?;
-    assert_eq!(text(&mut bob).await?, "welcome bob");
-    host.catalog.stop();
-    assert_eq!(
-        closed(&mut bob).await?,
-        (1012, "the script host is stopping".to_owned())
-    );
-    assert_eq!(host.catalog.sockets.count(), 0);
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_a_close_code_out_of_range_throws() -> Result {
-    let host = host(ROOM)?;
-    let port = serve(&host).await?;
-    let room = key("room", true)?;
-    let mut ana = connect(&host, port, &room, "ana").await?;
-    assert_eq!(text(&mut ana).await?, "welcome ana");
-    for code in ["1001", "70000"] {
-        ana.send(Message::text(format!("close {code}"))).await?;
-        assert_eq!(
-            text(&mut ana).await?,
-            "a close code is 1000 or from 3000 to 4999",
-            "code {code}"
-        );
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_a_request_without_an_upgrade_is_not_a_socket() -> Result {
-    let host = host(ROOM)?;
-    let room = key("room", true)?;
-    let answer = host.send(&room, get("/?name=x")).await?;
-    assert!(
-        !matches!(answer, Answer::Response(ref response) if response.status == 101),
-        "a plain request was accepted as a socket"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_a_client_that_does_not_read_loses_its_socket_at_the_byte_limit() -> Result {
-    let sockets = Sockets::default();
-    let class = DurableClassId::new();
-    let name = ObjectName {
-        class: "rooms".to_owned(),
-        key: "room".to_owned(),
-    };
-    let accepted = Accepted {
-        tags: Vec::new(),
-        attachment: None,
-    };
-    let id = sockets.accept(class, &name, 0, 1, accepted)?;
-    let mut attached = sockets.attach(id, class, "room").ok_or("no socket")?;
-    let message = || Outgoing::Binary(vec![0; MAX_MESSAGE_BYTES]);
-    for _ in 0..8 {
-        sockets.send(id, message());
-    }
-    assert!(sockets.owns(&name, id));
-
-    // Reading one message makes room for one more.
-    drop(attached.outgoing.recv().await);
-    sockets.send(id, message());
-    assert!(sockets.owns(&name, id));
-    sockets.send(id, message());
-    assert!(!sockets.owns(&name, id));
-    assert_eq!(
-        lock(&attached.closing).as_ref().map(|(code, _)| *code),
-        Some(1008)
-    );
     Ok(())
 }

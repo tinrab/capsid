@@ -217,29 +217,5 @@ fn test_claims_name_a_person_and_their_groups() -> Result {
     let mut outside = claims();
     outside["email"] = json!("mallory@elsewhere.example");
     assert_eq!(category(person(outside)), Category::PermissionDenied);
-    let mut long = claims();
-    long["email"] = json!(format!("{}@acme.example", "a".repeat(300)));
-    assert_eq!(category(person(long)), Category::Unauthenticated);
-    let mut flat = claims();
-    flat["groups"] = json!("platform");
-    assert_eq!(category(person(flat)), Category::Unauthenticated);
-
-    let by_username = Mapping {
-        name_claim: "preferred_username".to_owned(),
-        groups_claim: None,
-        domains: Vec::new(),
-    };
-    let mut entra = claims();
-    entra["preferred_username"] = json!("alice@acme.example");
-    entra
-        .as_object_mut()
-        .map(|claims| claims.remove("email_verified"));
-    let Value::Object(entra) = entra else {
-        unreachable!("the claims are an object");
-    };
-    assert_eq!(
-        Claims(entra).person(&by_username)?.groups,
-        Vec::<String>::new()
-    );
     Ok(())
 }

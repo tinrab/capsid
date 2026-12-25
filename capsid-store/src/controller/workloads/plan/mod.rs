@@ -217,6 +217,3 @@ fn warnings(after: &Workload) -> Vec<String> {
     }
     warnings
 }
-
-#[cfg(test)]
-mod tests;

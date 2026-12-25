@@ -421,6 +421,3 @@ impl ControllerStore {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

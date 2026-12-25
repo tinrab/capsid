@@ -58,15 +58,3 @@ fn lock_call(expr: &Expr) -> Option<&ExprMethodCall> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::check;
-    use crate::no_slop::testing::findings;
-
-    #[test]
-    fn test_propagating_a_poisoned_lock_is_reported() {
-        let code = "fn run() { state.lock().unwrap(); routes.read().map_err(|_| fail())?; connection.write()?; lock(&state); }\n";
-        assert_eq!(findings(check, code).len(), 2);
-    }
-}

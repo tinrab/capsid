@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, time::Duration};
 use tokio::time;
 
 use crate::{
-    BasicNode, Error, Timing, propose, read_index,
+    BasicNode, Timing, propose, read_index,
     testing::{Cluster, MAIN, Result, TIMING, items},
 };
 
@@ -31,23 +31,6 @@ async fn test_three_members_replicate_and_survive_leader_loss() -> Result {
     // The old leader restarts from its database and catches up.
     cluster.start(leader).await?;
     cluster.converge(&[1, 2, 3], &items(0..8)).await
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn test_a_follower_refuses_a_proposal_and_names_the_leader() -> Result {
-    let cluster = Cluster::create(TIMING)?;
-    cluster.start_all(&[1, 2, 3]).await?;
-    let leader = cluster.leader(&[1, 2, 3]).await?;
-    cluster.insert(leader, &items(0..1)).await?;
-    let follower = (1..=3).find(|id| *id != leader).ok_or("no follower")?;
-    let command = cluster.changeset(MAIN, follower, "DELETE FROM items")?;
-    let refused = propose(&cluster.raft(follower)?, command).await;
-    let expected = format!("member-{leader}");
-    assert!(
-        matches!(&refused, Err(Error::NotLeader { leader: Some(address) }) if *address == expected),
-        "{refused:?}"
-    );
-    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]

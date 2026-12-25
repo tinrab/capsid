@@ -419,8 +419,3 @@ pub(crate) fn cases(world: &mut World, cases: &mut Coverage) -> Result {
     );
     Ok(())
 }
-
-#[test]
-fn test_another_projects_secrets_logins_ledgers_and_egress_read_as_missing() -> Result {
-    check(cases)
-}

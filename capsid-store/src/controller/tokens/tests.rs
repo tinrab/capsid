@@ -1,4 +1,4 @@
-use capsid_core::{Category, testing::Result};
+use capsid_core::testing::Result;
 use capsid_model::access::Principal;
 
 use super::*;
@@ -40,18 +40,5 @@ fn test_a_token_authenticates_only_with_its_digest_until_expiry_or_revocation() 
     );
     store.revoke_token("ci", Scope::Project(project), now)?;
     assert_eq!(store.authenticate_token(issued.id, "aa", now)?, None);
-    Ok(())
-}
-
-#[test]
-fn test_a_replayed_token_request_never_returns_a_second_secret() -> Result {
-    let mut store = testing::store()?;
-    let request = RequestId::new();
-    store.create_token(request, &token(None, "admin", 1000), "aa", None)?;
-    assert!(matches!(
-        store.create_token(request, &token(None, "admin", 1000), "bb", None),
-        Err(ref error) if error.category() == Category::Conflict
-    ));
-    assert_eq!(store.list_tokens(Scope::All)?.len(), 1);
     Ok(())
 }

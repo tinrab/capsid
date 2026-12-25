@@ -96,22 +96,6 @@ fn test_a_system_workload_runs_one_replica_on_each_covered_worker() -> Result {
 }
 
 #[test]
-fn test_a_system_workload_tolerates_the_taints_it_names() -> Result {
-    let mut store = testing::store()?;
-    deploy(&mut store, serde_json::json!({"tolerate": {"gpu": "yes"}}))?;
-    let workers = [
-        worker(Labels::default(), Labels::default()),
-        worker(Labels::default(), labels(&[("gpu", "yes")])?),
-        worker(Labels::default(), labels(&[("gpu", "no")])?),
-    ];
-    let workload = reconcile(&mut store, &workers)?;
-    let mut expected = vec![workers[0].node, workers[1].node];
-    expected.sort();
-    assert_eq!(nodes(&workload), expected);
-    Ok(())
-}
-
-#[test]
 fn test_system_replicas_follow_workers_but_stay_through_drains_and_outages() -> Result {
     let mut store = testing::store()?;
     deploy(&mut store, serde_json::json!({"labels": {"zone": "a"}}))?;

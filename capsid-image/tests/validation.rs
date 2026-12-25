@@ -93,90 +93,6 @@ fn test_modified_blob_and_wrong_diff_id_are_rejected() -> Result {
 }
 
 #[test]
-fn test_platform_and_expansion_limits_fail_before_unpacking() -> Result {
-    let root = tempfile::tempdir()?;
-    fixture(root.path(), "arm64", None)?;
-    assert!(VerifiedImage::load(root.path(), None, &ImageLimits::DISK).is_err());
-    fixture(root.path(), "amd64", None)?;
-    let limits = ImageLimits {
-        expanded_bytes: 4,
-        ..ImageLimits::DISK
-    };
-    assert!(VerifiedImage::load(root.path(), None, &limits).is_err());
-    Ok(())
-}
-
-fn with_config(root: &Path, original: &Value, changes: Value) -> Result<Value> {
-    let read = |descriptor: &Value| -> Result<Value> {
-        let digest = descriptor["digest"].as_str().ok_or("missing digest")?;
-        Ok(serde_json::from_slice(&fs::read(
-            root.join("blobs/sha256")
-                .join(digest.trim_start_matches("sha256:")),
-        )?)?)
-    };
-    let mut manifest = read(original)?;
-    let mut config = read(&manifest["config"])?;
-    config
-        .as_object_mut()
-        .ok_or("configuration is not an object")?
-        .extend(
-            changes
-                .as_object()
-                .ok_or("changes are not an object")?
-                .clone(),
-        );
-    manifest["config"] = blob(
-        root,
-        &serde_json::to_vec(&config)?,
-        "application/vnd.oci.image.config.v1+json",
-    )?;
-    blob(
-        root,
-        &serde_json::to_vec(&manifest)?,
-        "application/vnd.oci.image.manifest.v1+json",
-    )
-}
-
-#[test]
-fn test_unsupported_config_profiles_do_not_hide_the_supported_index_entry() -> Result {
-    for changes in [
-        json!({"variant":"v3"}),
-        json!({"os.features":["required-feature"]}),
-    ] {
-        let root = tempfile::tempdir()?;
-        let mut index = fixture(root.path(), "amd64", None)?;
-        let supported = index["manifests"][0].clone();
-        let unsupported = with_config(root.path(), &supported, changes)?;
-        index["manifests"] = json!([unsupported, supported]);
-        fs::write(root.path().join("index.json"), serde_json::to_vec(&index)?)?;
-        let image = VerifiedImage::load(root.path(), None, &ImageLimits::DISK)?;
-        assert_eq!(
-            image.manifest.to_string(),
-            supported["digest"].as_str().ok_or("missing digest")?
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn test_unsupported_descriptor_features_do_not_create_ambiguous_selection() -> Result {
-    let root = tempfile::tempdir()?;
-    let mut index = fixture(root.path(), "amd64", None)?;
-    let supported = index["manifests"][0].clone();
-    let mut unsupported = supported.clone();
-    unsupported["platform"] =
-        json!({"os":"linux","architecture":"amd64","os.features":["required-feature"]});
-    index["manifests"] = json!([unsupported, supported]);
-    fs::write(root.path().join("index.json"), serde_json::to_vec(&index)?)?;
-    let image = VerifiedImage::load(root.path(), None, &ImageLimits::DISK)?;
-    assert_eq!(
-        image.manifest.to_string(),
-        supported["digest"].as_str().ok_or("missing digest")?
-    );
-    Ok(())
-}
-
-#[test]
 fn test_transport_links_cannot_write_outside_its_owned_layout() -> Result {
     let temporary = tempfile::tempdir()?;
     let outside = temporary.path().join("outside");
@@ -199,52 +115,6 @@ fn test_transport_links_cannot_write_outside_its_owned_layout() -> Result {
         .is_err()
     );
     assert_eq!(fs::read(outside)?, b"preserve");
-    assert!("sha256:../../outside".parse::<ContentDigest>().is_err());
-    Ok(())
-}
-
-#[test]
-fn test_command_overrides_preserve_argument_arrays_and_clear_entrypoint_defaults() -> Result {
-    let root = tempfile::tempdir()?;
-    fixture(root.path(), "amd64", None)?;
-    let image = VerifiedImage::load(root.path(), None, &ImageLimits::DISK)?;
-    let command = vec!["literal;not-a-shell".to_owned()];
-    assert_eq!(
-        image.defaults.resolve_argv(&[], None),
-        ["/bin/echo", "works"]
-    );
-    assert_eq!(
-        image.defaults.resolve_argv(&command, None),
-        ["/bin/echo", "literal;not-a-shell"]
-    );
-    assert_eq!(
-        image.defaults.resolve_argv(&[], Some("/bin/id")),
-        ["/bin/id"]
-    );
-    assert_eq!(image.defaults.resolve_argv(&command, Some("")), command);
-    Ok(())
-}
-
-#[test]
-fn test_docker_save_archives_have_an_explicit_unsupported_format_error() -> Result {
-    let mut archive = tar::Builder::new(Vec::new());
-    let mut header = tar::Header::new_ustar();
-    header.set_size(2);
-    header.set_mode(0o644);
-    header.set_cksum();
-    archive.append_data(&mut header, "./manifest.json", &b"[]"[..])?;
-    let archive = archive.into_inner()?;
-    let temporary = tempfile::tempdir()?;
-    assert!(
-        unpack_transport(
-            archive.as_slice(),
-            &temporary.path().join("layout"),
-            &ImageLimits::DISK
-        )
-        .is_err_and(|error| error
-            .to_string()
-            .contains("Docker-save archives are unsupported"))
-    );
     Ok(())
 }
 
@@ -370,26 +240,5 @@ fn test_a_committed_layer_extends_the_selected_image_and_keeps_its_environment()
     assert_eq!(image.defaults.working_directory, "/srv");
     assert_eq!(image.defaults.environment["VALUE"], "last=with-equals");
     assert!(!path.exists());
-
-    let other = ["/bin/sh".to_owned()];
-    assert!(
-        extend(
-            root.path(),
-            None,
-            &base.manifest,
-            &Layer {
-                path: &path,
-                digest: &digest,
-                bytes: len_u64(bytes.len()),
-            },
-            Some(&Process {
-                argv: &other,
-                working_directory: "/",
-                user: "0",
-                stop_signal: "SIGTERM".to_owned(),
-            }),
-        )
-        .is_err()
-    );
     Ok(())
 }

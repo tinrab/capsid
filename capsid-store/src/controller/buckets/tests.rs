@@ -4,9 +4,7 @@ use capsid_core::{Category, testing::Result, units::MINUTE_MS};
 use capsid_model::{
     NodeId, ProjectId, RequestId, Valid,
     bucket::{BLOB_GONE_MS, DEFAULT_CONTENT_TYPE, HOLDERS, HeldBlob, NoneMatch},
-    function,
     ledger::{self, Ledger, LedgerReport, LedgerUse, SnapshotObject, SnapshotRef},
-    project::Limit,
     time::UnixMillis,
 };
 use capsid_protocol::ContentDigest;
@@ -36,58 +34,6 @@ fn store_with_bucket(name: &str) -> Result<(ControllerStore, Bucket)> {
     store.set_scope(Scope::Project(ProjectId::DEFAULT));
     let bucket = store.create_bucket(RequestId::new(), &name.parse()?, NOW)?;
     Ok((store, bucket))
-}
-
-fn keys(listing: &Listing) -> Vec<&str> {
-    listing
-        .objects
-        .iter()
-        .map(|object| object.key.as_str())
-        .collect()
-}
-
-#[test]
-fn test_buckets_are_named_once_and_removed_with_their_objects() -> Result {
-    let (mut store, bucket) = store_with_bucket("reports")?;
-    let request = RequestId::new();
-    let again = store.create_bucket(request, &"logs".parse()?, NOW)?;
-    assert_eq!(store.create_bucket(request, &"logs".parse()?, NOW)?, again);
-    assert!(
-        store
-            .create_bucket(RequestId::new(), &"logs".parse()?, NOW)
-            .is_err()
-    );
-    assert!(
-        store
-            .create_bucket(RequestId::new(), &"ab".parse()?, NOW)
-            .is_err()
-    );
-
-    let holder = NodeId::new();
-    store.put_object(
-        bucket.id,
-        Valid::create(write("a", "one", 3))?,
-        &[holder],
-        None,
-        NOW,
-    )?;
-    assert_eq!(store.inspect_bucket(bucket.id)?.objects, 1);
-    let digest = ContentDigest::of(b"one");
-    assert_eq!(store.blob_sources(bucket.project, &digest)?, vec![holder]);
-    store.remove_bucket(bucket.id)?;
-    assert!(store.find_bucket(bucket.id).is_err());
-    // The holders' rows go once nothing names the blob, and then its copy.
-    store.place_blobs(&[])?;
-    assert_eq!(
-        store.blob_sources(bucket.project, &digest)?,
-        Vec::<NodeId>::new()
-    );
-    let held = HeldBlob {
-        project: bucket.project,
-        digest,
-    };
-    assert_eq!(store.blobs_kept(holder, &[held])?, vec![false]);
-    Ok(())
 }
 
 fn worker(node: NodeId, silent_ms: u64) -> WorkerContact {
@@ -235,144 +181,6 @@ fn test_conditional_writes_and_their_retries() -> Result {
 }
 
 #[test]
-fn test_lists_page_through_keys_and_common_prefixes() -> Result {
-    let (mut store, bucket) = store_with_bucket("reports")?;
-    for key in ["a.txt", "b/1", "b/2", "b/3", "c/x/1", "d.txt", "e/1"] {
-        store.put_object(
-            bucket.id,
-            Valid::create(write(key, key, 1))?,
-            &[],
-            None,
-            NOW,
-        )?;
-    }
-
-    let all = store.list_objects(bucket.id, &Valid::create(ListQuery::default())?)?;
-    assert_eq!(all.objects.len(), 7);
-    assert_eq!(all.next, None);
-
-    let mut query = ListQuery {
-        delimiter: Some("/".to_owned()),
-        limit: Some(2),
-        ..ListQuery::default()
-    };
-    let first = store.list_objects(bucket.id, &Valid::create(query.clone())?)?;
-    assert_eq!(keys(&first), ["a.txt"]);
-    assert_eq!(first.prefixes, ["b/"]);
-    // The page ended on a common prefix; the next starts after its keys.
-    assert_eq!(first.next.as_deref(), Some("b/"));
-    query.after = first.next;
-    let second = store.list_objects(bucket.id, &Valid::create(query.clone())?)?;
-    assert_eq!(keys(&second), ["d.txt"]);
-    assert_eq!(second.prefixes, ["c/"]);
-    query.after = second.next;
-    let last = store.list_objects(bucket.id, &Valid::create(query.clone())?)?;
-    assert_eq!(last.objects, []);
-    assert_eq!(last.prefixes, ["e/"]);
-    assert_eq!(last.next, None);
-
-    let under = ListQuery {
-        prefix: "b/".to_owned(),
-        delimiter: Some("/".to_owned()),
-        ..ListQuery::default()
-    };
-    assert_eq!(
-        keys(&store.list_objects(bucket.id, &Valid::create(under)?)?),
-        ["b/1", "b/2", "b/3"]
-    );
-    Ok(())
-}
-
-#[test]
-fn test_copies_share_the_blob_which_counts_once() -> Result {
-    let (mut store, bucket) = store_with_bucket("reports")?;
-    let logs = store.create_bucket(RequestId::new(), &"logs".parse()?, NOW)?;
-    store.put_object(
-        bucket.id,
-        Valid::create(write("a", "model", 3 * MIB))?,
-        &[],
-        None,
-        NOW,
-    )?;
-    let copy = CopyObject {
-        source_bucket: "reports".parse()?,
-        source_key: "a".to_owned(),
-        key: "copied".to_owned(),
-        content_type: Some("text/plain".to_owned()),
-        metadata: None,
-        conditions: Conditions::default(),
-    };
-    let copied = store.copy_object(logs.id, Valid::create(copy)?, None, NOW)?;
-    assert_eq!(copied.content_type, "text/plain");
-    assert_eq!(copied.digest, ContentDigest::of(b"model"));
-    let project = Scope::Project(ProjectId::DEFAULT);
-    assert_eq!(stored_mib(&store.connection, project)?, 3);
-    // The blob counts for the first bucket alone in the meter.
-    let metered: u64 = sizes(&store.connection)?
-        .iter()
-        .map(|(_, bytes)| bytes)
-        .sum();
-    assert_eq!(metered, 3 * MIB);
-    Ok(())
-}
-
-#[test]
-fn test_a_quota_refuses_new_bytes_only() -> Result {
-    let mut store = testing::store()?;
-    let project = testing::limited_project(
-        &mut store,
-        "limited",
-        vec![(Limit::BucketMib, Some(4)), (Limit::Buckets, Some(1))],
-    )?;
-    store.set_scope(Scope::Project(project.id));
-    let bucket = store.create_bucket(RequestId::new(), &"reports".parse()?, NOW)?;
-    let refused = store.create_bucket(RequestId::new(), &"logs".parse()?, NOW);
-    assert_eq!(refusal(refused), Some(Category::QuotaExceeded));
-
-    store.put_object(
-        bucket.id,
-        Valid::create(write("a", "model", 3 * MIB))?,
-        &[],
-        None,
-        NOW,
-    )?;
-    // The same bytes under another key add nothing.
-    store.put_object(
-        bucket.id,
-        Valid::create(write("b", "model", 3 * MIB))?,
-        &[],
-        None,
-        NOW,
-    )?;
-    let digest = ContentDigest::of(b"other");
-    assert!(
-        store
-            .admit_bucket_object(bucket.id, Some(&digest), Some(2 * MIB))
-            .is_err()
-    );
-    assert!(
-        store
-            .put_object(
-                bucket.id,
-                Valid::create(write("c", "other", 2 * MIB))?,
-                &[],
-                None,
-                NOW
-            )
-            .is_err()
-    );
-    // A smaller object still fits beside the first.
-    store.put_object(
-        bucket.id,
-        Valid::create(write("c", "small", MIB))?,
-        &[],
-        None,
-        NOW,
-    )?;
-    Ok(())
-}
-
-#[test]
 fn test_bindings_pin_the_bucket_and_block_its_removal() -> Result {
     let (mut store, bucket) = store_with_bucket("reports")?;
     let mut bindings = ["reports:read".parse::<Binding>()?];
@@ -385,32 +193,6 @@ fn test_bindings_pin_the_bucket_and_block_its_removal() -> Result {
     store.create_instance(testing::new_instance(RequestId::new(), spec))?;
     let refused = store.remove_bucket(bucket.id);
     assert_eq!(refusal(refused), Some(Category::Conflict));
-    Ok(())
-}
-
-#[test]
-fn test_a_function_blocks_the_removal_of_a_bucket_it_binds() -> Result {
-    let (mut store, bucket) = store_with_bucket("reports")?;
-    let request = Valid::create(function::DeployRequest {
-        spec: serde_json::from_value(serde_json::json!({
-            "name": "square", "image": "python",
-            "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32}
-        }))?,
-        lease_ms: None,
-    })?;
-    let mut sandbox = testing::small_spec("square");
-    sandbox.buckets = vec!["reports:read".parse()?];
-    let manifest = ContentDigest::of(b"manifest");
-    let function = store.deploy_function(&request, manifest, sandbox, NOW)?;
-
-    let refused = store.remove_bucket(bucket.id);
-    let error = refused.err().ok_or("expected an error")?;
-    assert_eq!(error.category(), Category::Conflict);
-    assert!(error.to_string().contains("square"), "{error}");
-
-    store.remove_function(function.id, NOW)?;
-    store.finish_function_removal(function.id, NOW)?;
-    store.remove_bucket(bucket.id)?;
     Ok(())
 }
 

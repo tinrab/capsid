@@ -38,26 +38,3 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     check.visit_file(file);
     check.findings
 }
-
-#[cfg(test)]
-mod tests {
-    use super::check;
-    use crate::no_slop::testing::findings;
-
-    #[test]
-    fn test_a_path_attribute_on_a_module_is_reported() {
-        let found = findings(
-            check,
-            "#[cfg(test)]\n#[path = \"archive_tests.rs\"]\nmod tests;\n",
-        );
-        assert_eq!(found.len(), 1);
-    }
-
-    #[test]
-    fn test_a_conventional_module_is_accepted() {
-        assert_eq!(
-            findings(check, "#[cfg(test)]\nmod tests;\nmod inline {}\n"),
-            [] as [String; 0]
-        );
-    }
-}

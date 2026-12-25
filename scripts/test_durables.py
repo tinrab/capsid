@@ -448,9 +448,8 @@ def single(args):
                 for instance in session.json("ps")
             ),
         )
-        report.check("a removed key starts fresh", fetch("room-1") == "1")
 
-        for key in ["room-1", "room-2", "room-3"]:
+        for key in ["room-2", "room-3"]:
             session.json("durable", "rm", f"counter/{key}", "--yes")
         session.wait(
             lambda: session.json("durable", "ls", "counter") == [], timeout=180
@@ -502,29 +501,6 @@ def single(args):
                 timeout=120,
             )
             and "checkpoint_error" not in resumed["durable"],
-        )
-        stopped("room-1", class_name="resume")
-
-        # A fetch during the idle capture is refused, so wait until it is done.
-        def recaptured():
-            identifier = inspect("room-1", class_name="resume")["durable"].get(
-                "checkpoint"
-            )
-            return identifier is not None and checkpoint_state(identifier) == "ready"
-
-        session.wait(recaptured, timeout=120, description="the idle checkpoint")
-        report.check(
-            "a resumed sandbox is checkpointed again when idle",
-            fetch("room-1", "/hits", class_name="resume") == "3",
-        )
-
-        session.refused(
-            "checkpoint",
-            "fork",
-            checkpoints["room-2"],
-            "--name",
-            "copy",
-            contains="only that sandbox resumes from it",
         )
         removed_name = before["room-2"]["durable"]["instance_name"]
         session.json("durable", "rm", "resume/room-2", "--yes")

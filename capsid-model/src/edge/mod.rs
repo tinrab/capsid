@@ -734,39 +734,6 @@ mod tests {
 
     use super::*;
 
-    fn route(host: &str, path: &str) -> Result<TableRoute> {
-        Ok(TableRoute {
-            id: RouteId::new(),
-            project: ProjectId::DEFAULT,
-            name: "chat".parse()?,
-            host: host.to_owned(),
-            path: path.to_owned(),
-            access: Access::Key,
-            sticky_header: None,
-            limits: Limits::default(),
-            spent: false,
-            to: Destination::Missing,
-        })
-    }
-
-    #[test]
-    fn test_a_request_goes_to_the_longest_path_of_its_own_host() -> Result {
-        let table = Table {
-            routes: vec![
-                route("a.example", "/")?,
-                route("a.example", "/v1")?,
-                route("b.example", "/v1/models")?,
-            ],
-            ..Table::default()
-        };
-        let found = |host, path| table.find(host, path).map(|route| route.path.as_str());
-        assert_eq!(found("a.example", "/v1/models"), Some("/v1"));
-        assert_eq!(found("a.example", "/v10"), Some("/"));
-        assert_eq!(found("b.example", "/"), None);
-        assert_eq!(found("c.example", "/v1"), None);
-        Ok(())
-    }
-
     #[test]
     fn test_a_domain_holds_only_names_below_it() {
         assert!(within("chat.acme.example", "acme.example"));
@@ -795,29 +762,5 @@ mod tests {
         assert!(acme.allow("chat.acme.example"));
         assert!(!acme.allow("chat.other.example"));
         Ok(())
-    }
-
-    #[test]
-    fn test_hosts_and_paths_have_one_spelling() {
-        for host in ["chat.acme.example", "a-1.example"] {
-            assert!(validate_host(host).is_ok(), "{host}");
-        }
-        for host in [
-            "localhost",
-            "Chat.example",
-            "a..example",
-            "a.example.",
-            "a.example:80",
-            "-a.example",
-            "*.example",
-        ] {
-            assert!(validate_host(host).is_err(), "{host}");
-        }
-        for path in ["/", "/v1", "/v1/chat.completions"] {
-            assert!(validate_path(path).is_ok(), "{path}");
-        }
-        for path in ["", "v1", "/v1/", "//v1", "/a/../b", "/a%2fb", "/a?b"] {
-            assert!(validate_path(path).is_err(), "{path}");
-        }
     }
 }

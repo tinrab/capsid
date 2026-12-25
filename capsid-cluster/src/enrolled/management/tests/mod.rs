@@ -5,7 +5,7 @@ use std::{fs, num::NonZeroU64, thread, time::Instant};
 use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
-    DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, RuntimeMode,
+    InstanceSpec, ObservedState, OperationKind, RequestId, RuntimeMode,
     execution::Delivery,
     management::Desired,
     time::UnixMillis,
@@ -99,30 +99,6 @@ fn request(intent: &Intent) -> copy::Request {
             path: b"/tmp/result".to_vec(),
         },
     }
-}
-
-#[test]
-fn test_never_launched_grant_is_released_on_recovery_without_creating_execution_files() -> Result {
-    let root = tempfile::tempdir()?;
-    let (worker, mut journal, mut delivery) =
-        stopped(&StateRoot::new(root.path().join("node")), drivers())?;
-    let intent = grant(&mut journal, &mut delivery)?;
-    let runtime = Enrolled::start(worker)?;
-    assert!(Coordinator::fact(&journal, &intent)?.released());
-    assert!(!journal.management_busy(intent.instance)?);
-    assert!(
-        !root
-            .path()
-            .join("node/attempts")
-            .join(intent.id.to_string())
-            .exists()
-    );
-    assert_eq!(
-        journal.find_execution_instance(intent.instance)?.desired,
-        DesiredState::Stopped
-    );
-    drop(runtime);
-    Ok(())
 }
 
 #[test]

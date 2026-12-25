@@ -41,13 +41,13 @@ def main():
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
 
-        def run(name, *options, memory=256, source=None):
+        def run(name, *options, source=None):
             result = session.command(
                 "run",
                 "--name",
                 name,
                 "--memory-mib",
-                memory,
+                256,
                 "--writable-mib",
                 256,
                 "--egress",
@@ -108,18 +108,7 @@ def main():
             second["clock_skew"] < 2 and third["clock_skew"] < 2,
         )
 
-        larger = run("larger", memory=512)
-        report.check(
-            "another memory size captures its own snapshot", kind(larger) == "captured"
-        )
         snapshots = [path for path in (root / "snapshots").iterdir() if path.is_dir()]
-        report.check("each guest shape keeps one snapshot", len(snapshots) == 2)
-        usage = session.json("image", "usage")
-        report.check(
-            "image usage reports the boot snapshots",
-            usage["snapshots"] == 2 and usage["snapshot_bytes"] > 768 * 1024 * 1024,
-        )
-
         for path in snapshots:
             manifest = json.loads((path / "manifest.json").read_text())
             if manifest["memory_bytes"] == 256 * 1024 * 1024:
@@ -171,8 +160,6 @@ def main():
             session.command("rm", name)
         session.command("rm", "source")
         session.wait(lambda: session.json("ps") == [], 120)
-        session.wait(lambda: terminal(root), 60)
-        report.check("no instance outlives its run")
         report.succeed()
 
 

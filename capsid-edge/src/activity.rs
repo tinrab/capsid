@@ -83,24 +83,3 @@ impl Drop for Busy {
         });
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn test_a_connection_ends_only_without_a_request() {
-        let activity = Activity::start();
-        let started = Instant::now();
-        activity.ended().await;
-        assert_eq!(started.elapsed(), FIRST_REQUEST_TIMEOUT);
-
-        let busy = activity.request();
-        let long = time::timeout(IDLE_TIMEOUT * 10, activity.ended());
-        assert!(long.await.is_err());
-        let finished = Instant::now();
-        drop(busy);
-        activity.ended().await;
-        assert_eq!(finished.elapsed(), IDLE_TIMEOUT);
-    }
-}

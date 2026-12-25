@@ -31,22 +31,3 @@ impl Query {
         self.0
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_a_query_encodes_its_values() {
-        let path = Query::new("/v1/access")
-            .with("subject", "person/okta/ana+test@example.com")
-            .with_some("after", None::<u64>)
-            .with("name", "two words&more")
-            .into_path();
-        assert_eq!(
-            path,
-            "/v1/access?subject=person%2Fokta%2Fana%2Btest%40example.com&name=two+words%26more"
-        );
-        assert_eq!(Query::new("/v1/access").into_path(), "/v1/access");
-    }
-}

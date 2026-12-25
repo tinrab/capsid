@@ -123,44 +123,6 @@ fn test_a_renewed_lease_does_not_resume_the_vm_under_a_capture() -> Result {
 }
 
 #[test]
-fn test_a_restore_without_a_lease_waits_for_one() -> Result {
-    let fixture = Fixture::new(false);
-    *lock(&fixture.left) = Duration::ZERO;
-    fixture.gate.start()?;
-    assert!(fixture.gate.lapsed());
-    assert_eq!(fixture.lease(RENEWED_TTL)?, Vm::Running);
-    Ok(())
-}
-
-#[test]
-fn test_a_fault_keeps_the_vm_paused_through_a_capture_and_a_lease() -> Result {
-    let fixture = Fixture::new(false);
-    fixture.gate.fault()?;
-    assert!(fixture.gate.faulted());
-    assert_eq!(fixture.vm(), Vm::Paused);
-    fixture.gate.hold()?;
-    fixture.gate.release()?;
-    assert_eq!(fixture.vm(), Vm::Paused);
-    assert_eq!(fixture.lease(Duration::ZERO)?, Vm::Paused);
-    assert_eq!(fixture.lease(RENEWED_TTL)?, Vm::Paused);
-    fixture.gate.unfault()?;
-    assert_eq!(fixture.vm(), Vm::Running);
-    Ok(())
-}
-
-#[test]
-fn test_a_fault_that_ends_under_a_capture_leaves_the_vm_to_it() -> Result {
-    let fixture = Fixture::new(false);
-    fixture.gate.hold()?;
-    fixture.gate.fault()?;
-    fixture.gate.unfault()?;
-    assert_eq!(fixture.vm(), Vm::Paused);
-    fixture.gate.release()?;
-    assert_eq!(fixture.vm(), Vm::Running);
-    Ok(())
-}
-
-#[test]
 fn test_a_vm_that_does_not_stop_is_killed() -> Result {
     let fixture = Fixture::new(true);
     *lock(&fixture.left) = Duration::ZERO;

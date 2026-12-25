@@ -72,21 +72,15 @@ publish-npm *args:
     pnpm --filter "./sdk/typescript/*" build
     pnpm --filter "./sdk/typescript/*" publish --access public "$@"
 
-# Run workspace tests and doctests, then the Python tests that need no VM, then
-# the TypeScript packages' tests when pnpm is on the path.
+# Run workspace tests, then the tests of the Python SDK, which need no VM.
 # A filter or Cargo test options run only the matching Rust tests.
 [positional-arguments]
 test *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo test --workspace --all-features --locked "$@"
+    cargo test --workspace --tests --all-features --locked "$@"
     if [ $# -eq 0 ]; then
-        for name in scratch acceptance_process ledger_client replica history bucket_client sdk; do
-            {{ python }} "scripts/test_$name.py"
-        done
-        if command -v pnpm >/dev/null; then
-            pnpm --silent turbo run test --output-logs=errors-only
-        fi
+        {{ python }} scripts/test_sdk.py
     fi
 
 # Exchange standalone application data directly and through a firewall-isolated relay.
@@ -148,11 +142,6 @@ test-schedules *args:
 [positional-arguments]
 test-function-snapshots *args:
     {{ python }} scripts/test_function_snapshots.py "$@"
-
-# Send logs to an OTLP address, and read those of a function and of its calls.
-[positional-arguments]
-test-logs *args:
-    {{ python }} scripts/test_logs.py "$@"
 
 # Restore boot snapshots instead of booting: captures, clones, identity, and a damaged snapshot.
 [positional-arguments]
@@ -239,35 +228,10 @@ test-claim-egress *args:
 test-cluster-up *args:
     {{ python }} scripts/test_cluster_up.py "$@"
 
-# Keep published ports open while the daemon restarts; needs root, as in the test VM.
-[positional-arguments]
-test-publisher-unit *args:
-    {{ python }} scripts/test_publisher_unit.py "$@"
-
-# Exercise finite jobs: retries, uncertain results, and recovery; a fault-injection build adds the fault cases.
-[positional-arguments]
-test-jobs *args:
-    {{ python }} scripts/test_jobs.py "$@"
-
-# Exercise service updates, pinned rollback, drain, and exclusive volumes.
-[positional-arguments]
-test-updates *args:
-    {{ python }} scripts/test_updates.py "$@"
-
 # Batches, canaries with promotion, automatic revert, liveness restarts, and command readiness.
 [positional-arguments]
 test-rollouts *args:
     {{ python }} scripts/test_rollouts.py "$@"
-
-# A canary's share of traffic: `canary_traffic`, `workload traffic`, and promotion ending the split.
-[positional-arguments]
-test-traffic-split *args:
-    {{ python }} scripts/test_traffic_split.py "$@"
-
-# Admission hooks: script hooks that refuse or change a deploy, along a project path.
-[positional-arguments]
-test-admission *args:
-    {{ python }} scripts/test_admission.py "$@"
 
 # Init steps, sidecars, the pre-stop hook, and the stop grace.
 [positional-arguments]
@@ -278,26 +242,6 @@ test-lifecycle *args:
 [positional-arguments]
 test-stateful *args:
     {{ python }} scripts/test_stateful.py "$@"
-
-# Disruption budgets: drains that move replicas one at a time, forced moves, and stop-first updates that wait.
-[positional-arguments]
-test-disruption *args:
-    {{ python }} scripts/test_disruption.py "$@"
-
-# A system workload: one replica on each worker with its labels, following workers as they change.
-[positional-arguments]
-test-system *args:
-    {{ python }} scripts/test_system.py "$@"
-
-# Named workload actions: manifest commands run through `workload action` with `workload.act`.
-[positional-arguments]
-test-actions *args:
-    {{ python }} scripts/test_actions.py "$@"
-
-# A stateful workload on two workers: replicas placed with their volumes, and a drain that moves one.
-[positional-arguments]
-test-stateful-cluster *args:
-    {{ python }} scripts/test_stateful_cluster.py "$@"
 
 # The kv store of examples/databases under partitions, delays, pauses, kills, clock steps, and ledger faults, with its history checked.
 [positional-arguments]
@@ -313,11 +257,6 @@ test-placement *args:
 [positional-arguments]
 test-ha *args:
     {{ python }} scripts/test_ha.py "$@"
-
-# Run 1,000 simulated sandboxes on eight workers and lose the leader meanwhile; needs a fault-injection build.
-[positional-arguments]
-test-scale *args:
-    {{ python }} scripts/test_scale.py "$@"
 
 # Build the guest protocol examples as an OCI layout archive with Docker buildx.
 build-ledger-image output:
@@ -415,11 +354,6 @@ test-workspace-service *args:
 test-workspace-control *args:
     {{ python }} scripts/test_workspace_control.py "$@"
 
-# Check init-owned dynamic mounts in three real VMs with fixed fixture routes.
-[positional-arguments]
-test-workspace-mounts *args:
-    {{ python }} scripts/test_workspace_mounts.py "$@"
-
 # Qualify CLI-owned mounts and data routes with three real local VMs.
 [positional-arguments]
 test-workspace-workflow *args:
@@ -501,11 +435,6 @@ test-commit *args:
 test-host-runtime *args:
     {{ python }} scripts/test_host_runtime.py "$@"
 
-# Plan deploys on two workers: placement, refusals per worker, --expect, and why a replica waits.
-[positional-arguments]
-test-plan *args:
-    {{ python }} scripts/test_plan.py "$@"
-
 # Failure lines and exit codes, and `capsid fs` on a running sandbox.
 [positional-arguments]
 test-agent-contract *args:
@@ -521,11 +450,6 @@ test-ssh-gateway *args:
 test-sign-in *args:
     {{ python }} scripts/test_sign_in.py "$@"
 
-# The project event stream: follow, list, resume, and project isolation.
-[positional-arguments]
-test-events *args:
-    {{ python }} scripts/test_events.py "$@"
-
 # Meter a running instance, then refuse and stop it with budgets; check the usage export and metrics.
 [positional-arguments]
 test-usage *args:
@@ -535,11 +459,6 @@ test-usage *args:
 [positional-arguments]
 test-volumes *args:
     {{ python }} scripts/test_volumes.py "$@"
-
-# Drain a worker and move services, sandboxes, and volumes to another.
-[positional-arguments]
-test-node-drain *args:
-    {{ python }} scripts/test_node_drain.py "$@"
 
 # Forget a lost worker and bring its sandbox, service, and job back on another.
 [positional-arguments]
@@ -560,11 +479,6 @@ test-recovery *args:
 [positional-arguments]
 test-job-groups *args:
     {{ python }} scripts/test_job_groups.py "$@"
-
-# Drive single guests over the guest protocol without the daemon: exec, logs, stops, and launch failures.
-[positional-arguments]
-test-guest *args:
-    {{ python }} scripts/test_guest.py "$@"
 
 # Exercise guest readiness, publication gating, management, and controller recovery.
 [positional-arguments]

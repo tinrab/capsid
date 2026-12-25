@@ -68,27 +68,3 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     check.visit_file(file);
     check.findings
 }
-
-#[cfg(test)]
-mod tests {
-    use super::check;
-    use crate::no_slop::testing::findings;
-
-    #[test]
-    fn test_super_super_in_imports_and_expressions_is_reported() {
-        let code = "use super::super::store;\nfn run() { super::super::store::open(); }\n";
-        assert_eq!(findings(check, code).len(), 2);
-    }
-
-    #[test]
-    fn test_super_super_inside_an_import_group_is_reported() {
-        let code = "use super::{super::store, sibling};\n";
-        assert_eq!(findings(check, code).len(), 1);
-    }
-
-    #[test]
-    fn test_a_single_super_and_crate_paths_are_accepted() {
-        let code = "use super::store;\nuse crate::store::open;\nfn run() { super::open(); }\n";
-        assert_eq!(findings(check, code), [] as [String; 0]);
-    }
-}

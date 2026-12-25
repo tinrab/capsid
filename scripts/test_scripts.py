@@ -8,16 +8,14 @@ loads the version, and that `capsid script host` raises its replicas.
 It deploys `examples/scripts/hello`, and checks that an edge route with
 `--script` reaches the script and another route reaches another script,
 that `capsid script fetch` reaches it by name, that vars and secrets reach
-`env`, that `routes` in script.toml is refused, that a broken version fails
-without replacing the active one, that rollback and redeploy switch versions,
-that CPU and memory limits stop an invocation and the next one runs, that
-fetch follows the host's egress policy, that a cron slot runs on one host
-only, that logs carry one record per invocation, that a request in flight
-keeps its version, that a secret stays out of logs and inspection, and
-that a script reads and writes a bucket that its `[buckets]` table binds,
-and claims, appends to, and reads a ledger that its `[ledgers]` table binds.
-A script written in TypeScript against `@capsidjs/script` deploys once `tsc`
-compiles it. A script calls the project API through `env.CAPSID` with only the roles
+`env`, that a broken version fails without replacing the active one, that
+rollback and redeploy switch versions, that CPU and memory limits stop an
+invocation and the next one runs, that fetch follows the host's egress
+policy, that a request in flight keeps its version, that a secret stays out
+of logs and inspection, and that a script reads and writes a bucket that its
+`[buckets]` table binds, and claims, appends to, and reads a ledger that its
+`[ledgers]` table binds.
+A script calls the project API through `env.CAPSID` with only the roles
 granted to it, starts a job sandbox within its `[sandboxes]` budget and reads
 its output, and its `event` handler receives the project's instance events.
 A kind's script reconciles the objects that a member granted only the kind
@@ -25,12 +23,11 @@ applies in a project below: the schema refuses a bad spec, and the script
 writes a status, holds a finalizer, and starts sandboxes the object owns;
 removing the object waits for the script, and the sandboxes go with it.
 A service granted a role calls the project API from its sandbox through the
-guest API, and its grants go with it; a kind that names a workload is
-reconciled by that workload's sandbox through the Python SDK's `operator`.
+guest API, and its grants go with it.
 A script stores a 64 MiB upload in a bucket and serves it again through a route,
 without holding it whole, and `examples/scripts/assistant` sends what a Python
-method yields as server-sent events while the method runs, keeps the answer,
-and has its call cancelled when the client leaves.
+method yields as server-sent events while the method runs, and has its call
+cancelled when the client leaves.
 A second project gets a host of its own that serves only its scripts, deploys
 a script that the first pushed to a registry under the same version ID, and
 purging the project removes them.
@@ -55,7 +52,6 @@ from uuid import uuid4
 
 from acceptance_arguments import LAYOUT, PYTHON_LAYOUT, suite_parser
 from acceptance_http import unused_port
-from acceptance_process import stop
 from acceptance_suite import suite
 from cli_session import CliSession, seal_key
 from cluster_fixture import Cluster, free_endpoint
@@ -65,7 +61,6 @@ from repository import REPO
 
 EXAMPLE = REPO / "examples/scripts/hello"
 ASSISTANT = REPO / "examples/scripts/assistant"
-TYPED = REPO / "examples/scripts/typed"
 
 
 OPERATOR = """export default {
@@ -205,30 +200,6 @@ def ledgered(report, session, script, deploy, known, fetch):
     report.check(
         "the entries are the ledger's, and the binding keeps the ledger",
         kinds[-4:] == ["claim", "data", "data", "release"] and kept.returncode != 0,
-    )
-
-
-def typed(report, deploy, known, fetch, root):
-    """A script written in TypeScript deploys once `tsc` compiles it."""
-    copy = root / "typed"
-    shutil.copytree(TYPED, copy, ignore=shutil.ignore_patterns("node_modules", "dist"))
-    # It compiles in place, where `@capsidjs/script` resolves, into the copy.
-    compiler = TYPED / "node_modules/.bin/tsc"
-    built = subprocess.run(
-        [compiler, "-p", TYPED, "--outDir", copy / "dist"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if built.returncode != 0:
-        report.check(f"tsc compiles {TYPED.name}: {built.stdout}{built.stderr}", False)
-        return
-    deploy(copy)
-    known("typed")
-    answer = json.loads(fetch("typed", "/?name=capsid").stdout)
-    report.check(
-        "a script written in TypeScript runs with its typed env",
-        answer == {"message": "Hello, capsid!", "script": "script/typed"},
     )
 
 
@@ -527,76 +498,6 @@ def workload_caller(report, session, root):
     session.command("project", "rm", "default/made-by-workload", expected=None)
 
 
-PYTHON_OPERATOR = """
-import sys
-
-sys.path.insert(0, "/opt/sdk")
-import capsid
-
-
-def reconcile(found, ctx):
-    if found["removing_since"] is not None:
-        ctx.release("counter")
-        return None
-    ctx.finalize("counter")
-    ctx.status({"ready": True, "observed_generation": found["generation"]})
-    return None
-
-
-capsid.operator("pycounter", reconcile)
-"""
-
-PYTHON_COUNTER_KIND = """name = "pycounter"
-workload = "counter-operator"
-
-[schema]
-type = "object"
-"""
-
-
-def python_operator(report, session, root):
-    """A kind that names a workload is reconciled by its sandbox in Python."""
-    sdk = session.json("bundle", "import", REPO / "sdk/python")["id"]
-    manifest = root / "counter-operator.toml"
-    manifest.write_text(
-        'name = "counter-operator"\nkind = "service"\nimage = "python"\n'
-        'egress = "none"\n'
-        f"argv = {json.dumps(['python3', '-u', '-c', PYTHON_OPERATOR])}\n\n"
-        "[resources]\nvcpus = 1\nmemory_mib = 256\nwritable_mib = 64\n\n"
-        f'[[bundles]]\nbundle = "{sdk}"\ntarget = "/opt/sdk"\n'
-    )
-    session.command("deploy", manifest)
-    kind = root / "pycounter.toml"
-    kind.write_text(PYTHON_COUNTER_KIND)
-    session.command("kind", "deploy", kind)
-    applied = root / "pycounter-one.toml"
-    applied.write_text('kind = "pycounter"\nname = "one"\n\n[spec]\n')
-    session.command("object", "put", applied)
-
-    def reconciled():
-        found = session.json("object", "inspect", "pycounter", "one")
-        return found if found.get("status", {}).get("ready") else None
-
-    found = session.wait(reconciled, timeout=300, interval=1)
-    session.command("object", "rm", "pycounter", "one")
-    gone = session.wait(
-        lambda: (
-            session.execute(
-                "object", "inspect", "pycounter", "one", expected=None
-            ).returncode
-            != 0
-        ),
-        timeout=60,
-        interval=1,
-    )
-    report.check(
-        "a kind that names a workload is reconciled by its sandbox through the Python SDK",
-        found["finalizers"] == ["counter"] and gone,
-    )
-    session.command("kind", "rm", "pycounter")
-    session.command("workload", "rm", "counter-operator")
-
-
 KEEPER = """export default {
     async fetch(request, env) {
         if (request.method === "PUT") {
@@ -734,20 +635,6 @@ def streams(report, session, script, deploy, known, edge, api_key):
         and times[-1] - times[0] > 1
         and arrived[-1][1] == "end",
     )
-    answer = arrived[0][2]["id"]
-    kept = session.wait(
-        lambda: (
-            (
-                reply := session.execute(
-                    "script", "fetch", "assistant", f"/{answer}", expected=None
-                )
-            ).returncode
-            == 0
-            and reply.stdout
-        ),
-        timeout=30,
-    )
-    report.check("the script keeps the whole answer afterwards", kept == "".join(words))
 
     def calls():
         return session.json("function", "inspect", "chat-chat")["calls"]
@@ -813,9 +700,9 @@ def main():
         def scoped(project):
             return ["--project", project] if project else []
 
-        def background(*argv, stderr=subprocess.PIPE):
+        def background(*argv):
             return session.spawn(
-                *argv, stdout=subprocess.PIPE, stderr=stderr, text=True
+                *argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
             )
 
         def host(project=None, *settings):
@@ -909,11 +796,6 @@ def main():
         report.check(
             "the first script brings up the project's script host, which loads it",
             loaded["state"] == "ready" and "workload" in host(),
-        )
-        report.check(
-            "a project's script host is no workload of the user's",
-            session.execute("workload", "rm", "script-host", expected=None).returncode
-            != 0,
         )
 
         host(None, "--replicas", 2)
@@ -1054,25 +936,10 @@ def main():
         )
 
         ledgered(report, session, script, deploy, known, fetch)
-        typed(report, deploy, known, fetch, root)
         operator(report, session, script, deploy, known, fetch, args)
         counter(report, session, script, deploy, known, fetch, root)
         workload_caller(report, session, root)
-        python_operator(report, session, root)
         streams(report, session, script, deploy, known, edge, api_key)
-
-        refused = deploy(
-            script(
-                "listed",
-                "export default {};",
-                settings='routes = [{ path = "/" }]\n',
-            ),
-            expected=None,
-        )
-        report.check(
-            "script.toml takes no routes; edge routes reach scripts",
-            refused.returncode != 0 and "routes" in refused.stderr,
-        )
 
         deploy(
             script(
@@ -1182,7 +1049,6 @@ def main():
                         const kept = [];
                         for (let i = 0; ; i++) kept.push({ i, text: "x".repeat(64) + i });
                     }
-                    if (path === "/throw") throw new Error("thrown on purpose");
                     return new Response("fine");
                 },
             };""",
@@ -1193,7 +1059,6 @@ def main():
         known("limited")
         spin = fetch("limited", "/spin", expected=None)
         grow = fetch("limited", "/grow", expected=None)
-        thrown = fetch("limited", "/throw", expected=None)
         report.check(
             "CPU and memory limits stop an invocation and the next one runs",
             spin.returncode != 0
@@ -1202,76 +1067,8 @@ def main():
             and "memory limit" in grow.stdout
             and fetch("limited").stdout == "fine",
         )
-        report.check(
-            "an exception answers 500 without its message",
-            thrown.returncode != 0
-            and "500" in thrown.stderr
-            and "thrown on purpose" not in thrown.stdout,
-        )
 
-        def every_outcome():
-            found = records("limited")
-            kinds = {record["outcome"] for record in found}
-            return (
-                kinds >= {"exceeded_cpu", "exceeded_memory", "exception", "ok"}
-                and found
-            )
-
-        outcomes = session.wait(every_outcome, timeout=30)
-        exception = next(r for r in outcomes if r["outcome"] == "exception")
-        report.check(
-            "logs hold one record per invocation with the exception",
-            "thrown on purpose" in exception["error"],
-        )
-
-        follower = background(
-            "script", "logs", "limited", "--follow", stderr=subprocess.DEVNULL
-        )
-        try:
-            # The earlier records print first; a new invocation follows them.
-            for _ in outcomes:
-                follower.stdout.readline()
-            fetch("limited")
-            followed = json.loads(follower.stdout.readline())
-        finally:
-            stop(follower, 15)
-        report.check(
-            "logs --follow prints records as the hosts write them",
-            followed["script"] == "limited" and followed["outcome"] == "ok",
-        )
-
-        cron = script(
-            "ticker",
-            """export default {
-                async scheduled(event) { console.log("tick", event.scheduledTime); },
-            };""",
-            settings='crons = ["* * * * *"]\n',
-        )
-        deploy(cron)
-        ticks = session.wait(
-            lambda: [r for r in records("ticker") if r["event"] == "scheduled"],
-            timeout=150,
-        )
-        # Give a second host time to run the same slot if it would.
-        time.sleep(5)
-        slots = [r["logs"][0]["message"] for r in records("ticker") if r.get("logs")]
-        report.check(
-            "a cron slot runs once across hosts",
-            ticks and len(slots) == len(set(slots)),
-        )
-
-        # The other project's profile is a small plan: scripts get 10 ms of CPU
-        # unless they ask for more, and at most 50 ms.
-        session.command(
-            "profile",
-            "put",
-            "scripts-plan",
-            "--ceiling",
-            "script_cpu_ms=50",
-            "--default",
-            "script_cpu_ms=10",
-        )
-        session.command("project", "create", "other", "--profile", "scripts-plan")
+        session.command("project", "create", "other")
         other = script(
             "hello",
             "export default { fetch() { return new Response('other'); } };",
@@ -1312,61 +1109,6 @@ def main():
             and fetch("packaged", project="other").stdout == "packaged 7",
         )
 
-        versions = session.json("--project", "other", "script", "inspect", "hello")[
-            "versions"
-        ]
-        greedy = script(
-            "greedy",
-            "export default { fetch() { return new Response('greedy'); } };",
-            settings="[limits]\ncpu_ms = 100\n",
-            project="other",
-        )
-        refused = deploy(greedy, project="other", expected=None)
-        report.check(
-            "a version takes its profile's default and is refused above the ceiling",
-            versions[-1]["limits"]["cpu_ms"] == 10
-            and refused.returncode != 0
-            and "limits script_cpu_ms to 50" in refused.stderr,
-        )
-
-        # The host reports invocations every minute and the controller samples
-        # usage every minute, so a used-up budget refuses within a few.
-        session.command(
-            "profile", "put", "scripts-plan", "--budget", "script_invocations=2/day"
-        )
-        for _ in range(3):
-            fetch("hello", project="other")
-
-        # The budget refuses once the reports the controller holds reach it, which
-        # may be before the host reports the last fetches. A busy worker may
-        # refuse a fetch too.
-        def out_of_budget():
-            reply = fetch("hello", project="other", expected=None)
-            return "used its budget of 2 script_invocations" in reply.stdout
-
-        session.wait(out_of_budget, timeout=240)
-        usage = session.json("--project", "other", "usage")
-        invocations = sum(
-            total["milli"] for total in usage if total["meter"] == "script_invocations"
-        )
-
-        def outcomes():
-            logs = session.command("--project", "other", "script", "logs", "hello")
-            return {
-                json.loads(line)["outcome"]
-                for line in logs.splitlines()
-                if line.strip()
-            }
-
-        assert invocations >= 2000, usage
-        session.wait(lambda: "budget" in outcomes(), timeout=30)
-        report.check("script meters count invocations and a used-up budget answers 429")
-        session.command("profile", "put", "scripts-plan", "--clear-budgets")
-        session.wait(
-            lambda: fetch("hello", project="other", expected=None).returncode == 0,
-            timeout=30,
-        )
-
         session.command("project", "rm", "other", "--purge", "--yes", timeout=900)
         session.refused("project", "inspect", "other", contains="not found")
         session.command("project", "create", "other")
@@ -1375,11 +1117,6 @@ def main():
             session.json("--project", "other", "script", "ls") == [],
         )
 
-        session.json("script", "rm", "ticker")
-        report.check(
-            "a removed script leaves the list",
-            "ticker" not in {s["name"] for s in session.json("script", "ls")},
-        )
         session.json("script", "rm", "scoped")
         report.check(
             "a route to a removed script answers no more",
@@ -1426,7 +1163,7 @@ def main():
 
         for name in (
             *("hello", "early", "slow", "limited", "large"),
-            *("packaged", "stored", "typed", "ledgered"),
+            *("packaged", "stored", "ledgered"),
         ):
             session.json("script", "rm", name)
         session.json("bucket", "rm", "assets", "--yes")

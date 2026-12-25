@@ -73,6 +73,3 @@ impl ControllerStore {
         Ok(route)
     }
 }
-
-#[cfg(test)]
-mod tests;

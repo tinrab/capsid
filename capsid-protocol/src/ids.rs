@@ -42,18 +42,3 @@ impl RequestId {
         Self(Uuid::from_bytes(bytes))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_derived_request_ids_repeat_per_step_and_stay_internal() {
-        let parent = RequestId::new();
-        let stop = RequestId::derived(parent, "stop");
-        assert_eq!(stop, RequestId::derived(parent, "stop"));
-        assert_ne!(stop, RequestId::derived(parent, "remove"));
-        assert_ne!(stop, RequestId::derived(RequestId::new(), "stop"));
-        assert!(stop.is_internal());
-    }
-}

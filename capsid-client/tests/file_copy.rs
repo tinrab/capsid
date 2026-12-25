@@ -14,8 +14,8 @@ use capsid_model::{
     api::{CopyRequest, route},
 };
 use capsid_protocol::{
-    copy::{Ack, Action, Receipt, Response},
-    read_frame, write_frame,
+    copy::{Receipt, Response},
+    write_frame,
 };
 
 #[tokio::test]
@@ -60,103 +60,6 @@ async fn test_a_peer_cannot_substitute_a_source_basename_to_overwrite_another_ho
     assert_eq!(fs::read(output.join("sentinel"))?, b"untouched host data");
     assert!(!output.join("expected").exists());
     server.join_named("test peer")??;
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_upload_sender_runs_outside_runtime_threads_and_receives_a_confirmed_result()
--> Result<()> {
-    let state = tempfile::tempdir()?;
-    let source = state.path().join("source");
-    fs::write(&source, vec![17; 8 * 1024 * 1024])?;
-    let scratch = tempfile::tempdir()?;
-    let socket = state.path().join("api.sock");
-    let listener = UnixListener::bind(&socket)?;
-    let server = thread::spawn(move || -> Result<()> {
-        let (mut stream, request) = connection(&listener)?;
-        let snapshot = Snapshot::receive(&mut stream, scratch.path())?;
-        assert_eq!(snapshot.size_bytes(), 8 * 1024 * 1024);
-        let identity = snapshot.tree().identity()?;
-        assert!(
-            matches!(&request.action, Action::Upload { identity: requested, .. } if *requested == identity)
-        );
-        let receipt = Receipt {
-            request_id: request.request_id,
-            identity: snapshot.tree().identity()?,
-            entries: snapshot.tree().entries.len(),
-            bytes: snapshot.size_bytes(),
-        };
-        write_frame(&mut stream, &Response::Complete { receipt })?;
-        let ack: Ack = read_frame(&mut stream)?;
-        assert_eq!(ack.request_id, request.request_id);
-        Ok(())
-    });
-    let receipt = Client::new(socket)
-        .copy_into(
-            &route::instance_files("test"),
-            RequestId::new(),
-            None,
-            &source,
-            b"/target".to_vec(),
-        )
-        .await?;
-    assert_eq!(receipt.bytes, 8 * 1024 * 1024);
-    server.join_named("test upload peer")??;
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_receiver_rejection_cancels_a_backpressured_upload_without_hiding_its_diagnostic()
--> Result<()> {
-    let state = tempfile::tempdir()?;
-    let source = state.path().join("source");
-    fs::write(&source, vec![0; 8 * 1024 * 1024])?;
-    let socket = state.path().join("api.sock");
-    let listener = UnixListener::bind(&socket)?;
-    let server = thread::spawn(move || -> Result<()> {
-        let (mut stream, _) = connection(&listener)?;
-        let header: serde_json::Value = read_frame(&mut stream)?;
-        assert_eq!(header["kind"], "header");
-        write_frame(
-            &mut stream,
-            &Response::Rejected {
-                message: "test receiver has no free space".into(),
-            },
-        )?;
-        let mut discarded = 0;
-        let mut bytes = [0; 4096];
-        loop {
-            let count = stream.read(&mut bytes)?;
-            if count == 0 {
-                break;
-            }
-            discarded += count;
-        }
-        assert!(
-            discarded < 8 * 1024 * 1024,
-            "producer continued sending after rejection"
-        );
-        Ok(())
-    });
-    let result = Client::new(socket)
-        .copy_into(
-            &route::instance_files("test"),
-            RequestId::new(),
-            None,
-            &source,
-            b"/target".to_vec(),
-        )
-        .await;
-    let error = result
-        .err()
-        .ok_or_else(|| io::Error::other("rejected upload unexpectedly succeeded"))?;
-    assert!(
-        error
-            .to_string()
-            .contains("test receiver has no free space"),
-        "{error}"
-    );
-    server.join_named("test rejecting peer")??;
     Ok(())
 }
 

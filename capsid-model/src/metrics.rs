@@ -54,20 +54,3 @@ impl Times {
         self.counts.iter().sum()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_a_time_is_in_the_first_bucket_that_holds_it() {
-        let mut times = Times::of(Duration::from_millis(50));
-        times.observe(Duration::from_millis(51));
-        times.observe(Duration::from_hours(2));
-        assert_eq!((times.counts[0], times.counts[1]), (1, 1));
-        assert_eq!(times.counts[BOUNDS_MS.len()], 1);
-        let mut twice = times;
-        twice.add(&times);
-        assert_eq!((twice.count(), twice.sum_ms), (6, 2 * times.sum_ms));
-    }
-}

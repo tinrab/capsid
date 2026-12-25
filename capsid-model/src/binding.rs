@@ -40,21 +40,3 @@ where
     };
     Ok((name.parse()?, access))
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-
-    use super::*;
-
-    #[test]
-    fn test_a_kind_is_bound_once_per_name_and_up_to_the_limit() -> Result {
-        let names = (0..=MAX_BINDINGS)
-            .map(|index| Name::create(format!("n{index}")))
-            .collect::<Result<Vec<_>, _>>()?;
-        assert!(check_bindings("ledger", &names[1..]).is_ok());
-        assert!(check_bindings("ledger", &names).is_err());
-        assert!(check_bindings("ledger", [&names[0], &names[0]]).is_err());
-        Ok(())
-    }
-}

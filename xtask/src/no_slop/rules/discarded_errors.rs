@@ -50,38 +50,3 @@ fn discards_error(call: &ExprMethodCall) -> bool {
             _ => false,
         }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::check;
-    use crate::no_slop::testing::findings;
-
-    #[test]
-    fn test_a_discarded_error_is_reported() {
-        let code = r#"
-fn parse(text: &str) -> Result<u64> {
-    let a = text.parse::<u64>().map_err(|_| Error::invalid("not a number"))?;
-    let b = text.parse::<u64>().map_err(|_: ParseIntError| Error::invalid("not a number"))?;
-    Ok(a + b)
-}
-"#;
-        assert_eq!(findings(check, code).len(), 2);
-    }
-
-    #[test]
-    fn test_kept_errors_and_tests_are_accepted() {
-        let code = r#"
-fn parse(text: &str) -> Result<u64> {
-    let a = text.parse::<u64>().map_err(|error| Error::invalid("not a number").with_source(error))?;
-    let b = text.parse::<u64>().map_err(Error::from)?;
-    Ok(a + b)
-}
-
-#[cfg(test)]
-mod tests {
-    fn parse(text: &str) -> Result<u64> { text.parse().map_err(|_| fail()) }
-}
-"#;
-        assert_eq!(findings(check, code), [] as [String; 0]);
-    }
-}

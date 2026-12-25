@@ -924,37 +924,3 @@ fn format_disk(
     )?;
     Ok(File::open(path)?.sync_all()?)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_builder_disks_grow_with_the_archive_within_the_output_limit() {
-        let small = Disks::for_archive(mib(17));
-        assert_eq!(
-            small,
-            Disks {
-                input_mib: 96,
-                work_mib: 512,
-                output_mib: 512,
-            }
-        );
-        // A headless browser image: room for the archive, its layout, and the tree.
-        let browser = Disks::for_archive(mib(344));
-        assert!(browser.input_mib >= 344 + 64);
-        assert!(browser.work_mib >= 344 + 4 * 344);
-        assert!(browser.output_mib >= 4 * 344);
-        assert!(browser.bytes() > mib(7 * 1024));
-        let huge = Disks::for_archive(mib(4096));
-        assert_eq!(huge.output_mib, MAX_OUTPUT_MIB);
-    }
-
-    #[test]
-    fn test_a_larger_builder_input_gets_a_longer_deadline() {
-        let small = pipeline_timeout(mib(17));
-        let postgres = pipeline_timeout(mib(110));
-        assert!(small >= 2 * FORMAT_TIMEOUT + PREPARATION_TIMEOUT);
-        assert!(postgres > small);
-    }
-}

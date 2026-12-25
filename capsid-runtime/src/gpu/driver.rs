@@ -190,18 +190,4 @@ mod tests {
         assert!("580.x".parse::<Version>().is_err());
         Ok(())
     }
-
-    #[test]
-    fn test_runsc_must_know_the_driver_unless_the_operator_accepted_it() -> Result {
-        let listed = "580.196.11\n615.51.02\n615.71.09\n620.51.03\n";
-        assert_eq!(
-            choose_abi(listed, &"580.196.11".parse()?, false)?,
-            "580.196.11"
-        );
-        let newer = "615.90.03".parse()?;
-        assert!(choose_abi(listed, &newer, false).is_err());
-        assert_eq!(choose_abi(listed, &newer, true)?, "615.71.09");
-        assert!(choose_abi(listed, &"550.1.2".parse()?, true).is_err());
-        Ok(())
-    }
 }

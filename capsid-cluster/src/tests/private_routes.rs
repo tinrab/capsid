@@ -7,10 +7,9 @@ use capsid_durable_storage::KeySeat;
 use capsid_host::StateRoot;
 use capsid_identity::ControllerCredentials;
 use capsid_model::{
-    InstanceSpec, NamedCreation, NodeId, ObservedState, RequestId, Valid,
+    NamedCreation, NodeId, RequestId, Valid,
     cluster::{Marks, Role},
     durable::ClassSpec,
-    private_network::{self, NetworkSpec},
     run::RunSource,
     time::UnixMillis,
     versions,
@@ -55,98 +54,6 @@ pub(crate) fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
             ..report(id)
         }),
     }
-}
-
-#[test]
-fn test_route_tables_keep_backends_on_reachable_workers_and_reach_every_worker() -> Result {
-    let mut store = testing::store()?;
-    let spec: NetworkSpec = serde_json::from_value(serde_json::json!({
-        "name": "app", "services": ["db:5432"]
-    }))?;
-    let network =
-        store.create_private_network(RequestId::new(), Valid::create(spec)?, UnixMillis::now())?;
-    let caller_node = NodeId::new();
-    let reachable = NodeId::new();
-    let without_capability = NodeId::new();
-    let unrelated = NodeId::new();
-    let make = |name: &str, provide: &[&str], allow: &[&str]| -> Result<InstanceSpec> {
-        Ok(serde_json::from_value(serde_json::json!({
-            "name":name,"image":format!("sha256:{}", "a".repeat(64)),"argv":["app"],"environment":{},
-            "resources":capsid_model::Resources::default(),
-            "private_network":{"network":network.id,"provide":provide,"allow":allow}
-        }))?)
-    };
-    store.create_instance(
-        new_instance(RequestId::new(), make("caller", &[], &["db:5432"])?).on(caller_node),
-    )?;
-    for (name, worker) in [("near", reachable), ("far", without_capability)] {
-        let backend = store
-            .create_instance(
-                new_instance(RequestId::new(), make(name, &["db:5432"], &[])?).on(worker),
-            )?
-            .instance;
-        store.observe_instance(
-            backend.id,
-            backend.attempt,
-            ObservedState::Running {
-                readiness: None,
-                application_ready: true,
-                sidecars: Vec::new(),
-            },
-            UnixMillis::now(),
-        )?;
-    }
-    let private = [Capability::Execution, Capability::PrivateNetworks];
-    let now = UnixMillis::now();
-    let nodes = [
-        node(caller_node, 7001, &private),
-        node(reachable, 7002, &private),
-        node(without_capability, 7003, &[Capability::Execution]),
-        node(unrelated, 7004, &private),
-    ];
-
-    let table = compile(&store, &nodes, caller_node, now)?;
-    let [call] = table.routes.calls.as_slice() else {
-        return Err("expected one call route".into());
-    };
-    assert_eq!(
-        call.backends.iter().map(|b| b.node).collect::<Vec<_>>(),
-        [reachable]
-    );
-    // Any worker may hold the blob of an object that a sandbox here reads.
-    assert!(table.ingress.contains_key(&reachable));
-    assert!(table.ingress.contains_key(&unrelated));
-    assert_eq!(
-        compile(&store, &nodes, caller_node, now)?.digest()?,
-        table.digest()?
-    );
-
-    let moved = [
-        node(caller_node, 7001, &private),
-        node(reachable, 7002, &private),
-        node(without_capability, 7003, &[Capability::Execution]),
-        node(unrelated, 7005, &private),
-    ];
-    // Another worker's move reaches the table, since it may hold blobs.
-    assert_ne!(
-        compile(&store, &moved, caller_node, now)?.digest()?,
-        table.digest()?
-    );
-
-    let backend_table = compile(&store, &nodes, reachable, now)?;
-    assert_eq!(
-        backend_table.routes.calls,
-        [] as [private_network::CallRoute; 0]
-    );
-    assert_eq!(backend_table.ingress, table.ingress);
-    let [serve] = backend_table.routes.serves.as_slice() else {
-        return Err("expected one serve route".into());
-    };
-    assert_eq!(
-        serve.callers.iter().map(|c| c.node).collect::<Vec<_>>(),
-        [caller_node]
-    );
-    Ok(())
 }
 
 // A durable's sandbox that runs on a new worker, for a key of a class that

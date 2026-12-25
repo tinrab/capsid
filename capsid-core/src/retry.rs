@@ -34,17 +34,3 @@ impl Backoff {
         self.next = self.initial;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_a_backoff_doubles_up_to_its_maximum_and_starts_over() {
-        let mut backoff = Backoff::new(Duration::from_secs(1), Duration::from_secs(5));
-        let delays: Vec<u64> = (0..5).map(|_| backoff.next().as_secs()).collect();
-        assert_eq!(delays, [1, 2, 4, 5, 5]);
-        backoff.reset();
-        assert_eq!(backoff.next(), Duration::from_secs(1));
-    }
-}

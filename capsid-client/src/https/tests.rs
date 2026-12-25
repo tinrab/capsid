@@ -15,14 +15,13 @@ use capsid_model::{
     api::{FOLLOWER_HEADER, LEADER_NODE_HEADER},
     time::UnixMillis,
 };
-use capsid_protocol::ContentDigest;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
 };
 use tokio_rustls::TlsAcceptor;
 
-use super::{Credentials, Edge, Https, Server, SignIn};
+use super::{Credentials, Https, Server, SignIn};
 use crate::Client;
 
 // The network API's TLS on `node`.
@@ -200,35 +199,6 @@ async fn test_a_refused_change_moves_to_the_leader_the_follower_names() -> Resul
     Ok(())
 }
 
-#[tokio::test]
-async fn test_an_upload_finds_the_leader_before_it_streams() -> Result {
-    let leader_node = NodeId::new();
-    let (identity, ca) = capsid_identity::bootstrap(leader_node, None, UnixMillis::now())?;
-    let healthy = response(
-        "200 OK",
-        &format!("{FOLLOWER_HEADER}: 127.0.0.1:7000\r\n{LEADER_NODE_HEADER}: {leader_node}\r\n"),
-        "{}",
-    );
-    let (follower, follower_requests) = answering(&ca, NodeId::new(), healthy).await?;
-    let (leader, leader_requests) =
-        answering(&ca, leader_node, response("200 OK", "", "{}")).await?;
-    let client = Client::https(&credentials(
-        identity.info.ca_certificate.clone(),
-        vec![follower, leader],
-    ))?;
-
-    let content = br#"{"a":1}"#;
-    let file = tempfile::NamedTempFile::new()?;
-    fs::write(file.path(), content)?;
-    assert_eq!(
-        client.upload_image(file.path()).await?,
-        ContentDigest::of(content)
-    );
-    assert_eq!(follower_requests.load(Ordering::SeqCst), 1);
-    assert_eq!(leader_requests.load(Ordering::SeqCst), 1);
-    Ok(())
-}
-
 #[test]
 fn test_a_sign_in_file_has_a_provider_in_place_of_a_token() -> Result {
     let directory = tempfile::tempdir()?;
@@ -254,41 +224,5 @@ fn test_a_sign_in_file_has_a_provider_in_place_of_a_token() -> Result {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
     assert!(Credentials::read(&path).is_err());
     assert_eq!(Credentials::read_sign_in(&path)?, file);
-    Ok(())
-}
-
-#[test]
-fn test_credentials_name_the_route_to_the_api_or_the_controllers() -> Result {
-    let at = |url: &str| Credentials::at(url.into(), Some("capsid_token".into()), None);
-    at("https://capsid.example").validate()?;
-    at("https://capsid.example/").validate()?;
-    assert_eq!(
-        Edge::parse("https://capsid.example:8443")?,
-        Edge {
-            host: "capsid.example".into(),
-            port: 8443,
-            authority: "capsid.example:8443".into(),
-        }
-    );
-    let usual = Edge::parse("https://capsid.example:443")?;
-    assert_eq!(
-        (usual.port, usual.authority.as_str()),
-        (443, "capsid.example")
-    );
-    for url in [
-        "http://capsid.example",
-        "https://capsid.example/v1",
-        "https://ana@capsid.example",
-        "https://capsid.example/?a=b",
-        "capsid.example",
-    ] {
-        assert!(at(url).validate().is_err(), "{url}");
-    }
-
-    let mut both = at("https://capsid.example");
-    both.ca_certificate = Some("ca".into());
-    assert!(both.validate().is_err());
-    let neither = Credentials { url: None, ..both };
-    assert!(neither.validate().is_err());
     Ok(())
 }

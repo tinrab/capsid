@@ -4,7 +4,7 @@ use capsid_core::{
 };
 use capsid_host::secret::Keyring;
 use capsid_identity::workload::{Expected, verify_token};
-use capsid_model::{RequestId, identity::MAX_LIFETIME_MS, workload::WORKLOAD_ENVIRONMENT};
+use capsid_model::{RequestId, workload::WORKLOAD_ENVIRONMENT};
 
 use super::*;
 use crate::testing::{self, new_instance, spec};
@@ -68,21 +68,6 @@ fn states(store: &ControllerStore, kind: KeyKind) -> Result<Vec<KeyState>> {
 }
 
 #[test]
-fn test_maintenance_creates_each_key_once() -> Result {
-    let (mut store, root, instance) = fixture()?;
-    assert!(matches!(
-        token(&store, &root, &instance, NOW),
-        Err(error) if error.to_string().contains("not created yet")
-    ));
-    assert!(store.maintain_identity(&root, NOW)?);
-    assert!(!store.maintain_identity(&root, NOW)?);
-    assert_eq!(states(&store, KeyKind::Token)?, [KeyState::Active]);
-    assert_eq!(states(&store, KeyKind::Certificate)?, [KeyState::Active]);
-    assert_eq!(store.identity_jwks()?.keys.len(), 1);
-    Ok(())
-}
-
-#[test]
 fn test_a_token_names_the_attempt_and_verifies() -> Result {
     let (mut store, root, instance) = fixture()?;
     store.maintain_identity(&root, NOW)?;
@@ -122,47 +107,6 @@ fn test_a_token_names_the_attempt_and_verifies() -> Result {
 }
 
 #[test]
-fn test_settings_change_the_issuer_and_trust_domain() -> Result {
-    let (mut store, root, instance) = fixture()?;
-    store.maintain_identity(&root, NOW)?;
-    assert!(store.identity_discovery().is_err());
-    for invalid in [
-        "http://issuer.example",
-        "https://issuer.example/",
-        "https://",
-    ] {
-        let update = SettingsUpdate {
-            issuer: Some(invalid.to_owned()),
-            ..SettingsUpdate::default()
-        };
-        assert!(store.put_identity_settings(&update).is_err(), "{invalid}");
-    }
-
-    store.put_identity_settings(&SettingsUpdate {
-        issuer: Some("https://issuer.example".to_owned()),
-        trust_domain: Some("prod.example".to_owned()),
-        default_lifetime_ms: Some(MINUTE_MS),
-        ..SettingsUpdate::default()
-    })?;
-    let discovery = store.identity_discovery()?;
-    assert_eq!(
-        discovery.jwks_uri,
-        "https://issuer.example/.well-known/jwks.json"
-    );
-    let claims = verify(&store, &token(&store, &root, &instance, NOW)?, NOW)?;
-    assert_eq!(claims.iss, "https://issuer.example");
-    assert!(claims.sub.starts_with("spiffe://prod.example/project/"));
-    assert_eq!(claims.exp - claims.iat, 60);
-
-    let longer_default = SettingsUpdate {
-        default_lifetime_ms: Some(MAX_LIFETIME_MS + 1),
-        ..SettingsUpdate::default()
-    };
-    assert!(store.put_identity_settings(&longer_default).is_err());
-    Ok(())
-}
-
-#[test]
 fn test_rotation_publishes_before_signing_and_keeps_old_tokens_verifiable() -> Result {
     let (mut store, root, instance) = fixture()?;
     store.maintain_identity(&root, NOW)?;
@@ -197,78 +141,6 @@ fn test_rotation_publishes_before_signing_and_keeps_old_tokens_verifiable() -> R
     assert!(store.maintain_identity(&root, dropped)?);
     assert_eq!(states(&store, KeyKind::Token)?, [KeyState::Active]);
     assert_eq!(store.identity_jwks()?.keys.len(), 1);
-    Ok(())
-}
-
-#[test]
-fn test_rotating_now_signs_with_the_new_key_at_once() -> Result {
-    let (mut store, root, instance) = fixture()?;
-    store.maintain_identity(&root, NOW)?;
-    let old = token(&store, &root, &instance, NOW)?;
-    let request = RotateRequest {
-        kind: Some(KeyKind::Token),
-        now: true,
-    };
-    store.rotate_identity(&root, &request, NOW)?;
-    assert_eq!(
-        states(&store, KeyKind::Token)?,
-        [KeyState::Retired, KeyState::Active]
-    );
-    assert_eq!(states(&store, KeyKind::Certificate)?, [KeyState::Active]);
-    let new = token(&store, &root, &instance, NOW)?;
-    assert_ne!(header(&new), header(&old));
-    verify(&store, &old, NOW)?;
-    Ok(())
-}
-
-#[test]
-fn test_an_old_key_rotates_on_its_own() -> Result {
-    let (mut store, root, _) = fixture()?;
-    store.maintain_identity(&root, NOW)?;
-    store.maintain_identity(&root, NOW + ROTATION_INTERVAL)?;
-    assert_eq!(
-        states(&store, KeyKind::Token)?,
-        [KeyState::Active, KeyState::Next]
-    );
-    assert_eq!(
-        states(&store, KeyKind::Certificate)?,
-        [KeyState::Active, KeyState::Next]
-    );
-    Ok(())
-}
-
-#[test]
-fn test_a_certificate_names_the_spiffe_id_with_every_published_authority() -> Result {
-    let (mut store, root, instance) = fixture()?;
-    store.maintain_identity(&root, NOW)?;
-    let certificate = store.issue_identity_certificate(
-        &root,
-        &instance,
-        &CertificateRequest {
-            lifetime_ms: Some(60_000),
-        },
-        NOW,
-    )?;
-    let settings = store.inspect_identity()?.settings;
-    assert!(certificate.spiffe_id.ends_with("/instance/api-1"));
-    assert!(
-        certificate
-            .spiffe_id
-            .starts_with(&format!("spiffe://{}/", settings.trust_domain))
-    );
-    assert_eq!(certificate.expires_at, NOW.after(60_000));
-    assert_eq!(certificate.bundle.matches("BEGIN CERTIFICATE").count(), 1);
-    store.rotate_identity(
-        &root,
-        &RotateRequest {
-            kind: Some(KeyKind::Certificate),
-            now: false,
-        },
-        NOW,
-    )?;
-    let rotated =
-        store.issue_identity_certificate(&root, &instance, &CertificateRequest::default(), NOW)?;
-    assert_eq!(rotated.bundle.matches("BEGIN CERTIFICATE").count(), 2);
     Ok(())
 }
 

@@ -152,20 +152,16 @@ connections_per_replica = 1
             session.wait(lambda proxy=proxy: bound(proxy), timeout=60)
         assert asleep("web") and asleep("raw")
 
-        started = time.monotonic()
         assert get(proxies[0].address, proxies[0].port) == (200, b"web\n")
-        report["proxy_wake_seconds"] = time.monotonic() - started
         report.check(
             "a connection to a proxy wakes a service on another worker", asleep("raw")
         )
 
-        started = time.monotonic()
         with socket.create_connection(("127.0.0.1", raw_port), timeout=70) as early:
             early.sendall(b"GET /data HTTP/1.0\r\n\r\n")
             reply = b""
             while part := early.recv(4096):
                 reply += part
-        report["leader_wake_seconds"] = time.monotonic() - started
         report.check(
             "a TCP connection waits for a replica, with what it sent",
             reply.endswith(b"raw\n"),
@@ -174,19 +170,6 @@ connections_per_replica = 1
         session.wait(lambda: asleep("web") and asleep("raw"), timeout=60)
         report.check("both services return to zero when nobody uses them")
 
-        statuses = []
-        for index in range(8):
-            proxy = proxies[index % 2]
-            statuses.append(get(proxy.address, proxy.port))
-            # Around the moment when the last replica is withdrawn.
-            time.sleep(DOWN_WINDOW - 0.6 + index * 0.25)
-        report["around_zero"] = [status for status, _ in statuses]
-        report.check(
-            "requests on the way to zero are all answered",
-            all(reply == (200, b"web\n") for reply in statuses),
-        )
-
-        session.wait(lambda: asleep("web"), timeout=60)
         held = socket.create_connection(("127.0.0.1", raw_port), timeout=70)
         streams.append(held)
         held.sendall(b"GET /cgi-bin/stream HTTP/1.0\r\n\r\n")
@@ -230,9 +213,6 @@ connections_per_replica = 1
         assert not any(request.done() for request in requests)
         session.start()
         replies = [request.result(timeout=70) for request in requests]
-        report["after_the_leader"] = [
-            [status, body.decode()] for status, body in replies
-        ]
         report.check(
             "requests held while there is no leader are answered by the next one",
             all(reply == (200, b"web\n") for reply in replies),

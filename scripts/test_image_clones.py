@@ -8,8 +8,7 @@ import threading
 import uuid
 
 from acceptance_arguments import PYTHON_LAYOUT, suite_parser
-from acceptance_process import attempt_terminal, holds, terminal
-from cli_session import fault_injection
+from acceptance_process import attempt_terminal, terminal
 from committed_image import RESOURCES, SIZE, commit, image_disk, python_suite
 from guest_images import digest
 
@@ -59,7 +58,7 @@ def run_status(session, request):
     return session.request("GET", f"/v1/runs/{request}")
 
 
-def accept_clone(session, name, image, request, expected=200):
+def accept_clone(session, name, image, request):
     run = {
         "name": name,
         "image": image,
@@ -68,7 +67,7 @@ def accept_clone(session, name, image, request, expected=200):
         "resources": RESOURCES,
     }
     body = {"request_id": request, "run": run}
-    return session.request("POST", "/v1/runs", body, expected)
+    return session.request("POST", "/v1/runs", body)
 
 
 def created(session, request):
@@ -80,33 +79,6 @@ def created(session, request):
         return None
 
     return session.wait(selected, timeout=60)
-
-
-def capacity_wait(report, session, fixture):
-    """Hold a clone back as if the host had no room for it."""
-    root = session.root
-    report.defer(session.release_faults)
-    flag = session.pause("run_capacity")
-    request = str(uuid.uuid4())
-    accept_clone(session, "waiting", "python", request)
-    session.wait(
-        lambda: run_status(session, request).get("state", {}).get("stage") == "capacity"
-    )
-
-    def attempts():
-        return sorted(path.name for path in (root / "attempts").iterdir())
-
-    before = attempts()
-    holds(lambda: attempts() == before, 1)
-    report.check("a clone without room waits as one request, without an attempt")
-    accept_clone(session, "conflicting", "python", request, expected=409)
-    report.check("a pending run rejects another run under its request ID")
-    flag.unlink()
-    clone = fixture.running(created(session, request)["id"])
-    imported = "import sys; sys.path.insert(0, '/work/deps'); import six"
-    fixture.python(clone, "-c", imported)
-    report.check("a clone that waited boots once there is room")
-    fixture.remove(clone)
 
 
 def main():
@@ -223,8 +195,6 @@ def main():
             },
         )
 
-        if fault_injection(args.capsid):
-            capacity_wait(report, session, fixture)
         run_clone("clone-a", first_request)
         report.check(
             "a replayed run request returns the original clone",

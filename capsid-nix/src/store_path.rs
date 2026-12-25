@@ -66,35 +66,3 @@ impl fmt::Display for StorePath {
         write!(formatter, "{STORE}/{}-{}", self.digest, self.name)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_store_paths_parse_whole_or_by_base_name() -> Result<()> {
-        let path = StorePath::parse("/nix/store/5a5yqpj3v6m5fgknz3bkfrph0d4wxl9i-blender-5.0.1")?;
-        assert_eq!(path.digest(), "5a5yqpj3v6m5fgknz3bkfrph0d4wxl9i");
-        assert_eq!(path.name(), "blender-5.0.1");
-        assert_eq!(
-            StorePath::parse("5a5yqpj3v6m5fgknz3bkfrph0d4wxl9i-blender-5.0.1")?,
-            path
-        );
-        assert_eq!(
-            path.to_string(),
-            "/nix/store/5a5yqpj3v6m5fgknz3bkfrph0d4wxl9i-blender-5.0.1"
-        );
-
-        for wrong in [
-            "/gnu/store/5a5yqpj3v6m5fgknz3bkfrph0d4wxl9i-blender",
-            "5a5yqpj3v6m5fgknz3bkfrph0d4wxl9i",
-            "5a5yqpj3v6m5fgknz3bkfrph0d4wxl9e-blender",
-            "5a5yqpj3v6m5fgknz3bkfrph0d4wxl9i-.hidden",
-            "5a5yqpj3v6m5fgknz3bkfrph0d4wxl9i-a/b",
-            "5a5yqpj3v6m5fgknz3bkfrph0d4wxl9i-",
-        ] {
-            assert!(StorePath::parse(wrong).is_err(), "{wrong}");
-        }
-        Ok(())
-    }
-}

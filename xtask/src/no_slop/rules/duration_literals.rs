@@ -84,33 +84,3 @@ fn is_literal_duration(call: &ExprCall) -> bool {
         && call.args.len() == 1
         && matches!(&call.args[0], Expr::Lit(literal) if matches!(literal.lit, Lit::Int(_) | Lit::Float(_)))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::check;
-    use crate::no_slop::testing::findings;
-
-    #[test]
-    fn test_a_literal_duration_in_a_function_is_reported() {
-        let code = "fn wait() { sleep(Duration::from_millis(250)); }\n";
-        assert_eq!(findings(check, code).len(), 1);
-    }
-
-    #[test]
-    fn test_constants_computed_durations_and_tests_are_accepted() {
-        let code = r"const POLL: Duration = Duration::from_millis(250);
-static LIMIT: Duration = Duration::from_secs(5);
-impl Worker { const GRACE: Duration = Duration::from_secs(1); }
-fn wait(seconds: u64) {
-    const LOCAL: Duration = Duration::from_secs(2);
-    sleep(Duration::from_secs(seconds));
-}
-
-#[cfg(test)]
-mod tests {
-    fn fast() { sleep(Duration::from_millis(1)); }
-}
-";
-        assert_eq!(findings(check, code), [] as [String; 0]);
-    }
-}

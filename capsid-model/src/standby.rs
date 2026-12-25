@@ -137,33 +137,3 @@ impl Saves {
         self.due_at = Some(now.after(wait.delay_ms(self.failures)));
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_only_a_standby_that_is_always_there_takes_an_interval() {
-        assert!(Standby::Asleep.check(None).is_ok());
-        assert!(Standby::Asleep.check(Some(MINUTE_MS)).is_err());
-        assert!(Standby::Always.check(Some(MINUTE_MS)).is_ok());
-        assert!(Standby::Always.check(Some(MINUTE_MS - 1)).is_err());
-        assert!(Standby::Always.check(Some(DAY_MS + 1)).is_err());
-        assert_eq!(every_ms(None, MINUTE_MS), DEFAULT_EVERY_MS);
-        assert_eq!(every_ms(Some(MINUTE_MS), DAY_MS), DAY_MS);
-    }
-
-    #[test]
-    fn test_saves_that_fail_wait_longer_each_time() {
-        let mut saves = Saves::default();
-        let now = UnixMillis::from_ms(0);
-        let mut waits = Vec::new();
-        for _ in 0..8 {
-            saves.failed("no room".to_owned(), MINUTE_MS, now);
-            waits.push(saves.due_at.map_or(0, UnixMillis::as_ms));
-        }
-        assert!(waits.is_sorted(), "{waits:?}");
-        assert_eq!(waits.first(), Some(&MINUTE_MS));
-        assert_eq!(waits.last(), Some(&MAX_RETRY_MS));
-    }
-}

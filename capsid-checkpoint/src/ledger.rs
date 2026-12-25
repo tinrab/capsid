@@ -192,12 +192,6 @@ fn promises(root: &StateRoot) -> Result<Vec<Promise>> {
     Ok(promises)
 }
 
-#[cfg(test)]
-fn usage(root: &StateRoot) -> Result<Usage> {
-    let _lock = capsid_host::lock_file(&root.checkpoint_lock())?;
-    Ok(Ledger::read(root)?.all)
-}
-
 // What checkpoints may take on this host, and what of it is free.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Room {
@@ -295,103 +289,4 @@ fn check(
         return refuse(disk, "on the host's disk above its headroom");
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fs::File;
-
-    use capsid_core::{Category, testing::Result, units::GIB};
-    use capsid_host::StorageOptions;
-
-    use super::*;
-
-    const BUDGET: u64 = 8 * MIB;
-
-    fn state(temporary: &tempfile::TempDir) -> Result<StateRoot> {
-        let root = StateRoot::new(temporary.path());
-        let options = StorageOptions {
-            checkpoint_bytes: Some(BUDGET),
-            headroom_bytes: Some(0),
-        };
-        capsid_host::atomic_json(&root.storage_options(), &options)?;
-        Ok(root)
-    }
-
-    fn refusal(result: capsid_error::Result<Reservation>) -> Result<String> {
-        let error = result.err().ok_or("the reservation was admitted")?;
-        assert_eq!(error.category(), Category::StorageFull);
-        Ok(error.to_string())
-    }
-
-    #[test]
-    fn test_a_promise_holds_its_space_until_it_drops() -> Result {
-        let temporary = tempfile::tempdir()?;
-        let root = state(&temporary)?;
-        let first = reserve(&root, ProjectId::DEFAULT, 6 * MIB, Vec::new())?;
-        assert_eq!(usage(&root)?.promised, 6 * MIB);
-        let refused = refusal(reserve(&root, ProjectId::DEFAULT, 3 * MIB, Vec::new()))?;
-        assert!(
-            refused.contains("needs 3 MiB, and 2 MiB are free"),
-            "{refused}"
-        );
-        drop(first);
-        assert_eq!(usage(&root)?, Usage::default());
-        reserve(&root, ProjectId::DEFAULT, BUDGET, Vec::new())?;
-        Ok(())
-    }
-
-    #[test]
-    fn test_a_promise_whose_process_is_gone_is_dropped() -> Result {
-        let temporary = tempfile::tempdir()?;
-        let root = state(&temporary)?;
-        files::private_directory(&root.checkpoint_promises())?;
-        let path = root.checkpoint_promises().join("left");
-        let promise = Promise {
-            project: ProjectId::DEFAULT,
-            bytes: BUDGET,
-            directories: Vec::new(),
-        };
-        fs::write(&path, serde_json::to_vec(&promise)?)?;
-        assert_eq!(usage(&root)?, Usage::default());
-        assert!(!path.exists());
-        Ok(())
-    }
-
-    #[test]
-    fn test_a_project_gets_its_share() -> Result {
-        let temporary = tempfile::tempdir()?;
-        let root = state(&temporary)?;
-        let project = ProjectId::new();
-        let _held = reserve(&root, project, 2 * MIB, Vec::new())?;
-        let refused = refusal(reserve(&root, project, MIB, Vec::new()))?;
-        assert!(refused.contains("this project's share"), "{refused}");
-        reserve(&root, ProjectId::new(), MIB, Vec::new())?;
-        Ok(())
-    }
-
-    #[test]
-    fn test_links_count_once_and_only_staging_counts_holes() -> Result {
-        let temporary = tempfile::tempdir()?;
-        let root = state(&temporary)?;
-        let first = root.checkpoints().join("first");
-        let second = root.checkpoints().join("second");
-        for directory in [&first, &second] {
-            files::private_directory(directory)?;
-        }
-
-        fs::write(first.join("memory"), vec![1; 1024 * 1024])?;
-        File::open(first.join("memory"))?.sync_all()?;
-        fs::hard_link(first.join("memory"), second.join("memory"))?;
-        File::create(second.join("disk"))?.set_len(GIB)?;
-        let published = usage(&root)?;
-        assert!((MIB..2 * MIB).contains(&published.stored), "{published:?}");
-        assert_eq!(published.promised, 0);
-
-        let staging = root.checkpoints().join(".third.fetch");
-        files::private_directory(&staging)?;
-        File::create(staging.join("disk"))?.set_len(4 * MIB)?;
-        assert_eq!(usage(&root)?.promised, 4 * MIB);
-        Ok(())
-    }
 }

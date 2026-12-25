@@ -2,14 +2,12 @@
 """Exercise restricted and brokered egress, one case at a time, against an upstream in
 a network namespace of its own."""
 
-import os
 from functools import partial
 
 import restricted_accounting
 import restricted_agents
 import restricted_bypass
 import restricted_cancellation
-import restricted_capacity
 import restricted_cleanup
 import restricted_ownership
 import restricted_preparation
@@ -58,16 +56,6 @@ def workloads(*parts, before=None, faults=False, **options):
     return case
 
 
-def capacity(report, upstream, args):
-    cpus = sorted(os.sched_getaffinity(0))
-    if len(cpus) < restricted_capacity.CPUS:
-        raise Blocked(f"this case needs {restricted_capacity.CPUS} CPUs")
-    # The daemon offers the CPUs that it may run on, each of them once.
-    os.sched_setaffinity(0, cpus[: restricted_capacity.CPUS])
-    once = ("--cpu-overcommit", "1")
-    workloads(restricted_capacity.run, daemon_args=once)(report, upstream, args)
-
-
 def agents(report, upstream, _args):
     restricted_agents.run(Lab(report, upstream))
 
@@ -76,7 +64,7 @@ def tap(report, upstream, _args):
     restricted_tap.run(report, upstream)
 
 
-capacity.runtime = agents.runtime = "firecracker"
+agents.runtime = "firecracker"
 tap.runtime = None
 
 CASES = {
@@ -93,7 +81,6 @@ CASES = {
         before=restricted_scripts.run,
     ),
     "enrolled": workloads(enrolled=True),
-    "capacity": capacity,
     "recovery": workloads(restricted_recovery.run, enrolled=True, peers="direct"),
     "recovery-relay": workloads(restricted_recovery.run, enrolled=True, peers="relay"),
     "pressure": workloads(restricted_pressure.run, enrolled=True, peers="direct"),

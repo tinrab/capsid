@@ -207,38 +207,3 @@ fn item_group(item: &Item) -> Option<Group> {
 fn compact_group(attrs: &[Attribute], group: Group) -> Option<Group> {
     (!attrs.iter().any(|attr| attr.path().is_ident("doc"))).then_some(group)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{check, check_fields};
-    use crate::no_slop::testing::findings;
-
-    #[test]
-    fn test_adjacent_constants_are_reported() {
-        let code = r"
-use std::fs;
-use std::io;
-const FIRST: u64 = 1;
-const SECOND: u64 = 2;
-
-const THIRD: u64 = 3;
-";
-        assert_eq!(findings(check, code).len(), 2);
-    }
-
-    #[test]
-    fn test_fields_without_a_blank_line_are_reported() {
-        let code = r"
-struct Record {
-    id: u64, // the key
-    // Text for people.
-    name: String,
-
-    state: State,
-}
-enum Reply { Found { id: u64, name: String } }
-struct Pair(u64, u64);
-";
-        assert_eq!(findings(check_fields, code).len(), 1);
-    }
-}

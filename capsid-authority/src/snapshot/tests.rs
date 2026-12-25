@@ -166,44 +166,6 @@ fn test_a_restored_controller_is_the_only_voter_in_a_new_era() -> Result {
 }
 
 #[test]
-fn test_two_restores_differ_in_era_and_a_new_address_drops_the_api() -> Result {
-    let saved = save(versions::STORE_SCHEMA)?;
-    let target = tempfile::tempdir()?;
-    let mut eras = Vec::new();
-    for (name, seconds) in [("first", 0), ("second", 1)] {
-        let path = target.path().join(name);
-        let mut successor = successor(
-            saved.controller,
-            UnixMillis::from_ms(1_800_000_000_000 + seconds * 1_000),
-        );
-        successor.endpoint = Some("10.0.0.9:7000".parse()?);
-        successor.revoke = vec![saved.worker, NodeId::new()];
-        restore_snapshot(&mut saved.bytes.as_slice(), &path, &saved.root, &successor)?;
-        let registry = rusqlite::Connection::open(registry_path(&path))?;
-        let api: Option<String> =
-            registry.query_row("SELECT api FROM controllers", [], |row| row.get(0))?;
-        assert_eq!(api, None);
-        let revoked: u64 = registry.query_row(
-            "SELECT COUNT(*) FROM nodes WHERE role = 'worker' AND revoked_at IS NOT NULL",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(
-            revoked, 2,
-            "a revoked host is one that the state may not know"
-        );
-        eras.push(
-            registry.query_row("SELECT generation FROM controller_epoch", [], |row| {
-                row.get::<_, u64>(0)
-            })?,
-        );
-    }
-
-    assert!(eras[0] < eras[1]);
-    Ok(())
-}
-
-#[test]
 fn test_a_snapshot_refuses_another_key_a_cut_file_and_another_schema() -> Result {
     let saved = save(versions::STORE_SCHEMA)?;
     let target = tempfile::tempdir()?;

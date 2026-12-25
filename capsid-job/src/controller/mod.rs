@@ -2,7 +2,6 @@ use capsid_authority::Changed;
 use capsid_cluster_registry::placement::{placement_candidates, require_worker};
 use capsid_controller::Context;
 use capsid_error::{Error, Result};
-use capsid_fault as fault;
 use capsid_model::{
     AttemptId, DesiredState, Instance, ObservedState, RequestId, StartupStage, WorkloadId,
     failure::{Retirement, Uncertainty},
@@ -470,9 +469,7 @@ fn retry(
         return step.write(context, state);
     }
 
-    if !plan.not_before.reached_by(context.wall)
-        || fault::blocked(context.root, "job_retry_scheduled", plan.start)?
-    {
+    if !plan.not_before.reached_by(context.wall) {
         return Ok(());
     }
 
@@ -487,7 +484,7 @@ fn retry(
         );
     }
 
-    if let Some(reason) = retry_blocker(context, step, workload, plan)? {
+    if let Some(reason) = retry_blocker(context, step, workload)? {
         return step.block(context, plan, Blocked::new(&reason, None));
     }
 
@@ -511,7 +508,6 @@ fn retry_blocker(
     context: &Context<'_>,
     step: &Step<'_>,
     workload: &Workload,
-    plan: &RetryPlan,
 ) -> Result<Option<String>> {
     let instance = step.instance;
     if !context.store.completion_ready(instance)? {
@@ -535,10 +531,6 @@ fn retry_blocker(
             require_worker(context.root, context.store, node, &[Capability::Execution])
     {
         return Ok(Some(reason::of(&error)));
-    }
-
-    if fault::blocked(context.root, "job_capacity", plan.start)? {
-        return Ok(Some("replacement capacity is busy (injected)".into()));
     }
 
     Ok(None)

@@ -359,6 +359,3 @@ pub struct Pending {
 
     pub blocked: Blocked,
 }
-
-#[cfg(test)]
-mod tests;

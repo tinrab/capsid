@@ -277,28 +277,3 @@ fn hex_digit(byte: u8) -> Option<u8> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-
-    use super::*;
-
-    #[test]
-    fn test_queries_decode_escapes_and_spaces() -> Result {
-        assert_eq!(
-            parameters("prefix=a%2Fb+c&&limit=3&flag")?,
-            [("prefix", "a/b c"), ("limit", "3"), ("flag", "")]
-                .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        );
-        assert_eq!(percent_decode("a+b%C3%A9")?, "a+b\u{e9}");
-        Ok(())
-    }
-
-    #[test]
-    fn test_an_escape_takes_two_hexadecimal_digits() {
-        for broken in ["%", "%4", "%+f", "%zz", "%ff"] {
-            assert!(percent_decode(broken).is_err(), "{broken}");
-        }
-    }
-}

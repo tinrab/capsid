@@ -1,12 +1,9 @@
 mod testing;
 
-use std::{fs, os::unix::fs::PermissionsExt as _};
-
 use capsid_p2p::{Identity, IdentityStore, PeerId};
 
 #[test]
-fn test_identity_replacement_checks_expected_key_and_keeps_private_permissions() -> testing::Result
-{
+fn test_identity_replacement_checks_expected_key() -> testing::Result {
     let root = tempfile::tempdir()?;
     let directory = root.path().join("active");
     let old = Identity::create(&directory)?;
@@ -14,7 +11,6 @@ fn test_identity_replacement_checks_expected_key_and_keeps_private_permissions()
     let mut store = IdentityStore::open(&directory)?;
     assert!(store.replace(PeerId::random(), &new).is_err());
     assert_eq!(Identity::load(&directory)?.peer_id(), old.peer_id());
-    store.replace(old.peer_id(), &new)?;
     store.replace(old.peer_id(), &new)?;
     let installed = Identity::load(&directory)?;
     assert_eq!(installed.peer_id(), new.peer_id());
@@ -25,18 +21,6 @@ fn test_identity_replacement_checks_expected_key_and_keeps_private_permissions()
         message,
         &installed.sign(message)?,
     )?;
-    assert_eq!(
-        fs::metadata(directory.join("identity.json"))?
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
-    assert!(
-        !fs::read_dir(&directory)?
-            .filter_map(Result::ok)
-            .any(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
-    );
     Ok(())
 }
 

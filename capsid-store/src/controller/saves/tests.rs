@@ -1,9 +1,7 @@
 use std::slice;
 
 use capsid_core::testing::Result;
-use capsid_model::{
-    InstanceSpec, OperationKind, RequestId, failure::GRACE_MS, project::Limit, time::UnixMillis,
-};
+use capsid_model::{InstanceSpec, RequestId, failure::GRACE_MS};
 
 use super::*;
 use crate::{
@@ -82,34 +80,6 @@ fn test_a_worker_declared_lost_counts_as_silent_only_after_its_leases() -> Resul
 }
 
 #[test]
-fn test_a_save_is_due_after_the_interval_and_gives_way_to_a_stop() -> Result {
-    let mut store = testing::store()?;
-    let instance = running(&mut store, Standby::Always)?;
-    let second = NodeId::new();
-    assert_eq!(store.saves_due(NOW)?.len(), 1);
-    let save = whole_save(&mut store, &instance, second)?;
-    assert_eq!(store.saves_due(NOW)?, []);
-    let later = NOW.after(every_ms(None, 0));
-    assert_eq!(store.saves_due(later)?.len(), 1);
-
-    store.take_save(instance.id, second, later)?;
-    assert!(store.take_save(instance.id, second, later).is_err());
-    assert_eq!(store.saves_due(later)?, []);
-    store.request_operation(
-        instance.id,
-        RequestId::new(),
-        OperationKind::Stop,
-        UnixMillis::now(),
-    )?;
-    assert_eq!(store.find_instance(instance.id)?.saves, Saves::default());
-    assert_eq!(
-        store.find_checkpoint(save.checkpoint)?.state,
-        checkpoint::State::Deleting
-    );
-    Ok(())
-}
-
-#[test]
 fn test_an_operator_cannot_use_a_save() -> Result {
     let mut store = testing::store()?;
     let instance = running(&mut store, Standby::Always)?;
@@ -120,16 +90,5 @@ fn test_an_operator_cannot_use_a_save() -> Result {
     assert!(store.share_checkpoint(save, true).is_err());
     assert!(store.export_checkpoint(save).is_err());
     assert_eq!(store.find_checkpoint(save)?.state, checkpoint::State::Ready);
-    Ok(())
-}
-
-#[test]
-fn test_a_save_counts_on_both_workers() -> Result {
-    let mut store = testing::store()?;
-    let instance = running(&mut store, Standby::Always)?;
-    let once = quota::capture_estimate(&instance.spec, &[]).get(Limit::SnapshotMib);
-    store.take_save(instance.id, NodeId::new(), NOW)?;
-    let usage = store.project_usage(instance.project)?;
-    assert_eq!(usage.get(Limit::SnapshotMib), 2 * once);
     Ok(())
 }

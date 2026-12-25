@@ -179,6 +179,9 @@ class Cluster:
 
     def __init__(self, report, session, count, *, cpus=2, shared=False):
         available = sorted(os.sched_getaffinity(0))
+        # Clusters of suites that run at the same time start on different CPUs.
+        start = os.getpid() % len(available)
+        available = available[start:] + available[:start]
         needed = 0 if cpus is None else cpus if shared else cpus * count
         if len(available) < needed:
             raise Blocked(

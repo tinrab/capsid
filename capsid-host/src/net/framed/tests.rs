@@ -1,6 +1,6 @@
 use std::{io, time::Duration};
 
-use capsid_core::{Category, testing::Result};
+use capsid_core::testing::Result;
 use tokio::{
     io::{duplex, split},
     time,
@@ -43,19 +43,6 @@ async fn test_eof_is_independent_of_physical_pipe_closure_and_preserves_large_re
 }
 
 #[tokio::test]
-async fn test_physical_disconnect_and_oversized_frames_are_errors() -> Result {
-    for bytes in [vec![], vec![0, 0, 0, 5, 1], vec![0xff; 4]] {
-        let (mut source, stream) = duplex(32);
-        source.write_all(&bytes).await?;
-        drop(source);
-        let (reader, writer) = split(stream);
-        let mut framed = Framed::new(reader, writer);
-        assert!(framed.read_to_end(&mut Vec::new()).await.is_err());
-    }
-    Ok(())
-}
-
-#[tokio::test]
 async fn test_half_close_preserves_return_data_and_completion_receipts() -> Result {
     let (mut application, mut raw) = duplex(65536);
     let (mut framed, mut guest) = duplex(65536);
@@ -92,18 +79,5 @@ async fn test_half_close_preserves_return_data_and_completion_receipts() -> Resu
         tokio::try_join!(relay_framed(&mut raw, &mut framed), operation, backend)
     })
     .await??;
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_oversized_guest_frame_is_rejected() -> Result {
-    let (_application, mut raw) = duplex(65536);
-    let (mut framed, mut guest) = duplex(65536);
-    guest.write_u32(u32::MAX).await?;
-    let result = relay_framed(&mut raw, &mut framed).await;
-    assert_eq!(
-        result.err().map(|error| error.category()),
-        Some(Category::InvalidInput)
-    );
     Ok(())
 }

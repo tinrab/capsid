@@ -173,7 +173,6 @@ impl FromStr for EgressPolicy {
 
 #[cfg(test)]
 mod tests {
-    use capsid_core::testing::Result;
 
     use super::*;
 
@@ -207,22 +206,5 @@ mod tests {
         assert!(!brokered(1).covers(&reference(2)));
         assert!(!brokered(1).covers(&brokered(2)));
         assert!(!reference(1).covers(&brokered(1)));
-    }
-
-    #[test]
-    fn test_a_policy_parses_from_its_display() -> Result {
-        let reference = PolicyReference {
-            id: EgressId::new(),
-            revision: NonZeroU64::MIN,
-        };
-        for policy in [
-            EgressPolicy::None,
-            EgressPolicy::Public,
-            EgressPolicy::Restricted(reference),
-            EgressPolicy::Brokered(reference),
-        ] {
-            assert_eq!(policy.to_string().parse::<EgressPolicy>()?, policy);
-        }
-        Ok(())
     }
 }

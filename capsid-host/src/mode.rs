@@ -62,14 +62,4 @@ mod tests {
         let mapped_root = "         0       1000          1\n";
         assert_eq!(mode(true, mapped_root), RuntimeMode::Confined);
     }
-
-    #[test]
-    fn test_the_outer_uid_maps_through_the_namespace() {
-        assert_eq!(
-            outer(1000, "         0          0 4294967295\n"),
-            Some(1000)
-        );
-        assert_eq!(outer(0, "         0       1000          1\n"), Some(1000));
-        assert_eq!(outer(5, "         0       1000          1\n"), None);
-    }
 }

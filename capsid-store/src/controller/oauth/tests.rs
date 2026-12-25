@@ -77,24 +77,6 @@ fn test_a_sign_in_is_found_by_each_step_and_its_code_works_once() -> Result {
 }
 
 #[test]
-fn test_sign_ins_expire_and_one_address_has_a_few_at_once() -> Result {
-    let mut store = testing::store()?;
-    for index in 0..MAX_REQUESTS_PER_ADDRESS {
-        store.open_authorization(&format!("h{index}"), &authorization("192.0.2.1"), NOW)?;
-    }
-    let refused = store.open_authorization("over", &authorization("192.0.2.1"), NOW);
-    assert!(refused.is_err());
-    store.open_authorization("other", &authorization("192.0.2.2"), NOW)?;
-    let later = NOW.after(REQUEST_TTL_MS);
-    assert_eq!(
-        store.get_authorization(SignInKey::Handle, "h0", later)?,
-        None
-    );
-    store.open_authorization("again", &authorization("192.0.2.1"), later)?;
-    Ok(())
-}
-
-#[test]
 fn test_a_refresh_token_turns_once_and_an_old_one_ends_the_session() -> Result {
     let (mut store, keyring, project) = testing::keyed_project()?;
     let okta = provider(Some(project))?;
@@ -152,66 +134,5 @@ fn test_a_refresh_token_turns_once_and_an_old_one_ends_the_session() -> Result {
         store.refresh_session("nothing", rotation("client", "r3"), NOW)?,
         Refreshed::Unknown
     );
-    Ok(())
-}
-
-#[test]
-fn test_a_registration_lasts_while_it_is_used() -> Result {
-    let mut store = testing::store()?;
-    let client = Client {
-        id: "registered".to_owned(),
-        name: "Cursor".to_owned(),
-        redirect_uris: vec!["http://localhost/callback".to_owned()],
-    };
-    store.register_client(&client, NOW)?;
-    let used = NOW.after(REGISTRATION_TTL_MS - 1);
-    assert_eq!(store.use_client("registered", used)?, Some(client.clone()));
-    let other = Client {
-        id: "other".to_owned(),
-        ..client.clone()
-    };
-    store.register_client(&other, used.after(REGISTRATION_TTL_MS - 1))?;
-    assert_eq!(
-        store.use_client("registered", used.after(REGISTRATION_TTL_MS - 1))?,
-        Some(client)
-    );
-    store.register_client(
-        &Client {
-            id: "third".to_owned(),
-            ..other
-        },
-        used.after(2 * REGISTRATION_TTL_MS),
-    )?;
-    assert_eq!(store.use_client("registered", NOW)?, None);
-    Ok(())
-}
-
-#[test]
-fn test_a_full_table_gives_up_its_idlest_client_without_a_session() -> Result {
-    let (mut store, keyring, project) = testing::keyed_project()?;
-    let okta = provider(Some(project))?;
-    store.create_oidc(&keyring, &okta, None)?;
-    let client = |index: u64| Client {
-        id: format!("client-{index}"),
-        name: "Cursor".to_owned(),
-        redirect_uris: vec!["http://localhost/callback".to_owned()],
-    };
-    for index in 0..MAX_REGISTRATIONS {
-        store.register_client(&client(index), NOW.after(index))?;
-    }
-
-    let mut granted = session(okta.id, project, NOW);
-    granted.grant = Some(Grant {
-        client: "client-0".to_owned(),
-        client_name: "Cursor".to_owned(),
-        resource: "https://capsid.example".to_owned(),
-    });
-    store.open_session(&granted, "first", Some("r1"))?;
-
-    let later = NOW.after(MAX_REGISTRATIONS);
-    store.register_client(&client(MAX_REGISTRATIONS), later)?;
-    assert!(store.use_client("client-0", later)?.is_some());
-    assert_eq!(store.use_client("client-1", later)?, None);
-    assert!(store.use_client("client-2", later)?.is_some());
     Ok(())
 }

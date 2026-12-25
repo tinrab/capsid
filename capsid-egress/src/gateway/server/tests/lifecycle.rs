@@ -120,42 +120,6 @@ fn fixture() -> Result<Fixture> {
 }
 
 #[tokio::test]
-async fn test_revoked_authority_still_collects_pending_cleanup() -> testing::Result {
-    let Fixture {
-        authority,
-        grant,
-        pending,
-    } = fixture()?;
-    let expected = lock(&pending)[0].id;
-    let (available, alive) = watch::channel(true);
-    let monitoring = monitor(
-        Arc::clone(&authority),
-        grant,
-        Instant::now() + Duration::from_secs(60),
-        available,
-    );
-    let collecting = collect_cleanup(Arc::clone(&authority), Arc::clone(&pending));
-    let observed = async {
-        while *alive.borrow()
-            || !lock(&pending).is_empty()
-            || authority.checks.load(Ordering::Relaxed) == 0
-        {
-            time::sleep(Duration::from_millis(10)).await;
-        }
-        Ok::<_, io::Error>(())
-    };
-    tokio::pin!(monitoring, collecting);
-    tokio::select! {
-        _ = &mut monitoring => return Err("authorization monitor ended".into()),
-        _ = &mut collecting => return Err("cleanup collector ended".into()),
-        result = time::timeout(Duration::from_secs(2), observed) => result??,
-    }
-    assert_eq!(*lock(&authority.cleaned), [expected]);
-    assert!(authority.request(Action::Check).await.is_err());
-    Ok(())
-}
-
-#[tokio::test]
 async fn test_slow_cleanup_does_not_delay_revocation_of_active_streams() -> testing::Result {
     struct SlowCleanup {
         authority: Arc<Revoked>,

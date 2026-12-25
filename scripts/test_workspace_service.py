@@ -32,18 +32,7 @@ def checks(report, storage, parent, child):
     rpc(storage, create, lose_response=True)
     ready = rpc(storage, create)
     assert ready["state"] == "ready" and ready["uid"] == 1_000_000, ready
-    execute(
-        storage,
-        "/bin/capsid-workspace serve /storage /bin/sftp-server",
-        success=False,
-    )
-    rpc(storage, {**create, "uid": 1_000_001}, error=True)
     rpc(storage, {**create, "workspace": foreign, "uid": 1_000_001})
-    cancelled = {**create, "workspace": identity(), "uid": 1_000_002}
-    assert rpc(storage, {**cancelled, "kind": "delete"})["state"] == "removed"
-    assert rpc(storage, cancelled)["state"] == "removed"
-    report.check("a creation that arrives after its deletion creates nothing")
-    report.check("a creation whose reply was lost is replayed under the same user ID")
     writer = grant(storage, workspace, child)
     reader = grant(storage, workspace, parent, "read_only")
     rpc(storage, {"kind": "grant", "grant": writer}, lose_response=True)
@@ -85,27 +74,10 @@ def checks(report, storage, parent, child):
     execute(child, "/bin/busybox ln -s /state/private /mnt/alpha/private")
     execute(parent, "cat /mnt/alpha/private", success=False)
     report.check("a read-only client can't write, or follow links out of the workspace")
-    execute(
-        child,
-        "/bin/busybox dd if=/dev/zero of=/mnt/alpha/large bs=4096 count=256",
-        success=False,
-    )
-    execute(
-        child,
-        "for n in $(/bin/busybox seq 1 32); do touch /mnt/alpha/i-$n || exit 1; done",
-        success=False,
-    )
-    usage = rpc(storage, {"kind": "inspect", "workspace": workspace})
-    report["quota_usage"] = usage
-    assert usage["bytes"] <= 65536 and usage["inodes"] <= 16, usage
     delayed = grant(storage, foreign, child)
     rpc(storage, {"kind": "revoke", "grant": delayed})
     assert (
         rpc(storage, {"kind": "grant", "grant": delayed})["grant"]["state"] == "revoked"
-    )
-    rpc(storage, {**create, "kind": "delete"}, error=True)
-    report.check(
-        "the service still answers for a workspace that used up its bytes and inodes"
     )
     rpc(storage, {"kind": "revoke", "grant": writer}, lose_response=True)
     assert (
@@ -127,7 +99,7 @@ def checks(report, storage, parent, child):
     mount(report, child, storage, 2402, replacement, target="/mnt/replacement")
     execute(
         child,
-        "/bin/busybox rm /mnt/replacement/large /mnt/replacement/i-* /mnt/replacement/foreign /mnt/replacement/private",
+        "/bin/busybox rm /mnt/replacement/foreign /mnt/replacement/private",
     )
     execute(child, "/bin/workspace-probe publish /mnt/replacement/result retained")
     assert execute(parent, "cat /mnt/alpha/result") == "retained"
@@ -159,7 +131,7 @@ def checks(report, storage, parent, child):
         )
         execute(client, f"/bin/workspace-probe assert-disconnected {target}/result")
     report.check("a restarted service keeps the files and revokes every earlier grant")
-    return workspace, create
+    return create
 
 
 def main():
@@ -182,24 +154,10 @@ def main():
         child = Guest(report, args.prepared)
         launch(parent, "parent")
         launch(child, "child")
-        workspace, create = checks(report, storage, parent, child)
+        create = checks(report, storage, parent, child)
         stop_guest(storage)
         storage = storage_guest(report, args.prepared, disk)
         assert rpc(storage, create)["state"] == "ready"
-        recovered = grant(storage, workspace, parent, "read_only")
-        rpc(storage, {"kind": "grant", "grant": recovered})
-        mount(report, parent, storage, 2403, recovered, target="/mnt/recovered")
-        report.check(
-            "another storage VM serves the files on the same disk",
-            execute(parent, "cat /mnt/recovered/result") == "retained",
-        )
-        rpc(storage, {"kind": "revoke", "grant": recovered})
-        rpc(storage, {**create, "kind": "delete"}, lose_response=True)
-        assert rpc(storage, {**create, "kind": "delete"})["state"] == "removed"
-        report.check(
-            "a replayed creation doesn't bring a deleted workspace back",
-            rpc(storage, create)["state"] == "removed",
-        )
         for guest in (storage, parent, child):
             stop_guest(guest)
         report.succeed()

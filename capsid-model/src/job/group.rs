@@ -143,31 +143,3 @@ pub struct Inspection {
 
     pub members: Vec<Member>,
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::{Category, testing::Result};
-
-    use super::*;
-    use crate::testing::valid_name;
-
-    #[test]
-    fn test_concurrency_limit_is_reported_as_invalid_input() -> Result {
-        let mut spec = Spec {
-            name: valid_name("batch"),
-            concurrency: MAX_CONCURRENCY.try_into()?,
-        };
-        spec.validate()?;
-        spec.concurrency = (MAX_CONCURRENCY + 1).try_into()?;
-        let error = spec
-            .validate()
-            .err()
-            .ok_or("accepted excessive concurrency")?;
-        assert_eq!(error.category(), Category::InvalidInput);
-        assert!(
-            serde_json::from_value::<Spec>(serde_json::json!({"name":"batch", "concurrency":0}))
-                .is_err()
-        );
-        Ok(())
-    }
-}

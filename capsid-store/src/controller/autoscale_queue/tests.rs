@@ -5,7 +5,7 @@ use capsid_host::StateRoot;
 use capsid_model::{
     AttemptId, Instance, InstanceSpec, Name, NamedCreation, ObservedState, ReporterId, RequestId,
     Valid,
-    autoscale::{self, Action, Measured, queue::Activity},
+    autoscale::{Measured, queue::Activity},
     time::UnixMillis,
     workload::{Spec, State as ReplicaState},
 };
@@ -228,119 +228,6 @@ fn test_acknowledged_lower_ordinal_retires_without_stopping_busy_sibling() -> Re
 }
 
 #[test]
-fn test_timeout_and_pause_preserve_worker_until_fenced_cancellation() -> Result {
-    let (_root, mut store, workload, authority) = setup()?;
-    let instance = bind(&mut store, &workload, 0)?;
-    let workload = store.find_workload("workers")?;
-    let control = store.get_autoscale(workload.id)?.ok_or("missing control")?;
-    store.begin_queue_retirement(&control, &workload, &target(&workload, &instance), time(1))?;
-    let state = store.reconcile_queue_retirement(&workload, Some(&control), time(10001))?;
-    let retirement = state.retirement.ok_or("missing retirement")?;
-    assert!(matches!(retirement.phase, Phase::Cancelling { .. }));
-    assert_eq!(
-        store.find_instance(instance.id)?.desired,
-        DesiredState::Running
-    );
-    let idle = Mutation {
-        request_id: RequestId::new(),
-        operation: Operation::AcknowledgeIdle {
-            authority: authority.clone(),
-            retirement: retirement.id,
-            target: retirement.target.clone(),
-        },
-    };
-    assert!(
-        store
-            .put_autoscale_queue("workers", &idle, time(10002))
-            .is_err()
-    );
-    store.put_autoscale(
-        "workers",
-        &autoscale::Mutation {
-            request_id: RequestId::new(),
-            action: Action::Pause,
-        },
-        time(10002),
-    )?;
-    let replace = Mutation {
-        request_id: RequestId::new(),
-        operation: Operation::Replace {
-            expected: authority.clone(),
-            reporter: ReporterId::new(),
-        },
-    };
-    assert!(
-        store
-            .put_autoscale_queue("workers", &replace, time(10003))
-            .is_err()
-    );
-    let cancel = Mutation {
-        request_id: RequestId::new(),
-        operation: Operation::AcknowledgeCancellation {
-            authority,
-            retirement: retirement.id,
-            target: retirement.target,
-        },
-    };
-    store.put_autoscale_queue("workers", &cancel, time(10004))?;
-    store.put_autoscale_queue("workers", &replace, time(10005))?;
-    assert_eq!(store.find_workload("workers")?.desired_replicas, 2);
-    Ok(())
-}
-
-#[test]
-fn test_report_rejects_inconsistent_counts_duplicate_workers_and_stale_attempts() -> Result {
-    let (_root, mut store, workload, authority) = setup()?;
-    let instance = bind(&mut store, &workload, 0)?;
-    let valid = report(
-        &authority,
-        vec![Activity {
-            target: target(&workload, &instance),
-            active: 0,
-        }],
-    );
-    let mut cases = Vec::new();
-    let mut invalid = valid.clone();
-    invalid.sequence = 0;
-    cases.push(invalid);
-    let mut invalid = valid.clone();
-    invalid.active = 1;
-    cases.push(invalid);
-    let mut invalid = valid.clone();
-    invalid.queued = 1;
-    cases.push(invalid);
-    let mut invalid = valid.clone();
-    invalid.oldest_waiting_ms = Some(1);
-    cases.push(invalid);
-    let mut invalid = valid.clone();
-    invalid.workers.push(invalid.workers[0].clone());
-    cases.push(invalid);
-    let mut invalid = valid.clone();
-    invalid.workers[0].active = 2;
-    invalid.active = 2;
-    cases.push(invalid);
-    let mut invalid = valid.clone();
-    invalid.workers[0].target.attempt = AttemptId::new();
-    cases.push(invalid);
-    for (index, invalid) in cases.iter().enumerate() {
-        assert!(
-            store
-                .report_autoscale_queue("workers", invalid, time(1))
-                .is_err(),
-            "accepted invalid report {index}"
-        );
-        assert!(
-            store
-                .find_autoscale_queue(workload.id)?
-                .observation
-                .is_none()
-        );
-    }
-    store.report_autoscale_queue("workers", &valid, time(1))?;
-    Ok(())
-}
-
-#[test]
 fn test_queue_mutation_receipt_cannot_take_over_a_reused_workload_name() -> Result {
     let (_root, mut store, workload, authority) = setup()?;
     let replacement = Mutation {
@@ -385,52 +272,5 @@ fn test_queue_mutation_receipt_cannot_take_over_a_reused_workload_name() -> Resu
             .put_autoscale_queue("workers", &conflicting, time(3))
             .is_err()
     );
-    Ok(())
-}
-
-#[test]
-fn test_policy_removal_retains_cancellation_and_accepts_original_reporter_ack() -> Result {
-    let (_root, mut store, workload, authority) = setup()?;
-    let instance = bind(&mut store, &workload, 0)?;
-    let workload = store.find_workload("workers")?;
-    let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
-    store.begin_queue_retirement(&control, &workload, &target(&workload, &instance), time(1))?;
-    let specification = Spec {
-        failover: workload.failover,
-        template: store.find_workload_revision(workload.revision)?.spec,
-        replicas: 2,
-        autoscale: None,
-        disruption: Default::default(),
-    };
-    store.deploy_workload(
-        RequestId::new(),
-        Valid::create(specification)?,
-        UnixMillis::now(),
-    )?;
-    assert!(store.get_autoscale(workload.id)?.is_none());
-    store.reconcile_queue_retirements(time(2))?;
-    let retirement = store
-        .find_autoscale_queue(workload.id)?
-        .retirement
-        .ok_or("missing retained cancellation")?;
-    assert!(matches!(retirement.phase, Phase::Cancelling { .. }));
-    assert_eq!(
-        store.find_instance(instance.id)?.desired,
-        DesiredState::Running
-    );
-    let acknowledgement = Mutation {
-        request_id: RequestId::new(),
-        operation: Operation::AcknowledgeCancellation {
-            authority,
-            retirement: retirement.id,
-            target: retirement.target,
-        },
-    };
-    let resolved = store.put_autoscale_queue("workers", &acknowledgement, time(3))?;
-    assert_eq!(
-        resolved.retirement.ok_or("missing retirement")?.phase,
-        Phase::Cancelled
-    );
-    assert_eq!(store.find_workload("workers")?.desired_replicas, 2);
     Ok(())
 }

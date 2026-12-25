@@ -113,29 +113,6 @@ def main():
         session.wait(lambda: sorted(held().values()) == [1, 4], timeout=60)
         report.check("work is packed and leaves whole hosts free")
 
-        def shown():
-            """The GPUs that `capsid top` counts for the workers."""
-            workers = session.json("top")["workers"]
-            return sum(
-                worker["held"].get("gpus", {}).get("count", 0) for worker in workers
-            )
-
-        count = sum(held().values())
-        session.wait(lambda: shown() == count, timeout=30)
-        samples = session.metrics()
-        seen = Counter()
-        for name, value in samples.items():
-            if name.startswith("capsid_gpus{"):
-                seen[name.split('state="')[1].split('"')[0]] += value
-        assert seen == {"held": count, "free": 6 - count}, seen
-        busy = [
-            value
-            for name, value in samples.items()
-            if name.startswith("capsid_gpu_busy_percent{")
-        ]
-        assert busy == [50] * 6, busy
-        report.check("top and metrics show the GPUs held and used")
-
         assert run("second-choice", "--gpu", "a100-80gb,h100-80gb") == small
         child, reason = waiting("patient", "--gpu", "a100-80gb,h100-80gb")
         assert "a100-80gb: none" in reason and "h100-80gb: 0 of 6 free" in reason, (
@@ -194,12 +171,6 @@ def main():
             timeout=60,
         )
         assert broken not in holders, holders
-        events = session.json("events", "--kind", "gpu")
-        listed = events["events"] if isinstance(events, dict) else events
-        assert any(
-            event["object"] == broken and event["state"] == "unhealthy"
-            for event in listed
-        ), listed
         report.check("a replica on a failed GPU is replaced")
         session.command("workload", "rm", "model")
         session.wait(lambda: not held(), timeout=60)

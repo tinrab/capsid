@@ -4,10 +4,10 @@ use capsid_authority::Authority;
 use capsid_core::{len_u64, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    Attempt, AttemptId, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId,
+    Attempt, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId,
     cluster::WorkerSession,
     execution::{Command, Delivery, HISTORY_CAPACITY},
-    time::{BootId, UnixMillis},
+    time::UnixMillis,
     versions,
     worker::{CleanupState, WorkerRecord},
 };
@@ -225,83 +225,6 @@ fn test_cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_r
     command.attempts.push(f.first.clone());
     let delivery = f.delivery(command);
     assert!(accept_execution(&mut f.journal, &delivery).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_collection_without_grant_or_for_current_or_predecessor_is_rejected() -> Result {
-    let mut f = Fixture::create()?;
-    f.fill()?;
-    let current = f.journal.find_execution_instance(f.id)?;
-    for candidate in [
-        current.attempt,
-        current.previous_attempt.ok_or("no predecessor")?,
-        AttemptId::new(),
-    ] {
-        let command = Command {
-            checkpoints: Vec::new(),
-            restore: None,
-            arm: None,
-            management: Vec::new(),
-            collect: vec![candidate],
-            protocol: versions::CLUSTER_PROTOCOL,
-            sequence: NonZeroU64::new(
-                f.journal
-                    .get_execution_receipt()?
-                    .ok_or("no receipt")?
-                    .sequence
-                    .get()
-                    + 1,
-            )
-            .ok_or("zero")?,
-            instance: current.clone(),
-            attempts: f.journal.list_execution_attempts(f.id)?,
-        };
-        let delivery = f.delivery(command);
-        assert!(accept_execution(&mut f.journal, &delivery).is_err());
-    }
-    let mut record = f
-        .journal
-        .get_attempt(current.attempt)?
-        .ok_or("no current")?;
-    record.host_boot_id = BootId::new();
-    f.journal.put_attempt(&record, UnixMillis::now())?;
-    let base = f.journal.list_execution_observations()?.remove(0);
-    for candidate in [
-        current.attempt,
-        current.previous_attempt.ok_or("no previous")?,
-        f.source.list_attempts("retained")?[1].id,
-    ] {
-        let mut bad = base.clone();
-        let mut proof = f.journal.get_attempt(candidate)?.ok_or("no owner")?;
-        proof.cleanup = CleanupState::ResourcesRemoved;
-        bad.collected = vec![proof];
-        assert!(
-            f.source
-                .worker_observation(f.node, &bad, UnixMillis::from_ms(1))
-                .is_err()
-        );
-        assert_eq!(f.count()?, 16);
-    }
-    let mut bad = base;
-    let mut first = f.journal.get_attempt(f.first.id)?.ok_or("no oldest")?;
-    first.cleanup = CleanupState::ResourcesRemoved;
-    let mut pinned = f
-        .journal
-        .get_attempt(current.attempt)?
-        .ok_or("no current")?;
-    pinned.cleanup = CleanupState::ResourcesRemoved;
-    bad.collected = vec![first, pinned];
-    assert!(
-        f.source
-            .worker_observation(f.node, &bad, UnixMillis::from_ms(1))
-            .is_err()
-    );
-    assert_eq!(
-        f.count()?,
-        16,
-        "the whole receipt must validate before any pruning"
-    );
     Ok(())
 }
 

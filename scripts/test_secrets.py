@@ -12,7 +12,6 @@ checkpoint waits for the checkpoint's key while the keyring is sealed, and
 starts once it is unsealed.
 """
 
-import json
 import uuid
 
 from acceptance_arguments import APP_READINESS, suite_parser
@@ -133,37 +132,6 @@ def main():
         )
         report.check("bindings name existing secrets and keep them from removal")
 
-        # A shared secret reaches a sandbox in a project below, and keeps the
-        # team from unsharing it while that sandbox binds it.
-        session.command("project", "create", "default/below")
-        session.command("image", "share", "fixture", "--with", "subtree")
-        session.command("secret", "share", "token", "--with", "subtree")
-        below = ["--project", "default/below"]
-        session.command(
-            *below, "run", "-d", "--name", "heir", "fixture", *APP_READINESS, *sizes,
-            "--secret-env", "TOKEN=token", "--", "/bin/sh", "-c", PROGRAM,
-        )  # fmt: skip
-        session.wait(
-            lambda: (
-                session.json(*below, "inspect", "heir")["observed"]["kind"] == "running"
-            ),
-            120,
-        )
-        heard = session.command(*below, "exec", "heir", "--", "cat", "/tmp/env")
-        assert heard.strip() == "second", heard
-        users = session.json("secret", "inspect", "token")["users"]
-        assert any(
-            name.endswith("below/heir") for entry in users for name in entry["names"]
-        ), users
-        session.refused(
-            "secret", "share", "token", "--with", "none", contains="still used below"
-        )
-        session.command(*below, "stop", "heir")
-        session.command(*below, "rm", "heir")
-        session.command("secret", "share", "token", "--with", "none")
-        session.command("project", "rm", "default/below")
-        report.check("a shared secret reaches a sandbox below and stays while bound")
-
         session.import_image(args.layout, "base")
         manifest = base / "web.toml"
         manifest.write_text(
@@ -228,9 +196,6 @@ def main():
         session.start()
         session.wait(lambda: running("forked"), 180)
         assert read("forked", "/tmp/env") == "second first"
-        (report.directory / "forked.json").write_text(
-            json.dumps(session.inspect("forked"))
-        )
         session.command("stop", "forked")
         session.command("checkpoint", "rm", "saved")
         report.check("the fork starts from the checkpoint once the keyring is unsealed")

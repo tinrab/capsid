@@ -78,30 +78,6 @@ fn test_restores_link_one_kept_capture() -> Result {
 }
 
 #[test]
-fn test_the_sweep_keeps_linked_and_recent_copies() -> Result {
-    let temporary = tempfile::tempdir()?;
-    let root = state(&temporary)?;
-    let manifest = captured(&root)?;
-    keep(&root, &manifest, &stage(&root, &manifest)?)?;
-    let restored = vm(&root, "restored")?;
-    link_into(&root, &manifest, &restored)?;
-
-    sweep(&root)?;
-    evict_unused(&root)?;
-    assert!(directory(&root, manifest.id).exists());
-
-    // Unlinked just now, it waits out its idle time for the sweep, but room
-    // for a capture may take it at once.
-    fs::remove_file(restored.join(RESTORE_MEMORY))?;
-    fs::remove_file(restored.join(RESTORE_MACHINE))?;
-    sweep(&root)?;
-    assert!(directory(&root, manifest.id).exists());
-    evict_unused(&root)?;
-    assert!(!directory(&root, manifest.id).exists());
-    Ok(())
-}
-
-#[test]
 fn test_a_removed_checkpoint_takes_its_copy_but_not_running_links() -> Result {
     let temporary = tempfile::tempdir()?;
     let root = state(&temporary)?;

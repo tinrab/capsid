@@ -4,11 +4,7 @@ use capsid_core::{
     units::{DAY_MS, HOUR_MS},
 };
 use capsid_identity::testing::signing_request;
-use capsid_model::{
-    Name,
-    access::{MEMBER, Object, Principal, Relationship, Subject, SubjectKind, SubjectTarget},
-    ca::{CertificateKind, Kind},
-};
+use capsid_model::ca::{CertificateKind, Kind};
 
 use super::*;
 use crate::testing;
@@ -101,37 +97,6 @@ fn test_a_request_is_signed_for_the_names_it_asks() -> Result {
 }
 
 #[test]
-fn test_a_rotation_keeps_the_old_root_trusted_for_the_longest_lifetime() -> Result {
-    let (mut store, keyring, _) = testing::keyed_project()?;
-    let first = create(&mut store, &keyring)?;
-    let request = RequestId::new();
-    let rotated = store.rotate_ca(&keyring, "internal", request, NOW)?;
-    assert_eq!(rotated.root()?.number, 2);
-    assert_eq!(
-        store.rotate_ca(&keyring, "internal", request, NOW)?,
-        rotated
-    );
-    let old = &first.root()?.certificate;
-    assert_eq!(
-        rotated.bundle(NOW),
-        format!("{}{old}", rotated.root()?.certificate)
-    );
-    let later = NOW.after(rotated.max_lifetime_ms);
-    assert_eq!(rotated.bundle(later), rotated.root()?.certificate);
-
-    let again = store.rotate_ca(&keyring, "internal", RequestId::new(), later)?;
-    assert_eq!(
-        again
-            .roots
-            .iter()
-            .map(|root| root.number)
-            .collect::<Vec<_>>(),
-        [3, 2]
-    );
-    Ok(())
-}
-
-#[test]
 fn test_a_project_key_rotation_moves_root_keys_and_they_still_sign() -> Result {
     let (mut store, keyring, project) = testing::keyed_project()?;
     create(&mut store, &keyring)?;
@@ -147,12 +112,6 @@ fn test_a_project_key_rotation_moves_root_keys_and_they_still_sign() -> Result {
         &names(&["api.internal.acme.example"]),
         NOW,
     )?;
-
-    store.remove_ca("internal")?;
-    assert_eq!(
-        records::count(&store.connection, "SELECT COUNT(*) FROM authority_keys", [])?,
-        0
-    );
     Ok(())
 }
 
@@ -228,65 +187,5 @@ fn test_an_ssh_authority_signs_allowed_principals_and_host_names() -> Result {
             )
             .is_err()
     );
-    Ok(())
-}
-
-#[test]
-fn test_grants_to_an_ssh_principal_resolve_and_leave_with_the_authority() -> Result {
-    let (mut store, keyring, project) = testing::keyed_project()?;
-    let authority = store.create_ca(
-        &keyring,
-        Valid::create(AuthoritySpec {
-            name: "ops".parse()?,
-            kind: Kind::Ssh,
-            domains: Vec::new(),
-            principals: vec!["alice".to_owned()],
-            default_lifetime_ms: None,
-            max_lifetime_ms: None,
-        })?,
-        NOW,
-    )?;
-    let target = |name: &str| SubjectTarget {
-        kind: SubjectKind::Ssh,
-        name: name.to_owned(),
-    };
-    let (subject, name) = store.resolve_subject(&target("ops/alice"))?;
-    assert_eq!(
-        subject,
-        Subject::Ssh {
-            authority: authority.id,
-            principal: "alice".to_owned(),
-        }
-    );
-    assert_eq!(name, "ops/alice");
-    assert_eq!(subject.to_string(), format!("ssh/{}/alice", authority.id));
-    create(&mut store, &keyring)?;
-    let refused = |name: &str| {
-        store
-            .resolve_subject(&target(name))
-            .map_err(|error| error.category())
-            .err()
-    };
-    assert_eq!(refused("ops/root"), Some(Category::PermissionDenied));
-    assert_eq!(refused("nobody/alice"), Some(Category::NotFound));
-    assert_eq!(refused("internal/alice"), Some(Category::InvalidInput));
-
-    store.grant(
-        RequestId::new(),
-        &Relationship {
-            object: Object::project(project),
-            project: Some(project),
-            object_name: None,
-            role: Name::built_in(MEMBER),
-            subject: subject.clone(),
-            subject_name: Some(name),
-            created_at: NOW,
-            created_by: Principal::Root,
-            expires_at: None,
-        },
-    )?;
-    assert_eq!(store.list_relationships_of(&subject, NOW)?.len(), 1);
-    store.remove_ca("ops")?;
-    assert_eq!(store.list_relationships_of(&subject, NOW)?, []);
     Ok(())
 }

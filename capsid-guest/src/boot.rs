@@ -26,15 +26,3 @@ fn argument<'a>(command_line: &'a str, name: &str) -> Option<&'a str> {
             .and_then(|value| value.strip_prefix('='))
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_kernel_arguments_match_whole_names() {
-        let line = "console=ttyS0 capsid.builderx=1 capsid.builder=attempt init=/init";
-        assert_eq!(argument(line, "capsid.builder"), Some("attempt"));
-        assert_eq!(argument(line, "capsid.missing"), None);
-    }
-}

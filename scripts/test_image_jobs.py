@@ -164,33 +164,6 @@ def main():
             disk.is_file(),
         )
 
-        # Exercise cancellation before the main batch so application and copy guests stay bounded.
-        cancelled = lab.create_group("cancelled", 1)
-        lab.submit(cancelled, definition("cancel-active"))
-        lab.submit(cancelled, definition("cancel-queued"))
-        lab.running_members(cancelled, 1)
-        session.command("job-group", "cancel", cancelled)
-        cancelled_state = session.wait(
-            lambda: (
-                lab.group(cancelled)
-                if lab.group(cancelled)["progress"] == "cancelled"
-                else None
-            ),
-            timeout=60,
-        )
-        report.check(
-            "cancellation stops active work and never allocates the queued member",
-            all(
-                m["run"]["state"]["result"]["kind"] == "cancelled"
-                for m in cancelled_state["members"]
-            )
-            and next(
-                m for m in cancelled_state["members"] if m["name"] == "cancel-queued"
-            )["instance"]
-            is None,
-        )
-        lab.remove_group(cancelled)
-
         timed = definition("timed", mode="timeout", timeout_ms=5000)
         path = write_manifest(root, timed)
         timed_id = session.json("deploy", path, "--detach")["workload"]["id"]

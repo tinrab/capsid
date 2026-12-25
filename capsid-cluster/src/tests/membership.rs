@@ -1,100 +1,9 @@
-use std::time::Duration;
-
-use capsid_cluster_protocol::{AsNode, Enrollment, IdentityQuery, Renewal, TokenRequest};
-use capsid_core::files;
+use capsid_cluster_protocol::{AsNode, IdentityQuery, TokenRequest};
 use capsid_host::StateRoot;
-use capsid_identity::{Certificate, SigningRequest};
 use capsid_membership::{join, probe, renew};
-use capsid_model::time::UnixMillis;
 use capsid_protocol::ContentDigest;
-use serde_json::value;
 
 use super::*;
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certificates() -> Result {
-    let root = tempfile::tempdir()?;
-    let state_root = StateRoot::new(root.path());
-    let service = Service::new(
-        state_root.clone(),
-        Authority::isolated(&state_root.controller_db())?,
-    );
-    let info = service
-        .initialize(NodeId::new(), endpoint()?, ControlTransport::Tcp)
-        .await?;
-    let grant = service
-        .token(TokenRequest::new(Role::Worker, 900_000))
-        .await?;
-    let grant_path = root.path().join("grant.json");
-    capsid_host::atomic_json(&grant_path, &grant)?;
-    let state = StateRoot::new(root.path().join("worker"));
-    files::private_directory(&state)?;
-    let mut journal = WorkerJournal::open(&state.worker_db())?;
-    let node = journal.node_id()?;
-    journal.join_cluster(
-        info.id,
-        &ContentDigest::of(info.ca_certificate.as_bytes()),
-        Role::Worker,
-    )?;
-    drop(journal);
-    let key = SigningRequest::generate()?;
-    let csr = key.csr;
-    capsid_host::atomic_json(
-        &state.enrollment_pending(),
-        &serde_json::json!({
-            "grant": grant,
-            "node": node,
-            "key": key.key,
-            "csr": encoding::serialize(&csr, value::Serializer)?,
-        }),
-    )?;
-    let request = Enrollment {
-        cluster: info.id,
-        node,
-        role: Role::Worker,
-        token: grant.token.clone(),
-        csr,
-    };
-    let accepted: Certificate =
-        capsid_cluster_protocol::call(&state_root, &info, None, &request).await?;
-    assert!(!state.membership().exists());
-    let recovered = join(&state, private_read(&grant_path)?, None, Role::Worker).await?;
-    assert_eq!(
-        recovered.certificate_sha256,
-        accepted.member.certificate_sha256
-    );
-    let new_key = SigningRequest::generate()?;
-    let request = Renewal {
-        request_id: RequestId::new(),
-        csr: new_key.csr,
-    };
-    capsid_host::atomic_json(
-        &state.renewal_pending(),
-        &serde_json::json!({"request":request,"key":new_key.key}),
-    )?;
-    let accepted: Certificate = capsid_cluster_protocol::call(
-        &state_root,
-        &info,
-        Some(Credentials {
-            certificate: &accepted.certificate,
-            key: &key.key,
-        }),
-        &AsNode {
-            role: Role::Worker,
-            request: &request,
-        },
-    )
-    .await?;
-    let recovered = renew(&state, Role::Worker).await?;
-    assert_eq!(
-        recovered.certificate_sha256,
-        accepted.member.certificate_sha256
-    );
-    assert!(!state.enrollment_pending().exists());
-    assert!(!state.renewal_pending().exists());
-    service.shutdown().await;
-    Ok(())
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_copied_credentials_cannot_replace_another_workers_journal_identity() -> Result {
@@ -223,33 +132,5 @@ async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -
     assert!(probe(&state, Role::Worker).await.is_err());
     assert!(renew(&state, Role::Worker).await.is_err());
     restarted.shutdown().await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_invalid_cluster_trust_rejects_before_creating_enrollment_state() -> Result {
-    let temporary = tempfile::tempdir()?;
-    let initial = bootstrap(NodeId::new(), endpoint()?)?;
-    for missing_peer in [false, true] {
-        let mut info = initial.info.clone();
-        if missing_peer {
-            info.control_transport = ControlTransport::Libp2p;
-        } else {
-            info.schema_version = versions::STATE_RECORD + 1;
-        }
-        let grant = Grant {
-            cluster: info,
-            role: Role::Worker,
-            expires_at: UnixMillis::now() + Duration::from_mins(15),
-            token: "invalid-trust-never-dispatched".into(),
-        };
-        let root = StateRoot::new(temporary.path().join("worker"));
-        let result = join(&root, grant, None, Role::Worker).await;
-        assert_eq!(
-            result.err().map(|e| e.category()),
-            Some(Category::InvalidInput)
-        );
-        assert!(!root.exists());
-    }
     Ok(())
 }

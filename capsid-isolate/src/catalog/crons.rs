@@ -89,35 +89,3 @@ impl Catalog {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use capsid_core::testing::Result;
-    use tokio::time;
-
-    use super::*;
-    use crate::tests::{ANSWER_TIMEOUT, durables::host};
-
-    #[tokio::test]
-    async fn test_a_cron_slot_is_claimed_again_after_a_request_for_it_failed() -> Result {
-        let host = host("export class Room {}")?;
-        let catalog = &host.catalog;
-        let mut scripts = catalog.scripts().as_ref().clone();
-        scripts[0].crons.push("* * * * *".to_owned());
-        scripts[0].cron_slots.push(UnixMillis::from_ms(0));
-        *lock(&catalog.scripts) = Arc::new(scripts);
-
-        // No guest API listens in a test.
-        catalog.run_crons();
-        assert_eq!(lock(&catalog.claims).len(), 1);
-        time::timeout(ANSWER_TIMEOUT, async {
-            while !lock(&catalog.claims).is_empty() {
-                time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await?;
-        Ok(())
-    }
-}

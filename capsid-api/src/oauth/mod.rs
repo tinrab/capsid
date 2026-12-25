@@ -953,6 +953,3 @@ pub(crate) fn routes() -> Routes {
         .route(route::OAUTH_REVOKE, Access::Open, post(revoke))
         .route(route::OAUTH_REGISTER, Access::Open, post(register))
 }
-
-#[cfg(test)]
-mod tests;

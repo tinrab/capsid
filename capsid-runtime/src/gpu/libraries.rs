@@ -96,31 +96,3 @@ fn copy(source: &Path, target: &Path) -> Result<()> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-
-    use super::*;
-
-    #[test]
-    fn test_libraries_are_copied_once_and_keep_their_links() -> Result {
-        let scratch = tempfile::tempdir()?;
-        let (source, target) = (scratch.path().join("source"), scratch.path().join("target"));
-        fs::create_dir(&source)?;
-        fs::write(source.join("libcuda.so.1.2.3"), "cuda")?;
-        symlink("libcuda.so.1.2.3", source.join("libcuda.so.1"))?;
-        symlink("libcuda.so.1", source.join("libcuda.so"))?;
-        fs::write(source.join("libGLX_nvidia.so.0"), "graphics")?;
-        copy(&source, &target)?;
-        let names: Vec<_> = capsid_host::sorted_entries(&target)?
-            .iter()
-            .filter_map(|path| path.file_name().map(OsStr::to_owned))
-            .collect();
-        assert_eq!(names, ["libcuda.so", "libcuda.so.1", "libcuda.so.1.2.3"]);
-        for name in names {
-            assert_eq!(fs::read_to_string(target.join(name))?, "cuda");
-        }
-        Ok(())
-    }
-}

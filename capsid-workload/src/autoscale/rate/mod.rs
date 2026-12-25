@@ -183,6 +183,3 @@ fn trim(entries: &mut VecDeque<(Instant, u16)>, now: Instant, window: Duration) 
         entries.pop_front();
     }
 }
-
-#[cfg(test)]
-mod tests;

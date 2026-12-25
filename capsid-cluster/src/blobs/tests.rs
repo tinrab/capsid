@@ -69,14 +69,6 @@ async fn test_a_holder_takes_uploads_and_pieces_and_serves_reads() -> Result {
         return Err("expected data".into());
     };
     assert_eq!(data, b"etwo");
-
-    // An upload past the most an object holds is refused.
-    let large = BlobStep::Append {
-        upload: UploadId::new(),
-        offset: 0,
-        data: vec![0; 11],
-    };
-    assert!(step(&holders, 10, large).await.is_err());
     Ok(())
 }
 

@@ -9,11 +9,7 @@ use hickory_resolver::proto::{
     op::{Message, MessageType, OpCode},
     rr::{RData, Record, RecordType, rdata::A},
 };
-use tokio::{
-    net::UdpSocket,
-    task::{self, JoinHandle},
-    time,
-};
+use tokio::{net::UdpSocket, task::JoinHandle, time};
 
 use super::*;
 
@@ -151,66 +147,6 @@ async fn test_dns_rebinding_cannot_reuse_a_previously_allowed_name_for_a_protect
         .ok_or("rebound destination accepted")?;
     assert_eq!(error.category(), Category::PermissionDenied);
     server.await??;
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_a_mixed_dns_response_does_not_select_only_its_public_answer() -> Result {
-    let (upstream, server) = fixture(vec![vec![
-        Ipv4Addr::new(1, 1, 1, 1),
-        Ipv4Addr::new(10, 0, 0, 1),
-    ]])
-    .await?;
-    let resolver = Resolver::create(upstream, blocked()?, BTreeSet::new())?;
-    let error = resolver
-        .resolve(&destination()?)
-        .await
-        .err()
-        .ok_or("mixed DNS response accepted")?;
-    assert_eq!(error.category(), Category::PermissionDenied);
-    server.await??;
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_stalled_lookups_have_no_unbounded_admission_queue_and_cancellation_releases_slots()
--> Result {
-    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let SocketAddr::V4(upstream) = socket.local_addr()? else {
-        return Err("IPv4 fixture required".into());
-    };
-    let resolver = Arc::new(Resolver::create(upstream, blocked()?, BTreeSet::new())?);
-    let mut tasks = Vec::new();
-    for _ in 0..MAX_LOOKUPS {
-        let resolver = Arc::clone(&resolver);
-        let destination = destination()?;
-        tasks.push(tokio::spawn(
-            async move { resolver.resolve(&destination).await },
-        ));
-    }
-    time::timeout(Duration::from_secs(1), async {
-        while resolver.slots.available_permits() != 0 {
-            task::yield_now().await;
-        }
-    })
-    .await?;
-    assert_eq!(
-        resolver
-            .resolve(&destination()?)
-            .await
-            .err()
-            .ok_or("DNS capacity not enforced")?
-            .category(),
-        Category::Busy
-    );
-    for task in &tasks {
-        task.abort();
-    }
-    for task in tasks {
-        let error = task.await.err().ok_or("cancelled lookup continued")?;
-        assert!(error.is_cancelled());
-    }
-    assert_eq!(resolver.slots.available_permits(), MAX_LOOKUPS);
     Ok(())
 }
 

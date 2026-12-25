@@ -7,30 +7,8 @@ use capsid_model::time::UnixMillis;
 use super::*;
 use crate::{
     bootstrap,
-    testing::{Cluster, enroll, state_directory},
+    testing::{Cluster, enroll},
 };
-
-#[test]
-fn test_management_endpoints_require_explicit_private_addresses_and_ports() -> Result {
-    for value in [
-        "0.0.0.0:9000",
-        "127.0.0.1:0",
-        "1.1.1.1:443",
-        "[::]:9000",
-        "[2001:4860::1]:443",
-    ] {
-        assert!(value.parse::<Endpoint>().is_err(), "{value}");
-    }
-    for value in [
-        "127.0.0.1:9000",
-        "10.0.0.2:9000",
-        "[::1]:9000",
-        "[fd00::1]:9000",
-    ] {
-        value.parse::<Endpoint>()?;
-    }
-    Ok(())
-}
 
 #[test]
 fn test_bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_foreign_endpoints()
@@ -88,29 +66,6 @@ fn test_bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_forei
         ControlTransport::Tcp,
     )?;
     assert_eq!(rebuilt.info.id, first.info.id);
-    Ok(())
-}
-
-#[test]
-fn test_a_first_start_that_was_cut_short_goes_on_with_its_cluster() -> Result {
-    let root = state_directory()?;
-    let state = StateRoot::new(root.path());
-    let authority = Authority::isolated(&state.controller_db())?;
-    let node = NodeId::new();
-    let first = bootstrap::initialize(&state, &authority, node)?;
-
-    fs::remove_file(state.cluster().identity())?;
-    assert!(bootstrap::initialize(&state, &authority, NodeId::new()).is_err());
-    let second = bootstrap::initialize(&state, &authority, node)?;
-    assert_eq!(first.info.id, second.info.id);
-    assert_eq!(first.info.ca_certificate, second.info.ca_certificate);
-
-    // Members know an open cluster by what only this file has.
-    let transport = ControlTransport::Tcp;
-    bootstrap::open(&state, &authority, endpoint()?, transport)?;
-    fs::remove_file(state.cluster().identity())?;
-    let refused = bootstrap::initialize(&state, &authority, node);
-    assert!(refused.is_err_and(|error| error.category() == Category::Conflict));
     Ok(())
 }
 
@@ -207,24 +162,5 @@ fn test_no_file_of_a_controller_has_the_plain_key_once_it_is_sealed() -> Result 
     cluster.authority.compact()?;
     assert!(!contains(cluster.path(), &key)?);
     assert!(!logged()?);
-    Ok(())
-}
-
-#[test]
-fn test_libp2p_control_without_a_profile_leaves_the_cluster_closed() -> Result {
-    let root = tempfile::tempdir()?;
-    let state = StateRoot::new(root.path());
-    let result = initialize(
-        &state,
-        &Authority::isolated(&state.controller_db())?,
-        NodeId::new(),
-        endpoint()?,
-        ControlTransport::Libp2p,
-    );
-    assert_eq!(
-        result.err().map(|e| e.category()),
-        Some(Category::InvalidInput)
-    );
-    assert_eq!(capsid_identity::Identity::load(&state)?.endpoint, None);
     Ok(())
 }

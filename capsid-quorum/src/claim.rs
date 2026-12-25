@@ -113,35 +113,3 @@ impl<T> ClaimAnswers<T> {
         )))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::Category;
-
-    use super::*;
-
-    #[test]
-    fn test_a_claim_needs_a_majority_of_the_replicas_and_of_those_before() {
-        let nodes: Vec<NodeId> = (0..5).map(|_| NodeId::new()).collect();
-        let mut claim = ClaimAnswers::new(Quorum {
-            replicas: nodes[..3].to_vec(),
-            previous: nodes[2..].to_vec(),
-        });
-        claim.answered(nodes[0], ());
-        claim.answered(nodes[2], ());
-        claim.missed(nodes[3], &Error::busy("it is down"));
-        assert!(!claim.is_decided());
-        let error = claim.check("a log").err();
-        assert_eq!(error.as_ref().map(Error::category), Some(Category::Busy));
-        assert!(error.is_some_and(|error| error.to_string().contains("it is down")));
-
-        claim.answered(nodes[4], ());
-        assert!(claim.is_decided());
-        assert!(claim.check("a log").is_ok());
-
-        claim.refused(7);
-        claim.refused(6);
-        let error = claim.check("a log").err();
-        assert!(error.is_some_and(|error| error.to_string().contains("generation 7")));
-    }
-}

@@ -28,13 +28,11 @@ APP = REPO / "fixtures/oci/app.oci.tar"
 APP_READINESS = ("--readiness-file", "/ready")
 # Prepared images for suites that boot Firecracker without a daemon; their
 # kernel and runtime disk are the guest asset bundle's.
-HELLO = REPO / "fixtures/hello/prepared.json"
 PYTHON_LAYOUT = REPO / "fixtures/oci/python"
 LEDGER_IMAGE = REPO / "fixtures/oci/ledger.oci.tar"
 CRAWLER_IMAGE = REPO / "fixtures/oci/crawler.oci.tar"
 DATABASE_IMAGE = REPO / "fixtures/oci/database.oci.tar"
 S3_CLIENTS = REPO / "fixtures/s3-clients"
-WORKSPACE = REPO / "fixtures/workspace/prepared.json"
 SSHFS = REPO / "fixtures/workspace-sshfs/prepared.json"
 WORKSPACE_IMAGE = REPO / "fixtures/workspace/application.oci.tar"
 WHEEL = REPO / "fixtures/wheels/six-1.17.0-py2.py3-none-any.whl"

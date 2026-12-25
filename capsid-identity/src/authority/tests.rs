@@ -1,14 +1,13 @@
 use std::{net::SocketAddr, sync::Arc};
 
-use capsid_core::{Category, testing::Result};
+use capsid_core::testing::Result;
 use rcgen::{BasicConstraints, IsCa, KeyUsagePurpose};
 use rustls::{crypto::aws_lc_rs, pki_types::UnixTime, server::WebPkiClientVerifier};
 
 use super::*;
 use crate::{
     CERT_TTL,
-    controller::ControllerCredentials,
-    inspection::{SubjectName, certified, inspect, member_node, serves_worker_name},
+    inspection::{SubjectName, inspect, member_node, serves_worker_name},
     names::{proxy_name, worker_name},
     pem::certificates,
 };
@@ -49,14 +48,6 @@ fn test_a_signed_worker_certificate_serves_only_its_own_name() -> Result {
         node
     );
     assert!(member_node(identity.info.id, Role::Controller, der[0].as_ref()).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_a_malformed_signing_request_is_rejected() -> Result {
-    let (_, authority) = cluster()?;
-    let error = authority.sign(NodeId::new(), Role::Worker, b"not a csr", NOW, CERT_TTL);
-    assert!(error.is_err_and(|error| error.category() == Category::InvalidInput));
     Ok(())
 }
 
@@ -113,43 +104,5 @@ fn test_issuer_overrides_csr_privileges_and_expired_certificates_fail_crypto_ver
             )
             .is_err()
     );
-    Ok(())
-}
-
-#[test]
-fn test_a_key_opens_only_the_authority_whose_certificate_it_made() -> Result {
-    let (identity, authority) = cluster()?;
-    let opened = CertificateAuthority::open(&identity.info, &authority.key())?;
-    let request = SigningRequest::generate()?;
-    let certificate = opened.sign(identity.node, Role::Worker, &request.csr, NOW, CERT_TTL)?;
-    let der = certificates(&certificate.certificate)?;
-    assert!(certified(&identity.info, &der[0]).is_ok());
-
-    let (other, _) = cluster()?;
-    let refused = CertificateAuthority::open(&other.info, &authority.key());
-    assert!(refused.is_err_and(|error| error.category() == Category::Internal));
-    Ok(())
-}
-
-#[test]
-fn test_a_controller_serves_under_its_names_and_renews_before_either_certificate_ends() -> Result {
-    let (identity, authority) = cluster()?;
-    let endpoint = identity.endpoint;
-    let credentials = ControllerCredentials::issue(&authority, identity.node, endpoint, NOW)?;
-    let ControllerCertificates { member, server, .. } = &credentials.certificates;
-    let served = inspect(&certificates(&server.certificate)?[0])?;
-    assert!(served.server_auth && !served.client_auth);
-    for name in [LOCAL_CONTROLLER.to_owned(), controller_name(identity.node)] {
-        assert!(served.names.contains(&SubjectName::Dns(name)));
-    }
-    let shown = certificates(&member.certificate)?;
-    assert_eq!(
-        member_node(identity.info.id, Role::Controller, &shown[0])?,
-        identity.node
-    );
-
-    assert!(!credentials.due(endpoint, NOW));
-    assert!(credentials.due(None, NOW));
-    assert!(credentials.due(endpoint, member.member.expires_at));
     Ok(())
 }

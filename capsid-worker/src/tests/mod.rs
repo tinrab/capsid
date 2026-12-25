@@ -9,16 +9,14 @@ use std::{
     time::Duration,
 };
 
-use capsid_artifact::image;
 use capsid_attempt::{ProcessState, Snapshot};
-use capsid_core::{Category, files, procfs::meminfo, testing::Result};
+use capsid_core::{files, testing::Result};
 use capsid_host::{ProcessOnBoot, StateRoot};
 use capsid_model::{
-    DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, JobGroupId, NetworkId,
-    ObservedState, OperationKind, PendingReason, ProcessIdentity, RequestId, StartupStage,
+    DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, ObservedState, OperationKind,
+    PendingReason, ProcessIdentity, RequestId, StartupStage,
     cluster::WorkerSession,
     execution::Delivery,
-    private_network::Attachment,
     time::UnixMillis,
     versions,
     worker::{CleanupState, WorkerRecord},

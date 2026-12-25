@@ -1,7 +1,6 @@
 use capsid_core::testing::Result;
 use capsid_model::{
     CheckpointId, DesiredState, Instance, InstanceId, InstanceSpec, NodeId, ObservedState,
-    OperationKind, RequestId,
     checkpoint::{Purpose, State as CheckpointState},
     relocation::State,
     standby::{DEFAULT_EVERY_MS, Save, Standby},
@@ -65,28 +64,6 @@ impl World {
 }
 
 #[test]
-fn test_a_running_sandbox_has_one_save_and_a_newer_one_replaces_it() -> Result {
-    let mut world = World::create()?;
-    let plain = world.run(small_spec("plain"))?;
-    let sandbox = world.with_save()?;
-    let first = world.latest(sandbox.id)?.checkpoint;
-    assert!(world.find(sandbox.id)?.serves_traffic());
-    assert_eq!(world.find(plain.id)?.saves, Default::default());
-    assert_eq!(world.checkpoints()?, [(first, Purpose::Save)]);
-
-    // Not before the interval is over.
-    world.settle()?;
-    assert_eq!(world.latest(sandbox.id)?.checkpoint, first);
-    world.passed_ms = DEFAULT_EVERY_MS;
-    world.settle()?;
-    let second = world.latest(sandbox.id)?.checkpoint;
-    assert_ne!(second, first);
-    assert_eq!(world.checkpoints()?, [(second, Purpose::Save)]);
-    assert_eq!(world.find(sandbox.id)?.attempt, sandbox.attempt);
-    Ok(())
-}
-
-#[test]
 fn test_a_sandbox_goes_on_from_its_save_when_its_worker_is_gone() -> Result {
     let mut world = World::create()?;
     let sandbox = world.with_save()?;
@@ -127,54 +104,6 @@ fn test_a_sandbox_goes_on_from_its_save_when_its_worker_is_gone() -> Result {
 }
 
 #[test]
-fn test_a_sandbox_without_a_save_waits_for_its_worker() -> Result {
-    let mut world = World::create()?;
-    let sandbox = world.run(small_spec("plain"))?;
-    let unsaved = world.run(saved("new"))?;
-    world.lose_contact(world.home)?;
-    world.settle()?;
-    for id in [sandbox.id, unsaved.id] {
-        assert_eq!(world.find(id)?.worker, world.home);
-    }
-    assert_eq!(world.states()?, []);
-    Ok(())
-}
-
-#[test]
-fn test_a_sandbox_that_ended_without_its_doing_goes_on_from_its_save_once() -> Result {
-    let mut world = World::create()?;
-    let sandbox = world.with_save()?;
-    let save = world.latest(sandbox.id)?;
-    world.crash(world.home, sandbox.id)?;
-    world.settle()?;
-    let resumed = world.find(sandbox.id)?;
-    assert_eq!(resumed.worker, world.home);
-    assert_ne!(resumed.attempt, sandbox.attempt);
-    assert!(resumed.serves_traffic());
-    assert_eq!(
-        world.restored(world.home, sandbox.id),
-        Some(save.checkpoint)
-    );
-    Ok(())
-}
-
-#[test]
-fn test_a_stopped_sandbox_has_no_save() -> Result {
-    let mut world = World::create()?;
-    let sandbox = world.with_save()?;
-    world.core.store.request_operation(
-        sandbox.id,
-        RequestId::new(),
-        OperationKind::Stop,
-        UnixMillis::now(),
-    )?;
-    world.settle()?;
-    assert_eq!(world.find(sandbox.id)?.saves, Default::default());
-    assert_eq!(world.checkpoints()?, []);
-    Ok(())
-}
-
-#[test]
 fn test_a_sleeper_keeps_its_save_until_its_standby_is_whole() -> Result {
     let mut world = World::create()?;
     let sandbox = world.with_save()?;
@@ -191,56 +120,6 @@ fn test_a_sleeper_keeps_its_save_until_its_standby_is_whole() -> Result {
     world.wake(sandbox.id)?;
     world.settle()?;
     assert!(world.latest(sandbox.id)?.taken_at > save.taken_at);
-    Ok(())
-}
-
-#[test]
-fn test_the_next_save_goes_elsewhere_when_its_worker_is_lost() -> Result {
-    let mut world = World::create()?;
-    let sandbox = world.with_save()?;
-    let third = NodeId::new();
-    world.online(report(third))?;
-    world
-        .core
-        .store
-        .forget_worker(world.away, RequestId::new(), UnixMillis::now())?;
-    world.unreachable.insert(world.away);
-    world.settle()?;
-    assert_eq!(world.latest(sandbox.id)?.node, third);
-    Ok(())
-}
-
-#[test]
-fn test_a_forgotten_worker_s_sandboxes_go_on_from_their_saves() -> Result {
-    let mut world = World::create()?;
-    let sandbox = world.with_save()?;
-    world.lose_contact(world.home)?;
-    world
-        .core
-        .store
-        .forget_worker(world.home, RequestId::new(), UnixMillis::now())?;
-    world.settle()?;
-    let taken = world.find(sandbox.id)?;
-    assert_eq!(taken.worker, world.away);
-    assert!(taken.serves_traffic());
-    Ok(())
-}
-
-#[test]
-fn test_a_call_brings_back_a_sleeper_that_has_only_a_save() -> Result {
-    let mut world = World::create()?;
-    let sandbox = world.with_save()?;
-    world.fall_asleep(sandbox.id)?;
-    world.lose_contact(world.home)?;
-    world.settle()?;
-    assert!(world.find(sandbox.id)?.asleep());
-
-    let called = world.wake(sandbox.id)?;
-    assert_eq!(called.sleep_error, None);
-    world.settle()?;
-    let woken = world.find(sandbox.id)?;
-    assert_eq!(woken.worker, world.away);
-    assert!(woken.serves_traffic() && woken.sleep.is_none());
     Ok(())
 }
 

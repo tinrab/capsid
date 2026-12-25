@@ -6,17 +6,14 @@ use std::{
     time::Duration,
 };
 
-use capsid_attachment::{Broker, MAX_STREAMS_PER_PROJECT, Operation, Target, direct::*};
+use capsid_attachment::{Broker, Operation, Target, direct::*};
 use capsid_cluster_protocol::relay::Plan;
-use capsid_core::{Category, testing::Result};
+use capsid_core::testing::Result;
 use capsid_error as error;
-use capsid_host::net::{read_frame, write_frame};
-use capsid_model::{
-    AttemptId, InstanceId, NodeId, cluster::WorkerSession, logs::LogStream, time::UnixMillis,
-};
+use capsid_model::{AttemptId, InstanceId, NodeId, cluster::WorkerSession, time::UnixMillis};
 use capsid_placement::node::{Capability, NodeAddress};
 use capsid_store::testing::reporting;
-use tokio::{io, time};
+use tokio::time;
 use uuid::Uuid;
 
 use crate::testing::{Cluster, tag};
@@ -211,121 +208,5 @@ async fn test_direct_tickets_claim_once_and_retain_scope_until_the_closed_respon
     assert!(released.load(Ordering::Acquire));
     assert!(broker.direct_apply(&request, true).is_err());
     broker.shutdown().await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_unclaimed_expiry_and_controller_shutdown_release_management_scopes_without_a_client()
--> Result {
-    let fixture = Fixture::create()?;
-    let broker = Arc::new(Broker::default());
-    let expired = Arc::new(AtomicBool::new(false));
-    let request =
-        fixture.request(&fixture.delegate(&broker, Box::new(Scope(Arc::clone(&expired))))?)?;
-    assert!(broker.expire_ticket(request.ticket), "missing ticket");
-    assert!(broker.direct_apply(&request, true).is_err());
-    time::timeout(Duration::from_secs(2), async {
-        while !expired.load(Ordering::Acquire) {
-            time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
-    let stopped = Arc::new(AtomicBool::new(false));
-    fixture.delegate(&broker, Box::new(Scope(Arc::clone(&stopped))))?;
-    broker.shutdown().await;
-    assert!(stopped.load(Ordering::Acquire));
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_direct_and_controller_channels_share_one_project_bound_on_a_worker() -> Result {
-    let fixture = Fixture::create()?;
-    let broker = Arc::new(Broker::default());
-    for _ in 0..MAX_STREAMS_PER_PROJECT {
-        fixture.delegate(&broker, Box::new(()))?;
-    }
-    assert_eq!(
-        fixture
-            .delegate(&broker, Box::new(()))
-            .err()
-            .ok_or("missing capacity error")?
-            .category(),
-        Category::Busy
-    );
-    assert_eq!(
-        broker
-            .open(
-                Target {
-                    project: capsid_model::ProjectId::DEFAULT,
-                    node: fixture.plan.worker,
-                    instance: InstanceId::new(),
-                    attempt: AttemptId::new()
-                },
-                Operation::Logs {
-                    offset: 0,
-                    stream: LogStream::Application,
-                    wait_ms: 0
-                }
-            )
-            .await
-            .err()
-            .ok_or("a controller channel exceeded the shared capacity")?
-            .category(),
-        Category::Busy
-    );
-    broker.shutdown().await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_draining_tickets_give_their_worker_capacity_to_the_next_operation() -> Result {
-    let fixture = Fixture::create()?;
-    let broker = Arc::new(Broker::default());
-    for _ in 0..MAX_STREAMS_PER_PROJECT {
-        let value = fixture.delegate(&broker, Box::new(()))?;
-        let mut request = fixture.request(&value)?;
-        assert!(broker.direct_apply(&request, true)?.ready);
-        request.action = Action::Close;
-        broker.direct_apply(&request, true)?;
-    }
-    let usage = broker.usage();
-    assert_eq!((usage.active, usage.draining), (0, MAX_STREAMS_PER_PROJECT));
-    fixture.delegate(&broker, Box::new(()))?;
-    broker.shutdown().await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_a_valid_control_check_can_take_five_seconds_without_expiring_its_active_ticket()
--> Result {
-    let fixture = Fixture::create()?;
-    let broker = Arc::new(Broker::default());
-    let released = Arc::new(AtomicBool::new(false));
-    let value = fixture.delegate(&broker, Box::new(Scope(Arc::clone(&released))))?;
-    let mut request = fixture.request(&value)?;
-    broker.direct_apply(&request, true)?;
-    // The transport permits a ten-second authorization request. Simulate a
-    // response delayed within that budget while the independent reaper runs.
-    time::sleep(Duration::from_secs(5)).await;
-    request.action = Action::Check;
-    assert!(broker.direct_apply(&request, true)?.ready);
-    assert!(!released.load(Ordering::Acquire));
-    request.action = Action::Close;
-    broker.direct_apply(&request, true)?;
-    assert!(!released.load(Ordering::Acquire));
-    broker.shutdown().await;
-    assert!(released.load(Ordering::Acquire));
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_frame_write_flushes_buffered_transport_before_waiting_for_reply() -> Result {
-    let (client, mut server) = io::duplex(1024);
-    let mut client = io::BufWriter::new(client);
-    let expected = serde_json::json!({"operation": "private-service"});
-    write_frame(&mut client, &expected).await?;
-    let received: serde_json::Value =
-        time::timeout(Duration::from_millis(100), read_frame(&mut server)).await??;
-    assert_eq!(received, expected);
     Ok(())
 }

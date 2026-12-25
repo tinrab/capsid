@@ -126,23 +126,8 @@ impl Response {
 
 #[cfg(test)]
 mod tests {
-    use capsid_core::testing;
 
     use super::*;
-
-    #[test]
-    fn test_data_headers_round_trip_and_bound_the_frame() -> testing::Result {
-        assert_eq!(data_length(data_header(0)?)?, None);
-        assert_eq!(
-            data_length(data_header(MAX_DATA_BYTES)?)?,
-            Some(MAX_DATA_BYTES)
-        );
-        assert!(data_header(MAX_DATA_BYTES + 1).is_err());
-        assert!(data_length(to_u32(MAX_DATA_BYTES + 1, "length")?.to_be_bytes()).is_err());
-        assert!(verify_receipt(*RECEIPT).is_ok());
-        assert!(verify_receipt(*b"DONT").is_err());
-        Ok(())
-    }
 
     #[test]
     fn test_responses_verify_version_attempt_and_acceptance() {

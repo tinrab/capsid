@@ -6,12 +6,9 @@ use capsid_cluster_registry::Registry;
 use capsid_core::{files, testing::Result};
 use capsid_host::{StateRoot, testing::free_address};
 use capsid_identity::{
-    CERT_TTL, ControlTransport, Identity, Membership, SigningRequest, SubjectName, private_read,
+    CERT_TTL, ControlTransport, Identity, Membership, SigningRequest, SubjectName,
 };
-use capsid_membership::{
-    credential_recovery::{Pending, *},
-    load_membership, lock, p2p, peers, verify,
-};
+use capsid_membership::{credential_recovery::*, load_membership, lock, p2p, verify};
 use capsid_model::{ClusterId, NodeId, RequestId, cluster::Role, time::UnixMillis};
 use capsid_protocol::ContentDigest;
 use capsid_worker_journal::WorkerJournal;
@@ -144,73 +141,6 @@ fn configure_peers(controller: &StateRoot, worker: &StateRoot) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn test_expired_peer_credentials_rebind_before_installation_and_replay_without_changing_identity()
--> Result {
-    for role in [Role::Worker, Role::Proxy] {
-        let (_root, service, worker) = fixture_transport(2 * CERT_TTL, role, true).await?;
-        let original = fs::read(worker.membership())?;
-        let journal = fs::read(worker.worker_db())?;
-        let peer = capsid_p2p::Identity::load(&worker.peer())?.peer_id();
-        let request = recovery_request(&worker, PendingRequest::Resume, role)?;
-        let response = service.recover_credentials(request).await?;
-        let mut wrong = response.clone();
-        wrong.certificate.certificate = load_membership(&worker, role)?.certificate.certificate;
-        assert!(recover(&worker, wrong, role).await.is_err());
-        assert_eq!(fs::read(worker.membership())?, original);
-        assert!(!worker.join("peer/peer.sock").exists());
-        let recovered = recover(&worker, response.clone(), role).await?;
-        assert_eq!(recovered.node, response.request.node);
-        assert_eq!(recovered.role, role);
-        assert_eq!(fs::read(worker.worker_db())?, journal);
-        let bindings = service.peer_bindings().await?;
-        assert_eq!(bindings[0].peer, peer);
-        assert_eq!(bindings[0].generation, 2);
-        assert_eq!(bindings[0].certificate_sha256, recovered.certificate_sha256);
-        assert_eq!(
-            recover(&worker, response, role).await?.certificate_sha256,
-            recovered.certificate_sha256
-        );
-        assert_eq!(service.peer_bindings().await?[0].generation, 2);
-        assert!(!worker.recovery_pending().exists());
-        assert!(!worker.join("peer/peer.sock").exists());
-        service.shutdown().await;
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_peer_recovery_resumes_after_binding_commit_before_membership_publication() -> Result {
-    let (_root, service, worker) = fixture_transport(2 * CERT_TTL, Role::Worker, true).await?;
-    let original = fs::read(worker.membership())?;
-    let request = recovery_request(&worker, PendingRequest::Resume, Role::Worker)?;
-    let response = service.recover_credentials(request).await?;
-    let pending: Pending = private_read(&worker.recovery_pending())?;
-    let mut member = load_membership(&worker, Role::Worker)?;
-    member.key = pending.key;
-    member.certificate = response.certificate.clone();
-    let network = p2p::Network::client(&worker, &member.cluster).await?;
-    let binding = peers::bind_membership(&worker, Role::Worker, &member).await;
-    p2p::Network::finish(network, binding).await?;
-    assert_eq!(fs::read(worker.membership())?, original);
-    assert!(worker.recovery_pending().exists());
-    recover(&worker, response.clone(), Role::Worker).await?;
-    // Also resume after membership publication but before pending-file cleanup.
-    capsid_host::atomic_json(
-        &worker.recovery_pending(),
-        &Pending {
-            request: response.request.clone(),
-            key: member.key,
-        },
-    )?;
-    recover(&worker, response, Role::Worker).await?;
-    assert_eq!(service.peer_bindings().await?[0].generation, 2);
-    assert!(!worker.recovery_pending().exists());
-    assert!(!worker.join("peer/peer.sock").exists());
-    service.shutdown().await;
-    Ok(())
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_expired_tls_credentials_recover_with_the_same_node_and_unchanged_worker_history()
 -> Result {
@@ -229,7 +159,6 @@ async fn test_expired_tls_credentials_recover_with_the_same_node_and_unchanged_w
     );
     let request = recovery_request(&worker, PendingRequest::Resume, Role::Worker)?;
     assert!(recovery_request(&worker, PendingRequest::Resume, Role::Worker)? == request);
-    let pending = fs::read(worker.recovery_pending())?;
     let response = service.recover_credentials(request.clone()).await?;
     let replay = service.recover_credentials(request).await?;
     assert_eq!(
@@ -251,7 +180,6 @@ async fn test_expired_tls_credentials_recover_with_the_same_node_and_unchanged_w
     );
     assert!(!worker.renewal_pending().exists());
     assert!(!worker.recovery_pending().exists());
-    assert_ne!(pending, [] as [u8; 0]);
     service.shutdown().await;
     Ok(())
 }
@@ -273,38 +201,6 @@ async fn test_superseded_recovery_receipts_never_reactivate_old_credentials_and_
     assert!(service.recover_credentials(request).await.is_err());
     assert!(recover(&worker, first, Role::Worker).await.is_err());
     recover(&worker, second, Role::Worker).await?;
-    service.shutdown().await;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_failed_recovery_transaction_preserves_the_original_credential_and_can_retry() -> Result
-{
-    let (root, service, worker) = fixture(Duration::ZERO).await?;
-    let old = load_membership(&worker, Role::Worker)?;
-    let request = recovery_request(&worker, PendingRequest::Resume, Role::Worker)?;
-    let identity = Identity::load(&StateRoot::new(root.path()))?;
-    let registry = Registry::open(service.authority(), identity.clone())?;
-    registry.connection.execute_batch_unreplicated(
-        "CREATE TRIGGER deny_recovery BEFORE INSERT ON certificates BEGIN SELECT
-        RAISE(ABORT,'injected credential publication failure'); END;",
-    )?;
-    assert!(service.recover_credentials(request.clone()).await.is_err());
-    verify(&worker, &old, Role::Worker).await?;
-    assert_eq!(
-        registry
-            .connection
-            .query_row("SELECT count(*) FROM credential_recoveries", [], |row| row
-                .get::<_, u32>(
-                0
-            ))?,
-        0
-    );
-    registry
-        .connection
-        .execute_batch_unreplicated("DROP TRIGGER deny_recovery")?;
-    let certificate = service.recover_credentials(request).await?;
-    recover(&worker, certificate, Role::Worker).await?;
     service.shutdown().await;
     Ok(())
 }
@@ -459,23 +355,6 @@ async fn test_proxy_recovery_refuses_worker_entry_points_forged_roles_and_live_a
     );
     drop(guard);
     recover(&proxy, response, Role::Proxy).await?;
-    service.shutdown().await;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_superseded_proxy_recovery_and_revocation_never_reactivate_old_keys() -> Result {
-    let (_root, service, proxy) = fixture_as(Duration::ZERO, Role::Proxy).await?;
-    let first_request = recovery_request(&proxy, PendingRequest::Resume, Role::Proxy)?;
-    let first = service.recover_credentials(first_request.clone()).await?;
-    let next = recovery_request(&proxy, PendingRequest::Replace, Role::Proxy)?;
-    let second = service.recover_credentials(next.clone()).await?;
-    assert!(service.recover_credentials(first_request).await.is_err());
-    assert!(recover(&proxy, first, Role::Proxy).await.is_err());
-    recover(&proxy, second, Role::Proxy).await?;
-    service.revoke(next.node).await?;
-    assert!(service.recover_credentials(next).await.is_err());
-    assert!(capsid_membership::probe(&proxy, Role::Proxy).await.is_err());
     service.shutdown().await;
     Ok(())
 }

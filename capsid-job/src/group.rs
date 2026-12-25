@@ -95,37 +95,3 @@ fn terminated(
     let gone = instance.observed.ended() || instance.observed == ObservedState::Removed;
     Ok(gone && context.store.completion_ready(instance)?)
 }
-
-#[cfg(test)]
-mod tests {
-    use std::num::NonZeroU16;
-
-    use capsid_controller::testing;
-    use capsid_core::testing::Result;
-    use capsid_host::StateRoot;
-    use capsid_model::{RequestId, Valid, job::group::Spec, time::UnixMillis};
-    use capsid_store::testing::valid_name;
-
-    use super::*;
-
-    #[test]
-    fn test_a_group_without_members_is_removed() -> Result {
-        let temporary = tempfile::tempdir()?;
-        let root = StateRoot::new(temporary.path().join("node"));
-        let mut core = testing::core(&root)?;
-        let spec = Spec {
-            name: valid_name("empty"),
-            concurrency: NonZeroU16::MIN,
-        };
-        let group = core.store.create_job_group(
-            RequestId::new(),
-            Valid::create(spec)?,
-            UnixMillis::now(),
-        )?;
-        core.store
-            .remove_job_group(group.id, RequestId::new(), UnixMillis::now())?;
-        poll(&mut core.context()?, &Changed::All)?;
-        assert_eq!(core.store.find_job_group(group.id)?.state, State::Removed);
-        Ok(())
-    }
-}

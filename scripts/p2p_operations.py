@@ -55,22 +55,6 @@ class PeerCopy:
         assert self.output.read_bytes() == self.source.read_bytes() + b"edited"
 
 
-def copy_stopped(session, directory, instance):
-    """Copy a file to a stopped guest and back, which leaves it stopped."""
-    before = session.inspect(instance["id"])
-    assert before["observed"]["kind"] == "stopped"
-    source, output = directory / "stopped-upload.bin", directory / "stopped.bin"
-    source.write_bytes(bytes(range(256)) * 1024 + b"\0stopped-peer-copy\xff")
-    target = f"{instance['id']}:/tmp/stopped-peer-copy.bin"
-    upload = ("cp", source, target, "--request-id", uuid.uuid4())
-    assert session.json(*upload) == session.json(*upload)
-    session.command("cp", target, output)
-    assert output.read_bytes() == source.read_bytes()
-    after = session.inspect(instance["id"])
-    assert after["observed"]["kind"] == "stopped"
-    assert after["attempt"] == before["attempt"]
-
-
 # Once told to, it reads a stream of the service until that breaks, then asks
 # again.
 CALLER = """while :; do

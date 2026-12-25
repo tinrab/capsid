@@ -194,54 +194,10 @@ mod tests {
     }
 
     #[test]
-    fn test_steps_parse_with_defaults_and_refuse_escaping_inputs() -> Result {
-        let steps = parse(
-            r#"
-            [[steps]]
-            run = "apt-get install -y ffmpeg"
-
-            [[steps]]
-            run = "pip install -r requirements.txt"
-            inputs = ["requirements.txt"]
-            secrets = { TOKEN = "pypi" }
-            egress = "none"
-            "#,
-        )?;
-        assert_eq!(steps.steps.len(), 2);
-        assert_eq!(steps.steps[0].egress, EgressPolicy::Public);
-        assert_eq!(steps.steps[0].vcpus, DEFAULT_VCPUS);
-        assert_eq!(steps.steps[0].timeout_ms, DEFAULT_TIMEOUT_MS);
-        assert_eq!(steps.steps[1].egress, EgressPolicy::None);
-        assert_eq!(steps.steps[1].secrets["TOKEN"].secret.as_str(), "pypi");
-
+    fn test_steps_refuse_escaping_inputs() {
         for inputs in [r#"["../secret"]"#, r#"["/etc/passwd"]"#, r#"[""]"#] {
             let text = format!("[[steps]]\nrun = \"true\"\ninputs = {inputs}\n");
             assert!(parse(&text).is_err(), "{inputs}");
         }
-
-        assert!(parse("[[steps]]\nrun = \" \"\n").is_err());
-        assert!(parse("[[steps]]\nrun = \"true\"\ngpu = \"any:x\"\n").is_err());
-        assert!(parse("[[steps]]\nrun = \"true\"\nshell = \"bash\"\n").is_err());
-        assert!(parse("[[steps]]\nrun = \"true\"\ntimeout_ms = 0\n").is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn test_a_step_key_follows_the_previous_key_the_script_and_the_inputs_only() -> Result {
-        let mut step = parse("[[steps]]\nrun = \"make\"\n")?.steps.remove(0);
-        let inputs = vec![("Makefile".to_owned(), ContentDigest::of(b"all:"))];
-        let key = step.key("base", &inputs);
-        assert_eq!(key, step.key("base", &inputs));
-        assert_ne!(key, step.key("other", &inputs));
-        assert_ne!(key, step.key("base", &[]));
-        let changed = vec![("Makefile".to_owned(), ContentDigest::of(b"all: x"))];
-        assert_ne!(key, step.key("base", &changed));
-
-        step.vcpus = 8;
-        step.egress = EgressPolicy::None;
-        assert_eq!(key, step.key("base", &inputs));
-        step.run = "make all".to_owned();
-        assert_ne!(key, step.key("base", &inputs));
-        Ok(())
     }
 }

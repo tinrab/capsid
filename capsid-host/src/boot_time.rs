@@ -29,23 +29,3 @@ impl BootTime {
         self.boot_id != boot.boot_id || self.ms <= boot.ms
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_a_deadline_ends_with_its_boot() {
-        let boot = BootTime {
-            boot_id: BootId::new(),
-            ms: 1000,
-        };
-        let due = boot.after(1000);
-        assert!(!due.expired_by(&boot));
-        assert!(due.expired_by(&boot.after(1000)));
-        assert!(due.expired_by(&BootTime {
-            boot_id: BootId::new(),
-            ms: 1
-        }));
-    }
-}

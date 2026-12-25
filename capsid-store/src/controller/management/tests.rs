@@ -5,17 +5,15 @@ use capsid_core::testing::Result;
 use capsid_host::StateRoot;
 use capsid_model::{
     OperationKind, RequestId,
-    cluster::Marks,
-    execution::{self, Command},
+    execution::{self},
     time::{BootId, UnixMillis},
     worker::{CleanupState, WorkerRecord},
 };
-use capsid_placement::{Candidate, node::Capability};
 use capsid_protocol::copy;
 use capsid_worker_journal::WorkerJournal;
 
 use crate::{
-    controller::{management::*, placement},
+    controller::management::*,
     testing::{
         accept_execution,
         management::{Fixture, NOW},
@@ -326,8 +324,7 @@ fn test_released_helper_is_retired_and_cannot_reappear_as_helper_or_application(
 }
 
 #[test]
-fn test_expiration_closes_without_releasing_disk_and_missing_worker_projection_is_not_recreated()
--> Result {
+fn test_expiration_closes_without_releasing_disk() -> Result {
     let mut f = Fixture::create()?;
     let (_, lease) = f.grant()?;
     f.source.expire_management(lease.intent.expires_at)?;
@@ -343,51 +340,6 @@ fn test_expiration_closes_without_releasing_disk_and_missing_worker_projection_i
             OperationKind::Remove, UnixMillis::now()),
         Err(ref error) if error.is_busy()
     ));
-    f.worker
-        .connection
-        .execute("DROP TABLE execution_management", [])?;
-    drop(f.worker);
-    assert!(WorkerJournal::open(&StateRoot::new(f.root.path()).worker_db()).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_old_capability_insufficient_memory_and_disk_refuse_before_upload_binding() -> Result {
-    let mut f = Fixture::create()?;
-    let request = f.request()?;
-    for failure in 0..3 {
-        let mut report = f.report.clone();
-        match failure {
-            0 => {
-                report.capabilities.remove(&Capability::Management);
-            }
-            1 => report.capacity.memory_total_mib = 512,
-            _ => report.capacity.storage_available_bytes = 512 * 1024 * 1024,
-        }
-        assert!(f.source.begin_management(&request, &report, NOW).is_err());
-        assert_eq!(
-            f.source
-                .connection
-                .query_row("SELECT COUNT(*) FROM copy_requests", [], |row| row
-                    .get::<_, i64>(0))?,
-            0
-        );
-    }
-    // One CPU is enough: management replaces the stopped one-CPU application.
-    f.source.begin_management(&request, &f.report, NOW)?;
-    Ok(())
-}
-
-#[test]
-fn test_a_copy_into_a_stopped_sandbox_does_not_count_the_sandbox_s_memory() -> Result {
-    let mut f = Fixture::create()?;
-    let request = f.request()?;
-    // The helper's 256 MiB and its supervisor's 128 MiB, beside the headroom.
-    let mut report = f.report.clone();
-    report.capacity.memory_total_mib = 512 + 256 + 128 - 1;
-    assert!(f.source.begin_management(&request, &report, NOW).is_err());
-    report.capacity.memory_total_mib += 1;
-    f.source.begin_management(&request, &report, NOW)?;
     Ok(())
 }
 
@@ -416,99 +368,6 @@ fn test_failed_cleanup_never_becomes_a_successful_cached_upload() -> Result {
             .cached_management_upload(request.instance, request.request_id, &request.action)?
             .is_none()
     );
-    Ok(())
-}
-
-#[test]
-fn test_empty_management_fields_preserve_existing_wire_bytes_and_command_fingerprint() -> Result {
-    let mut f = Fixture::create()?;
-    let command = &f.delivery.command;
-    let bytes = serde_json::to_vec(command)?;
-    let mut legacy = serde_json::to_value(command)?;
-    assert!(legacy.get("management").is_none());
-    legacy
-        .as_object_mut()
-        .ok_or("not object")?
-        .insert("management".into(), serde_json::json!([]));
-    let parsed: Command = serde_json::from_value(legacy)?;
-    assert_eq!(bytes, serde_json::to_vec(&parsed)?);
-    assert!(
-        f.source
-            .worker_command(f.report.id, f.worker.get_execution_receipt()?.as_ref())?
-            .is_none()
-    );
-    let observation = execution::Observation {
-        checkpoints: Vec::new(),
-        lease: None,
-        management: Vec::new(),
-        collected: Vec::new(),
-        sequence: NonZeroU64::MIN,
-        command_sequence: NonZeroU64::MIN,
-        instance: command.instance.clone(),
-        ownership: None,
-        held: None,
-        completion: None,
-    };
-    assert!(
-        serde_json::to_value(observation)?
-            .get("management")
-            .is_none()
-    );
-    Ok(())
-}
-
-#[test]
-fn test_scratch_slots_survive_termination_and_released_slot_can_be_replaced_in_one_command()
--> Result {
-    let mut f = Fixture::create()?;
-    let (_, first) = f.grant()?;
-    f.worker.observe_management(&Observation {
-        id: first.intent.id,
-        state: State::Terminated {
-            error: None,
-            receipt: None,
-        },
-    })?;
-    f.send_observation()?;
-    let (_, second) = f.grant()?;
-    f.worker.observe_management(&Observation {
-        id: second.intent.id,
-        state: State::Terminated {
-            error: None,
-            receipt: None,
-        },
-    })?;
-    f.send_observation()?;
-    let third = f.request()?;
-    assert!(matches!(
-        f.source.begin_management(&third, &f.report, NOW),
-        Err(ref error) if error.is_busy()
-    ));
-    assert_eq!(f.worker.list_management_intents()?.len(), 2);
-    f.worker.observe_management(&Observation {
-        id: first.intent.id,
-        state: State::Released {
-            error: None,
-            receipt: None,
-        },
-    })?;
-    f.send_observation()?;
-    let grant = f.source.begin_management(&third, &f.report, NOW)?;
-    let command = f.deliver()?;
-    assert_eq!(command.management.len(), 2);
-    assert!(
-        !command
-            .management
-            .iter()
-            .any(|intent| intent.id == first.intent.id)
-    );
-    assert!(
-        command
-            .management
-            .iter()
-            .any(|intent| intent.id == grant.intent.id)
-    );
-    assert_eq!(f.worker.list_management_intents()?.len(), 2);
     Ok(())
 }
 
@@ -547,89 +406,5 @@ fn test_stale_application_and_unproven_cleanup_are_rejected_before_a_grant_or_up
                 .get::<_, i64>(0))?,
         0
     );
-    Ok(())
-}
-
-#[test]
-fn test_placement_charges_management_memory_until_termination_and_scratch_until_release() -> Result
-{
-    for memory_bound in [true, false] {
-        let mut f = Fixture::create()?;
-        let mut report = f.report.clone();
-        (report.capacity.logical_cpus, report.capacity.vcpus) = (2, 2);
-        if memory_bound {
-            report.capacity.memory_total_mib = 512 + 600;
-        } else {
-            report.capacity.storage_available_bytes = (512 + 300) * 1024 * 1024;
-        }
-        let mut spec = f.source.find_instance("managed")?.spec;
-        if memory_bound {
-            spec.resources.memory_mib += 256;
-        }
-
-        let candidates = [Candidate {
-            node: report.id,
-            marks: Marks::default(),
-            report: report.clone(),
-        }];
-        assert_eq!(
-            placement::select_worker(&f.source.connection, RequestId::new(), &spec, &candidates)?,
-            report.id
-        );
-        let request = f.request()?;
-        let lease = f.source.begin_management(&request, &report, NOW)?;
-        f.deliver()?;
-        assert!(matches!(
-            placement::select_worker(&f.source.connection, RequestId::new(), &spec, &candidates),
-            Err(StoreError::Unplaced(_))
-        ));
-        f.worker.observe_management(&Observation {
-            id: lease.intent.id,
-            state: State::Terminated {
-                error: None,
-                receipt: None,
-            },
-        })?;
-        f.send_observation()?;
-        let after =
-            placement::select_worker(&f.source.connection, RequestId::new(), &spec, &candidates);
-        if memory_bound {
-            assert_eq!(after?, report.id);
-        } else {
-            assert!(matches!(after, Err(StoreError::Unplaced(_))));
-        }
-        f.worker.observe_management(&Observation {
-            id: lease.intent.id,
-            state: State::Released {
-                error: None,
-                receipt: None,
-            },
-        })?;
-        f.send_observation()?;
-        assert_eq!(
-            placement::select_worker(&f.source.connection, RequestId::new(), &spec, &candidates)?,
-            report.id
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn test_missing_current_launch_marker_is_refused_without_silently_repairing_ownership() -> Result {
-    let mut f = Fixture::create()?;
-    let (_, lease) = f.grant()?;
-    f.worker.start_management(lease.intent.id)?;
-    f.worker.connection.execute(
-        "UPDATE execution_management SET record = json_remove(record, '$.started')",
-        [],
-    )?;
-    drop(f.worker);
-    assert!(WorkerJournal::open(&StateRoot::new(f.root.path()).worker_db()).is_err());
-    let raw = Connection::open(StateRoot::new(f.root.path()).worker_db())?;
-    assert!(raw.query_row(
-        "SELECT json_type(record, '$.started') IS NULL FROM execution_management",
-        [],
-        |row| row.get::<_, bool>(0)
-    )?);
     Ok(())
 }

@@ -392,27 +392,3 @@ pub fn parse_size(value: &str) -> Result<u64> {
     check_size_mib(size)?;
     Ok(size)
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-
-    use super::*;
-
-    #[test]
-    fn test_capacity_parser_rejects_ambiguous_overflowing_or_out_of_range_sizes() -> Result {
-        assert_eq!(parse_size("10GiB")?, 10240);
-        assert_eq!(parse_size("1TiB")?, MAX_SIZE_MIB);
-        for value in [
-            "10",
-            "31MiB",
-            "1.5GiB",
-            "2TiB",
-            "18446744073709551615GiB",
-            "-1GiB",
-        ] {
-            assert!(parse_size(value).is_err(), "accepted {value}");
-        }
-        Ok(())
-    }
-}

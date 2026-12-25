@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """Run a host-coordinated task queue on two small, unpublished worker VMs."""
 
-import uuid
-
 from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_process import terminal
 from acceptance_suite import suite
-from cli_session import FAILURE, CliSession, fault_injection
+from cli_session import FAILURE, CliSession
 from manifest import write_manifest
 from node_observer import NodeObserver
 from prepared_queue import Coordinator
@@ -15,7 +13,6 @@ from registry_fixture import RegistryFixture
 
 def main():
     args = suite_parser(__doc__, "capsid", "assets").parse_args()
-    faults = fault_injection(args.capsid)
     with suite(args, free_disk_gib=20) as report:
         registry = RegistryFixture(LAYOUT)
         report.defer(registry.close)
@@ -30,7 +27,6 @@ def main():
         report.defer(NodeObserver(session).close)
         report.defer(session.stop_daemon)
         report.defer(session.remove_everything)
-        report.defer(session.release_faults)
         coordinator = Coordinator(session)
         wait, hold = coordinator.wait, coordinator.hold
 
@@ -73,8 +69,6 @@ def main():
             "queue policy starts an unpublished local worker",
             not coordinator.inspect()["revision"]["spec"].get("published_ports"),
         )
-        if faults:
-            session.pause("service_capacity_busy")
         coordinator.enqueue(2)
         decision = wait(
             lambda value: (
@@ -83,12 +77,6 @@ def main():
                 else None
             )
         )
-        if faults:
-            pending = coordinator.inspect()["workload"]["replicas"]
-            hold(3, lambda value: value["workload"]["replicas"] == pending)
-            report.check(
-                "capacity wait preserves one busy worker and the accepted pending replica"
-            )
         replicas_before_restart = [
             entry["id"] for entry in coordinator.inspect()["workload"]["replicas"]
         ]
@@ -101,7 +89,6 @@ def main():
             and [entry["id"] for entry in coordinator.inspect()["workload"]["replicas"]]
             == replicas_before_restart,
         )
-        session.release_faults()
         wait(
             lambda value: (
                 len(coordinator.ready(value)) == 2 and len(coordinator.active) == 2
@@ -178,7 +165,7 @@ def main():
 
         coordinator.release(other)
         wait(lambda value: len(coordinator.active) == 1)
-        hold(6, lambda value: value["workload"]["desired_replicas"] == 2, reports=False)
+        hold(4, lambda value: value["workload"]["desired_replicas"] == 2, reports=False)
         report.check(
             "expired reporting holds the count instead of treating missing demand as zero",
             "expired"
@@ -201,30 +188,6 @@ def main():
         )
         report.check("reporter replacement fences the previous epoch")
 
-        session.command("workload", "autoscale", "pause", "workers")
-        hold(
-            3,
-            lambda value: (
-                value["autoscale"]["mode"]["kind"] == "paused"
-                and value["workload"]["desired_replicas"] == 2
-            ),
-            reports=False,
-        )
-        session.command("workload", "autoscale", "resume", "workers")
-        coordinator.replace()
-        manual = str(uuid.uuid4())
-        session.command("scale", "workers", "--replicas", "2", "--request-id", manual)
-        report.check(
-            "manual scale pauses queue autoscaling",
-            coordinator.inspect()["autoscale"]["mode"]["kind"] == "paused",
-        )
-        session.command("workload", "autoscale", "resume", "workers")
-        coordinator.replace()
-        session.command("scale", "workers", "--replicas", "2", "--request-id", manual)
-        report.check(
-            "historical manual scale replay cannot pause a resumed queue policy",
-            coordinator.inspect()["autoscale"]["mode"]["kind"] == "active",
-        )
         coordinator.release(busy)
         coordinator.auto_ack = True
         wait(

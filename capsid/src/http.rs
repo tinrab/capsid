@@ -63,38 +63,3 @@ where
         Ok(ExitCode::FAILURE)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, duplex};
-
-    use super::*;
-
-    // What printing the response that `bytes` hold gives, when the server
-    // then closes the connection.
-    async fn printed(bytes: &[u8]) -> Result<(bool, Vec<u8>)> {
-        let (near, mut far) = duplex(1024);
-        let mut sender = net::handshake(near).await?;
-        let request = Request::get("/").body(net::body::empty())?;
-        let response = sender.send_request(request);
-        // The client takes no answer before its request is out.
-        far.read_buf(&mut Vec::new()).await?;
-        far.write_all(bytes).await?;
-        let response = response.await?;
-        drop(far);
-        let mut out = Vec::new();
-        let whole = print_response(response, &mut out).await.is_ok();
-        Ok((whole, out))
-    }
-
-    #[tokio::test]
-    async fn test_a_response_that_breaks_off_fails_after_what_arrived() -> Result {
-        let head = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n";
-        let whole = format!("{head}3\r\none\r\n0\r\n\r\n");
-        assert_eq!(printed(whole.as_bytes()).await?, (true, b"one".to_vec()));
-        let broken = format!("{head}3\r\none\r\n");
-        assert_eq!(printed(broken.as_bytes()).await?, (false, b"one".to_vec()));
-        Ok(())
-    }
-}

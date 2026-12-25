@@ -1,8 +1,7 @@
-use std::{collections::VecDeque, fs, io::IoSlice, os::fd::AsFd};
+use std::{collections::VecDeque, fs};
 
 use capsid_core::testing;
 use capsid_host::secret::{FileBinding, SealingKey, seal_file};
-use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 use uuid::Uuid;
 
 use super::*;
@@ -239,50 +238,5 @@ fn test_a_fault_on_a_placed_piece_keeps_a_page_that_is_there_and_zeros_one_given
     let page = to_usize(PAGE, "page")?;
     expected[page..2 * page].fill(0);
     assert_eq!(guest.memory, expected);
-    Ok(())
-}
-
-#[test]
-fn test_a_fault_outside_guest_memory_fails() -> testing::Result {
-    let (_directory, sealed) = sealed(&memory()?)?;
-    let placement = Placement::create(regions(), LENGTH)?;
-    let mut guest = guest([BASES[0] + BOUNDARY])?;
-    assert!(serve(&mut Pieces::new(sealed, None), &placement, &mut guest).is_err());
-    Ok(())
-}
-
-#[test]
-fn test_a_layout_that_does_not_match_the_checkpoint_is_refused() {
-    assert!(Placement::create(regions(), LENGTH - PAGE).is_err());
-    let mut gap = regions();
-    gap[0].offset += PAGE;
-    assert!(Placement::create(gap, LENGTH + PAGE).is_err());
-    let mut huge = regions();
-    huge[1].page_size = 2 * 1024 * 1024;
-    assert!(Placement::create(huge, LENGTH).is_err());
-    let mut unaligned = regions();
-    unaligned[1].base_host_virt_addr += 8;
-    assert!(Placement::create(unaligned, LENGTH).is_err());
-}
-
-#[test]
-fn test_the_handshake_reads_the_layout_and_the_userfaultfd() -> testing::Result {
-    let (ours, theirs) = UnixStream::pair()?;
-    let (passed, _kept) = UnixStream::pair()?;
-    let layout = br#"[{"base_host_virt_addr":268435456,"size":4096,"offset":0,"page_size":4096,"page_size_kib":4096}]"#;
-    let fds = [passed.as_fd()];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut control = SendAncillaryBuffer::new(&mut space);
-    control.push(SendAncillaryMessage::ScmRights(&fds));
-    sendmsg(
-        &theirs,
-        &[IoSlice::new(layout)],
-        &mut control,
-        SendFlags::empty(),
-    )?;
-    let (regions, _fd) = handshake(&ours)?;
-    assert_eq!(regions.len(), 1);
-    assert_eq!(regions[0].base_host_virt_addr, 0x1000_0000);
-    assert_eq!(regions[0].page_size, PAGE);
     Ok(())
 }

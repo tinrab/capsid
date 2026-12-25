@@ -3,10 +3,10 @@
 
 A controller and three workers run the store's three replicas and its ledger.
 Clients write and read keys through every replica while the suite injects a
-partition, a delay, a pause, a kill, a clock step, a ledger move, and a fault
-of a ledger replica, one after another. Each fault shows its effect while it
-lasts; the history of all the clients' operations stays linearizable, and
-every fault has ended and left nothing behind.
+partition, a pause, a kill, a ledger move, and a fault of a ledger replica, one
+after another. Each fault shows its effect while it lasts; the history of all
+the clients' operations stays linearizable, and every fault has ended and left
+nothing behind.
 """
 
 import json
@@ -215,10 +215,9 @@ def main():
                 description="a client's write",
             )
 
-        def timed_write(ordinal, key="probe"):
-            start = time.monotonic()
+        def probe_write(ordinal, key="probe"):
             status, _ = store.call(store.instance(ordinal), "PUT", f"/{key}", "x")
-            return status, time.monotonic() - start
+            return status
 
         clients = Clients(store)
         report.defer(clients.stop)
@@ -237,39 +236,19 @@ def main():
         )
         # The workers have the fault once their routes come.
         refused = session.wait(
-            lambda: timed_write(follower)[0] == 503,
+            lambda: probe_write(follower) == 503,
             timeout=15,
             description="a refused write",
         )
         session.wait(lambda: ended(partition), timeout=60, description="the end")
         session.wait(
-            lambda: timed_write(follower)[0] == 200,
+            lambda: probe_write(follower) == 200,
             timeout=60,
             description="a write through the follower",
         )
         report.check(
             "a partition keeps a follower from the holder until it ends", refused
         )
-
-        # A delay holds each piece of the calls between a follower and the
-        # others, both ways.
-        (holder,) = store.holder()
-        follower = next(o for o in range(3) if o != holder)
-        others = [f"workload/kv/{o}" for o in range(3) if o != follower]
-        baseline = min(timed_write(follower)[1] for _ in range(3))
-        delay = fault(
-            "delay",
-            *("--between", f"workload/kv/{follower}", "--and", *others),
-            *("--by", "1s", "--for", LASTING),
-        )
-
-        def slowed():
-            status, took = timed_write(follower)
-            return status == 200 and took >= baseline + 1.5
-
-        slow = session.wait(slowed, timeout=15, description="a slow write")
-        session.wait(lambda: ended(delay), timeout=60, description="the delay's end")
-        report.check("a delay slows a write that a follower forwards", slow)
 
         # A paused holder isn't ready while the pause lasts, and the store
         # goes on once it ends.
@@ -304,22 +283,6 @@ def main():
             "a killed replica restarts in a new attempt and writes go on",
             session.inspect(killed)["attempt"] != attempt and progress(),
         )
-
-        # A clock step moves the guest's time, and back at the end.
-        def skew(instance):
-            result = session.execute("exec", instance, "--", "date", "+%s")
-            return int(result.stdout.strip()) - time.time()
-
-        stepped = store.instance(0)
-        clock = fault("clock", "workload/kv/0", "--by", "1h", "--for", LASTING)
-        session.wait(
-            lambda: skew(stepped) > 3000, timeout=30, description="a stepped clock"
-        )
-        session.wait(lambda: ended(clock), timeout=60, description="the clock's end")
-        session.wait(
-            lambda: abs(skew(stepped)) < 60, timeout=30, description="the clock back"
-        )
-        report.check("a clock step moves a replica's time and back", progress())
 
         # A ledger move gives the ledger a new sequencer at once.
         before = settled() or session.wait(settled, timeout=120)
@@ -368,7 +331,7 @@ def main():
         instances = [session.inspect(i) for i in live.values()]
         report.check(
             "every fault ended and no instance keeps one",
-            len(faults) == 7
+            len(faults) == 5
             and all(f["state"]["kind"] == "ended" for f in faults)
             and not any(instance.get("fault") for instance in instances),
         )

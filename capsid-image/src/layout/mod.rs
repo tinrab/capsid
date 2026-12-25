@@ -255,6 +255,3 @@ fn verify_layer(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

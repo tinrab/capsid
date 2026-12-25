@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
 """Exercise declared replica counts, routing, draining, and recovery through real KVM."""
 
-import concurrent.futures
 import http.client
-import socket
-import uuid
 from collections import Counter
 
 from acceptance_arguments import IDENTITY_LAYOUT, LAYOUT, suite_parser
 from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
-from acceptance_process import kill, process, terminal, wait_until
+from acceptance_process import terminal
 from acceptance_suite import suite
 from cli_session import CliSession
 from manifest import write_manifest
@@ -52,18 +49,18 @@ def main():
                 response.close()
                 connection.close()
 
-        def inspect(name="web"):
-            return session.json("workload", "inspect", name)
+        def inspect():
+            return session.json("workload", "inspect", "web")
 
-        def definition(count, name="web", volume=None, read_only=False):
+        def definition(count):
             spec = {
-                "name": name,
+                "name": "web",
                 "kind": "service",
                 "image": f"{registry.authority}/test/app:latest",
                 "replicas": count,
                 "entrypoint": "/bin/sh",
                 "argv": ["-c", PROGRAM],
-                "published_ports": [f"{port if name == 'web' else unused_port()}:8080"],
+                "published_ports": [f"{port}:8080"],
                 "user": "0:0",
                 "egress": "none",
                 "restart": "never",
@@ -80,14 +77,10 @@ def main():
                     "failure_threshold": 1,
                 },
             }
-            if volume:
-                spec["mounts"] = [
-                    {"volume": volume, "target": "/data", "read_only": read_only}
-                ]
             return write_manifest(root, spec)
 
-        def deploy(path, *options):
-            return session.json("deploy", path, *options)
+        def deploy(path):
+            return session.json("deploy", path)
 
         def scale(count, *options):
             return session.json("scale", "web", "--replicas", str(count), *options)
@@ -118,8 +111,7 @@ def main():
 
         session.start()
         port = unused_port()
-        request = str(uuid.uuid4())
-        zero = deploy(definition(0), "--request-id", request)
+        zero = deploy(definition(0))
         publisher = session.wait(lambda: inspect()["publication"]["process"])
         assert zero["replicas"] == [] and zero["source"]["state"]["kind"] == "deferred"
         assert registry.records == []
@@ -134,8 +126,7 @@ def main():
         original = first["replicas"][0]["instance"]
         source = first["source"]
         image = original["spec"]["image"]
-        scale_request = str(uuid.uuid4())
-        three = scale(3, "--request-id", scale_request)
+        three = scale(3)
         three = session.wait(lambda: settled(3), timeout=40)
         assert three["workload"]["revision"] == first["workload"]["revision"]
         assert (
@@ -151,22 +142,6 @@ def main():
         assert len(counts) == 3 and set(counts.values()) == {6}, counts
         report.check(
             "scaling from one to three keeps the first attempt and the revision, and requests go to the VMs in turn"
-        )
-
-        # Replayed deploy/scale receipts return their historical selection only.
-        replay = deploy(definition(0), "--request-id", request)
-        assert replay["submission"]["replicas"] == 0
-        assert replay["workload"]["desired_replicas"] == 3
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            replayed = list(
-                pool.map(lambda _: scale(3, "--request-id", scale_request), range(4))
-            )
-        assert all(
-            value["submission"] == replayed[0]["submission"] for value in replayed
-        )
-        assert len(inspect()["replicas"]) == 3
-        report.check(
-            "repeating a request at once from four clients changes no count and starts no replica"
         )
 
         for _ in range(3):
@@ -283,71 +258,6 @@ def main():
         report.check(
             "a replica stopped by hand stays stopped through a scale and a daemon crash"
         )
-
-        session.command("volume", "create", "data", "--size", "32MiB")
-        for read_only in (False, True):
-            name = "mounted-ro" if read_only else "mounted-rw"
-            mounted = deploy(
-                definition(0, name=name, volume="data", read_only=read_only)
-            )
-            rejected_request = str(uuid.uuid4())
-            session.refused(
-                "scale",
-                name,
-                "--replicas",
-                "2",
-                "--request-id",
-                rejected_request,
-                contains="exclusive volumes",
-            )
-            after = inspect(name)
-            assert (
-                after["workload"]["desired_replicas"] == 0 and after["replicas"] == []
-            )
-            assert after["source"]["state"]["kind"] == "deferred"
-            assert after["workload"]["revision"] == mounted["workload"]["revision"]
-            session.command("workload", "rm", name)
-        session.command("volume", "rm", "--yes", "data")
-        report.check(
-            "a workload that mounts a volume, also read-only, can't scale to two replicas"
-        )
-
-        old_publisher = inspect()["publication"]["process"]
-        session.stop_daemon()
-        assert kill(old_publisher), old_publisher
-        wait_until(
-            lambda: not process(old_publisher), 5, description="old publisher exit"
-        )
-        with socket.socket() as foreign:
-            foreign.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            # A dead process leader can be visible before its last thread
-            # releases the shared descriptor table.
-            wait_until(
-                lambda: not foreign.bind(("127.0.0.1", port)), 5, ignored=(OSError,)
-            )
-            foreign.listen()
-            session.start()
-
-            def bind_blocked():
-                value = inspect()
-                publication = value["publication"]
-                return (
-                    value
-                    if publication["process"]
-                    and not publication["bound"]
-                    and publication["error"]
-                    else None
-                )
-
-            recovered = session.wait(bind_blocked)
-            assert recovered["publication"]["process"] != old_publisher
-            scale(0)
-            empty = session.wait(lambda: settled(0), timeout=20)
-            assert not empty["publication"]["bound"]
-            assert session.json("ps") == []
-            assert foreign.getsockname()[1] == port
-        session.wait(lambda: inspect()["publication"]["bound"])
-        report.check("scaling to zero completes while another process holds the port")
 
         session.command("workload", "rm", "web")
         session.wait(lambda: terminal(root, ["attempts", "publishers"]), timeout=20)

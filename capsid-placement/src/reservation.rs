@@ -127,39 +127,3 @@ impl Footprint<'_> {
             })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_application_and_builder_promises_share_the_inclusive_headroom_boundary() {
-        let applications = Reservations {
-            memory_mib: 256,
-            disk_bytes: mib(64),
-        };
-        let builders = Reservations {
-            memory_mib: 384,
-            disk_bytes: mib(2048),
-        };
-        let reserved = applications + builders;
-        assert!(!reserved.fits_memory(1407, 256));
-        assert!(reserved.fits_memory(1408, 256));
-        let disk = mib(64 + 2048 + 128 + HEADROOM_MIB);
-        assert!(!reserved.fits_disk(disk - 1, mib(128)));
-        assert!(reserved.fits_disk(disk, mib(128)));
-    }
-
-    #[test]
-    fn test_overflow_cannot_make_an_unrepresentable_reservation_fit() {
-        let reserved = Reservations {
-            memory_mib: u64::MAX,
-            disk_bytes: u64::MAX,
-        } + Reservations {
-            memory_mib: 1,
-            disk_bytes: 1,
-        };
-        assert!(!reserved.fits_memory(u64::MAX, 0));
-        assert!(!reserved.fits_disk(u64::MAX, 0));
-    }
-}

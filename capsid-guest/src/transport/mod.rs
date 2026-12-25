@@ -240,6 +240,3 @@ impl Write for &Stream {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

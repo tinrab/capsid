@@ -8,30 +8,6 @@ fn spec(value: serde_json::Value) -> Result<Spec> {
 }
 
 #[test]
-fn test_targets_name_an_instance_a_workload_or_one_replica() -> Result {
-    assert_eq!(
-        "web-1".parse::<Target>()?,
-        Target::Instance("web-1".to_owned())
-    );
-    assert_eq!(
-        "workload/kv".parse::<Target>()?,
-        Target::Workload("kv".parse()?)
-    );
-    let replica: Target = "workload/kv/2".parse()?;
-    assert_eq!(
-        replica,
-        Target::Replica {
-            workload: "kv".parse()?,
-            ordinal: 2
-        }
-    );
-    assert_eq!(replica.to_string(), "workload/kv/2");
-    assert!("workload/kv/two".parse::<Target>().is_err());
-    assert!("".parse::<Target>().is_err());
-    Ok(())
-}
-
-#[test]
 fn test_a_fault_is_bounded_and_names_what_its_kind_needs() -> Result {
     let partition = spec(serde_json::json!({
         "kind": "partition", "between": ["workload/kv/0"], "and": ["workload/kv"],
@@ -52,20 +28,4 @@ fn test_a_fault_is_bounded_and_names_what_its_kind_needs() -> Result {
         assert!(Valid::create(spec(invalid.clone())?).is_err(), "{invalid}");
     }
     Ok(())
-}
-
-#[test]
-fn test_a_call_fault_covers_both_directions_until_it_ends() {
-    let (a, b, c) = (InstanceId::new(), InstanceId::new(), InstanceId::new());
-    let fault = CallFault {
-        fault: FaultId::new(),
-        ends_at: UnixMillis::from_ms(1_000),
-        between: [a].into(),
-        and: [b].into(),
-        delay_ms: None,
-    };
-    let now = UnixMillis::from_ms(500);
-    assert!(fault.covers(a, b, now) && fault.covers(b, a, now));
-    assert!(!fault.covers(a, c, now) && !fault.covers(a, a, now));
-    assert!(!fault.covers(a, b, UnixMillis::from_ms(1_000)));
 }

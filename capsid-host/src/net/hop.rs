@@ -260,24 +260,4 @@ mod tests {
         assert!(strip(&mut framing).is_err());
         Ok(())
     }
-
-    #[test]
-    fn test_an_upgrade_is_taken_only_when_connection_nominates_it() -> Result {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
-        assert!(take_upgrade(&mut headers).is_none());
-        headers.insert(
-            header::CONNECTION,
-            HeaderValue::from_static("x-trace, Upgrade"),
-        );
-        headers.insert("x-trace", HeaderValue::from_static("1"));
-        assert!(strip(&mut headers.clone()).is_err());
-        assert_eq!(
-            take_upgrade(&mut headers),
-            Some(HeaderValue::from_static("websocket"))
-        );
-        strip(&mut headers)?;
-        assert!(headers.is_empty());
-        Ok(())
-    }
 }

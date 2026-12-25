@@ -190,24 +190,3 @@ pub async fn probe(root: &StateRoot, role: Role) -> Result<MemberInfo> {
     .await;
     Network::finish(network, result).await
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-    use capsid_host::StateRoot;
-
-    use crate::lock;
-
-    #[test]
-    fn test_releasing_enrollment_lock_releases_inherited_descriptor_ownership() -> Result {
-        let root = tempfile::tempdir()?;
-        let directory = StateRoot::new(root.path().join("worker"));
-        let owner = lock(&directory)?;
-        assert!(lock(&directory).is_err());
-        let inherited = owner.try_clone()?;
-        drop(owner);
-        let _replacement = lock(&directory)?;
-        drop(inherited);
-        Ok(())
-    }
-}

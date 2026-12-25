@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --package xtask --"
+
+# No code reads SQLite's memory statistics, and every allocation takes a
+# process-wide lock to keep them.
+[env]
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"

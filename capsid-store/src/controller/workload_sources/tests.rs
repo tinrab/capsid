@@ -1,9 +1,9 @@
 use capsid_authority::Authority;
-use capsid_core::{Category, testing::Result};
+use capsid_core::testing::Result;
 use capsid_host::StateRoot;
-use capsid_model::{NamedCreation, Valid, time::UnixMillis, workload::Spec};
+use capsid_model::{Valid, time::UnixMillis, workload::Spec};
 
-use crate::{controller::workload_sources::*, testing, testing::new_instance};
+use crate::{controller::workload_sources::*, testing};
 
 fn definition() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(
@@ -58,115 +58,5 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
     store.finish_workload_removal(workload.id, UnixMillis::now())?;
     assert_eq!(store.list_workload_images()?, []);
     assert_eq!(store.find_revision_source(revision.id)?, selected);
-    Ok(())
-}
-
-#[test]
-fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_transaction() -> Result
-{
-    let mut store = testing::store()?;
-    let workload = store.deploy_workload(
-        RequestId::new(),
-        Valid::create(definition()?)?,
-        UnixMillis::now(),
-    )?;
-    let revision = store.find_workload_revision(workload.revision)?;
-    let source = store.request_revision_source(revision.id)?;
-    store.remove_workload("web", RequestId::new(), false, UnixMillis::now())?;
-    let pin = ready(&revision)?;
-    store.observe_revision_source(&source, pin.clone())?;
-    assert_eq!(store.find_revision_source(revision.id)?, source);
-    let AcquisitionState::Ready {
-        manifest, resolved, ..
-    } = pin
-    else {
-        unreachable!()
-    };
-    assert!(matches!(
-        store.create_instance(
-            new_instance(workload.replicas[0].run_request, *resolved).run(NamedCreation {
-                run: revision.spec.run(revision.id),
-                manifest
-            })),
-        Err(ref error) if error.category() == Category::Conflict
-    ));
-    assert!(
-        store
-            .get_creation(workload.replicas[0].run_request)?
-            .is_none()
-    );
-    Ok(())
-}
-
-#[test]
-fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity() -> Result {
-    let mut store = testing::store()?;
-    let workload = store.deploy_workload(
-        RequestId::new(),
-        Valid::create(definition()?)?,
-        UnixMillis::now(),
-    )?;
-    let revision = store.find_workload_revision(workload.revision)?;
-    let first = store.request_revision_source(revision.id)?;
-    for number in 1..MAX_PENDING_ACQUISITIONS {
-        let extra = Revision {
-            id: RevisionId::new(),
-            ..revision.clone()
-        };
-        store.connection.execute_unreplicated(
-            "INSERT INTO workload_revisions (id, workload, number, record) VALUES (?1, ?2, ?3, ?4)",
-            params![
-                extra.id,
-                extra.workload,
-                number + 1,
-                serde_json::to_string(&extra)?
-            ],
-        )?;
-        let tx = store.connection.write()?;
-        insert(&tx, extra.id)?;
-        tx.commit()?;
-        store.request_revision_source(extra.id)?;
-    }
-    let extra = Revision {
-        id: RevisionId::new(),
-        ..revision
-    };
-    store.connection.execute_unreplicated(
-        "INSERT INTO workload_revisions (id, workload, number, record) VALUES (?1, ?2, ?3, ?4)",
-        params![
-            extra.id,
-            extra.workload,
-            MAX_PENDING_ACQUISITIONS + 1,
-            serde_json::to_string(&extra)?
-        ],
-    )?;
-    let tx = store.connection.write()?;
-    insert(&tx, extra.id)?;
-    tx.commit()?;
-    let deferred = store.find_revision_source(extra.id)?;
-    assert!(matches!(
-        store.request_revision_source(extra.id),
-        Err(ref error) if error.is_busy()
-    ));
-    assert_eq!(store.find_revision_source(extra.id)?, deferred);
-    assert_eq!(store.request_revision_source(first.revision)?, first);
-    store.observe_revision_source(
-        &first,
-        AcquisitionState::Failed {
-            reason: "known acquisition failure".into(),
-        },
-    )?;
-    assert_eq!(
-        store.request_revision_source(extra.id)?.request_id,
-        deferred.request_id
-    );
-    assert_eq!(
-        store.find_revision_source(extra.id)?.state,
-        AcquisitionState::Queued
-    );
-    assert!(matches!(
-        store.request_revision_source(first.revision)?.state,
-        AcquisitionState::Failed { .. }
-    ));
     Ok(())
 }

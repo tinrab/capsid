@@ -163,24 +163,3 @@ impl ImageFailure {
             && !self.reason.chars().any(char::is_control)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_diagnostics_cannot_emit_terminal_controls_or_exceed_the_bound() {
-        let failure = ImageFailure::new(FailureCategory::InvalidInput, "\u{1b}[31m\n".repeat(1000));
-        assert_eq!(failure.reason.chars().count(), reason::MAX_CHARS);
-        assert!(failure.is_bounded());
-    }
-
-    #[test]
-    fn test_io_adapters_preserve_the_original_category_and_message() {
-        let failure = ImageFailure::new(FailureCategory::GuestIncompatible, "unsupported runtime");
-        let error = io::Error::other(io::Error::other(failure));
-        let recovered = ImageFailure::from_io(&error, FailureCategory::ConversionFailed);
-        assert_eq!(recovered.category, FailureCategory::GuestIncompatible);
-        assert_eq!(recovered.reason, "unsupported runtime");
-    }
-}

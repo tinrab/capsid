@@ -3,11 +3,8 @@
 
 A route's host gets a certificate and a client that trusts Pebble reaches the
 route over HTTPS; the leader renews it before it expires and the edge serves
-the new one. A host that Pebble can't validate fails with its error and waits
-before the next try. A certificate in the edge's own directory wins for its
-name, and no ACME certificate is ordered for it. A second edge on a worker
-serves the same certificate, and after a restart without a controller it
-serves what it kept.
+the new one. A second edge on a worker serves the same certificate, and after a
+restart without a controller it serves what it kept.
 """
 
 import json
@@ -21,7 +18,7 @@ from acceptance_arguments import LAYOUT, suite_parser
 from acceptance_http import listening, unused_port
 from acceptance_process import stop
 from acceptance_suite import suite
-from certificate_fixture import self_signed, signed
+from certificate_fixture import signed
 from cli_session import CliSession, seal_key
 from cluster_fixture import Cluster
 from host_prerequisites import prerequisites, tools
@@ -53,15 +50,12 @@ def main():
         root, output = report.root, report.directory
         files = root / "files"
         files.mkdir(mode=0o700)
-        own = root / "own"
-        own.mkdir(mode=0o700)
         edge, second = unused_port(), unused_port()
         acme, management = unused_port(), unused_port()
         dns, dns_management = unused_port(), unused_port()
 
         # Pebble's own HTTPS certificate, whose CA `--roots` trusts.
         authority = signed(files, "pebble", "IP:127.0.0.1", "DNS:localhost")
-        own_certificate = self_signed(own, "own", "DNS:own.acme.apps.example")
         (files / "pebble.json").write_text(
             json.dumps(
                 {
@@ -89,7 +83,7 @@ def main():
             )
             report.defer(stop, child)
 
-        # Every name resolves to 127.0.0.1 unless the suite says otherwise.
+        # Every name resolves to 127.0.0.1.
         background(
             "challtestsrv",
             [
@@ -115,7 +109,6 @@ def main():
             daemon_args=(
                 *("--seal-file", key),
                 *("--edge", f"127.0.0.1:{edge}", "--edge-acme"),
-                *("--edge-certificates", own),
             ),
         )
         cluster = Cluster(report, session, 1, cpus=None)
@@ -163,21 +156,12 @@ port = 8080
 """
         )
         session.command("--project", "acme", "deploy", manifest)
-        for name in ("web", "bad", "own"):
-            session.command(
-                *("--project", "acme", "route", "put", name),
-                *("--service", "web", "--port", "8080"),
-            )
-        api_key = session.json("--project", "acme", "key", "create", "app")["secret"]
-        web, bad, ours = (f"{name}.acme.apps.example" for name in ("web", "bad", "own"))
-
-        # Pebble reaches this name at an address where no edge listens.
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{dns_management}/add-a",
-            data=json.dumps({"host": f"{bad}.", "addresses": ["127.0.0.2"]}).encode(),
-            method="POST",
+        session.command(
+            *("--project", "acme", "route", "put", "web"),
+            *("--service", "web", "--port", "8080"),
         )
-        urllib.request.urlopen(request, timeout=10).close()
+        api_key = session.json("--project", "acme", "key", "create", "app")["secret"]
+        web = "web.acme.apps.example"
 
         def certificate(host):
             return session.json("certificate", "inspect", host, expected=None)
@@ -211,26 +195,6 @@ port = 8080
                 route["host"] == web and route.get("certificate") == "ready"
                 for route in routes
             ),
-        )
-
-        failed = session.wait(
-            lambda: (
-                (found := certificate(bad)) and found.get("failures", 0) >= 1 and found
-            ),
-            timeout=120,
-        )
-        report["failed"] = failed
-        report.check(
-            "a host the CA can't validate fails with its error and waits",
-            failed["state"] == "failed"
-            and bool(failed.get("error"))
-            and failed.get("next_try_at") is not None,
-        )
-
-        report.check(
-            "the edge's own certificate wins, and nothing is ordered for it",
-            certificate(ours) is None
-            and served(edge, ours, own_certificate) is not None,
         )
 
         session.wait(

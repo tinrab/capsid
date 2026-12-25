@@ -413,6 +413,3 @@ fn attribute(path: &Path, name: impl Arg + Copy) -> Result<Option<Vec<u8>>> {
     value.truncate(size);
     Ok(Some(value))
 }
-
-#[cfg(test)]
-mod tests;

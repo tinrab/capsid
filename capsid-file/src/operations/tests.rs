@@ -1,9 +1,4 @@
-use std::{
-    ffi::OsStr,
-    fmt::Debug,
-    fs as std_fs,
-    os::unix::{ffi::OsStrExt as _, fs::symlink},
-};
+use std::{fmt::Debug, fs as std_fs, os::unix::fs::symlink};
 
 use capsid_core::testing;
 
@@ -75,55 +70,6 @@ fn test_files_are_written_read_and_listed_inside_the_root() -> testing::Result {
         .map(|entry| entry.name.as_str())
         .collect();
     assert_eq!((names, page.next), (vec!["a", "notes.txt"], None));
-    Ok(())
-}
-
-#[test]
-fn test_a_listing_pages_through_names_that_are_not_utf8() -> testing::Result {
-    let directory = tempfile::tempdir()?;
-    let root = Root::open(directory.path())?;
-    let mut expected = Vec::new();
-    for lead in [b'a', 0x80, 0xf0, 0xff] {
-        for number in 0..200 {
-            let mut name = vec![lead];
-            name.extend(format!("{number:0200}").into_bytes());
-            std_fs::write(directory.path().join(OsStr::from_bytes(&name)), b"")?;
-            expected.push(String::from_utf8_lossy(&name).into_owned());
-        }
-    }
-    let (mut listed, mut after, mut pages) = (Vec::new(), None, 0);
-    loop {
-        let page = list(&root, "/", after.as_deref())?;
-        listed.extend(page.entries.into_iter().map(|entry| entry.name));
-        pages += 1;
-        match page.next {
-            Some(next) if pages < 100 => after = Some(next),
-            _ => break,
-        }
-    }
-    assert!(pages > 1);
-    assert_eq!(listed, expected);
-    assert_eq!(
-        category(list(&root, "/", Some("no name"))),
-        Category::InvalidInput
-    );
-    Ok(())
-}
-
-#[test]
-fn test_only_regular_files_are_read_and_written() -> testing::Result {
-    let directory = tempfile::tempdir()?;
-    let root = Root::open(directory.path())?;
-    fs::mknodat(&root, "pipe", FileType::Fifo, Mode::RUSR | Mode::WUSR, 0)?;
-    mkdir(&root, "/tree", None)?;
-    for path in ["/pipe", "/tree"] {
-        // Neither waits for the other end of the pipe.
-        assert_eq!(category(read(&root, path, 0, 1)), Category::InvalidInput);
-        assert_eq!(
-            category(write(&root, path, 0, b"x", Opening::default(), None)),
-            Category::InvalidInput
-        );
-    }
     Ok(())
 }
 

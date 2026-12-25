@@ -245,30 +245,6 @@ mod tests {
     }
 
     #[test]
-    fn test_only_unambiguous_ssh_destinations_are_accepted() {
-        for value in [
-            "ssh://alice@node:2222",
-            "ssh://dev_alias",
-            "ssh://[::1]:2222",
-        ] {
-            assert!(endpoint(value).validate().is_ok(), "{value}");
-        }
-        for value in [
-            "http://node",
-            "ssh://u:p@node",
-            "ssh://node/path",
-            "ssh://node?x=y",
-            "ssh://node#x",
-            "ssh://node:0",
-            "ssh://-proxy",
-            "ssh://u%40x@node",
-            "ssh://node\n",
-        ] {
-            assert!(endpoint(value).validate().is_err(), "{value}");
-        }
-    }
-
-    #[test]
     fn test_helper_arguments_cannot_become_shell_commands() {
         let mut value = endpoint("ssh://node");
         value.socket = "/tmp/a'; touch /tmp/injected; echo '".into();

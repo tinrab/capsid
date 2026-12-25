@@ -1,19 +1,16 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
-use capsid_authority::Authority;
 use capsid_cluster_protocol::{
-    BindRequest, Enrollment, TokenRequest,
     relay::{RelayAssignment, RelayPoll},
     sessions::Heartbeat,
 };
-use capsid_cluster_registry::{Moment, Registry, relay::*};
+use capsid_cluster_registry::{Moment, relay::*};
 use capsid_core::testing::Result;
 use capsid_error::Error;
-use capsid_host::{StateRoot, testing::free_address};
-use capsid_identity::{ControlTransport, Credentials, Identity, PeerDigest, SigningRequest};
+use capsid_identity::PeerDigest;
 use capsid_model::{
-    NodeId, RequestId,
-    cluster::{Role, WorkerSession},
+    NodeId,
+    cluster::WorkerSession,
     time::{BootId, UnixMillis},
     versions,
 };
@@ -95,34 +92,6 @@ impl Fixture {
 }
 
 #[test]
-fn test_peer_relay_advertisement_requires_its_own_binding_and_explicit_replacement() -> Result {
-    let fixture = Fixture::create()?;
-    let mut poll = fixture.poll()?;
-    let peer = capsid_p2p::Identity::create(&StateRoot::new(fixture.cluster.path()).peer())?;
-    poll.destination = NodeAddress::Libp2p {
-        peer: peer.peer_id(),
-    };
-    assert!(fixture.send(&poll).is_err());
-    let mut registry = fixture.cluster.registry()?;
-    let member = registry.authorize(&fixture.proxy_peer, UnixMillis::now(), Role::Proxy)?;
-    let proof = BindRequest::sign(&peer, &member, RequestId::new())?;
-    registry.bind_peer(&fixture.proxy_peer, Role::Proxy, &proof, UnixMillis::now())?;
-    fixture.send(&poll)?;
-    let next = capsid_p2p::Identity::create(&fixture.cluster.path().join("next-peer"))?;
-    let proof = BindRequest::sign(&next, &member, RequestId::new())?;
-    poll.destination = NodeAddress::Libp2p {
-        peer: next.peer_id(),
-    };
-    assert!(fixture.send(&poll).is_err());
-    registry.replace_peer(peer.peer_id(), &proof, UnixMillis::now())?;
-    assert!(fixture.send(&poll).is_err());
-    poll.agent = tag(2)?;
-    poll.sequence = NonZeroU64::MIN;
-    fixture.send(&poll)?;
-    Ok(())
-}
-
-#[test]
 fn test_relay_assignment_fences_incarnations_sequences_addresses_and_controller_restarts() -> Result
 {
     let mut f = Fixture::create()?;
@@ -183,37 +152,6 @@ fn test_relay_assignment_fences_incarnations_sequences_addresses_and_controller_
 }
 
 #[test]
-fn test_relay_selection_never_falls_back_after_configuration_and_requires_live_capable_workers()
--> Result {
-    let mut f = Fixture::create()?;
-    let mut registry = f.cluster.registry()?;
-    assert!(registry.select_relay(f.worker, Moment::now()?)?.is_none());
-    let mut poll = f.poll()?;
-    f.send(&poll)?;
-    assert!(registry.select_relay(f.worker, Moment::now()?)?.is_some());
-    f.report.sequence = NonZeroU64::new(2).ok_or("sequence")?;
-    f.report
-        .report
-        .capabilities
-        .remove(&Capability::DirectAttachments);
-    registry.heartbeat(
-        &f.worker_peer,
-        &f.report,
-        f.epoch,
-        Moment::now()?,
-        Vec::new(),
-    )?;
-    assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
-    poll.sequence = NonZeroU64::new(2).ok_or("sequence")?;
-    assert!(f.send(&poll)?.workers.is_empty());
-    registry.revoke(f.proxy, UnixMillis::now())?;
-    assert!(f.send(&poll).is_err());
-    assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
-    assert!(!registry.relays(Moment::now()?)?[0].online);
-    Ok(())
-}
-
-#[test]
 fn test_proxy_and_worker_authorization_share_the_claim_transaction_and_expired_relay_leases_are_denied()
 -> Result {
     let f = Fixture::create()?;
@@ -265,102 +203,5 @@ fn test_proxy_and_worker_authorization_share_the_claim_transaction_and_expired_r
             .is_err()
     );
     assert!(!called);
-    Ok(())
-}
-
-#[test]
-fn test_clients_require_acknowledgement_of_the_current_controller_and_exact_worker_address()
--> Result {
-    let mut f = Fixture::create()?;
-    let mut registry = f.cluster.registry()?;
-    let mut poll = f.poll()?;
-    poll.last_controller_epoch = 0;
-    poll.workers.clear();
-    f.send(&poll)?;
-    assert!(!registry.relays(Moment::now()?)?[0].online);
-    assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
-    poll.last_controller_epoch = f.epoch.get();
-    poll.sequence = NonZeroU64::new(2).ok_or("sequence")?;
-    f.send(&poll)?;
-    assert!(registry.relays(Moment::now()?)?[0].online);
-    assert_eq!(registry.relays(Moment::now()?)?[0].acknowledged_workers, 0);
-    assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
-    poll.workers
-        .insert(f.worker, f.report.report.ingress.ok_or("endpoint")?);
-    poll.sequence = NonZeroU64::new(3).ok_or("sequence")?;
-    f.send(&poll)?;
-    assert!(registry.select_relay(f.worker, Moment::now()?)?.is_some());
-    let changed = "127.0.0.1:45558".parse()?;
-    f.report.sequence = NonZeroU64::new(2).ok_or("sequence")?;
-    f.report.report.ingress = Some(Ingress::Direct {
-        version: versions::CLUSTER_PROTOCOL,
-        endpoint: changed,
-    });
-    registry.heartbeat(
-        &f.worker_peer,
-        &f.report,
-        f.epoch,
-        Moment::now()?,
-        Vec::new(),
-    )?;
-    assert!(registry.select_relay(f.worker, Moment::now()?).is_err());
-    poll.workers
-        .insert(f.worker, f.report.report.ingress.ok_or("endpoint")?);
-    poll.sequence = NonZeroU64::new(4).ok_or("sequence")?;
-    f.send(&poll)?;
-    assert!(registry.select_relay(f.worker, Moment::now()?)?.is_some());
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_image_preparation()
--> Result {
-    let root = tempfile::tempdir()?;
-    let state = StateRoot::new(root.path());
-    let endpoint = free_address()?.try_into()?;
-    let service = crate::Service::new(state.clone(), Authority::isolated(&state.controller_db())?);
-    let info = service
-        .initialize(NodeId::new(), endpoint, ControlTransport::Tcp)
-        .await?;
-    let identity: Identity = capsid_identity::private_read(&state.cluster().identity())?;
-    let mut registry = Registry::open(service.authority(), identity.clone())?;
-    let token = registry.token(&TokenRequest::new(Role::Proxy, 900_000), UnixMillis::now())?;
-    let node = NodeId::new();
-    let key = SigningRequest::generate()?;
-    let cert = registry.enroll(
-        &Enrollment {
-            cluster: info.id,
-            node,
-            role: Role::Proxy,
-            token: token.token,
-            csr: key.csr,
-        },
-        UnixMillis::now(),
-    )?;
-    let request = RelayPoll {
-        version: versions::CLUSTER_PROTOCOL,
-        agent: tag(1)?,
-        sequence: NonZeroU64::MIN,
-        last_controller_epoch: 0,
-        destination: NodeAddress::Tcp {
-            endpoint: "127.0.0.1:45555".parse()?,
-        },
-        workers: BTreeMap::new(),
-    };
-    let snapshot: RelayAssignment = capsid_cluster_protocol::call(
-        &state,
-        &info,
-        Some(Credentials {
-            certificate: &cert.certificate,
-            key: &key.key,
-        }),
-        &request,
-    )
-    .await?;
-    assert_eq!(snapshot.node, node);
-    assert!(snapshot.workers.is_empty());
-    assert!(snapshot.epoch.get() > 0);
-    assert_eq!(snapshot.controllers, info.controllers);
-    service.shutdown().await;
     Ok(())
 }

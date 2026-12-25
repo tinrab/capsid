@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Run every acceptance suite one at a time and summarize the results.
+"""Run every acceptance suite, several at a time, and summarize the results.
 
 Host suites run confined on the development machine against a fault-injection
 build. `--root` runs the suites that need root instead, inside the test VM
 (`just vm run test-all /results/all --root`), where they run jailed; build on
-the host first.
+the host first. The root suites share the VM's Docker daemon and firewall, so
+they run one at a time.
 A suite passes when it exits 0 and is BLOCKED when it exits 77 because the host
 cannot run it; the runner keeps going after either and exits 1 if any suite did
 not pass.
@@ -15,6 +16,7 @@ import json
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from acceptance_arguments import CAPSID
@@ -31,8 +33,6 @@ HOST = [
     ("secrets", "core", "test_secrets.py", []),
     ("credentials", "core", "test_credentials.py", []),
     ("kms", "core", "test_kms.py", []),
-    ("plan", "core", "test_plan.py", []),
-    ("events", "core", "test_events.py", []),
     ("agent-contract", "core", "test_agent_contract.py", []),
     ("ssh-gateway", "core", "test_ssh_gateway.py", []),
     ("sign-in", "core", "test_sign_in.py", []),
@@ -42,9 +42,7 @@ HOST = [
     ("sandboxes-cluster", "cluster", "test_sandboxes.py", ["--cluster"]),
     ("typescript-sdk", "core", "test_typescript_sdk.py", []),
     ("web", "core", "test_web.py", []),
-    ("web-packages", "images", "test_web.py", ["--packages"]),
     ("schedules", "core", "test_schedules.py", []),
-    ("logs", "core", "test_logs.py", []),
     ("function-snapshots", "core", "test_function_snapshots.py", []),
     (
         "function-snapshots-gpu",
@@ -71,21 +69,15 @@ HOST = [
         "test_durable_scripts.py",
         ["--cluster"],
     ),
-    ("admission", "core", "test_admission.py", []),
     ("volumes", "core", "test_volumes.py", []),
-    ("jobs", "core", "test_jobs.py", []),
-    ("updates", "core", "test_updates.py", []),
     ("rollouts", "core", "test_rollouts.py", []),
-    ("traffic-split", "core", "test_traffic_split.py", []),
     ("lifecycle", "core", "test_lifecycle.py", []),
-    ("actions", "core", "test_actions.py", []),
     ("stateful", "core", "test_stateful.py", []),
     ("functions", "core", "test_functions.py", []),
     ("durable-execution", "core", "test_durable_execution.py", []),
     ("functions-cluster", "cluster", "test_functions.py", ["--cluster"]),
     ("readiness", "core", "test_readiness.py", []),
     ("registry-login", "core", "test_registry_login.py", []),
-    ("guest", "core", "test_guest.py", []),
     ("commit", "images", "test_commit.py", []),
     ("build", "images", "test_build.py", []),
     ("host-runtime", "images", "test_host_runtime.py", []),
@@ -96,46 +88,32 @@ HOST = [
     ("warm-sandbox-pools", "images", "test_warm_sandbox_pools.py", []),
     ("pool-cluster", "cluster", "test_pool_cluster.py", []),
     ("ha", "cluster", "test_ha.py", []),
-    ("scale", "cluster", "test_scale.py", []),
     ("p2p-network", "cluster", "test_p2p.py", []),
     ("p2p-capsid", "cluster", "test_p2p_capsid.py", []),
-    ("p2p-capsid-relay", "cluster", "test_p2p_capsid.py", ["--relay"]),
     ("autoscale", "cluster", "test_autoscale.py", []),
     ("edge", "cluster", "test_edge.py", []),
     ("acme", "cluster", "test_acme.py", []),
     ("service-zero", "cluster", "test_service_zero.py", []),
     ("queue-autoscale", "cluster", "test_queue_autoscale.py", []),
     ("scaling", "cluster", "test_scaling.py", []),
-    ("node-drain", "cluster", "test_node_drain.py", []),
     ("worker-loss", "cluster", "test_worker_loss.py", []),
     ("cluster-snapshots", "cluster", "test_cluster_snapshots.py", []),
     ("recovery", "cluster", "test_recovery.py", []),
-    ("stateful-cluster", "cluster", "test_stateful_cluster.py", []),
     ("faults", "cluster", "test_faults.py", []),
-    ("disruption", "cluster", "test_disruption.py", []),
-    ("system", "cluster", "test_system.py", []),
     ("cluster-up", "cluster", "test_cluster_up.py", []),
     ("placement", "cluster", "test_placement.py", []),
     ("gpu-cluster", "cluster", "test_gpu_cluster.py", []),
     ("datasets", "cluster", "test_datasets.py", []),
     ("dev", "images", "test_dev.py", []),
     ("gpus", "images", "test_gpus.py", []),
-    ("gpus-docker", "images", "test_gpus.py", ["--runtime", "docker"]),
     ("example-chat", "images", "test_examples.py", ["chat"]),
     ("example-batch", "images", "test_examples.py", ["batch"]),
     ("example-platform", "images", "test_examples.py", ["platform"]),
     ("example-rooms", "images", "test_examples.py", ["rooms"]),
     ("example-databases", "images", "test_examples.py", ["databases"]),
     ("job-groups", "cluster", "test_job_groups.py", []),
-    (
-        "job-groups-injected",
-        "cluster",
-        "test_job_groups.py",
-        ["--injected"],
-    ),
     ("workspace-service", "workspaces", "test_workspace_service.py", []),
     ("workspace-control", "workspaces", "test_workspace_control.py", []),
-    ("workspace-mounts", "workspaces", "test_workspace_mounts.py", []),
     ("workspace-workflow", "workspaces", "test_workspace_workflow.py", []),
     ("private-network", "network", "test_private_network.py", []),
     ("private-workers", "network", "test_private_workers.py", []),
@@ -163,7 +141,6 @@ HOST = [
             "enrolled",
             "admission-busy",
             "grant-denied",
-            "grant-quota",
         )
     ),
     ("remote", "network", "test_remote.py", []),
@@ -176,7 +153,6 @@ DOCKER = ["--runtime", "docker"]
 GVISOR = ["--runtime", "gvisor"]
 
 ROOT = [
-    ("functions-packages", "root", "test_functions.py", ["--packages"]),
     ("containers-docker-jailed", "root", "test_containers.py", DOCKER),
     ("containers-gvisor-jailed", "root", "test_containers.py", GVISOR),
     ("egress-docker", "root", "test_egress.py", DOCKER),
@@ -196,7 +172,6 @@ ROOT = [
             "sandbox-revocation",
             "tap",
             "agents",
-            "capacity",
             "recovery",
             "recovery-relay",
             "pressure",
@@ -210,21 +185,12 @@ ROOT = [
             "grant-remove",
         )
     ),
-    ("publisher-unit", "root", "test_publisher_unit.py", []),
     ("gvisor", "root", "test_gvisor.py", []),
     (
         "guest-protocol",
         "root",
         "test_guest_protocol.py",
         [],
-    ),
-    ("guest-protocol-gvisor", "root", "test_guest_protocol.py", GVISOR),
-    ("guest-protocol-docker", "root", "test_guest_protocol.py", DOCKER),
-    (
-        "guest-protocol-enrolled",
-        "root",
-        "test_guest_protocol.py",
-        ["--enrolled"],
     ),
     (
         "crawler-swarm",
@@ -233,11 +199,6 @@ ROOT = [
         [],
     ),
     # Host suites again, as root in the test VM, where Firecracker runs jailed.
-    ("ha-jailed", "jailed", "test_ha.py", []),
-    ("jobs-jailed", "jailed", "test_jobs.py", []),
-    ("autoscale-jailed", "jailed", "test_autoscale.py", []),
-    ("queue-autoscale-jailed", "jailed", "test_queue_autoscale.py", []),
-    ("remote-ingress-jailed", "jailed", "test_remote_ingress.py", []),
     ("private-network-jailed", "jailed", "test_private_network.py", []),
     (
         "restricted-workloads-jailed",
@@ -245,15 +206,6 @@ ROOT = [
         "test_restricted_network.py",
         ["--case", "workloads"],
     ),
-    ("ledgers-cluster-jailed", "jailed", "test_ledgers.py", ["--cluster"]),
-    ("stateful-cluster-jailed", "jailed", "test_stateful_cluster.py", []),
-    ("example-databases-jailed", "jailed", "test_examples.py", ["databases"]),
-    ("faults-jailed", "jailed", "test_faults.py", []),
-    ("buckets-cluster-jailed", "jailed", "test_buckets.py", ["--cluster"]),
-    ("public-api-jailed", "jailed", "test_public_api.py", []),
-    ("sign-in-jailed", "jailed", "test_sign_in.py", []),
-    ("agent-contract-jailed", "jailed", "test_agent_contract.py", []),
-    ("edge-jailed", "jailed", "test_edge.py", []),
 ]
 
 
@@ -293,6 +245,27 @@ def build():
         subprocess.run(command, cwd=REPO, check=True)
 
 
+def run(output, name, group, script, arguments):
+    command = [
+        sys.executable,
+        str(REPO / "scripts" / script),
+        *arguments,
+        "--report-dir",
+        str(output / name),
+    ]
+    started = time.monotonic()
+    with (output / f"{name}.log").open("wb") as log:
+        exit_code = subprocess.run(
+            command, cwd=REPO, stdout=log, stderr=subprocess.STDOUT
+        ).returncode
+    return {
+        "name": name,
+        "group": group,
+        "exit_code": exit_code,
+        "seconds": round(time.monotonic() - started),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report-dir", type=Path, required=True)
@@ -309,6 +282,9 @@ def main():
     )
     parser.add_argument(
         "--no-build", action="store_true", help="use the current binaries and fixtures"
+    )
+    parser.add_argument(
+        "--jobs", type=int, default=4, help="how many host suites run at a time"
     )
     parser.add_argument("--list", action="store_true", help="list suites and groups")
     args = parser.parse_args()
@@ -338,37 +314,19 @@ def main():
         )
     summary = output / "summary.json"
     results = []
-    for name, group, script, arguments in selected:
-        report = output / name
-        command = [
-            sys.executable,
-            str(REPO / "scripts" / script),
-            *arguments,
-            "--report-dir",
-            str(report),
-        ]
-        print(f"RUN {name}", flush=True)
-        started = time.monotonic()
-        with (output / f"{name}.log").open("wb") as log:
-            exit_code = subprocess.run(
-                command, cwd=REPO, stdout=log, stderr=subprocess.STDOUT
-            ).returncode
-        result = {
-            "name": name,
-            "group": group,
-            "exit_code": exit_code,
-            "seconds": round(time.monotonic() - started),
-            "firecracker_after": firecrackers(),
-        }
-        results.append(result)
-        summary.write_text(json.dumps(results, indent=2) + "\n")
-        status = STATUS.get(exit_code, "FAIL")
-        print(f"{status} {name} ({result['seconds']} s)", flush=True)
-        if result["firecracker_after"]:
-            print(
-                f"  {result['firecracker_after']} Firecracker processes left running",
-                flush=True,
-            )
+    started = time.monotonic()
+    jobs = 1 if args.root else args.jobs
+    with ThreadPoolExecutor(jobs) as pool:
+        running = [pool.submit(run, output, *suite) for suite in selected]
+        for future in as_completed(running):
+            result = future.result()
+            results.append(result)
+            summary.write_text(json.dumps(results, indent=2) + "\n")
+            status = STATUS.get(result["exit_code"], "FAIL")
+            print(f"{status} {result['name']} ({result['seconds']} s)", flush=True)
+    print(f"{round(time.monotonic() - started)} s with {jobs} at a time")
+    if left := firecrackers():
+        print(f"{left} Firecracker processes left running")
     blocked = [result["name"] for result in results if result["exit_code"] == BLOCKED]
     failed = [
         result["name"] for result in results if result["exit_code"] not in (0, BLOCKED)

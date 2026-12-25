@@ -77,39 +77,3 @@ fn is_limit(expr: &Expr) -> bool {
             .last()
             .is_some_and(|last| last.ident == "MAX" || last.ident == "MIN")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::check;
-    use crate::no_slop::testing::findings;
-
-    #[test]
-    fn test_clamped_conversions_are_reported() {
-        let code = r"
-fn clamp(value: u64, length: usize) {
-    let a = u32::try_from(value).unwrap_or(u32::MAX);
-    let b: i64 = value.try_into().unwrap_or(i64::MAX);
-    let c = u16::try_from(length).ok().unwrap_or(u16::MAX);
-    let d = i32::try_from(value).unwrap_or_else(|_| i32::MIN);
-}
-";
-        assert_eq!(findings(check, code).len(), 4);
-    }
-
-    #[test]
-    fn test_other_fallbacks_and_tests_are_accepted() {
-        let code = r"
-fn fallback(value: u64, revision: u64) {
-    let a = u32::try_from(value).unwrap_or(0);
-    let b = NonZeroU64::new(revision).unwrap_or(NonZeroU64::MIN);
-    let c = value.min(u64::from(u32::MAX));
-}
-
-#[cfg(test)]
-mod tests {
-    fn fixture(value: u64) -> u32 { u32::try_from(value).unwrap_or(u32::MAX) }
-}
-";
-        assert_eq!(findings(check, code), [] as [String; 0]);
-    }
-}

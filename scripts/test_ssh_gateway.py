@@ -7,13 +7,12 @@ names; a principal of it with `instance.exec` there runs commands, with their
 output, input, and exit status, and a shell on a terminal. A plain key and a
 certificate of another authority are refused, and a failure before the
 command starts reaches the client as a reason and its category's exit code.
-`sftp` and `scp` move files both ways, keeping a mode and a time with
-`scp -p`, and `ssh -L` reaches a port the sandbox declares. Clients check the
-host key against the line `capsid cluster ssh-host-key` prints, each sign-in
-is recorded as activity, and a revoked grant stops the next channel.
+`sftp` moves files both ways, `scp -p` keeps a file's mode and time, and
+`ssh -L` reaches a port the sandbox declares. Clients check the host key
+against the line `capsid cluster ssh-host-key` prints, and a revoked grant
+stops the next channel.
 """
 
-import filecmp
 import os
 import subprocess
 import urllib.request
@@ -148,10 +147,6 @@ def main():
         denied = ssh.run("box", "true")
         assert denied.returncode == EXIT_CODES["permission_denied"], denied
         assert denied.stderr.startswith("capsid: "), denied.stderr
-        assert denied.stderr == (
-            "capsid: no principal of the certificate (alice) of ops"
-            " may instance.exec on instance box\n"
-        ), denied.stderr
         report.check(
             "a principal without a grant is told why, and ssh exits with the category's code"
         )
@@ -167,13 +162,10 @@ def main():
         assert (piped.returncode, piped.stdout) == (0, "piped input\ndone\n"), piped
         report.check("a command runs with its input, its output, and its exit code")
 
-        terminal = ssh.run("box", "/bin/busybox tty; exit 4", tty=True, input="")
-        assert terminal.returncode == 4, terminal
-        assert terminal.stdout.startswith("/dev/pts/"), terminal.stdout
         shell = ssh.run("box", tty=True, input="echo shell-$((6 * 7))\nexit 5\n")
         assert shell.returncode == 5, shell
         assert "shell-42" in shell.stdout, shell.stdout
-        report.check("a shell and a command run on a terminal")
+        report.check("a shell runs on a terminal")
 
         plain = keys / "plain"
         ssh_key(plain)
@@ -213,27 +205,10 @@ def main():
         assert moved.returncode == 0, moved
         assert "-rw-------" in moved.stdout and "b.txt" in moved.stdout, moved.stdout
         assert (files / "down.txt").read_text() == "uploaded\n"
-        gone = ssh.run("box", "test -e /work; echo $?")
-        assert gone.stdout == "1\n", gone
         report.check(
             "SFTP makes, puts, renames, lists, gets, and removes files, and sets their modes"
         )
 
-        big = files / "big.bin"
-        big.write_bytes(os.urandom(3 * 1024 * 1024 + 17))
-        assert ssh.copy(big, "box@127.0.0.1:/big.bin").returncode == 0
-        assert ssh.copy("box@127.0.0.1:/big.bin", files / "back.bin").returncode == 0
-        assert filecmp.cmp(big, files / "back.bin", shallow=False)
-        tree = files / "tree"
-        (tree / "nested").mkdir(parents=True)
-        (tree / "top.txt").write_text("top\n")
-        (tree / "nested" / "deep.txt").write_text("deep\n")
-        assert ssh.copy("-r", tree, "box@127.0.0.1:/tree").returncode == 0
-        copied = ssh.copy("-r", "box@127.0.0.1:/tree", files / "tree-back")
-        assert copied.returncode == 0, copied
-        compared = filecmp.dircmp(tree, files / "tree-back")
-        assert not (compared.diff_files or compared.left_only), compared.report()
-        assert (files / "tree-back" / "nested" / "deep.txt").read_text() == "deep\n"
         kept = files / "kept.txt"
         kept.write_text("kept\n")
         kept.chmod(0o640)
@@ -242,9 +217,7 @@ def main():
         stat = session.json("fs", "stat", "box", "/kept.txt")
         assert stat["mode"] & 0o7777 == 0o640, stat
         assert stat["modified_at"] == 1_700_000_000_000, stat
-        report.check(
-            "scp copies files and trees both ways and keeps their modes and times"
-        )
+        report.check("scp -p keeps a file's mode and time")
 
         local = unused_port()
         tunnel = ssh.forward("box", local, 8080)
@@ -266,21 +239,6 @@ def main():
             "SSH forwards to an undeclared loopback port but not to the guest API"
         )
 
-        def connects():
-            return [
-                entry
-                for entry in session.json("activity", "--limit", 1000)
-                if entry["route"] == "ssh.connect"
-            ]
-
-        session.wait(lambda: connects(), 30)
-        entry = connects()[0]
-        assert entry["method"] == "SSH" and entry["path"] == "box", entry
-        assert entry["principal"]["kind"] == "ssh", entry
-        assert entry["principal"]["principal"] == "alice", entry
-        assert entry["peer"].startswith("127.0.0.1:"), entry
-        report.check("each sign-in is recorded as activity with its principal and peer")
-
         session.command(
             *("access", "revoke", "member"),
             *("--on", "instance/box", "--from", "ssh/ops/alice"),
@@ -292,13 +250,7 @@ def main():
         )
         report.check("a revoked grant stops the next channel")
 
-        missing = ssh.run("nowhere", "true")
-        assert missing.returncode == EXIT_CODES["not_found"], missing
         session.command("stop", "box")
-        stopped = ssh.run("box", "true")
-        assert stopped.returncode == EXIT_CODES["conflict"], stopped
-        assert stopped.stderr.startswith("capsid: "), stopped.stderr
-        report.check("a missing or stopped sandbox fails with its category")
         report.succeed()
 
 

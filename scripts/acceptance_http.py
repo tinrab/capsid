@@ -1,14 +1,27 @@
 """Loopback listeners and bounded HTTP probes for acceptance drivers."""
 
 import http.client
+import itertools
+import os
 import socket
 import urllib.parse
 
+# Below the ports that the kernel gives to outgoing connections. Each process
+# starts elsewhere, so suites that run at once don't take each other's.
+PORTS = range(21_000, 32_000)
+
+_tried = itertools.count(os.getpid() * 97)
+
 
 def unused_port():
-    with socket.socket() as stream:
-        stream.bind(("127.0.0.1", 0))
-        return stream.getsockname()[1]
+    for index in _tried:
+        port = PORTS[index % len(PORTS)]
+        with socket.socket() as stream:
+            try:
+                stream.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return port
 
 
 def free_endpoint(address="127.0.0.1"):

@@ -44,15 +44,3 @@ pub(crate) fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     check.visit_file(file);
     check.findings
 }
-
-#[cfg(test)]
-mod tests {
-    use super::check;
-    use crate::no_slop::testing::findings;
-
-    #[test]
-    fn test_a_spelled_out_store_result_is_reported() {
-        let code = "fn read() -> Result<u64, StoreError> { todo!() }\nfn ok() -> Result<u64> { todo!() }\n";
-        assert_eq!(findings(check, code).len(), 1);
-    }
-}

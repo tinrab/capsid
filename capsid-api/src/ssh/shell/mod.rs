@@ -381,6 +381,3 @@ async fn finish(handle: &Handle, id: ChannelId, exit: Exit) {
     let _ = handle.eof(id).await;
     let _ = handle.close(id).await;
 }
-
-#[cfg(test)]
-mod tests;

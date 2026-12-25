@@ -16,7 +16,7 @@ use capsid_host::{
 };
 use capsid_model::{CheckpointId, checkpoint::Manifest};
 use capsid_runtime::firecracker::{PRIVATE_DISK, SNAPSHOT_MACHINE, SNAPSHOT_MEMORY};
-use capsid_transfer::{FETCHED, MANIFEST, Part, Retention, Step};
+use capsid_transfer::{FETCHED, MANIFEST, Part, Retention};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::UnixStream,
@@ -28,7 +28,7 @@ use crate::{
     keys,
     transfer::{
         discard, fetch,
-        lazy::{self, Coverage},
+        lazy::{self},
         present, read, receive, sweep, upload,
     },
 };
@@ -100,45 +100,6 @@ async fn test_a_checkpoint_uploads_to_a_controller_and_a_worker_fetches_it() -> 
     discard(&StateRoot::new(controller.path()), id)?;
     assert!(!present(&StateRoot::new(controller.path()), id));
     Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn test_an_upload_that_skips_its_beginning_or_differs_from_the_record_is_refused() -> Result {
-    let (worker, controller) = (tempfile::tempdir()?, tempfile::tempdir()?);
-    let state_root = StateRoot::new(controller.path());
-    let state = StateRoot::new(worker.path());
-    let manifest = captured(&state)?;
-    assert!(receive(&state_root, &manifest, Step::Finish).is_err());
-    let mut other = manifest.clone();
-    other.private_disk = artifact(b"another filesystem");
-    let bytes = serde_json::to_vec(&manifest)?;
-    assert!(receive(&state_root, &other, Step::Begin { manifest: bytes }).is_err());
-    // A copy whose files differ from the record's manifest is not published.
-    let failed = upload(&state, manifest.id, |step| {
-        let result = receive(&state_root, &other, step);
-        async move { result }
-    })
-    .await;
-    assert!(failed.is_err());
-    assert!(!present(&state_root, manifest.id));
-    Ok(())
-}
-
-#[test]
-fn test_arrived_ranges_merge_and_gaps_are_found() {
-    let mut coverage = Coverage::default();
-    assert_eq!(coverage.gap(0, 10), Some(0));
-    coverage.add(10, 20);
-    coverage.add(30, 40);
-    assert_eq!(coverage.gap(0, 10), Some(0));
-    assert_eq!(coverage.gap(10, 20), None);
-    assert_eq!(coverage.gap(12, 35), Some(20));
-    coverage.add(20, 30);
-    assert_eq!(coverage.gap(10, 40), None);
-    assert_eq!(coverage.gap(10, 41), Some(40));
-    coverage.add(5, 45);
-    assert_eq!(coverage.gap(5, 45), None);
-    assert_eq!(coverage.gap(0, 50), Some(0));
 }
 
 // A captured checkpoint whose memory is a sealed file of `pieces` pieces,

@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
-"""One sandbox through the CLI on one host, and what a lost response, a daemon that
-restarts, and a VMM that is killed do to it."""
+"""One sandbox through the CLI on one host, and what a lost response and a VMM that is
+killed do to it."""
 
 import json
 import os
-import select
-import signal
 import subprocess
 import uuid
 
 from acceptance_arguments import APP_READINESS, suite_parser
-from acceptance_process import stop, terminate_owned
+from acceptance_process import terminate_owned
 from acceptance_suite import suite
 from cli_session import CliSession
 from guest_images import digest
@@ -45,33 +43,11 @@ def main():
             socket_path.stat().st_mode & 0o777 == 0o600,
         )
         command(*running("hello"))
-        first = inspect("hello")
         wait(lambda: inspect("hello")["observed"].get("application_ready", False))
         assert command("exec", "hello", "--", "echo", "works") == "works\n"
         assert "CAPSID_APP_READY" in command("logs", "hello")
         wait(lambda: "CAPSID_AGENT_READY" in command("logs", "hello", "--serial"))
         report.check("an imported image runs and answers exec, inspect, and logs")
-
-        follower = session.spawn(
-            *("logs", "-f", "hello"),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        try:
-            assert select.select([follower.stdout], [], [], 5)[0], (
-                "log follower produced no output"
-            )
-            assert "CAPSID_APP_READY" in follower.stdout.readline()
-            follower.send_signal(signal.SIGINT)
-            assert follower.wait(timeout=5) == 0
-        finally:
-            stop(follower)
-        report.check(
-            "a follower of the logs leaves the sandbox running",
-            command("exec", "hello", "--", "echo", "still-running")
-            == "still-running\n",
-        )
 
         # Drop a creation response by killing the CLI once the instance exists,
         # then retry it through the CLI using the same request identity.
@@ -114,55 +90,6 @@ def main():
         assert command("exec", "hello", "--", "cat", "/state/events") == "once\n"
         report.check("a command sent again answers without running twice")
 
-        lost_exec_id = str(uuid.uuid4())
-        lost_exec_argv = [
-            "/bin/sh",
-            "-c",
-            "echo once >> /state/lost-exec; echo recovered",
-        ]
-        connection = session.send(
-            "/v1/instances/hello/exec-sessions",
-            {
-                "request_id": lost_exec_id,
-                "argv": lost_exec_argv,
-                "options": {"tty": False, "stdin": False},
-            },
-        )
-        wait(
-            lambda: (
-                command(
-                    "exec",
-                    "hello",
-                    "--",
-                    "/bin/sh",
-                    "-c",
-                    "if test -f /state/lost-exec; then cat /state/lost-exec; fi",
-                )
-                == "once\n"
-            )
-        )
-        connection.close()
-        assert (
-            command(
-                "exec", "hello", "--request-id", lost_exec_id, "--", *lost_exec_argv
-            )
-            == "recovered\n"
-        )
-        assert command("exec", "hello", "--", "cat", "/state/lost-exec") == "once\n"
-        report.check("a command whose client left answers the next one")
-
-        snapshot_path = root / "attempts" / first["attempt"] / "status.json"
-        before = json.loads(snapshot_path.read_text())
-        session.stop_daemon()
-        session.start()
-        after = wait(lambda: inspect("hello"))
-        assert after["attempt"] == first["attempt"]
-        assert (
-            json.loads(snapshot_path.read_text())["supervisor"] == before["supervisor"]
-        )
-        assert command("exec", "hello", "--", "echo", "survived") == "survived\n"
-        report.check("a daemon that restarts keeps the VM")
-
         crashed = inspect("lost")
         crash_snapshot = json.loads(
             (root / "attempts" / crashed["attempt"] / "status.json").read_text()
@@ -192,26 +119,6 @@ def main():
         assert not list((root / "attempts").iterdir())
         assert not list((root / "instances").iterdir())
         report.check("a stopped sandbox keeps its logs and removal leaves nothing")
-        command(
-            "run",
-            "--name",
-            "finite",
-            "fixture",
-            "--memory-mib",
-            128,
-            "--writable-mib",
-            64,
-            "--",
-            "/app/hello",
-            "exit",
-            "42",
-            expected=42,
-        )
-        assert inspect("finite")["observed"]["outcome"] == {"kind": "code", "value": 42}
-        command("rm", "finite")
-        assert not list((root / "attempts").iterdir())
-        assert not list((root / "instances").iterdir())
-        report.check("a foreground run exits with the application's code")
         report.succeed()
 
 

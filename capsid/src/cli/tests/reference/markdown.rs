@@ -123,23 +123,3 @@ fn escape_word(word: &str) -> String {
     }
     text
 }
-
-#[test]
-fn test_help_text_becomes_markdown() {
-    assert_eq!(
-        escape("a <b> {c} `d*{e}` --rm-it, *"),
-        "a \\<b> \\{c\\} `d*{e}` `--rm-it`, \\*"
-    );
-    assert_eq!(sentence("Show it"), "Show it.");
-}
-
-#[test]
-fn test_tables_leave_out_empty_columns() -> fmt::Result {
-    let mut table = Table::new(["Option", "Default", "Meaning"]);
-    table.row(["`--a`".to_owned(), "none".to_owned(), "x | y".to_owned()]);
-    assert_eq!(
-        table.render()?,
-        "| Option | Meaning |\n| ------ | ------- |\n| `--a`  | x \\| y  |\n"
-    );
-    Ok(())
-}

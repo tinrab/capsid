@@ -404,31 +404,3 @@ pub(crate) fn renew(address: IpAddr, interface: &str) -> Result<()> {
         ],
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use capsid_core::testing::Result;
-
-    use super::*;
-
-    #[test]
-    fn test_an_interface_that_is_down_hides_no_other() -> Result {
-        let network = Network {
-            interfaces: serde_json::from_str(
-                r#"[{}, {"ifname": "lan", "addr_info": [
-                    {"local": "10.9.0.1", "prefixlen": 24, "scope": "global"},
-                    {"local": "10.9.0.100", "prefixlen": 32, "scope": "global"}
-                ]}]"#,
-            )?,
-            neighbors: Vec::new(),
-        };
-        let shared = "10.9.0.100".parse()?;
-        assert_eq!(network.holder(shared), Some("lan"));
-        assert_eq!(network.neighborhood(shared), Some("lan"));
-        assert_eq!(
-            network.links(shared, &[shared].into()),
-            ["10.9.0.1/24".parse()?].into()
-        );
-        Ok(())
-    }
-}

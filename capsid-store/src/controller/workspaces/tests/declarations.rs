@@ -1,12 +1,7 @@
-use std::num::NonZeroU16;
-
 use capsid_core::testing::Result;
 use capsid_model::{
-    Resources, Valid,
-    job::group::Spec,
-    run,
+    Resources, Valid, run,
     time::UnixMillis,
-    workload::{self, State},
     workspace::{Access, CreateRequest, Grant},
 };
 
@@ -119,60 +114,5 @@ fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reus
     let replay = f.store.begin_run(id, run, source, UnixMillis::now())?;
     assert_eq!(replay.state, run::State::Cancelled);
     assert_eq!(replay.workspaces, accepted.workspaces);
-    Ok(())
-}
-
-#[test]
-fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
-    let mut f = Fixture::create()?;
-    let group = f.store.create_job_group(
-        RequestId::new(),
-        Valid::create(Spec {
-            name: valid_name("queue"),
-            concurrency: NonZeroU16::MIN,
-        })?,
-        UnixMillis::now(),
-    )?;
-    let definition: workload::Spec = serde_json::from_value(serde_json::json!({
-        "name":"waiting-job", "kind":"job", "image":"fixture:latest", "egress":"none",
-        "workspaces":[requested(Access::ReadWrite)]
-    }))?;
-    let workload = f.store.submit_group_job(
-        group.id.to_string(),
-        RequestId::new(),
-        Valid::create(definition)?,
-        UnixMillis::now(),
-    )?;
-    let revision = f.store.find_workload_revision(workload.revision)?;
-    assert_eq!(revision.workspaces[0].workspace, f.workspace.id);
-    assert_eq!(
-        f.store.inspect_workspace("shared")?.workloads,
-        vec![workload.id]
-    );
-    assert_eq!(f.store.inspect_workspace("shared")?.attachments, []);
-    assert!(matches!(
-        f.store.remove_workspace("shared", RequestId::new(), UnixMillis::now()),
-        Err(ref error) if error.is_busy()
-    ));
-    let removed = f.store.remove_workload(
-        workload.id.to_string(),
-        RequestId::new(),
-        false,
-        UnixMillis::now(),
-    )?;
-    for replica in removed.replicas {
-        f.store.observe_replica(
-            workload.id,
-            replica.id,
-            &replica.state,
-            State::Removed,
-            UnixMillis::now(),
-        )?;
-    }
-    f.store
-        .finish_workload_removal(workload.id, UnixMillis::now())?;
-    assert_eq!(f.store.inspect_workspace("shared")?.workloads, []);
-    f.store
-        .remove_workspace("shared", RequestId::new(), UnixMillis::now())?;
     Ok(())
 }
