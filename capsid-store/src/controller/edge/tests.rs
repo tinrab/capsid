@@ -1,7 +1,7 @@
 use capsid_core::{Category, testing::Result};
 use capsid_model::{
-    ApiKeyId, ProjectId, RequestId, Valid,
-    edge::{Access, ApiKey, KeyGrant, RouteSpec},
+    ApiKeyId, InstanceSpec, Name, ProjectId, RequestId, SCREEN_PORT, Valid,
+    edge::{Access, ApiKey, Destination, KeyGrant, RouteSpec},
     profile::{PolicyUpdate, ProfileUpdate},
     project::{CreateRequest, UpdateRequest},
     time::UnixMillis,
@@ -214,5 +214,39 @@ fn test_a_project_gets_a_domain_from_one_that_has_it() -> Result {
     assert_eq!(left, ["chat.shop.acme.apps.example"]);
     let late = put(&mut store, shop, "web", own()?)?;
     assert_eq!(refused(late), Some(Category::PermissionDenied));
+    Ok(())
+}
+
+#[test]
+fn test_a_route_to_screens_shows_only_sandboxes_of_its_project_with_a_screen() -> Result {
+    let mut store = testing::store()?;
+    profile(&mut store, "any", false)?;
+    let acme = project(&mut store, "acme", Some("customer"))?;
+    let other = project(&mut store, "other", Some("customer"))?;
+    for (project, name, screen) in [
+        (acme, "shown", true),
+        (acme, "plain", false),
+        (other, "theirs", true),
+    ] {
+        store.set_scope(Scope::Project(project));
+        let spec = InstanceSpec {
+            screen,
+            ..testing::spec(name)
+        };
+        testing::running_instance(&mut store, testing::new_instance(RequestId::new(), spec))?;
+    }
+
+    let mut screens = spec(Some("a.example"), "/")?.into_inner();
+    screens.target = serde_json::from_value(serde_json::json!({"kind": "screens"}))?;
+    put(&mut store, acme, "screens", Valid::create(screens)?)??;
+    let table = store.edge_table(NOW)?;
+    let Destination::Screens { sandboxes } = &table.routes[0].to else {
+        return Err("the route leads elsewhere".into());
+    };
+    let names: Vec<&str> = sandboxes.keys().map(Name::as_str).collect();
+    assert_eq!(names, ["shown"]);
+    let ports = store.edge_ports(testing::node())?;
+    assert_eq!(ports.len(), 1);
+    assert_eq!(ports[0].port, SCREEN_PORT);
     Ok(())
 }

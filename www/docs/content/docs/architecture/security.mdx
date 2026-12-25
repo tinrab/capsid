@@ -67,6 +67,18 @@ Give `operator` on the cluster only to people and programs that you would trust 
 A role with `role.write` can't raise its own rights, because changing a granted role needs what granting it would need.
 Grants, tokens, and changes to providers are in the activity log.
 
+## A sandbox's screen
+
+A [screen](/docs/guides/give-a-sandbox-a-screen) shows you what a program in a sandbox draws, which can be anything, such as a fake sign-in form.
+
+The page around it comes from Capsid, with a policy that lets the browser run only its own script.
+From the sandbox it gets pixels and text for the clipboard, so a hostile sandbox can't use the pass that opened the page.
+Capsid's own client, which takes screenshots, checks the size of every picture against the screen's before it reads it, and refuses screens above 3840 × 2160.
+
+Whoever sees a screen controls it, so it's worth as much as a shell in the sandbox.
+A route to screens is never public, and making one needs `instance.exec`.
+`capsid screen` serves the page on your own machine, where other users could reach its port, so its address has 32 random bytes.
+
 ## A hostile worker
 
 Suppose that someone takes over one worker host.

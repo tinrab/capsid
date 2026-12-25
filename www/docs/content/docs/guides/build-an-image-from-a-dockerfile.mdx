@@ -64,7 +64,6 @@ If the client disconnects first, the sandbox stops after an hour.
 
 ## Limits
 
-- The built image comes back as a copied file, so its archive can take at most 256 MiB.
 - Nothing is cached between builds: each one pulls its base image and runs every step again.
 - Base images from a private registry don't work yet, because the build has no registry login.
 

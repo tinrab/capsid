@@ -159,6 +159,7 @@ fn guest(root: &StateRoot, node: NodeId, request: &PortRequest) -> Result<UnixSt
         instance: request.instance,
         attempt: request.attempt,
         port: request.port,
+        attached: false,
     };
     backend.open(root, |running| {
         let published = &running.instance.spec.published_ports;

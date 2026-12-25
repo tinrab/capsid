@@ -48,6 +48,7 @@ lint fix="false" package="" features="all":
     cargo xtask api-schema --check
     if command -v pnpm >/dev/null; then
         node sdk/typescript/sdk/scripts/generate.ts --check
+        node capsid-screen/viewer/scripts/generate.ts --check
         pnpm --silent turbo run lint typecheck format:check --output-logs=errors-only
     fi
     cargo clippy "${scope[@]}" --all-targets "${features[@]}" --locked "${fixes[@]}" -- -D warnings

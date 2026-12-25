@@ -952,6 +952,7 @@ export type FunctionSpec = {
   reuse?: boolean;
   runtime?: Runtime;
   schedule?: Schedule | null;
+  screen?: boolean;
   secrets?: SecretsDelivery;
   setup_timeout_ms?: number;
   shared?: boolean;
@@ -1243,6 +1244,7 @@ export type InstanceSpec = {
   resources: Resources;
   restart?: RestartPolicy;
   runtime?: Runtime;
+  screen?: boolean;
   secrets?: SecretsDelivery;
   sleep_after_ms?: number | null;
   standby?: Standby;
@@ -2236,6 +2238,7 @@ export type RunSpec = {
   resources?: Resources;
   restart?: RestartPolicy;
   runtime?: Runtime;
+  screen?: boolean;
   secrets?: SecretsDelivery;
   sidecars?: Sidecar[];
   sleep_after_ms?: number | null;
@@ -2575,6 +2578,7 @@ export type Template = {
   resources?: Resources;
   restart?: RestartPolicy;
   runtime?: Runtime;
+  screen?: boolean;
   secrets?: SecretsDelivery;
   seed?: string | null;
   sidecars?: Sidecar[];

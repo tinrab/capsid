@@ -135,39 +135,37 @@ Routes from host names to services and functions.
 
 ### capsid route put
 
-Create or change a route from a host name to a service, a function, a script, a durable class, or the cluster's API.
+Create or change a route from a host name to a service, a sandbox, the screens of sandboxes, a function, a script, a durable class, or the cluster's API.
 
 ```txt
-capsid route put [OPTIONS] <NAME>
+capsid route put [OPTIONS] <--service <SERVICE>|--sandbox <SANDBOX>|--screens|--function <FUNCTION>|--script <SCRIPT>|--durable <DURABLE>|--api> <NAME>
 ```
 
-| Option                              | Default | Values                    | Meaning                                                                                                        |
-| ----------------------------------- | ------- | ------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `--service SERVICE`                 | none    |                           | The service the route leads to                                                                                 |
-| `--port PORT`                       | none    | 1 or more                 | One of the service's `exposed_ports`                                                                           |
-| `--function FUNCTION`               | none    |                           | The function the route calls                                                                                   |
-| `--script SCRIPT`                   | none    |                           | A script of the project, which the project's script host runs                                                  |
-| `--durable DURABLE`                 | none    |                           | A durable class backed by a script; the key is the first path segment below the route's path                   |
-| `--api`                             | none    |                           | The cluster's API, for clients and agents on the internet; needs `--access` public and a cluster administrator |
-| `--key-header KEY_HEADER`           | none    |                           | Take the durable's key from this header instead of the path, such as x-room                                    |
-| `--host HOST`                       |         |                           | Such as chat.acme.example; by default the route's name below the project's domain                              |
-| `--path PATH`                       | `/`     |                           | The requests it takes: those for this path and below it                                                        |
-| `--access ACCESS`                   | `key`   | `key`, `people`, `public` | `key` for an API key, `people` also for those who open it with `capsid open`, or `public` for anyone           |
-| `--sticky-header STICKY_HEADER`     | none    |                           | Send requests with the same value of this header to the same replica while it has room                         |
-| `--concurrency CONCURRENCY`         | `64`    |                           | The most requests that one replica gets at once                                                                |
-| `--waiting WAITING`                 | `128`   |                           | The most requests that wait at each edge                                                                       |
-| `--wait-timeout WAIT_TIMEOUT`       | none    |                           | How long a request may wait for a replica, such as 5m                                                          |
-| `--idle-timeout IDLE_TIMEOUT`       | none    |                           | How long a request or its response may be silent, such as 5m                                                   |
-| `--request-timeout REQUEST_TIMEOUT` |         |                           | How long a whole request may take; there's no limit by default                                                 |
-| `--body BODY`                       | `32`    |                           | The largest request body, in MiB                                                                               |
+| Option                              | Default | Values                    | Meaning                                                                                                                                                                                |
+| ----------------------------------- | ------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--service SERVICE`                 | none    |                           | The service the route leads to                                                                                                                                                         |
+| `--sandbox SANDBOX`                 | none    |                           | The sandbox the route leads to; needs `instance.exec` on it                                                                                                                            |
+| `--screens`                         | none    |                           | The screens of the project's sandboxes that run with `--screen`, each at its sandbox's name below the route's path; needs `--access` people or key, and `instance.exec` on the project |
+| `--function FUNCTION`               | none    |                           | The function the route calls                                                                                                                                                           |
+| `--script SCRIPT`                   | none    |                           | A script of the project, which the project's script host runs                                                                                                                          |
+| `--durable DURABLE`                 | none    |                           | A durable class backed by a script; the key is the first path segment below the route's path                                                                                           |
+| `--api`                             | none    |                           | The cluster's API, for clients and agents on the internet; needs `--access` public and a cluster administrator                                                                         |
+| `--port PORT`                       | none    | 1 or more                 | The port of `--service`, one of its `exposed_ports`, or any port of `--sandbox`                                                                                                        |
+| `--key-header KEY_HEADER`           | none    |                           | Take the durable's key from this header instead of the path, such as x-room                                                                                                            |
+| `--host HOST`                       |         |                           | Such as chat.acme.example; by default the route's name below the project's domain                                                                                                      |
+| `--path PATH`                       | `/`     |                           | The requests it takes: those for this path and below it                                                                                                                                |
+| `--access ACCESS`                   | `key`   | `key`, `people`, `public` | `key` for an API key, `people` also for those who open it with `capsid open`, or `public` for anyone                                                                                   |
+| `--sticky-header STICKY_HEADER`     | none    |                           | Send requests with the same value of this header to the same replica while it has room                                                                                                 |
+| `--concurrency CONCURRENCY`         | `64`    |                           | The most requests that one replica gets at once                                                                                                                                        |
+| `--waiting WAITING`                 | `128`   |                           | The most requests that wait at each edge                                                                                                                                               |
+| `--wait-timeout WAIT_TIMEOUT`       | none    |                           | How long a request may wait for a replica, such as 5m                                                                                                                                  |
+| `--idle-timeout IDLE_TIMEOUT`       | none    |                           | How long a request or its response may be silent, such as 5m                                                                                                                           |
+| `--request-timeout REQUEST_TIMEOUT` |         |                           | How long a whole request may take; there's no limit by default                                                                                                                         |
+| `--body BODY`                       | `32`    |                           | The largest request body, in MiB                                                                                                                                                       |
 
 **Rules**
 
-- `--service` can't be used with `--function`, `--script`, `--durable`, or `--api`.
-- `--port` can't be used with `--function`, `--script`, `--durable`, or `--api`.
-- `--function` can't be used with `--script`, `--durable`, or `--api`.
-- `--script` can't be used with `--durable` or `--api`.
-- `--durable` can't be used with `--api`.
+- One of `--service`, `--sandbox`, `--screens`, `--function`, `--script`, `--durable`, or `--api` is required.
 
 ### capsid route ls
 

@@ -96,6 +96,8 @@ export interface CreateOptions {
   lifetime?: number;
   // Seconds idle after which it sleeps until its next use.
   sleepAfter?: number;
+  // The image has a VNC server on port 5900, which a route with screens shows.
+  screen?: boolean;
   labels?: Record<string, string>;
   // Any other field of the run, which wins over the options above.
   spec?: Partial<RunSpec>;
@@ -444,6 +446,7 @@ export class Sandbox {
       working_directory: options.workdir,
       lifetime_ms: milliseconds(options.lifetime),
       sleep_after_ms: milliseconds(options.sleepAfter),
+      screen: options.screen,
       placement: options.labels === undefined ? undefined : { labels: options.labels },
       ...options.spec,
     };

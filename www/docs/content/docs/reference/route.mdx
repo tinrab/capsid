@@ -3,7 +3,8 @@ title: Route
 description: The options of routes and API keys, who can call a route, what your program gets, and the statuses a client sees.
 ---
 
-A route sends the HTTP requests for a host name and a path to a service, a function, a script, a durable class, or the cluster's API.
+A route sends the HTTP requests for a host name and a path to a service, a sandbox, a function, a script, a durable class, or the cluster's API.
+It can also show the [screens](#screens) of sandboxes.
 You create one with [`capsid route put`](/docs/reference/cli/scripts-and-routes#capsid-route-put), and every [edge](/docs/reference/edge) of the cluster serves it.
 
 ```sh
@@ -22,6 +23,8 @@ A route has one target:
 | Target                | Sends requests to                                                                       |
 | --------------------- | --------------------------------------------------------------------------------------- |
 | `--service`, `--port` | The ready replicas of a [service](/docs/reference/kinds), at one of its `exposed_ports` |
+| `--sandbox`, `--port` | One [sandbox](#sandboxes), at any of its ports                                          |
+| `--screens`           | The [screens](#screens) of the project's sandboxes, each at its sandbox's name          |
 | `--function`          | A [function](#functions), as calls                                                      |
 | `--script`            | The `fetch` handler of a [script](#scripts)                                             |
 | `--durable`           | The object of a script-backed [durable class](#durables) that the request's key names   |
@@ -86,7 +89,7 @@ The other options are:
   Other `Authorization` headers reach your program.
 
 To manage routes, you need the role `member`.
-Putting a route to a durable class also needs `durable.read` on the class.
+Some targets need [more than that](/docs/reference/roles#requests-that-need-more-than-one-action).
 
 ## People
 
@@ -170,6 +173,47 @@ A request for a service whose replica [sleeps](/docs/guides/let-idle-sandboxes-s
 An open request or WebSocket keeps the replica awake.
 If the replica can't wake in that time, the client gets a 504.
 `capsid inspect` on the replica shows the reason in `sleep_error`.
+
+## Sandboxes
+
+```sh
+capsid route put preview --sandbox box --port 3000 --access people
+```
+
+A route with `--sandbox` leads to one port of a sandbox, such as a web app that an agent is writing.
+
+**Rules**
+
+- The port doesn't need to be published or listed in `exposed_ports`.
+  So putting the route needs `instance.exec` on the sandbox, or on the project before the sandbox exists.
+- The route names the sandbox, not one instance.
+  After you remove the sandbox and start another one with the same name, the route leads to that one.
+- If the sandbox [sleeps](/docs/reference/sleep-and-standby), a request wakes it and waits for it, for at most `--wait-timeout`.
+- Without the sandbox, or if it has stopped, requests get a 503.
+
+## Screens
+
+```sh
+capsid run -d --name studio --screen blender
+capsid route put screens --screens --access people
+capsid open https://screens.acme.example/studio
+```
+
+A route with `--screens` shows the [screen](/docs/guides/give-a-sandbox-a-screen) of each sandbox at the sandbox's name below the route's path.
+In your browser, you see the screen and control it with your mouse and keyboard.
+
+**Rules**
+
+- The route shows the sandboxes and replicas of the project that have [`screen`](/docs/reference/manifest#network), at most 256 of them, the newest first.
+  Sandboxes that start later appear without a change to the route.
+- `--access` is `people` or `key`, and `public` is refused, because whoever sees a screen controls the sandbox.
+- Putting the route needs `instance.exec` on the project.
+  Everyone with `route.act` can then use the screens.
+- The edge serves the page itself, and connects it to the VNC server on port 5900 of the sandbox.
+  Nothing from the sandbox runs in your browser; it only sends pixels and the text of its clipboard.
+- Opening a screen wakes a sandbox that sleeps, and an open screen keeps the sandbox awake.
+  If no VNC server answers within a minute, the page says so.
+- `--body`, `--sticky-header`, and the timeouts don't apply.
 
 ## Functions
 

@@ -15,6 +15,7 @@
     "survive-the-loss-of-a-host",
     "share-a-directory-between-sandboxes",
     "share-files-with-a-bucket",
+    "give-a-sandbox-a-screen",
     "use-gpus",
     "share-a-model",
     "connect-to-a-sandbox-over-ssh",

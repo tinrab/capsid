@@ -1,4 +1,4 @@
-use std::{net::Ipv4Addr, process::Stdio, time::Duration};
+use std::{net::Ipv4Addr, time::Duration};
 
 use capsid_client::{Client, Credentials};
 use capsid_core::{
@@ -18,9 +18,11 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{TcpListener, TcpStream},
-    process, time,
+    time,
 };
 use url::{Url, form_urlencoded};
+
+use crate::web_page;
 
 const MAX_REQUEST_BYTES: usize = bytes_usize(8 * KIB);
 
@@ -32,23 +34,6 @@ const SIGNED_IN: &str = "<!doctype html>\n<meta charset=\"utf-8\">\n<title>Signe
 
 const FAILED: &str = "<!doctype html>\n<meta charset=\"utf-8\">\n<title>Not signed in</title>\n\
      <p>The sign-in did not finish. The terminal says why.</p>\n";
-
-// Opens `url` in the person's browser; false when there is none to open.
-pub(crate) async fn open(url: &str) -> bool {
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    process::Command::new(opener)
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await
-        .is_ok_and(|status| status.success())
-}
 
 // Signs a person in through the route to the API at `credentials.url`, as
 // the built-in `capsid` OAuth client: the browser comes back to a loopback
@@ -90,7 +75,7 @@ pub(crate) async fn sign_in(credentials: &Credentials) -> Result<(Session, Strin
         .append_pair("code_challenge_method", S256)
         .append_pair("resource", &resource);
     eprintln!("To sign in, open {authorize}");
-    if !open(authorize.as_str()).await {
+    if !web_page::open(authorize.as_str()).await {
         eprintln!("no browser could be opened here; open the link yourself");
     }
 

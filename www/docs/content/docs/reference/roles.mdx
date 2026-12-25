@@ -127,6 +127,8 @@ These work only in a role that is granted on the cluster.
 | Commit a sandbox to an image             | `instance.exec` and `image.write`                                            |
 | Share an image with the whole cluster    | `image.write` on the cluster                                                 |
 | Put a route in front of a durable class  | `route.write` and `durable.read` on the class                                |
+| Put a route in front of a sandbox        | `route.write` and `instance.exec` on the sandbox                             |
+| Put a route in front of screens          | `route.write` and `instance.exec` on the project                             |
 | Put a route in front of Capsid's own API | `route.write` and `cluster.write`                                            |
 | `capsid object rm --force`               | `object.write`, and `kind.write` on the kind in the project that declares it |
 | `capsid price set`                       | `project.write` on the project above, or on the cluster                      |
@@ -149,6 +151,7 @@ These work only in a role that is granted on the cluster.
 - `KIND` is `hook`, `api_key`, or any kind [in a project](#in-a-project) except `image`, `artifact`, and `bundle`.
 - Someone with grants only on some objects sees only those in lists.
 - Opening a route for people needs `route.act` on the project, because one sign-in opens every page of the host.
+  If the project has a [route to screens](/docs/reference/route#screens), `route.act` also gives the control of its sandboxes that have a screen.
 
 To let a token write the objects of one kind and nothing else:
 

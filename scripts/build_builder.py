@@ -65,8 +65,8 @@ BUILDKIT_DIRECTORIES = (
 BUSYBOX_APPLETS = ("sh", "cat", "kill", "mkdir", "sleep", "ls", "mount", "rm")
 
 # Starts buildkitd, runs one `buildctl build` with the wrapper's arguments, and
-# stops the daemon; the overlay snapshotter can't stack on the guest's overlay
-# root, so BuildKit copies layers instead.
+# stops the daemon. An overlay can't be on the guest's root, which is one itself,
+# so the layers go to the writable disk under it, `/dev/vdc` in every guest.
 BUILD_WRAPPER = """#!/bin/sh
 set -eu
 socket=unix:///run/buildkit/buildkitd.sock
@@ -75,8 +75,9 @@ mkdir -p /run/buildkit
 if [ ! -e /sys/fs/cgroup/cgroup.controllers ]; then
   mount -t cgroup2 cgroup2 /sys/fs/cgroup
 fi
-buildkitd --addr "$socket" --root /var/lib/buildkit \\
-  --oci-worker-snapshotter=native >/tmp/buildkitd.log 2>&1 &
+mount -t ext4 /dev/vdc /var/lib/buildkit
+buildkitd --addr "$socket" --root /var/lib/buildkit/layers \\
+  --oci-worker-snapshotter=overlayfs >/tmp/buildkitd.log 2>&1 &
 daemon=$!
 tries=0
 until buildctl --addr "$socket" debug workers >/dev/null 2>&1; do

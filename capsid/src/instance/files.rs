@@ -185,6 +185,28 @@ impl<'a> Files<'a> {
         }
     }
 
+    // Copies up to `length` bytes from `offset` to `target`, and says whether
+    // the file ends with them.
+    pub(crate) async fn copy_to(
+        &self,
+        path: &str,
+        mut offset: u64,
+        length: Option<u64>,
+        target: &mut impl Write,
+    ) -> Result<bool> {
+        let mut left = length.unwrap_or(u64::MAX);
+        loop {
+            let (data, end) = self.read(path, offset, left.min(MAX_DATA_BYTES)).await?;
+            offset += len_u64(data.len());
+            left -= len_u64(data.len());
+            target.write_all(&data)?;
+            if end || left == 0 || data.is_empty() {
+                target.flush()?;
+                return Ok(end);
+            }
+        }
+    }
+
     // Writes up to a megabyte at `offset`, making the file if it's missing.
     pub(crate) async fn write_at(
         &self,
@@ -332,32 +354,21 @@ pub(crate) async fn run(args: FsArgs, client: &Client, output: Output) -> Result
 async fn cat(
     files: &Files<'_>,
     path: &str,
-    mut offset: u64,
+    offset: u64,
     length: Option<u64>,
     output: Output,
 ) -> Result<()> {
-    let mut left = length.unwrap_or(u64::MAX);
-    let mut all = Vec::new();
-    let mut stdout = io::stdout().lock();
-    loop {
-        let (data, end) = files.read(path, offset, left.min(MAX_DATA_BYTES)).await?;
-        offset += len_u64(data.len());
-        left -= len_u64(data.len());
-        if output.json {
-            all.extend_from_slice(&data);
-        } else {
-            stdout.write_all(&data)?;
-        }
-
-        if end || left == 0 || data.is_empty() {
-            if output.json {
-                output.describe(&FsReply::Read { data: all, end })?;
-            }
-
-            stdout.flush()?;
-            return Ok(());
-        }
+    if !output.json {
+        files
+            .copy_to(path, offset, length, &mut io::stdout().lock())
+            .await?;
+        return Ok(());
     }
+
+    let mut data = Vec::new();
+    let end = files.copy_to(path, offset, length, &mut data).await?;
+    output.describe(&FsReply::Read { data, end })?;
+    Ok(())
 }
 
 // Writes stdin a megabyte at a time: the first piece replaces the file, or

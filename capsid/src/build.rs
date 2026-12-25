@@ -1,4 +1,4 @@
-use std::{mem, path::PathBuf, process::ExitCode, time::Duration};
+use std::{fs::File, mem, path::PathBuf, process::ExitCode, time::Duration};
 
 use capsid_client::Client;
 use capsid_core::millis;
@@ -15,7 +15,7 @@ use crate::{
     cli::parse,
     egress,
     image::{self, PREPARATION_TIMEOUT},
-    instance::{create, exec},
+    instance::{create, exec, files::Files},
     output::Output,
 };
 
@@ -159,14 +159,8 @@ async fn build(
 
     let staging = tempfile::tempdir()?;
     let archive = staging.path().join("image.tar");
-    client
-        .copy_out(
-            &route::instance_files(sandbox.id),
-            RequestId::new(),
-            Some(sandbox.attempt),
-            OUTPUT.as_bytes().to_vec(),
-            &archive,
-        )
+    Files::of(client, sandbox)?
+        .copy_to(OUTPUT, 0, None, &mut File::create(&archive)?)
         .await?;
     image::import(
         client,

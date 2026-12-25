@@ -17,6 +17,10 @@ pub struct Backend {
     pub attempt: AttemptId,
 
     pub port: NonZeroU16,
+
+    // For someone who may run commands in the sandbox, and so may reach a port
+    // that it doesn't declare.
+    pub attached: bool,
 }
 
 pub struct Running {
@@ -29,7 +33,7 @@ pub struct Running {
 
 impl Backend {
     // Opens the guest's forwarding port after `admits` accepts the running attempt.
-    // Payload starts only after the guest accepts the declared-port handshake.
+    // Payload starts only after the guest accepts the handshake.
     pub fn open(
         &self,
         root: &StateRoot,
@@ -60,7 +64,11 @@ impl Backend {
         }
 
         admits(&running)?;
-        let request = forwarding::Request::new(self.attempt, self.port);
+        let request = if self.attached {
+            forwarding::Request::attached(self.attempt, self.port)
+        } else {
+            forwarding::Request::new(self.attempt, self.port)
+        };
         Ok(Channel::of(root, &running.config.launch()).forward(&request)?)
     }
 }

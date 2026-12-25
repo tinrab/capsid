@@ -10,8 +10,8 @@ use capsid_core::sync::lock;
 use capsid_error::Error;
 use capsid_host::net::ErrorLog;
 use capsid_model::{
-    AttemptId, RouteId,
-    edge::{Destination, Limits, TableRoute},
+    AttemptId, Name, RouteId,
+    edge::{Limits, Replicas, TableRoute},
     private_network::{Canary, Endpoint},
     publication,
 };
@@ -102,10 +102,13 @@ pub(crate) struct Admitted {
 impl Admission {
     // Finds a replica with a free slot and connects to it. Without one, the
     // request waits, which is what wakes the service or makes it larger.
+    // `screen` names the sandbox whose screen the request is for, if the route
+    // leads to screens.
     pub(crate) async fn enter(
         &self,
         upstream: &dyn Upstream,
         route: &TableRoute,
+        screen: Option<&Name>,
         sticky: Option<&[u8]>,
         deadline: Option<Instant>,
     ) -> Result<Admitted, Refusal> {
@@ -115,18 +118,17 @@ impl Admission {
         let mut queued = None;
         loop {
             freed.borrow_and_update();
-            let Some(Destination::Service {
-                workload,
+            let Some(Replicas {
                 port,
                 backends,
                 canary,
+                waits,
                 wakes,
-                ..
-            }) = attempts.destination()
+            }) = attempts.replicas(screen)
             else {
                 return Err(Refusal::Unavailable);
             };
-            if backends.is_empty() && !wakes {
+            if backends.is_empty() && !waits {
                 return Err(Refusal::Unavailable);
             }
 
@@ -136,7 +138,7 @@ impl Admission {
             }
 
             if queued.is_none() {
-                queued = Some((self.queue(route)?, upstream.wait(workload)));
+                queued = Some((self.queue(route)?, upstream.wait(wakes)));
             }
 
             tokio::select! {

@@ -173,6 +173,10 @@ pub struct Launch {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exposed_ports: Vec<NonZeroU16>,
 
+    // A VNC server in it shows a screen at `SCREEN_PORT`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub screen: bool,
+
     // The kinds of its project's events the guest may read.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub events: BTreeSet<event::Kind>,
@@ -268,6 +272,7 @@ impl Launch {
             bundles: Vec::new(),
             published_ports: Vec::new(),
             exposed_ports: Vec::new(),
+            screen: false,
             events: BTreeSet::new(),
             functions: BTreeSet::new(),
             durables: BTreeSet::new(),
@@ -518,6 +523,9 @@ const MIN_SLEEP_AFTER_MS: u64 = MINUTE_MS;
 
 const MAX_SLEEP_AFTER_MS: u64 = 30 * DAY_MS;
 
+// Where the VNC server of a sandbox with a screen listens, on its loopback.
+pub const SCREEN_PORT: NonZeroU16 = NonZeroU16::MIN.saturating_add(5899);
+
 // How long a call waits for the sandbox that it wakes.
 pub const WAKE_WAIT_MS: u64 = 2 * MINUTE_MS;
 
@@ -588,6 +596,7 @@ impl RunSpec {
             bundles: launch.bundles.clone(),
             published_ports: launch.published_ports.clone(),
             exposed_ports: launch.exposed_ports.clone(),
+            screen: launch.screen,
             events: launch.events.clone(),
             functions: launch.functions.clone(),
             durables: launch.durables.clone(),
@@ -743,6 +752,10 @@ pub struct InstanceSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exposed_ports: Vec<NonZeroU16>,
 
+    // A VNC server in it shows a screen at `SCREEN_PORT`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub screen: bool,
+
     // The kinds of its project's events the guest may read.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub events: BTreeSet<event::Kind>,
@@ -814,13 +827,14 @@ impl InstanceSpec {
     // image, the command, its environment and secrets, the resources, and
     // where each volume and dataset is mounted. A fork or a seeded replica
     // has its own name, placement, tags, network attachment, volumes, and time
-    // to sleep after.
+    // to sleep after, and its screen is an entry in the edges' table.
     pub fn check_restorable_as(&self, captured: &Self) -> Result<()> {
         let mut expected = captured.clone();
         expected.name.clone_from(&self.name);
         expected.placement.clone_from(&self.placement);
         expected.tags.clone_from(&self.tags);
         expected.private_network.clone_from(&self.private_network);
+        expected.screen = self.screen;
         expected.sleep_after_ms = self.sleep_after_ms;
         expected.standby = self.standby;
         expected.standby_every_ms = self.standby_every_ms;

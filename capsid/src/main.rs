@@ -2,7 +2,6 @@ mod access;
 mod activity;
 mod address;
 mod api;
-mod browser;
 mod bucket;
 mod build;
 mod bundle;
@@ -73,6 +72,7 @@ mod usage;
 mod version;
 mod volume;
 mod wait;
+mod web_page;
 mod workload;
 mod workspace;
 

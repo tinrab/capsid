@@ -20,6 +20,7 @@ capsid-host.workspace = true
 capsid-identity.workspace = true
 capsid-model.workspace = true
 capsid-protocol.workspace = true
+capsid-screen.workspace = true
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["server-auto", "service", "tokio"] }

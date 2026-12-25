@@ -13,6 +13,7 @@ mod meter;
 mod people;
 mod refusal;
 mod request;
+mod screens;
 mod server;
 mod shared;
 mod upstream;

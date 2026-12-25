@@ -59,7 +59,7 @@ The layers, from the bottom:
 
 1. Shared definitions: `capsid-core`, `capsid-protocol`, `capsid-model`, the OCI crates, `capsid-nix`, `capsid-file`, `capsid-raft`, `capsid-p2p`, and `capsid-relay`.
 2. Guest programs: `capsid-guest`, `capsid-durable-sqlite`, `capsid-agent`, `capsid-builder`, `capsid-workspace`, and `capsid-isolate`, which build for musl and run only in guests.
-3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-kms`, `capsid-acme`, `capsid-oidc`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, and `capsid-issuer`.
+3. Host primitives: `capsid-host`, `capsid-identity`, `capsid-kms`, `capsid-acme`, `capsid-oidc`, `capsid-runtime`, `capsid-task`, `capsid-client`, `capsid-egress`, `capsid-issuer`, and `capsid-screen`.
 4. Storage and errors: `capsid-database`, `capsid-placement`, `capsid-authority`, `capsid-image-catalog`, `capsid-worker-journal`, `capsid-store`, `capsid-error`, and `capsid-fault`.
 5. Node runtime: `capsid-attempt`, `capsid-artifact`, `capsid-bundle`, `capsid-dataset`, `capsid-disk`, `capsid-quorum`, `capsid-durable-storage`, `capsid-segment-log`, `capsid-ledger-storage`, `capsid-network`, `capsid-publication`, `capsid-checkpoint`, `capsid-transfer`, `capsid-volume`, `capsid-supervisor`, and `capsid-preparation`.
 6. Cluster: `capsid-cluster-protocol`, `capsid-membership`, `capsid-cluster-registry`, `capsid-egress-authority`, `capsid-attachment`, `capsid-proxy`, `capsid-edge`, and `capsid-announce`.
@@ -135,6 +135,9 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   The gateway reaches its accounting authority through the `Authority` trait, which the egress helper process in `capsid-daemon` implements.
 - `capsid-issuer`: database credentials that a controller creates for one attempt and revokes when it ends, with the PostgreSQL issuer.
 
+- `capsid-screen`: the screens of sandboxes, which are VNC servers on their port 5900: a VNC client for pictures, clicks, and keys, which takes only the raw encoding and checks every size a guest sends, the page that shows a screen, and the bridge between the page's WebSocket and the port.
+  The page inlines noVNC, which the pnpm package in `viewer/` bundles into `src/viewer.html`; `just lint` checks that the two match.
+
 ### Storage and errors
 
 - `capsid-database`: what the SQLite databases share: `StoreError`, opening a database and checking its schema version, the `records` helpers that run named statements, record encoding, `Target` lookups, and transaction helpers.
@@ -202,7 +205,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
   The controller's half is in `capsid-cluster`.
 - `capsid-attachment`: the attachment broker: tickets that connect a client to a process, port, or workspace on any worker, worker selection for them, direct connections to workers under a controller's voucher, with the `Delegator`, and targets that name a worker alone, such as the operator's calls to a ledger's sequencer.
 - `capsid-proxy`: service proxies: the routes a controller assigns to proxies, the proxy and relay runtimes, in `ingress` the connections of proxies and publishers to replicas on other workers, and backend connections to a guest port.
-- `capsid-edge`: the HTTP edge: routes by host and path, API keys, the passes that browsers of people carry in `people`, TLS certificates from a directory and from the leader with the TLS-ALPN-01 answer, requests that wait for a replica, limits that hold across edges, calls of functions over HTTP, requests to the owners of durable shards, and in `shared` the connections at shared addresses.
+- `capsid-edge`: the HTTP edge: routes by host and path to whatever has replicas, a service or one sandbox, in `screens` the pages of sandboxes with a screen, API keys, the passes that browsers of people carry in `people`, TLS certificates from a directory and from the leader with the TLS-ALPN-01 answer, requests that wait for a replica, limits that hold across edges, calls of functions over HTTP, requests to the owners of durable shards, and in `shared` the connections at shared addresses.
 - `capsid-announce`: the addresses that several edges share, on the edge's host: the `edge-address` helper that the worker tells each second what to announce and that undoes all of it when it ends, the configurations of BIRD for BGP and of keepalived for a floating address with what they report, the nftables table that lets only the edge's port in and passes packets of unknown connections to another edge, and the checks of `--edge-shared`.
   The leader's half, which tells each edge what to do and which one leaves first in a drain, is in `capsid-cluster`'s `edge::addresses`.
 
@@ -251,7 +254,7 @@ Shared test fixtures sit behind a `testing` feature on the crate that owns them.
 - `sdk/python`: the Python SDK, the `capsid` package.
 - `sdk/typescript`: the TypeScript packages published under `@capsidjs`: `sdk`, the client of the HTTP API with `@capsidjs/sdk/guest` for programs in a sandbox and `@capsidjs/sdk/protocol` for fakes that answer it, whose types `scripts/generate.ts` writes from `schema/api.json`; `testing`, a fake daemon on a Unix socket and ledgers kept in memory, for the tests of programs that use the SDK; and `script`, the types of a script's handlers, `env`, and `ctx`.
   They are ESM with no runtime dependencies, built with `tsc`; `just test-typescript-sdk` runs them against a daemon; their compiler, lint, and format settings are in `sdk/typescript` itself.
-- The root is a pnpm and Turborepo workspace of `www/docs`, the packages in `sdk/typescript`, `examples/databases`, and `examples/scripts/typed`; run `pnpm install`, `pnpm build`, `pnpm lint`, and `pnpm typecheck` from the root.
+- The root is a pnpm and Turborepo workspace of `www/docs`, the packages in `sdk/typescript`, `capsid-screen/viewer`, `examples/databases`, and `examples/scripts/typed`; run `pnpm install`, `pnpm build`, `pnpm lint`, and `pnpm typecheck` from the root.
   Node and pnpm come from the host.
   `www/docs` is the documentation site, built with Fumadocs on TanStack Start; its pages are MDX files in `www/docs/content/docs`, and `pnpm lint` (Oxlint), `pnpm format` (Oxfmt), and `pnpm typecheck` check it.
   It has tabs for getting started and concepts, guides, reference, and architecture; `www/docs/README.md` says what belongs in each and how to write it.

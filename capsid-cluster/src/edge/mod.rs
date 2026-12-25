@@ -31,10 +31,11 @@ use capsid_host::{
 };
 use capsid_membership::{MemberLink, load_membership, p2p};
 use capsid_model::{
-    NodeId, ProjectId, RouteId, WorkloadId,
+    NodeId, ProjectId, RouteId,
     cluster::{REGION_LABEL, Role, WorkerSession},
     durable::ObjectCall,
     edge::{Destination, Exposed, Table, Used, calls::RouteCall},
+    load::Wakes,
     private_network::Endpoint,
     time::UnixMillis,
 };
@@ -191,31 +192,29 @@ impl Share {
                 })?;
                 let mut ingress = BTreeMap::new();
                 for route in &mut table.routes {
-                    match &mut route.to {
-                        Destination::Service { backends, .. } => {
-                            backends.retain(|backend| {
-                                reachable.get(&backend.node).is_some_and(|address| {
-                                    ingress.insert(backend.node, *address);
-                                    true
-                                })
-                            });
-                        }
-                        // A shard whose owner can't be reached waits as one
-                        // without an owner does.
-                        Destination::Durable { shards, .. } => {
-                            for shard in shards {
-                                let address = shard
-                                    .owner
-                                    .and_then(|owner| reachable.get(&owner.node).copied());
-                                match (shard.owner, address) {
-                                    (Some(owner), Some(address)) => {
-                                        ingress.insert(owner.node, address);
-                                    }
-                                    _ => shard.owner = None,
+                    for replicas in route.to.replicas_mut() {
+                        replicas.backends.retain(|backend| {
+                            reachable.get(&backend.node).is_some_and(|address| {
+                                ingress.insert(backend.node, *address);
+                                true
+                            })
+                        });
+                    }
+
+                    // A shard whose owner can't be reached waits as one
+                    // without an owner does.
+                    if let Destination::Durable { shards, .. } = &mut route.to {
+                        for shard in shards {
+                            let address = shard
+                                .owner
+                                .and_then(|owner| reachable.get(&owner.node).copied());
+                            match (shard.owner, address) {
+                                (Some(owner), Some(address)) => {
+                                    ingress.insert(owner.node, address);
                                 }
+                                _ => shard.owner = None,
                             }
                         }
-                        Destination::Function { .. } | Destination::Api | Destination::Missing => {}
                     }
                 }
 
@@ -493,8 +492,8 @@ impl Upstream for Replicas {
         })
     }
 
-    fn wait(&self, workload: WorkloadId) -> Waiting {
-        Box::new(self.calls.wait_at_edge(workload))
+    fn wait(&self, wakes: Wakes) -> Waiting {
+        Box::new(self.calls.wait_at_edge(wakes))
     }
 
     fn used(&self, route: RouteId, used: Used) {
@@ -624,15 +623,17 @@ where
         return Ok(());
     }
 
+    let attached = exposed.attached;
     let guest = task::spawn_blocking(move || {
         let backend = Backend {
             node: here,
             instance: backend.instance,
             attempt: backend.attempt,
             port,
+            attached,
         };
         backend.open(&root, |running| {
-            if !running.instance.spec.exposed_ports.contains(&port) {
+            if !attached && !running.instance.spec.exposed_ports.contains(&port) {
                 return Err(Error::denied("the replica doesn't expose the port"));
             }
             Ok(())

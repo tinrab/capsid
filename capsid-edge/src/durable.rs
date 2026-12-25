@@ -14,6 +14,16 @@ use crate::{
     upstream::{Connected, Upstream},
 };
 
+// What `path` has after the path of the route and a slash.
+pub(crate) fn below<'a>(route_path: &str, path: &'a str) -> Option<&'a str> {
+    let rest = if route_path == "/" {
+        path
+    } else {
+        path.strip_prefix(route_path)?
+    };
+    rest.strip_prefix('/')
+}
+
 // The key of the durable a request to `path` reaches through a route at
 // `route_path`: the first path segment below it, or the value of the header
 // that `source` names.
@@ -24,16 +34,7 @@ pub(crate) fn key(
     headers: &HeaderMap,
 ) -> Result<String, Refusal> {
     let key = match source {
-        KeySource::Path => {
-            let below = if route_path == "/" {
-                Some(path)
-            } else {
-                path.strip_prefix(route_path)
-            };
-            below
-                .and_then(|below| below.strip_prefix('/'))
-                .and_then(|below| below.split('/').next())
-        }
+        KeySource::Path => below(route_path, path).and_then(|below| below.split('/').next()),
         KeySource::Header { header } => {
             let mut values = headers.get_all(header.as_str()).iter();
             match (values.next(), values.next()) {

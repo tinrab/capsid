@@ -61,6 +61,7 @@ members = [
     "capsid-relay",
     "capsid-relocation",
     "capsid-runtime",
+    "capsid-screen",
     "capsid-segment-log",
     "capsid-ledger-storage",
     "capsid-store",
@@ -135,6 +136,7 @@ default-members = [
     "capsid-relay",
     "capsid-relocation",
     "capsid-runtime",
+    "capsid-screen",
     "capsid-segment-log",
     "capsid-ledger-storage",
     "capsid-store",
@@ -213,6 +215,7 @@ capsid-registry = { version = "0.1.0-alpha.4", path = "capsid-registry" }
 capsid-relay = { version = "0.1.0-alpha.4", path = "capsid-relay" }
 capsid-relocation = { version = "0.1.0-alpha.4", path = "capsid-relocation" }
 capsid-runtime = { version = "0.1.0-alpha.4", path = "capsid-runtime" }
+capsid-screen = { version = "0.1.0-alpha.4", path = "capsid-screen" }
 capsid-segment-log = { version = "0.1.0-alpha.4", path = "capsid-segment-log" }
 capsid-store = { version = "0.1.0-alpha.4", path = "capsid-store" }
 capsid-supervisor = { version = "0.1.0-alpha.4", path = "capsid-supervisor" }
@@ -259,6 +262,7 @@ lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "x
 nix = "0.31.3"
 openraft = "0.9.21"
 percent-encoding = "2"
+png = "0.18.1"
 postgres-protocol = "0.6"
 rcgen = { version = "0.14", default-features = false }
 reqwest = { version = "=0.13.5", default-features = false }

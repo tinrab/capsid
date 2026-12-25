@@ -4674,6 +4674,9 @@
             }
           ]
         },
+        "screen": {
+          "type": "boolean"
+        },
         "secrets": {
           "$ref": "#/$defs/SecretsDelivery"
         },
@@ -6159,6 +6162,9 @@
         "runtime": {
           "$ref": "#/$defs/Runtime",
           "default": "firecracker"
+        },
+        "screen": {
+          "type": "boolean"
         },
         "secrets": {
           "$ref": "#/$defs/SecretsDelivery"
@@ -10940,6 +10946,9 @@
           "$ref": "#/$defs/Runtime",
           "default": "firecracker"
         },
+        "screen": {
+          "type": "boolean"
+        },
         "secrets": {
           "$ref": "#/$defs/SecretsDelivery"
         },
@@ -12608,6 +12617,9 @@
         "runtime": {
           "$ref": "#/$defs/Runtime",
           "default": "firecracker"
+        },
+        "screen": {
+          "type": "boolean"
         },
         "secrets": {
           "$ref": "#/$defs/SecretsDelivery"

@@ -102,6 +102,12 @@ pub(crate) struct RunArgs {
     environment: Vec<String>,
 
     #[arg(
+        long,
+        help = "The image has a VNC server on port 5900; a route with --screens shows it"
+    )]
+    screen: bool,
+
+    #[arg(
         long = "secret-env",
         value_name = "ENV=SECRET[@REVISION]",
         help = "A variable whose value is a secret of the project"
@@ -531,6 +537,7 @@ async fn run_spec(client: &Client, args: RunArgs, request_id: RequestId) -> Resu
         bundles: args.bundles,
         published_ports: args.published_ports,
         exposed_ports: Vec::new(),
+        screen: args.screen,
         events: args.events.into_iter().collect(),
         functions: args.functions.into_iter().collect(),
         durables: args.durables.into_iter().collect(),

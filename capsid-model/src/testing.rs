@@ -41,6 +41,7 @@ pub fn instance_spec() -> InstanceSpec {
         bundles: Vec::new(),
         published_ports: Vec::new(),
         exposed_ports: Vec::new(),
+        screen: false,
         events: BTreeSet::new(),
         functions: BTreeSet::new(),
         durables: BTreeSet::new(),

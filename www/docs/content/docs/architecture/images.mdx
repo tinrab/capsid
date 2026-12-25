@@ -142,7 +142,7 @@ A build after an upgrade of the guest assets points the name at the new image.
 You can't give an image of your own the name `capsid-buildkit` or `capsid-isolate`.
 
 Each step of the Dockerfile runs in a runc container inside the VM.
-BuildKit copies layers there and doesn't stack overlays, because the VM's root is an overlay already.
+The VM's root is an overlay, which can't hold another one, so BuildKit keeps its layers on the writable disk below it.
 
 ## Limits
 
