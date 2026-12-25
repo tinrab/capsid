@@ -63,6 +63,8 @@ A checkpoint restores only on a worker in the same mode whose daemon runs as the
 | Datasets    | One disk for each dataset version that the instance reads | no                       |
 
 The agent lays the private disk over the application disk, so your program sees one filesystem.
+That filesystem is the root of the mount namespace that your program runs in, and the other disks aren't in it.
+A program can make user namespaces there, which Chromium's sandbox and rootless containers need.
 
 ### Memory that the guest frees
 

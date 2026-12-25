@@ -120,12 +120,31 @@ Before the programs continue, the agent takes these steps:
 - It mixes fresh random bytes from the host into the kernel's random number generator.
 - It gives a fork a machine ID of its own.
 - It fetches fresh identity tokens, because the old ones belonged to another attempt.
+- It zeros the memory that programs marked with `MADV_WIPEONFORK`.
+- It ends the TCP connections and connected UDP sockets that lead out of the sandbox.
 
-The agent can't repair what is inside your programs.
-Connections to other machines are broken in the restored VM, so a program has to connect again.
+The connections can't continue: the other end is gone, or it belongs to the original.
+A program gets the error `ECONNABORTED` from such a connection, so it can connect again at once.
+Connections between programs of the same sandbox stay open.
 
-A program that asks the kernel for random bytes each time is safe.
-If a program seeded a random number generator of its own before the checkpoint, every fork produces the same numbers.
+### Random numbers in copies
+
+Whether two copies of a program draw the same random numbers depends on where the numbers come from:
+
+| Source                                                       | In copies                                                                 |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| The kernel, through `getrandom` or `/dev/urandom`            | Different                                                                 |
+| BoringSSL, as in Chromium, and AWS-LC                        | Different, because they mark a page with `MADV_WIPEONFORK` and seed again |
+| OpenSSL, as in Node's `crypto` and Python's `ssl`            | The same, if the program used it before the checkpoint                    |
+| `Math.random()`, Python's `random`, and other seeded sources | The same, if they were seeded before the checkpoint                       |
+
+OpenSSL detects a copy by its process ID, which a restored process keeps.
+Capsid can't seed it from outside the program.
+The same random bytes in two copies can mean the same keys and session IDs, so a program that makes any has to act after a fork:
+
+- A Python program calls `ssl.RAND_add(os.urandom(32), 32)` and `random.seed()` when it reads the [event](/docs/reference/guest-api#sleep-and-wake) `forked` or `restored`.
+  The Python SDK does this for functions that start from a snapshot.
+- Node has no such call, so a Node program has to start its work in a new process.
 
 ## What a checkpoint has to match
 
@@ -155,7 +174,7 @@ Only Firecracker instances can be checkpointed, and these can't:
 - instances started with `--rm`.
 
 An instance on a private network can.
-Connections that were open through that network break in the restored instance or the fork.
+Connections that were open through that network end in the restored instance or the fork.
 An instance that reads datasets can too, and its fork reads the same versions.
 
 A replica of a service can be checkpointed only with `--keep-running`.

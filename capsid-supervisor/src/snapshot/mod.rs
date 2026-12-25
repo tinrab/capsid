@@ -26,9 +26,7 @@ use capsid_model::{
     time::BootId,
     versions,
 };
-use capsid_protocol::{
-    CheckpointId, ContentDigest, HexDigest, boot::Network, checkpoint::Action,
-};
+use capsid_protocol::{CheckpointId, ContentDigest, HexDigest, boot::Network, checkpoint::Action};
 use capsid_runtime::{
     BootFiles, Channel, DiskSource, Process, Purpose, RuntimeConfig,
     firecracker::{

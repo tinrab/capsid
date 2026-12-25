@@ -21,6 +21,7 @@ from sdk_project import SdkProject
 APP = """
 import os
 import random
+import ssl
 import time
 import uuid
 
@@ -42,6 +43,8 @@ class Model:
     @capsid.enter
     def load(self):
         time.sleep(4)
+        # Seeds the generator of OpenSSL, which a copy keeps.
+        ssl.RAND_bytes(8)
         self.token = "{version}" + uuid.uuid4().hex
         open("/var/tmp/loaded", "w").write(self.token)
 
@@ -58,7 +61,7 @@ class Model:
             "instance": self.instance,
             "asked": capsid.identity()["instance"],
             "random": random.random(),
-            "bytes": os.urandom(8).hex(),
+            "bytes": ssl.RAND_bytes(8).hex(),
             "skew": time.time(),
         }}
 

@@ -103,8 +103,8 @@ The [guest API](/docs/reference/guest-api#sleep-and-wake) has the same for other
   Without room in it, the call fails with `quota_exceeded`, and the sandbox stays asleep.
 - A wake starts a new attempt of the same instance, with the same name, files, memory, and volumes.
   Its clock is set again, and its kernel gets fresh random bytes.
-- Connections through a private network that were open when it fell asleep end.
-- If the saved memory can't be restored, the sandbox boots afresh, and `sleep_error` says why.
+- Connections to other machines that were open when it fell asleep end, and the program gets an error from them.
+- If the saved memory can't be restored, the sandbox boots afresh with the files it had, and `sleep_error` says why.
 
 ### Published ports
 
