@@ -7,10 +7,14 @@ use capsid_model::{
     relocation::MoveRequest,
     restart::{Control, Decision, Phase, Plan, Policy, decision},
     volume::{Filesystem, backup},
+    worker::CleanupState,
 };
 
 use super::*;
-use crate::testing::{self, candidate, new_instance, small_spec, valid_name, workers::Workers};
+use crate::{
+    controller::dispatch::tests::observation,
+    testing::{self, candidate, new_instance, small_spec, valid_name, workers::Workers},
+};
 
 const MARK_RESTORED: &str = "
     UPDATE execution_channels
@@ -23,20 +27,7 @@ fn restore(store: &mut ControllerStore) -> Result {
 }
 
 fn held(instance: &Instance) -> Held {
-    Held {
-        instance: instance.id,
-        attempt: instance.attempt,
-        previous_attempt: instance.previous_attempt,
-        desired: instance.desired,
-        startup_workspaces: instance.startup_workspaces.clone(),
-        mounts: instance
-            .spec
-            .mounts
-            .iter()
-            .map(|mount| mount.volume)
-            .collect(),
-        attempts: BTreeSet::from([instance.attempt]),
-    }
+    Held::of(instance, BTreeSet::from([instance.attempt]))
 }
 
 fn inventory(instances: Vec<Held>) -> Inventory {
@@ -102,6 +93,14 @@ fn test_a_restored_channel_goes_on_after_the_workers_receipt_and_names_strays() 
         .map(|command| (command.sequence.get(), command.instance.id))
         .collect();
     assert_eq!(sent, [(8, first.instance.id), (9, second.instance.id)]);
+
+    // The worker reports that it stopped the stray.
+    let mut stopped = second;
+    stopped.instance.id = unknown;
+    let observed = ObservedState::Stopped { outcome: None };
+    let report = observation(&stopped, 1, observed, CleanupState::Pending)?;
+    store.worker_observation(node, &report, UnixMillis::now())?;
+    assert_eq!(store.worker_strays(node)?, []);
     Ok(())
 }
 
@@ -271,7 +270,7 @@ fn test_an_instance_that_restarted_since_goes_on_with_its_newest_attempt() -> Re
 }
 
 #[test]
-fn test_volumes_that_a_worker_removed_or_lacks_after_a_restore() -> Result {
+fn test_a_restored_leader_takes_in_what_a_worker_did_to_its_volumes() -> Result {
     let mut store = testing::store()?;
     let node = NodeId::new();
     let mut volumes = Vec::new();
@@ -299,12 +298,12 @@ fn test_volumes_that_a_worker_removed_or_lacks_after_a_restore() -> Result {
         name: None,
     };
     let pending = store.create_backup("removed", &request, UnixMillis::now())?;
+    let target = NodeId::new();
     let request = MoveRequest {
         request_id: RequestId::new(),
-        node: Some(NodeId::new()),
+        node: Some(target),
         force: false,
     };
-    let target = request.node.ok_or("no target")?;
     let copy = store.move_volume("missing", &request, target, UnixMillis::now())?;
     restore(&mut store)?;
     let mut unclaimed = volumes[0].clone();

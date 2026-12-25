@@ -337,8 +337,8 @@ impl ControllerStore {
         self.forget_sleep(&instance, &record, None, now)
     }
 
-    // A lost worker took the checkpoint with it, so its sandbox failed there as
-    // a running one did.
+    // The checkpoint went with its worker, or is missing there after a restore, so
+    // the sandbox failed as a running one would.
     pub(crate) fn lose_sleep(
         &mut self,
         id: InstanceId,

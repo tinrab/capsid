@@ -169,7 +169,7 @@ async fn get_object(
         return Ok((status, headers).into_response());
     };
 
-    let on = control::ReadOn {
+    let on = control::ContinueRead {
         target,
         digest: object.digest.clone(),
     };

@@ -93,7 +93,7 @@ These workers reconnect automatically:
 These hosts had controllers, and come back with `capsid node join-controller --replace`:
   9f0bc231-fdc2-47ab-b6e7-07055d3aa4ad
   c51b5f0a-7d0e-4c0b-8a53-2f1d6f0f9e11
-`capsid cluster nodes` shows which ones have; `capsid cluster forget` gives up one whose host is gone.
+`capsid cluster nodes` shows which hosts are back; give up one that is gone with `capsid cluster forget`.
 Capsid is ready at unix:///run/capsid/api.sock (system service capsid.service)
 ```
 
@@ -148,8 +148,7 @@ A volume comes back from its newest backup, and one without a backup is gone.
 
 ## Certify a host again
 
-A host's certificate is valid for 24 hours, and the host renews it an hour before it ends.
-After an outage it has another week to do that, so a host that comes back within a week needs nothing from you.
+A host that comes back within a week of its last contact with a controller needs nothing from you: it renews its [certificate](/docs/architecture/cluster-network#certificates-that-expire-in-a-day) automatically.
 
 After that, the daemon ends with an error, and systemd starts it again every five seconds.
 On the host, look at the reason:

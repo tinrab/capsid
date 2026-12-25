@@ -118,13 +118,13 @@ Make this host the only controller of the cluster in a snapshot file, while no d
 capsid cluster snapshot restore [OPTIONS] --state-dir <STATE_DIR> <FILE>
 ```
 
-| Option                  | Default  | Meaning                                                                                        |
-| ----------------------- | -------- | ---------------------------------------------------------------------------------------------- |
-| `--state-dir STATE_DIR` | required | The state directory, which may be empty, or that of another controller                         |
-| `--seal-file SEAL_FILE` | none     | The seal file that opens the snapshot                                                          |
-| `--replace`             | none     | Move the files of the controller that is there aside; its worker keeps everything              |
-| `--endpoint ENDPOINT`   |          | Where other hosts reach this controller; by default the address of the one it follows          |
-| `--revoke NODE`         | none     | A host that joined or was revoked after the state was saved and must not come back; repeatable |
+| Option                  | Default  | Meaning                                                                                                       |
+| ----------------------- | -------- | ------------------------------------------------------------------------------------------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory, which may be empty, or that of another controller                                        |
+| `--seal-file SEAL_FILE` | none     | The seal file that opens the snapshot                                                                         |
+| `--replace`             | none     | Move aside the files of the controller that is there; the sandboxes and volumes of its worker stay            |
+| `--endpoint ENDPOINT`   |          | Where other hosts reach this controller; by default the address it had, or that of the controller it replaces |
+| `--revoke NODE`         | none     | A host that joined or was revoked after the state was saved and must not come back; repeat for several        |
 
 ### capsid cluster rebuild
 
@@ -134,12 +134,12 @@ Make this host's stopped controller the only one of its cluster, with everything
 capsid cluster rebuild [OPTIONS] --state-dir <STATE_DIR>
 ```
 
-| Option                  | Default  | Meaning                                                                                        |
-| ----------------------- | -------- | ---------------------------------------------------------------------------------------------- |
-| `--state-dir STATE_DIR` | required | The state directory to act on                                                                  |
-| `--endpoint ENDPOINT`   |          | Where other hosts reach this controller; by default the address of the one it follows          |
-| `--revoke NODE`         | none     | A host that joined or was revoked after the state was saved and must not come back; repeatable |
-| `--yes`                 | none     | Do it; without this the command only says how far the state here goes                          |
+| Option                  | Default  | Meaning                                                                                                       |
+| ----------------------- | -------- | ------------------------------------------------------------------------------------------------------------- |
+| `--state-dir STATE_DIR` | required | The state directory to act on                                                                                 |
+| `--endpoint ENDPOINT`   |          | Where other hosts reach this controller; by default the address it had, or that of the controller it replaces |
+| `--revoke NODE`         | none     | A host that joined or was revoked after the state was saved and must not come back; repeat for several        |
+| `--yes`                 | none     | Rebuild the cluster; without this, only show how far the state of this controller goes                        |
 
 ### capsid cluster up
 
@@ -625,7 +625,7 @@ capsid node join-controller [OPTIONS] --state-dir <STATE_DIR> --enrollment-file 
 | `--enrollment-file ENROLLMENT_FILE` | required | The file `capsid cluster token` wrote                                                                                                                                         |
 | `--address ADDRESS`                 | required | The address where other hosts reach this controller                                                                                                                           |
 | `--api-listen API_LISTEN`           | none     | Where this controller's daemon will serve the network API; it is stored with the membership, and the daemon listens there unless its own `--api-listen` names another address |
-| `--replace`                         | none     | Move the files of the controller that this host had aside, when the cluster lost or removed it; its worker keeps everything                                                   |
+| `--replace`                         | none     | Move aside the files of the controller that is here, for one that the cluster lost or removed; the sandboxes and volumes of its worker stay                                   |
 
 ### capsid node join
 
@@ -675,7 +675,7 @@ capsid node controllers [OPTIONS] --state-dir <STATE_DIR> <HOST:PORT>...
 
 | Argument       | Default  | Meaning                                         |
 | -------------- | -------- | ----------------------------------------------- |
-| `HOST:PORT...` | required | The address of a controller; repeat it for each |
+| `HOST:PORT...` | required | The address of a controller; repeat for several |
 
 | Option                  | Default  | Meaning                       |
 | ----------------------- | -------- | ----------------------------- |
@@ -830,7 +830,7 @@ capsid proxy controllers [OPTIONS] --state-dir <STATE_DIR> <HOST:PORT>...
 
 | Argument       | Default  | Meaning                                         |
 | -------------- | -------- | ----------------------------------------------- |
-| `HOST:PORT...` | required | The address of a controller; repeat it for each |
+| `HOST:PORT...` | required | The address of a controller; repeat for several |
 
 | Option                  | Default  | Meaning                       |
 | ----------------------- | -------- | ----------------------------- |

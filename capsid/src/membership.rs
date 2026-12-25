@@ -41,7 +41,7 @@ pub(crate) enum Command {
         #[arg(
             required = true,
             value_name = "HOST:PORT",
-            help = "The address of a controller; repeat it for each"
+            help = "The address of a controller; repeat for several"
         )]
         controllers: Vec<Endpoint>,
 

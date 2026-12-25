@@ -32,7 +32,7 @@ pub use inspection::{
 pub use membership::{Connectivity, Membership};
 pub use names::{LOCAL_CONTROLLER, controller_name, proxy_name, server_name, worker_name};
 pub use params::whole_seconds;
-pub use pem::{certificates, key};
+pub use pem::{certificates, key, leaf};
 pub use proof::{Purpose, check_proof, prove};
 pub use tls::{
     Credentials, api_client, api_server, client, node_server, peer_certificate, public_client,

@@ -18,7 +18,7 @@ pub(crate) const ERA_LABEL: &str = "controller_era";
 
 pub(crate) const JOINING_LABEL: &str = "controller_joining";
 
-fn beside(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn beside(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
     PathBuf::from(name)

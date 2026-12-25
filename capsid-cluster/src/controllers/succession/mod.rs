@@ -27,9 +27,6 @@ pub struct Options {
 
     // Hosts that joined after the state was saved and must not come back.
     pub revoke: Vec<NodeId>,
-
-    // Moves the files of a controller that is there aside.
-    pub replace: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -173,16 +170,18 @@ impl<'a> Takeover<'a> {
 }
 
 // Makes the host of `root` the only controller of the cluster in a snapshot, which
-// the keyring's root key opens.
+// the keyring's root key opens. `replace` moves the files of a controller that is
+// there aside.
 pub fn restore(
     root: &StateRoot,
     file: File,
     key: &SealingKey,
+    replace: bool,
     options: Options,
 ) -> Result<(SnapshotHeader, Succeeded)> {
     let _lock = lock(root)?;
     replacement::finish(root)?;
-    check_controller(root, options.replace)?;
+    check_controller(root, replace)?;
     let journal = WorkerJournal::open(&root.worker_db())?;
     let takeover = Takeover::begin(root, journal.node_id()?, options)?;
     let restored = restore_snapshot(

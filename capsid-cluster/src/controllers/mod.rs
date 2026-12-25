@@ -3,6 +3,7 @@ pub(crate) mod certificate;
 mod connections;
 pub(crate) mod keyring;
 pub(crate) mod replacement;
+pub(crate) mod revocation;
 pub(crate) mod succession;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
@@ -129,10 +130,11 @@ pub(crate) fn join(
         request.api,
         now,
     )?;
-    // One that votes has a log, which its files moving aside would take from it.
+    // A voter's log counts toward the majority, and joining again would move it
+    // aside.
     if registry.connection.votes(member) {
         return Err(Error::conflict(format!(
-            "controller {member} joined with this credential already"
+            "controller {member} already joined with this credential"
         )));
     }
 

@@ -58,7 +58,7 @@ const LIST_REFERENCED_IMAGES: &str = "
     UNION
     SELECT image FROM image_names";
 
-const LIST_INSTANCES_ON_WORKER: &str = "SELECT id FROM instances WHERE node = ?1 ORDER BY rowid";
+const LIST_INSTANCE_IDS_ON_WORKER: &str = "SELECT id FROM instances WHERE node = ?1 ORDER BY rowid";
 
 const PUT_ASSIGNMENT: &str = "
     INSERT INTO execution_assignments (instance, record) VALUES (?1, ?2)
@@ -663,7 +663,8 @@ impl ControllerStore {
     }
 
     pub fn completion_ready(&self, instance: &Instance) -> Result<bool> {
-        // Nor does it report them here.
+        // A worker that is lost, or has nothing of the instance, never reports its
+        // completion.
         if instance.arrived || failure::lost(&self.connection, instance.worker)? {
             return Ok(true);
         }
@@ -676,7 +677,8 @@ impl ControllerStore {
 }
 
 pub(crate) fn terminated(connection: &Connection, instance: &Instance) -> Result<bool> {
-    // One that arrived ended before it left the other worker.
+    // Nothing of one that arrived, or that its worker lacks after a restore, runs
+    // there.
     if instance.arrived || failure::lost(connection, instance.worker)? {
         return Ok(true);
     }
@@ -740,7 +742,7 @@ fn issue(
     work: Changed<InstanceId>,
 ) -> Result<(bool, Changed<InstanceId>)> {
     let changed: Vec<InstanceId> = match work {
-        Changed::All => records::values(connection, LIST_INSTANCES_ON_WORKER, [node])?
+        Changed::All => records::values(connection, LIST_INSTANCE_IDS_ON_WORKER, [node])?
             .into_iter()
             .chain(departures::departed(connection, node)?)
             .collect(),

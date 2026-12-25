@@ -30,10 +30,7 @@ pub struct LateRenewal {
 
 impl LateRenewal {
     pub fn sign(membership: &Membership, renewal: Renewal, now: UnixMillis) -> Result<Self> {
-        let certificate = capsid_identity::certificates(&membership.certificate.certificate)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| Error::corrupt("the membership holds no certificate"))?;
+        let certificate = capsid_identity::leaf(&membership.certificate.certificate)?;
         let mut request = Self {
             cluster: membership.cluster.id,
             renewal,

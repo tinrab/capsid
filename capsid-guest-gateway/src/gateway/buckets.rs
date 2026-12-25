@@ -122,7 +122,11 @@ async fn head(context: &Context, bucket: &Name, key: &str) -> Result<Object> {
     operate(context, bucket, operation).await
 }
 
-async fn admit(context: &Context, bucket: &Name, admission: BlobAdmission) -> Result<Admitted> {
+pub(crate) async fn admit(
+    context: &Context,
+    bucket: &Name,
+    admission: BlobAdmission,
+) -> Result<Admitted> {
     operate(context, bucket, BucketOperation::Admit(admission)).await
 }
 

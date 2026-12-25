@@ -341,7 +341,7 @@ fn test_an_owners_routes_name_the_workers_that_bind_the_class() -> Result {
         let new = new_instance(RequestId::new(), spec).on(worker);
         Ok(store.create_instance(new)?.instance)
     };
-    let caller = bind(&mut store, "caller", "rooms", near)?;
+    bind(&mut store, "caller", "rooms", near)?;
     bind(&mut store, "other", "lobbies", far)?;
     assert_eq!(clients(&store)?, [near]);
     let calling = store.private_routes(near)?.durables;
@@ -375,7 +375,6 @@ fn test_an_owners_routes_name_the_workers_that_bind_the_class() -> Result {
     let mut expected = vec![near, hosts.worker, first.worker];
     expected.sort();
     assert_eq!(clients(&store)?, expected);
-    assert_eq!(caller.worker, near);
     Ok(())
 }
 

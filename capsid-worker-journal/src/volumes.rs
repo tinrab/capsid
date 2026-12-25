@@ -36,7 +36,7 @@ const UNCLAIMED_VOLUME_BY_ID: &str = "SELECT record FROM unclaimed_volumes WHERE
 
 const LIST_UNCLAIMED_VOLUMES: &str = "SELECT record FROM unclaimed_volumes ORDER BY id";
 
-const PUT_UNCLAIMED_VOLUME: &str = "INSERT INTO unclaimed_volumes (id, record) VALUES (?1, ?2)";
+const INSERT_UNCLAIMED_VOLUME: &str = "INSERT INTO unclaimed_volumes (id, record) VALUES (?1, ?2)";
 
 const DELETE_UNCLAIMED_VOLUME: &str = "DELETE FROM unclaimed_volumes WHERE id = ?1";
 
@@ -113,8 +113,9 @@ pub(crate) fn list_held(connection: &Connection) -> Result<Vec<Volume>> {
     Ok(volumes)
 }
 
-// Volumes that controllers from an earlier state no longer have: this worker keeps
-// their files, which the state may come back for, and tells nobody of them.
+// Volumes that controllers from an earlier state don't have. This worker keeps
+// their files, since a later state may have them again, and names them only in its
+// inventory.
 fn set_aside(connection: &Connection, snapshot: &Snapshot) -> Result<()> {
     for volume in list_worker_volumes(connection)? {
         if snapshot.volumes.iter().any(|next| next.id == volume.id) {
@@ -125,7 +126,7 @@ fn set_aside(connection: &Connection, snapshot: &Snapshot) -> Result<()> {
         if volume.state != State::Removed {
             records::execute(
                 connection,
-                PUT_UNCLAIMED_VOLUME,
+                INSERT_UNCLAIMED_VOLUME,
                 params![volume.id, records::encode(&volume)?],
             )?;
         }
@@ -160,7 +161,7 @@ pub fn compatible(desired: &State, actual: &State) -> bool {
         State::Failed { .. } => matches!(actual, State::Failed { .. }),
         State::Deleting => matches!(actual, State::Deleting | State::Removed),
         State::Removed => *actual == State::Removed,
-        // A lost worker is never sent another catalogue.
+        // Catalogues leave out lost volumes.
         State::Lost => true,
     }
 }

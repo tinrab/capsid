@@ -112,7 +112,7 @@ the files it had are in /var/lib/capsid/replaced-1796117400000
 Start its daemon now.
 These workers reconnect automatically:
   ea4b271b-5a42-4229-b6c5-76d5bd588640
-`capsid cluster nodes` shows which ones have; `capsid cluster forget` gives up one whose host is gone.
+`capsid cluster nodes` shows which hosts are back; give up one that is gone with `capsid cluster forget`.
 
 Changes of those 9h are lost. API tokens, sessions, and hosts that were revoked since then are valid again: revoke them once more.
 ```

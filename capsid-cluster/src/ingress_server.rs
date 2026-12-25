@@ -1,11 +1,11 @@
-use std::{future, io, net::SocketAddr, os::fd::AsFd, sync::Arc};
+use std::{io, net::SocketAddr, os::fd::AsFd, sync::Arc};
 
 use capsid_client::Stream;
 use capsid_cluster_protocol::WorkerProtocol;
 use capsid_durable_storage::Shards;
 use capsid_error::{Error, Result};
 use capsid_host::{ServiceTask, StateRoot, net};
-use capsid_identity::{Membership, PeerDigest, peer_certificate};
+use capsid_identity::{Info, Membership, PeerDigest, peer_certificate};
 use capsid_ledger_storage::Ledgers;
 use capsid_membership::{load_membership, p2p::Origin};
 use capsid_model::{
@@ -53,8 +53,8 @@ pub(crate) fn server_capable(root: &StateRoot) -> Result<bool> {
 pub(crate) async fn listen(
     root: StateRoot,
     endpoint: Endpoint,
-    direct: Option<direct_worker::Context>,
-    private: Option<Serving>,
+    direct: direct_worker::Context,
+    serving: Serving,
 ) -> Result<ServiceTask<Error>> {
     if !server_capable(&root)? {
         return Err(Error::unsupported(
@@ -68,7 +68,7 @@ pub(crate) async fn listen(
         listener,
         net::configure_socket,
         direct,
-        private,
+        serving,
     ))
 }
 
@@ -77,24 +77,18 @@ pub(crate) async fn listen(
 pub(crate) fn listen_local(
     root: StateRoot,
     direct: direct_worker::Context,
-    private: Serving,
+    serving: Serving,
 ) -> Result<ServiceTask<Error>> {
     let listener = net::bind_owned_socket(&root.ingress_socket())?;
-    Ok(accept(
-        root,
-        listener,
-        |_| Ok(()),
-        Some(direct),
-        Some(private),
-    ))
+    Ok(accept(root, listener, |_| Ok(()), direct, serving))
 }
 
 fn accept<L>(
     root: StateRoot,
     listener: L,
     configure: fn(&L::Stream) -> io::Result<()>,
-    direct: Option<direct_worker::Context>,
-    private: Option<Serving>,
+    direct: direct_worker::Context,
+    serving: Serving,
 ) -> ServiceTask<Error>
 where
     L: net::Accept + Send + 'static,
@@ -107,10 +101,10 @@ where
             stop,
             "worker ingress",
             move |socket| {
-                let (root, direct, private) = (root.clone(), direct.clone(), private.clone());
+                let (root, direct, serving) = (root.clone(), direct.clone(), serving.clone());
                 async move {
                     configure(&socket)?;
-                    serve(root, socket, direct, private, None).await
+                    serve(root, socket, Some(direct), serving, None).await
                 }
             },
         )
@@ -147,11 +141,12 @@ impl Ends {
             )));
         }
 
-        match (origin, role) {
-            (None, _) => {}
-            (Some(origin), Role::Worker) => origin.worker(&PeerDigest::of(certificate))?,
-            (Some(origin), Role::Proxy) => origin.proxy(from)?,
-            (Some(origin), Role::Controller) => origin.controller()?,
+        if let Some(origin) = origin {
+            match role {
+                Role::Worker => origin.worker(&PeerDigest::of(certificate))?,
+                Role::Proxy => origin.proxy(from)?,
+                Role::Controller => origin.controller()?,
+            }
         }
 
         private_services::check_revoked(root, from, role)?;
@@ -167,7 +162,7 @@ pub(crate) async fn serve<T>(
     root: StateRoot,
     socket: T,
     direct: Option<direct_worker::Context>,
-    private: Option<Serving>,
+    serving: Serving,
     origin: Option<Origin>,
 ) -> Result<()>
 where
@@ -176,11 +171,7 @@ where
     let membership = load_membership(&root, Role::Worker)?;
     let offered = WorkerProtocol::ALL
         .iter()
-        .filter(|protocol| match protocol {
-            WorkerProtocol::Ingress => true,
-            WorkerProtocol::Attachment => direct.is_some(),
-            _ => private.is_some(),
-        })
+        .filter(|protocol| **protocol != WorkerProtocol::Attachment || direct.is_some())
         .map(|protocol| protocol.alpn().to_vec())
         .collect();
     let config = capsid_identity::node_server(
@@ -201,57 +192,43 @@ where
         .alpn_protocol()
         .and_then(WorkerProtocol::parse)
         .ok_or_else(|| Error::denied("a connection to a worker names its protocol"))?;
+    // A client brings a ticket, which the leader checks, and no certificate.
+    if protocol == WorkerProtocol::Attachment {
+        let direct = direct.ok_or_else(|| Error::unsupported("direct attachments unavailable"))?;
+        return Box::pin(direct_worker::serve(root, stream, direct, origin)).await;
+    }
+
     let ends = Ends::create(
         &root,
         &membership,
         protocol,
         stream.get_ref().1,
         origin.as_ref(),
-    );
-    let calls = private.as_ref().map(|serving| serving.calls.clone());
-    let cut_off = {
-        let (root, from) = (root.clone(), ends.as_ref().ok().copied());
-        async move {
-            match (calls, from) {
-                (Some(calls), Some(Ends { from, role, .. })) => {
-                    private_services::revoked(&root, &calls, from, role).await
-                }
-                _ => future::pending().await,
-            }
-        }
-    };
-    let serving = private.ok_or_else(|| Error::unsupported("private services unavailable"));
+    )?;
+    let calls = serving.calls.clone();
     tokio::select! {
-        served = handle(root, &membership, protocol, stream, direct, (ends, serving), origin) => served,
-        error = cut_off => Err(error),
+        served = handle(root.clone(), &membership.cluster, protocol, stream, ends, serving) => served,
+        error = private_services::revoked(&root, &calls, ends.from, ends.role) => Err(error),
     }
 }
 
+// Serves a connection from another host of the cluster.
 async fn handle<T>(
     root: StateRoot,
-    membership: &Membership,
+    cluster: &Info,
     protocol: WorkerProtocol,
     stream: TlsStream<T>,
-    direct: Option<direct_worker::Context>,
-    (ends, serving): (Result<Ends>, Result<Serving>),
-    origin: Option<Origin>,
+    ends: Ends,
+    serving: Serving,
 ) -> Result<()>
 where
     T: Stream + AsFd + 'static,
 {
     // Each protocol's handler is large; boxing keeps this dispatcher small.
     match protocol {
-        WorkerProtocol::Attachment => {
-            let direct =
-                direct.ok_or_else(|| Error::unsupported("direct attachments unavailable"))?;
-            Box::pin(direct_worker::serve(root, stream, direct, origin)).await
-        }
-        WorkerProtocol::Ingress => {
-            let ends = ends?;
-            Box::pin(published_ports::incoming(root, ends, stream)).await
-        }
+        WorkerProtocol::Attachment => Err(Error::internal("an attachment has no other host")),
+        WorkerProtocol::Ingress => Box::pin(published_ports::incoming(root, ends, stream)).await,
         WorkerProtocol::PrivateService => {
-            let (ends, serving) = (ends?, serving?);
             Box::pin(private_services::incoming(
                 root,
                 ends,
@@ -260,12 +237,8 @@ where
             ))
             .await
         }
-        WorkerProtocol::Edge => {
-            let (ends, serving) = (ends?, serving?);
-            Box::pin(edge::incoming(root, ends, serving, stream)).await
-        }
+        WorkerProtocol::Edge => Box::pin(edge::incoming(root, ends, serving, stream)).await,
         WorkerProtocol::Durable => {
-            let (ends, serving) = (ends?, serving?);
             Box::pin(durables::incoming(
                 root,
                 ends,
@@ -276,11 +249,9 @@ where
             .await
         }
         WorkerProtocol::Replica => {
-            let (ends, serving) = (ends?, serving?);
-            let cluster = membership.cluster.clone();
             Box::pin(replicas::incoming(
                 root,
-                cluster,
+                cluster.clone(),
                 ends,
                 serving.shards,
                 stream,
@@ -288,21 +259,22 @@ where
             .await
         }
         WorkerProtocol::Segment => {
-            let (ends, serving) = (ends?, serving?);
             Box::pin(ledgers::incoming_segment(ends, serving.ledgers, stream)).await
         }
         WorkerProtocol::Ledger => {
-            let (ends, serving) = (ends?, serving?);
             Box::pin(ledgers::incoming_calls(ends, serving.ledgers, stream)).await
         }
         WorkerProtocol::Checkpoint => {
-            let ends = ends?;
             Box::pin(checkpoint_reads::incoming(root, ends, stream)).await
         }
         WorkerProtocol::Blob => {
-            let ends = ends?;
-            let cluster = membership.cluster.clone();
-            Box::pin(blobs::incoming(cluster, ends, serving?.holders, stream)).await
+            Box::pin(blobs::incoming(
+                cluster.clone(),
+                ends,
+                serving.holders,
+                stream,
+            ))
+            .await
         }
     }
 }

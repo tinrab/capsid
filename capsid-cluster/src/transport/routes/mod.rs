@@ -163,11 +163,11 @@ async fn respond(
     match route {
         Route::JoinController => json(&join(received).await?),
         Route::Raft => {
-            let node = controller_certificate(connection)?;
+            let node = certified_controller(connection)?;
             let request: Fenced<RaftRequest> = read(received.request, route).await?;
             // One of an older era learns that rather than that it was removed.
             if request.era >= connection.authority.era() {
-                check_controller(connection, node).await?;
+                check_not_removed(connection, node).await?;
             }
             json(&connection.authority.serve_raft(request).await?)
         }
@@ -488,12 +488,12 @@ fn traffic_allows(protocol: Option<&str>, traffic: Traffic) -> bool {
 // Raft and artifact replication come only from current members of the
 // controller group, on the controller listener.
 async fn controller_member(connection: &Connection) -> Result<NodeId> {
-    let node = controller_certificate(connection)?;
-    check_controller(connection, node).await?;
+    let node = certified_controller(connection)?;
+    check_not_removed(connection, node).await?;
     Ok(node)
 }
 
-fn controller_certificate(connection: &Connection) -> Result<NodeId> {
+fn certified_controller(connection: &Connection) -> Result<NodeId> {
     controller_listener(connection)?;
     let certificate = connection
         .certificate
@@ -502,7 +502,7 @@ fn controller_certificate(connection: &Connection) -> Result<NodeId> {
     controllers::authorize(&connection.identity, &certificate)
 }
 
-async fn check_controller(connection: &Connection, node: NodeId) -> Result<()> {
+async fn check_not_removed(connection: &Connection, node: NodeId) -> Result<()> {
     let (authority, identity) = (
         connection.authority.clone(),
         Arc::clone(&connection.identity),

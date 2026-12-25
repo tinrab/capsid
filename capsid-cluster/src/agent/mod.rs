@@ -720,20 +720,22 @@ impl Services {
             .ingress()
             .then(|| private_services::Gateway::start(root.clone(), calls.clone()))
             .transpose()?;
-        let local = ingress_server::Serving {
+        let serving = ingress_server::Serving {
             calls: calls.clone(),
             shares: shares.clone(),
             shards: shards.clone(),
             ledgers: ledgers.clone(),
             holders: holders.clone(),
         };
-        let serving = private.is_some().then(|| local.clone());
         let direct = || attachments.direct(worker.management());
         let ingress = match reach {
-            Reach::Controller => Some(ingress_server::listen_local(root.clone(), direct(), local)?),
+            Reach::Controller => Some(ingress_server::listen_local(
+                root.clone(),
+                direct(),
+                serving.clone(),
+            )?),
             Reach::Configured(Connectivity::Direct(endpoint)) => Some(
-                ingress_server::listen(root.clone(), endpoint, Some(direct()), serving.clone())
-                    .await?,
+                ingress_server::listen(root.clone(), endpoint, direct(), serving.clone()).await?,
             ),
             Reach::Configured(_) => None,
         };

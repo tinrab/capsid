@@ -5,7 +5,7 @@ use capsid_cluster_protocol::TokenRequest;
 use capsid_core::testing::Result;
 use capsid_database::StoreError;
 use capsid_host::{StateRoot, testing::free_address};
-use capsid_identity::{SigningRequest, private_read};
+use capsid_identity::private_read;
 use capsid_model::{
     NodeId, RequestId, Valid,
     ledger::{Ledger, LedgerReport, LedgerSettled, LedgerUse, SnapshotRef, Spec, Writer},
@@ -340,16 +340,9 @@ async fn test_only_the_leader_takes_in_a_certificate() -> Result {
     let now = UnixMillis::now();
     let mut leader = Registry::open(&a.store()?.authority(), Arc::clone(&signer))?;
     let worker = testing::enroll(&mut leader, Role::Worker, now)?.member.node;
-    let unseen = leader.certificate_authority()?.sign(
-        worker,
-        Role::Worker,
-        &SigningRequest::generate()?.csr,
-        now,
-        Duration::from_hours(1),
-    )?;
-    let [der] = capsid_identity::certificates(&unseen.certificate)?
-        .try_into()
-        .map_err(|_| "a member has one certificate")?;
+    let ca = leader.certificate_authority()?;
+    let unseen = testing::unseen(&ca, worker, Role::Worker, now)?;
+    let der = testing::der(&unseen)?;
 
     let authority = b.store()?.authority();
     wait(|| Ok(Registry::open_existing(&authority, Arc::clone(&signer))?.is_some())).await?;
@@ -394,12 +387,8 @@ async fn test_a_survivor_goes_on_and_the_other_controller_joins_it_again() -> Re
     time::timeout(Duration::from_secs(15), authority.replaced()).await?;
     drop(authority);
     a.stop().await;
-    let mut a = Controller {
-        running: None,
-        root: a.root,
-    };
-    let root = StateRoot::new(a.root.path());
-    WorkerJournal::open(&root.worker_db())?;
+    let directory = a.root;
+    let root = StateRoot::new(directory.path());
 
     let grant = b
         .service()?
@@ -410,7 +399,7 @@ async fn test_a_survivor_goes_on_and_the_other_controller_joins_it_again() -> Re
     let own = address()?;
     let joined = join_cluster(&root, &grant, host, own, None, true).await?;
     assert!(joined.replaced.is_some());
-    a = Controller::start(a.root)?;
+    let mut a = Controller::start(directory)?;
     a.service()?.start(host).await?;
     wait(|| Ok(a.store()?.find_ledger("tasks").is_ok())).await?;
 

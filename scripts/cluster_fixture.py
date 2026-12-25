@@ -30,21 +30,31 @@ def stop_attempts(root):
             kill(saved["runtime"]["process"], signal.SIGTERM)
 
 
-def join(session, state, enrollment, *arguments, timeout=15):
-    """Join a node from `enrollment` into `state` and return its node ID."""
-    # `node join` acts on the invoking host and refuses a daemon socket.
-    joined = subprocess.run(
-        [
-            *(session.capsid, "--json", "node", "join", "--state-dir", state),
-            *("--enrollment-file", enrollment, *arguments),
-        ],
+def offline(session, *argv, expected=0, timeout=120):
+    """Run a command that acts on the host of `session` and takes no daemon socket.
+
+    Returns what it answers, or its standard error with an `expected` failure."""
+    result = subprocess.run(
+        [session.capsid, "--json", *map(str, argv)],
         capture_output=True,
         text=True,
-        check=True,
         timeout=timeout,
         env=session.environment,
     )
-    return json.loads(joined.stdout)["node"]
+    accepted = expected if isinstance(expected, frozenset) else {expected}
+    assert result.returncode in accepted, (argv, result.stdout, result.stderr)
+    return json.loads(result.stdout) if expected == 0 else result.stderr
+
+
+def join(session, state, enrollment, *arguments, timeout=15):
+    """Join a node from `enrollment` into `state` and return its node ID."""
+    joined = offline(
+        session,
+        *("node", "join", "--state-dir", state),
+        *("--enrollment-file", enrollment, *arguments),
+        timeout=timeout,
+    )
+    return joined["node"]
 
 
 def online(session, root, child, node=None):
@@ -105,30 +115,29 @@ def start_worker(
     return child
 
 
-def join_controller(session, controller, taints=(), timeout=60):
-    """Join the stopped `Controller` to the cluster of `session`, and start it."""
+def join_controller(session, controller, taints=(), *, replace=False, timeout=60):
+    """Join the stopped `Controller` to the cluster of `session`, and start it. With
+    `replace`, its host has a controller that the cluster lost."""
     grant = controller.root.parent / f"{controller.root.name}-grant.json"
+    grant.unlink(missing_ok=True)
     session.command(
         *("cluster", "token", "--role", "controller", "--output", grant),
         *(f"--taint={taint}" for taint in taints),
     )
 
     def joined():
-        result = subprocess.run(
-            [
-                *(controller.capsid, "node", "join-controller"),
-                *("--state-dir", controller.root, "--enrollment-file", grant),
-                *("--address", controller.address, "--api-listen", controller.api),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            env=controller.environment,
-        )
-        # The change of membership that let the previous one in may still settle.
-        if "undergoing a configuration change" in result.stderr:
-            return False
-        assert result.returncode == 0, f"join-controller failed: {result.stderr}"
+        try:
+            offline(
+                controller,
+                *("node", "join-controller", "--state-dir", controller.root),
+                *("--enrollment-file", grant, "--address", controller.address),
+                *("--api-listen", controller.api, *(["--replace"] if replace else [])),
+            )
+        except AssertionError as error:
+            # The change of membership that let the previous one in may still settle.
+            if "undergoing a configuration change" in str(error):
+                return False
+            raise
         return True
 
     session.wait(joined, timeout, 1, description=f"{controller.root.name} to join")
@@ -334,22 +343,11 @@ class Controller(CliSession):
     def status(self):
         return self.json("cluster", "controllers")
 
+    def node(self):
+        return self.json("whoami")["controller"]
+
     def unsealed(self):
         return not self.json("keyring", "inspect")["sealed"]
-
-
-def offline(session, *argv, expected=0):
-    """Run a command on the host of `session`, whose daemon does not run."""
-    result = subprocess.run(
-        [session.capsid, "--json", *map(str, argv)],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        env=session.environment,
-    )
-    accepted = expected if isinstance(expected, frozenset) else {expected}
-    assert result.returncode in accepted, (argv, result.stdout, result.stderr)
-    return json.loads(result.stdout) if expected == 0 else result.stderr
 
 
 def sandbox(session, name, node, volume=False):
@@ -425,8 +423,7 @@ class Controllers:
         first.start()
         first.initialize_cluster(first.address, first.api)
         if self.taints:
-            node = first.json("whoami")["controller"]
-            first.command("cluster", "taint", node, *self.taints)
+            first.command("cluster", "taint", first.node(), *self.taints)
         for controller in others:
             join_controller(first, controller, self.taints)
         first.wait(
@@ -464,8 +461,7 @@ class Controllers:
         servers = []
         for controller in [*self.followers(), leader]:
             controller.wait(lambda api=controller.api: listening(api), 30)
-            node = controller.json("whoami")["controller"]
-            servers += ["--server", f"{node}={controller.api}"]
+            servers += ["--server", f"{controller.node()}={controller.api}"]
         leader.command(
             *("token", "create", name, "--role", "cluster-admin", "--on", "cluster"),
             *("--credentials", path, *servers),

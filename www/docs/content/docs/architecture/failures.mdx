@@ -226,10 +226,8 @@ All of this resumes with the next leader.
 Connections through an egress policy can take up to 30 seconds more, since the gateway asks less often the longer it gets no answer.
 
 Don't leave it like this for more than an hour.
-Workers and proxies need a controller to renew their certificates, which are valid for 24 hours, and other hosts refuse one without a valid certificate.
-A host renews its certificate an hour before the end, so the first ones can expire after an hour, and the last ones after a day.
-Their VMs keep running, and the hosts renew their certificates automatically if a leader is back within a week.
-After more than a week, you [certify each of them](/docs/guides/recover-a-cluster#certify-a-host-again) by hand.
+Workers and proxies need a controller to renew their [certificates](/docs/architecture/cluster-network#certificates-that-expire-in-a-day), and the first ones can expire after an hour.
+Other hosts then refuse such a worker, but its VMs keep running.
 
 ### Continue with one controller
 
@@ -251,7 +249,7 @@ What only the controller has is lost, as after `capsid cluster forget`, and what
   Its files stay on its worker, in case you restore a later snapshot.
 - An instance that moved to another worker after the snapshot is lost.
 - A replica that was started after the snapshot is stopped, and the service starts one if it needs it.
-- A host that joined after the snapshot has no [labels or taints](/docs/concepts/clusters) until you set them again, and a changed one has those of the snapshot.
+- A host that joined after the snapshot has no [labels or taints](/docs/concepts/clusters) until you set them again, and one whose labels or taints changed has the old ones again.
 - API tokens, sessions, and hosts that were revoked after the snapshot are valid again.
   `--revoke` names the hosts that mustn't come back.
 

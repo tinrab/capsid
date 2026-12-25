@@ -114,19 +114,20 @@ pub async fn start_peer(
     let network = Network::start(root, &member.cluster, traffic)?;
     let current = async {
         let expired = expired(&member);
-        if expired || present(&root.renewal_pending())? {
-            match renew_locked(root, role).await {
-                Err(error) if !fatal(&error) => {
-                    diagnostic::warning!(
-                        "renewing the certificate of this {role}: {}",
-                        error.report()
-                    );
-                    // The running node goes on trying, and binds its peer then.
-                    if expired {
-                        return Ok(());
-                    }
-                }
-                renewed => drop(renewed?),
+        if (expired || present(&root.renewal_pending())?)
+            && let Err(error) = renew_locked(root, role).await
+        {
+            if fatal(&error) {
+                return Err(error);
+            }
+
+            diagnostic::warning!(
+                "renewing the certificate of this {role}: {}",
+                error.report()
+            );
+            // The running node goes on trying, and binds its peer then.
+            if expired {
+                return Ok(());
             }
         }
 

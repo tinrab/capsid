@@ -1,10 +1,8 @@
-use std::collections::BTreeSet;
-
 use capsid_authority::Authority;
 use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
-    Instance, InstanceSpec, ObservedState, RequestId, Runtime, RuntimeMode,
+    Instance, InstanceSpec, NodeId, ObservedState, RequestId,
     cluster::Marks,
     restart::{Policy, delay_ms},
     time::{BootId, UnixMillis},
@@ -164,50 +162,11 @@ fn test_quiescing_unknown_execution_preserves_its_original_uncertain_history() -
     Ok(())
 }
 
-fn worker(node: capsid_model::NodeId) -> Candidate {
-    use capsid_placement::node::{Capability, Capacity, Report, Scheduling};
-    Candidate {
-        node,
-        marks: Marks::default(),
-        report: Report {
-            restore: None,
-            peer_network: None,
-            edge: None,
-            edge_tls: None,
-            edge_addresses: None,
-            ingress: None,
-            capabilities: [Capability::Execution].into(),
-            id: node,
-            execution_error: None,
-            boot_id: BootId::new(),
-            architecture: "x86_64".into(),
-            operating_system: "linux".into(),
-            runtimes: BTreeSet::from([Runtime::Firecracker]),
-            guest_assets: None,
-            mode: RuntimeMode::Confined,
-            settled_at: Default::default(),
-            scheduling: Some(Scheduling {
-                public_egress: false,
-                overhead_mib: 128,
-                public_egress_mib: 256,
-                gpu_headroom_percent: 0,
-            }),
-            capacity: Capacity {
-                logical_cpus: 4,
-                vcpus: 4,
-                memory_total_mib: 4096,
-                memory_available_mib: 4096,
-                storage_total_bytes: 8 << 30,
-                storage_available_bytes: 8 << 30,
-                checkpoint_total_bytes: 1 << 40,
-                checkpoint_free_bytes: 1 << 40,
-                gpus: Vec::new(),
-            },
-        },
-    }
+fn worker(node: NodeId) -> Candidate {
+    testing::small_candidate(node, 4)
 }
 
-fn labelled(node: capsid_model::NodeId, labels: &str, taints: &str) -> Result<Candidate> {
+fn labelled(node: NodeId, labels: &str, taints: &str) -> Result<Candidate> {
     let mut candidate = worker(node);
     candidate.marks = Marks {
         labels: labels.parse()?,
@@ -294,8 +253,6 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
 
 #[test]
 fn test_a_restart_moves_an_instance_off_a_lost_worker() -> Result {
-    use capsid_model::NodeId;
-
     let mut store = testing::store()?;
     let (lost, other) = (NodeId::new(), NodeId::new());
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({

@@ -1,38 +1,17 @@
 use std::time::Duration;
 
 use capsid_authority::ReplicatedConnection;
-use capsid_cluster_protocol::{LateRenewal, Renewal};
+use capsid_cluster_protocol::{AsNode, IdentityQuery, LateRenewal, RecoveryRequest, Renewal, call};
 use capsid_cluster_registry::Moment;
-use capsid_core::units::HOUR_MS;
+use capsid_error::Error;
 use capsid_host::StateRoot;
-use capsid_identity::{Certificate, CertificateAuthority, Identity, Membership, SigningRequest};
+use capsid_identity::{
+    CERT_TTL, Certificate, CertificateAuthority, Identity, MemberInfo, Membership, SigningRequest,
+};
 use capsid_model::time::UnixMillis;
 
 use super::*;
-use crate::testing::{Cluster, enroll};
-
-// A certificate that the registry never saw, as one renewed after a snapshot.
-fn unseen(
-    ca: &CertificateAuthority,
-    node: NodeId,
-    role: Role,
-    issued_at: UnixMillis,
-) -> Result<Certificate> {
-    Ok(ca.sign(
-        node,
-        role,
-        &SigningRequest::generate()?.csr,
-        issued_at,
-        Duration::from_hours(24),
-    )?)
-}
-
-fn der(certificate: &Certificate) -> Result<Vec<u8>> {
-    let [der] = capsid_identity::certificates(&certificate.certificate)?
-        .try_into()
-        .map_err(|_| "a member has one certificate")?;
-    Ok(der.to_vec())
-}
+use crate::testing::{Cluster, der, enroll, unseen};
 
 fn refused(registry: &mut Registry, certificate: &Certificate, now: UnixMillis) -> Result<String> {
     let error = registry
@@ -69,7 +48,7 @@ fn test_a_certificate_the_registry_lacks_is_taken_in_once() -> Result {
     assert_eq!(member.expires_at, certificate.member.expires_at);
     assert!(registry.authorize(digest, now, Role::Proxy).is_err());
     // It ends when it says so.
-    let later = now + Duration::from_hours(24);
+    let later = now + CERT_TTL;
     assert!(registry.authorize(digest, later, Role::Worker).is_err());
     Ok(())
 }
@@ -117,7 +96,7 @@ fn test_a_node_that_joined_between_a_snapshot_and_its_restore_is_adopted() -> Re
     let mut registry = cluster.registry()?;
     let ca = registry.certificate_authority()?;
     let now = UnixMillis::now();
-    let hour = Duration::from_millis(HOUR_MS);
+    let hour = Duration::from_hours(1);
     let known = cluster.worker()?.node;
     let joined = unseen(&ca, NodeId::new(), Role::Worker, now - hour * 2)?;
     assert!(refused(&mut registry, &joined, now)?.contains("unknown"));
@@ -145,7 +124,7 @@ fn test_a_node_that_joined_between_a_snapshot_and_its_restore_is_adopted() -> Re
         assert_eq!(node.awaited, node.id != known);
     }
 
-    // One that says it joined after the restore is unknown for another reason.
+    // One that was issued after the restore isn't adopted.
     let later = unseen(&ca, NodeId::new(), Role::Worker, now)?;
     assert!(refused(&mut registry, &later, now)?.contains("unknown"));
     let controller = unseen(&ca, NodeId::new(), Role::Controller, now - hour * 2)?;
@@ -167,10 +146,10 @@ fn test_a_recovery_ends_the_certificates_signed_before_it() -> Result {
     let ca = registry.certificate_authority()?;
     let identity = &cluster.identity;
     let now = UnixMillis::now();
-    let hour = Duration::from_millis(HOUR_MS);
+    let hour = Duration::from_hours(1);
     let worker = cluster.worker()?.node;
     let before = unseen(&ca, worker, Role::Worker, now - hour)?;
-    let request = capsid_cluster_protocol::RecoveryRequest {
+    let request = RecoveryRequest {
         cluster: identity.info.id,
         node: worker,
         request_id: RequestId::new(),
@@ -201,7 +180,7 @@ fn test_an_ended_certificate_is_renewed_for_the_holder_of_its_key_alone() -> Res
     let cluster = Cluster::create()?;
     let mut registry = cluster.registry()?;
     let now = UnixMillis::now();
-    let hour = Duration::from_millis(HOUR_MS);
+    let hour = Duration::from_hours(1);
     let key = SigningRequest::generate()?;
     let worker = cluster.worker()?.node;
     let ca = registry.certificate_authority()?;
@@ -245,7 +224,7 @@ fn test_an_ended_certificate_is_renewed_for_the_holder_of_its_key_alone() -> Res
     assert!(denied(&LateRenewal::sign(&stranger, renewal()?, now)?));
 
     // An operator recovered it since, so this is an old copy.
-    let recovery = capsid_cluster_protocol::RecoveryRequest {
+    let recovery = RecoveryRequest {
         cluster: cluster.identity.info.id,
         node: worker,
         request_id: RequestId::new(),
@@ -277,21 +256,20 @@ async fn test_a_member_with_an_unseen_certificate_calls_its_controller() -> Resu
         now,
         Duration::from_hours(1),
     )?;
-    let query = capsid_cluster_protocol::AsNode {
+    let query = AsNode {
         role: Role::Worker,
-        request: &capsid_cluster_protocol::IdentityQuery,
+        request: &IdentityQuery,
     };
     let credentials = Credentials {
         certificate: &certificate.certificate,
         key: &key.key,
     };
-    let member: capsid_identity::MemberInfo =
-        capsid_cluster_protocol::call(&state, &identity.info, Some(credentials), &query).await?;
+    let member: MemberInfo = call(&state, &identity.info, Some(credentials), &query).await?;
     assert_eq!(member.node, worker);
 
     registry.revoke(worker, now)?;
-    let refused: capsid_error::Result<capsid_identity::MemberInfo> =
-        capsid_cluster_protocol::call(&state, &identity.info, Some(credentials), &query).await;
+    let refused: Result<MemberInfo, Error> =
+        call(&state, &identity.info, Some(credentials), &query).await;
     assert!(refused.is_err());
     service.shutdown().await;
     Ok(())

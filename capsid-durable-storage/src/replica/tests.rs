@@ -26,10 +26,7 @@ use capsid_model::{DurableClassId, NodeId, ProjectId, private_network::Fencing, 
 use capsid_protocol::durable::Page;
 
 use super::*;
-use crate::{
-    seat::Message,
-    shard::{Applied, Writer, object_name, remove_others},
-};
+use crate::shard::{Applied, Writer, object_name, remove_others};
 
 const SHARD: u16 = 0;
 

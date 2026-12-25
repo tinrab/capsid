@@ -3,6 +3,7 @@ use std::{
     process::ExitCode,
 };
 
+use capsid_authority::Survivor;
 use capsid_cluster::Succeeded;
 use capsid_error::Result;
 use capsid_model::time::UnixMillis;
@@ -25,28 +26,15 @@ pub(crate) struct RebuildArgs {
 
     #[arg(
         long,
-        help = "Do it; without this the command only says how far the state here goes"
+        help = "Rebuild the cluster; without this, only show how far the state of this controller goes"
     )]
     yes: bool,
 }
 
 #[derive(Serialize)]
 struct Rebuilt {
-    done: bool,
-
-    member: u64,
-
-    // Of the last entry in the log, which decides between two survivors.
-    term: u64,
-
-    last: u64,
-
-    // The last entry that this controller knew to be committed.
-    applied: u64,
-
-    active_at: UnixMillis,
-
-    replaced: bool,
+    #[serde(flatten)]
+    survivor: Survivor,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     succession: Option<Succeeded>,
@@ -54,14 +42,18 @@ struct Rebuilt {
 
 impl Rebuilt {
     fn describe(&self, out: &mut impl Write) -> io::Result<()> {
-        let age = elapsed(self.active_at, UnixMillis::now());
+        let Self {
+            survivor,
+            succession,
+        } = self;
+        let age = elapsed(survivor.active_at, UnixMillis::now());
         writeln!(
             out,
             "controller {}, last active {age} ago: term {}, last entry {}; it knew that the entries to {} were committed",
-            self.member, self.term, self.last, self.applied
+            survivor.member, survivor.term, survivor.last, survivor.applied
         )?;
-        let Some(succession) = &self.succession else {
-            if self.replaced {
+        let Some(succession) = succession else {
+            if survivor.replaced {
                 writeln!(
                     out,
                     "\nThis controller stopped because its cluster was restored or rebuilt elsewhere. Rebuild from it only if that cluster is gone; otherwise join it again with `capsid node join-controller --replace`."
@@ -80,22 +72,12 @@ impl Rebuilt {
 pub(crate) fn run(args: RebuildArgs, output: Output) -> Result<ExitCode> {
     let root = &args.state.state_dir;
     let survivor = capsid_cluster::survivor(root)?;
-    let succession = if args.yes {
-        Some(capsid_cluster::rebuild(
-            root,
-            args.succession.options(true),
-        )?)
-    } else {
-        None
-    };
+    let succession = args
+        .yes
+        .then(|| capsid_cluster::rebuild(root, args.succession.into()))
+        .transpose()?;
     let rebuilt = Rebuilt {
-        done: succession.is_some(),
-        member: survivor.member,
-        term: survivor.term,
-        last: survivor.last,
-        applied: survivor.applied,
-        active_at: survivor.active_at,
-        replaced: survivor.replaced,
+        survivor,
         succession,
     };
     output.show(&rebuilt, |out| rebuilt.describe(out))?;

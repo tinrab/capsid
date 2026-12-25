@@ -21,6 +21,15 @@ use capsid_store::{ClassSource, ControllerStore, testing, testing::new_instance}
 
 use crate::{private_services::RouteTable, published_ports::Openers, testing::Cluster};
 
+fn compile(
+    store: &ControllerStore,
+    nodes: &[Node],
+    node: NodeId,
+    now: UnixMillis,
+) -> capsid_error::Result<RouteTable> {
+    RouteTable::compile(store, nodes, &Openers::default(), Vec::new(), node, now)
+}
+
 pub(crate) fn node(id: NodeId, port: u16, capabilities: &[Capability]) -> Node {
     Node {
         returning: false,
@@ -96,8 +105,7 @@ fn test_route_tables_keep_backends_on_reachable_workers_and_reach_every_worker()
         node(unrelated, 7004, &private),
     ];
 
-    let openers = Openers::default();
-    let table = RouteTable::compile(&store, &nodes, &openers, Vec::new(), caller_node, now)?;
+    let table = compile(&store, &nodes, caller_node, now)?;
     let [call] = table.routes.calls.as_slice() else {
         return Err("expected one call route".into());
     };
@@ -109,7 +117,7 @@ fn test_route_tables_keep_backends_on_reachable_workers_and_reach_every_worker()
     assert!(table.ingress.contains_key(&reachable));
     assert!(table.ingress.contains_key(&unrelated));
     assert_eq!(
-        RouteTable::compile(&store, &nodes, &openers, Vec::new(), caller_node, now)?.digest()?,
+        compile(&store, &nodes, caller_node, now)?.digest()?,
         table.digest()?
     );
 
@@ -121,11 +129,11 @@ fn test_route_tables_keep_backends_on_reachable_workers_and_reach_every_worker()
     ];
     // Another worker's move reaches the table, since it may hold blobs.
     assert_ne!(
-        RouteTable::compile(&store, &moved, &openers, Vec::new(), caller_node, now)?.digest()?,
+        compile(&store, &moved, caller_node, now)?.digest()?,
         table.digest()?
     );
 
-    let backend_table = RouteTable::compile(&store, &nodes, &openers, Vec::new(), reachable, now)?;
+    let backend_table = compile(&store, &nodes, reachable, now)?;
     assert_eq!(
         backend_table.routes.calls,
         [] as [private_network::CallRoute; 0]
@@ -185,8 +193,7 @@ fn test_a_table_proves_the_seats_of_its_worker_and_stays_the_same_between_polls(
         cluster.path(),
     ))?)?;
 
-    let openers = Openers::default();
-    let table = RouteTable::compile(&store, &nodes, &openers, Vec::new(), worker, now)?;
+    let table = compile(&store, &nodes, worker, now)?;
     let [seat] = table.routes.seats.as_slice() else {
         return Err("the worker has no seat".into());
     };
@@ -203,9 +210,9 @@ fn test_a_table_proves_the_seats_of_its_worker_and_stays_the_same_between_polls(
     assert!(voucher.open::<KeySeat>(info, Some(worker), ended).is_err());
 
     let later = now + Duration::from_mins(1);
-    let polled = RouteTable::compile(&store, &nodes, &openers, Vec::new(), worker, later)?;
+    let polled = compile(&store, &nodes, worker, later)?;
     assert_eq!(polled.digest()?, table.digest()?);
-    let other = RouteTable::compile(&store, &nodes, &openers, Vec::new(), NodeId::new(), now)?;
+    let other = compile(&store, &nodes, NodeId::new(), now)?;
     assert!(other.seats.is_empty());
     Ok(())
 }

@@ -4,11 +4,11 @@ use std::{
 };
 
 use capsid_authority::Authority;
-use capsid_core::{Category, len_u64, testing::Result};
+use capsid_core::{Category, testing::Result};
 use capsid_host::StateRoot;
 use capsid_model::{
     DesiredState, EgressPolicy, NamedCreation, NetworkId, ObservedState, OperationKind,
-    PreparationId, RunSpec, Runtime, RuntimeMode, Valid, VolumeId,
+    PreparationId, RunSpec, Runtime, Valid, VolumeId,
     cluster::{Labels, Marks},
     drain::DrainRequest,
     gpu,
@@ -17,13 +17,13 @@ use capsid_model::{
     private_network::Attachment,
     run::RunSource,
     testing::gpu,
-    time::{BootId, UnixMillis},
+    time::UnixMillis,
     versions,
     workload::{Spec, Workload},
 };
 use capsid_placement::{
     covers,
-    node::{Capability, Capacity, Ingress, Report, Scheduling},
+    node::{Capability, Ingress},
     reservation::Reservations,
 };
 
@@ -558,51 +558,11 @@ fn test_published_services_require_an_active_data_route_with_the_supported_proto
     Ok(())
 }
 
-fn candidate(cpu: usize) -> Candidate {
-    let node = NodeId::new();
-    Candidate {
-        node,
-        marks: Marks {
-            labels: Labels::try_from(BTreeMap::from([("zone".into(), "a".into())]))
-                .unwrap_or_else(|error| panic!("invalid test labels: {error}")),
-            taints: Labels::default(),
-        },
-        report: Report {
-            restore: None,
-            peer_network: None,
-            edge: None,
-            edge_tls: None,
-            edge_addresses: None,
-            ingress: None,
-            capabilities: [Capability::Volumes, Capability::Execution].into(),
-            id: node,
-            execution_error: None,
-            boot_id: BootId::new(),
-            architecture: "x86_64".into(),
-            operating_system: "linux".into(),
-            runtimes: BTreeSet::from([Runtime::Firecracker]),
-            guest_assets: None,
-            mode: RuntimeMode::Confined,
-            settled_at: Default::default(),
-            scheduling: Some(Scheduling {
-                public_egress: false,
-                overhead_mib: 128,
-                public_egress_mib: 256,
-                gpu_headroom_percent: 0,
-            }),
-            capacity: Capacity {
-                logical_cpus: cpu,
-                vcpus: len_u64(cpu),
-                memory_total_mib: 4096,
-                memory_available_mib: 4096,
-                storage_total_bytes: 8 << 30,
-                storage_available_bytes: 8 << 30,
-                checkpoint_total_bytes: 1 << 40,
-                checkpoint_free_bytes: 1 << 40,
-                gpus: Vec::new(),
-            },
-        },
-    }
+fn candidate(cpus: usize) -> Candidate {
+    let mut worker = testing::small_candidate(NodeId::new(), cpus);
+    worker.marks.labels = Labels::try_from(BTreeMap::from([("zone".into(), "a".into())]))
+        .unwrap_or_else(|error| panic!("invalid test labels: {error}"));
+    worker
 }
 
 fn input(name: &str) -> Result<(NamedCreation, InstanceSpec)> {
@@ -1065,14 +1025,6 @@ fn place_with(
     }
 }
 
-fn pinned(worker: &Candidate) -> Candidate {
-    Candidate {
-        node: worker.node,
-        marks: worker.marks.clone(),
-        report: worker.report.clone(),
-    }
-}
-
 // Deploys a service with `fields` added to a small one, and returns
 // it with the rules its replicas are placed with.
 fn deploy(store: &mut ControllerStore, fields: serde_json::Value) -> Result<(Workload, Rules)> {
@@ -1145,7 +1097,7 @@ fn test_preferences_rank_before_spread_and_spread_before_siblings() -> Result {
     });
     let mut store = testing::store()?;
     let (workload, spread) = deploy(&mut store, fields.clone())?;
-    let first = [pinned(&workers[0])];
+    let first = [workers[0].clone()];
     let mut placed = Vec::new();
     for (index, replica) in workload.replicas.iter().enumerate() {
         let candidates = if index == 0 { &first[..] } else { &workers[..] };
@@ -1196,7 +1148,7 @@ fn test_max_per_worker_and_avoid_refuse_workers_by_name() -> Result {
         &mut store,
         serde_json::json!({"name": "cache", "replicas": 3}),
     )?;
-    let first = [pinned(&workers[0])];
+    let first = [workers[0].clone()];
     let request = cache.replicas[0].run_request;
     assert_eq!(
         place_with(&mut store, request, "cache-0", &rules, &first)?,

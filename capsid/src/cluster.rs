@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Write},
     net::SocketAddr,
@@ -370,14 +371,14 @@ async fn remote(client: &Client, command: DaemonCommand, output: Output) -> Resu
         }
         DaemonCommand::Label(MarkArgs { node, changes }) => {
             let request = MarkRequest {
-                labels: changes.into_iter().collect(),
+                labels: unique(changes)?,
                 ..MarkRequest::default()
             };
             mark(client, node, &request, output).await
         }
         DaemonCommand::Taint(MarkArgs { node, changes }) => {
             let request = MarkRequest {
-                taints: changes.into_iter().collect(),
+                taints: unique(changes)?,
                 ..MarkRequest::default()
             };
             mark(client, node, &request, output).await
@@ -528,6 +529,18 @@ async fn token(client: &Client, args: TokenArgs, output: Output) -> Result<ExitC
     file.publish(&grant)?;
     output.written("enrollment file", &args.file)?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn unique(changes: Vec<(String, Option<String>)>) -> Result<BTreeMap<String, Option<String>>> {
+    let mut unique = BTreeMap::new();
+    for (key, value) in changes {
+        if unique.contains_key(&key) {
+            return Err(Error::invalid(format!("{key} is given twice")));
+        }
+
+        unique.insert(key, value);
+    }
+    Ok(unique)
 }
 
 async fn mark(

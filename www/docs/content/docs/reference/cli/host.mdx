@@ -18,20 +18,20 @@ capsid install [OPTIONS] [-- <DAEMON_FLAGS>...]
 | ----------------- | ------------------------------------------------------------------------------------------ |
 | `DAEMON_FLAGS...` | More flags for `capsid daemon`, such as `--runsc` PATH or `--docker-socket` PATH, after -- |
 
-| Option                                | Meaning                                                                                                                 |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `--receive`                           | Only receive a release: read its archive from standard input, check it, and keep it under /opt/capsid/releases          |
-| `--upgrade`                           | Replace the release on this host with this one, and keep the daemon's flags; both must have the same formats            |
-| `--join FILE`                         | Join a cluster with an enrollment file from `capsid cluster token`, as the worker or the controller the file is for     |
-| `--replace`                           | Move aside a controller that is here and that the cluster lost or removed; the sandboxes and volumes of its worker stay |
-| `--endpoint ENDPOINT`                 | Where the cluster's other hosts reach a joining controller, such as 10.0.0.12:7000                                      |
-| `--ingress-endpoint INGRESS_ENDPOINT` | Where the other hosts reach this worker, such as 10.0.0.11:7001                                                         |
-| `--api-listen API_LISTEN`             | Serve the API over TLS at this address once the host is a cluster controller                                            |
-| `--ssh-listen SSH_LISTEN`             | Serve SSH to sandboxes at this address                                                                                  |
-| `--edge EDGE`                         | Serve the routes of every project at this address, such as 0.0.0.0:443                                                  |
-| `--edge-acme`                         | Serve certificates the leader gets from the cluster's ACME CA                                                           |
-| `--no-worker`                         | Run only a controller; instances go to the cluster's workers                                                            |
-| `--no-seal-file`                      | Run the controller without a seal file, for a keyring that only key shares open                                         |
+| Option                                | Meaning                                                                                                                                     |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--receive`                           | Only receive a release: read its archive from standard input, check it, and keep it under /opt/capsid/releases                              |
+| `--upgrade`                           | Replace the release on this host with this one, and keep the daemon's flags; both must have the same formats                                |
+| `--join FILE`                         | Join a cluster with an enrollment file from `capsid cluster token`, as the worker or the controller the file is for                         |
+| `--replace`                           | Move aside the files of the controller that is here, for one that the cluster lost or removed; the sandboxes and volumes of its worker stay |
+| `--endpoint ENDPOINT`                 | Where the cluster's other hosts reach a joining controller, such as 10.0.0.12:7000                                                          |
+| `--ingress-endpoint INGRESS_ENDPOINT` | Where the other hosts reach this worker, such as 10.0.0.11:7001                                                                             |
+| `--api-listen API_LISTEN`             | Serve the API over TLS at this address once the host is a cluster controller                                                                |
+| `--ssh-listen SSH_LISTEN`             | Serve SSH to sandboxes at this address                                                                                                      |
+| `--edge EDGE`                         | Serve the routes of every project at this address, such as 0.0.0.0:443                                                                      |
+| `--edge-acme`                         | Serve certificates the leader gets from the cluster's ACME CA                                                                               |
+| `--no-worker`                         | Run only a controller; instances go to the cluster's workers                                                                                |
+| `--no-seal-file`                      | Run the controller without a seal file, for a keyring that only key shares open                                                             |
 
 **Rules**
 

@@ -59,7 +59,7 @@ pub(crate) enum HostCommand {
 
         #[arg(
             long,
-            help = "Move the files of the controller that is there aside; its worker keeps everything"
+            help = "Move aside the files of the controller that is there; the sandboxes and volumes of its worker stay"
         )]
         replace: bool,
 
@@ -73,24 +73,23 @@ pub(crate) enum HostCommand {
 pub(crate) struct SuccessionArgs {
     #[arg(
         long,
-        help = "Where other hosts reach this controller; by default the address of the one it follows"
+        help = "Where other hosts reach this controller; by default the address it had, or that of the controller it replaces"
     )]
     endpoint: Option<Endpoint>,
 
     #[arg(
-        long = "revoke",
+        long,
         value_name = "NODE",
-        help = "A host that joined or was revoked after the state was saved and must not come back; repeatable"
+        help = "A host that joined or was revoked after the state was saved and must not come back; repeat for several"
     )]
     revoke: Vec<NodeId>,
 }
 
-impl SuccessionArgs {
-    pub(crate) fn options(self, replace: bool) -> SuccessionOptions {
-        SuccessionOptions {
-            endpoint: self.endpoint,
-            revoke: self.revoke,
-            replace,
+impl From<SuccessionArgs> for SuccessionOptions {
+    fn from(args: SuccessionArgs) -> Self {
+        Self {
+            endpoint: args.endpoint,
+            revoke: args.revoke,
         }
     }
 }
@@ -113,23 +112,21 @@ struct Saved<'a> {
 
 #[derive(Serialize)]
 struct Restored {
-    #[serde(flatten)]
     header: SnapshotHeader,
 
-    #[serde(flatten)]
-    succeeded: Succeeded,
+    succession: Succeeded,
 }
 
 impl Restored {
     fn describe(&self, out: &mut impl Write) -> io::Result<()> {
-        let Self { header, succeeded } = self;
-        let age = elapsed(header.created_at, succeeded.at);
+        let Self { header, succession } = self;
+        let age = elapsed(header.created_at, succession.at);
         writeln!(
             out,
             "restored entry {} of cluster {}, saved {age} ago",
             header.index, header.cluster
         )?;
-        describe_succession(out, succeeded)?;
+        describe_succession(out, succession)?;
         writeln!(
             out,
             "\nChanges of those {age} are lost. API tokens, sessions, and hosts that were revoked since then are valid again: revoke them once more."
@@ -138,39 +135,43 @@ impl Restored {
 }
 
 // Who the controller is now, and what it takes to have the cluster back.
-pub(crate) fn describe_succession(out: &mut impl Write, succeeded: &Succeeded) -> io::Result<()> {
+pub(crate) fn describe_succession(out: &mut impl Write, succession: &Succeeded) -> io::Result<()> {
     writeln!(
         out,
         "this host is controller {} as node {}, at {}",
-        succeeded.member,
-        succeeded.node,
-        or_dash(succeeded.endpoint)
+        succession.member,
+        succession.node,
+        or_dash(succession.endpoint)
     )?;
-    if let Some(replaced) = &succeeded.replaced {
+    if let Some(replaced) = &succession.replaced {
         writeln!(out, "the files it had are in {}", replaced.display())?;
     }
 
     writeln!(out, "\nStart its daemon now.")?;
-    if !succeeded.expected.is_empty() {
+    if !succession.expected.is_empty() {
         writeln!(out, "These workers reconnect automatically:")?;
-        for node in &succeeded.expected {
+        for node in &succession.expected {
             writeln!(out, "  {node}")?;
         }
     }
 
-    if !succeeded.lost.is_empty() {
+    if !succession.lost.is_empty() {
         writeln!(
             out,
             "These hosts had controllers, and come back with `capsid node join-controller --replace`:"
         )?;
-        for node in &succeeded.lost {
+        for node in &succession.lost {
             writeln!(out, "  {node}")?;
         }
     }
 
+    if succession.expected.is_empty() && succession.lost.is_empty() {
+        return Ok(());
+    }
+
     writeln!(
         out,
-        "`capsid cluster nodes` shows which ones have; `capsid cluster forget` gives up one whose host is gone."
+        "`capsid cluster nodes` shows which hosts are back; give up one that is gone with `capsid cluster forget`."
     )
 }
 
@@ -199,8 +200,16 @@ pub(crate) async fn run(
             replace,
             succession,
         }) => {
-            let options = succession.options(replace);
-            restore(&file, &state_dir, seal_file.as_deref(), options, output)?;
+            let key = open_key(&file, seal_file.as_deref())?;
+            let (header, succession) = capsid_cluster::restore(
+                &state_dir,
+                File::open(&file)?,
+                &key,
+                replace,
+                succession.into(),
+            )?;
+            let restored = Restored { header, succession };
+            output.show(&restored, |out| restored.describe(out))?;
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -245,32 +254,20 @@ fn describe(out: &mut impl Write, header: &SnapshotHeader) -> io::Result<()> {
     writeln!(out, "opens with\t{seal}")
 }
 
-fn restore(
-    file: &Path,
-    state_dir: &StateRoot,
-    seal_file: Option<&Path>,
-    options: SuccessionOptions,
-    output: Output,
-) -> Result<()> {
+// The root key that opens the snapshot in `file`.
+fn open_key(file: &Path, seal_file: Option<&Path>) -> Result<SealingKey> {
     let header = read_header(&mut File::open(file)?)?;
-    let root = match seal_file {
-        Some(_) if header.root_seal.is_empty() => {
-            return Err(Error::denied(
-                "the snapshot's keyring has no file seal; pipe its Shamir shares instead",
-            ));
-        }
+    match seal_file {
+        Some(_) if header.root_seal.is_empty() => Err(Error::denied(
+            "the snapshot's keyring has no file seal; pipe its Shamir shares instead",
+        )),
         Some(path) => SealingKey::load(path)?
             .open_key(Context::root(header.authority)?, &header.root_seal)
             .map_err(|error| {
                 Error::denied("the seal file does not open this snapshot").with_source(error)
-            })?,
-        None => read_shares()?,
-    };
-    let (header, succeeded) =
-        capsid_cluster::restore(state_dir, File::open(file)?, &root, options)?;
-    let restored = Restored { header, succeeded };
-    output.show(&restored, |out| restored.describe(out))?;
-    Ok(())
+            }),
+        None => read_shares(),
+    }
 }
 
 fn read_shares() -> Result<SealingKey> {

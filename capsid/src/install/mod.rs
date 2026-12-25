@@ -47,9 +47,9 @@ use crate::{
 
 const UNIT_MODE: u32 = 0o644;
 
-const CONTROLLER_TIMEOUT: Duration = Duration::from_secs(45);
+const REACH_CONTROLLER_TIMEOUT: Duration = Duration::from_secs(45);
 
-const LOG_LINES: &str = "10";
+const WORKER_LOG_LINES: &str = "10";
 
 const PRIVATE_DIRECTORY: u32 = 0o700;
 
@@ -108,7 +108,7 @@ pub(crate) struct InstallArgs {
     #[arg(
         long,
         requires = "join",
-        help = "Move aside a controller that is here and that the cluster lost or removed; the sandboxes and volumes of its worker stay"
+        help = "Move aside the files of the controller that is here, for one that the cluster lost or removed; the sandboxes and volumes of its worker stay"
     )]
     replace: bool,
 
@@ -191,7 +191,7 @@ impl InstallArgs {
             Some(Role::Controller) => HostRole::Controller,
             Some(Role::Worker) if self.replace => {
                 return Err(Error::invalid(
-                    "--replace is for a controller; a worker of the cluster needs no other join",
+                    "--replace is for a controller; a worker doesn't have to join again",
                 ));
             }
             Some(Role::Worker) => HostRole::Worker,
@@ -332,21 +332,7 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
     doctor(previous.is_some(), output).await?;
     if let Some(join) = request.join {
         output.progress("joining the cluster");
-        // The files of a controller move aside only while no daemon has them.
-        let stops = join.replaces_controller(role) && active(unit_name(role)).await?;
-        if stops {
-            systemctl(false, &["stop", "--", unit_name(role)]).await?;
-        }
-
-        let joined = request::join(role, setup.api_listen, join).await;
-        if stops
-            && joined.is_err()
-            && let Err(error) = systemctl(false, &["start", "--", unit_name(role)]).await
-        {
-            diagnostic::warning!("starting the daemon again: {}", error.report());
-        }
-
-        joined?;
+        join_cluster(role, setup.api_listen, join).await?;
     }
 
     let name = unit_name(role);
@@ -357,8 +343,8 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
     };
     let record = HostRecord::create(&release.version, setup, node);
 
-    // The record is stored last, so a run that stopped before the restart
-    // leaves the old one, and the next run still restarts the daemon.
+    // The record is stored once the daemon runs, so a run that stopped before
+    // the restart leaves the old one, and the next run still restarts it.
     let written = fs::read_to_string(Path::new(UNITS).join(name)).ignore_not_found()?;
     let unchanged = previous.as_ref() == Some(&record) && written.as_ref() == Some(&unit);
     write_unit(name, &unit)?;
@@ -372,12 +358,12 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
     output.progress(format_args!("starting {name}"));
     let socket = (role == HostRole::Controller).then(|| Path::new(DEFAULT_SOCKET));
     service::start(false, name, socket).await?;
+    record.store()?;
     if role == HostRole::Worker {
         output.progress("waiting for a controller");
         reach_controller(name).await?;
     }
 
-    record.store()?;
     // The release before this one stays, to go back to.
     let kept = [Some(release.version.clone()), current];
     release::sweep(Path::new(RELEASES), kept.iter().flatten())?;
@@ -389,6 +375,23 @@ async fn apply(request: Request, output: Output) -> Result<Installed> {
         packages: packages.into_iter().map(str::to_owned).collect(),
         restarted,
     })
+}
+
+async fn join_cluster(role: HostRole, api_listen: Option<SocketAddr>, join: Join) -> Result<()> {
+    // The files of a controller move aside only while no daemon has them.
+    let stops = join.replaces_controller(role) && active(unit_name(role)).await?;
+    if stops {
+        systemctl(false, &["stop", "--", unit_name(role)]).await?;
+    }
+
+    let joined = request::join(role, api_listen, join).await;
+    if stops
+        && joined.is_err()
+        && let Err(error) = systemctl(false, &["start", "--", unit_name(role)]).await
+    {
+        diagnostic::warning!("starting the daemon again: {}", error.report());
+    }
+    joined
 }
 
 pub(crate) async fn uninstall(args: UninstallArgs, output: Output) -> Result<ExitCode> {
@@ -501,7 +504,7 @@ fn write_unit(unit: &str, contents: &str) -> Result<()> {
 // unit active whose daemon then stops, or looks for a controller in vain.
 async fn reach_controller(unit: &str) -> Result<()> {
     let root = StateRoot::new(WORKER_STATE);
-    let connected = wait::poll(CONTROLLER_TIMEOUT, async || {
+    let connected = wait::poll(REACH_CONTROLLER_TIMEOUT, async || {
         let status = agent::status(&root).ignore_not_found()?;
         Ok(status
             .is_some_and(|status| status.is_connected())
@@ -513,7 +516,15 @@ async fn reach_controller(unit: &str) -> Result<()> {
     }
 
     let log = Command::new("journalctl")
-        .args(["-u", unit, "-n", LOG_LINES, "--no-pager", "-o", "cat"])
+        .args([
+            "-u",
+            unit,
+            "-n",
+            WORKER_LOG_LINES,
+            "--no-pager",
+            "-o",
+            "cat",
+        ])
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .output()

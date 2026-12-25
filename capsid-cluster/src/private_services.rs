@@ -70,11 +70,11 @@ const MAX_TABLE_BYTES: u64 = MAX_EXECUTION_BODY_BYTES / 2;
 // half of it.
 const TABLE_VOUCHER_TTL: Duration = Duration::from_hours(1);
 
-// What a worker holds of the private service policy: the routes the
-// controller compiled for it, and how to reach the workers their backends
-// run on. Both ends of a connection decide from their own table, so a
-// connection needs no controller, and a change applies as soon as either
-// worker has it.
+// What the leader compiled for a worker: the routes it calls and serves, how to
+// reach the workers of their backends, the copies and seats it has vouchers for,
+// its published ports, and whom it refuses. Both ends of a connection decide from
+// their own table, so a connection needs no controller, and a change applies as
+// soon as either worker has it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RouteTable {
@@ -218,7 +218,7 @@ impl RouteTable {
 
     pub(crate) fn require(root: &StateRoot) -> Result<Self> {
         Self::load(root)?.ok_or_else(|| {
-            Error::denied("this worker has no private routes yet; it gets them from its controller")
+            Error::denied("this worker has no routes yet; it gets them from its controller")
         })
     }
 }

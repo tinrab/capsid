@@ -7,20 +7,17 @@ use std::{
 use capsid_core::{Category, testing::Result};
 use capsid_database::StoreError;
 use capsid_model::{
-    EgressPolicy, InstanceSpec, NodeId, PublishedPort, RequestId, Runtime, RuntimeMode,
-    cluster::{Labels, Marks},
+    EgressPolicy, InstanceSpec, NodeId, PublishedPort, RequestId, Runtime,
+    cluster::Labels,
     gpu::Kind,
     placement::Tolerations,
     profile::{Ceiling, LimitsUpdate, PolicyUpdate, ProfileUpdate},
     project::{CreateRequest, EgressMode, PortRange},
     standby::Standby,
     testing::gpu,
-    time::{BootId, UnixMillis},
+    time::UnixMillis,
 };
-use capsid_placement::{
-    Candidate,
-    node::{Capability, Capacity, Report, Scheduling},
-};
+use capsid_placement::Candidate;
 
 use crate::{ControllerStore, scope::Scope, testing, testing::new_instance};
 
@@ -81,53 +78,13 @@ fn published(name: &str, bind: Ipv4Addr, host: u16) -> Result<InstanceSpec> {
 }
 
 fn worker(labels: &[(&str, &str)]) -> Result<Candidate> {
-    let node = NodeId::new();
     let labels: BTreeMap<String, String> = labels
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect();
-    Ok(Candidate {
-        node,
-        marks: Marks {
-            labels: Labels::try_from(labels)?,
-            taints: Labels::default(),
-        },
-        report: Report {
-            restore: None,
-            peer_network: None,
-            edge: None,
-            edge_tls: None,
-            edge_addresses: None,
-            ingress: None,
-            capabilities: [Capability::Volumes, Capability::Execution].into(),
-            id: node,
-            execution_error: None,
-            boot_id: BootId::new(),
-            architecture: "x86_64".into(),
-            operating_system: "linux".into(),
-            runtimes: BTreeSet::from([Runtime::Firecracker]),
-            guest_assets: None,
-            mode: RuntimeMode::Confined,
-            settled_at: Default::default(),
-            scheduling: Some(Scheduling {
-                public_egress: false,
-                overhead_mib: 128,
-                public_egress_mib: 256,
-                gpu_headroom_percent: 0,
-            }),
-            capacity: Capacity {
-                logical_cpus: 8,
-                vcpus: 8,
-                memory_total_mib: 4096,
-                memory_available_mib: 4096,
-                storage_total_bytes: 8 << 30,
-                storage_available_bytes: 8 << 30,
-                checkpoint_total_bytes: 1 << 40,
-                checkpoint_free_bytes: 1 << 40,
-                gpus: Vec::new(),
-            },
-        },
-    })
+    let mut worker = testing::small_candidate(NodeId::new(), 8);
+    worker.marks.labels = Labels::try_from(labels)?;
+    Ok(worker)
 }
 
 #[test]

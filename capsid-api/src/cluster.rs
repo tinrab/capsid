@@ -215,10 +215,11 @@ async fn initialize(state: ApiState, Json(request): Json<InitRequest>) -> Result
         .cluster
         .open(request.endpoint, request.control_transport)
         .await?;
-    let api = request
-        .api_listen
-        .or(state.api_listen)
-        .filter(|_| !request.no_api);
+    let api = if request.no_api {
+        None
+    } else {
+        request.api_listen.or(state.api_listen)
+    };
     if api.is_some() || request.no_api {
         let node = Identity::load(&state.root)?.node;
         state.call(control::RecordApi { node, api }).await?;

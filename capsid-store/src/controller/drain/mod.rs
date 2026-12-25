@@ -17,7 +17,8 @@ use crate::{
     controller::{
         ControllerStore,
         dispatch::departures,
-        failure, functions, jobs, ledgers, pools, relocations,
+        failure::{self, LIST_INSTANCES_ON_WORKER, LIST_VOLUMES_ON_WORKER},
+        functions, jobs, ledgers, pools, relocations,
         volumes::references::movable,
         workloads::{self, budget},
     },
@@ -31,12 +32,6 @@ const LIST_NODE_POLICIES: &str = "SELECT record FROM node_policies ORDER BY node
 const PUT_POLICY: &str = "
     INSERT INTO node_policies (node, record) VALUES (?1, ?2)
     ON CONFLICT(node) DO UPDATE SET record = excluded.record";
-
-const LIST_INSTANCES_ON_WORKER: &str = "
-    SELECT record FROM instances WHERE node = ?1 AND state <> 'removed' ORDER BY rowid";
-
-const LIST_VOLUMES_ON_WORKER: &str = "
-    SELECT record FROM volumes WHERE node = ?1 AND state <> 'removed' ORDER BY rowid";
 
 const LAUNCH_BY_INSTANCE: &str = "
     SELECT l.workload, l.request FROM workload_launches l

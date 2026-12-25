@@ -19,7 +19,6 @@ import base64
 import json
 import socket
 import sqlite3
-import subprocess
 import time
 
 from acceptance_arguments import suite_parser
@@ -43,7 +42,7 @@ from cluster_fixture import (
 # every heartbeat until then.
 SHORT_CERTIFICATE_MS = 15000
 
-# What the docs promise for the streams of a revoked worker.
+# The longest that the streams of a revoked worker may stay open.
 REVOKED_SECONDS = 10
 
 # Answers one request with a line each second for as long as the caller stays.
@@ -147,16 +146,13 @@ def restore(session, file, seal, *options, expected=0):
     )
 
 
-def own_node(session):
-    return session.json("whoami")["controller"]
-
-
 def shell(session, name, command):
     return session.command("exec", name, "--", "/bin/busybox", "sh", "-c", command)
 
 
-def kept(session, before, volume=False):
-    """Whether the sandbox `before` still runs, as the attempt it was, with its data."""
+def check_kept(session, before, volume=False):
+    """Check that the sandbox `before` still runs, as the attempt it was, with its
+    data."""
     name = before["spec"]["name"]
     current = session.inspect(name)
     assert current["observed"]["kind"] == "running", current
@@ -168,10 +164,9 @@ def kept(session, before, volume=False):
             1,
             ignored=(AssertionError,),
         )
-    return True
 
 
-def online(session, node, timeout=120):
+def wait_online(session, node, timeout=120):
     def found():
         return any(
             entry["id"] == node and entry["availability"] == "online"
@@ -181,21 +176,30 @@ def online(session, node, timeout=120):
     session.wait(found, timeout, 0.5, description=f"worker {node} online")
 
 
+def runtime(node, attempt):
+    """What the supervisor on `node` last said of `attempt`."""
+    status = node.root / "attempts" / attempt / "status.json"
+    return json.loads(status.read_bytes())["runtime"]
+
+
 def lose(session):
     """End a controller's daemon as when its host goes. What its worker ran goes
     on, unless the case never looks at that host again."""
     session.crash_daemon()
 
 
-def refused_start(session, contains, timeout=120):
-    """Start a daemon that must end by itself, with `contains` in its log."""
-    log = session.report_dir / f"daemon-{len(session.daemon_logs)}.log"
-    try:
-        session.start()
-    except (RuntimeError, TimeoutError):
-        pass
-    wait_until(lambda: not session.running, timeout, 0.5, description="its end")
-    assert contains in log.read_text(), log
+def check_fenced(sessions):
+    """Start the daemons of controllers from an earlier era, which end by themselves
+    and say why."""
+    logs = [session.launch() for session in sessions]
+    wait_until(
+        lambda: not any(session.running for session in sessions),
+        120,
+        0.5,
+        description="the end of the old controllers",
+    )
+    for log in logs:
+        assert GONE in log.read_text(), log
 
 
 def empty_directory(scene, report):
@@ -213,21 +217,21 @@ def empty_directory(scene, report):
     again = first.inspect("again")
     first.command("stop", "removed")
     first.command("rm", "removed")
-    old = own_node(first)
+    old = first.node()
     lose(first)
 
     fresh = scene.controller("n0", first.address)
-    restored = restore(fresh, file, seal)
+    restored = restore(fresh, file, seal)["succession"]
     assert restored["node"] != old, restored
     fresh.start()
     fresh.wait(fresh.unsealed, 60)
-    online(fresh, node)
-    kept(fresh, before)
+    wait_online(fresh, node)
+    check_kept(fresh, before)
     fresh.wait(lambda: fresh.inspect("again")["observed"]["kind"] == "running", 60)
-    kept(fresh, again)
+    check_kept(fresh, again)
     fresh.wait(lambda: fresh.inspect("removed")["observed"]["kind"] == "failed", 60)
     assert {secret["name"] for secret in fresh.json("secret", "ls")} == {"kept"}
-    assert own_node(fresh) == restored["node"], restored
+    assert fresh.node() == restored["node"], restored
     fresh.command("stop", "before")
     report.check("a snapshot restores into an empty directory, and the worker follows")
 
@@ -250,7 +254,7 @@ def restored_twice(scene, report):
     again = scene.controller("n0", first.address)
     restore(again, file, seal)
     again.start()
-    online(again, node)
+    wait_online(again, node)
     lose(again)
 
     # Eras count seconds, and a restore takes longer than one.
@@ -265,8 +269,8 @@ def restored_twice(scene, report):
     )
     scene.cluster.session = moved
     scene.cluster.start(0, expect_online=False)
-    online(moved, node)
-    kept(moved, before)
+    wait_online(moved, node)
+    check_kept(moved, before)
     report.check("a snapshot restores twice, and at another address the second time")
     moved.stop_daemon()
 
@@ -276,9 +280,9 @@ def other_controller(scene, report):
     volume stay, while the other two start again as they were."""
     seal = scene.seal
     first, second, third = scene.controllers
-    node = own_node(second)
+    node = second.node()
     leader = scene.controllers.leader()
-    online(leader, node)
+    wait_online(leader, node)
     before = sandbox(leader, "stays", node, volume=True)
     file = scene.snapshot()
     for controller in scene.controllers:
@@ -286,94 +290,38 @@ def other_controller(scene, report):
 
     refused = restore(second, file, seal, expected=FAILURE)
     assert "--replace" in refused, refused
-    restored = restore(second, file, seal, "--replace")
+    restored = restore(second, file, seal, "--replace")["succession"]
     assert restored["node"] == node, restored
     second.daemon_args += ("--seal-file", seal)
     second.start()
     second.wait(second.unsealed, 60)
-    online(second, node)
-    kept(second, before, volume=True)
+    wait_online(second, node)
+    check_kept(second, before, volume=True)
     assert second.status()["voters"] == [second.status()["member"]]
     report.check("a restore on another controller's host keeps its sandbox and volume")
 
     # Two of the old three are a quorum of the old group.
     old = [first, third]
-    logs = [controller.report_dir / "old.log" for controller in old]
-    daemons = []
-    for controller, log in zip(old, logs, strict=True):
-        with log.open("wb") as output:
-            daemons.append(
-                subprocess.Popen(
-                    [
-                        *(controller.capsid, "--socket", controller.socket_path),
-                        *("daemon", "--state-dir", controller.root),
-                        *("--guest-assets", controller.guest_assets),
-                        *controller.daemon_args,
-                    ],
-                    stdin=subprocess.DEVNULL,
-                    stdout=output,
-                    stderr=output,
-                    env=controller.environment,
-                )
-            )
-    try:
-        wait_until(
-            lambda: all(daemon.poll() is not None for daemon in daemons),
-            120,
-            0.5,
-            description="the end of the old controllers",
-        )
-    finally:
-        for daemon in daemons:
-            if daemon.poll() is None:
-                daemon.kill()
-                daemon.wait()
-    for log in logs:
-        assert GONE in log.read_text(), log
-    refused_start(first, GONE)
-    kept(second, before, volume=True)
+    check_fenced(old)
+    # A second start finds the same.
+    check_fenced([first])
+    check_kept(second, before, volume=True)
     report.check("controllers from before the restore stop, and say why")
 
     for controller in old:
-        rejoin(second, controller)
+        join_controller(second, controller, replace=True)
     second.wait(lambda: len(second.status()["voters"]) == 3, 120)
     report.check("they join the restored controller again")
-
-
-def rejoin(leader, controller):
-    """Bring the host of a controller that the cluster lost back as another one."""
-    grant = controller.root.parent / f"{controller.root.name}-again.json"
-    leader.command("cluster", "token", "--role", "controller", "--output", grant)
-    argv = (
-        *("node", "join-controller", "--state-dir", controller.root),
-        *("--enrollment-file", grant, "--address", controller.address),
-        *("--api-listen", controller.api),
-    )
-    refused = offline(controller, *argv, expected=FAILURE)
-    assert "--replace" in refused, refused
-
-    def joined():
-        try:
-            offline(controller, *argv, "--replace")
-        except AssertionError as error:
-            # The change of membership that let the previous one in may still settle.
-            if "undergoing a configuration change" in str(error):
-                return False
-            raise
-        return True
-
-    leader.wait(joined, 60, 1, description=f"{controller.root.name} to join")
-    controller.start()
 
 
 def survivor(scene, report):
     """Two of three controllers are gone, and the third has an entry that they
     never got. Then their hosts come back with what ran on them."""
     controllers = list(scene.controllers)
-    nodes = {controller.root: own_node(controller) for controller in controllers}
+    nodes = {controller.root: controller.node() for controller in controllers}
     leader = scene.controllers.leader()
     for node in nodes.values():
-        online(leader, node)
+        wait_online(leader, node)
     before = {
         node: sandbox(leader, f"on-{index}", node, volume=True)
         for index, node in enumerate(nodes.values())
@@ -387,36 +335,33 @@ def survivor(scene, report):
     wait_until(lambda: not leader.running, 120, 0.5, description="its end")
 
     said = offline(leader, "cluster", "rebuild", "--state-dir", leader.root)
-    assert not said["done"] and said["last"] > said["applied"], said
+    assert "succession" not in said and said["last"] > said["applied"], said
     rebuilt = offline(leader, "cluster", "rebuild", "--state-dir", leader.root, "--yes")
-    assert rebuilt["done"] and rebuilt["last"] == said["last"], (said, rebuilt)
+    assert "succession" in rebuilt and rebuilt["last"] == said["last"], rebuilt
     leader.start()
     leader.wait(leader.unsealed, 60)
     assert leader.status()["voters"] == [rebuilt["member"]], leader.status()
     names = {secret["name"] for secret in leader.json("secret", "ls")}
     assert names == {"committed", "newest"}, names
     own = nodes[leader.root]
-    online(leader, own)
-    kept(leader, before[own], volume=True)
+    wait_online(leader, own)
+    check_kept(leader, before[own], volume=True)
     report.check("one controller of three goes on alone with everything it had")
 
     supervisors = {
-        controller.root: running(controller, before[nodes[controller.root]])
+        controller.root: runtime(controller, before[nodes[controller.root]]["attempt"])[
+            "process"
+        ]
         for controller in others
     }
     for controller in others:
-        rejoin(leader, controller)
+        join_controller(leader, controller, replace=True)
         node = nodes[controller.root]
-        online(leader, node)
-        kept(leader, before[node], volume=True)
+        wait_online(leader, node)
+        check_kept(leader, before[node], volume=True)
         assert process(supervisors[controller.root]), "the sandbox restarted"
     leader.wait(lambda: len(leader.status()["voters"]) == 3, 120)
     report.check("the hosts of the others join again and keep what runs on them")
-
-
-def running(session, instance):
-    status = session.root / "attempts" / instance["attempt"] / "status.json"
-    return json.loads(status.read_bytes())["runtime"]["process"]
 
 
 def unseen_nodes(scene, report):
@@ -438,18 +383,16 @@ def unseen_nodes(scene, report):
     lose(first)
 
     fresh = scene.controller("n0", first.address)
-    restored = restore(fresh, file, seal, "--revoke", unwanted)
+    restored = restore(fresh, file, seal, "--revoke", unwanted)["succession"]
     assert unwanted in restored["revoked"], restored
     fresh.start()
-    online(fresh, renewed.node)
-    kept(fresh, before)
+    wait_online(fresh, renewed.node)
+    check_kept(fresh, before)
     report.check("a worker that renewed after the snapshot comes back by itself")
-    online(fresh, joined)
-    status = (
-        cluster.workers[1].root / "attempts" / lost_later["attempt"] / "status.json"
-    )
+    wait_online(fresh, joined)
     fresh.wait(
-        lambda: json.loads(status.read_bytes())["runtime"]["kind"] != "running", 120
+        lambda: runtime(cluster.workers[1], lost_later["attempt"])["kind"] != "running",
+        120,
     )
     report.check("a worker that joined after the snapshot is adopted")
     nodes = {n["id"]: n["availability"] for n in fresh.json("cluster", "nodes")}
@@ -471,8 +414,8 @@ def expired(scene, report):
     time.sleep(SHORT_CERTIFICATE_MS / 1000 + 2)
     ttl.unlink()
     cluster.start(0, expect_online=False)
-    online(first, node)
-    kept(first, before)
+    wait_online(first, node)
+    check_kept(first, before)
     report.check("a worker whose certificate ended renews it by itself")
 
 
@@ -535,7 +478,7 @@ port = 8080
         pass
     report["revoked_seconds"] = seconds = time.monotonic() - started
     assert seconds < REVOKED_SECONDS, seconds
-    kept(first, before)
+    check_kept(first, before)
     shell(first, "before", "true")
     report.check("a revoked worker loses its streams, and the other one goes on")
 
@@ -605,8 +548,8 @@ def sealed(scene, report):
     first.stop_daemon()
     first.start()
     assert not first.unsealed()
-    online(first, node)
-    kept(first, before)
+    wait_online(first, node)
+    check_kept(first, before)
     assert shell(first, "before", "echo reached").strip() == "reached"
     fetched = first.command("bucket", "object", "get", "files", "one", "-")
     assert fetched == "before the restart", fetched
@@ -615,19 +558,21 @@ def sealed(scene, report):
         "a sealed controller carries calls to sandboxes, buckets, and durables"
     )
 
-    cluster.workers.append(Worker(scene.root / "w1", None))
-    try:
-        cluster.join(1)
-    except subprocess.CalledProcessError as error:
-        assert "keyring is sealed" in error.stderr, error.stderr
-    else:
-        raise AssertionError("a sealed controller let a worker join")
+    late = Worker(scene.root / "w1", None)
+    cluster.workers.append(late)
+    grant = scene.root / "late.json"
+    first.command("cluster", "token", "--output", grant)
+    refused = offline(
+        first,
+        *("node", "join", "--state-dir", late.root, "--enrollment-file", grant),
+        expected=FAILURE,
+    )
+    assert "keyring is sealed" in refused, refused
     for share in made["shares"][:2]:
         first.command("keyring", "unseal", input=share)
     assert first.unsealed()
     # The file of the join that was refused still works.
-    late = cluster.workers[1]
-    late.node = join(first, late.root, scene.root / "grant-1.json")
+    late.node = join(first, late.root, grant)
     cluster.start(1)
     report.check("a sealed controller lets no host join until its shares open it")
 

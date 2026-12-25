@@ -915,18 +915,13 @@ pub(crate) fn durable_routes(connection: &Connection, node: NodeId) -> Result<No
             .filter_map(|shard| route(shard, false))
             .map(|route| ((route.class, route.shard), route))
             .collect();
-    let mut callers: BTreeMap<DurableClassId, Vec<NodeId>> = BTreeMap::new();
     for route in routes
         .values_mut()
         .filter(|route| route.owner.is_some_and(|owner| owner.node == node))
     {
-        if let Entry::Vacant(entry) = callers.entry(route.class)
-            && let Some(class) = classes.get(&route.class)
-        {
-            entry.insert(clients(connection, class)?);
+        if let Some(class) = classes.get(&route.class) {
+            route.clients = clients(connection, class)?;
         }
-
-        route.clients = callers.get(&route.class).cloned().unwrap_or_default();
     }
 
     let mut projects: Vec<ProjectId> =

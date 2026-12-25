@@ -2,12 +2,11 @@
 """Lose a worker for good and bring its sandbox, service, and job back on another."""
 
 import json
-import subprocess
 
 from acceptance_arguments import suite_parser
 from acceptance_suite import suite
 from cli_session import FAILURE, CliSession
-from cluster_fixture import Cluster
+from cluster_fixture import Cluster, offline
 from committed_image import commit
 
 
@@ -232,22 +231,8 @@ def main():
 
         returned = cluster.start(0, expect_online=False)
         returned.wait(timeout=60)
-        status = json.loads(
-            subprocess.run(
-                [
-                    str(session.capsid),
-                    "--json",
-                    "node",
-                    "status",
-                    "--state-dir",
-                    str(cluster.workers[0].root),
-                ],
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=30,
-                env=session.environment,
-            ).stdout
+        status = offline(
+            session, "node", "status", "--state-dir", cluster.workers[0].root
         )
         assert "forgotten" in json.dumps(status), status
         assert not any(

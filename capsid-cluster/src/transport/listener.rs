@@ -13,14 +13,10 @@ use std::{
 use capsid_attachment::Broker;
 use capsid_authority::{Authority, ReplicatedConnection};
 use capsid_client::Stream;
-use capsid_cluster_protocol::{HTTP2, HttpError, REQUEST_TIMEOUT, WorkerProtocol};
+use capsid_cluster_protocol::{HTTP2, HttpError, REQUEST_TIMEOUT, Route, WorkerProtocol};
 use capsid_cluster_registry::Registry;
 use capsid_controller::ExecutionHandle;
-use capsid_core::{
-    ErrorReport, IgnoreNotFound,
-    diagnostic::{self, Level, Repeated},
-    sync,
-};
+use capsid_core::{ErrorReport, IgnoreNotFound, diagnostic, sync};
 use capsid_error::{Error, Result};
 use capsid_host::{
     ServiceTask, StateRoot,
@@ -30,9 +26,9 @@ use capsid_host::{
 };
 use capsid_identity::{ControlTransport, Identity, Info, PeerDigest, Signatory};
 use capsid_membership::p2p::{self, Network, PeerTraffic};
-use capsid_model::{cluster::Role, time::UnixMillis};
 use capsid_network::protection;
 use capsid_protocol::forwarding;
+use capsid_raft::INSTALL_TIMEOUT;
 use http_body_util::Full;
 use hyper::{
     body::{self, Bytes},
@@ -51,7 +47,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    controllers::{self, artifacts, certificate},
+    controllers::{self, artifacts, certificate, keyring, revocation},
     project_api::Slot,
     transport::{
         Connection, Lead, Operations, control, hello,
@@ -80,8 +76,6 @@ const PING_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_INGRESS: usize = 1024;
 
 const LEADERSHIP_RETRY_DELAY: Duration = Duration::from_millis(250);
-
-const REVOCATION_INTERVAL: Duration = Duration::from_secs(2);
 
 const CONTROLLER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -184,11 +178,11 @@ impl Listener {
             })
         };
         let unsealing = {
-            let (root, authority, keyring) =
+            let (root, authority, unsealed) =
                 (root.as_ref().clone(), authority.clone(), keyring.clone());
             let connections = Arc::clone(&connections);
             ServiceTask::spawn("keyring unsealing", move |_| async move {
-                controllers::keyring::run(root, authority, connections, keyring).await;
+                keyring::run(root, authority, connections, unsealed).await;
                 Ok(())
             })
         };
@@ -196,7 +190,7 @@ impl Listener {
             let (root, authority) = (root.as_ref().clone(), authority.clone());
             let (identity, operations) = (Arc::clone(&identity), operations.clone());
             ServiceTask::spawn("controller certificate", move |_| async move {
-                certificate::maintain(root, authority, identity, operations).await;
+                certificate::run(root, authority, identity, operations).await;
                 Ok(())
             })
         };
@@ -204,7 +198,8 @@ impl Listener {
             let (authority, identity) = (authority.clone(), Arc::clone(&identity));
             let (operations, attachments) = (operations.clone(), Arc::clone(&attachments));
             ServiceTask::spawn("attachment revocation", move |_| async move {
-                end_revoked(authority, identity, operations, attachments).await
+                revocation::run(authority, identity, operations, attachments).await;
+                Ok(())
             })
         };
         let lead = Lead {
@@ -260,35 +255,6 @@ impl Listener {
         drop(self.certificate);
         drop(self.revocations);
         drop(self.unsealing);
-    }
-}
-
-// The leader ends the attachments of a node when it revokes it. The other
-// controllers, which keep those that clients opened through them, read it from
-// their copy of the registry.
-async fn end_revoked(
-    authority: Authority,
-    identity: Arc<Identity>,
-    operations: Operations,
-    attachments: Arc<Broker>,
-) -> Result<()> {
-    let mut failure = Repeated::at(Level::Warning);
-    loop {
-        let (authority, identity) = (authority.clone(), Arc::clone(&identity));
-        let listed = operations
-            .run(move || Registry::open(&authority, identity)?.list_revoked(UnixMillis::now()))
-            .await;
-        for revoked in listed.iter().flatten() {
-            if revoked.role == Role::Worker {
-                attachments.revoke_node(revoked.node);
-            }
-        }
-
-        failure.update(
-            "revoked nodes",
-            listed.err().map(|error| error.report().to_string()),
-        );
-        time::sleep(REVOCATION_INTERVAL).await;
     }
 }
 
@@ -619,8 +585,13 @@ async fn respond_within(
         return failure(&Error::busy(reason));
     }
 
+    let timeout = match Route::parse(request.uri().path()) {
+        // It may install a snapshot.
+        Some(Route::Raft) => INSTALL_TIMEOUT,
+        _ => REQUEST_TIMEOUT,
+    };
     with_deadline(
-        REQUEST_TIMEOUT,
+        timeout,
         "management request",
         handle(request, peer, connection),
     )

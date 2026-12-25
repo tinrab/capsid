@@ -97,6 +97,7 @@ use std::{
 };
 
 use capsid_error::{Error, Result};
+use capsid_identity::Voucher;
 use capsid_model::{
     DurableClassId, NodeId, ProjectId, cluster::majority, private_network::Fencing,
 };
@@ -195,6 +196,15 @@ impl Request {
     }
 }
 
+// A request on its way to a replica, with the voucher for the seat of the key
+// it is about, if its worker has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub request: Request,
+
+    pub voucher: Option<Voucher>,
+}
+
 // The key whose object a key's sandbox claims, with the claim's own number.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -229,28 +239,21 @@ impl Routed {
     // worker, which shows the key's seat for it; the keeper writes no key, and
     // claims the whole shard only to copy it to new replicas.
     fn check(&self, from: NodeId, request: &Request, seat: Option<&KeySeat>) -> Result<()> {
-        if self.fencing == Fencing::Shard || request.writer().is_none() {
-            let reads = matches!(request, Request::Fetch { .. });
-            if self.keeper == Some(from)
-                && (self.fencing == Fencing::Shard || self.copying || reads)
-            {
-                return Ok(());
-            }
-
-            if self.fencing == Fencing::Shard || !reads {
-                return Err(Error::denied(format!(
-                    "worker {from} does not own the shard at generation {}",
-                    self.generation
-                )));
-            }
+        let keeps = self.keeper == Some(from);
+        let seated = seat.is_some_and(|seat| seat.covers(self.project, request));
+        let allowed = match (self.fencing, request) {
+            (Fencing::Shard, _) => keeps,
+            (Fencing::Key, Request::Fetch { .. }) => keeps || seated,
+            (Fencing::Key, _) if request.writer().is_some() => seated,
+            (Fencing::Key, _) => keeps && self.copying,
+        };
+        if !allowed {
+            return Err(Error::denied(format!(
+                "worker {from} neither owns the shard at generation {} nor showed a seat for its request",
+                self.generation
+            )));
         }
-
-        if seat.is_some_and(|seat| seat.covers(self.project, request)) {
-            return Ok(());
-        }
-        Err(Error::denied(format!(
-            "worker {from} showed no seat for the durable that its request is about"
-        )))
+        Ok(())
     }
 }
 
@@ -394,10 +397,11 @@ pub(crate) fn serve(
             // The sandbox before the key's newest one reads nothing more either.
             if routed.keeper != Some(from)
                 && let Some(seat) = seat
-                && let newest = store.writer(name)?.generation
-                && newest > seat.generation
             {
-                return Ok(Reply::Refused { generation: newest });
+                let generation = store.writer(name)?.generation;
+                if generation > seat.generation {
+                    return Ok(Reply::Refused { generation });
+                }
             }
 
             Reply::Fetched {
@@ -820,20 +824,34 @@ enum RequestHeader<'a> {
     },
 }
 
-pub(crate) fn join(header: &impl Serialize, body: &[u8]) -> Result<Vec<u8>> {
+fn join(header: &impl Serialize, body: &[u8]) -> Result<Vec<u8>> {
     let mut encoded = serde_json::to_vec(header)?;
     encoded.push(b'\n');
     encoded.extend_from_slice(body);
     Ok(encoded)
 }
 
-pub(crate) fn split<T: for<'de> Deserialize<'de>>(encoded: &[u8]) -> Result<(T, &[u8])> {
+fn split<T: for<'de> Deserialize<'de>>(encoded: &[u8]) -> Result<(T, &[u8])> {
     let newline = encoded
         .iter()
         .position(|byte| *byte == b'\n')
         .ok_or_else(|| Error::invalid("a replica message starts with a header line"))?;
     let header = serde_json::from_slice(&encoded[..newline])?;
     Ok((header, &encoded[newline + 1..]))
+}
+
+impl Message {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        join(&self.voucher, &self.request.encode()?)
+    }
+
+    pub fn decode(encoded: &[u8]) -> Result<Self> {
+        let (voucher, request) = split(encoded)?;
+        Ok(Self {
+            request: Request::decode(request)?,
+            voucher,
+        })
+    }
 }
 
 impl Request {

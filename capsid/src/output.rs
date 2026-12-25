@@ -183,21 +183,20 @@ pub(crate) fn joined(values: impl IntoIterator<Item = impl fmt::Display>) -> Str
 // A length of time in a table, as the flag that sets it takes it: a whole
 // number of the largest unit that fits.
 pub(crate) fn span(ms: u64) -> String {
-    let (unit, length) = parse::UNITS
-        .into_iter()
-        .rev()
-        .find(|(_, length)| ms.is_multiple_of(*length))
-        .unwrap_or(("ms", 1));
-    format!("{}{unit}", ms / length)
+    in_largest_unit(ms, |length| ms.is_multiple_of(length))
 }
 
 // A time that passed, in the largest unit that it fills.
 pub(crate) fn elapsed(from: UnixMillis, to: UnixMillis) -> String {
     let ms = millis(to.duration_since(from));
+    in_largest_unit(ms, |length| ms >= length)
+}
+
+fn in_largest_unit(ms: u64, fits: impl Fn(u64) -> bool) -> String {
     let (unit, length) = parse::UNITS
         .into_iter()
         .rev()
-        .find(|(_, length)| ms >= *length)
+        .find(|(_, length)| fits(*length))
         .unwrap_or(("ms", 1));
     format!("{}{unit}", ms / length)
 }

@@ -1,12 +1,10 @@
 use capsid_authority::{snapshot_id, write_snapshot};
+use capsid_cluster_registry::Registry;
 use capsid_core::{files, testing::Result};
 use capsid_model::versions;
 
 use super::*;
-use crate::{
-    controllers::Registry,
-    testing::{Cluster, state_directory},
-};
+use crate::testing::{Cluster, state_directory};
 
 struct Saved {
     path: PathBuf,
@@ -47,8 +45,18 @@ fn save(change: impl FnOnce(&mut Identity)) -> Result<Saved> {
 }
 
 impl Saved {
-    fn restore(&self, root: &StateRoot, options: Options) -> Result<Succeeded, Error> {
-        Ok(restore(root, File::open(&self.path)?, &self.key, options)?.1)
+    fn restore(&self, root: &StateRoot) -> Result<Succeeded, Error> {
+        self.restore_with(root, false, Options::default())
+    }
+
+    fn restore_with(
+        &self,
+        root: &StateRoot,
+        replace: bool,
+        options: Options,
+    ) -> Result<Succeeded, Error> {
+        let file = File::open(&self.path)?;
+        Ok(restore(root, file, &self.key, replace, options)?.1)
     }
 }
 
@@ -70,7 +78,7 @@ fn test_a_snapshot_restores_as_the_node_of_the_host_it_is_on() -> Result {
     // On an empty host, which gets a node of its own.
     let empty = state_directory()?;
     let root = StateRoot::new(empty.path());
-    let restored = saved.restore(&root, Options::default())?;
+    let restored = saved.restore(&root)?;
     assert_ne!(restored.node, saved.cluster.identity.node);
     assert_eq!(
         restored.node,
@@ -83,15 +91,15 @@ fn test_a_snapshot_restores_as_the_node_of_the_host_it_is_on() -> Result {
     assert_eq!(identity.info.controllers, info.controllers);
 
     // There is a controller now, which only `replace` moves aside.
-    let refused = saved.restore(&root, Options::default());
+    let refused = saved.restore(&root);
     assert!(
         matches!(&refused, Err(error) if error.to_string().contains("--replace")),
         "{refused:?}"
     );
-    let again = saved.restore(
+    let again = saved.restore_with(
         &root,
+        true,
         Options {
-            replace: true,
             endpoint: Some("10.0.0.9:7000".parse()?),
             ..Options::default()
         },
@@ -108,7 +116,7 @@ fn test_a_snapshot_restores_as_the_node_of_the_host_it_is_on() -> Result {
     let worker = state_directory()?;
     let root = StateRoot::new(worker.path());
     let node = join(&root, info, Role::Worker)?;
-    assert_eq!(saved.restore(&root, Options::default())?.node, node);
+    assert_eq!(saved.restore(&root)?.node, node);
     Ok(())
 }
 
@@ -123,7 +131,7 @@ fn test_a_restore_refuses_the_host_of_another_cluster_and_of_a_proxy() -> Result
         let directory = state_directory()?;
         let root = StateRoot::new(directory.path());
         join(&root, info, role)?;
-        let refused = saved.restore(&root, Options::default());
+        let refused = saved.restore(&root);
         assert!(
             matches!(&refused, Err(error) if error.to_string().contains(message)),
             "{refused:?}"
@@ -140,7 +148,7 @@ fn test_a_restore_over_libp2p_needs_the_old_peer_identity() -> Result {
     let saved = save(|identity| identity.info.libp2p = Some(peer.peer_id()))?;
     let directory = state_directory()?;
     let root = StateRoot::new(directory.path());
-    let refused = saved.restore(&root, Options::default());
+    let refused = saved.restore(&root);
     assert!(
         matches!(&refused, Err(error) if error.to_string().contains("`peer/`")),
         "{refused:?}"
@@ -149,7 +157,7 @@ fn test_a_restore_over_libp2p_needs_the_old_peer_identity() -> Result {
 
     files::private_directory(&root.peer())?;
     peer.persist_new(&root.peer())?;
-    saved.restore(&root, Options::default())?;
+    saved.restore(&root)?;
     Ok(())
 }
 
@@ -158,11 +166,7 @@ fn test_a_running_controller_is_neither_replaced_nor_rebuilt() -> Result {
     let saved = save(|_| {})?;
     let root = StateRoot::new(saved.cluster.path());
     let _running = lock(&root)?;
-    let options = Options {
-        replace: true,
-        ..Options::default()
-    };
-    assert!(saved.restore(&root, options).is_err());
+    assert!(saved.restore_with(&root, true, Options::default()).is_err());
     assert!(rebuild(&root, Options::default()).is_err());
     assert!(survivor(&root).is_err());
     let registry = Registry::open(&saved.cluster.authority, saved.cluster.identity.clone())?;

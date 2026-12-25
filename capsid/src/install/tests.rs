@@ -158,7 +158,6 @@ fn test_a_worker_unit_names_its_state_edge_and_passed_flags() {
 fn test_a_controller_that_runs_nothing_says_no_worker() {
     let setup = Setup {
         worker: false,
-        seal_file: true,
         api_listen: Some(SocketAddr::from(([10, 0, 0, 10], 7443))),
         ..single()
     };

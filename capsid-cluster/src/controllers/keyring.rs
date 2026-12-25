@@ -68,7 +68,7 @@ async fn unseal(
 
     if peers.is_empty() {
         return Err(Error::busy(
-            "it is sealed; run `capsid keyring unseal` with its shares, or start the daemon with its --seal-file",
+            "the keyring is sealed; run `capsid keyring unseal` with its shares, or start the daemon with its --seal-file",
         ));
     }
 

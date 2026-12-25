@@ -693,7 +693,7 @@ async fn create_multipart(
         upload,
         bytes: None,
     };
-    let (admitted, _) = buckets::begin(context, bucket, admission).await?;
+    let admitted = buckets::admit(context, bucket, admission).await?;
     let multipart = Multipart {
         attempt: context.attempt.instance.attempt,
         bucket: bucket.clone(),

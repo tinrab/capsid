@@ -129,6 +129,20 @@ pub struct Held {
     pub attempts: BTreeSet<AttemptId>,
 }
 
+impl Held {
+    pub fn of(instance: &Instance, attempts: BTreeSet<AttemptId>) -> Self {
+        Self {
+            instance: instance.id,
+            attempt: instance.attempt,
+            previous_attempt: instance.previous_attempt,
+            desired: instance.desired,
+            startup_workspaces: instance.startup_workspaces.clone(),
+            mounts: instance.spec.volumes().collect(),
+            attempts,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

@@ -169,9 +169,7 @@ pub async fn serve(config: Config) -> Result<Exit> {
     let failed = worker
         .as_ref()
         .map_or_else(CancellationToken::new, ServiceTask::finished);
-    let stopping = authority.clone();
-    let poisoned = authority.clone();
-    let replaced = authority.clone();
+    let serving = authority.clone();
     let result = api::serve(
         listener,
         api::Config {
@@ -192,15 +190,15 @@ pub async fn serve(config: Config) -> Result<Exit> {
             tokio::select! {
                 () = shutdown.requested() => {}
                 () = failed.cancelled() => {}
-                () = replaced.replaced() => {}
-                () = poisoned.poisoned() => {
+                () = serving.replaced() => {}
+                () = serving.poisoned() => {
                     diagnostic::error!(
                         "a write of this controller went without an answer; \
                          the daemon exits so that a restart applies the committed log again"
                     );
                 }
             }
-            stopping.stop();
+            serving.stop();
         },
     )
     .await;
@@ -215,7 +213,7 @@ pub async fn serve(config: Config) -> Result<Exit> {
     let replaced = authority.check_replaced();
     drop(authority);
     drop(lock);
-    // What else failed while stopping failed for want of the group.
+    // Whatever else failed while stopping, failed because the group is gone.
     replaced?;
     let stopped = result.and(worked);
     if !poisoned {

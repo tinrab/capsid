@@ -186,8 +186,8 @@ impl Broker {
             target: Destination::Attempt(target),
             operation,
         };
-        // Nobody shows a certificate with it: the worker asks the leader about
-        // the ticket, which one caller can claim once.
+        // It names no bearers, since the client has no certificate. The worker asks
+        // the leader about the ticket, which can be claimed once.
         let attachment = DirectAttachment {
             proxy: plan.proxy,
             ticket: ticket.clone(),

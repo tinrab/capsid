@@ -149,7 +149,7 @@ pub struct Admitted {
     // The workers that hold the blob or are to.
     pub holders: Vec<NodeId>,
 
-    // Shows it to them; none without a cluster.
+    // Proves the admission to the holders; none without a cluster.
     pub voucher: Option<Voucher>,
 }
 

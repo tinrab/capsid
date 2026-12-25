@@ -229,13 +229,13 @@ impl Request for Head {
 // Another voucher for a read that goes on, while an object of the bucket still
 // holds the blob.
 #[derive(Clone)]
-pub(crate) struct ReadOn {
+pub(crate) struct ContinueRead {
     pub target: String,
 
     pub digest: ContentDigest,
 }
 
-impl Request for ReadOn {
+impl Request for ContinueRead {
     type Reply = Option<Voucher>;
 
     fn run(self, context: Context<'_>) -> Result<Option<Voucher>> {

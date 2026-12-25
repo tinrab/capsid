@@ -151,7 +151,7 @@ fn test_recovery_ownership_requires_exact_worker_instance_and_attempt_but_retain
     Ok(())
 }
 
-fn observation(
+pub(crate) fn observation(
     command: &Command,
     sequence: u64,
     state: ObservedState,

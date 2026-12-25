@@ -31,10 +31,10 @@ use crate::{
     KeyName, ShardKey,
     keys::Keys,
     replica::{
-        self, ClaimRound, CommitRound, CopyStep, ObjectClaim, Outcome, Reply, Request, Routed,
-        Transfer,
+        self, ClaimRound, CommitRound, CopyStep, Message, ObjectClaim, Outcome, Reply, Request,
+        Routed, Transfer,
     },
-    seat::{KeySeat, Message},
+    seat::KeySeat,
     shard::{Applied, ObjectFile, ShardStore, Stored, Version, Writer, object_name, remove_others},
 };
 
@@ -346,18 +346,7 @@ impl Shards {
     // class runs on, as far as this worker knows yet.
     pub fn check_caller(&self, from: NodeId, call: &ObjectCall) -> Result<()> {
         let route = self.find_route(call.class, call.shard)?;
-        if !route.clients.contains(&from) {
-            return Err(unbound(from, call.class));
-        }
-        Ok(())
-    }
-
-    // The same for a call to the sandbox of `seat`.
-    pub fn check_sandbox_caller(&self, from: NodeId, seat: &Seat) -> Result<()> {
-        if !seat.clients.contains(&from) {
-            return Err(unbound(from, seat.class));
-        }
-        Ok(())
+        check_client(from, call.class, &route.clients)
     }
 
     // The owner, on worker `node`, of the shard that a request for `call`
@@ -1195,12 +1184,15 @@ impl Follow {
     }
 }
 
-// The caller tries again: its instance may have started before this worker's
-// routes named it.
-fn unbound(from: NodeId, class: DurableClassId) -> Error {
-    Error::busy(format!(
-        "nothing on worker {from} binds durable class {class}, as this worker's routes have it"
-    ))
+// Refuses a worker that `clients` doesn't name as one that binds `class`. It
+// tries again, since the routes here may be older than its sandbox.
+pub fn check_client(from: NodeId, class: DurableClassId, clients: &[NodeId]) -> Result<()> {
+    if !clients.contains(&from) {
+        return Err(Error::busy(format!(
+            "no sandbox or script on worker {from} binds durable class {class}"
+        )));
+    }
+    Ok(())
 }
 
 fn gone(class: DurableClassId, shard: u16) -> Error {

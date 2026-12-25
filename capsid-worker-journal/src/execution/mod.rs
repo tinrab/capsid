@@ -1,9 +1,6 @@
 mod lease;
 
-use std::{
-    collections::{BTreeSet, HashSet},
-    num::NonZeroU64,
-};
+use std::{collections::HashSet, num::NonZeroU64};
 
 use capsid_core::len_u64;
 use capsid_database::{Resource, Result, StoreError, records, sql::Transactions};
@@ -238,23 +235,11 @@ impl WorkerJournal {
                 continue;
             }
 
-            inventory.instances.push(Held {
-                instance: instance.id,
-                attempt: instance.attempt,
-                previous_attempt: instance.previous_attempt,
-                desired: instance.desired,
-                startup_workspaces: instance.startup_workspaces,
-                mounts: instance
-                    .spec
-                    .mounts
-                    .iter()
-                    .map(|mount| mount.volume)
-                    .collect(),
-                attempts: list_attempts(&self.connection, instance.id)?
-                    .into_iter()
-                    .map(|attempt| attempt.id)
-                    .collect::<BTreeSet<_>>(),
-            });
+            let attempts = list_attempts(&self.connection, instance.id)?
+                .into_iter()
+                .map(|attempt| attempt.id)
+                .collect();
+            inventory.instances.push(Held::of(&instance, attempts));
         }
         Ok(inventory)
     }
@@ -699,9 +684,8 @@ fn retire_attempts(
         || old.instance.creation_input != incoming.creation_input
         || (old.instance.attempt == incoming.attempt
             && old.instance.startup_workspaces != incoming.startup_workspaces)
-        || matches!(old.instance.observed, ObservedState::Removed)
-            && (incoming.attempt != old.instance.attempt
-                || incoming.desired != DesiredState::Absent)
+        || old.instance.observed == ObservedState::Removed
+            && incoming.desired != DesiredState::Absent
     {
         return Err(StoreError::conflict(
             "execution command changes immutable instance ownership",
@@ -739,10 +723,10 @@ fn retire_attempts(
     drop_attempts(connection, incoming.id, commanded)
 }
 
-// Whether an instance that this worker removed what it had of comes back, from
-// another worker or as a restored controller knows it.
+// Whether an instance that this worker had and removed comes back, from another
+// worker or from a restored controller.
 fn returned(old: &Intent, incoming: &Instance) -> bool {
-    matches!(old.instance.observed, ObservedState::Removed)
+    old.instance.observed == ObservedState::Removed
         && old.instance.project == incoming.project
         && old.instance.attempt != incoming.attempt
 }

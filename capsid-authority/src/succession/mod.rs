@@ -9,12 +9,13 @@ use capsid_model::{
 };
 use capsid_raft::{LogStore, MemberId, Restored, log_end, salvage, seed};
 use rusqlite::{Connection, params};
+use serde::Serialize;
 
 use crate::{
     database::{Database, registry_path},
     log::{
-        EPOCH_LABEL, ERA_LABEL, JOINING_LABEL, MEMBER_LABEL, label, log_path, number, regular,
-        replaced_path,
+        EPOCH_LABEL, ERA_LABEL, JOINING_LABEL, MEMBER_LABEL, beside, label, log_path, number,
+        regular, replaced_path,
     },
     replica::FIRST_MEMBER,
 };
@@ -130,30 +131,30 @@ fn address(
     })
 }
 
-// Makes databases that no controller serves the state of `successor` alone, which
-// follows `predecessor`, and starts their log.
-pub(crate) fn succeed(
-    controller: &Path,
-    restored: &Restored,
-    epoch: AuthorityEpoch,
+struct Replaced {
+    era: u64,
+
+    endpoint: Option<Endpoint>,
+
+    lost: Vec<NodeId>,
+
+    expected: Vec<NodeId>,
+}
+
+// Makes the successor the only controller in the registry, in a new era.
+fn replace_controllers(
+    registry: &Path,
     member: MemberId,
     predecessor: NodeId,
     successor: &Successor,
-) -> Result<Succession> {
+) -> Result<Replaced> {
     let Successor {
         node,
         endpoint,
         revoke,
         now,
     } = successor;
-    if revoke.contains(node) {
-        return Err(StoreError::invalid(
-            "the host of the new controller can't be revoked",
-        ));
-    }
-
-    let path = registry_path(controller);
-    let mut registry = Connection::open(&path)?;
+    let mut registry = Connection::open(registry)?;
     let tx = registry.transaction()?;
     let generation: u64 = records::value(&tx, GENERATION, [])?.ok_or_else(|| {
         StoreError::conflict("the state has no cluster: its controller never finished joining one")
@@ -198,7 +199,17 @@ pub(crate) fn succeed(
     let mut expected: Vec<NodeId> = records::values(&tx, EXPECTED_WORKERS, [node])?;
     expected.retain(|worker| !lost.contains(worker));
     tx.commit()?;
-    drop(registry);
+    Ok(Replaced {
+        era,
+        endpoint,
+        lost,
+        expected,
+    })
+}
+
+// Makes the channels of workers wait for their inventories, and starts their
+// generations past those of any controller of an earlier era.
+fn fence_workers(controller: &Path, era: u64) -> Result<()> {
     let mut store = Connection::open(controller)?;
     let tx = store.transaction()?;
     records::execute(&tx, ADOPT_CHANNELS, [])?;
@@ -207,12 +218,38 @@ pub(crate) fn succeed(
     }
 
     tx.commit()?;
-    drop(store);
+    Ok(())
+}
+
+// Makes databases that no controller serves the state of `successor` alone, which
+// follows `predecessor`, and starts their log.
+pub(crate) fn succeed(
+    controller: &Path,
+    restored: &Restored,
+    epoch: AuthorityEpoch,
+    member: MemberId,
+    predecessor: NodeId,
+    successor: &Successor,
+) -> Result<Succession> {
+    if successor.revoke.contains(&successor.node) {
+        return Err(StoreError::invalid(
+            "the host of the new controller can't be revoked",
+        ));
+    }
+
+    let registry = registry_path(controller);
+    let Replaced {
+        era,
+        endpoint,
+        lost,
+        expected,
+    } = replace_controllers(&registry, member, predecessor, successor)?;
+    fence_workers(controller, era)?;
 
     let log = log_path(controller);
     let databases = [
         (Database::Controller.as_str(), controller),
-        (Database::Registry.as_str(), path.as_path()),
+        (Database::Registry.as_str(), registry.as_path()),
     ];
     seed(&log, &databases, restored, member)?;
     let store = LogStore::open(&log)?;
@@ -231,13 +268,14 @@ pub(crate) fn succeed(
 }
 
 // How far the state of a stopped controller goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Survivor {
     pub member: MemberId,
 
+    // Of the last entry of its log, which decides between two survivors.
     pub term: u64,
 
-    // The last entry of its log, which may never have been committed.
+    // That entry, which may never have been committed.
     pub last: u64,
 
     // The last one that it knew to be.
@@ -252,9 +290,7 @@ pub struct Survivor {
 
 fn active_at(log: &Path) -> Result<UnixMillis> {
     let mut newest = fs::metadata(log)?.modified()?;
-    let mut journal = log.as_os_str().to_owned();
-    journal.push("-wal");
-    if let Some(journal) = fs::metadata(journal).ignore_not_found()? {
+    if let Some(journal) = fs::metadata(beside(log, "-wal")).ignore_not_found()? {
         newest = newest.max(journal.modified()?);
     }
     Ok(newest.into())

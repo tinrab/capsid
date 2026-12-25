@@ -59,7 +59,7 @@ def main():
         refused = offline(session, *restore, expected=FAILURE)
         assert "already holds a controller" in refused, refused
         restored = offline(session, *restore, "--replace")
-        assert restored["index"] == header["index"], restored
+        assert restored["succession"]["index"] == header["index"], restored
         report.check("a restore replaces a controller only when it is told to")
 
         session.start()

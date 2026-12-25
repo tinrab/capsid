@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 // What a proxy or a publisher asks of a replica's worker for one connection.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Call {
+pub struct PortRequest {
     pub workload: WorkloadId,
 
     pub instance: InstanceId,
@@ -92,8 +92,8 @@ pub fn save_workers(
     )?)
 }
 
-// Whose certificate a connection to a replica's worker shows: that of the host it
-// comes from, as its files have it now.
+// Whose certificate a connection to a replica's worker shows. It is read from the
+// host's files for each connection.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Caller {
     Proxy,
@@ -176,7 +176,7 @@ impl Remote {
         credentials: Credentials<'_>,
         port: NonZeroU16,
     ) -> Result<Attachment> {
-        let call = Call {
+        let request = PortRequest {
             workload: self.workload,
             instance: self.target.instance,
             attempt: self.target.attempt,
@@ -190,9 +190,9 @@ impl Remote {
             WorkerProtocol::Ingress,
         )
         .await?;
-        write_frame(&mut remote, &call).await?;
+        write_frame(&mut remote, &request).await?;
         let accepted: forwarding::Response = read_frame(&mut remote).await?;
-        accepted.verify(call.attempt).map_err(|error| {
+        accepted.verify(request.attempt).map_err(|error| {
             Error::denied("the replica's worker refused the connection").with_source(error)
         })?;
         Ok(remote)

@@ -25,10 +25,7 @@ use capsid_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 use capsid_placement::node::{Ingress, NodeAddress};
 use tokio::{net::TcpStream, time};
 
-use crate::{
-    Service, ingress_server, testing,
-    tests::revocation::{cut_off_worker, serving_worker},
-};
+use crate::{Service, ingress_server, testing};
 
 fn address() -> Result<Multiaddr> {
     Ok(format!("/ip4/127.0.0.1/tcp/{}", free_address()?.port()).parse()?)
@@ -731,7 +728,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
         peer: destination_peer,
         connected: true,
     };
-    let worker = serving_worker(&destination)?;
+    let worker = testing::serving(&destination)?;
     // Both certificates are current enrolled worker credentials. Only the source
     // certificate belongs to the authenticated peer opening this data stream.
     // The matching peer passes the identity boundary and reaches the
@@ -746,12 +743,12 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
         (
             &source_member,
             false,
-            "this worker has no private routes yet; it gets them from its controller",
+            "this worker has no routes yet; it gets them from its controller",
         ),
         (&source_member, true, revoked.as_str()),
     ] {
         if cut_off {
-            cut_off_worker(source_member.node()).store(&destination)?;
+            testing::table_revoking(source_member.node()).store(&destination)?;
         }
 
         let mut client = capsid_identity::client(&member.cluster, Some(member.credentials()))?;
@@ -773,7 +770,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
                         destination.clone(),
                         socket,
                         None,
-                        Some(worker.clone()),
+                        worker.clone(),
                         Some(origin),
                     )
                 })

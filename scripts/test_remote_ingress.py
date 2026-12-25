@@ -17,7 +17,7 @@ from acceptance_http import fetch_ready as fetch
 from acceptance_process import process, stop
 from acceptance_suite import suite
 from cli_session import CliSession
-from cluster_fixture import Cluster
+from cluster_fixture import Cluster, offline
 from guest_channel import forward, receive, receive_data, send, send_data
 from service_programs import SERVER
 
@@ -43,18 +43,6 @@ def main():
         streams = []
 
         report.defer(close_all, streams)
-
-        def run(*argv):
-            result = subprocess.run(
-                [str(session.capsid), "--json", *map(str, argv)],
-                capture_output=True,
-                text=True,
-                timeout=90,
-                check=False,
-                env=session.environment,
-            )
-            assert result.returncode == 0, (result.stdout, result.stderr)
-            return json.loads(result.stdout)
 
         def start_agent(index, ingress=True):
             return cluster.start(index, ingress=endpoints[index] if ingress else False)
@@ -227,7 +215,15 @@ def main():
         )
         grant = root / "proxy-grant.json"
         session.command("cluster", "token", "--role", "proxy", "--output", grant)
-        run("proxy", "join", "--state-dir", proxy.root, "--enrollment-file", grant)
+        offline(
+            session,
+            "proxy",
+            "join",
+            "--state-dir",
+            proxy.root,
+            "--enrollment-file",
+            grant,
+        )
         with (report_dir / "proxy.log").open("wb") as log:
             proxy.daemon = subprocess.Popen(
                 [
@@ -292,7 +288,7 @@ def main():
             "requests, open streams, the publisher, and the VMs outlive a killed controller"
         )
         assert stop(proxy.daemon, 30), "the proxy was killed"
-        run("proxy", "release", "--state-dir", proxy.root)
+        offline(session, "proxy", "release", "--state-dir", proxy.root)
         report.check(
             "the proxy serves from its own routes while no controller runs, and stops without ending a VM"
         )

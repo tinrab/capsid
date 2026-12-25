@@ -21,17 +21,17 @@ use crate::controller::{
     failure::{LIST_INSTANCES_ON_WORKER, LIST_VOLUMES_ON_WORKER},
     instances::{INSERT_ATTEMPT_HISTORY, update_instance},
     metering, sleep,
-    volumes::{fail_backup, find_backup, update_volume},
+    volumes::{backups, fail_backup, update_volume},
 };
 
 // A worker outlives the controllers that a restore or a rebuild replaces, and may
-// have gone on since the state they start from. Until the leader took in what a
-// worker has, it sends it nothing: a command that contradicts the worker's journal
-// is refused, and holds up all that follow.
+// have gone on since the state they start from. Until the leader has taken in what
+// a worker has, it sends it nothing: a command that contradicts the worker's
+// journal is refused, and holds up all that follow.
 impl ControllerStore {
-    // The instances that the leader asks a worker about, with all that the worker
-    // has, or `None` once it knows. They are those that the worker may have removed
-    // since, though the leader only meant to create them.
+    // The instances to ask a worker about along with its inventory, or `None` once
+    // the leader has taken that in. They are those that this state never sent, but
+    // that the worker may have been given and removed since.
     pub fn worker_unadopted(
         &self,
         node: NodeId,
@@ -71,14 +71,14 @@ impl ControllerStore {
         let removed: BTreeSet<InstanceId> = inventory.removed.iter().copied().collect();
         let instances: Vec<Instance> =
             records::list(&self.connection, LIST_INSTANCES_ON_WORKER, [node])?;
-        let mut unsent_to = Vec::new();
+        let mut uncreated = Vec::new();
         for instance in instances {
             if let Some(held) = held.remove(&instance.id) {
                 self.take_in(instance, held, now)?;
             } else if instance.arrived
                 || !removed.contains(&instance.id) && unsent(&self.connection, &current, &instance)?
             {
-                unsent_to.push(instance.id);
+                uncreated.push(instance.id);
             } else {
                 self.lose_instance(instance, now)?;
             }
@@ -86,7 +86,7 @@ impl ControllerStore {
 
         let tx = self.connection.write()?;
         // The next command of these creates them.
-        for id in unsent_to {
+        for id in uncreated {
             records::execute(&tx, DELETE_EXECUTION_ASSIGNMENT_BY_INSTANCE, [id])?;
         }
 
@@ -112,18 +112,12 @@ impl ControllerStore {
     fn take_in(&mut self, mut instance: Instance, held: &Held, now: UnixMillis) -> Result<()> {
         let id = instance.id;
         let known: Vec<Attempt> = records::list(&self.connection, LIST_ATTEMPT_HISTORY, [id])?;
-        let mounts: Vec<_> = instance
-            .spec
-            .mounts
-            .iter()
-            .map(|mount| mount.volume)
-            .collect();
         let attempts: BTreeSet<AttemptId> = known
             .iter()
             .map(|attempt| attempt.id)
             .chain([instance.attempt])
             .collect();
-        let same_mounts = mounts == held.mounts;
+        let same_mounts = instance.spec.volumes().eq(held.mounts.iter().copied());
         if instance.attempt == held.attempt
             && instance.previous_attempt == held.previous_attempt
             && instance.startup_workspaces == held.startup_workspaces
@@ -134,30 +128,7 @@ impl ControllerStore {
         }
 
         let tx = self.connection.write()?;
-        records::execute(&tx, DELETE_ATTEMPT_HISTORY_BY_INSTANCE, [id])?;
-        for attempt in held
-            .attempts
-            .iter()
-            .filter(|attempt| **attempt != held.attempt)
-        {
-            let attempt = known
-                .iter()
-                .find(|known| known.id == *attempt)
-                .cloned()
-                .unwrap_or_else(|| Attempt {
-                    id: *attempt,
-                    instance: id,
-                    observed: ObservedState::Unknown {
-                        reason: UNKNOWN_AFTER_RESTORE.to_owned(),
-                    },
-                });
-            records::execute(
-                &tx,
-                INSERT_ATTEMPT_HISTORY,
-                params![attempt.id, id, records::encode(&attempt)?],
-            )?;
-        }
-
+        replace_history(&tx, held, &known)?;
         if let Some(entry) = assignment(&tx, id)? {
             put_assignment(
                 &tx,
@@ -230,6 +201,31 @@ impl ControllerStore {
     }
 }
 
+// Makes the attempts that the worker has the history of an instance.
+fn replace_history(connection: &Connection, held: &Held, known: &[Attempt]) -> Result<()> {
+    let id = held.instance;
+    records::execute(connection, DELETE_ATTEMPT_HISTORY_BY_INSTANCE, [id])?;
+    for past in held.attempts.iter().filter(|past| **past != held.attempt) {
+        let attempt = known
+            .iter()
+            .find(|attempt| attempt.id == *past)
+            .cloned()
+            .unwrap_or_else(|| Attempt {
+                id: *past,
+                instance: id,
+                observed: ObservedState::Unknown {
+                    reason: UNKNOWN_AFTER_RESTORE.to_owned(),
+                },
+            });
+        records::execute(
+            connection,
+            INSERT_ATTEMPT_HISTORY,
+            params![attempt.id, id, records::encode(&attempt)?],
+        )?;
+    }
+    Ok(())
+}
+
 // Whether the worker was never told of an instance, when the state was saved.
 fn unsent(connection: &Connection, channel: &Channel, instance: &Instance) -> Result<bool> {
     let accepted = channel.accepted.as_ref().map(|accepted| accepted.sequence);
@@ -264,7 +260,7 @@ fn settle_volumes(
         };
         volume.state = state;
         if let Some(pending) = volume.backup.take() {
-            let mut pending = find_backup(connection, pending)?;
+            let mut pending = backups::find(connection, pending)?;
             fail_backup(connection, &mut pending, MISSING_AFTER_RESTORE, now)?;
         }
 

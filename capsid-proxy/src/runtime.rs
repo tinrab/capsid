@@ -314,11 +314,7 @@ impl<'a> ServiceProxy<'a> {
 
     async fn tick(&mut self) -> Result<Next> {
         self.recount()?;
-        let polled = match self.renew().await {
-            Ok(()) => self.poll().await,
-            Err(error) => Err(error),
-        };
-        match polled {
+        match self.poll().await {
             Ok(snapshot) => {
                 if matches!(self.accept(snapshot)?, Next::Stop) {
                     return Ok(Next::Stop);
@@ -353,6 +349,7 @@ impl<'a> ServiceProxy<'a> {
     }
 
     async fn poll(&mut self) -> Result<RouteAssignment> {
+        self.renew().await?;
         let service = self
             .accepted
             .as_ref()

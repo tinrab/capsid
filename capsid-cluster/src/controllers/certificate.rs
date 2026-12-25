@@ -51,8 +51,8 @@ pub(crate) fn ensure(
 }
 
 // Seals the CA's key once there is a keyring, and takes the plain one out of
-// this controller's files.
-fn seal(authority: &Authority, identity: &Arc<Identity>, compacted: bool) -> Result<bool> {
+// this controller's files. Returns whether both are done.
+fn seal(authority: &Authority, identity: &Arc<Identity>) -> Result<bool> {
     let Some(mut registry) = Registry::open_existing(authority, Arc::clone(identity))? else {
         return Ok(false);
     };
@@ -64,29 +64,27 @@ fn seal(authority: &Authority, identity: &Arc<Identity>, compacted: bool) -> Res
         registry.seal_ca_key()?;
     }
 
-    if !compacted {
-        authority.compact()?;
-    }
+    authority.compact()?;
     Ok(true)
 }
 
-pub(crate) async fn maintain(
+pub(crate) async fn run(
     root: StateRoot,
     authority: Authority,
     identity: Arc<Identity>,
     operations: Operations,
 ) {
     let mut failure = Repeated::at(Level::Error);
-    let mut compacted = false;
+    let mut sealed = false;
     loop {
         let (root, authority, identity) = (root.clone(), authority.clone(), Arc::clone(&identity));
         let maintained = operations
             .run(move || {
                 renew(&root, &authority, &identity, UnixMillis::now())?;
-                seal(&authority, &identity, compacted)
+                Ok(sealed || seal(&authority, &identity)?)
             })
             .await;
-        compacted |= matches!(maintained, Ok(true));
+        sealed |= matches!(maintained, Ok(true));
         failure.update(
             "controller certificate",
             maintained.err().map(|error| error.report().to_string()),

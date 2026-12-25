@@ -152,8 +152,8 @@ fn test_a_sealed_controller_starts_but_signs_nothing_until_it_is_unsealed() -> R
     Ok(())
 }
 
-// What base64 text has `bytes` as, at each of the three places in a group where
-// they can begin.
+// How `bytes` look inside base64 text, for each of the three places in a group
+// where they can begin.
 fn encoded(bytes: &[u8]) -> Vec<String> {
     (0..3)
         .map(|offset| {

@@ -8,7 +8,7 @@ use capsid_attachment::Failure;
 use capsid_client::{Attachment, Stream};
 use capsid_cluster_protocol::WorkerProtocol;
 use capsid_core::{Category, sync::lock};
-use capsid_durable_storage::Shards;
+use capsid_durable_storage::{Shards, check_client};
 use capsid_error::{Error, Result};
 use capsid_guest_gateway::durables::{self, Opening, Owners, Sender};
 use capsid_host::{
@@ -242,7 +242,7 @@ async fn sandbox(
             ))
         })?;
     if let Some(from) = from {
-        shards.check_sandbox_caller(from, &seat)?;
+        check_client(from, seat.class, &seat.clients)?;
     }
 
     let turn = shards.keys().enter(&seat).await?;

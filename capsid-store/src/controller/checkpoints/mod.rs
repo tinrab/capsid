@@ -809,12 +809,7 @@ pub(crate) fn insert(
     )?;
     record_event(connection, None, &record, now)?;
     if !purpose.in_place() {
-        let mounted: Vec<_> = instance
-            .spec
-            .mounts
-            .iter()
-            .map(|mount| mount.volume)
-            .collect();
+        let mounted: Vec<_> = instance.spec.volumes().collect();
         volume_keys::keep_for_checkpoint(connection, record.id, &mounted)?;
     }
 

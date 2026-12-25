@@ -324,7 +324,8 @@ class CliSession:
         finally:
             connection.close()
 
-    def start(self):
+    def launch(self):
+        """Start the daemon without waiting for it, and return its log."""
         path = self.report_dir / f"daemon-{len(self.daemon_logs)}.log"
         self.daemon_logs.append(path)
         argv = [
@@ -350,6 +351,10 @@ class CliSession:
                 stderr=subprocess.STDOUT,
                 env=self.environment,
             )
+        return path
+
+    def start(self):
+        path = self.launch()
         startup = {"pid": self.daemon.pid, "log": str(path), "ready": False}
         self.daemon_startups.append(startup)
         started = time.monotonic()

@@ -184,7 +184,7 @@ pub(crate) enum HostCommand {
 
         #[arg(
             long,
-            help = "Move the files of the controller that this host had aside, when the cluster lost or removed it; its worker keeps everything"
+            help = "Move aside the files of the controller that is here, for one that the cluster lost or removed; the sandboxes and volumes of its worker stay"
         )]
         replace: bool,
     },

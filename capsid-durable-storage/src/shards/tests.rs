@@ -1114,9 +1114,7 @@ async fn test_calls_come_only_from_workers_that_bind_the_class() -> Result {
         clients: vec![client],
         ..seat(&route, &key, 1, 1)
     };
-    fixture.shards().check_sandbox_caller(client, &seat)?;
-    assert!(refused(
-        fixture.shards().check_sandbox_caller(stranger, &seat)
-    ));
+    check_client(client, seat.class, &seat.clients)?;
+    assert!(refused(check_client(stranger, seat.class, &seat.clients)));
     Ok(())
 }

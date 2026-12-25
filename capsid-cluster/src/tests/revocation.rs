@@ -4,12 +4,10 @@ use capsid_attachment::{Destination, Operation, Ticket, direct::DirectAttachment
 use capsid_authority::Authority;
 use capsid_cluster_protocol::{TokenRequest, WorkerProtocol};
 use capsid_cluster_registry::Revoked;
-use capsid_core::{Category, files, testing::Result, units::DAY_MS};
-use capsid_durable_storage::Shards;
+use capsid_core::{Category, files, testing::Result};
 use capsid_error::Error;
 use capsid_host::{StateRoot, net::write_frame, testing::free_address};
-use capsid_identity::{ControlTransport, ControllerCredentials, Credentials, Membership};
-use capsid_ledger_storage::{Ledgers, NoLedgerKeys};
+use capsid_identity::{CERT_TTL, ControlTransport, ControllerCredentials, Credentials, Membership};
 use capsid_model::{
     AttemptId, DurableClassId, InstanceId, NodeId, ProjectId, ServiceId, TicketId, WorkloadId,
     cluster::Role,
@@ -17,7 +15,7 @@ use capsid_model::{
     private_network::{Endpoint, Routes, ServeRoute},
     time::UnixMillis,
 };
-use capsid_proxy::ingress::Call;
+use capsid_proxy::ingress::PortRequest;
 use serde_json::json;
 use tokio::{
     io::{self, AsyncReadExt as _, AsyncWriteExt as _},
@@ -29,15 +27,11 @@ use tokio_rustls::client::TlsStream;
 
 use crate::{
     Service,
-    blobs::BlobHolders,
-    edge::Shares,
     ingress_server::{self, Serving},
-    ledgers::SegmentPeers,
     peer_streams::PeerStream,
     private_calls::CallCounter,
     private_services::RouteTable,
-    replicas::ReplicaPeers,
-    testing::Cluster,
+    testing::{self, Cluster, table_revoking},
     vouchers,
 };
 
@@ -53,31 +47,6 @@ const BETWEEN_WORKERS: [WorkerProtocol; 8] = [
     WorkerProtocol::Checkpoint,
     WorkerProtocol::Blob,
 ];
-
-pub(crate) fn serving_worker(root: &StateRoot) -> Result<Serving> {
-    Ok(Serving {
-        calls: CallCounter::default(),
-        shares: Shares::open(root.clone())?,
-        shards: Shards::new(root.clone(), Arc::new(ReplicaPeers::new(root.clone()))),
-        ledgers: Ledgers::new(
-            root.clone(),
-            Arc::new(SegmentPeers::new(root.clone())),
-            Arc::new(NoLedgerKeys),
-        ),
-        holders: BlobHolders::new(root.clone()),
-    })
-}
-
-// The table of a worker that has nothing but the news that `node` was revoked.
-pub(crate) fn cut_off_worker(node: NodeId) -> RouteTable {
-    RouteTable {
-        revoked: vec![Revoked {
-            node,
-            role: Role::Worker,
-        }],
-        ..RouteTable::default()
-    }
-}
 
 // Two workers of one cluster, the second of which serves the first over TCP, and a
 // proxy.
@@ -134,7 +103,7 @@ impl Pair {
             served: capsid_membership::load_membership(&here, Role::Worker)?,
             proxy: capsid_membership::load_membership(&proxy, Role::Proxy)?,
             controller: ControllerCredentials::load(&controller)?,
-            serving: serving_worker(&here)?,
+            serving: testing::serving(&here)?,
             here,
         })
     }
@@ -162,7 +131,7 @@ impl Pair {
             self.here.clone(),
             incoming,
             None,
-            Some(self.serving.clone()),
+            self.serving.clone(),
             None,
         ));
         let stream = tokio_rustls::TlsConnector::from(Arc::new(client))
@@ -170,13 +139,13 @@ impl Pair {
             .await?;
         Ok((stream, served))
     }
+}
 
-    async fn refused(served: JoinHandle<Result<(), Error>>) -> Result<Error> {
-        Ok(time::timeout(ANSWER_TIMEOUT, served)
-            .await??
-            .err()
-            .ok_or("a revoked worker was served")?)
-    }
+async fn refused(served: JoinHandle<Result<(), Error>>) -> Result<Error> {
+    Ok(time::timeout(ANSWER_TIMEOUT, served)
+        .await??
+        .err()
+        .ok_or("the connection was served")?)
 }
 
 #[tokio::test]
@@ -187,15 +156,15 @@ async fn test_a_revoked_worker_loses_its_open_connections_and_gets_no_new_one() 
 
     // A table that names somebody else leaves the connection alone.
     let (mut stream, served) = pair.connect(WorkerProtocol::Replica).await?;
-    cut_off_worker(NodeId::new()).store(&pair.here)?;
+    table_revoking(NodeId::new()).store(&pair.here)?;
     pair.serving.calls.routes_changed();
     let silence = time::timeout(Duration::from_millis(300), stream.read_u8()).await;
     assert!(silence.is_err(), "the worker closed the connection");
     assert!(!served.is_finished());
 
-    cut_off_worker(pair.caller.node()).store(&pair.here)?;
+    table_revoking(pair.caller.node()).store(&pair.here)?;
     pair.serving.calls.routes_changed();
-    assert_eq!(Pair::refused(served).await?.to_string(), revoked);
+    assert_eq!(refused(served).await?.to_string(), revoked);
     assert!(
         time::timeout(ANSWER_TIMEOUT, stream.read_u8())
             .await?
@@ -204,7 +173,7 @@ async fn test_a_revoked_worker_loses_its_open_connections_and_gets_no_new_one() 
 
     for protocol in BETWEEN_WORKERS {
         let (_stream, served) = pair.connect(protocol).await?;
-        let error = Pair::refused(served).await?;
+        let error = refused(served).await?;
         assert_eq!(error.category(), Category::PermissionDenied);
         assert_eq!(error.to_string(), revoked);
     }
@@ -220,7 +189,7 @@ async fn test_a_stream_to_a_worker_breaks_once_it_is_revoked() -> Result {
     let (calls, node) = (CallCounter::default(), NodeId::new());
     let (near, mut far) = io::duplex(64);
     let mut stream = PeerStream::new(Box::new(near), &root, &calls, node);
-    cut_off_worker(NodeId::new()).store(&root)?;
+    table_revoking(NodeId::new()).store(&root)?;
     calls.routes_changed();
     far.write_u8(7).await?;
     assert_eq!(stream.read_u8().await?, 7);
@@ -230,7 +199,7 @@ async fn test_a_stream_to_a_worker_breaks_once_it_is_revoked() -> Result {
         let read = stream.read_u8().await;
         (read, stream.write_u8(9).await)
     });
-    cut_off_worker(node).store(&root)?;
+    table_revoking(node).store(&root)?;
     calls.routes_changed();
     let (read, written) = time::timeout(ANSWER_TIMEOUT, reading).await??;
     for refused in [read.err(), written.err()] {
@@ -318,7 +287,7 @@ async fn test_a_worker_reaches_no_guest_that_the_routes_do_not_open_to_it() -> R
     ] {
         let (mut stream, served) = pair.connect(protocol).await?;
         write_frame(&mut stream, &call).await?;
-        let error = Pair::refused(served).await?;
+        let error = refused(served).await?;
         assert_eq!(error.category(), Category::PermissionDenied);
         assert_eq!(error.to_string(), reason);
     }
@@ -331,7 +300,7 @@ async fn test_only_an_attachment_goes_without_a_certificate() -> Result {
     let pair = Pair::create(&StateRoot::new(directory.path())).await?;
     for protocol in iter::once(WorkerProtocol::Ingress).chain(BETWEEN_WORKERS) {
         let (_stream, served) = pair.connect_with(protocol, None).await?;
-        let error = Pair::refused(served).await?;
+        let error = refused(served).await?;
         assert_eq!(error.category(), Category::PermissionDenied);
         assert_eq!(
             error.to_string(),
@@ -355,28 +324,28 @@ async fn test_only_proxies_and_controllers_ask_for_published_ports_and_for_nothi
     for (role, credentials) in others {
         for protocol in BETWEEN_WORKERS {
             let (_stream, served) = pair.connect_with(protocol, Some(credentials)).await?;
-            let error = Pair::refused(served).await?;
+            let error = refused(served).await?;
             assert_eq!(error.to_string(), refusal(role, protocol));
         }
 
         let ingress = WorkerProtocol::Ingress;
         let (mut stream, served) = pair.connect_with(ingress, Some(credentials)).await?;
-        let call = Call {
+        let request = PortRequest {
             workload: WorkloadId::new(),
             instance: InstanceId::new(),
             attempt: AttemptId::new(),
             port: NonZeroU16::MIN,
         };
-        write_frame(&mut stream, &call).await?;
+        write_frame(&mut stream, &request).await?;
         assert_eq!(
-            Pair::refused(served).await?.to_string(),
+            refused(served).await?.to_string(),
             "this worker has no such published port"
         );
     }
 
     let (_stream, served) = pair.connect(WorkerProtocol::Ingress).await?;
     assert_eq!(
-        Pair::refused(served).await?.to_string(),
+        refused(served).await?.to_string(),
         refusal(Role::Worker, WorkerProtocol::Ingress)
     );
     Ok(())
@@ -406,7 +375,7 @@ fn test_a_removed_controller_vouches_for_nothing() -> Result {
     let open = || vouchers::open::<DirectAttachment>(&worker, &identity.info, &voucher, None);
     assert!(open().is_ok());
 
-    let mut table = cut_off_worker(identity.node);
+    let mut table = table_revoking(identity.node);
     table.store(&worker)?;
     assert!(open().is_ok(), "the worker on its host was revoked, not it");
     table.revoked[0].role = Role::Controller;
@@ -437,6 +406,6 @@ fn test_the_registry_names_who_was_revoked_for_as_long_as_a_certificate_lasts() 
     .map(|(node, role)| Revoked { node, role });
     expected.sort_by_key(|revoked| revoked.node.to_string());
     assert_eq!(registry.list_revoked(now)?, expected);
-    assert_eq!(registry.list_revoked(now.after(DAY_MS))?, []);
+    assert_eq!(registry.list_revoked(now + CERT_TTL)?, []);
     Ok(())
 }

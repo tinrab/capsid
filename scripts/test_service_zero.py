@@ -16,7 +16,7 @@ from acceptance_http import close_all, free_endpoint, unused_port
 from acceptance_process import holds
 from acceptance_suite import suite
 from cli_session import CliSession
-from cluster_fixture import Cluster
+from cluster_fixture import Cluster, offline
 from service_programs import SERVER
 
 DOWN_WINDOW = 4
@@ -142,18 +142,11 @@ connections_per_replica = 1
         for proxy in proxies:
             grant = root / f"{proxy.root.name}-grant.json"
             session.command("cluster", "token", "--role", "proxy", "--output", grant)
-            joined = subprocess.run(
-                [
-                    *(session.capsid, "--json", "proxy", "join"),
-                    *("--state-dir", proxy.root, "--enrollment-file", grant),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=90,
-                check=False,
-                env=session.environment,
+            offline(
+                session,
+                *("proxy", "join", "--state-dir", proxy.root),
+                *("--enrollment-file", grant),
             )
-            assert joined.returncode == 0, joined.stderr
             start_proxy(proxy)
         for proxy in proxies:
             session.wait(lambda proxy=proxy: bound(proxy), timeout=60)

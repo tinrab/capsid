@@ -286,8 +286,16 @@ async fn serve(holders: &BlobHolders, request: HolderRequest) -> Result<BlobRepl
                 blocking(root, project, move |blobs| blobs.touch(&digest)).await?
             };
             let blob = HeldBlob { project, digest };
-            let (voucher, slice) = (voucher.as_ref(), Some(HOLD_TIMEOUT));
-            let held = touched || copy_from(holders, &blob, bytes, from, voucher, slice).await?;
+            let held = touched
+                || copy_from(
+                    holders,
+                    &blob,
+                    bytes,
+                    from,
+                    voucher.as_ref(),
+                    Some(HOLD_TIMEOUT),
+                )
+                .await?;
             Ok(BlobReply::Holding(held))
         }
         BlobStep::Read { digest, offset } => blocking(root, project, move |blobs| {
@@ -398,11 +406,7 @@ impl Keeper {
         let mut failure = None;
         for wanted in &copies {
             match self.copy(wanted).await {
-                Ok(true) => copied.push(HeldBlob {
-                    project: wanted.blob.project,
-                    digest: wanted.blob.digest.clone(),
-                }),
-                Ok(false) => {}
+                Ok(held) => copied.extend(held),
                 Err(error) => {
                     failure.get_or_insert(error);
                 }
@@ -425,31 +429,30 @@ impl Keeper {
         failure.map_or(Ok(()), Err)
     }
 
-    // Copies a blob from the first of its sources that has it.
-    async fn copy(&self, CopyOrder { blob, voucher }: &CopyOrder) -> Result<bool> {
-        let held = HeldBlob {
+    // Copies a blob from the first of its sources that has it, and returns the
+    // blob once it is here.
+    async fn copy(&self, CopyOrder { blob, voucher }: &CopyOrder) -> Result<Option<HeldBlob>> {
+        let copy = HeldBlob {
             project: blob.project,
             digest: blob.digest.clone(),
         };
         let mut failure = None;
         for source in &blob.sources {
-            let copied = copy_from(
+            match copy_from(
                 &self.holders,
-                &held,
+                &copy,
                 blob.bytes,
                 *source,
                 Some(voucher),
                 None,
-            );
-            match copied.await {
-                Ok(held) => return Ok(held),
+            )
+            .await
+            {
+                Ok(held) => return Ok(held.then_some(copy)),
                 Err(error) => failure = Some(error),
             }
         }
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(false),
-        }
+        failure.map_or(Ok(None), Err)
     }
 
     async fn sweep(&self, session: WorkerSession) -> Result<()> {

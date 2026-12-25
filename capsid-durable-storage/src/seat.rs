@@ -1,12 +1,8 @@
-use capsid_error::Result;
-use capsid_identity::{Purpose, Vouched, Voucher};
+use capsid_identity::{Purpose, Vouched};
 use capsid_model::{DurableClassId, ProjectId, private_network::Seat};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    replica::{Request, join, split},
-    shard::object_name,
-};
+use crate::{replica::Request, shard::object_name};
 
 // What the worker that holds a key's seat may write to a key-fenced shard: the
 // key's object, at the key's generation. The leader vouches for it, since the
@@ -46,28 +42,5 @@ impl KeySeat {
             && request
                 .writer()
                 .is_none_or(|writer| writer.generation == self.generation)
-    }
-}
-
-// A request on its way to a replica, with the voucher for the seat of the key
-// it is about, if its worker has one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Message {
-    pub request: Request,
-
-    pub voucher: Option<Voucher>,
-}
-
-impl Message {
-    pub fn encode(&self) -> Result<Vec<u8>> {
-        join(&self.voucher, &self.request.encode()?)
-    }
-
-    pub fn decode(encoded: &[u8]) -> Result<Self> {
-        let (voucher, request) = split(encoded)?;
-        Ok(Self {
-            request: Request::decode(request)?,
-            voucher,
-        })
     }
 }

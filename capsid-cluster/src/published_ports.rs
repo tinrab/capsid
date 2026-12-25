@@ -16,7 +16,7 @@ use capsid_model::{AttemptId, InstanceId, NodeId, WorkloadId, cluster::Role};
 use capsid_protocol::forwarding;
 use capsid_proxy::{
     backend::Backend,
-    ingress::Call,
+    ingress::PortRequest,
     routes::{self, PortProxies},
 };
 use capsid_runtime::Purpose;
@@ -50,22 +50,22 @@ impl Openers {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Published {
     // Their publishers open every port.
-    pub controllers: BTreeSet<NodeId>,
+    controllers: BTreeSet<NodeId>,
 
-    pub replicas: Vec<PublishedReplica>,
+    replicas: Vec<PublishedReplica>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct PublishedReplica {
-    pub workload: WorkloadId,
+struct PublishedReplica {
+    workload: WorkloadId,
 
-    pub instance: InstanceId,
+    instance: InstanceId,
 
-    pub attempt: AttemptId,
+    attempt: AttemptId,
 
     // The proxies of each port.
-    pub ports: BTreeMap<NonZeroU16, BTreeSet<NodeId>>,
+    ports: BTreeMap<NonZeroU16, BTreeSet<NodeId>>,
 }
 
 impl Published {
@@ -103,16 +103,16 @@ impl Published {
         })
     }
 
-    pub(crate) fn admit(&self, from: NodeId, role: Role, call: &Call) -> Result<()> {
+    fn admit(&self, from: NodeId, role: Role, request: &PortRequest) -> Result<()> {
         let proxies = self
             .replicas
             .iter()
             .find(|replica| {
-                replica.workload == call.workload
-                    && replica.instance == call.instance
-                    && replica.attempt == call.attempt
+                replica.workload == request.workload
+                    && replica.instance == request.instance
+                    && replica.attempt == request.attempt
             })
-            .and_then(|replica| replica.ports.get(&call.port))
+            .and_then(|replica| replica.ports.get(&request.port))
             .ok_or_else(|| Error::denied("this worker has no such published port"))?;
         let admitted = match role {
             Role::Controller => self.controllers.contains(&from),
@@ -134,18 +134,18 @@ pub(crate) async fn incoming<T>(root: StateRoot, ends: Ends, mut stream: TlsStre
 where
     T: Stream + 'static,
 {
-    let call: Call = capsid_host::with_deadline(
+    let request: PortRequest = capsid_host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
-        "a published port's call",
+        "a published port's request",
         read_frame(&mut stream),
     )
     .await??;
-    let attempt = call.attempt;
+    let attempt = request.attempt;
     let guest = task::spawn_blocking(move || {
         RouteTable::require(&root)?
             .published
-            .admit(ends.from, ends.role, &call)?;
-        guest(&root, ends.here, &call)
+            .admit(ends.from, ends.role, &request)?;
+        guest(&root, ends.here, &request)
     })
     .await??;
     let mut guest = TokioUnixStream::from_std(guest)?;
@@ -153,18 +153,18 @@ where
     Ok(net::relay(&mut stream, &mut guest).await?)
 }
 
-fn guest(root: &StateRoot, node: NodeId, call: &Call) -> Result<UnixStream> {
+fn guest(root: &StateRoot, node: NodeId, request: &PortRequest) -> Result<UnixStream> {
     let backend = Backend {
         node,
-        instance: call.instance,
-        attempt: call.attempt,
-        port: call.port,
+        instance: request.instance,
+        attempt: request.attempt,
+        port: request.port,
     };
     backend.open(root, |running| {
         let published = &running.instance.spec.published_ports;
-        if running.instance.publisher != Some(call.workload)
-            || !published.iter().any(|port| port.guest_port == call.port)
-            || running.config.publisher != Some(call.workload)
+        if running.instance.publisher != Some(request.workload)
+            || !published.iter().any(|port| port.guest_port == request.port)
+            || running.config.publisher != Some(request.workload)
             || !matches!(running.config.purpose, Purpose::Application)
         {
             return Err(Error::denied(
@@ -191,7 +191,7 @@ mod tests {
             attempt: AttemptId::new(),
             ports: BTreeMap::from([(open, BTreeSet::from([proxy]))]),
         };
-        let call = Call {
+        let request = PortRequest {
             workload: replica.workload,
             instance: replica.instance,
             attempt: replica.attempt,
@@ -201,8 +201,8 @@ mod tests {
             controllers: BTreeSet::from([controller]),
             replicas: vec![replica],
         };
-        table.admit(proxy, Role::Proxy, &call)?;
-        table.admit(controller, Role::Controller, &call)?;
+        table.admit(proxy, Role::Proxy, &request)?;
+        table.admit(controller, Role::Controller, &request)?;
         for (from, role) in [
             (stranger, Role::Proxy),
             (stranger, Role::Controller),
@@ -210,32 +210,32 @@ mod tests {
             (proxy, Role::Controller),
             (proxy, Role::Worker),
         ] {
-            assert!(table.admit(from, role, &call).is_err(), "{role} {from}");
+            assert!(table.admit(from, role, &request).is_err(), "{role} {from}");
         }
 
         let changed = [
-            Call {
+            PortRequest {
                 port: unpublished,
-                ..call.clone()
+                ..request.clone()
             },
-            Call {
+            PortRequest {
                 attempt: AttemptId::new(),
-                ..call.clone()
+                ..request.clone()
             },
-            Call {
+            PortRequest {
                 workload: WorkloadId::new(),
-                ..call.clone()
+                ..request.clone()
             },
         ];
-        for call in changed {
-            assert!(table.admit(proxy, Role::Proxy, &call).is_err());
+        for request in changed {
+            assert!(table.admit(proxy, Role::Proxy, &request).is_err());
         }
 
         let retired = Published {
             replicas: Vec::new(),
             ..table
         };
-        assert!(retired.admit(proxy, Role::Proxy, &call).is_err());
+        assert!(retired.admit(proxy, Role::Proxy, &request).is_err());
         Ok(())
     }
 }

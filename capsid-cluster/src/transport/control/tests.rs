@@ -7,10 +7,9 @@ use std::{
     time::Duration,
 };
 
-use capsid_authority::Authority;
 use capsid_cluster_protocol::{BindRequest, TokenRequest};
 use capsid_cluster_registry::Registry;
-use capsid_core::{Category, files, testing::Result};
+use capsid_core::{Category, testing::Result};
 use capsid_error::Error;
 use capsid_host::StateRoot;
 use capsid_identity::{Certificate, Credentials, SigningRequest};
@@ -25,20 +24,16 @@ use tokio_rustls::TlsConnector;
 
 use super::{Peer, bridge, serve};
 use crate::{
-    controllers::certificate,
     project_api::Slot,
-    testing::{enrollment, registry},
+    testing::{Cluster, enrollment},
     transport::{Connection, Lead, Operations, listener::acceptor},
 };
 
 fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
-    let root = tempfile::tempdir()?;
-    let directory = StateRoot::new(root.path().join("controller"));
-    files::private_directory(&directory.cluster())?;
-    let controller = Authority::isolated(&directory.controller_db())?;
-    let mut registry = registry(&controller)?;
+    let cluster = Cluster::create()?;
+    let directory = StateRoot::new(cluster.path());
+    let mut registry = cluster.registry()?;
     let identity = Arc::clone(&registry.identity);
-    certificate::ensure(&directory, &controller, &identity)?;
     let current = UnixMillis::now();
     let grant = registry.token(&TokenRequest::new(Role::Worker, 900_000), current)?;
     let key = SigningRequest::generate()?;
@@ -55,8 +50,11 @@ fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
     )?;
     let epoch = registry.next_controller_epoch()?;
     drop(registry);
+    let Cluster {
+        authority, root, ..
+    } = cluster;
     let lead = Lead {
-        leadership: controller.leadership(),
+        leadership: authority.leadership(),
         leading: AtomicBool::new(true),
         epoch: AtomicU64::new(epoch.get()),
     };
@@ -66,7 +64,7 @@ fn fixture() -> Result<(tempfile::TempDir, Connection, Certificate, String)> {
         clients: Arc::default(),
         refusal: None,
         root: Arc::new(directory),
-        authority: controller,
+        authority,
         identity,
         operations: Operations::default(),
         epoch,
